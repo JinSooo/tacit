@@ -147,19 +147,19 @@ test("实际 fetch 把公网请求交给代理，环境里配置了代理时本�
     return new Response("proxy");
   } });
   const keys = ["HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "TACIT_CLI_ENV"] as const;
-  const saved = keys.map(key => process.env[key]);
+  const saved = new Map(Object.entries(process.env).filter(([k]) => keys.some(key => key.toLowerCase() === k.toLowerCase())));
   try {
+    // Windows 环境变量大小写不敏感，先清空再设 HTTP_PROXY，避免删 http_proxy 时把它一起删掉。
+    for (const key of keys) delete process.env[key];
     process.env.HTTP_PROXY = proxy.url.href;
-    for (const key of keys.slice(1)) delete process.env[key];
     const external = "http://fetch-proxy.example.invalid/model";
     const init = { signal: AbortSignal.timeout(1_000) };
     expect(await (await proxiedFetch(new Request(external), init)).text()).toBe("proxy");
     expect(await (await proxiedFetch(remote.url, init)).text()).toBe("direct");
     expect(seen).toEqual([external]);
   } finally {
-    for (const [i, key] of keys.entries()) {
-      if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i];
-    }
+    for (const key of keys) delete process.env[key];
+    for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
     await Promise.all([remote.stop(true), proxy.stop(true)]);
   }
 });
