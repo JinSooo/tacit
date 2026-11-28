@@ -226,6 +226,54 @@ test("keys：PUT/DELETE 只接受两种 provider，key 从不出现在响应、�
   for (const file of readdirSync(ctx.dir)) if (!file.startsWith("history.db")) expect(readFileSync(join(ctx.dir, file), "utf8")).not.toContain(SECRET);
 });
 
+test("通过连接测试的已保存配置在 tested_at 里留痕；改配置或换 key 后失效，失败和未保存的配置不算", async () => {
+  const script = join(ctx.dir, "fake-claude.ts");
+  writeFileSync(script, `import { readFileSync } from "node:fs";
+readFileSync(0, "utf8");
+if (process.env.TEST_MODE === "fail") { console.error("synthetic failure"); process.exit(3); }
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { ok: true }, usage: {} }));
+`);
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === "path") ?? "PATH";
+  const savedPath = process.env[pathKey];
+  if (process.platform === "win32") {
+    writeFileSync(join(ctx.dir, "claude.exe"), "");
+    process.env[pathKey] = `${ctx.dir};${savedPath ?? ""}`;
+  }
+  const spawnWith = (mode: string): Spawn => (_cmd, args, options) => nodeSpawn(process.execPath, [script, ...args], { ...options, env: { ...options.env, TEST_MODE: mode } });
+  const tested = async (h: ReturnType<typeof handler>) => (await call(h, "GET", "/v1/settings/models")).body.tested_at;
+  try {
+    const h = handler({ llm: { spawn: spawnWith("ok") } });
+    expect(await tested(h)).toEqual({ minute: null, hour: null, day: null });
+
+    expect((await call(handler({ llm: { spawn: spawnWith("fail") } }), "POST", "/v1/settings/models/test", { tier: "minute" })).body.ok).toBe(false);
+    expect((await tested(h)).minute).toBeNull();
+
+    // 未保存的配置通过，不算已保存配置连得通。
+    expect((await call(h, "POST", "/v1/settings/models/test", { tier: "minute", config: tier("claude-cli", "unsaved-model") })).body.ok).toBe(true);
+    expect((await tested(h)).minute).toBeNull();
+
+    expect((await call(h, "POST", "/v1/settings/models/test", { tier: "minute" })).body.ok).toBe(true);
+    const after = await tested(h);
+    expect(Date.parse(after.minute)).toBeGreaterThan(Date.now() - 60_000);
+    expect(after.hour).toBeNull();
+
+    // 改了这一档的模型，旧的通过记录不再适用。
+    const current = (await call(h, "GET", "/v1/settings/models")).body.tiers;
+    expect((await call(h, "PUT", "/v1/settings/models", { tiers: { ...current, minute: tier("claude-cli", "other-model") } })).status).toBe(200);
+    expect((await tested(h)).minute).toBeNull();
+    expect((await call(h, "PUT", "/v1/settings/models", { tiers: current })).status).toBe(200);
+    expect((await tested(h)).minute).toBe(after.minute);
+
+    // 换 API key 后要重新测试。
+    expect((await call(h, "PUT", "/v1/settings/keys/anthropic", { key: SECRET })).status).toBe(200);
+    expect((await tested(h)).minute).toBeNull();
+  } finally {
+    if (process.platform === "win32") {
+      if (savedPath === undefined) delete process.env[pathKey]; else process.env[pathKey] = savedPath;
+    }
+  }
+});
+
 test("models/test：用未保存的配置调一次，不写 llm_usage；错误已脱敏；参数非法 400", async () => {
   const script = join(ctx.dir, "fake-claude.ts");
   writeFileSync(script, `import { readFileSync } from "node:fs";
