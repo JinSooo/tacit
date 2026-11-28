@@ -14,7 +14,7 @@ export async function removeDom() {
 // Some modules read browser globals while they load.
 installDom();
 
-export interface Rendered { container: HTMLElement; unmount: () => Promise<void> }
+export interface Rendered { container: HTMLElement; rerender: (node: ReactNode) => void; unmount: () => Promise<void> }
 
 export async function render(node: ReactNode): Promise<Rendered> {
   const container = document.createElement("div");
@@ -23,6 +23,7 @@ export async function render(node: ReactNode): Promise<Rendered> {
   await act(async () => { root.render(node); });
   return {
     container,
+    rerender: (next: ReactNode) => root.render(next),
     async unmount() {
       await act(async () => root.unmount());
       container.remove();
