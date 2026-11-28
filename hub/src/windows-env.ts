@@ -1,8 +1,12 @@
 import { win32 } from "node:path";
 
-export function windowsEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+export function windowsEnvKey(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const normalized = name.toLowerCase();
-  const key = Object.keys(env).find(key => key.toLowerCase() === normalized);
+  return Object.keys(env).find(key => key.toLowerCase() === normalized);
+}
+
+export function windowsEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const key = windowsEnvKey(env, name);
   return key === undefined ? undefined : env[key];
 }
 

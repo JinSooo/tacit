@@ -17,10 +17,12 @@ const KEEP_ENV = /^(HOME|USER|LOGNAME|PATH|SHELL|TMPDIR|LANG|LC_[A-Z_]+|TERM|__C
 const WINDOWS_ENV = /^(APPDATA|LOCALAPPDATA|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|SystemRoot|WINDIR|ComSpec|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|CommonProgramFiles(?:\(x86\))?|CommonProgramW6432|TEMP|TMP)$/i;
 /** 显式设置优先于安装时保存的登录 shell 环境，再回落到系统代理。 */
 export function cliEnv(source: NodeJS.ProcessEnv = process.env, defaults = systemProxyEnv(), platform = process.platform): NodeJS.ProcessEnv {
-  const captured = capturedCLIEnv(source);
+  const windows = platform === "win32";
+  const captured = capturedCLIEnv(source, windows);
   const kept = Object.fromEntries(Object.entries(source).filter(([key]) => KEEP_ENV.test(key) || platform === "win32" && (WINDOWS_ENV.test(key) || /^path$/i.test(key))));
-  const codexHome = (platform === "win32" ? windowsEnvValue(source, "CODEX_HOME") : source.CODEX_HOME) ?? captured.CODEX_HOME;
-  return { ...kept, ...cliProxyEnv(source, captured, defaults),
+  const codexHome = windows ? windowsEnvValue(source, "CODEX_HOME") ?? windowsEnvValue(captured, "CODEX_HOME")
+    : source.CODEX_HOME ?? captured.CODEX_HOME;
+  return { ...kept, ...cliProxyEnv(source, captured, defaults, windows),
     ...(codexHome === undefined ? {} : { CODEX_HOME: codexHome }), CI: "1" };
 }
 export function startCLI(ctx: BackendContext, command: "claude" | "codex", args: string[], detached = false) {

@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { isIP } from "node:net";
+import { windowsEnvKey, windowsEnvValue, windowsSystemPath } from "../windows-env.ts";
 
 type SystemProxy = {
   http?: string;
@@ -7,6 +8,7 @@ type SystemProxy = {
   socks?: string;
   pac?: boolean;
   bypassLocal?: boolean;
+  platform?: "win32";
   exceptions: string[];
 };
 
@@ -42,9 +44,9 @@ export function parseWindowsProxy(output: string): SystemProxy {
     const field = /^\s*(ProxyEnable|ProxyServer|ProxyOverride)\s+REG_\w+\s+(.*?)\s*$/i.exec(line);
     if (field) fields.set(field[1]!.toLowerCase(), field[2]!);
   }
-  const exceptions = (fields.get("proxyoverride") ?? "").split(";").map(rule => rule.trim().toLowerCase()).filter(Boolean);
-  const bypass = { exceptions, bypassLocal: exceptions.includes("<local>") };
-  if (Number(fields.get("proxyenable")) !== 1) return bypass;
+  if (Number(fields.get("proxyenable")) !== 1) return { platform: "win32", exceptions: [] };
+  const rules = (fields.get("proxyoverride") ?? "").split(";").map(rule => rule.trim().toLowerCase()).filter(Boolean);
+  const bypass = { platform: "win32", exceptions: rules.filter(rule => rule !== "<local>"), bypassLocal: rules.includes("<local>") } as const;
   const server = fields.get("proxyserver") ?? "";
   const address = (value: string) => {
     const entry = value.trim();
@@ -65,16 +67,17 @@ export function parseWindowsProxy(output: string): SystemProxy {
 }
 
 const INTERNET_SETTINGS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-const SYSTEM_PROXY_OPTIONS = { encoding: "utf8", timeout: 1000 } as const;
+const SYSTEM_PROXY_OPTIONS = { encoding: "utf8", timeout: 1000, windowsHide: true } as const;
 const SYSTEM_PROXY_TTL_MS = 30_000;
 export function systemProxyReader(
   platform = process.platform,
   sync = (command: string, args: readonly string[]) => spawnSync(command, args, SYSTEM_PROXY_OPTIONS),
   refresh = (command: string, args: readonly string[], done: (error: Error | null, stdout: string) => void) =>
     execFile(command, args, SYSTEM_PROXY_OPTIONS, done),
+  env = process.env,
 ) {
   const [command, args, parse] = platform === "win32"
-    ? ["reg.exe", ["query", INTERNET_SETTINGS], parseWindowsProxy] as const
+    ? [windowsSystemPath("reg.exe", env), ["query", INTERNET_SETTINGS], parseWindowsProxy] as const
     : ["/usr/sbin/scutil", ["--proxy"], parseScutilProxy] as const;
   let cached: { until: number; value: SystemProxy } | undefined;
   let refreshing = false;
@@ -91,7 +94,7 @@ export function systemProxyReader(
       }
       return value;
     }
-    let value: SystemProxy = { exceptions: [] };
+    let value: SystemProxy = platform === "win32" ? { platform, exceptions: [] } : { exceptions: [] };
     try {
       const result = sync(command, args);
       if (result.status === 0) value = parse(result.stdout);
@@ -109,9 +112,12 @@ const aliases = {
   no: ["no_proxy", "NO_PROXY"],
 } as const;
 
-export function capturedCLIEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+const settingValue = (env: NodeJS.ProcessEnv, key: string, windows: boolean) =>
+  windows ? windowsEnvValue(env, key) : env[key];
+
+export function capturedCLIEnv(source: NodeJS.ProcessEnv, windows = false): NodeJS.ProcessEnv {
   try {
-    const parsed: unknown = JSON.parse(source.TACIT_CLI_ENV ?? "{}");
+    const parsed: unknown = JSON.parse(settingValue(source, "TACIT_CLI_ENV", windows) ?? "{}");
     if (parsed && typeof parsed === "object") {
       return Object.fromEntries(Object.entries(parsed).filter(([, value]) => typeof value === "string"));
     }
@@ -120,11 +126,13 @@ export function capturedCLIEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 function proxySetting(layers: NodeJS.ProcessEnv[], keys: readonly string[],
-  supports = (_value: string) => true): [string, string] | undefined {
+  windows: boolean, supports = (_value: string) => true): [string, string] | undefined {
   for (const layer of layers) {
     for (const key of keys) {
-      const value = layer[key]?.trim();
-      if (value && supports(value)) return [key, value];
+      const envKey = windows ? windowsEnvKey(layer, key) : key;
+      if (envKey === undefined) continue;
+      const value = layer[envKey]?.trim();
+      if (value && supports(value)) return [keys.includes(envKey) ? envKey : key, value];
     }
   }
 }
@@ -143,17 +151,25 @@ export function systemProxyEnv(system = readSystemProxy()): Record<string, strin
   };
 }
 
-export function cliProxyEnv(source: NodeJS.ProcessEnv, captured: NodeJS.ProcessEnv, defaults: Record<string, string>): Record<string, string> {
+export function cliProxyEnv(source: NodeJS.ProcessEnv, captured: NodeJS.ProcessEnv, defaults: Record<string, string>,
+  windows = false): Record<string, string> {
   const layers = [source, captured, defaults];
-  const all = proxySetting(layers, aliases.all);
-  const http = proxySetting(layers, [...aliases.http, ...aliases.all]);
-  const https = proxySetting(layers, [...aliases.https, ...aliases.all]);
-  const no = bypassList(...layers.flatMap(layer => aliases.no.map(key => layer[key]))).join(",");
+  const all = proxySetting(layers, aliases.all, windows);
+  const http = proxySetting(layers, [...aliases.http, ...aliases.all], windows);
+  const https = proxySetting(layers, [...aliases.https, ...aliases.all], windows);
+  const userLayers = [source, captured];
+  // Both CLI clients share one NO_PROXY across protocols. Windows registry exceptions
+  // must not silently bypass a proxy supplied in the environment for either protocol.
+  const userProxy = windows && proxySetting(userLayers, [...aliases.http, ...aliases.https, ...aliases.all], windows);
+  const defaultBypass = bypassList(...aliases.no.map(key => defaults[key]))
+    .filter(rule => !userProxy || DIRECT.includes(rule));
+  const no = bypassList(...userLayers.flatMap(layer => aliases.no.map(key => settingValue(layer, key, windows))), ...defaultBypass)
+    .filter(rule => !windows || rule.toLowerCase() !== "<local>").join(",");
   // 大小写视为同一个设置。高层的 ALL_PROXY 也能覆盖低层的 HTTP(S)_PROXY。
   return {
     ...Object.fromEntries([all, http, https].filter(entry => entry !== undefined)),
     NO_PROXY: no,
-    ...(source.no_proxy !== undefined || captured.no_proxy !== undefined ? { no_proxy: no } : {}),
+    ...(!windows && (source.no_proxy !== undefined || captured.no_proxy !== undefined) ? { no_proxy: no } : {}),
   };
 }
 
@@ -202,20 +218,24 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
   const secure = target.protocol === "https:" || target.protocol === "wss:";
   if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return;
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
-  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return;
   const port = target.port || (secure ? "443" : "80");
   const ipv6 = isIP(host) === 6 ? ipNumber(host, 6) : 0n;
   const mapped = ipv6 >> 32n === 0xffffn
     ? [24n, 16n, 8n, 0n].map(shift => Number((ipv6 >> shift) & 255n)).join(".")
     : undefined;
-  const defaults = systemProxyEnv(system);
-  const layers = [source, capturedCLIEnv(source), defaults];
-  if (bypassList(...layers.flatMap(layer => aliases.no.map(key => layer[key])))
+  const windows = system.platform === "win32";
+  const userLayers = [source, capturedCLIEnv(source, windows)];
+  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
+  // Bun's HTTP and WebSocket transports only accept HTTP(S) proxies.
+  const supports = (value: string) => /^https?:\/\//i.test(value) && URL.canParse(value);
+  const userProxy = proxySetting(userLayers, keys, windows, supports)?.[1];
+  const useSystemRules = !windows || !userProxy;
+  if (useSystemRules && system.bypassLocal && !host.includes(".") && !isIP(host)) return;
+  if (bypassList(...userLayers.flatMap(layer => aliases.no.map(key => settingValue(layer, key, windows))),
+    ...DIRECT, ...(useSystemRules ? system.exceptions : []))
     .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return;
 
-  // Bun 的 HTTP 和 WebSocket 代理只接受 HTTP(S) 地址。
-  return proxySetting(layers, [...aliases[secure ? "https" : "http"], ...aliases.all],
-    value => /^https?:\/\//i.test(value) && URL.canParse(value))?.[1];
+  return userProxy ?? proxySetting([systemProxyEnv(system)], keys, windows, supports)?.[1];
 }
 
 export function proxiedFetch(input: string | URL | Request, init?: RequestInit,
