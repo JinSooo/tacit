@@ -87,6 +87,8 @@ test("草稿排除各类噪声和私密原文及修正，时间骨架仅供展�
       fixture({ source: "mac.screen", kind: "span", t_start: at(360), t_end: at(380) }),
       fixture({ source: "mac.browser", source_ref: "browser:fixture", kind: "span", t_start: at(400), t_end: at(420) }),
       fixture({ source: "mac.app", kind: "span", t_start: at(440), t_end: at(460) }),
+      fixture({ source: "windows.screen", kind: "span", t_start: at(460), t_end: at(462) }),
+      fixture({ source: "windows.browser", source_ref: "Chrome:Default:1", kind: "span", t_start: at(463), t_end: at(465) }),
       session(480, "eval#a", "[我] 假评测正文。", "accuracy-eval"),
       session(540, "release#a", "[我] [tacit-tool-session:release-check]"),
       session(600, "automated#a", "[我] Automation: 合成任务\nAutomation ID: fixture\n\n[AI] 自动输出。"),

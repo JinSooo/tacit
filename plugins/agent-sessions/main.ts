@@ -1,5 +1,6 @@
 import { cliLanguage, cliText } from "../../hub/src/agent-cli/locale.ts";
 import type { Lang } from "../../hub/src/i18n/language.ts";
+import { repositoryPath, windowsPathContains } from "../../hub/src/repo-identity.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,13 +27,13 @@ interface Bucket { part: number; messages: Message[] }
 interface Session { provider: string; id: string; cwd: string | null; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
 interface FileProgress { offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null; skipped?: true; skipVersion?: number }
 export interface State { version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress }; sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress } }
-export interface Options extends SessionDirectories { device: string; lang?: Lang; now?: number; since?: number; state?: State; excludeDirs?: string[]; onRecord?: (record: RecordV1) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
+export interface Options extends SessionDirectories { device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number; since?: number; state?: State; excludeDirs?: string[]; onRecord?: (record: RecordV1) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
 
-function repoRoot(cwd: string | null): string | null {
-  if (!cwd || !path.isAbsolute(cwd)) return null;
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) return null;
+function repoRoot(cwd: string | null, paths: typeof path, exists: (file: string) => boolean): string | null {
+  if (!cwd || !paths.isAbsolute(cwd)) return null;
+  for (let dir = cwd; ; dir = paths.dirname(dir)) {
+    if (exists(paths.join(dir, ".git"))) return dir;
+    if (paths.dirname(dir) === dir) return null;
   }
 }
 function shorten(text: string, length: number): string {
@@ -46,7 +47,11 @@ function shorten(text: string, length: number): string {
 
 async function emitBucket(options: Options, session: Session, hour: string, bucket: Bucket, messages: Iterable<Message>) {
   const { id: app, label: name, source } = adaptersByCheckpointKey.get(session.provider)!.tool;
-  const repo = repoRoot(session.cwd);
+  const windows = (options.platform ?? process.platform) === "win32";
+  const paths = windows ? path.win32 : path;
+  const cwd = session.cwd && windows && /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(session.cwd)
+    ? repositoryPath(session.cwd, "win32") : session.cwd;
+  const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
   const ref = `${session.id}#${new Date(Number(hour)).toISOString()}`;
   let body = "", firstUser: string | undefined, start = 0, end = 0;
   const flush = async () => {
@@ -55,7 +60,7 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
       id: ulid(), schema: 1, device: options.device, source,
       source_ref: part === 1 ? ref : `${ref}#${part}`,
       kind: "span", t_start: toLocalIso(start), t_end: toLocalIso(end),
-      context: { app, cwd: session.cwd, repo }, title: clampTitle(`${name} · ${path.basename(repo ?? session.cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
+      context: { app, cwd, repo }, title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
       body, capture: { method: "file" }, sensitivity: "normal",
     };
     if (!validateRecord(record).ok) throw new Error("记录不符合契约");
@@ -229,8 +234,10 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   }
   // 提炼层自己调用 claude/codex 时在 distill-work 里运行；这些会话不是用户的活动，绝不能采回 History（否则会自己记录自己）。
   const excluded = (options.excludeDirs ?? [path.join(dataDirOf(), "distill-work")])
-    .flatMap(dir => { const all = [path.resolve(dir)]; try { all.push(fs.realpathSync(dir)); } catch {} return all; });
-  const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => cwd === dir || cwd.startsWith(dir + path.sep));
+    .flatMap(dir => { const all = [repositoryPath(dir, options.platform)]; try { all.push(fs.realpathSync(dir)); } catch {} return all; });
+  const windows = (options.platform ?? process.platform) === "win32";
+  const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
+    ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
   const isClosed = (hour: string, session: Session, id: number) => now > Number(hour) + HOUR + 10 * 60_000
     || now - session.mtime >= QUIET || now - (getBuffer().size(id).first ?? now) >= BATCH;
   // 活动桶要随 checkpoint 保留。超限时在发送任何记录前结束本轮，

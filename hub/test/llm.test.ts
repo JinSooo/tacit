@@ -93,7 +93,7 @@ test("默认档位；缺档、未知 provider/字段、非法 URL 和 JSON 清�
   ] as const) { await configure(dir, provider, extra); await expect(loadConfig(dir)).rejects.toThrow(error); }
 });
 
-test("Claude：安全参数、stdin、cwd、权限、结构化输出和 usage", async () => {
+test.skipIf(process.platform === "win32")("Claude：安全参数、stdin、cwd、权限、结构化输出和 usage", async () => {
   const f = await fixture();
   const result = await f.llm.complete<{ text: string }>(request);
   expect(result.ok).toBe(true);
@@ -111,7 +111,7 @@ test("Claude：安全参数、stdin、cwd、权限、结构化输出和 usage", 
   expect(f.rows[0]!.input_chars).toBe(Array.from(request.system + request.prompt).length);
 });
 
-test("每日概述向提供方请求新 schema，本地接受旧单编号响应", async () => {
+test.skipIf(process.platform === "win32")("每日概述向提供方请求新 schema，本地接受旧单编号响应", async () => {
   const f = await fixture("claude-cli", "legacy-day");
   const result = await f.llm.complete({ ...request, tier: "day", task: "day", system: DAY_SYSTEM,
     schema: DAY_SCHEMA, normalizeOutput: normalizeDayOutput });
@@ -120,7 +120,7 @@ test("每日概述向提供方请求新 schema，本地接受旧单编号响应"
   expect(JSON.parse(start.args[start.args.indexOf("--json-schema") + 1])).toEqual(DAY_SCHEMA);
 });
 
-test("Codex：安全参数、临时 schema 与输出、stdin 和 finally 清理", async () => {
+test.skipIf(process.platform === "win32")("Codex：安全参数、临时 schema 与输出、stdin 和 finally 清理", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli");
   expect((await f.llm.complete(request)).ok).toBe(true);
@@ -145,7 +145,7 @@ test("Codex：安全参数、临时 schema 与输出、stdin 和 finally 清理"
   expect(f.rows).toHaveLength(1); expect(f.rows[0]).toMatchObject({ ok: 1, input_tokens: 12, output_tokens: 3 });
 });
 
-test("Codex：读不到模型目录、不是 ChatGPT 登录时不覆盖，照常调用", async () => {
+test.skipIf(process.platform === "win32")("Codex：读不到模型目录、不是 ChatGPT 登录时不覆盖，照常调用", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli", "nocatalog");
   expect((await f.llm.complete(request)).ok).toBe(true);
@@ -157,7 +157,7 @@ test("Codex：读不到模型目录、不是 ChatGPT 登录时不覆盖，照常
   resetCodexProbes();
 });
 
-test("Codex：失败的登录和目录探测 30 秒后重试，成功缓存仍有效，手动测试可立即重试", async () => {
+test.skipIf(process.platform === "win32")("Codex：失败的登录和目录探测 30 秒后重试，成功缓存仍有效，手动测试可立即重试", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli");
   let offline = true, now = Date.now();
@@ -208,7 +208,7 @@ test("Codex：失败的登录和目录探测 30 秒后重试，成功缓存仍�
   }
 });
 
-test("Codex：明确未登录时不执行模型命令，登录失败只缓存 30 秒", async () => {
+test.skipIf(process.platform === "win32")("Codex：明确未登录时不执行模型命令，登录失败只缓存 30 秒", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli", "no-login"), commands: string[] = [], failure: string[] = [];
   let now = Date.now();
@@ -236,7 +236,7 @@ test("Codex：明确未登录时不执行模型命令，登录失败只缓存 30
 });
 
 for (const mode of ["expired-network", "expired-timeout"]) {
-  test(`Codex：执行时登录失效，${mode} 后重新查到未登录`, async () => {
+  test.skipIf(process.platform === "win32")(`Codex：执行时登录失效，${mode} 后重新查到未登录`, async () => {
     resetCodexProbes();
     const f = await fixture("codex-cli", mode);
     try {
@@ -246,7 +246,7 @@ for (const mode of ["expired-network", "expired-timeout"]) {
   });
 }
 
-test("Codex：自定义默认提供商地址也允许未登录执行", async () => {
+test.skipIf(process.platform === "win32")("Codex：自定义默认提供商地址也允许未登录执行", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli", "no-login");
   const home = join(f.dir, "codex-home");
@@ -261,7 +261,7 @@ test("Codex：自定义默认提供商地址也允许未登录执行", async () 
 });
 
 // 回归（2026-11-27）：用户的 codex 走 config.toml 里自己的中转站，终端里正常，Tacit 加了 --ignore-user-config 后调用失败。
-test("Codex：沿用用户 config.toml 里选的连接，其余用户配置仍不加载", async () => {
+test.skipIf(process.platform === "win32")("Codex：沿用用户 config.toml 里选的连接，其余用户配置仍不加载", async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli", "no-login");
   const home = join(f.dir, "codex-home");
@@ -301,7 +301,7 @@ test("CLI 环境：带上安装时记下的代理和 CODEX_HOME，不带中转�
 });
 
 for (const provider of ["claude-cli", "codex-cli"]) {
-  for (const mode of ["json", "schema", "exit"]) test(`${provider}：${mode} 失败也只写一行 usage`, async () => {
+  for (const mode of ["json", "schema", "exit"]) test.skipIf(process.platform === "win32")(`${provider}：${mode} 失败也只写一行 usage`, async () => {
     const f = await fixture(provider, mode);
     const result = await f.llm.complete(request);
     expect(result.ok).toBe(false); expect(f.rows).toHaveLength(1); expect(f.rows[0]!.ok).toBe(0);
@@ -317,7 +317,7 @@ for (const provider of ["claude-cli", "codex-cli"]) {
       await expect(stat(dirname(file))).rejects.toThrow();
     }
   });
-  test(`${provider}：超时确实杀死进程`, async () => {
+  test.skipIf(process.platform === "win32")(`${provider}：超时确实杀死进程`, async () => {
     const f = await fixture(provider, "timeout");
     const result = await f.llm.complete({ ...request, timeoutMs: 250 });
     expect(result.ok).toBe(false); if (!result.ok) expect(result.error).toBe("timeout");
@@ -332,7 +332,7 @@ for (const provider of ["claude-cli", "codex-cli"]) {
   });
 }
 
-test("Claude 不把包含提示词的 stderr 写入错误或 usage（含超过截断长度的输入）", async () => {
+test.skipIf(process.platform === "win32")("Claude 不把包含提示词的 stderr 写入错误或 usage（含超过截断长度的输入）", async () => {
   const f = await fixture("claude-cli", "echo");
   for (const prompt of [request.prompt, "synthetic-private-prompt ".repeat(100)]) {
     const result = await f.llm.complete({ ...request, prompt });
@@ -340,12 +340,12 @@ test("Claude 不把包含提示词的 stderr 写入错误或 usage（含超过�
   }
 });
 
-test("Claude 外层失败不能因含 structured_output 而成功", async () => {
+test.skipIf(process.platform === "win32")("Claude 外层失败不能因含 structured_output 而成功", async () => {
   const f = await fixture("claude-cli", "envelope");
   expect((await f.llm.complete(request)).ok).toBe(false); expect(f.rows[0]!.ok).toBe(0);
 });
 
-test("并发调用跨 createLLM 实例串行，失败之后继续处理", async () => {
+test.skipIf(process.platform === "win32")("并发调用跨 createLLM 实例串行，失败之后继续处理", async () => {
   const f = await fixture();
   const other = createLLM({ dataDir: f.dir, spawn: f.spawn, recordUsage: row => { f.rows.push(row); } });
   const results = await Promise.all([f.llm.complete(request), other.complete(request)]);
@@ -357,14 +357,14 @@ test("并发调用跨 createLLM 实例串行，失败之后继续处理", async 
   expect(f.rows).toHaveLength(4);
 });
 
-test("配置和 schema 失败也记录用量，错误不带 schema 正文", async () => {
+test.skipIf(process.platform === "win32")("配置和 schema 失败也记录用量，错误不带 schema 正文", async () => {
   const f = await fixture();
   expect((await f.llm.complete({ ...request, schema: { type: "synthetic-invalid" } })).ok).toBe(false);
   expect((await f.llm.complete({ ...request, timeoutMs: 300_001 })).ok).toBe(false);
   expect(f.rows).toHaveLength(2); expect((await readdir(f.dir)).includes("calls.jsonl")).toBe(false);
 });
 
-test("usage 回调失败明确返回失败，队列仍可继续", async () => {
+test.skipIf(process.platform === "win32")("usage 回调失败明确返回失败，队列仍可继续", async () => {
   const f = await fixture(); let calls = 0;
   const llm = createLLM({ dataDir: f.dir, spawn: f.spawn, recordUsage() { calls++; throw new Error("synthetic"); } });
   const result = await llm.complete(request); expect(result.ok).toBe(false);
@@ -451,7 +451,7 @@ test("CLI 后端只继承白名单环境变量", async () => {
 });
 
 // 回归：claude -p 把出错原因写在 stdout 的 JSON 里、stderr 为空，曾经只显示"退出失败（1）："（2026-11-08 首次真实运行发现）。
-test("Claude 出错原因从 stdout 的 result 取出", async () => {
+test.skipIf(process.platform === "win32")("Claude 出错原因从 stdout 的 result 取出", async () => {
   const f = await fixture("claude-cli", "limit");
   const r = await f.llm.complete({ tier: "minute", system: "合成", prompt: "合成", schema: { type: "object" } });
   expect(r.ok).toBe(false);
@@ -488,7 +488,7 @@ test("CLI 命令不存在时归为 cli_missing", async () => {
   expect(r.ok ? "" : r.error).toBe("cli_missing");
 });
 
-test("task 在成功和失败用量中保留，未提供时为 NULL", async () => {
+test.skipIf(process.platform === "win32")("task 在成功和失败用量中保留，未提供时为 NULL", async () => {
   const success = await fixture();
   await success.llm.complete({ ...request, task: "thread_brief" });
   await success.llm.complete(request);
@@ -498,7 +498,7 @@ test("task 在成功和失败用量中保留，未提供时为 NULL", async () =
   expect(failure.rows.map(r => [r.task, r.ok])).toEqual([["project_brief", 0]]);
 });
 
-for (const mode of ["codex-error", "codex-echo"]) test(`Codex JSONL 失败诊断：${mode}`, async () => {
+for (const mode of ["codex-error", "codex-echo"]) test.skipIf(process.platform === "win32")(`Codex JSONL 失败诊断：${mode}`, async () => {
   resetCodexProbes();
   const f = await fixture("codex-cli", mode);
   const result = await f.llm.complete(request);

@@ -4,7 +4,7 @@ import type { RecordV1 } from "../../../packages/record/index.ts";
 import { ulid } from "../../../packages/record/index.ts";
 import type { HubDB } from "../db.ts";
 import { DistillStore, type Frame } from "./store.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES } from "../record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SCREEN_SOURCES } from "../record-sources.ts";
 
 const gap = 10 * 60_000, maxDuration = 2 * 60 * 60_000;
 /** aliases：同一微信聊天被识字读成的几种名字按一种分组。 */
@@ -23,7 +23,7 @@ export function frameKey(record: RecordV1, aliases?: ChatAliases): string {
     // Electron 内部 app://-/index.html 不是网页身份；同域网站的不同页面也必须分开。
     if (url.protocol === "https:" || url.protocol === "http:") return `url:${url.href}`;
   } catch { /* 无效 URL 按窗口分组。 */ } }
-  if (record.source === "mac.screen") {
+  if (SCREEN_SOURCES.has(record.source)) {
     const window = c?.window?.trim();
     if (window && !/^(?:wait|chatgpt|claude|codex|new chat|新对话|新建对话|无标题)$/i.test(window)) return `window:${c?.app ?? record.source}:${window}`;
     // 无法辨认会话的泛标题不强行合并；归属阶段仍能根据正文找回相关事项。
