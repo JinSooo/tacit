@@ -121,7 +121,7 @@ export default function App() {
       }} />
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
-      {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={setDetailed}
+      {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
         lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
       {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
         query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} />}
