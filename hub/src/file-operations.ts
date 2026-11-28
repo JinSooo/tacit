@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, lstatSync, openSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const delay = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
@@ -24,6 +25,23 @@ export function syncDirectory(path: string, platform = process.platform, fs = { 
 export const replaceFile = (from: string, to: string) => retryFileOperation(() => renameSync(from, to));
 export const removeFile = (path: string, options?: Parameters<typeof rmSync>[1]) => retryFileOperation(() => rmSync(path, options));
 export const unlinkFile = (path: string) => retryFileOperation(() => unlinkSync(path));
+
+/**
+ * Verify on Windows that `child` is a direct, non-symlink/non-reparse-point child of `parent`
+ * (used where Unix relies on O_NOFOLLOW and POSIX permission bits).
+ */
+export function isSafeWindowsChild(parent: string, child: string): boolean {
+  try {
+    const parentStat = lstatSync(parent);
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) return false;
+    const childStat = lstatSync(child);
+    if (childStat.isSymbolicLink()) return false;
+    const expected = join(realpathSync.native(parent), basename(child));
+    return realpathSync.native(child).toLowerCase() === expected.toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 /** Publish a complete file without overwriting one created by another process. */
 export function publishPrivateFile(path: string, contents: Buffer | string): boolean {
