@@ -31,13 +31,16 @@ test("Windows upgrade migrates MCP registrations and removes backslash-path hook
   expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
     mcp_servers: { tacit: { command: bun, args: [cli, "mcp", "--tool", "codex"] } },
   });
+  // Windows 升级也要给 2026-11-27 新加的 project 补免确认规则，否则 Codex 每次查项目进展都要确认。
+  expect((Bun.TOML.parse(readFileSync(config, "utf8")) as any).mcp_servers.tacit.tools?.project?.approval_mode).toBe("approve");
   expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers).toEqual({
     tacit: { command: bun, args: [cli, "mcp", "--tool", "claude-desktop"] }, other: { command: "other" },
   });
   expect(upgrade()).toEqual([]);
 });
 
-test("已连接工具迁移固定路径并删掉旧的会话开始钩子：保留用户配置、权限选择，幂等且不新建连接", () => {
+// macOS 模式迁移：在 Windows 主机上 join() 会产出反斜杠路径，与 macOS 模式的 POSIX 判定混用，不是真实场景；Windows 由上一条用例覆盖。
+test.skipIf(process.platform === "win32")("已连接工具迁移固定路径并删掉旧的会话开始钩子：保留用户配置、权限选择，幂等且不新建连接", () => {
   const home = temp(), runtime = join(home, "Tacit runtime's"), bun = process.execPath, old = "/old/repo/hub/src/cli.ts";
   const mcp = (tool: string) => ({ command: "/old/bun", args: [old, "mcp", "--tool", tool], disabled: true });
   const hook = (tool: string) => ({ type: "command", command: `/old/bun ${old} hook session-start --tool ${tool}`, timeout: 5 });
