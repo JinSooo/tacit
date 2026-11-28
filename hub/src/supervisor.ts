@@ -1,5 +1,9 @@
-// 单容器/服务端运行入口的子进程守护：同时托管 serve 与 distill，转发退出信号并在异常退出时按退避重启。
-import { spawn as nodeSpawn } from "node:child_process";
+// 托管 serve 与 distill，通知子进程退出，并在异常退出时按退避重启。
+import { spawn as nodeSpawn, spawnSync } from "node:child_process";
+import { win32 } from "node:path";
+import type { Readable } from "node:stream";
+
+export const SUPERVISED_STDIN_ENV = "TACIT_SUPERVISED_STDIN";
 
 export interface SupervisedSpec {
   name: string;
@@ -25,6 +29,7 @@ export interface SignalTarget {
 export interface SupervisorOptions {
   specs: SupervisedSpec[];
   spawn?: (spec: SupervisedSpec) => SupervisedChild;
+  stdin?: Readable;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
   /** 子进程连续存活超过该时长后再崩溃，退避重置回初始值。 */
@@ -35,9 +40,39 @@ export interface SupervisorOptions {
   now?: () => number;
 }
 
-export function defaultSupervisorSpawn(spec: SupervisedSpec): SupervisedChild {
+/** Windows signals terminate immediately. Kill the entire tree if a child cannot shut itself down. */
+export function killWindowsTree(pid: number | undefined, run = spawnSync): boolean {
+  if (!pid) return false;
+  const root = process.env.SystemRoot;
+  const taskkill = root ? win32.join(root, "System32", "taskkill.exe") : "taskkill.exe";
+  return run(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", timeout: 2000, windowsHide: true }).status === 0;
+}
+
+export function watchStdin(input: Readable, shutdown: () => void): () => void {
+  const detach = () => {
+    input.off("end", ended);
+    input.off("close", ended);
+    input.off("error", ended);
+    input.pause();
+  };
+  const ended = () => { detach(); shutdown(); };
+  if (input.readableEnded || input.destroyed) ended();
+  else {
+    input.once("end", ended);
+    input.once("close", ended);
+    input.once("error", ended);
+    input.resume();
+  }
+  return detach;
+}
+
+export function defaultSupervisorSpawn(spec: SupervisedSpec, platform = process.platform, spawn = nodeSpawn): SupervisedChild {
   const [cmd, ...args] = spec.command;
-  const child = nodeSpawn(cmd!, args, { stdio: "inherit", env: process.env });
+  const windows = platform === "win32";
+  const child = spawn(cmd!, args, windows
+    ? { stdio: ["pipe", "inherit", "inherit"], windowsHide: true, env: { ...process.env, [SUPERVISED_STDIN_ENV]: "1" } }
+    : { stdio: "inherit", env: process.env });
+  child.stdin?.on("error", () => { /* Child may have already exited. */ });
   const exited = new Promise<SupervisedExit>(resolve => {
     let settled = false;
     const finish = (result: SupervisedExit) => {
@@ -51,7 +86,11 @@ export function defaultSupervisorSpawn(spec: SupervisedSpec): SupervisedChild {
   return {
     get pid() { return child.pid; },
     kill(signal: NodeJS.Signals = "SIGTERM") {
-      try { return child.kill(signal); } catch { return false; }
+      try {
+        if (windows && signal !== "SIGKILL" && child.stdin) { child.stdin.end(); return true; }
+        if (windows && killWindowsTree(child.pid)) return true;
+        return child.kill(signal);
+      } catch { return false; }
     },
     exited,
   };
@@ -81,10 +120,10 @@ export async function runSupervisor(options: SupervisorOptions): Promise<void> {
     sleepers.add(entry);
   });
 
-  const stopAll = (signal: NodeJS.Signals) => {
+  const stopAll = (signal: NodeJS.Signals, reason: string = signal) => {
     if (stopping) return;
     stopping = true;
-    log(`[run] 收到 ${signal}，正在通知子进程退出`);
+    log(`[run] ${reason}，正在通知子进程退出`);
     for (const sleeper of [...sleepers]) sleeper.wake();
     for (const child of running.values()) child.kill(signal);
     if (shutdownTimeoutMs > 0 && running.size > 0) {
@@ -98,10 +137,11 @@ export async function runSupervisor(options: SupervisorOptions): Promise<void> {
     }
   };
 
-  const onSigTerm = () => stopAll("SIGTERM");
-  const onSigInt = () => stopAll("SIGINT");
+  const onSigTerm = () => stopAll("SIGTERM", "收到 SIGTERM");
+  const onSigInt = () => stopAll("SIGINT", "收到 SIGINT");
   signalTarget.on("SIGTERM", onSigTerm);
   signalTarget.on("SIGINT", onSigInt);
+  const unwatch = options.stdin && watchStdin(options.stdin, () => stopAll("SIGTERM", "标准输入结束"));
 
   const supervise = async (spec: SupervisedSpec) => {
     let backoff = initialBackoffMs;
@@ -125,6 +165,7 @@ export async function runSupervisor(options: SupervisorOptions): Promise<void> {
   try {
     await Promise.all(options.specs.map(spec => supervise(spec)));
   } finally {
+    unwatch?.();
     clearTimeout(forceTimer);
     signalTarget.off("SIGTERM", onSigTerm);
     signalTarget.off("SIGINT", onSigInt);

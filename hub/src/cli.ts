@@ -1,12 +1,14 @@
 import { cliLanguage, cliText } from "./agent-cli/locale.ts";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { closeSync, constants, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { applyTimezone, dataDirOf, hubModeOf, timezoneStatus } from "./hub-json.ts";
 import { httpOrigin } from "./devices/http-origin.ts";
+import { SUPERVISED_STDIN_ENV, killWindowsTree, watchStdin } from "./supervisor.ts";
 import type { HubDB as Database } from "./db.ts";
 
 /** 错误消息可能夹带路径、凭据或记录正文。 */
@@ -32,6 +34,7 @@ const startupMessages = {
 type StartupCode = keyof typeof startupMessages;
 const errorCode = (error: unknown) => (error as { code?: unknown } | null)?.code;
 const startupFile = (dataDir: string) => join(dataDir, "hub-startup-error.json");
+const supervisedWindows = () => process.platform === "win32" && process.env[SUPERVISED_STDIN_ENV] === "1";
 
 function localStartupTime(): string {
   // 其他模块加载失败时也能写启动诊断。
@@ -70,7 +73,7 @@ function parseLocalStatusPort(args: string[]): number | undefined {
     }
     return port;
   }
-  throw new Error(cliText("用法：serve [--local-status-port <port>] | run [--local-status-port <port>]", "Usage: serve [--local-status-port <port>] | run [--local-status-port <port>]"));
+  throw new Error(cliText("用法：serve [--local-status-port <port>] | run [--local-status-port <port>] [--watch-stdin]", "Usage: serve [--local-status-port <port>] | run [--local-status-port <port>] [--watch-stdin]"));
 }
 
 async function serve(args: string[] = []): Promise<void> {
@@ -124,6 +127,7 @@ async function serve(args: string[] = []): Promise<void> {
     process.once("exit", cleanup);
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
+    if (supervisedWindows()) watchStdin(process.stdin, () => { void stop(); });
   } catch (error) {
     const code = errorCode(error);
     if (code === "db_key_missing" || code === "db_key_unreadable" || code === "db_migration_failed") failure = code;
@@ -146,7 +150,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "serve") return serve(argv.slice(1));
   if (command === "run") {
-    const localStatusPort = parseLocalStatusPort(argv.slice(1));
+    const args = argv.slice(1);
+    const watchIndex = args.indexOf("--watch-stdin");
+    if (watchIndex >= 0) args.splice(watchIndex, 1);
+    const localStatusPort = parseLocalStatusPort(args);
     const dataDir = dataDirOf();
     applyTimezone(process.env, dataDir);
     const [{ loadConfig }, { HubDB }, { runSupervisor }] = await Promise.all([
@@ -158,7 +165,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const entry = fileURLToPath(import.meta.url);
     const serveCmd = [process.execPath, entry, "serve", ...(localStatusPort !== undefined ? ["--local-status-port", String(localStatusPort)] : [])];
     const distillCmd = [process.execPath, entry, "distill"];
-    await runSupervisor({ specs: [{ name: "serve", command: serveCmd }, { name: "distill", command: distillCmd }] });
+    const specs = [{ name: "serve", command: serveCmd }];
+    if (process.platform !== "win32" || (await import("./setup.ts")).windowsDistillEnabled(dataDir)) {
+      specs.push({ name: "distill", command: distillCmd });
+    }
+    await runSupervisor({ specs, stdin: watchIndex >= 0 ? process.stdin : undefined });
     return;
   }
   if (command === "pair") {
@@ -447,9 +458,25 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     // 常驻整理进程的错误行（如 {"step":"day","category":…}）也带上时间，诊断信息才能按时间挑出来。
     if (!flags.includes("--once")) (await import("./log-stamp.ts")).stampConsole();
     const store = new DistillStore(db);
-    const llm = createLLM({ dataDir: config.dataDir, mode: config.mode, journal: new RuntimeLog(db), recordUsage: row => store.writeUsage({ ...row, input_tokens: row.input_tokens ?? undefined, output_tokens: row.output_tokens ?? undefined, error: row.error ?? undefined }) });
+    const children = new Set<ChildProcess>();
+    const controlled = supervisedWindows();
+    const llm = createLLM({
+      dataDir: config.dataDir, mode: config.mode, journal: new RuntimeLog(db),
+      recordUsage: row => store.writeUsage({ ...row, input_tokens: row.input_tokens ?? undefined, output_tokens: row.output_tokens ?? undefined, error: row.error ?? undefined }),
+      spawn: controlled ? (command, args, options) => {
+        const child = spawn(command, args, options);
+        children.add(child);
+        child.once("close", () => children.delete(child));
+        return child;
+      } : undefined,
+    });
+    const unwatch = controlled ? watchStdin(process.stdin, () => {
+      for (const child of children) if (!killWindowsTree(child.pid)) child.kill("SIGKILL");
+      db.close();
+      process.exit(0);
+    }) : undefined;
     try { await runDistill({ db, llm, once: flags.includes("--once"), backfill: flags.includes("--backfill"), range, dataDir: config.dataDir, mode: config.mode }); }
-    finally { db.close(); }
+    finally { unwatch?.(); db.close(); }
     return;
   }
   if (command !== "run-plugin") throw new Error(usage());
