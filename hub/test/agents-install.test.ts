@@ -441,6 +441,19 @@ test("Windows 为 Claude Code 和 Desktop 登记绝对路径，清理旧钩子�
   expect(read(desktop).mcpServers).toEqual({ unrelated: { command: "other" } });
 });
 
+test("Windows cannot connect Claude Desktop before its app-data directory exists", () => {
+  const ctx = setup();
+  const roaming = join(ctx.home, "Roaming");
+  const desktop = join(roaming, "Claude", "claude_desktop_config.json");
+  const env = { ...ctx.env, platform: "win32" as const, variables: { appdata: roaming }, appExists: undefined };
+  expect(agentStatus(env).find(tool => tool.id === "claude-desktop")).toMatchObject({ installed: false, connected: false });
+  expect(() => runAgents(["install", "--tool", "claude-desktop", "--yes"], env)).toThrow("这台 Windows 电脑上没找到 Claude Desktop");
+  expect(existsSync(roaming)).toBe(false);
+  mkdirSync(dirname(desktop), { recursive: true });
+  runAgents(["install", "--tool", "claude-desktop", "--yes"], env);
+  expect(agentStatus(env).find(tool => tool.id === "claude-desktop")).toMatchObject({ installed: true, connected: true });
+});
+
 test.skipIf(!Bun.which("codex"))("Codex CLI 将 Windows 命令和参数写成可还原的 TOML 字符串", () => {
   const command = Bun.which("codex")!;
   const ctx = setup(), file = join(ctx.home, ".codex", "config.toml");

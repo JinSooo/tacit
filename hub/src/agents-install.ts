@@ -1,6 +1,6 @@
 import { cliText } from "./agent-cli/locale.ts";
 import type { Lang } from "./i18n/language.ts";
-import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { agentBinDirectories } from "./agent-path.ts";
 import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
 import { decodeWindowsOutput } from "./llm/windows-output.ts";
 import { windowsEnvValue } from "./windows-env.ts";
+import { removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 
@@ -87,7 +88,7 @@ function findAgentExecutable(command: "claude" | "codex" | "agy", home: string, 
 function desktopInstalled(home: string, env: InstallEnvironment): boolean {
   if (!isWindows(env)) return appInstalled("Claude", home, env);
   const config = desktopConfig(home, env);
-  return !!config && (env.appExists ?? existsSync)(dirname(config));
+  return !!config && (env.appExists ?? (path => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true))(dirname(config));
 }
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
   !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
@@ -235,7 +236,7 @@ export function pruneConnectionBackups(file: string): number {
     .map(name => ({ name, path: resolve(dirname(file), name) }))
     .filter(item => lstatSync(item.path).isFile()).sort((a, b) => b.name.localeCompare(a.name));
   for (const item of backups) chmodSync(item.path, 0o600);
-  for (const item of backups.slice(1)) unlinkSync(item.path);
+  for (const item of backups.slice(1)) unlinkFile(item.path);
   return Math.max(0, backups.length - 1);
 }
 function backupConnection(file: string) {
@@ -253,9 +254,9 @@ export function saveConnectionPlan(plan: ReturnType<typeof hookFile>) {
   try {
     writeFileSync(temp, plan.after, { mode, flag: "wx" });
     chmodSync(temp, mode);
-    renameSync(temp, plan.file);
+    replaceFile(temp, plan.file);
     pruneConnectionBackups(plan.file);
-  } finally { if (existsSync(temp)) unlinkSync(temp); }
+  } finally { removeFile(temp, { force: true }); }
 }
 
 // 配置可能包含其他服务的凭据，预览仅展示实际变动的行。
@@ -358,7 +359,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const tools: AgentTool[] = selected ? [selected] : ["claude-code", "codex"];
   if (!selected && action === "uninstall" && desktopFile && existsSync(desktopFile)) tools.push("claude-desktop");
   if (windows && tools.includes("claude-desktop") && !desktopFile) throw new Error(t("找不到 Windows 的 APPDATA，无法连接 Claude Desktop。", "Windows APPDATA is unavailable. Claude Desktop cannot be connected."));
-  if (!windows && action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Claude Desktop，安装后再连接。", "Claude Desktop was not found on this Mac. Install it before connecting."));
+  if (action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) {
+    throw new Error(t(`这台 ${windows ? "Windows 电脑" : "Mac "}上没找到 Claude Desktop，安装后再连接。`,
+      `Claude Desktop was not found on this ${windows ? "Windows PC" : "Mac"}. Install it before connecting.`));
+  }
   if (windows && selected === "antigravity") throw new Error(t("Windows 暂未提供 Antigravity 自动连接。", "Automatic Antigravity setup is unavailable on Windows."));
   if (!windows && !selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
   if (action === "install" && tools.includes("antigravity") && !antigravityInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Antigravity，安装后再连接。", "Antigravity was not found on this Mac. Install it before connecting."));
