@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
+import { ActivityRecords } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
@@ -15,12 +16,13 @@ interface Props {
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go }: Props) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
+  const [revision, setRevision] = useState(0);
   const ready = snapshot?.hub.state === "running";
   const load = useCallback(() => api.day(day), [day]);
-  const { data: diary, error } = useResource(day, load, 10_000, ready);
+  const { data: diary, error } = useResource(day + ":" + revision, load, 10_000, ready);
   const cutoff = diary?.detail?.cutoff;
   const polished = (diary?.detail?.items ?? []).filter(item => Array.isArray(item.record_ids));
   const ids = new Set(polished.map(item => item.id));
@@ -47,7 +49,18 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
         {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang}
           open={expanded?.day === day && expanded.id === item.id}
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
-          toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })} />)}
+          toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
+          {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
+            changed={() => { setRevision(n => n + 1); }}
+            taskHistory={() => {
+              if (!item.thread_id) return;
+              if (item.project_id && projects.some(project => project.id === item.project_id)) {
+                go({ page: "project", id: item.project_id, task: item.thread_id });
+              } else {
+                go({ page: "task", id: item.thread_id });
+              }
+            }} />}
+        </ActivityRow>)}
       </ol>}
       {ready && diary !== undefined && <footer className="timeline-footer">
         <span className={diary?.failed ? "attention" : ""}>
@@ -69,8 +82,8 @@ export function DelayedMessage({ text }: { text: string }) {
   return shown ? <p className="timeline-message" role="status">{text}</p> : null;
 }
 
-function ActivityRow({ item, draft, open, project, lang, toggle }: {
-  item: TimelineItem; draft: boolean; open: boolean; project?: string; lang: Lang; toggle: () => void;
+function ActivityRow({ item, draft, open, project, lang, toggle, children }: {
+  item: TimelineItem; draft: boolean; open: boolean; project?: string; lang: Lang; toggle: () => void; children: React.ReactNode;
 }) {
   const t = words(lang);
   const title = draft && item.title_kind === "conversation" ? t.conversation : item.title;
@@ -85,5 +98,6 @@ function ActivityRow({ item, draft, open, project, lang, toggle }: {
       </span>
       <CaretDownIcon className="activity-caret" size={14} aria-hidden />
     </button>
+    {children}
   </li>;
 }
