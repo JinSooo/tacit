@@ -119,7 +119,7 @@ export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platf
   if (backend === "keychain") return exportKeys();
   if (backend !== "dpapi") return exportSealedFileGuide(env);
   const dataDir = dataDirOf(env, platform);
-  const root = readDpapiRoot(dataDir, run);
+  const root = readDpapiRoot(dataDir, run, env);
   if (!root) throw new SecretError("dpapi_backup_required");
   try {
     const store = sealedFileStore({ dataDir }, root);
@@ -173,7 +173,7 @@ export function importDbKey(
     throw Object.assign(new Error("提供的数据库密钥无法打开现有 history.db，已中止导入"), { code: "db_key_mismatch" });
   }
   const store = options.store ?? (dpapi && hasDatabase
-    ? dpapiStoreForVerifiedDbRecovery(dataDir, options.runDpapi)
+    ? dpapiStoreForVerifiedDbRecovery(dataDir, options.runDpapi, env)
     : openSecretStore({ env, dataDir, platform, runDpapi: options.runDpapi }));
   const existing = store.read("db-key");
   if (existing !== null) {
