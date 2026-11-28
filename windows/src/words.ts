@@ -35,6 +35,7 @@ export function words(lang: Lang) {
     calendar: text("选择日期", "Choose date"),
     simple: text("简约", "Simple"),
     detailed: text("详细", "Detailed"),
+    detailedPlaceholder: text("详细视图还在准备中", "The detailed view is coming later"),
     allRecords: text("这一天的全部记录", "All records for this day"),
     empty: text("这一天还没有记录", "No records for this day"),
     noTimeline: text("这一天还没有整理好的活动", "No summarized activities for this day"),
