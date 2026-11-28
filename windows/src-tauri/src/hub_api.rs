@@ -122,8 +122,9 @@ pub(crate) async fn catch_up_today(
     let cutoff = response.body["detail"]["cutoff"]
         .as_str()
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-    let recent =
-        cutoff.is_some_and(|at| (Utc::now() - at).num_seconds() < INTERVAL.as_secs() as i64);
+    let recent = cutoff.is_some_and(|at| {
+        Utc::now().signed_duration_since(at).num_seconds() < INTERVAL.as_secs() as i64
+    });
     let has_drafts = response.body["drafts"]
         .as_array()
         .is_some_and(|items| !items.is_empty());
@@ -149,7 +150,7 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
     {
         // ShellExecute opens exactly this directory, including paths containing spaces.
         use std::os::windows::ffi::OsStrExt;
-        use std::ptr::null;
+        use std::ptr::{null, null_mut};
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
         let dir = state.paths.data_dir.join("logs");
@@ -157,7 +158,7 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
         let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
         let result = unsafe {
             ShellExecuteW(
-                null::<core::ffi::c_void>().cast_mut(),
+                null_mut(),
                 null(),
                 dir.as_ptr(),
                 null(),
@@ -174,5 +175,28 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
     {
         let _ = state;
         Err("cannot_open_logs".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_path;
+
+    #[test]
+    fn bridge_stays_below_versioned_api_root() {
+        assert!(valid_path("/v1/days/2026-01-14/segments/example%3Aid"));
+        for path in [
+            "/v1",
+            "/v1/",
+            "//localhost/v1/status",
+            "http://localhost/v1/status",
+            "/v1/../status",
+            "/v1/%2E./status",
+            "/v1/status?host=elsewhere",
+            "/v1/status#fragment",
+            "/v1/\\status",
+        ] {
+            assert!(!valid_path(path), "{path}");
+        }
     }
 }
