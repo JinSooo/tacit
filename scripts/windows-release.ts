@@ -31,10 +31,10 @@ export function checkVersions(requested: string, sources: VersionSources): strin
   return problems;
 }
 
-/** `tauri build` 的参数。只有显式要求端到端构建才带 test-update-base；正式构建绝不带。 */
+/** `tauri build` 的参数。只有显式要求端到端构建才带 test-update-base 和允许 http 更新源的配置；正式构建绝不带。 */
 export function tauriBuildArgs(options: { e2e: boolean }): string[] {
   return ["x", "tauri", "build", "--config", "src-tauri/windows/release.conf.json", "--bundles", "nsis",
-    ...(options.e2e ? ["--features", "test-update-base"] : [])];
+    ...(options.e2e ? ["--config", "src-tauri/windows/e2e.conf.json", "--features", "test-update-base"] : [])];
 }
 
 /** Tauri 更新器读的静态清单（官网 /windows-update.json）。 */

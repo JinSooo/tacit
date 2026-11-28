@@ -84,7 +84,14 @@ test("发版命令行：正式构建绝不带测试更新源", () => {
   expect(() => parseReleaseArgs(["0.1.0"])).toThrow("用法");
   expect(() => parseReleaseArgs(["0.1.0", "key", "--features"])).toThrow("不认识");
   expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("feature");
+  expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("e2e");
   expect(tauriBuildArgs({ e2e: true })).toContain("test-update-base");
+  expect(tauriBuildArgs({ e2e: true })).toContain("src-tauri/windows/e2e.conf.json");
+  // 允许 http 更新源只出现在端到端配置里，正式配置里没有。
+  for (const text of [read("windows/src-tauri/tauri.conf.json"), read("windows/src-tauri/windows/release.conf.json")]) {
+    expect(text).not.toContain("dangerousInsecureTransportProtocol");
+  }
+  expect(read("windows/src-tauri/windows/e2e.conf.json")).toContain("dangerousInsecureTransportProtocol");
   expect(read("windows/src-tauri/Cargo.toml")).toMatch(/\[features\]\n(?:#.*\n)*test-update-base = \[\]\n/);
   expect(read("windows/src-tauri/Cargo.toml")).not.toMatch(/^default\s*=/m);
 });
