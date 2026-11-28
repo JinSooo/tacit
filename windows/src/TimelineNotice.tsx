@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ArrowCircleUpIcon, CaretRightIcon, ListChecksIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, ListChecksIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "./api";
 import type { Pending, Project, StatusSnapshot } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
+import { UpdateNotice } from "./UpdateNotice";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -68,12 +69,7 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
       </div>
     </details>;
   }
-  if (update) {
-    return <div className="notice-line notice-unavailable">
-      <span className="update-notice"><ArrowCircleUpIcon size={16} aria-hidden />{t.update}</span>
-      <span className="muted mono-numbers">{update.version}</span>
-    </div>;
-  }
+  if (update) return <UpdateNotice key={update.version} version={update.version} lang={lang} />;
   return null;
 }
 
