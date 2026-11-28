@@ -37,8 +37,16 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
     use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::Registry::*;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows_sys::Win32::UI::Shell::ExtractIconExW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
 
@@ -80,6 +88,44 @@ mod windows {
         None
     }
 
+    fn running_app(exe: &str) -> Option<PathBuf> {
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut entry: PROCESSENTRY32W = zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = None;
+            let mut has_entry = Process32FirstW(snapshot, &mut entry);
+            while has_entry != 0 {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(exe) {
+                    let handle =
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+                    if !handle.is_null() {
+                        let mut path = [0u16; 1024];
+                        let mut len = path.len() as u32;
+                        let result =
+                            QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len);
+                        CloseHandle(handle);
+                        if result != 0 {
+                            found = Some(PathBuf::from(OsString::from_wide(&path[..len as usize])));
+                            break;
+                        }
+                    }
+                }
+                has_entry = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            found
+        }
+    }
+
     fn executable(exe: &str) -> Option<PathBuf> {
         if let Some(path) = registered_app(exe) {
             return Some(path);
@@ -100,7 +146,7 @@ mod windows {
             "code.exe" => r"Microsoft VS Code\Code.exe",
             "claude.exe" => r"Claude\Claude.exe",
             "antigravity.exe" => r"Antigravity\Antigravity.exe",
-            _ => return None,
+            _ => return running_app(exe),
         };
         ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
             .into_iter()
@@ -110,6 +156,7 @@ mod windows {
                 [root.join(relative), root.join("Programs").join(relative)]
             })
             .find(|path| path.is_file())
+            .or_else(|| running_app(exe))
     }
 
     fn extract(path: &Path) -> Option<String> {
@@ -170,8 +217,14 @@ mod windows {
                 return None;
             }
             let previous = SelectObject(dc, bitmap);
-            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), SIZE * SIZE * 4);
-            pixels.fill(0);
+            if previous.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            let bits = bits.cast::<u8>();
+            let len = SIZE * SIZE * 4;
+            bits.write_bytes(0, len);
             let dark = DrawIconEx(
                 dc,
                 0,
@@ -184,8 +237,8 @@ mod windows {
                 DI_NORMAL,
             );
             GdiFlush();
-            let black = pixels.to_vec();
-            pixels.fill(255);
+            let black = std::slice::from_raw_parts(bits, len).to_vec();
+            bits.write_bytes(255, len);
             let light = DrawIconEx(
                 dc,
                 0,
@@ -200,7 +253,10 @@ mod windows {
             GdiFlush();
             let mut rgba = Vec::with_capacity(black.len());
             if dark != 0 && light != 0 {
-                for (dark, light) in black.chunks_exact(4).zip(pixels.chunks_exact(4)) {
+                for (dark, light) in black
+                    .chunks_exact(4)
+                    .zip(std::slice::from_raw_parts(bits, len).chunks_exact(4))
+                {
                     let alpha = 255 - light[1].saturating_sub(dark[1]);
                     for channel in [dark[2], dark[1], dark[0]] {
                         rgba.push(
