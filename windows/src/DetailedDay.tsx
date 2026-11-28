@@ -178,13 +178,10 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
         <DayLanes records={deviceRecords} chapters={chapters} day={day} domain={domain} lang={lang} source={source} setSource={setSource}
           brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} />
         <div className="history-filters">
-          {devices.length > 1 && <select aria-label={t.device} value={visibleDevice ?? ""} onChange={event => {
-            setDevice(event.target.value || undefined);
+          <DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={next => {
+            setDevice(next);
             setSource(undefined);
-          }}>
-            <option value="">{t.allDevices}</option>
-            {devices.map(id => <option key={id}>{id}</option>)}
-          </select>}
+          }} />
           {blocks.length > 1 || brush ? <select aria-label={t.timeRange} value={brush?.join(",") ?? ""} onChange={event => {
             const [start, end] = event.target.value.split(",").map(Number);
             setBrush(start && end ? [start, end] : undefined);
@@ -299,4 +296,15 @@ function RecordInspector({ id, lang, close, deleted, reading, toggleReading }: {
       </div>
     </ConfirmDialog>}
   </aside>;
+}
+
+export function DeviceFilter({ lang, devices, value, change }: {
+  lang: Lang; devices: string[]; value?: string; change: (value?: string) => void;
+}) {
+  const t = words(lang);
+  if (devices.length < 2) return null;
+  return <select aria-label={t.device} value={value ?? ""} onChange={event => change(event.target.value || undefined)}>
+    <option value="">{t.allDevices}</option>
+    {devices.map(id => <option key={id}>{id}</option>)}
+  </select>;
 }
