@@ -1,8 +1,9 @@
 import { ModelError } from "./error-category.ts";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { cliEnv, parseJSON, run, tokens } from "./process.ts";
+import { cliEnv, parseJSON, run, startCLI, stopCLI, tokens } from "./process.ts";
+import { windowsEnvValue } from "./windows-command.ts";
 import type { BackendContext } from "./types.ts";
 
 // codex exec 默认给每次调用带上编程 Agent 的整套说明和工具（代码执行、多 Agent 协作、协作模式、技能清单），
@@ -46,11 +47,11 @@ function readCatalog(ctx: BackendContext): Promise<string | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (v: string | null) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
     let child;
-    try { child = ctx.spawn("codex", ["debug", "models"], { cwd: ctx.cwd, stdio: "pipe", env: cliEnv() }); }
+    try { child = startCLI(ctx, "codex", ["debug", "models"]); }
     catch { finish(null); return; }
-    timer = setTimeout(() => { child.kill("SIGKILL"); finish(null); }, 10_000);
+    timer = setTimeout(() => { stopCLI(ctx, child); finish(null); }, 10_000);
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => { out += c; if (out.length > 4 * 1024 * 1024) { child.kill("SIGKILL"); finish(null); } });
+    child.stdout.on("data", (c: string) => { out += c; if (out.length > 4 * 1024 * 1024) { stopCLI(ctx, child); finish(null); } });
     child.on("error", () => finish(null));
     child.on("close", code => finish(code === 0 ? trimCatalog(out) : null));
     child.stdin.end();
@@ -75,9 +76,9 @@ function readLogin(ctx: BackendContext): Promise<LoginStatus> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (v: LoginStatus) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
     let child;
-    try { child = ctx.spawn("codex", ["login", "status"], { cwd: ctx.cwd, stdio: "pipe", env: cliEnv() }); }
+    try { child = startCLI(ctx, "codex", ["login", "status"]); }
     catch { finish("other"); return; }
-    timer = setTimeout(() => { child.kill("SIGKILL"); finish("other"); }, 10_000);
+    timer = setTimeout(() => { stopCLI(ctx, child); finish("other"); }, 10_000);
     child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
     // CLI 可能写到 stdout 或 stderr。只取已知状态，其余内容不保留。
     const take = (c: string) => { out = (out + c).slice(-2000); };
@@ -128,10 +129,12 @@ function tomlValue(value: unknown): string | null {
 }
 
 /** 从用户的 config.toml 取出连接相关的设置；读不到或看不懂时返回空，照旧用 codex 默认连接。 */
-export async function connectionOverrides(env: NodeJS.ProcessEnv): Promise<{ args: string[]; custom: boolean }> {
-  const home = env.CODEX_HOME || join(env.HOME || homedir(), ".codex");
+export async function connectionOverrides(env: NodeJS.ProcessEnv, platform = process.platform): Promise<{ args: string[]; custom: boolean }> {
+  const pathJoin = platform === "win32" ? win32.join : join;
+  const userHome = platform === "win32" ? windowsEnvValue(env, "USERPROFILE") : env.HOME;
+  const home = env.CODEX_HOME || pathJoin(userHome || homedir(), ".codex");
   let config: Record<string, any>;
-  try { config = Bun.TOML.parse(await readFile(join(home, "config.toml"), "utf8")) as Record<string, any>; }
+  try { config = Bun.TOML.parse(await readFile(pathJoin(home, "config.toml"), "utf8")) as Record<string, any>; }
   catch { return { args: [], custom: false }; }
   const profile = typeof config.profile === "string" ? config.profiles?.[config.profile] : undefined;
   const pick = (key: string) => profile && Object.hasOwn(profile, key) ? profile[key] : config[key];
@@ -154,7 +157,8 @@ export async function connectionOverrides(env: NodeJS.ProcessEnv): Promise<{ arg
 export function resetCodexProbes() { catalog = null; login = null; }
 
 export async function codexCLI(ctx: BackendContext): Promise<unknown> {
-  const connection = await connectionOverrides(cliEnv());
+  const platform = ctx.platform ?? process.platform;
+  const connection = await connectionOverrides(cliEnv(ctx.env, undefined, platform), platform);
   const probe = connection.custom ? undefined : cachedLogin(ctx);
   const status = await probe?.result;
   if (status === "none") loginRequired(ctx);
