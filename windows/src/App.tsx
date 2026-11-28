@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { CaretLeftIcon, DotsThreeIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
-import type { Project, StatusSnapshot } from "./backendTypes";
+import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { detectLang } from "./i18n";
+import { ProjectPage } from "./ProjectPage";
+import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
+import { TaskPage } from "./TaskPage";
 import { Timeline } from "./Timeline";
 import { toDayKey } from "./dates";
 import { useResource } from "./useResource";
@@ -16,6 +18,9 @@ export default function App() {
   const status = useResource("status", api.status, 5_000);
   const [route, go] = useState<Route>({ page: "timeline" });
   const [day, setDay] = useState(toDayKey);
+  const [focus, setFocus] = useState<TimelineFocus>();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [taskOrigin, setTaskOrigin] = useState<Route>({ page: "timeline" });
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
   const [detailed, setDetailed] = usePreference("tacit.detailedTimeline", false);
@@ -89,6 +94,19 @@ export default function App() {
     }
   }
 
+  function openLocation(location: TimelineFocus) {
+    setDay(location.day);
+    setFocus(location);
+    setDetailed(Boolean(location.record));
+    go({ page: "timeline" });
+  }
+
+  function openTask(id: string, returnFocus?: TimelineFocus) {
+    setTaskOrigin(route);
+    if (returnFocus) setFocus(returnFocus);
+    go({ page: "task", id });
+  }
+
   function confirmRemove(project: Project) {
     setRemoveError(false);
     setProjectToRemove(project);
@@ -103,27 +121,14 @@ export default function App() {
       }} />
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
-      {route.page === "timeline" && <Timeline day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed}
-        lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
+      {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
+        lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
+      {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
+        query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} />}
       {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} update={setSnapshot} />}
-      {route.page === "project" && project && <div className="reading-column project-view">
-        <div className="project-heading">
-          <h1>{project.name}</h1>
-          <details className="project-menu">
-            <summary className="icon-button" aria-label={t.removeProject}><DotsThreeIcon size={20} aria-hidden /></summary>
-            <div className="context-menu"><button className="nav-row attention" onClick={event => {
-              event.currentTarget.closest("details")?.removeAttribute("open");
-              confirmRemove(project);
-            }}>{t.removeProject}</button></div>
-          </details>
-        </div>
-        {project.brief && <p className="overview">{project.brief}</p>}
-        {route.task && <p>{t.taskHistory}</p>}
-      </div>}
-      {route.page === "task" && <div className="reading-column project-view">
-        <button className="text-button" onClick={() => go({ page: "timeline" })}><CaretLeftIcon size={14} />{t.back}</button>
-        <h1>{t.taskHistory}</h1>
-      </div>}
+      {route.page === "project" && project && <ProjectPage key={project.id} project={project} lang={lang}
+        collapsed={collapsed} remove={confirmRemove} openTask={openTask} />}
+      {route.page === "task" && <TaskPage key={route.id} id={route.id} lang={lang} back={() => go(taskOrigin)} />}
     </main>
     {projectToRemove && <ConfirmDialog title={t.removeProject} close={() => { if (!isRemoving) setProjectToRemove(undefined); }}>
       <p><strong>{projectToRemove.name}</strong></p>
