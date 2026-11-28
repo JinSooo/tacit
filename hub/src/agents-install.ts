@@ -120,6 +120,17 @@ export function sessionStartCommandPaths(command: unknown, tool: string): string
     && tokens.slice(2).join("\n") === `hook\nsession-start\n--tool\n${tool}` ? tokens : null;
 }
 
+/** Recognize a retired Tacit hook across install, uninstall and upgrade. */
+export function isLegacySessionStartHook(hook: unknown, windows: boolean): boolean {
+  if (!object(hook) || typeof hook.command !== "string") return false;
+  if (windows) {
+    const match = /^\s*(?:"[^"]+"|'[^']+'|[^\s"';&|<>]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))\s+hook\s+session-start(?:\s|$)/.exec(hook.command);
+    if (match && isTacitCLIPath((match[1] ?? match[2] ?? match[3])!, true)) return true;
+  }
+  const tokens = words(hook.command);
+  return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
+}
+
 function jsonFile(file: string, lang: Lang) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   let data: unknown;
@@ -205,17 +216,7 @@ function hookFile(file: string, lang: Lang = "zh", windows = false) {
   let data: Json;
   try { data = existed ? JSON.parse(before) : {}; } catch { throw new AgentConfigError(cliText("配置文件不是合法 JSON，未写入配置。", "The configuration contains invalid JSON and was not saved.", lang), "agent_config_invalid_json"); }
   if (!object(data) || data.hooks !== undefined && !object(data.hooks) || data.hooks?.SessionStart !== undefined && !Array.isArray(data.hooks.SessionStart)) throw new AgentConfigError(cliText("配置文件结构无效，未写入配置。", "The configuration has an invalid structure and was not saved.", lang), "agent_config_invalid_schema");
-  // 按 shell 规则拆开再比，加没加引号都认得（2026-11-19：升级迁移写的全引号命令曾被当成没连接）。
-  const ours = (hook: any) => {
-    if (!object(hook) || typeof hook.command !== "string") return false;
-    const tokens = words(hook.command);
-    if (windows) {
-      const match = /^\s*(?:"[^"]+"|'[^']+'|[^\s"';&|<>]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))\s+hook\s+session-start(?:\s|$)/.exec(hook.command);
-      if (match && isTacitCLIPath((match[1] ?? match[2] ?? match[3])!, true)) return true;
-    }
-    // 任何一份 Tacit 的旧钩子都删：这个功能已经撤下，留着只会在会话开始时空跑一次。
-    return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
-  };
+  const ours = (hook: unknown) => isLegacySessionStartHook(hook, windows);
   if (!(data.hooks?.SessionStart ?? []).some((row: any) => object(row) && Array.isArray(row.hooks) && row.hooks.some(ours))) return { file, existed, before, after: before };
   const rows: any[] = [];
   for (const row of data.hooks.SessionStart) {
