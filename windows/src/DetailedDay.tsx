@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { CaretDownIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretDownIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { durationText, recordDuration, RecordText } from "./ActivityRecords";
 import type { DayChapter, HistoryGroups, RecordSummary } from "./backendTypes";
@@ -74,6 +74,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const [brush, setBrush] = useState<TimeRange>();
   const [expanded, setExpanded] = useState<string>();
   const [selected, setSelected] = useState(focusRecord);
+  const [reading, setReading] = useState(false);
   const [scrollTo, setScrollTo] = useState<string>();
   const target = useRef<HTMLButtonElement>(null);
   const consumedFocus = useRef<string>(undefined);
@@ -136,9 +137,14 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
     setScrollTo(undefined);
   }, [scrollTo, visible.length]);
 
+  function closeInspector() {
+    setReading(false);
+    setSelected(undefined);
+  }
+
   function deletedRecord(id: string) {
     setDeleted(ids => new Set([...ids, id]));
-    setSelected(undefined);
+    closeInspector();
     changed();
   }
 
@@ -151,13 +157,14 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   }
   const time = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
 
-  return <div className={selected ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
+  return <div className={reading ? "detailed-day reading-record" : selected ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
     if (event.key === "Escape" && !event.defaultPrevented) {
-      if (selected) setSelected(undefined);
+      if (reading) setReading(false);
+      else if (selected) closeInspector();
       else setBrush(undefined);
     }
   }}>
-    <div className="day-contents">
+    <div className="day-contents" hidden={reading}>
       {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
       {!error && !data && <DelayedMessage text={t.readingRecords} />}
       {data && !records.length && <p className="timeline-message">{t.empty}</p>}
@@ -220,11 +227,15 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
         </section>)}
       </>}
     </div>
-    {selected && <RecordInspector key={selected} id={selected} lang={lang} close={() => setSelected(undefined)} deleted={deletedRecord} />}
+    {selected && <RecordInspector key={selected} id={selected} lang={lang} close={closeInspector} deleted={deletedRecord}
+      reading={reading} toggleReading={() => setReading(value => !value)} />}
   </div>;
 }
 
-function RecordInspector({ id, lang, close, deleted }: { id: string; lang: Lang; close: () => void; deleted: (id: string) => void }) {
+function RecordInspector({ id, lang, close, deleted, reading, toggleReading }: {
+  id: string; lang: Lang; close: () => void; deleted: (id: string) => void;
+  reading: boolean; toggleReading: () => void;
+}) {
   const t = words(lang);
   const load = useCallback(() => api.record(id), [id]);
   const { data: record, error } = useResource(id, load);
@@ -256,7 +267,13 @@ function RecordInspector({ id, lang, close, deleted }: { id: string; lang: Lang;
   return <aside className="history-inspector">
     <div className="inspector-heading">
       {record && <h2>{record.title || sourceLabel(icon, lang)}</h2>}
-      <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
+      <div className="inspector-controls">
+        {record && <button className="icon-button" title={reading ? t.returnToDetails : t.readRecord}
+          aria-label={reading ? t.returnToDetails : t.readRecord} onClick={toggleReading}>
+          {reading ? <ArrowsInSimpleIcon size={16} aria-hidden /> : <ArrowsOutSimpleIcon size={16} aria-hidden />}
+        </button>}
+        <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
+      </div>
     </div>
     {!error && record === undefined && <DelayedMessage text={t.readingRecords} />}
     {error ? <p className="attention" role="alert">{t.couldNotFinish}</p> : null}
