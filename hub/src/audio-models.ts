@@ -229,7 +229,7 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
           log(`下载 ${new URL(model.archive.url).hostname}`);
           await download(model.archive.url, packed, o);
           const members = missing.filter(m => m.archive?.url === model.archive!.url).map(m => m.archive!.member);
-          const tar = spawnSync("/usr/bin/tar", ["-xjf", packed, "-C", extracted, ...members], { stdio: "ignore" });
+          const tar = spawnSync("/usr/bin/tar", ["-xjf", packed, "-C", extracted, ...members], { stdio: "ignore", windowsHide: true });
           removeFile(packed, { force: true });
           if (tar.status !== 0) throw new AudioModelsError("extract");
           archives.set(model.archive.url, extracted);

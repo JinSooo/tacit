@@ -87,7 +87,7 @@ export async function createKeychainAsync(account: string, value: string, signal
 
 async function runSecurityAsync(args: string[], signal: AbortSignal, input?: string) {
   signal.throwIfAborted();
-  const child = Bun.spawn([SECURITY, ...args], { stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "ignore" });
+  const child = Bun.spawn([SECURITY, ...args], { stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "ignore", windowsHide: true });
   const cancel = () => { child.kill("SIGKILL"); };
   signal.addEventListener("abort", cancel, { once: true });
   try {

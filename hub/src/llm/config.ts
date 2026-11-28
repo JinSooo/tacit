@@ -152,7 +152,7 @@ export function readKey(provider: Provider): Promise<string> {
       () => { throw new Error(`无法读取 ${account} 的密钥`); });
   }
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", account, "-w"], { timeout: 10_000 }, (error, stdout) => {
+    execFile("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", account, "-w"], { timeout: 10_000, windowsHide: true }, (error, stdout) => {
       if (error || !stdout.trim()) reject(new Error(`无法从钥匙串读取 ${account}`));
       else resolve(stdout.trim());
     });
