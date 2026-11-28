@@ -9,7 +9,7 @@ import { setup, fixture, networkDenied, removeProjectionSchema } from "./helpers
 const bindDenied = await networkDenied();
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
-test("CLI setup reports the reason on its last stderr line", () => {
+test.skipIf(process.platform === "win32")("CLI setup reports the reason on its last stderr line", () => {
   const ctx = setup();
   try {
     const app = join(ctx.dir, "Synthetic.app");
@@ -56,6 +56,7 @@ test.skipIf(bindDenied)("CLI HTTP 模式支持 token-file，不打开本地数�
   try {
     server = startServer({ db: ctx.db, token: ctx.config.token, port: 0 });
     const clientDir = join(ctx.dir, "client"); mkdirSync(clientDir);
+    if (process.platform === "win32") writeFileSync(join(clientDir, "windows-device.json"), JSON.stringify({ device: "win-abcd2345" }));
     const plugin = join(ctx.dir, "http-fake.ts"), outside = join(ctx.dir, "outside");
     writeFileSync(outside, "合成数据");
     writeFileSync(plugin, `console.log(JSON.stringify({type:'record',record:${JSON.stringify(fixture())}}));
@@ -120,7 +121,7 @@ test("serve 启动失败写固定错误和仅错误码的日志，区分开库�
       for (const privateText of [ctx.dir, ctx.config.dbKey, "synthetic-wrong-key", "duplicate column name"]) {
         expect(raw + result.stderr).not.toContain(privateText);
       }
-      expect(statSync(target).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
     }
     expect(readFileSync(join(ctx.dir, "logs/hub.log"), "utf8").trim().split("\n").map(line => JSON.parse(line)))
       .toEqual(cases.map(([, code]) => ({ code })));

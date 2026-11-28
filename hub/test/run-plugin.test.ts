@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { runPlugin } from "../src/run-plugin.ts";
+import { runPlugin as runPluginForPlatform } from "../src/run-plugin.ts";
 import { createHandler, startServer } from "../src/server.ts";
 import { fixture, setup, networkDenied } from "./helpers.ts";
 
@@ -10,17 +10,37 @@ const bindDenied = await networkDenied();
 let ctx: ReturnType<typeof setup>;
 beforeEach(() => { ctx = setup(); });
 afterEach(() => ctx.cleanup());
-function fakePlugin(lines: unknown[], exitCode = 0): string[] {
+function fakePlugin(lines: unknown[], exitCode = 0, device = "mac"): string[] {
   const file = join(ctx.dir, "fake-plugin.ts");
-  writeFileSync(file, `const lines = ${JSON.stringify(lines)};
+  writeFileSync(file, `import { join } from "node:path";
+const lines = ${JSON.stringify(lines)};
 const args = process.argv.slice(2);
-if (args[args.indexOf('--device') + 1] !== 'mac' || !args[args.indexOf('--state') + 1]?.endsWith('/plugins/fake/state.json')) process.exit(9);
+if (args[args.indexOf('--device') + 1] !== ${JSON.stringify(device)} || !args[args.indexOf('--state') + 1]?.endsWith(join('plugins', 'fake', 'state.json'))) process.exit(9);
 for (const line of lines) console.log(JSON.stringify(line));
 process.exit(${exitCode});\n`);
   return [process.execPath, file];
 }
+const runPlugin = (options: Parameters<typeof runPluginForPlatform>[0]) => runPluginForPlatform({ platform: "darwin", ...options });
 function run(command: string[]) { return runPlugin({ db: ctx.db, dataDir: ctx.dir, name: "fake", command }); }
 const checkpoint = { type: "checkpoint", state: { offset: 42 } };
+
+test.skipIf(bindDenied)("Windows HTTP runner requires the setup device ID and uses it for the child and stored records", async () => {
+  const server = startServer({ db: ctx.db, token: ctx.config.token, port: 0, mode: "mac" });
+  try {
+    const record = fixture({ device: "mac" }), device = "win-abcd2345";
+    const options = {
+      hub: `http://127.0.0.1:${server.port}`, name: "fake", dataDir: ctx.dir,
+      command: fakePlugin([{ type: "record", record }, checkpoint], 0, device), device: "mac", platform: "win32" as const,
+    };
+    await expect(runPlugin(options)).rejects.toMatchObject({ code: "ENOENT" });
+    const file = join(ctx.dir, "windows-device.json");
+    writeFileSync(file, JSON.stringify({ device: "mac" }));
+    await expect(runPlugin(options)).rejects.toThrow("Windows 设备号无效");
+    writeFileSync(file, JSON.stringify({ device }));
+    expect(await runPlugin(options)).toMatchObject({ exitCode: 0, accepted: 1, stateWritten: true });
+    expect(ctx.db.get(record.id)?.device).toBe(device);
+  } finally { await server.stop(true); }
+});
 
 test("插件非零退出，已发记录保留但不创建或覆盖 state；重跑靠幂等恢复", async () => {
   const r = fixture({ source: "mac.shell", source_ref: "fake-event" });
