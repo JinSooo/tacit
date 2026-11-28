@@ -11,6 +11,7 @@ import { createLLM, type ModelConfig, type ReadKey, type Spawn, type Tier } from
 import * as codexCli from "./llm/codex-cli.ts";
 import { GENERAL_DEFAULTS, GENERAL_RANGES, readGeneral, updateGeneral } from "./general-settings.ts";
 import { readModelUsage } from "./model-usage.ts";
+import { clearModelTests, modelTestedAt, recordModelTestOk } from "./model-test-state.ts";
 import { RuntimeLog, appliedCall } from "./runtime-log.ts";
 import { isLoopback, localModels } from "./llm/local.ts";
 import { AGENT_TOOLS, AgentCommandError, AgentConfigError, agentStatus, connectAgent, otherMcpConfig, type AgentTool, type InstallEnvironment } from "./agents-install.ts";
@@ -89,7 +90,7 @@ export function createSettings(deps: SettingsDeps) {
     const last_failure_detail = remoteActor
       ? Object.fromEntries(TIERS.map(tier => [tier, null]))
       : new RuntimeLog(hub).lastFailureDetails(TIERS);
-    return { tiers, config_error, keys, providers, tier_info: TIER_INFO, last_failure_detail };
+    return { tiers, config_error, keys, providers, tier_info: TIER_INFO, last_failure_detail, tested_at: modelTestedAt(hub, config_error ? null : tiers, TIERS) };
   }
   function general(hub: HubDB) {
     return { ...readGeneral(hub), defaults: GENERAL_DEFAULTS, ranges: GENERAL_RANGES, model_usage: readModelUsage(hub) };
@@ -167,7 +168,7 @@ export function createSettings(deps: SettingsDeps) {
           configs: async () => ({ minute: config, hour: config, day: config }),
         });
         const result = await llm.complete<{ ok: boolean }>({ tier, task: "connection_test", system: "这是连接测试。只按 schema 返回 {\"ok\": true}。", prompt: "连接测试：返回 ok=true。", schema: TEST_SCHEMA, timeoutMs: TEST_TIMEOUT_MS });
-        if (result.ok) appliedCall(ctx.db,result.call_id);
+        if (result.ok) { appliedCall(ctx.db,result.call_id); recordModelTestOk(ctx.db, tier, config); }
         const detail = result.ok || ctx.remoteActor ? null : journal.failureDetail(result.call_id);
         return Response.json({ ok: result.ok, ms: result.ms, provider: config.provider, model: config.model, error: result.ok ? null : result.error, detail }, noStore);
       } finally { testing = false; }
@@ -200,6 +201,7 @@ export function createSettings(deps: SettingsDeps) {
           auditSecurity(ctx.db.db, "key.delete", { ...audit, ok: false, code: "secret_error" });
           return fail(500, "删除 API key 失败，请重试。");
         }
+        clearModelTests(ctx.db);
         auditSecurity(ctx.db.db, "key.delete", { ...audit, code: deleted ? "deleted" : "absent" });
         return Response.json({ provider, deleted });
       }
@@ -212,6 +214,7 @@ export function createSettings(deps: SettingsDeps) {
         auditSecurity(ctx.db.db, "key.set", { ...audit, ok: false, code: "secret_error" });
         return fail(500, "保存 API key 失败，请重试。");
       }
+      clearModelTests(ctx.db);
       auditSecurity(ctx.db.db, "key.set", audit);
       return Response.json({ provider, set: true });
     }
