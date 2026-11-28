@@ -11,11 +11,14 @@ import {
   type RecordV1,
 } from "../../packages/record/index.ts";
 
+import { MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOURCE } from "../../packages/record/desktop-sources.ts";
+
 type Engine = "chromium" | "firefox" | "safari";
 export interface Browser {
   name: string;
   bundleId: string;
   pathGlob: string;
+  rootVariable?: "LOCALAPPDATA" | "APPDATA";
   engine: Engine;
 }
 
@@ -25,6 +28,13 @@ export const BROWSERS: readonly Browser[] = [
   { name: "ego lite", bundleId: "com.citrolabs.ego.lite", pathGlob: "Library/Application Support/Citro Labs/ego lite/*/History", engine: "chromium" },
   { name: "Zen", bundleId: "app.zen-browser.zen", pathGlob: "Library/Application Support/zen/Profiles/*/places.sqlite", engine: "firefox" },
   { name: "Safari", bundleId: "com.apple.Safari", pathGlob: "Library/Safari/History.db", engine: "safari" },
+];
+
+export const WINDOWS_BROWSERS: readonly Browser[] = [
+  { name: "Chrome", bundleId: "chrome.exe", rootVariable: "LOCALAPPDATA", pathGlob: "Google/Chrome/User Data/*/History", engine: "chromium" },
+  { name: "Edge", bundleId: "msedge.exe", rootVariable: "LOCALAPPDATA", pathGlob: "Microsoft/Edge/User Data/*/History", engine: "chromium" },
+  { name: "Brave", bundleId: "brave.exe", rootVariable: "LOCALAPPDATA", pathGlob: "BraveSoftware/Brave-Browser/User Data/*/History", engine: "chromium" },
+  { name: "Firefox", bundleId: "firefox.exe", rootVariable: "APPDATA", pathGlob: "Mozilla/Firefox/Profiles/*/places.sqlite", engine: "firefox" },
 ];
 
 interface ProfileState {
@@ -101,14 +111,14 @@ export function cleanUrl(raw: string | null): { url: string; hostname: string } 
 }
 
 /** 只读副本；即使复制、查询或下游输出失败，也清除 DB 和旁文件。 */
-export function withDatabaseCopy<T>(source: string, read: (db: Database) => T): T {
+export function withDatabaseCopy<T>(source: string, read: (db: Database) => T, copy = copyFileSync): T {
   const dir = mkdtempSync(join(tmpdir(), "ra-browser-"));
   let db: Database | undefined;
   try {
     const destination = join(dir, basename(source));
-    copyFileSync(source, destination);
+    copy(source, destination);
     for (const suffix of ["-wal", "-shm"]) {
-      try { copyFileSync(source + suffix, destination + suffix); }
+      try { copy(source + suffix, destination + suffix); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -123,6 +133,9 @@ export function withDatabaseCopy<T>(source: string, read: (db: Database) => T): 
 interface CollectOptions {
   device: string;
   home?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  copyFile?: typeof copyFileSync;
   state?: BrowserState;
   since?: Date | null;
   now?: number;
@@ -133,7 +146,10 @@ interface CollectOptions {
 }
 
 export async function collectBrowserHistory(options: CollectOptions): Promise<{ state: BrowserState; failed: boolean }> {
-  const home = options.home ?? process.env.RA_BROWSER_HOME ?? homedir();
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.RA_BROWSER_HOME;
+  const windows = (options.platform ?? process.platform) === "win32";
+  const source = windows ? WINDOWS_BROWSER_SOURCE : MAC_BROWSER_SOURCE;
   const state: BrowserState = structuredClone(options.state ?? { version: 1, profiles: {} });
   const log = options.log ?? ((message: string) => console.error(message));
   const t = (zh: string, en: string) => cliText(zh, en, options.lang ?? "zh");
@@ -141,13 +157,15 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
   const cutoff = options.since?.getTime() ?? now - 7 * 86400_000;
   if (!Number.isFinite(cutoff)) throw new Error("--since 必须是有效的 RFC3339 时间");
   let failed = false;
-  for (const browser of options.browsers ?? BROWSERS) {
+  for (const browser of options.browsers ?? (windows ? WINDOWS_BROWSERS : BROWSERS)) {
+    const root = home ?? (browser.rootVariable ? env[browser.rootVariable] : homedir());
+    if (!root) continue;
     let paths: string[];
     try {
       // Safari 使用固定路径，必须尝试打开，不能把无权限误当成不存在。
       paths = browser.engine === "safari"
         ? [browser.pathGlob]
-        : [...new Bun.Glob(browser.pathGlob).scanSync({ cwd: home, onlyFiles: true })].sort();
+        : [...new Bun.Glob(browser.pathGlob).scanSync({ cwd: root, onlyFiles: true })].sort();
     } catch {
       log(t(`${browser.name}：无法枚举历史库，已跳过。`, `${browser.name}: Could not find history databases. Skipped.`));
       failed = true;
@@ -163,7 +181,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
       const closedThrough = previous?.closedThrough ?? [];
       let next: ProfileState;
       try {
-        next = withDatabaseCopy(join(home, relativePath), (db) => {
+        next = withDatabaseCopy(join(root, relativePath), (db) => {
           const engine = ENGINES[browser.engine];
           const groupingStart = groupedSince === undefined ? null : (groupedSince - engine.epoch) / engine.scale;
           const rows = db.query<Visit, [number, number | null, number]>(
@@ -199,7 +217,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             if (!first || !last) return;
             if (!options.since || first.time >= cutoff) {
               const record: RecordV1 = {
-                id: ulid(), schema: 1, device: options.device, source: "mac.browser", source_ref: `${key}:${first.id}`,
+                id: ulid(), schema: 1, device: options.device, source, source_ref: `${key}:${first.id}`,
                 kind: pages.length === 1 ? "event" : "span", t_start: toLocalIso(first.time),
                 ...(pages.length === 1 ? {} : { t_end: toLocalIso(last.time) }),
                 context: {
@@ -281,7 +299,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             ...(updatedBoundaries.length ? { closedThrough: updatedBoundaries } : {}),
             recent: [...recent].filter(([, time]) => time >= latest - CONTINUOUS_GAP_MS),
           };
-        });
+        }, options.copyFile);
       } catch {
         if (browser.engine === "safari") {
           log(t("Safari：无法读取历史库，请检查是否存在及采集端的完全磁盘访问权限，已跳过。", "Skipped Safari history. Check that it exists and Tacit has Full Disk Access."));
