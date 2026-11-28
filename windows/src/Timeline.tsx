@@ -4,7 +4,7 @@ import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
-import { localDay } from "./dates";
+import { DayNavigation } from "./DayNavigation";
 import { useResource } from "./useResource";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
@@ -15,7 +15,7 @@ interface Props {
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean;
 }
 
-export function Timeline({ day, today, detailed, setDetailed, lang, projects, snapshot }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot }: Props) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const ready = snapshot?.hub.state === "running";
@@ -36,13 +36,7 @@ export function Timeline({ day, today, detailed, setDetailed, lang, projects, sn
   }, [ready, day, today]);
 
   return <section className="reading-column timeline">
-    <div className="day-line">
-      <h1>{new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "long", day: "numeric", weekday: "long" }).format(localDay(day))}</h1>
-      <div className="density">
-        <button aria-pressed={!detailed} onClick={() => setDetailed(false)}>{t.simple}</button>
-        <button aria-pressed={detailed} onClick={() => setDetailed(true)}>{t.detailed}</button>
-      </div>
-    </div>
+    <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
     {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}

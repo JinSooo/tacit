@@ -261,3 +261,46 @@ textarea { width: 100%; resize: vertical; }
 .timeline-footer { display: flex; justify-content: space-between; align-items: baseline; gap: 8px 16px; flex-wrap: wrap; margin-top: 16px; color: var(--muted); font-size: var(--caption); }
 .timeline-footer span > span { margin-inline-start: 8px; }
 .timeline-footer .text-button { margin-inline-start: auto; }
+
+.date-area { position: relative; }
+.date-button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-left: -8px;
+  text-align: left;
+  max-width: calc(100% + 8px);
+}
+.date-button:hover, .date-button[aria-expanded="true"] { background: var(--fill); }
+.weekday { font: 400 var(--body)/1.5 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: var(--muted); white-space: nowrap; }
+.date-caret { align-self: center; color: var(--faint); transition: rotate var(--quick); }
+.date-button[aria-expanded="true"] .date-caret { rotate: 180deg; }
+.day-controls, .day-arrows { display: flex; align-items: center; }
+.day-controls { gap: 12px; margin-left: auto; }
+.day-arrows .icon-button { width: 28px; height: 28px; }
+.today-button { padding: 4px; white-space: nowrap; }
+.day-calendar {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 4;
+  width: 284px;
+  max-width: calc(100vw - 48px);
+  padding: 12px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--floating);
+  box-shadow: 0 8px 28px rgb(0 0 0 / .14);
+}
+.calendar-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.calendar-head h2 { font-size: var(--body); }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: stretch; text-align: center; font-variant-numeric: tabular-nums; }
+.calendar-weekday { padding-bottom: 4px; font-size: var(--caption); color: var(--muted); }
+.calendar-grid button { display: grid; justify-items: center; gap: 1px; padding: 2px; }
+.calendar-grid button:hover:not(:disabled) { background: var(--fill); }
+.calendar-grid button span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; }
+.calendar-grid button[aria-current] span { color: var(--accent); }
+.calendar-grid button[aria-pressed="true"] span { color: var(--on-accent); background: var(--accent); }
+.calendar-grid i { width: 4px; height: 4px; border-radius: 50%; }
+.calendar-grid i[data-active="true"] { background: var(--accent); }
