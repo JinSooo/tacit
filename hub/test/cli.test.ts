@@ -9,6 +9,23 @@ import { setup, fixture, networkDenied, removeProjectionSchema } from "./helpers
 const bindDenied = await networkDenied();
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+test("CLI database-key import reports a key-store failure in one line", () => {
+  const ctx = setup();
+  try {
+    const key = "42".repeat(32);
+    const result = spawnSync(process.execPath, [cli, "keys", "import-db-key"], {
+      env: { ...process.env, RA_DATA_DIR: join(ctx.dir, "restore"), RA_SECRET_BACKEND: "sealed-file",
+        RA_MASTER_KEY_FILE: "", RA_MASTER_KEY: "", TACIT_LANGUAGE: "en" },
+      input: key + "\n", encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).toBe("Could not open the encrypted key store. Check the master key or restore it from your backup.");
+    expect(result.stderr).not.toContain(key);
+  } finally { ctx.cleanup(); }
+});
+
 test.skipIf(process.platform === "win32")("CLI setup reports the reason on its last stderr line", () => {
   const ctx = setup();
   try {

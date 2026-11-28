@@ -12,6 +12,31 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 function temp() { const d = mkdtempSync(join(tmpdir(), "ra-runtime-")); dirs.push(d); return d; }
 function write(file: string, data: unknown) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data)); }
 
+test("Windows upgrade migrates MCP registrations and removes backslash-path hooks", () => {
+  const home = temp(), roaming = join(home, "Custom Roaming");
+  const desktop = join(roaming, "Claude", "claude_desktop_config.json");
+  const config = join(home, ".codex", "config.toml"), hooks = join(home, ".codex", "hooks.json");
+  const oldBun = "C:\\Old Install\\bun.exe", oldCLI = "C:\\Old Install\\HUB\\Src\\cli.ts";
+  const bun = "D:\\Tacit Runtime\\bun.exe", runtime = "D:\\Tacit Runtime";
+  const cli = runtime + "\\hub\\src\\cli.ts";
+  const legacy = (tool: string) => ({ command: oldBun, args: [oldCLI, "mcp", "--tool", tool] });
+  const other = { type: "command", command: '"C:\\Some Tool\\bin.exe" custom' };
+  write(hooks, { hooks: { SessionStart: [{ hooks: [{ type: "command",
+    command: `"${oldBun}" "${oldCLI}" hook session-start --tool codex` }, other] }] } });
+  write(config, `[mcp_servers.record-anything]\ncommand = ${JSON.stringify(oldBun)}\nargs = ${JSON.stringify(legacy("codex").args)}\n`);
+  write(desktop, { mcpServers: { "record-anything": legacy("claude-desktop"), other: { command: "other" } } });
+  const upgrade = () => relocateInstall(runtime, bun, home, () => {}, { windows: true, env: { AppData: roaming } });
+  expect(new Set(upgrade())).toEqual(new Set([desktop, config, hooks]));
+  expect(JSON.parse(readFileSync(hooks, "utf8")).hooks.SessionStart).toEqual([{ hooks: [other] }]);
+  expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+    mcp_servers: { tacit: { command: bun, args: [cli, "mcp", "--tool", "codex"] } },
+  });
+  expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers).toEqual({
+    tacit: { command: bun, args: [cli, "mcp", "--tool", "claude-desktop"] }, other: { command: "other" },
+  });
+  expect(upgrade()).toEqual([]);
+});
+
 test("已连接工具迁移固定路径并删掉旧的会话开始钩子：保留用户配置、权限选择，幂等且不新建连接", () => {
   const home = temp(), runtime = join(home, "Tacit runtime's"), bun = process.execPath, old = "/old/repo/hub/src/cli.ts";
   const mcp = (tool: string) => ({ command: "/old/bun", args: [old, "mcp", "--tool", tool], disabled: true });

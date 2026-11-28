@@ -13,7 +13,7 @@ export function resolveRepository(path: string, projects: { keys: { repos: strin
   let cached = cache.get(key);
   if (!cached || now - cached.at >= 60_000) {
     const git = (flag: string) => spawnSync("git", ["-C", absolute, "rev-parse", "--path-format=absolute", flag],
-      { encoding: "utf8", timeout: 500 });
+      { encoding: "utf8", timeout: 500, windowsHide: true });
     const common = git("--git-common-dir");
     let value: Repository | null = null;
     if (common.status === 0) {
@@ -45,7 +45,7 @@ export function repositoryRemote(cwd: string): string | null {
   const key = process.platform === "win32" ? repositoryPathKey(cwd) : cwd;
   const cached = remoteCache.get(key);
   if (cached && now - cached.at < 60_000) return cached.value;
-  const git = spawnSync("git", originArgs(cwd), { encoding: "utf8", timeout: 250, maxBuffer: 8192 });
+  const git = spawnSync("git", originArgs(cwd), { encoding: "utf8", timeout: 250, maxBuffer: 8192, windowsHide: true });
   const value = git.status === 0 ? normalizeGitRemote(git.stdout.trim()) : null;
   if (remoteCache.size >= 2048) remoteCache.delete(remoteCache.keys().next().value!);
   remoteCache.set(key, { value, at: now });

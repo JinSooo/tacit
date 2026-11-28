@@ -1,13 +1,16 @@
 import { cliText } from "./agent-cli/locale.ts";
 import type { Lang } from "./i18n/language.ts";
-import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 import { agentBinDirectories } from "./agent-path.ts";
-import { findWindowsCommand, windowsCommand, windowsEnvValue } from "./llm/windows-command.ts";
+import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
+import { decodeWindowsOutput } from "./llm/windows-output.ts";
+import { windowsEnvValue } from "./windows-env.ts";
+import { removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 
@@ -85,7 +88,7 @@ function findAgentExecutable(command: "claude" | "codex" | "agy", home: string, 
 function desktopInstalled(home: string, env: InstallEnvironment): boolean {
   if (!isWindows(env)) return appInstalled("Claude", home, env);
   const config = desktopConfig(home, env);
-  return !!config && (env.appExists ?? existsSync)(dirname(config));
+  return !!config && (env.appExists ?? (path => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true))(dirname(config));
 }
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
   !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
@@ -116,6 +119,17 @@ export function sessionStartCommandPaths(command: unknown, tool: string): string
   const tokens = typeof command === "string" ? words(command) : null;
   return tokens?.length === 6 && tokens[1]?.endsWith("/hub/src/cli.ts")
     && tokens.slice(2).join("\n") === `hook\nsession-start\n--tool\n${tool}` ? tokens : null;
+}
+
+/** Recognize a retired Tacit hook across install, uninstall and upgrade. */
+export function isLegacySessionStartHook(hook: unknown, windows: boolean): boolean {
+  if (!object(hook) || typeof hook.command !== "string") return false;
+  if (windows) {
+    const match = /^\s*(?:"[^"]+"|'[^']+'|[^\s"';&|<>]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))\s+hook\s+session-start(?:\s|$)/.exec(hook.command);
+    if (match && isTacitCLIPath((match[1] ?? match[2] ?? match[3])!, true)) return true;
+  }
+  const tokens = words(hook.command);
+  return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
 }
 
 function jsonFile(file: string, lang: Lang) {
@@ -203,17 +217,7 @@ function hookFile(file: string, lang: Lang = "zh", windows = false) {
   let data: Json;
   try { data = existed ? JSON.parse(before) : {}; } catch { throw new AgentConfigError(cliText("配置文件不是合法 JSON，未写入配置。", "The configuration contains invalid JSON and was not saved.", lang), "agent_config_invalid_json"); }
   if (!object(data) || data.hooks !== undefined && !object(data.hooks) || data.hooks?.SessionStart !== undefined && !Array.isArray(data.hooks.SessionStart)) throw new AgentConfigError(cliText("配置文件结构无效，未写入配置。", "The configuration has an invalid structure and was not saved.", lang), "agent_config_invalid_schema");
-  // 按 shell 规则拆开再比，加没加引号都认得（2026-11-19：升级迁移写的全引号命令曾被当成没连接）。
-  const ours = (hook: any) => {
-    if (!object(hook) || typeof hook.command !== "string") return false;
-    const tokens = words(hook.command);
-    if (windows) {
-      const match = /^\s*(?:"[^"]+"|'[^']+'|[^\s"';&|<>]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))\s+hook\s+session-start(?:\s|$)/.exec(hook.command);
-      if (match && isTacitCLIPath((match[1] ?? match[2] ?? match[3])!, true)) return true;
-    }
-    // 任何一份 Tacit 的旧钩子都删：这个功能已经撤下，留着只会在会话开始时空跑一次。
-    return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
-  };
+  const ours = (hook: unknown) => isLegacySessionStartHook(hook, windows);
   if (!(data.hooks?.SessionStart ?? []).some((row: any) => object(row) && Array.isArray(row.hooks) && row.hooks.some(ours))) return { file, existed, before, after: before };
   const rows: any[] = [];
   for (const row of data.hooks.SessionStart) {
@@ -232,7 +236,7 @@ export function pruneConnectionBackups(file: string): number {
     .map(name => ({ name, path: resolve(dirname(file), name) }))
     .filter(item => lstatSync(item.path).isFile()).sort((a, b) => b.name.localeCompare(a.name));
   for (const item of backups) chmodSync(item.path, 0o600);
-  for (const item of backups.slice(1)) unlinkSync(item.path);
+  for (const item of backups.slice(1)) unlinkFile(item.path);
   return Math.max(0, backups.length - 1);
 }
 function backupConnection(file: string) {
@@ -250,9 +254,9 @@ export function saveConnectionPlan(plan: ReturnType<typeof hookFile>) {
   try {
     writeFileSync(temp, plan.after, { mode, flag: "wx" });
     chmodSync(temp, mode);
-    renameSync(temp, plan.file);
+    replaceFile(temp, plan.file);
     pruneConnectionBackups(plan.file);
-  } finally { if (existsSync(temp)) unlinkSync(temp); }
+  } finally { removeFile(temp, { force: true }); }
 }
 
 // 配置可能包含其他服务的凭据，预览仅展示实际变动的行。
@@ -344,17 +348,21 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       const childEnv = Object.fromEntries(Object.entries(variables(env)).filter(([key]) => !/^(codex_home|claude_config_dir|userprofile)$/i.test(key)));
       Object.assign(childEnv, { USERPROFILE: home, CODEX_HOME: resolve(home, ".codex") });
       const invocation = windowsCommand(command, args, childEnv);
-      const result = spawnSync(invocation.command, invocation.args, { encoding: "utf8", env: childEnv, timeout: 30000,
+      const result = spawnSync(invocation.command, invocation.args, { env: childEnv, timeout: 30000,
         windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
       if (result.error) throw result.error;
-      return result;
+      return { status: result.status, stdout: decodeWindowsOutput(result.stdout, childEnv),
+        stderr: decodeWindowsOutput(result.stderr, childEnv) };
     }
     return spawnSync(command, args, { encoding: "utf8", env: home === resolve(homedir()) ? process.env : { ...process.env, HOME: home, CODEX_HOME: resolve(home, ".codex"), CLAUDE_CONFIG_DIR: resolve(home, ".claude") }, timeout: 30000 });
   });
   const tools: AgentTool[] = selected ? [selected] : ["claude-code", "codex"];
   if (!selected && action === "uninstall" && desktopFile && existsSync(desktopFile)) tools.push("claude-desktop");
   if (windows && tools.includes("claude-desktop") && !desktopFile) throw new Error(t("找不到 Windows 的 APPDATA，无法连接 Claude Desktop。", "Windows APPDATA is unavailable. Claude Desktop cannot be connected."));
-  if (!windows && action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Claude Desktop，安装后再连接。", "Claude Desktop was not found on this Mac. Install it before connecting."));
+  if (action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) {
+    throw new Error(t(`这台 ${windows ? "Windows 电脑" : "Mac "}上没找到 Claude Desktop，安装后再连接。`,
+      `Claude Desktop was not found on this ${windows ? "Windows PC" : "Mac"}. Install it before connecting.`));
+  }
   if (windows && selected === "antigravity") throw new Error(t("Windows 暂未提供 Antigravity 自动连接。", "Automatic Antigravity setup is unavailable on Windows."));
   if (!windows && !selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
   if (action === "install" && tools.includes("antigravity") && !antigravityInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Antigravity，安装后再连接。", "Antigravity was not found on this Mac. Install it before connecting."));

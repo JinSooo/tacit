@@ -19,7 +19,7 @@ export const KEY_PATTERN = PROVIDER_KEY_PATTERN;
 function run(command: string, args: string[], input?: string): Promise<number | null> {
   return new Promise(resolve => {
     // 输出一律丢弃：-i 模式的提示和诊断不能流到中枢日志。
-    const child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
     child.on("error", () => { clearTimeout(timer); resolve(null); });
     child.on("close", code => { clearTimeout(timer); resolve(code); });

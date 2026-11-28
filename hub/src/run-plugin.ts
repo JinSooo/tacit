@@ -105,7 +105,8 @@ export async function runPlugin(options: {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, "state.json");
   const launch = options.sandbox ? sandboxLaunch({ sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command }) : options;
-  const child = spawn(launch.command[0]!, [...launch.command.slice(1), "--device", device, "--state", stateFile], { stdio: ["ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd, detached: process.platform !== "win32" });
+  const child = spawn(launch.command[0]!, [...launch.command.slice(1), "--device", device, "--state", stateFile],
+    { stdio: ["ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd, detached: process.platform !== "win32", windowsHide: true });
   let diagnostic = "";
   child.stderr!.setEncoding("utf8");
   child.stderr!.on("data", (chunk: string) => { diagnostic = (diagnostic + chunk).slice(0, 8192); });

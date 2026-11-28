@@ -226,7 +226,8 @@ export function createSettings(deps: SettingsDeps) {
       const body = object(await ctx.readJSON());
       if (Object.keys(body).some(k => k !== "connected") || typeof body.connected !== "boolean") throw new InputError("只接受 connected（true 或 false）");
       const tool = agentStatus(deps.agents).find(t => t.id === id)!;
-      if (body.connected && !tool.installed) return fail(409, `这台 Mac 上没找到 ${tool.label}，装好并登录后再连接。`);
+      const device = (deps.agents?.platform ?? process.platform) === "win32" ? "Windows 电脑" : "Mac ";
+      if (body.connected && !tool.installed) return fail(409, `这台 ${device}上没找到 ${tool.label}，装好并登录后再连接。`);
       try { const result = connectAgent(id, body.connected, deps.agents); return Response.json({ tools: result.states, note: result.note }); }
       catch (error) {
         // 日志和诊断只记固定类别（AgentCommandError / AgentConfigError 的 code），不记原文和路径。
