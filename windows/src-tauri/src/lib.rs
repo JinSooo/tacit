@@ -11,7 +11,10 @@ pub mod segmenter;
 pub mod uploader;
 
 use crate::capture::{CaptureHandle, CaptureShared};
-use crate::config::{load_collector_settings, save_collector_settings, AppPaths, CollectorSettings};
+use crate::config::{
+    load_collector_settings, save_collector_settings, update_source_enabled_serialized, AppPaths,
+    CollectorSettings,
+};
 use crate::hub_supervisor::{HubState, HubSupervisor};
 use crate::locale::Lang;
 use crate::plugins::{PluginRunStatus, PluginRunner};
@@ -24,7 +27,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tokio::sync::{mpsc, watch, RwLock};
+use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, RwLock};
 
 const TRAY_ID: &str = "tacit-tray";
 const WINDOW_LABEL: &str = "main";
@@ -54,6 +57,7 @@ pub struct AppState {
     pub lang: Lang,
     pub paused: Arc<AtomicBool>,
     pub settings: Arc<RwLock<CollectorSettings>>,
+    pub settings_write_lock: Arc<AsyncMutex<()>>,
     pub capture_shared: Arc<CaptureShared>,
     pub capture_handle: Mutex<Option<CaptureHandle>>,
     pub hub: Arc<HubSupervisor>,
@@ -142,20 +146,19 @@ fn toggle_pause_action(app: &AppHandle) {
     let next = !state.paused.load(Ordering::SeqCst);
     state.paused.store(next, Ordering::SeqCst);
     state.capture_shared.paused.store(next, Ordering::SeqCst);
+    if next {
+        state.plugins.cancel_all();
+    }
     emit_status_changed(app);
 }
 
 fn sync_plugins_action(app: &AppHandle) {
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = handle.state::<Arc<AppState>>();
-        let settings = state.settings.read().await.clone();
-        let notify_handle = handle.clone();
-        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            emit_status_changed(&notify_handle);
-        });
-        state.plugins.sync_enabled(settings, on_change).await;
+    let state = app.state::<Arc<AppState>>();
+    let notify_handle = app.clone();
+    let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        emit_status_changed(&notify_handle);
     });
+    state.plugins.trigger_manual_sync(on_change);
 }
 
 fn quit_action(app: &AppHandle) {
@@ -166,18 +169,24 @@ fn quit_action(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<Arc<AppState>>();
-        if let Ok(mut guard) = state.capture_handle.lock() {
-            if let Some(mut cap) = guard.take() {
-                cap.stop();
+        let total_budget = std::time::Duration::from_secs(8);
+        let _ = tokio::time::timeout(total_budget, async {
+            let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
+            if let Some(mut cap) = cap {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    tokio::task::spawn_blocking(move || cap.stop()),
+                )
+                .await;
             }
-        }
-        let _ = state.shutdown_tx.send(true);
-        let handles: Vec<_> = state
-            .bg_handles
-            .lock()
-            .map(|mut g| g.drain(..).collect())
-            .unwrap_or_default();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), async move {
+            let _ = state.shutdown_tx.send(true);
+            state.plugins.cancel_all();
+            let handles: Vec<_> = state
+                .bg_handles
+                .lock()
+                .map(|mut g| g.drain(..).collect())
+                .unwrap_or_default();
+            state.plugins.stop_all_and_wait().await;
             for h in handles {
                 let _ = h.await;
             }
@@ -199,22 +208,18 @@ async fn set_source_enabled(
     source: String,
     enabled: bool,
 ) -> Result<StatusSnapshot, String> {
-    let updated = {
-        let mut guard = state.settings.write().await;
-        match source.as_str() {
-            "agent-sessions" => guard.agent_sessions = enabled,
-            "browser" => guard.browser = enabled,
-            "screen" => guard.screen = enabled,
-            _ => return Err("unknown source".to_string()),
-        }
-        guard.clone()
-    };
-    state
-        .capture_shared
-        .screen_enabled
-        .store(updated.screen, Ordering::SeqCst);
-    save_collector_settings(&state.paths.data_dir, &updated)
-        .map_err(|e| format!("failed to save settings: {e}"))?;
+    let _updated = update_source_enabled_serialized(
+        &state.paths.data_dir,
+        &state.settings,
+        &state.settings_write_lock,
+        &state.capture_shared.screen_enabled,
+        &source,
+        enabled,
+    )
+    .await?;
+    if !enabled && matches!(source.as_str(), "agent-sessions" | "browser") {
+        state.plugins.cancel_plugin(&source);
+    }
     emit_status_changed(&app);
     Ok(state.snapshot().await)
 }
@@ -350,11 +355,25 @@ pub fn run() {
             });
             let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
 
-            let uploader = Arc::new(Uploader::new(paths.data_dir.clone()));
-            let hub = Arc::new(HubSupervisor::new(paths.clone(), lang));
-            let plugins = Arc::new(PluginRunner::new(paths.clone(), lang));
             let settings_lock = Arc::new(RwLock::new(settings));
+            let settings_write_lock = Arc::new(AsyncMutex::new(()));
             let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+            let hub = Arc::new(HubSupervisor::new(paths.clone(), lang));
+            let ready_port_rx = hub.ready_port_rx();
+            let uploader = Arc::new(Uploader::new(
+                paths.data_dir.clone(),
+                lang,
+                ready_port_rx.clone(),
+            ));
+            let plugins = Arc::new(PluginRunner::new(
+                paths.clone(),
+                lang,
+                Arc::clone(&paused),
+                Arc::clone(&settings_lock),
+                ready_port_rx,
+                shutdown_rx.clone(),
+            ));
 
             let notify_handle = app.handle().clone();
             let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -364,19 +383,15 @@ pub fn run() {
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
             let hub_handle =
-                Arc::clone(&hub).spawn(shutdown_rx.clone(), Arc::clone(&on_change));
-            let plugin_handle = Arc::clone(&plugins).spawn_scheduler(
-                Arc::clone(&paused),
-                Arc::clone(&settings_lock),
-                shutdown_rx,
-                on_change,
-            );
+                Arc::clone(&hub).spawn(shutdown_rx, Arc::clone(&on_change));
+            let plugin_handle = Arc::clone(&plugins).spawn_scheduler(on_change);
 
             let state = Arc::new(AppState {
                 paths,
                 lang,
                 paused,
                 settings: settings_lock,
+                settings_write_lock,
                 capture_shared,
                 capture_handle: Mutex::new(Some(capture_handle)),
                 hub,

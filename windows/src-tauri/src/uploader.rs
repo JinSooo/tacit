@@ -1,14 +1,18 @@
-use crate::config::{current_port, read_device_id, read_token};
-use crate::outbox::{default_cipher, DiskOutbox, PlatformCipher, DEFAULT_OUTBOX_MAX_BYTES};
+use crate::config::{read_device_id, read_token};
+use crate::hub_supervisor::wait_for_shutdown;
+use crate::locale::Lang;
+use crate::outbox::{
+    default_cipher, DiskOutbox, OutboxError, PlatformCipher, DEFAULT_OUTBOX_MAX_BYTES,
+};
 use crate::record::Record;
 use crate::redaction::redact_record;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
 pub const BATCH_RECORD_LIMIT: usize = 200;
 pub const BATCH_BYTE_LIMIT: usize = 4 * 1024 * 1024; // 4 MiB
@@ -55,6 +59,12 @@ pub enum BatchError {
     Empty,
     #[error("single record exceeds batch byte limit")]
     RecordTooLarge,
+}
+
+#[derive(Debug)]
+enum UploadError {
+    Cancelled,
+    Failed(String),
 }
 
 #[derive(Serialize)]
@@ -151,26 +161,43 @@ pub struct ScreenUploadStatus {
     pub outbox_files: usize,
     pub outbox_bytes: u64,
     pub outbox_dropped: u64,
+    pub outbox_quarantined: u64,
     pub last_error: Option<String>,
 }
 
 pub struct UploaderState {
     pub memory: VecDeque<Record>,
     pub status: ScreenUploadStatus,
+    pub acked_pending_delete: HashMap<String, PathBuf>,
 }
 
 pub struct Uploader {
     data_dir: PathBuf,
+    lang: Lang,
     client: reqwest::Client,
     outbox: DiskOutbox<PlatformCipher>,
+    ready_port: watch::Receiver<Option<u16>>,
     state: Arc<Mutex<UploaderState>>,
 }
 
 impl Uploader {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(
+        data_dir: PathBuf,
+        lang: Lang,
+        ready_port: watch::Receiver<Option<u16>>,
+    ) -> Self {
+        Self::with_outbox_max_bytes(data_dir, lang, ready_port, DEFAULT_OUTBOX_MAX_BYTES)
+    }
+
+    pub fn with_outbox_max_bytes(
+        data_dir: PathBuf,
+        lang: Lang,
+        ready_port: watch::Receiver<Option<u16>>,
+        max_bytes: u64,
+    ) -> Self {
         let outbox = DiskOutbox::new(
             data_dir.join("outbox-windows"),
-            DEFAULT_OUTBOX_MAX_BYTES,
+            max_bytes,
             default_cipher(),
         );
         let client = reqwest::Client::builder()
@@ -180,23 +207,35 @@ impl Uploader {
             .expect("reqwest client build");
         Self {
             data_dir,
+            lang,
             client,
             outbox,
+            ready_port,
             state: Arc::new(Mutex::new(UploaderState {
                 memory: VecDeque::new(),
                 status: ScreenUploadStatus::default(),
+                acked_pending_delete: HashMap::new(),
             })),
         }
     }
 
+    pub fn ready_port_rx(&self) -> watch::Receiver<Option<u16>> {
+        self.ready_port.clone()
+    }
+
     pub async fn status(&self) -> ScreenUploadStatus {
         let mut st = self.state.lock().await;
+        self.refresh_disk_stats(&mut st);
+        st.status.clone()
+    }
+
+    fn refresh_disk_stats(&self, st: &mut UploaderState) {
         let disk = self.outbox.stats();
         st.status.pending_memory = st.memory.len();
         st.status.outbox_files = disk.files;
         st.status.outbox_bytes = disk.bytes;
         st.status.outbox_dropped = disk.dropped_files;
-        st.status.clone()
+        st.status.outbox_quarantined = disk.quarantined_files;
     }
 
     pub async fn enqueue(&self, records: Vec<Record>) {
@@ -213,9 +252,56 @@ impl Uploader {
         st.status.pending_memory = st.memory.len();
     }
 
-    /// Try to flush disk outbox and in-memory records to Hub.
-    /// If Hub is unreachable or returns an invalid receipt, spills in-memory records to DPAPI outbox.
+    /// Retry deleting any outbox batch files that were already acknowledged by Hub
+    /// but failed to delete on an earlier attempt.
+    pub async fn retry_delete_acked(&self) {
+        let pending: Vec<(String, PathBuf)> = {
+            let st = self.state.lock().await;
+            st.acked_pending_delete
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut deleted = Vec::new();
+        for (id, path) in pending {
+            if self.outbox.remove(&path).is_ok() {
+                deleted.push(id);
+            }
+        }
+        if !deleted.is_empty() {
+            let mut st = self.state.lock().await;
+            for id in deleted {
+                st.acked_pending_delete.remove(&id);
+            }
+            self.refresh_disk_stats(&mut st);
+        }
+    }
+
+    /// Try to flush disk outbox and in-memory records to Hub (non-cancellable convenience wrapper).
     pub async fn flush(&self) {
+        let (_tx, mut rx) = watch::channel(false);
+        self.flush_cancellable(&mut rx).await;
+    }
+
+    /// Try to flush disk outbox and in-memory records to Hub, aborting immediately on shutdown.
+    /// Never sends records or tokens unless the managed Hub has been verified ready on a port.
+    pub async fn flush_cancellable(&self, shutdown: &mut watch::Receiver<bool>) {
+        self.retry_delete_acked().await;
+
+        if *shutdown.borrow() {
+            return;
+        }
+
+        let Some(port) = *self.ready_port.borrow() else {
+            let device =
+                read_device_id(&self.data_dir).unwrap_or_else(|| "win-pending".to_string());
+            self.spill_memory_to_outbox(&device).await;
+            return;
+        };
+
         let device = match read_device_id(&self.data_dir) {
             Some(d) => d,
             None => {
@@ -227,14 +313,24 @@ impl Uploader {
             self.spill_memory_to_outbox(&device).await;
             return;
         };
-        let port = current_port(&self.data_dir);
         let url = format!("http://127.0.0.1:{port}/v1/ingest");
 
-        // 1. Drain oldest disk outbox files first.
+        // 1. Drain oldest disk outbox files first, skipping any acknowledged files awaiting delete retry.
         loop {
-            let oldest = match self.outbox.peek_oldest() {
+            if *shutdown.borrow() {
+                return;
+            }
+            let skip_ids: HashSet<String> = {
+                let st = self.state.lock().await;
+                st.acked_pending_delete.keys().cloned().collect()
+            };
+            let oldest = match self.outbox.peek_oldest_skipping(&skip_ids) {
                 Ok(Some(item)) => item,
-                Ok(None) => break,
+                Ok(None) => {
+                    let mut st = self.state.lock().await;
+                    self.refresh_disk_stats(&mut st);
+                    break;
+                }
                 Err(_) => break,
             };
             let mut records = oldest.records;
@@ -243,12 +339,20 @@ impl Uploader {
                     r.device = device.clone();
                 }
             }
-            match self.send_all_chunks(&url, &token, &device, &records).await {
+            match self
+                .send_all_chunks_cancellable(&url, &token, &device, &records, shutdown)
+                .await
+            {
                 Ok((acc, dup, rej)) => {
-                    let _ = self.outbox.remove(&oldest.path);
+                    if self.outbox.remove(&oldest.path).is_err() {
+                        let mut st = self.state.lock().await;
+                        st.acked_pending_delete
+                            .insert(oldest.id.clone(), oldest.path.clone());
+                    }
                     self.record_success(acc, dup, rej).await;
                 }
-                Err(err) => {
+                Err(UploadError::Cancelled) => return,
+                Err(UploadError::Failed(err)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -258,6 +362,9 @@ impl Uploader {
 
         // 2. Drain in-memory queue.
         loop {
+            if *shutdown.borrow() {
+                return;
+            }
             let slice: Vec<Record> = {
                 let st = self.state.lock().await;
                 if st.memory.is_empty() {
@@ -277,7 +384,10 @@ impl Uploader {
                 Err(BatchError::Empty) => break,
             };
 
-            match self.post_batch(&url, &token, &prepared).await {
+            match self
+                .post_batch_cancellable(&url, &token, &prepared, shutdown)
+                .await
+            {
                 Ok(receipt) => {
                     {
                         let mut st = self.state.lock().await;
@@ -292,7 +402,8 @@ impl Uploader {
                     )
                     .await;
                 }
-                Err(err) => {
+                Err(UploadError::Cancelled) => return,
+                Err(UploadError::Failed(err)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -318,11 +429,27 @@ impl Uploader {
         let (chunks, skipped) =
             split_batches(device, &records, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT);
         let mut saved_count = 0usize;
+        let mut spill_error: Option<String> = None;
         for chunk in chunks {
-            if self.outbox.save_batch(&chunk).is_ok() {
-                saved_count += chunk.len();
-            } else {
-                break;
+            match self.outbox.save_batch(&chunk) {
+                Ok(_) => {
+                    saved_count += chunk.len();
+                }
+                Err(OutboxError::Full) => {
+                    spill_error = Some(
+                        self.lang
+                            .pick(
+                                "待发送记录已满，等待后台恢复连接后再继续保存。",
+                                "Pending upload queue is full. Waiting for the background service to reconnect.",
+                            )
+                            .to_string(),
+                    );
+                    break;
+                }
+                Err(err) => {
+                    spill_error = Some(format!("outbox save failed: {err}"));
+                    break;
+                }
             }
         }
         let mut st = self.state.lock().await;
@@ -331,20 +458,20 @@ impl Uploader {
             st.memory.pop_front();
         }
         st.status.rejected_total += skipped as u64;
-        let disk = self.outbox.stats();
-        st.status.pending_memory = st.memory.len();
-        st.status.outbox_files = disk.files;
-        st.status.outbox_bytes = disk.bytes;
-        st.status.outbox_dropped = disk.dropped_files;
+        if let Some(err) = spill_error {
+            st.status.last_error = Some(err);
+        }
+        self.refresh_disk_stats(&mut st);
     }
 
-    async fn send_all_chunks(
+    async fn send_all_chunks_cancellable(
         &self,
         url: &str,
         token: &str,
         device: &str,
         records: &[Record],
-    ) -> Result<(u64, u64, u64), String> {
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<(u64, u64, u64), UploadError> {
         let (chunks, skipped) =
             split_batches(device, records, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT);
         let mut acc = 0u64;
@@ -352,8 +479,10 @@ impl Uploader {
         let mut rej = skipped as u64;
         for chunk in chunks {
             let prep = build_batch(device, &chunk, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT)
-                .map_err(|e| e.to_string())?;
-            let receipt = self.post_batch(url, token, &prep).await?;
+                .map_err(|e| UploadError::Failed(e.to_string()))?;
+            let receipt = self
+                .post_batch_cancellable(url, token, &prep, shutdown)
+                .await?;
             acc += receipt.accepted as u64;
             dup += receipt.duplicates as u64;
             rej += receipt.rejected.len() as u64;
@@ -361,32 +490,45 @@ impl Uploader {
         Ok((acc, dup, rej))
     }
 
-    async fn post_batch(
+    async fn post_batch_cancellable(
         &self,
         url: &str,
         token: &str,
         prepared: &PreparedBatch,
-    ) -> Result<DeliveryReceipt, String> {
-        let resp = self
-            .client
-            .post(url)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(prepared.body.clone())
-            .send()
-            .await
-            .map_err(|e| format!("connect failed: {e}"))?;
-
-        let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("read response failed: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {}", status.as_u16()));
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<DeliveryReceipt, UploadError> {
+        if *shutdown.borrow() {
+            return Err(UploadError::Cancelled);
         }
-        DeliveryReceipt::parse(&body, prepared.count)
-            .ok_or_else(|| "invalid delivery receipt".to_string())
+
+        let request_fut = async {
+            let resp = self
+                .client
+                .post(url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(prepared.body.clone())
+                .send()
+                .await
+                .map_err(|e| UploadError::Failed(format!("connect failed: {e}")))?;
+
+            let status = resp.status();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| UploadError::Failed(format!("read response failed: {e}")))?;
+            if !status.is_success() {
+                return Err(UploadError::Failed(format!("HTTP {}", status.as_u16())));
+            }
+            DeliveryReceipt::parse(&body, prepared.count)
+                .ok_or_else(|| UploadError::Failed("invalid delivery receipt".to_string()))
+        };
+
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(shutdown) => Err(UploadError::Cancelled),
+            res = request_fut => res,
+        }
     }
 
     async fn record_success(&self, accepted: u64, duplicates: u64, rejected: u64) {
@@ -398,51 +540,62 @@ impl Uploader {
             chrono::Utc::now().timestamp_millis(),
         ));
         st.status.last_error = None;
-        let disk = self.outbox.stats();
-        st.status.pending_memory = st.memory.len();
-        st.status.outbox_files = disk.files;
-        st.status.outbox_bytes = disk.bytes;
-        st.status.outbox_dropped = disk.dropped_files;
+        self.refresh_disk_stats(&mut st);
     }
 
     async fn record_error(&self, err: String) {
         let mut st = self.state.lock().await;
         st.status.last_error = Some(err);
+        self.refresh_disk_stats(&mut st);
     }
 }
 
-/// Spawn the background upload task that receives records from the capture thread
-/// and flushes periodically every 15 seconds.
+/// Spawn the background upload task that receives records from the capture thread,
+/// flushes periodically every 15 seconds (and immediately when Hub becomes ready),
+/// and cancels any in-flight HTTP request to spill unconfirmed records to outbox on shutdown.
 pub fn spawn_uploader_loop(
     uploader: Arc<Uploader>,
     mut rx: mpsc::UnboundedReceiver<Vec<Record>>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
+        let mut ready_port = uploader.ready_port_rx();
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         loop {
+            if *shutdown.borrow() {
+                break;
+            }
             tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    break;
+                }
                 Some(records) = rx.recv() => {
                     uploader.enqueue(records).await;
-                    uploader.flush().await;
+                    uploader.flush_cancellable(&mut shutdown).await;
                 }
                 _ = ticker.tick() => {
-                    uploader.flush().await;
+                    uploader.flush_cancellable(&mut shutdown).await;
                 }
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        // Drain remaining queued messages from capture flush.
-                        while let Ok(records) = rx.try_recv() {
-                            uploader.enqueue(records).await;
-                        }
-                        let _ = tokio::time::timeout(Duration::from_secs(2), uploader.flush()).await;
-                        uploader.spill_all_on_shutdown().await;
-                        break;
+                changed = ready_port.changed() => {
+                    if changed.is_ok() && ready_port.borrow().is_some() {
+                        uploader.flush_cancellable(&mut shutdown).await;
                     }
                 }
             }
+            if *shutdown.borrow() {
+                break;
+            }
         }
+
+        // Drain any remaining queued messages (e.g. from capture shutdown flush) and persist
+        // all unconfirmed records to the encrypted disk outbox before exiting.
+        while let Ok(records) = rx.try_recv() {
+            uploader.enqueue(records).await;
+        }
+        uploader.spill_all_on_shutdown().await;
     })
 }
 
@@ -451,6 +604,10 @@ mod tests {
     use super::*;
     use crate::record::{Capture, RecordContext};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     fn mk_record(idx: usize, body_len: usize) -> Record {
         Record::new(
@@ -539,9 +696,6 @@ mod tests {
 
     #[tokio::test]
     async fn uploader_spills_on_failure_and_deletes_only_on_valid_receipt() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("windows-device.json"),
@@ -552,17 +706,14 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::fs::write(dir.path().join("hub.json"), format!(r#"{{"port":{port}}}"#)).unwrap();
+        let (_ptx, prx) = watch::channel(Some(port));
 
         // First request returns an incomplete/invalid receipt; second returns a valid receipt.
         let server = tokio::spawn(async move {
-            for (idx, body) in [
+            for body in [
                 r#"{"accepted":0,"duplicates":0,"rejected":[]}"#,
                 r#"{"accepted":1,"duplicates":0,"rejected":[]}"#,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ] {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 8192];
                 let _ = sock.read(&mut buf).await;
@@ -572,11 +723,10 @@ mod tests {
                     body
                 );
                 sock.write_all(resp.as_bytes()).await.unwrap();
-                let _ = idx;
             }
         });
 
-        let uploader = Uploader::new(dir.path().to_path_buf());
+        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::En, prx);
         uploader.enqueue(vec![mk_record(0, 0)]).await;
 
         // First flush gets invalid receipt -> must spill to DPAPI outbox and NOT drop record.
@@ -592,5 +742,207 @@ mod tests {
         assert_eq!(st2.accepted_total, 1);
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploader_does_not_send_when_hub_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-unready1"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("token"), "secret-never-send\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(dir.path().join("hub.json"), format!(r#"{{"port":{port}}}"#)).unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            if let Ok((_sock, _)) =
+                tokio::time::timeout(Duration::from_millis(300), listener.accept()).await
+            {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let (_ptx, prx) = watch::channel(None);
+        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::Zh, prx);
+        uploader.enqueue(vec![mk_record(0, 0)]).await;
+        uploader.flush().await;
+
+        server.await.unwrap();
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "uploader must not contact port before Hub is verified ready"
+        );
+        assert_eq!(uploader.status().await.outbox_files, 1);
+    }
+
+    #[tokio::test]
+    async fn slow_upload_cancels_on_shutdown_and_spills_unconfirmed_records() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-slow0001"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("token"), "slow-test-token\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+
+        // Mock server accepts the POST and intentionally hangs for 30s without responding.
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = accepted_tx.send(());
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let (_ptx, prx) = watch::channel(Some(port));
+        let uploader = Arc::new(Uploader::new(dir.path().to_path_buf(), Lang::Zh, prx));
+        let (rec_tx, rec_rx) = mpsc::unbounded_channel();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let loop_handle =
+            spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx);
+
+        rec_tx.send(vec![mk_record(1, 0)]).unwrap();
+        // Wait until the slow HTTP request is actually in flight on the server.
+        tokio::time::timeout(Duration::from_secs(3), accepted_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Enqueue one more record (simulating capture flush right before shutdown).
+        rec_tx.send(vec![mk_record(2, 0)]).unwrap();
+        let start = Instant::now();
+        let _ = shutdown_tx.send(true);
+
+        tokio::time::timeout(Duration::from_secs(3), loop_handle)
+            .await
+            .expect("uploader loop must cancel in-flight request quickly on shutdown")
+            .unwrap();
+
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "shutdown stalled on slow upload: {:?}",
+            start.elapsed()
+        );
+        let st = uploader.status().await;
+        assert_eq!(st.pending_memory, 0, "all unconfirmed records must be spilled");
+        assert!(st.outbox_files >= 1, "unconfirmed records must be saved to outbox");
+        let saved = uploader.outbox.peek_oldest().unwrap().unwrap();
+        assert_eq!(saved.records.len(), 2, "both unconfirmed records must be preserved");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn acked_batch_delete_failure_skips_batch_sends_next_and_retries_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-ack00001"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("token"), "ack-token\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_ptx, prx) = watch::channel(Some(port));
+        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::Zh, prx);
+
+        let batch1_path = uploader.outbox.save_batch(&[mk_record(1, 0)]).unwrap();
+        let batch2_path = uploader.outbox.save_batch(&[mk_record(2, 0)]).unwrap();
+        assert!(batch2_path.exists());
+        // Simulate OS lock preventing deletion of batch 1.
+        uploader.outbox.block_removal(&batch1_path);
+
+        let received_titles = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let titles_srv = Arc::clone(&received_titles);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if let Some(body) = req.split("\r\n\r\n").nth(1) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+                        if let Some(t) = val["records"][0]["title"].as_str() {
+                            titles_srv.lock().unwrap().push(t.to_string());
+                        }
+                    }
+                }
+                let resp_body = r#"{"accepted":1,"duplicates":0,"rejected":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        // First flush sends batch 1 (fails delete -> remembered) AND proceeds to send batch 2!
+        uploader.flush().await;
+        server.await.unwrap();
+
+        let titles = received_titles.lock().unwrap().clone();
+        assert_eq!(titles, vec!["Notepad · doc-1.txt", "Notepad · doc-2.txt"]);
+        assert!(batch1_path.exists(), "batch 1 still locked on disk");
+        assert!(!batch2_path.exists(), "batch 2 must have been deleted");
+
+        // Second flush while batch 1 is still locked must NOT resend batch 1.
+        uploader.flush().await;
+        assert_eq!(uploader.status().await.accepted_total, 2);
+
+        // Once unlocked, periodic delete retry removes batch 1.
+        uploader.outbox.unblock_removal(&batch1_path);
+        uploader.flush().await;
+        assert!(!batch1_path.exists(), "batch 1 must be deleted once unlocked");
+        assert_eq!(uploader.status().await.outbox_files, 0);
+    }
+
+    #[tokio::test]
+    async fn full_outbox_with_undeletable_file_reports_status_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-full0001"}"#,
+        )
+        .unwrap();
+        let (_ptx, prx) = watch::channel(None);
+        // Save first batch to measure platform-encrypted size (DPAPI on Windows adds overhead),
+        // then create an Uploader capped just above 1 batch so a 2nd batch cannot fit.
+        let seed = Uploader::new(dir.path().to_path_buf(), Lang::Zh, prx.clone());
+        let first = seed.outbox.save_batch(&[mk_record(1, 0)]).unwrap();
+        let first_len = std::fs::metadata(&first).unwrap().len();
+        let cap = first_len + 16;
+
+        let uploader =
+            Uploader::with_outbox_max_bytes(dir.path().to_path_buf(), Lang::Zh, prx, cap);
+        uploader.outbox.block_removal(&first);
+
+        uploader.enqueue(vec![mk_record(2, 0)]).await;
+        uploader.flush().await;
+
+        let st = uploader.status().await;
+        assert_eq!(st.outbox_files, 1);
+        assert!(st.outbox_bytes <= cap);
+        assert_eq!(st.pending_memory, 1, "unsaved record stays in memory");
+        assert!(
+            st.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("待发送记录已满")),
+            "expected outbox full error in status, got {:?}",
+            st.last_error
+        );
+        uploader.outbox.unblock_removal(&first);
     }
 }
