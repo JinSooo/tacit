@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tokio::process::Command;
 
-fn language_preference(paths: &AppPaths) -> String {
+pub(crate) fn language_preference(paths: &AppPaths) -> String {
     match std::fs::read_to_string(paths.data_dir.join("ui-language")).as_deref() {
         Ok("zh") => "zh",
         Ok("en") => "en",
@@ -21,7 +21,7 @@ pub(crate) fn settings_local(state: State<'_, Arc<AppState>>) -> Value {
     json!({
         "language": language_preference(&state.paths),
         "version": APP_VERSION,
-        "port": current_port(&state.paths.data_dir)
+        "port": state.hub.ready_port().unwrap_or_else(|| current_port(&state.paths.data_dir))
     })
 }
 
@@ -56,6 +56,9 @@ pub(crate) async fn settings_run_source(
     if !enabled || state.paused.load(Ordering::SeqCst) || state.quitting.load(Ordering::SeqCst) {
         return Err("source_inactive".into());
     }
+    if state.hub.ready_port().is_none() {
+        return Err("background_unavailable".into());
+    }
     if source == "screen" {
         request_upload(&state).await?;
         emit_status_changed(&app);
@@ -71,10 +74,12 @@ pub(crate) async fn settings_sync_all(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<StatusSnapshot, String> {
-    let settings = state.settings.read().await.clone();
+    if state.quitting.load(Ordering::SeqCst) || state.hub.ready_port().is_none() {
+        return Err("background_unavailable".into());
+    }
     if !state.paused.load(Ordering::SeqCst) {
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
-        state.plugins.sync_enabled(settings, on_change).await;
+        state.plugins.sync_enabled(on_change).await;
     }
     request_upload(&state).await?;
     Ok(state.snapshot().await)
@@ -103,6 +108,7 @@ async fn request_upload(state: &AppState) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn settings_import_history(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     range: String,
 ) -> Result<(), String> {
@@ -112,13 +118,21 @@ pub(crate) async fn settings_import_history(
         "all" => "1990-01-01T00:00:00Z".into(),
         _ => return Err("invalid_import_range".into()),
     };
-    if state.paused.load(Ordering::SeqCst) {
+    if state.paused.load(Ordering::SeqCst) || state.quitting.load(Ordering::SeqCst) {
         return Err("source_inactive".into());
     }
-    run_history_plugins(&state, &since).await
+    if state.hub.ready_port().is_none() {
+        return Err("background_unavailable".into());
+    }
+    let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
+    run_history_plugins(&state, &since, on_change).await
 }
 
-async fn run_history_plugins(_state: &AppState, _since: &str) -> Result<(), String> {
+async fn run_history_plugins(
+    _state: &AppState,
+    _since: &str,
+    _on_change: Arc<dyn Fn() + Send + Sync>,
+) -> Result<(), String> {
     // The runner must apply --since under the same lock as scheduled reads.
     Err("history_import_unavailable".into())
 }
@@ -169,7 +183,10 @@ pub(crate) async fn settings_export_keys(
 }
 
 #[tauri::command]
-pub(crate) fn settings_open_status(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub(crate) fn settings_open_status(
+    state: State<'_, Arc<AppState>>,
+    section: Option<String>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -177,18 +194,21 @@ pub(crate) fn settings_open_status(state: State<'_, Arc<AppState>>) -> Result<()
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
         let dir = &state.paths.data_dir;
-        let port = current_port(dir);
+        let port = state.hub.ready_port().ok_or("background_unavailable")?;
         let token = read_token(dir).ok_or("background_unavailable")?;
-        let token: String = reqwest::Url::parse("http://127.0.0.1")
-            .map_err(|_| "cannot_open_status")?
-            .query_pairs_mut()
-            .append_pair("token", &token)
-            .finish()
-            .query()
-            .ok_or("cannot_open_status")?
-            .into();
-        let url = format!("http://127.0.0.1:{port}/#{token}");
-        let url: Vec<u16> = std::ffi::OsStr::new(&url)
+        let mut url = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/"))
+            .map_err(|_| "cannot_open_status")?;
+        url.query_pairs_mut().append_pair("token", &token);
+        let query = url.query().ok_or("cannot_open_status")?;
+        let suffix = if section.as_deref() == Some("usage") {
+            "&usage"
+        } else {
+            ""
+        };
+        let fragment = format!("{query}&status{suffix}");
+        url.set_query(None);
+        url.set_fragment(Some(&fragment));
+        let url: Vec<u16> = std::ffi::OsStr::new(url.as_str())
             .encode_wide()
             .chain([0])
             .collect();
@@ -208,7 +228,7 @@ pub(crate) fn settings_open_status(state: State<'_, Arc<AppState>>) -> Result<()
     }
     #[cfg(not(windows))]
     {
-        let _ = state;
+        let _ = (state, section);
         Err("cannot_open_status".into())
     }
 }
@@ -220,7 +240,7 @@ pub(crate) async fn settings_test_model(
     language: String,
 ) -> Result<Value, String> {
     let dir = &state.paths.data_dir;
-    let port = current_port(dir);
+    let port = state.hub.ready_port().ok_or("background_unavailable")?;
     let token = read_token(dir).ok_or("background_unavailable")?;
     // The Hub allows up to 75s on this endpoint. The shared bridge times out after 15s.
     let response = reqwest::Client::builder()
