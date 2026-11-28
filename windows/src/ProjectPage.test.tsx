@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import type { TimelinePage } from "./backendTypes";
-import { byText, click, deferred, removeDom, render, settle } from "./testing";
+import { byText, click, deferred, installDom, removeDom, render, settle } from "./testing";
 
 const item = (id: string, title: string, start: string) => ({
   id, title, t_start: start, t_end: start, active_seconds: 60, sources: ["codex.session"], record_ids: ["r-" + id],
@@ -37,6 +37,7 @@ async function deleteFirstActivity(container: HTMLElement) {
   await settle();
 }
 
+beforeAll(installDom);
 afterAll(removeDom);
 beforeEach(() => {
   calls.timeline = [];
