@@ -1,5 +1,5 @@
 import type { HubResponse } from "./api";
-import type { DayView, HistoryRecord, Pending, Project, Source, StatusSnapshot, TimelineItem } from "./backendTypes";
+import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { detectLang } from "./i18n";
 
@@ -25,7 +25,7 @@ const pending: Pending[] = scenario === "pending"
 function record(day: string, id: string, source: string, title: string, body: string, start: string, end?: string, app?: string) {
   const row: HistoryRecord = {
     id, source, title, body, t_start: at(day, start), t_end: end ? at(day, end) : null,
-    context: app ? { app } : undefined, sensitivity: "normal",
+    context: app ? { app } : undefined, device: "win-sample01", sensitivity: "normal",
   };
   records.set(id, row);
   return row;
@@ -76,7 +76,7 @@ function seedDay(day: string, prefix: string) {
       text("给周六下午的志愿者发一份场地示意图。", "Send the Saturday afternoon volunteers a map of the venue."), "11:34", "11:40");
     record(day, "recent-background", "windows.screen", text("场地示意图", "Venue map"), "", "11:38", "11:39", "explorer.exe");
   }
-  if (day === today && scenario === "empty") {
+  if (day === today && ["empty", "empty-views"].includes(scenario)) {
     for (const id of [seed.id, screen.id, note.id, browser.id]) records.delete(id);
     days.set(day, { date: day, detail: null, drafts: [] });
     return;
@@ -88,6 +88,10 @@ function seedDay(day: string, prefix: string) {
         "种子图书馆确定了春季换种活动的登记流程，周六早班已有人值守。候鸟图册定下第一版的六种候鸟和配图规则。",
         "Seed Library settled how people will check in for the spring exchange and filled Saturday’s first shift. Migratory Bird Atlas chose six species and set a consistent format for their photos.",
       ), cutoff: at(day, "10:48"), items,
+      timeline: [
+        { start: "08:42", end: "09:20", text: text("晨间安排", "Morning plans") },
+        { start: "10:24", end: "10:46", text: text("换种登记", "Exchange check-in") },
+      ],
     },
     ...(scenario === "unprocessed" && day === today ? {} : { drafts }),
   });
@@ -97,6 +101,121 @@ seedDay(earlier, "earlier");
 const pottery = record(older, "old-ceramics", "manual.note", text("标好陶艺路线的入口", "Marked the entrance for the ceramics walk"),
   text("从南门进，沿两处展柜走到拉坯区。", "Enter through the south gate and pass two displays on the way to the throwing area."), "15:12");
 days.set(older, { date: older, detail: { items: [activity("old-activity", pottery.title, pottery.body, [pottery], "ceramic-guide")] } });
+
+if (scenario === "empty-views") {
+  records.clear();
+  days.clear();
+  days.set(today, { date: today, detail: null, drafts: [] });
+}
+
+const taskId = "seed-exchange";
+const personalTaskId = "organize-recipe-notes";
+const tasks: TaskSummary[] = [
+  { id: taskId, title: text("筹备春季换种活动", "Prepare the spring seed exchange"),
+    brief: text("登记表和种子包装的写法都已确定。", "The check-in form and seed packet labels are settled.") },
+  { id: personalTaskId, title: text("整理食谱卡", "Organize the recipe cards") },
+];
+const facts: Fact[] = [
+  { id: "fixture-check-in", kind: "decision", text: text("登记台放一份填写示例。", "Put a completed example at the check-in table."),
+    thread_id: taskId, project_id: "seed-library", origin: "llm", evidence: ["earlier-seed"] },
+  { id: "fixture-labels", kind: "decision", text: text("种子标签保留植物名、采收日期和播种月。", "Use plant name, harvest date, and sowing month on each label."),
+    thread_id: taskId, project_id: "seed-library", origin: "llm", evidence: ["today-seed"] },
+  { id: "fixture-envelopes", kind: "open", text: text("还需清点空信封。", "How many spare envelopes are available?"),
+    thread_id: taskId, project_id: "seed-library", origin: "llm", evidence: ["today-seed"] },
+  { id: "fixture-signage", kind: "open", text: text("还需确认登记台的指示牌放哪。", "Where should the check-in sign go?"),
+    thread_id: taskId, project_id: "seed-library", origin: "llm", evidence: ["earlier-seed"] },
+];
+
+if (["detailed", "long-history", "project-history"].includes(scenario)) {
+  const item = days.get(today)?.detail;
+  const screen = record(today, "fixture-omitted", "windows.screen", text("活动登记表", "Exchange register"),
+    text("活动\n日期\n负责人\n登记台签到表需要填写活动名称和负责人。", "Exchange\nDate\nContact\nInclude the event name and its contact person on the register."), "12:02", "12:10", "code.exe");
+  screen.device = "win-sample02";
+  if (item) item.omitted_record_ids = [screen.id];
+  const recipe = record(today, "fixture-recipe", "manual.note", text("食谱卡按季节归档", "Filed recipe cards by season"),
+    text("把秋天的四张食谱和冬天的九张食谱放到分隔页后。", "Filed four autumn recipes and nine winter recipes behind separate dividers."), "17:20");
+  item?.items?.push({ ...activity("fixture-recipe-activity", recipe.title, recipe.body, [recipe]), thread_id: personalTaskId });
+}
+
+if (scenario === "long-history") {
+  const sources = ["windows.screen", "windows.browser", "codex.session", "claude_code.session", "manual.note"];
+  const apps = ["code.exe", "firefox.exe", undefined, undefined, undefined];
+  const clock = (minutes: number) => [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, "0")).join(":");
+  for (let i = 0; i < 640; i++) {
+    const lane = i % sources.length;
+    const minutes = 360 + i;
+    const label = text(`社区花园巡检 ${i + 1}`, `Community garden check ${i + 1}`);
+    const row = record(today, `long-${i}`, sources[lane], label,
+      text("检查木箱里的育苗标签，再把浇水日期记入值班表。", "Checked the seedling labels in the wooden tray and recorded the watering date."),
+      clock(minutes), clock(minutes + 1), apps[lane] && `sample-${i % 35}-${apps[lane]}`);
+    if (!apps[lane]) row.context = { app: `sample-${i % 105}` };
+    row.device = i % 4 ? "win-sample01" : "win-sample02";
+  }
+}
+
+if (scenario === "project-history") {
+  for (let i = 4; i < 21; i++) {
+    const date = shiftDay(today, -i);
+    const id = `project-day-${i}`;
+    const title = text(`换种准备第 ${21 - i} 次检查`, `Seed exchange prep check ${21 - i}`);
+    const row = record(date, id, "manual.note", title,
+      text("核对样例和志愿者名单。", "Checked the sample and the volunteer list."), "10:15");
+    const item = { ...activity(id, title, row.body, [row], "seed-library"), thread_id: taskId };
+    const detail = days.get(date)?.detail;
+    if (detail) detail.items?.push(item);
+    else days.set(date, { date, detail: { items: [item] } });
+  }
+}
+
+function allKeywords(q: string, body: string) {
+  const target = body.normalize("NFKC").toLowerCase();
+  return q.normalize("NFKC").trim().toLowerCase().split(/\s+/).every(word => target.includes(word));
+}
+
+function listRecords(query: Record<string, string>) {
+  const from = query.from ? Date.parse(query.from) : -Infinity;
+  const to = query.to ? Date.parse(query.to) : Infinity;
+  return [...records.values()].filter(row => {
+    const start = Date.parse(row.t_start);
+    return start >= from && start <= to && (!query.q || allKeywords(query.q, row.title + "\n" + row.body));
+  }).sort((a, b) => b.t_start.localeCompare(a.t_start) || b.id.localeCompare(a.id));
+}
+
+function historyGroups(query: Record<string, string>): HistoryGroups {
+  const open = new Map<string, HistoryGroups["segments"][number]>();
+  const segments: HistoryGroups["segments"] = [];
+  const byRecord = new Map([...days.values()].flatMap(day => (day.detail?.items ?? []).flatMap(item =>
+    (item.record_ids ?? []).map(id => [id, item] as const))));
+  for (const row of listRecords(query)) {
+    const item = byRecord.get(row.id);
+    const task = tasks.find(task => task.id === item?.thread_id);
+    const start = Date.parse(row.t_start);
+    const key = task ? task.id : row.context?.app ?? row.source;
+    const previous = open.get(key);
+    if (previous && previous.start_ms - start <= 10 * 60_000) {
+      previous.start_ms = start;
+      previous.record_ids.unshift(row.id);
+    } else {
+      const segment = { id: row.id, start_ms: start, thread: task ? { ...task, brief: task.brief ?? null } : null,
+        apps: [{ source: row.source, app: row.context?.app }], record_ids: [row.id] };
+      open.set(key, segment);
+      segments.push(segment);
+    }
+  }
+  return { segments, conversations: [] };
+}
+
+function removeRecord(id: string) {
+  records.delete(id);
+  for (const day of days.values()) {
+    if (day.detail?.items?.some(item => item.record_ids?.includes(id))) {
+      day.detail.items = day.detail.items.filter(item => !item.record_ids?.includes(id));
+      day.detail.summary = null;
+    }
+    if (day.detail?.omitted_record_ids) day.detail.omitted_record_ids = day.detail.omitted_record_ids.filter(omitted => omitted !== id);
+    if (day.drafts) day.drafts = day.drafts.filter(item => !item.record_ids?.includes(id));
+  }
+}
 
 let snapshot: StatusSnapshot = {
   lang, paused: false,
@@ -136,6 +255,50 @@ function request(args: Record<string, unknown>): HubResponse {
   ] });
   if (path === "/v1/distill/requests") return response({ requests: [] });
   if (path === "/v1/projects") return response({ projects });
+  if (parts[2] === "projects" && parts[4] === "context") {
+    const matching = scenario !== "empty-views" && id === "seed-library" && projects.some(project => project.id === id);
+    const open = facts.filter(fact => fact.kind === "open" && !fact.invalid_at && !fact.superseded_by).slice(-2).reverse().map(fact => fact.text);
+    return response({ threads: matching ? [{ ...tasks[0], open }] : [] });
+  }
+  if (parts[2] === "threads" && id) {
+    const task = tasks.find(task => task.id === id);
+    return task ? response({ ...task, ...(query.level === "detail" ? { facts: facts.filter(fact => fact.thread_id === id) } : {}) }) : response(null, 404);
+  }
+  if (parts[2] === "facts" && method === "POST") {
+    const fact = facts.find(fact => fact.id === (id || body.supersedes));
+    if (!fact) return response(null, 404);
+    if (parts[4] === "detach") {
+      for (const day of days.values()) for (const item of day.detail?.items ?? []) {
+        if (item.thread_id === fact.thread_id && item.record_ids?.some(id => fact.evidence.includes(id))) item.thread_id = null;
+      }
+      fact.invalid_at = new Date().toISOString();
+      return response({ detached: true });
+    }
+    const replacement: Fact = { ...fact, id: `corrected-${facts.length}`, origin: "user", text: String(body.text) };
+    fact.superseded_by = replacement.id;
+    facts.push(replacement);
+    return response(replacement);
+  }
+  if (path === "/v1/timeline") {
+    const matched = [...days.values()].sort((a, b) => b.date.localeCompare(a.date))
+      .filter(day => !query.before || day.date < query.before).flatMap(day => {
+        const items = (day.detail?.items ?? []).filter(item => {
+          if (query.project_id) return item.project_id === query.project_id;
+          if (query.thread_id) return item.thread_id === query.thread_id;
+          return query.q && allKeywords(query.q, item.title + "\n" + (item.description ?? ""));
+        }).sort((a, b) => b.t_start.localeCompare(a.t_start));
+        return items.length ? [{ date: day.date, items }] : [];
+      });
+    return response({ days: matched.slice(0, 15), next_cursor: matched.length > 15 ? matched[14].date : null });
+  }
+  if (parts[2] === "timeline" && parts[3] === "record") {
+    const row = records.get(parts[4]);
+    if (!row) return response(null, 404);
+    const date = toDayKey(new Date(row.t_start));
+    const segment = days.get(date)?.detail?.items?.find(item => item.record_ids?.includes(row.id));
+    return response({ date, segment_id: segment?.id ?? null });
+  }
+  if (path === "/v1/history/segments") return response(historyGroups(query));
   if (parts[2] === "projects" && method === "DELETE") {
     removeProject(id);
     return response({ removed: true });
@@ -171,13 +334,22 @@ function request(args: Record<string, unknown>): HubResponse {
     }
   }
   if (parts[2] === "days" && id) return days.has(id) ? response(days.get(id)) : response(null, 404);
-  if (parts[2] === "records" && id) return records.has(id) ? response(records.get(id)) : response(null, 404);
+  if (parts[2] === "records" && id) {
+    if (!records.has(id)) return response(null, 404);
+    if (method === "DELETE") {
+      removeRecord(id);
+      return response({ deleted: true });
+    }
+    return response(records.get(id));
+  }
   if (path === "/v1/records") {
-    const from = query.from ? Date.parse(query.from) : -Infinity;
-    const to = query.to ? Date.parse(query.to) : Infinity;
-    const result = [...records.values()].filter(row => Date.parse(row.t_start) >= from && Date.parse(row.t_start) <= to)
-      .sort((a, b) => b.t_start.localeCompare(a.t_start)).slice(0, Number(query.limit ?? 50));
-    return response({ records: result, next_cursor: null });
+    const matches = listRecords(query);
+    const offset = Number(query.cursor ?? 0);
+    const end = offset + Number(query.limit ?? 50);
+    return response({
+      records: matches.slice(offset, end).map(row => query.body === "1" ? row : { ...row, body: undefined }),
+      next_cursor: end < matches.length ? String(end) : null,
+    });
   }
   return response(null, 404);
 }
