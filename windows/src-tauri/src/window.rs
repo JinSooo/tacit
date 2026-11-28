@@ -67,6 +67,22 @@ pub struct SourceRun {
     error: Option<String>,
 }
 
+impl SourceRun {
+    pub(crate) fn localize(&mut self, lang: crate::locale::Lang) {
+        if let Some(error) = self.error.take() {
+            self.error = Some(crate::locale::localize_known(&error, lang));
+        }
+    }
+}
+
+impl ScreenRun {
+    pub(crate) fn localize(&mut self, lang: crate::locale::Lang) {
+        if let Some(error) = self.last_error.take() {
+            self.last_error = Some(crate::locale::localize_known(&error, lang));
+        }
+    }
+}
+
 impl From<PluginRunStatus> for SourceRun {
     fn from(status: PluginRunStatus) -> Self {
         let (accepted, warning) = status.summary.map_or((None, None), |summary| {

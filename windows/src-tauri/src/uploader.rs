@@ -171,13 +171,45 @@ pub struct UploaderState {
     pub acked_pending_delete: HashMap<String, PathBuf>,
 }
 
+/// Reported when the encrypted outbox is full and records can only wait in memory.
+pub fn queue_full_message(lang: Lang) -> String {
+    lang.pick(
+        "待发送记录已满，等待后台恢复连接后再继续保存。",
+        "Pending upload queue is full. Waiting for the background service to reconnect.",
+    )
+    .to_string()
+}
+
+/// Progress of the requests made with [`Uploader::flush_receipt`], in the order they were queued.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FlushReceipts {
+    /// How many of those requests the upload loop has finished handling.
+    handled: u64,
+    /// Whether the most recent one left nothing waiting (in memory or in the outbox).
+    delivered: bool,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum FlushError {
+    #[error("the upload loop is not running")]
+    Unavailable,
+    #[error("records are still waiting to be delivered")]
+    NotDelivered,
+    #[error("the upload loop did not answer in time")]
+    TimedOut,
+}
+
 pub struct Uploader {
     data_dir: PathBuf,
+    /// System language; the preference file wins when it names one.
     lang: Lang,
     client: reqwest::Client,
     outbox: DiskOutbox<PlatformCipher>,
     ready_port: watch::Receiver<Option<u16>>,
     state: Arc<Mutex<UploaderState>>,
+    /// Number of requests queued so far; held while one is sent so numbering follows the queue.
+    receipts_queued: std::sync::Mutex<u64>,
+    receipts: watch::Sender<FlushReceipts>,
 }
 
 impl Uploader {
@@ -211,12 +243,56 @@ impl Uploader {
             client,
             outbox,
             ready_port,
+            receipts_queued: std::sync::Mutex::new(0),
+            receipts: watch::channel(FlushReceipts::default()).0,
             state: Arc::new(Mutex::new(UploaderState {
                 memory: VecDeque::new(),
                 status: ScreenUploadStatus::default(),
                 acked_pending_delete: HashMap::new(),
             })),
         }
+    }
+
+    fn lang(&self) -> Lang {
+        crate::locale::resolve(&self.data_dir, self.lang)
+    }
+
+    /// Ask the upload loop to send everything it holds, and wait until it has done so.
+    ///
+    /// The request goes through the same queue as captured records (as an empty batch), so it is
+    /// handled after every record captured before it, and by the loop itself, never in parallel
+    /// with its timer. Returns `Ok` only when nothing is left waiting afterwards.
+    pub async fn flush_receipt(
+        &self,
+        queue: &mpsc::UnboundedSender<Vec<Record>>,
+        timeout: Duration,
+    ) -> Result<(), FlushError> {
+        let mut progress = self.receipts.subscribe();
+        let ticket = {
+            let mut queued = self.receipts_queued.lock().map_err(|_| FlushError::Unavailable)?;
+            queue.send(Vec::new()).map_err(|_| FlushError::Unavailable)?;
+            *queued += 1;
+            *queued
+        };
+        let reached = tokio::time::timeout(timeout, progress.wait_for(|p| p.handled >= ticket))
+            .await
+            .map_err(|_| FlushError::TimedOut)?
+            .map_err(|_| FlushError::Unavailable)?;
+        if reached.delivered {
+            Ok(())
+        } else {
+            Err(FlushError::NotDelivered)
+        }
+    }
+
+    /// Called by the upload loop after it flushed for an empty batch (a request from `flush_receipt`).
+    async fn finish_receipt(&self) {
+        let status = self.status().await;
+        let delivered = status.pending_memory == 0 && status.outbox_files == 0;
+        self.receipts.send_modify(|p| {
+            p.handled += 1;
+            p.delivered = delivered;
+        });
     }
 
     pub fn ready_port_rx(&self) -> watch::Receiver<Option<u16>> {
@@ -436,14 +512,7 @@ impl Uploader {
                     saved_count += chunk.len();
                 }
                 Err(OutboxError::Full) => {
-                    spill_error = Some(
-                        self.lang
-                            .pick(
-                                "待发送记录已满，等待后台恢复连接后再继续保存。",
-                                "Pending upload queue is full. Waiting for the background service to reconnect.",
-                            )
-                            .to_string(),
-                    );
+                    spill_error = Some(queue_full_message(self.lang()));
                     break;
                 }
                 Err(err) => {
@@ -573,8 +642,13 @@ pub fn spawn_uploader_loop(
                     break;
                 }
                 Some(records) = rx.recv() => {
+                    // An empty batch is a request to send everything now (see `flush_receipt`).
+                    let requested = records.is_empty();
                     uploader.enqueue(records).await;
                     uploader.flush_cancellable(&mut shutdown).await;
+                    if requested {
+                        uploader.finish_receipt().await;
+                    }
                 }
                 _ = ticker.tick() => {
                     uploader.flush_cancellable(&mut shutdown).await;
@@ -944,5 +1018,109 @@ mod tests {
             st.last_error
         );
         uploader.outbox.unblock_removal(&first);
+    }
+
+    async fn receipt_fixture(
+        responses: Vec<(&'static str, &'static str)>,
+        ready: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Uploader>,
+        mpsc::UnboundedSender<Vec<Record>>,
+        watch::Sender<bool>,
+        tauri::async_runtime::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-recpt001"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("token"), "receipt-test-token\n").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for (status, body) in responses {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 16384];
+                let _ = sock.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let (ptx, prx) = watch::channel(ready.then_some(port));
+        // Keep the sender alive for the whole test.
+        std::mem::forget(ptx);
+        let uploader = Arc::new(Uploader::new(dir.path().to_path_buf(), Lang::En, prx));
+        let (rec_tx, rec_rx) = mpsc::unbounded_channel();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handle = spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx);
+        (dir, uploader, rec_tx, shutdown_tx, handle, server)
+    }
+
+    #[tokio::test]
+    async fn a_flush_request_is_answered_only_after_records_queued_before_it_were_delivered() {
+        let (_dir, uploader, queue, shutdown, handle, server) = receipt_fixture(
+            vec![("200 OK", r#"{"accepted":1,"duplicates":0,"rejected":[]}"#)],
+            true,
+        )
+        .await;
+        queue.send(vec![mk_record(1, 0)]).unwrap();
+        uploader.flush_receipt(&queue, Duration::from_secs(5)).await.unwrap();
+        let status = uploader.status().await;
+        assert_eq!(status.accepted_total, 1, "the record was sent before the request returned");
+        assert_eq!((status.pending_memory, status.outbox_files), (0, 0));
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_flush_request_with_nothing_delivered_is_an_error_not_a_success() {
+        // The backend is not ready: the record stays queued, so the request must not report success.
+        let (_dir, uploader, queue, shutdown, handle, server) = receipt_fixture(vec![], false).await;
+        queue.send(vec![mk_record(1, 0)]).unwrap();
+        assert_eq!(
+            uploader.flush_receipt(&queue, Duration::from_secs(5)).await,
+            Err(FlushError::NotDelivered)
+        );
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_is_reported_to_the_flush_request() {
+        // The backend answers with an error, so the record is spilled to the outbox and not delivered.
+        let (_dir, uploader, queue, shutdown, handle, server) = receipt_fixture(
+            vec![("500 Internal Server Error", "{}")],
+            true,
+        )
+        .await;
+        queue.send(vec![mk_record(1, 0)]).unwrap();
+        let first = uploader.flush_receipt(&queue, Duration::from_secs(5)).await;
+        assert_eq!(first, Err(FlushError::NotDelivered), "a failed delivery is reported");
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_flush_request_fails_when_the_loop_is_gone() {
+        let (_dir, uploader, queue, shutdown, handle, server) = receipt_fixture(vec![], true).await;
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+        drop(queue);
+        let (closed_tx, closed_rx) = mpsc::unbounded_channel::<Vec<Record>>();
+        drop(closed_rx);
+        assert_eq!(
+            uploader.flush_receipt(&closed_tx, Duration::from_millis(200)).await,
+            Err(FlushError::Unavailable)
+        );
+        server.abort();
     }
 }

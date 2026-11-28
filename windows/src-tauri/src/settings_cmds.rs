@@ -2,6 +2,7 @@ use crate::config::{
     atomic_write, current_configured_port, read_token, AppPaths, ConfiguredPort, APP_VERSION,
 };
 use crate::hub_supervisor::{configure_no_window, HubState};
+use crate::plugins::RunResult;
 use crate::{emit_status_changed, AppState, StatusSnapshot};
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
@@ -10,12 +11,9 @@ use tauri::{AppHandle, State};
 use tokio::process::Command;
 
 pub(crate) fn language_preference(paths: &AppPaths) -> String {
-    match std::fs::read_to_string(paths.data_dir.join("ui-language")).as_deref() {
-        Ok("zh") => "zh",
-        Ok("en") => "en",
-        _ => "auto",
-    }
-    .into()
+    crate::locale::preference(&paths.data_dir)
+        .map_or("auto", |lang| lang.code())
+        .into()
 }
 
 #[tauri::command]
@@ -33,6 +31,7 @@ pub(crate) fn settings_local(state: State<'_, Arc<AppState>>) -> Value {
 
 #[tauri::command]
 pub(crate) fn settings_language(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     language: String,
 ) -> Result<(), String> {
@@ -43,7 +42,10 @@ pub(crate) fn settings_language(
         &state.paths.data_dir.join("ui-language"),
         language.as_bytes(),
     )
-    .map_err(|_| "language_save_failed".into())
+    .map_err(|_| "language_save_failed".to_string())?;
+    // Status text, the tray menu and the window follow the new language without a restart.
+    crate::language_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -70,7 +72,11 @@ pub(crate) async fn settings_run_source(
         emit_status_changed(&app);
     } else {
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
-        state.plugins.run_one(&source, &on_change).await;
+        match state.plugins.run_checked(&source, None, true, &on_change).await {
+            RunResult::Done => {}
+            RunResult::Failed => return Err("source_failed".into()),
+            RunResult::Skipped | RunResult::Cancelled => return Err("source_inactive".into()),
+        }
     }
     Ok(state.snapshot().await)
 }
@@ -83,33 +89,27 @@ pub(crate) async fn settings_sync_all(
     if state.quitting.load(Ordering::SeqCst) || state.hub.ready_port().is_none() {
         return Err("background_unavailable".into());
     }
-    if !state.paused.load(Ordering::SeqCst) {
+    // Read what can be read, then send everything: both must finish for the sync to count as done.
+    let sources = if state.paused.load(Ordering::SeqCst) {
+        Ok(())
+    } else {
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
-        state.plugins.sync_enabled(on_change).await;
-    }
-    request_upload(&state).await?;
+        state.plugins.run_enabled(None, false, on_change).await
+    };
+    let upload = request_upload(&state).await;
+    sources?;
+    upload?;
     Ok(state.snapshot().await)
 }
 
 // Use the uploader's existing queue, so a manual run cannot drain a batch
-// concurrently with its timer or the capture thread.
+// concurrently with its timer or the capture thread. Done means delivered.
 async fn request_upload(state: &AppState) -> Result<(), String> {
     state
-        .capture_shared
-        .on_records
-        .send(Vec::new())
-        .map_err(|_| "upload_unavailable")?;
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let status = state.uploader.status().await;
-            if status.pending_memory == 0 && status.outbox_files == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .map_err(|_| "upload_unavailable".to_string())
+        .uploader
+        .flush_receipt(&state.capture_shared.on_records, Duration::from_secs(30))
+        .await
+        .map_err(|_| "upload_unavailable".to_string())
 }
 
 #[tauri::command]
@@ -142,14 +142,22 @@ async fn run_history_plugins(
     state.plugins.import_enabled(since, on_change).await
 }
 
+/// For diagnostics: a fixed category for the background service, never the message text.
+/// A failure Tacit recognises (for example a missing database key) keeps its own category.
+fn background_category(hub: &HubState) -> &'static str {
+    match hub {
+        HubState::Running => "running",
+        HubState::Starting => "starting",
+        HubState::Failed { message } => {
+            crate::locale::message_code(message).unwrap_or("background_unavailable")
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn settings_diagnostic(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
     let snapshot = state.snapshot().await;
-    let hub = match snapshot.hub {
-        HubState::Running => "running",
-        HubState::Starting => "starting",
-        HubState::Failed { .. } => "background_unavailable",
-    };
+    let hub = background_category(&snapshot.hub);
     let agent = state.plugins.status("agent-sessions").await;
     let browser = state.plugins.status("browser").await;
     let screen = state.uploader.status().await;
@@ -286,7 +294,23 @@ pub(crate) async fn settings_test_model(
 
 #[cfg(test)]
 mod tests {
-    use super::model_test_error;
+    use super::{background_category, model_test_error};
+    use crate::hub_supervisor::{startup_message_for_code, HubState};
+    use crate::locale::Lang;
+
+    #[test]
+    fn diagnostics_keep_the_failure_category_of_a_background_that_would_not_start() {
+        let failed = |code, lang| HubState::Failed { message: startup_message_for_code(Some(code), lang) };
+        assert_eq!(background_category(&failed("db_key_missing", Lang::Zh)), "db_key_missing");
+        assert_eq!(background_category(&failed("db_migration_failed", Lang::En)), "db_migration_failed");
+        assert_eq!(background_category(&failed("port_in_use", Lang::En)), "port_in_use");
+        assert_eq!(
+            background_category(&HubState::Failed { message: "something unrecognised".into() }),
+            "background_unavailable"
+        );
+        assert_eq!(background_category(&HubState::Running), "running");
+        assert_eq!(background_category(&HubState::Starting), "starting");
+    }
 
     #[test]
     fn model_test_failures_keep_invalid_configuration_and_busy_apart() {

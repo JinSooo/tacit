@@ -172,43 +172,52 @@ pub fn setup_error_message(reason: Option<&str>, lang: Lang) -> String {
     }
 }
 
+/// The code the backend wrote to `hub-startup-error.json`, if any.
+fn startup_error_code(data_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join("hub-startup-error.json")).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    value.get("code")?.as_str().map(str::to_owned)
+}
+
 pub fn startup_error_message(data_dir: &Path, lang: Lang) -> String {
-    if let Ok(text) = std::fs::read_to_string(data_dir.join("hub-startup-error.json")) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(code) = val.get("code").and_then(|v| v.as_str()) {
-                return match code {
-                    "db_key_missing" => lang.pick(
-                        "找不到数据库密钥，但已有记录库，请恢复密钥备份。",
-                        "An existing database is missing its key. Restore your key backup.",
-                    ),
-                    "db_key_unreadable" | "master_key_unreadable" => lang.pick(
-                        "无法读取或保存数据库密钥，请检查系统凭据状态。",
-                        "Could not read or save the database key.",
-                    ),
-                    "db_open_failed" => lang.pick(
-                        "无法打开记录库，请确认密钥与记录库匹配。",
-                        "Could not open the database. Check that the key matches.",
-                    ),
-                    "db_migration_failed" => lang.pick(
-                        "记录库升级失败，请保留现有记录库和迁移备份。",
-                        "The database upgrade failed. Keep the current database and backup.",
-                    ),
-                    "port_in_use" => lang.pick(
-                        "后台服务端口已被占用。",
-                        "The background service port is already in use.",
-                    ),
-                    _ => lang.pick(
-                        "后台服务没能启动，正在自动重试。",
-                        "The background service could not start. Retrying automatically.",
-                    ),
-                }
-                .to_string();
-            }
-        }
+    startup_message_for_code(startup_error_code(data_dir).as_deref(), lang)
+}
+
+pub fn startup_message_for_code(code: Option<&str>, lang: Lang) -> String {
+    match code {
+        Some("db_key_missing") => lang.pick(
+            "找不到数据库密钥，但已有记录库，请恢复密钥备份。",
+            "An existing database is missing its key. Restore your key backup.",
+        ),
+        Some("db_key_unreadable" | "master_key_unreadable") => lang.pick(
+            "无法读取或保存数据库密钥，请检查系统凭据状态。",
+            "Could not read or save the database key.",
+        ),
+        Some("db_open_failed") => lang.pick(
+            "无法打开记录库，请确认密钥与记录库匹配。",
+            "Could not open the database. Check that the key matches.",
+        ),
+        Some("db_migration_failed") => lang.pick(
+            "记录库升级失败，请保留现有记录库和迁移备份。",
+            "The database upgrade failed. Keep the current database and backup.",
+        ),
+        Some("port_in_use") => lang.pick(
+            "后台服务端口已被占用。",
+            "The background service port is already in use.",
+        ),
+        _ => lang.pick(
+            "后台服务没能启动，正在自动重试。",
+            "The background service could not start. Retrying automatically.",
+        ),
     }
+    .to_string()
+}
+
+/// Shown when Tacit is only probing a backend it does not manage.
+pub fn unreachable_message(lang: Lang) -> String {
     lang.pick(
-        "后台服务没能启动，正在自动重试。",
-        "The background service could not start. Retrying automatically.",
+        "当前未连接到后台服务。",
+        "Background service is not reachable.",
     )
     .to_string()
 }
@@ -490,6 +499,7 @@ pub async fn verify_hub_identity(
 
 pub struct HubSupervisor {
     paths: AppPaths,
+    /// System language; the preference file wins when it names one.
     lang: Lang,
     state: Arc<RwLock<HubState>>,
     ready_port_tx: watch::Sender<Option<u16>>,
@@ -519,6 +529,10 @@ impl HubSupervisor {
         self.unhealthy_timeout = unhealthy_timeout;
         self.health_poll_interval = health_poll_interval;
         self
+    }
+
+    fn lang(&self) -> Lang {
+        crate::locale::resolve(&self.paths.data_dir, self.lang)
     }
 
     pub async fn state(&self) -> HubState {
@@ -572,7 +586,7 @@ impl HubSupervisor {
                 if needs_setup(&self.paths) {
                     self.publish_ready_port(None);
                     self.set_state(HubState::Starting, &on_state_change).await;
-                    match run_setup(&self.paths, self.lang, &mut shutdown).await {
+                    match run_setup(&self.paths, self.lang(), &mut shutdown).await {
                         SetupOutcome::Completed => {}
                         SetupOutcome::Shutdown => break,
                         SetupOutcome::Failed(msg) => {
@@ -593,7 +607,7 @@ impl HubSupervisor {
                     self.publish_ready_port(None);
                     self.set_state(
                         HubState::Failed {
-                            message: setup_error_message(Some("bundle_incomplete"), self.lang),
+                            message: setup_error_message(Some("bundle_incomplete"), self.lang()),
                         },
                         &on_state_change,
                     )
@@ -622,7 +636,7 @@ impl HubSupervisor {
                     Err(_) => {
                         self.set_state(
                             HubState::Failed {
-                                message: startup_error_message(&self.paths.data_dir, self.lang),
+                                message: startup_error_message(&self.paths.data_dir, self.lang()),
                             },
                             &on_state_change,
                         )
@@ -652,7 +666,7 @@ impl HubSupervisor {
 
                 self.set_state(
                     HubState::Failed {
-                        message: startup_error_message(&self.paths.data_dir, self.lang),
+                        message: startup_error_message(&self.paths.data_dir, self.lang()),
                     },
                     &on_state_change,
                 )
@@ -793,7 +807,7 @@ impl HubSupervisor {
             self.publish_ready_port(None);
             let since = *unhealthy_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= self.unhealthy_timeout {
-                let message = startup_error_message(&self.paths.data_dir, self.lang);
+                let message = startup_error_message(&self.paths.data_dir, self.lang());
                 self.set_state(HubState::Failed { message }, on_state_change)
                     .await;
             } else if *became_healthy {
@@ -828,10 +842,7 @@ impl HubSupervisor {
                         self.publish_ready_port(None);
                         self.set_state(
                             HubState::Failed {
-                                message: self.lang.pick(
-                                    "当前未连接到后台服务。",
-                                    "Background service is not reachable.",
-                                ).to_string(),
+                                message: unreachable_message(self.lang()),
                             },
                             on_state_change,
                         ).await;
