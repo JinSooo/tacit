@@ -51,12 +51,21 @@ function publishRoot(dataDir: string, root: Buffer, run: DpapiRun): boolean {
   catch { throw new SecretError("master_key_write"); }
 }
 
-export function dpapiStore(o: SealedFileOptions, run: DpapiRun = runPowerShell): SecretStore {
+export function dpapiStore(o: SealedFileOptions, run?: DpapiRun): SecretStore {
+  return openDpapiStore(o, false, run);
+}
+
+/** Only for explicit database-key recovery after verifying the key against the existing database. */
+export function dpapiStoreForVerifiedDbRecovery(dataDir: string, run?: DpapiRun): SecretStore {
+  return openDpapiStore({ dataDir }, true, run);
+}
+
+function openDpapiStore(o: SealedFileOptions, verifiedRecovery: boolean, run: DpapiRun = runPowerShell): SecretStore {
   let root = readDpapiRoot(o.dataDir, run);
   if (!root) {
     mkdirSync(o.dataDir, { recursive: true });
-    const names = readdirSync(o.dataDir);
-    if (names.some(name => /\.(?:db|sqlite3?)(?:$|[-.])/i.test(name)) || names.includes(SECRETS_FILE)) {
+    const names = readdirSync(o.dataDir).map(name => name.toLowerCase());
+    if (names.includes(SECRETS_FILE) || (!verifiedRecovery && names.some(name => /\.(?:db|sqlite3?)(?:$|[-.])/.test(name)))) {
       // A concurrent setup may already have published the root before initializing the database.
       root = readDpapiRoot(o.dataDir, run);
       if (!root) throw new SecretError("dpapi_backup_required");

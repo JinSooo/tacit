@@ -371,9 +371,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     if (name === "import-db-key" && argv.length === 2) {
       const { importDbKey } = await import("./keys.ts");
-      const raw = readFileSync(0, "utf8");
+      const { SecretError } = await import("./secrets/errors.ts");
       try {
-        const result = importDbKey(raw);
+        const result = importDbKey(readFileSync(0, "utf8"));
         const target = result.backend === "keychain" ? cliText("钥匙串", "the Keychain") : "secrets.enc";
         console.log(result.status === "unchanged"
           ? cliText(`数据库密钥已在 ${target} 中且一致，无需修改。`, `The matching database key is already in ${target}.`)
@@ -389,7 +389,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           process.exitCode = 1;
           return;
         }
-        throw error;
+        if (error instanceof SecretError && error.reason === "dpapi_backup_required") {
+          console.error(cliText("已有加密数据，请先从备份恢复 Windows 根密钥。", "Restore the Windows master key from your backup before importing the database key."));
+        } else if (error instanceof SecretError && error.code === "master_key_unreadable") {
+          console.error(cliText("无法打开加密密钥存储，请检查根密钥或从备份恢复。", "Could not open the encrypted key store. Check the master key or restore it from your backup."));
+        } else if (error instanceof SecretError || process.platform === "win32") {
+          console.error(cliText("无法导入数据库密钥，请检查密钥存储后重试。", "Could not import the database key. Check the key store and try again."));
+        } else throw error;
+        process.exitCode = 1;
       }
       return;
     }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DPAPI_FILE, type DpapiRun } from "../src/secrets/dpapi.ts";
 import { openSecretStore, secretBackendOf, SECRETS_FILE } from "../src/secrets/index.ts";
-import { exportKeysForBackend, importDpapiMasterKey } from "../src/keys.ts";
+import { exportKeysForBackend, importDbKey, importDpapiMasterKey } from "../src/keys.ts";
 import { loadConfig } from "../src/config.ts";
 import { HubDB } from "../src/db.ts";
 
@@ -54,6 +54,39 @@ test("a missing Windows master key with existing history fails closed in the exi
     .toThrow(expect.objectContaining({ code: "db_key_missing", message: expect.stringContaining("密钥备份") }));
   expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
   expect(existsSync(join(dir, SECRETS_FILE))).toBe(false);
+});
+
+test("DPAPI refuses to initialize when an encrypted store or database artifact uses uppercase letters", () => {
+  const open = () => openSecretStore({ dataDir: dir, platform: "win32", env: {},
+    runDpapi: () => { throw new Error("must not invoke DPAPI"); } });
+  for (const name of ["SECRETS.ENC", "HISTORY.DB-WAL", "COPY.SQLITE3.BAK"]) {
+    const file = join(dir, name);
+    writeFileSync(file, "synthetic-encrypted-data");
+    expect(open).toThrow(expect.objectContaining({ reason: "dpapi_backup_required" }));
+    expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
+    rmSync(file);
+  }
+});
+
+test("explicit DB-key import can initialize DPAPI only after verifying the existing DB and checking for a sealed store", () => {
+  const dbKey = "42".repeat(32);
+  const dbFile = join(dir, "HISTORY.DB");
+  new HubDB(dbFile, dbKey).close();
+  const storeOptions = { dataDir: dir, env: {}, platform: "win32" as const, runDpapi: dpapiRunner("recovery-user") };
+  const restore = (key: string) => importDbKey(key, storeOptions);
+  expect(() => restore("43".repeat(32))).toThrow(expect.objectContaining({ code: "db_key_mismatch" }));
+  expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
+  const oldStore = join(dir, "SECRETS.ENC");
+  writeFileSync(oldStore, "synthetic-existing-sealed-data");
+  expect(() => restore(dbKey)).toThrow(expect.objectContaining({ reason: "dpapi_backup_required" }));
+  expect(readFileSync(oldStore, "utf8")).toBe("synthetic-existing-sealed-data");
+  expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
+  rmSync(oldStore);
+  const before = readFileSync(dbFile);
+  expect(restore(dbKey)).toEqual({ backend: "dpapi", status: "imported" });
+  expect(restore(dbKey)).toEqual({ backend: "dpapi", status: "unchanged" });
+  expect(readFileSync(dbFile).equals(before)).toBe(true);
+  expect(openSecretStore(storeOptions).read("db-key")).toBe(dbKey);
 });
 
 test("the exported root restores the sealed store and database under a different Windows user", () => {
