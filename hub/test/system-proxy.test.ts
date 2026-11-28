@@ -186,7 +186,7 @@ test("Windows 注册表代理支持通用和分协议地址、本地名及通配
   const system = parseWindowsProxy(registry("HTTP=proxy.example:8080;https=[::1]:3128;socks=ignored.example:1234"));
   expect(system).toEqual({
     http: "http://proxy.example:8080", https: "http://[::1]:3128",
-    exceptions: ["<local>", "*.direct.example", "exact.example"],
+    exceptions: ["<local>", "*.direct.example", "exact.example"], bypassLocal: true,
   });
   const explicit = { HTTPS_PROXY: "http://explicit.example:8080" };
   for (const target of ["intranet", "192.168.9.2", "127.0.0.1", "foo.direct.example", "exact.example"]) {
@@ -197,6 +197,8 @@ test("Windows 注册表代理支持通用和分协议地址、本地名及通配
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080")))).toBe(system.http);
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080", "0x0")))).toBeUndefined();
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:65536")))).toBeUndefined();
+  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:0")))).toBeUndefined();
+  expect(proxyFor("https://intranet", explicit, { exceptions: ["<local>"] })).toBe(explicit.HTTPS_PROXY);
 });
 
 test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
