@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TimelinePage } from "./backendTypes";
+import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelinePage } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -47,6 +47,9 @@ export const api = {
   logs: () => command<void>("open_logs_folder"),
   icon: (exe: string) => command<string | null>("app_icon", { exe }),
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
+  projectContext: async (id: string) => (
+    await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
+  ).threads,
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
   pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
