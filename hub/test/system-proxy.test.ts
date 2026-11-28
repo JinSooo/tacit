@@ -71,7 +71,7 @@ test("后台和子进程都按进程、安装时环境、系统的顺序选择�
   expect(proxyFor("wss://external.example", env, SYSTEM)).toBe(explicit);
   expect(proxyFor("ws://external.example", env, SYSTEM)).toBe(captured);
   expect(proxyFor("https://external.example", { ...env, HTTPS_PROXY: undefined }, SYSTEM)).toBe(captured);
-  const cli = cliEnv(env, systemProxyEnv(SYSTEM));
+  const cli = cliEnv(env, systemProxyEnv(SYSTEM), "darwin");
   expect(cli).toMatchObject({ HTTPS_PROXY: explicit, http_proxy: captured, CI: "1" });
   expect(cli.https_proxy).toBeUndefined();
   expect(cli.HTTP_PROXY).toBeUndefined();
@@ -79,7 +79,7 @@ test("后台和子进程都按进程、安装时环境、系统的顺序选择�
   expect(cli.no_proxy).toBe(cli.NO_PROXY);
   const withAll = { ...env, HTTPS_PROXY: undefined, all_proxy: explicit };
   expect(proxyFor("https://external.example", withAll, SYSTEM)).toBe(explicit);
-  const allCLI = cliEnv(withAll, systemProxyEnv(SYSTEM));
+  const allCLI = cliEnv(withAll, systemProxyEnv(SYSTEM), "darwin");
   expect(allCLI.all_proxy).toBe(explicit);
   expect(allCLI.HTTPS_PROXY).toBeUndefined();
   expect(allCLI.https_proxy).toBeUndefined();
@@ -91,7 +91,7 @@ test("Bun 跳过不支持的 SOCKS 代理，子进程仍拿到原配置", () => 
   expect(proxyFor("http://external.example", env, SYSTEM)).toBe(SYSTEM.http!);
   expect(proxyFor("wss://external.example", env, SYSTEM)).toBe(SYSTEM.https!);
   expect(proxyFor("http://external.example", env, { exceptions: [] })).toBeUndefined();
-  expect(cliEnv(env, systemProxyEnv(SYSTEM)).ALL_PROXY).toBe(socks);
+  expect(cliEnv(env, systemProxyEnv(SYSTEM), "darwin").ALL_PROXY).toBe(socks);
   expect(proxyFor("http://external.example", {
     http_proxy: socks, HTTP_PROXY: "http://explicit.example.invalid:8888",
   }, SYSTEM)).toBe("http://explicit.example.invalid:8888");
@@ -186,19 +186,34 @@ test("Windows 注册表代理支持通用和分协议地址、本地名及通配
   const system = parseWindowsProxy(registry("HTTP=proxy.example:8080;https=[::1]:3128;socks=ignored.example:1234"));
   expect(system).toEqual({
     http: "http://proxy.example:8080", https: "http://[::1]:3128",
-    exceptions: ["<local>", "*.direct.example", "exact.example"], bypassLocal: true,
+    exceptions: ["*.direct.example", "exact.example"], bypassLocal: true, platform: "win32",
   });
-  const explicit = { HTTPS_PROXY: "http://explicit.example:8080" };
-  for (const target of ["intranet", "192.168.9.2", "127.0.0.1", "foo.direct.example", "exact.example"]) {
+  const explicit = { Https_Proxy: "http://explicit.example:8080", No_Proxy: "my.direct.example" };
+  for (const target of ["intranet", "foo.direct.example", "exact.example"]) {
+    expect(proxyFor("https://" + target, {}, system)).toBeUndefined();
+    expect(proxyFor("https://" + target, explicit, system)).toBe(explicit.Https_Proxy);
+  }
+  for (const target of ["my.direct.example", "192.168.9.2", "127.0.0.1"]) {
     expect(proxyFor("https://" + target, explicit, system)).toBeUndefined();
   }
-  expect(proxyFor("https://example.invalid", explicit, system)).toBe(explicit.HTTPS_PROXY);
+  expect(proxyFor("https://example.invalid", explicit, system)).toBe(explicit.Https_Proxy);
   expect(proxyFor("http://example.invalid", {}, system)).toBe(system.http);
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080")))).toBe(system.http);
-  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080", "0x0")))).toBeUndefined();
+  const disabled = parseWindowsProxy(registry("proxy.example:8080", "0x0"));
+  expect(disabled).toEqual({ platform: "win32", exceptions: [] });
+  expect(proxyFor("https://example.invalid", {}, disabled)).toBeUndefined();
+  expect(proxyFor("https://intranet", explicit, disabled)).toBe(explicit.Https_Proxy);
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:65536")))).toBeUndefined();
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:0")))).toBeUndefined();
-  expect(proxyFor("https://intranet", explicit, { exceptions: ["<local>"] })).toBe(explicit.HTTPS_PROXY);
+  const defaults = systemProxyEnv(system);
+  expect(defaults.NO_PROXY?.split(",")).toContain("exact.example");
+  expect(defaults.NO_PROXY?.split(",")).not.toContain("<local>");
+  const cli = cliEnv(explicit, defaults, "win32");
+  expect(cli.https_proxy).toBe(explicit.Https_Proxy);
+  expect(cli.NO_PROXY?.split(",")).toContain("my.direct.example");
+  expect(cli.NO_PROXY?.split(",")).toContain("127.0.0.0/8");
+  expect(cli.NO_PROXY?.split(",")).not.toContain("exact.example");
+  expect(cliEnv({}, systemProxyEnv(disabled), "win32").NO_PROXY?.split(",")).not.toContain("exact.example");
 });
 
 test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
@@ -215,14 +230,14 @@ test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
       calls.push([command, ...args]);
       complete = done;
       return new childProcess.ChildProcess();
-    });
+    }, { systemroot: "D:\\Custom Windows" });
     expect(read().http).toBe("http://proxy.example:8080");
     now = 29_999;
     expect(read().http).toBe("http://proxy.example:8080");
     now++;
     expect(read().http).toBe("http://proxy.example:8080");
     expect(read().http).toBe("http://proxy.example:8080");
-    expect(calls).toEqual(Array(2).fill(["reg.exe", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"]));
+    expect(calls).toEqual(Array(2).fill(["D:\\Custom Windows\\System32\\reg.exe", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"]));
     complete!(null, output(8081));
     expect(read().http).toBe("http://proxy.example:8081");
   } finally { clock.mockRestore(); }

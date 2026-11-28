@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { dataDirOf, resolveLanBinding, resolvePort, writeHubPort } from "./hub-json.ts";
 import { initializeCodexConfig } from "./llm/config.ts";
+import { findWindowsCommand } from "./llm/windows-command.ts";
 import { SHELL_ENV } from "./llm/process.ts";
 import { AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
 import { agentBinDirectories, SYSTEM_BIN_DIRS } from "./agent-path.ts";
@@ -238,7 +239,7 @@ export interface WindowsSetupOptions extends Pick<SetupOptions, "lang" | "instal
   platform?: NodeJS.Platform;
   bunVersion?: string;
   runDpapi?: OpenSecretStoreOptions["runDpapi"];
-  which?: (name: string) => string | null;
+  isCliFile?: (file: string) => boolean;
   relocate?: SetupOptions["relocate"];
 }
 
@@ -293,7 +294,7 @@ export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: bool
   const data = dataDirOf(env, platform, home), stampFile = join(data, "app-setup.json");
   const collector = join(data, "collector.json"), previousCollector = readJSON(collector);
   const previous = readJSON(stampFile) as Stamp | null;
-  const distill = !o.noDistill && previous?.distill !== false;
+  const distill = !o.noDistill && (o.install || previous?.distill !== false);
   const full = !!o.install || previous?.app !== runtime || previous?.version !== o.version || previousCollector?.bun !== bun;
   mkdirSync(join(data, "logs"), { recursive: true });
   closeSync(openSync(join(data, "logs", "setup.log"), "a", 0o600));
@@ -313,8 +314,8 @@ export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: bool
         : t("无法打开加密数据库。请检查数据库和密钥。", "Could not open the encrypted database. Check the database and its key.");
       throw new SetupError("database", message);
     }
-    const which = o.which ?? (tool => Bun.which(tool, { PATH: env.PATH }) ?? Bun.which(`${tool}.cmd`, { PATH: env.PATH }));
-    if (!existsSync(join(data, "models.json")) && !which("claude") && which("codex")) await initializeCodexConfig(data);
+    if (!existsSync(join(data, "models.json")) && !findWindowsCommand("claude", env, o.isCliFile)
+      && findWindowsCommand("codex", env, o.isCliFile)) await initializeCodexConfig(data);
     try {
       const relocated = o.relocate
         ? o.relocate(runtime, bun, home, log)

@@ -3,7 +3,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { cliEnv, parseJSON, run, startCLI, stopCLI, tokens } from "./process.ts";
-import { windowsEnvValue } from "./windows-command.ts";
+import { windowsEnvValue } from "../windows-env.ts";
 import type { BackendContext } from "./types.ts";
 
 // codex exec 默认给每次调用带上编程 Agent 的整套说明和工具（代码执行、多 Agent 协作、协作模式、技能清单），
@@ -132,7 +132,8 @@ function tomlValue(value: unknown): string | null {
 export async function connectionOverrides(env: NodeJS.ProcessEnv, platform = process.platform): Promise<{ args: string[]; custom: boolean }> {
   const pathJoin = platform === "win32" ? win32.join : join;
   const userHome = platform === "win32" ? windowsEnvValue(env, "USERPROFILE") : env.HOME;
-  const home = env.CODEX_HOME || pathJoin(userHome || homedir(), ".codex");
+  const codexHome = platform === "win32" ? windowsEnvValue(env, "CODEX_HOME") : env.CODEX_HOME;
+  const home = codexHome || pathJoin(userHome || homedir(), ".codex");
   let config: Record<string, any>;
   try { config = Bun.TOML.parse(await readFile(pathJoin(home, "config.toml"), "utf8")) as Record<string, any>; }
   catch { return { args: [], custom: false }; }

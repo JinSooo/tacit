@@ -1,7 +1,7 @@
 // 托管 serve 与 distill，通知子进程退出，并在异常退出时按退避重启。
 import { spawn as nodeSpawn, spawnSync } from "node:child_process";
-import { win32 } from "node:path";
 import type { Readable } from "node:stream";
+import { windowsSystemPath } from "./windows-env.ts";
 
 export const SUPERVISED_STDIN_ENV = "TACIT_SUPERVISED_STDIN";
 
@@ -43,8 +43,7 @@ export interface SupervisorOptions {
 /** Windows signals terminate immediately. Kill the entire tree if a child cannot shut itself down. */
 export function killWindowsTree(pid: number | undefined, run = spawnSync): boolean {
   if (!pid) return false;
-  const root = process.env.SystemRoot;
-  const taskkill = root ? win32.join(root, "System32", "taskkill.exe") : "taskkill.exe";
+  const taskkill = windowsSystemPath("taskkill.exe");
   return run(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", timeout: 2000, windowsHide: true }).status === 0;
 }
 

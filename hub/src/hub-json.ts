@@ -4,6 +4,7 @@ import { replaceFile, removeFile } from "./file-operations.ts";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
+import { windowsEnvValue } from "./windows-env.ts";
 
 export const DEFAULT_PORT = 47823;
 export const DEFAULT_LAN_PORT = 47824;
@@ -25,7 +26,7 @@ export function hubModeOf(env: NodeJS.ProcessEnv = process.env, platform: string
 
 export function dataDirOf(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): string {
   if (env.RA_DATA_DIR !== undefined) return env.RA_DATA_DIR;
-  if (platform === "win32") return win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "record-anything");
+  if (platform === "win32") return win32.join(windowsEnvValue(env, "LOCALAPPDATA") || win32.join(home, "AppData", "Local"), "record-anything");
   return join(home, "Library/Application Support/record-anything");
 }
 

@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { antigravityConfig, antigravityHooks, codexApprovals, LEGACY_SERVER, SERVER, ownsMcpEntry as owns, saveConnectionPlan, words } from "./agents-install.ts";
+import { join, resolve, win32 } from "node:path";
+import { antigravityConfig, antigravityHooks, codexApprovals, isLegacySessionStartHook, LEGACY_SERVER, SERVER, ownsMcpEntry, saveConnectionPlan } from "./agents-install.ts";
+import { windowsEnvValue } from "./windows-env.ts";
 
 const tomlKey = (key: string) => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
 /** 把 Codex 配置里 [mcp_servers.record-anything…] 各段的表头改成 tacit，其余文本原样保留；多行字符串里的同形文字不动。 */
-function renameCodexServer(text: string, parsed: any): string {
+function renameCodexServer(text: string, parsed: any, windows: boolean): string {
   const legacy = parsed.mcp_servers?.[LEGACY_SERVER];
   // 只改本应用登记的条目；同名的其他服务原样保留。
-  if (!owns(legacy, "codex")) return text;
+  if (!ownsMcpEntry(legacy, "codex", windows)) return text;
   if (parsed.mcp_servers?.[SERVER] !== undefined) throw new Error(`Codex 配置里已有名为 ${SERVER} 的其他服务，未迁移`);
   let multiline = "", out = "";
   for (const line of text.split(/(?<=\n)/)) {
@@ -35,12 +36,6 @@ function renameCodexServer(text: string, parsed: any): string {
   return out;
 }
 
-/** 旧版写入的会话开始钩子（任何一份 Tacit 的 cli.ts）。2026-11-27 起撤下，升级时删掉。 */
-function oldHook(hook: any): boolean {
-  const tokens = typeof hook?.command === "string" ? words(hook.command) : null;
-  return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
-}
-
 type MigrationCategory = "agent_config_read_failed" | "agent_config_invalid_json" | "agent_config_invalid_toml"
   | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry";
 
@@ -53,9 +48,13 @@ export function relocateInstall(
   runtime: string, bun: string, home = homedir(), log: (category: MigrationCategory) => void = console.warn,
   options: { windows?: boolean; env?: NodeJS.ProcessEnv } = {},
 ) {
-  const cli = join(resolve(runtime), "hub/src/cli.ts"), updated: string[] = [];
-  const roaming = options.env?.APPDATA ?? join(home, "AppData", "Roaming");
-  const desktop = options.windows
+  const windows = options.windows ?? false;
+  const cli = windows ? win32.resolve(runtime, "hub/src/cli.ts") : join(resolve(runtime), "hub/src/cli.ts");
+  const updated: string[] = [];
+  const owns = (entry: unknown, tool: string) => ownsMcpEntry(entry, tool, windows);
+  const oldHook = (hook: unknown) => isLegacySessionStartHook(hook, windows);
+  const roaming = windowsEnvValue(options.env ?? process.env, "APPDATA") ?? join(home, "AppData", "Roaming");
+  const desktop = windows
     ? resolve(roaming, "Claude", "claude_desktop_config.json")
     : "Library/Application Support/Claude/claude_desktop_config.json";
   const plans = new Map<string, { file: string; before: string; after: string }[]>(), failed = new Set<string>();
@@ -135,7 +134,7 @@ export function relocateInstall(
   const withApprovals = (text: string) => owns(parseToml(text).mcp_servers?.[SERVER], "codex")
     ? codexApprovals(join(home, ".codex/config.toml"), true, [], SERVER, text, ["project"]).after : text;
   migrate("codex", ".codex/config.toml", parseToml, (existing, original) => {
-    const before = renameCodexServer(original, existing), data = before === original ? existing : parseToml(before);
+    const before = renameCodexServer(original, existing, windows), data = before === original ? existing : parseToml(before);
     const entry = data.mcp_servers?.[SERVER];
     if (owns(entry, "codex") && (entry.args[0] !== cli || entry.command !== bun)) {
       const sections = [...before.matchAll(/^[ \t]*(\[(?!\[)[^\n]+\])[ \t\r]*(?:#.*)?$/gm)];

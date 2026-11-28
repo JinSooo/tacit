@@ -65,7 +65,7 @@ function approvePaths(m: PluginManifest, values: InstalledPlugin["values"], data
 const GIT = process.platform === "win32" ? "git" : "/usr/bin/git";
 
 export function gitRevision(directory: string): string {
-  const r = spawnSync(GIT, ["-C", directory, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", timeout: 5000 });
+  const r = spawnSync(GIT, ["-C", directory, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", timeout: 5000, windowsHide: true });
   const revision = r.stdout?.trim();
   if (r.status !== 0 || !/^[0-9a-f]{40,64}$/.test(revision ?? "")) fail("无法确定插件提交，未安装");
   return revision;
@@ -111,7 +111,7 @@ export class PluginManager {
         let url: URL; try { url = new URL(source); } catch { return fail("Git 地址需使用 https:// 或 ssh://"); }
         if (!["https:", "ssh:"].includes(url.protocol) || url.password || url.protocol === "https:" && url.username) fail("Git 地址需使用 HTTPS 或 SSH，不能包含密码或令牌");
         const r = spawnSync(GIT, ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--", source, code],
-          { timeout: 60_000, stdio: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes" } });
+          { timeout: 60_000, stdio: "ignore", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes" } });
         if (r.status !== 0) fail("无法读取 Git 仓库，请检查地址、网络和本机 Git 权限");
         revision = gitRevision(code);
         removeFile(join(code, ".git"), { recursive: true, force: true });

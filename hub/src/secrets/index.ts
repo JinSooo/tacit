@@ -41,7 +41,7 @@ export function openSecretStore(o: OpenSecretStoreOptions = {}): SecretStore {
   const dataDir = o.dataDir ?? dataDirOf(env, platform);
   if (backend === "dpapi") {
     if (platform !== "win32") throw new SecretError("invalid_config");
-    return dpapiStore({ ...o.sealed, dataDir }, o.runDpapi);
+    return dpapiStore({ ...o.sealed, dataDir }, o.runDpapi, env);
   }
   const masterKeyFile = env.RA_MASTER_KEY_FILE?.trim() || undefined;
   return sealedFileStore({ dataDir, masterKeyFile, masterKey: masterKeyFile ? undefined : env.RA_MASTER_KEY || undefined, ...o.sealed });

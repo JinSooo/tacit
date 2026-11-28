@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets/index.ts";
 import type { ModelConfig, Provider, ReasoningEffort, Tier } from "./types.ts";
@@ -60,7 +61,7 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
   if (!PROVIDERS.includes(item.provider as Provider)) throw new ModelConfigError(`${prefix}.provider 不支持`);
   if (resolveMode(opts) === "server" && isCliProvider(item.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
   if (typeof item.model !== "string" || !item.model.trim()) throw new ModelConfigError(`${prefix}.model 必须是非空字符串`);
-  if (item.model.length > 200 || /[\x00-\x1f\x7f]/.test(item.model)) throw new ModelConfigError(`${prefix}.model 不能超过 200 字符或含控制字符`);
+  if (item.model.length > 200 || /[^a-zA-Z0-9._:/@+\-]/.test(item.model)) throw new ModelConfigError(`${prefix}.model 不能超过 200 字符，只允许字母、数字和 ._:/@+-`);
   if (Object.keys(item).some(k => !["provider", "model", "base_url", "reasoning_effort"].includes(k))) throw new ModelConfigError(`${prefix} 含未知字段（API key 必须放钥匙串）`);
   if (item.reasoning_effort !== undefined) {
     if (item.provider !== "openai-compatible") throw new ModelConfigError(`${prefix}.reasoning_effort 只适用于 OpenAI 兼容接口`);
@@ -130,19 +131,16 @@ export async function saveConfig(dataDir: string, tiers: unknown, opts?: ModelMo
   const file = join(dataDir, "models.json"), temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     await writeFile(temp, JSON.stringify({ tiers: valid }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    await rename(temp, file);
-  } catch (error) { await rm(temp, { force: true }); throw error; }
+    replaceFile(temp, file);
+  } finally { removeFile(temp, { force: true }); }
   return valid;
 }
 
 /** 发布初始配置时保留已经存在或同时保存的用户配置。 */
 export async function initializeCodexConfig(dataDir: string): Promise<void> {
-  const file = join(dataDir, "models.json"), temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  const file = join(dataDir, "models.json");
   const tiers = Object.fromEntries(TIERS.map(tier => [tier, { provider: "codex-cli", model: "gpt-6-luna" }]));
-  await writeFile(temp, JSON.stringify({ tiers }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-  try { await link(temp, file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  finally { await rm(temp, { force: true }); }
+  publishPrivateFile(file, JSON.stringify({ tiers }, null, 2) + "\n");
 }
 
 export function readKey(provider: Provider): Promise<string> {
@@ -154,7 +152,7 @@ export function readKey(provider: Provider): Promise<string> {
       () => { throw new Error(`无法读取 ${account} 的密钥`); });
   }
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", account, "-w"], { timeout: 10_000 }, (error, stdout) => {
+    execFile("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", account, "-w"], { timeout: 10_000, windowsHide: true }, (error, stdout) => {
       if (error || !stdout.trim()) reject(new Error(`无法从钥匙串读取 ${account}`));
       else resolve(stdout.trim());
     });
