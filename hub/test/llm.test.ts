@@ -93,6 +93,25 @@ test("默认档位；缺档、未知 provider/字段、非法 URL 和 JSON 清�
   ] as const) { await configure(dir, provider, extra); await expect(loadConfig(dir)).rejects.toThrow(error); }
 });
 
+test("API 模型名保留服务商的字符，CLI 模型名不能含标点或以选项前缀开头", async () => {
+  const dir = await directory();
+  const model = "org/model (Preview #2~fast, 中文)";
+  for (const provider of ["openai-compatible", "anthropic"] as const) {
+    await configure(dir, provider, { model });
+    expect((await loadConfig(dir, { mode: "mac" })).minute).toEqual({ provider, model });
+    await configure(dir, provider, { model: "bad\nmodel" });
+    await expect(loadConfig(dir, { mode: "mac" })).rejects.toThrow("tiers.minute.model");
+  }
+  for (const provider of ["claude-cli", "codex-cli"]) {
+    await configure(dir, provider, { model: "org/model_v2.1:preview@release+fast-2026" });
+    expect((await loadConfig(dir, { mode: "mac" })).minute.model).toBe("org/model_v2.1:preview@release+fast-2026");
+    for (const bad of [model, "--help", "model&name", "model\n", 'model"name']) {
+      await configure(dir, provider, { model: bad });
+      await expect(loadConfig(dir, { mode: "mac" })).rejects.toThrow("tiers.minute.model");
+    }
+  }
+});
+
 test.skipIf(process.platform === "win32")("Claude：安全参数、stdin、cwd、权限、结构化输出和 usage", async () => {
   const f = await fixture();
   const result = await f.llm.complete<{ text: string }>(request);

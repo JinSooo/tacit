@@ -7,7 +7,6 @@ import { text } from "node:stream/consumers";
 import { findWindowsCommand, windowsCommand } from "../src/llm/windows-command.ts";
 import { cliEnv, run } from "../src/llm/process.ts";
 import type { BackendContext } from "../src/llm/types.ts";
-import { validateTier } from "../src/llm/config.ts";
 import { decodeWindowsOutput } from "../src/llm/windows-output.ts";
 import { claudeCLI } from "../src/llm/claude-cli.ts";
 import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
@@ -49,14 +48,6 @@ test("Windows 保留 CLI 登录所需环境并转义批处理命令的路径、�
   expect(() => windowsCommand("C:\\Tools\\claude.cmd", ["bad\nline"], env)).toThrow();
   expect(cliEnv({ ...env, ANTHROPIC_BASE_URL: "https://ignored.example" }, {}, "win32"))
     .toEqual({ ...env, NO_PROXY: "", CI: "1" });
-});
-
-test("model names allow provider identifiers and reject whitespace and shell punctuation", () => {
-  const model = "org/model_v2.1:preview@release+fast-2026";
-  expect(validateTier({ provider: "anthropic", model }, "tiers.minute").model).toBe(model);
-  for (const bad of ["model&name", "model name", "model\n", 'model"name', "模型"]) {
-    expect(() => validateTier({ provider: "anthropic", model: bad }, "tiers.minute")).toThrow("tiers.minute.model");
-  }
 });
 
 function context(spawnFake: BackendContext["spawn"]): BackendContext {
