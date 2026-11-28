@@ -1,16 +1,35 @@
 import { homedir } from "node:os";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep, win32 } from "node:path";
 
-export function repoContainsPath(repo: string, path: string): boolean {
+export function repositoryPath(path: string, platform = process.platform): string {
+  return platform === "win32"
+    ? win32.resolve(path).replace(/^[a-z]:/, drive => drive.toUpperCase())
+    : resolve(path);
+}
+
+export function repositoryPathKey(path: string, platform = process.platform): string {
+  const absolute = repositoryPath(path, platform);
+  return platform === "win32" ? absolute.toLowerCase() : absolute;
+}
+
+export function windowsPathContains(root: string, path: string): boolean {
+  const prefix = repositoryPathKey(root, "win32"), target = repositoryPathKey(path, "win32");
+  return target === prefix || target.startsWith(prefix.endsWith(win32.sep) ? prefix : prefix + win32.sep);
+}
+
+export function repoContainsPath(repo: string, path: string, platform = process.platform, home = homedir()): boolean {
+  if (platform === "win32") {
+    return repositoryPathKey(repo, platform) !== repositoryPathKey(home, platform) && windowsPathContains(repo, path);
+  }
   const root = resolve(repo), absolute = resolve(path);
-  return root !== homedir() && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
+  return root !== home && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
 }
 
 /** 按路径边界取最长别名，不能把 foo 和 foobar 当成同一仓库。 */
-export function projectForPath<T extends { keys: { repos: string[] } }>(path: string, projects: T[]): T | null {
-  const absolute = resolve(path);
+export function projectForPath<T extends { keys: { repos: string[] } }>(path: string, projects: T[], platform = process.platform): T | null {
+  const absolute = repositoryPath(path, platform);
   return projects.flatMap(project => project.keys.repos.flatMap(repo => {
-    return repoContainsPath(repo, absolute) ? [{ project, length: resolve(repo).length }] : [];
+    return repoContainsPath(repo, absolute, platform) ? [{ project, length: repositoryPath(repo, platform).length }] : [];
   })).sort((a,b) => b.length - a.length)[0]?.project ?? null;
 }
 
@@ -34,7 +53,9 @@ export function projectForRemote<T extends { keys: { remotes?: string[] } }>(rem
 
 export const repositoryArgs = (cwd: string) => ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"];
 
-export function repositoryRoot(commonDir: string, worktree: string): string {
-  const common = resolve(commonDir);
+export function repositoryRoot(commonDir: string, worktree: string, platform = process.platform): string {
+  const common = repositoryPath(commonDir, platform);
+  if (platform === "win32") return win32.basename(common).toLowerCase() === ".git"
+    ? win32.dirname(common) : repositoryPath(worktree, platform);
   return basename(common) === ".git" ? dirname(common) : resolve(worktree);
 }

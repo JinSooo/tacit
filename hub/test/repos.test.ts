@@ -7,6 +7,7 @@ import { DistillRules } from "../src/distill/rules.ts";
 import { projectForPath, resolveRepoRoot } from "../src/distill/repos.ts";
 import { DistillStore, type Frame } from "../src/distill/store.ts";
 import { AgentReads } from "../src/agent.ts";
+import { repoContainsPath, repositoryPath, repositoryRoot } from "../src/repo-identity.ts";
 import { frameKey } from "../src/distill/frames.ts";
 import { nominateByName, projectStep, sliceStep, type LLM } from "../src/distill/run.ts";
 import { HubDB } from "../src/db.ts";
@@ -278,4 +279,16 @@ test("项目识别记录无凭据的 origin 并合并不同路径的克隆", () 
   git("init", third);
   git("-C", third, "remote", "add", "origin", "ssh://git@example.test:22/maple/ledger");
   expect(rules.projectForRepo(third)).toBeNull();
+});
+
+test("Windows 仓库别名按目录边界忽略大小写，并优先匹配最内层仓库", () => {
+  const top = { keys: { repos: ["d:/Projects"] } };
+  const nested = { keys: { repos: ["D:\\projects\\Pengzhou"] } };
+  expect(projectForPath("d:/PROJECTS/PENGZHOU/src", [top, nested], "win32")).toBe(nested);
+  expect(projectForPath("D:\\Projects\\Pengzhou-next", [top, nested], "win32")).toBe(top);
+  expect(repoContainsPath("d:/Users/Dev", "D:\\Users\\Dev\\notes", "win32", "D:\\USERS\\DEV")).toBe(false);
+  expect(repoContainsPath("\\\\BuildHost\\Shared\\Project", "//buildhost/shared/project/src", "win32")).toBe(true);
+  expect(repositoryPath("d:/Projects/Pengzhou/src/..", "win32")).toBe("D:\\Projects\\Pengzhou");
+  expect(repositoryRoot("d:/Projects/Pengzhou/.GIT", "C:\\Worktrees\\Test", "win32")).toBe("D:\\Projects\\Pengzhou");
+  expect(repoContainsPath("/Fixture/Project", "/Fixture/project/src", "darwin")).toBe(false);
 });

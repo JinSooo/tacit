@@ -6,6 +6,7 @@ type SystemProxy = {
   https?: string;
   socks?: string;
   pac?: boolean;
+  bypassLocal?: boolean;
   exceptions: string[];
 };
 
@@ -35,32 +36,71 @@ export function parseScutilProxy(output: string): SystemProxy {
     pac: fields.get("ProxyAutoConfigEnable") === "1", exceptions };
 }
 
-const SCUTIL = "/usr/sbin/scutil";
-const SCUTIL_OPTIONS = { encoding: "utf8", timeout: 1000 } as const;
-const SYSTEM_PROXY_TTL_MS = 30_000;
-let cached: { until: number; value: SystemProxy } | undefined;
-let refreshing = false;
-function readSystemProxy(): SystemProxy {
-  if (process.platform !== "darwin") return { exceptions: [] };
-  if (cached) {
-    const { until, value } = cached;
-    if (Date.now() >= until && !refreshing) {
-      refreshing = true;
-      execFile(SCUTIL, ["--proxy"], SCUTIL_OPTIONS, (error, stdout) => {
-        cached = { until: Date.now() + SYSTEM_PROXY_TTL_MS, value: error ? value : parseScutilProxy(stdout) };
-        refreshing = false;
-      });
-    }
-    return value;
+export function parseWindowsProxy(output: string): SystemProxy {
+  const fields = new Map<string, string>();
+  for (const line of output.split(/\r?\n/)) {
+    const field = /^\s*(ProxyEnable|ProxyServer|ProxyOverride)\s+REG_\w+\s+(.*?)\s*$/i.exec(line);
+    if (field) fields.set(field[1]!.toLowerCase(), field[2]!);
   }
-  let value: SystemProxy = { exceptions: [] };
-  try {
-    const result = spawnSync(SCUTIL, ["--proxy"], SCUTIL_OPTIONS);
-    if (result.status === 0) value = parseScutilProxy(result.stdout);
-  } catch { /* 系统设置读不到时仍可使用环境变量。 */ }
-  cached = { until: Date.now() + SYSTEM_PROXY_TTL_MS, value };
-  return value;
+  const exceptions = (fields.get("proxyoverride") ?? "").split(";").map(rule => rule.trim().toLowerCase()).filter(Boolean);
+  const bypass = { exceptions, bypassLocal: exceptions.includes("<local>") };
+  if (Number(fields.get("proxyenable")) !== 1) return bypass;
+  const server = fields.get("proxyserver") ?? "";
+  const address = (value: string) => {
+    const entry = value.trim();
+    const port = /^(?:https?:\/\/)?(?:\[[\da-f:]+\]|[^\s\\/:@?#=;]+):(\d{1,5})$/i.exec(entry)?.[1];
+    if (!port || Number(port) === 0) return;
+    const url = /^https?:\/\//i.test(entry) ? entry : "http://" + entry;
+    if (URL.canParse(url)) return url;
+  };
+  if (!server.includes("=")) {
+    const proxy = address(server);
+    return { http: proxy, https: proxy, ...bypass };
+  }
+  const entries = new Map(server.split(";").map(pair => {
+    const [scheme, value = ""] = pair.split("=", 2);
+    return [scheme!.trim().toLowerCase(), address(value)] as const;
+  }));
+  return { http: entries.get("http"), https: entries.get("https"), ...bypass };
 }
+
+const INTERNET_SETTINGS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+const SYSTEM_PROXY_OPTIONS = { encoding: "utf8", timeout: 1000 } as const;
+const SYSTEM_PROXY_TTL_MS = 30_000;
+export function systemProxyReader(
+  platform = process.platform,
+  sync = (command: string, args: readonly string[]) => spawnSync(command, args, SYSTEM_PROXY_OPTIONS),
+  refresh = (command: string, args: readonly string[], done: (error: Error | null, stdout: string) => void) =>
+    execFile(command, args, SYSTEM_PROXY_OPTIONS, done),
+) {
+  const [command, args, parse] = platform === "win32"
+    ? ["reg.exe", ["query", INTERNET_SETTINGS], parseWindowsProxy] as const
+    : ["/usr/sbin/scutil", ["--proxy"], parseScutilProxy] as const;
+  let cached: { until: number; value: SystemProxy } | undefined;
+  let refreshing = false;
+  return (): SystemProxy => {
+    if (platform !== "darwin" && platform !== "win32") return { exceptions: [] };
+    if (cached) {
+      const { until, value } = cached;
+      if (Date.now() >= until && !refreshing) {
+        refreshing = true;
+        refresh(command, args, (error, stdout) => {
+          cached = { until: Date.now() + SYSTEM_PROXY_TTL_MS, value: error ? value : parse(stdout) };
+          refreshing = false;
+        });
+      }
+      return value;
+    }
+    let value: SystemProxy = { exceptions: [] };
+    try {
+      const result = sync(command, args);
+      if (result.status === 0) value = parse(result.stdout);
+    } catch { /* 系统设置读不到时仍可使用环境变量。 */ }
+    cached = { until: Date.now() + SYSTEM_PROXY_TTL_MS, value };
+    return value;
+  };
+}
+const readSystemProxy = systemProxyReader();
 
 const aliases = {
   http: ["http_proxy", "HTTP_PROXY"],
@@ -162,6 +202,7 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
   const secure = target.protocol === "https:" || target.protocol === "wss:";
   if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return;
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return;
   const port = target.port || (secure ? "443" : "80");
   const ipv6 = isIP(host) === 6 ? ipNumber(host, 6) : 0n;
   const mapped = ipv6 >> 32n === 0xffffn

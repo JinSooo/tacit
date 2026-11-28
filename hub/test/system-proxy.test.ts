@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
-import { parseScutilProxy, proxiedFetch, proxyFor, systemProxyEnv } from "../src/net/system-proxy.ts";
+import { parseScutilProxy, parseWindowsProxy, proxiedFetch, proxyFor, systemProxyEnv, systemProxyReader } from "../src/net/system-proxy.ts";
 import { cliEnv } from "../src/llm/process.ts";
 
 const SYSTEM = parseScutilProxy(`<dictionary> {
@@ -174,4 +174,56 @@ test("short macOS IPv4 CIDR rules and unspecified local addresses bypass the pro
   for (const host of ["100.128.0.0", "198.20.0.0", "203.0.114.4", "12.0.0.0", "44.1.0.1", "192.0.1.2", "[::2]"]) {
     expect(proxyFor(`http://${host}`, env, system), host).toBe(env.HTTP_PROXY);
   }
+});
+
+test("Windows 注册表代理支持通用和分协议地址、本地名及通配符例外", () => {
+  const registry = (address: string, enable = "0x1") => [
+    "    ProxyEnable    REG_DWORD    " + enable,
+    "    ProxyServer    REG_SZ    " + address,
+    "    ProxyOverride    REG_SZ    <local>;*.direct.example;Exact.Example",
+    "    AutoConfigURL    REG_SZ    https://pac.example/proxy.pac",
+  ].join("\r\n");
+  const system = parseWindowsProxy(registry("HTTP=proxy.example:8080;https=[::1]:3128;socks=ignored.example:1234"));
+  expect(system).toEqual({
+    http: "http://proxy.example:8080", https: "http://[::1]:3128",
+    exceptions: ["<local>", "*.direct.example", "exact.example"], bypassLocal: true,
+  });
+  const explicit = { HTTPS_PROXY: "http://explicit.example:8080" };
+  for (const target of ["intranet", "192.168.9.2", "127.0.0.1", "foo.direct.example", "exact.example"]) {
+    expect(proxyFor("https://" + target, explicit, system)).toBeUndefined();
+  }
+  expect(proxyFor("https://example.invalid", explicit, system)).toBe(explicit.HTTPS_PROXY);
+  expect(proxyFor("http://example.invalid", {}, system)).toBe(system.http);
+  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080")))).toBe(system.http);
+  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080", "0x0")))).toBeUndefined();
+  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:65536")))).toBeUndefined();
+  expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:0")))).toBeUndefined();
+  expect(proxyFor("https://intranet", explicit, { exceptions: ["<local>"] })).toBe(explicit.HTTPS_PROXY);
+});
+
+test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
+  const output = (port: number) => "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ proxy.example:" + port;
+  let complete: ((error: Error | null, stdout: string) => void) | undefined;
+  const calls: unknown[] = [];
+  let now = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const read = systemProxyReader("win32", (command, args) => {
+      calls.push([command, ...args]);
+      return { status: 0, stdout: output(8080), stderr: "", pid: 1, signal: null, output: [] };
+    }, (command, args, done) => {
+      calls.push([command, ...args]);
+      complete = done;
+      return new childProcess.ChildProcess();
+    });
+    expect(read().http).toBe("http://proxy.example:8080");
+    now = 29_999;
+    expect(read().http).toBe("http://proxy.example:8080");
+    now++;
+    expect(read().http).toBe("http://proxy.example:8080");
+    expect(read().http).toBe("http://proxy.example:8080");
+    expect(calls).toEqual(Array(2).fill(["reg.exe", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"]));
+    complete!(null, output(8081));
+    expect(read().http).toBe("http://proxy.example:8081");
+  } finally { clock.mockRestore(); }
 });

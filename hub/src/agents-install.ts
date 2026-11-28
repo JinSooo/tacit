@@ -2,11 +2,12 @@ import { cliText } from "./agent-cli/locale.ts";
 import type { Lang } from "./i18n/language.ts";
 import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 import { agentBinDirectories } from "./agent-path.ts";
+import { findWindowsCommand, windowsCommand, windowsEnvValue } from "./llm/windows-command.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 
@@ -30,6 +31,8 @@ export interface InstallEnvironment {
   lang?: Lang;
   home?: string; repo?: string; bun?: string;
   variables?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  isFile?: (path: string) => boolean;
   which?: (command: string) => string | null;
   appExists?: (path: string) => boolean;
   run?: (command: string, args: string[], home: string) => { status: number | null; stdout: string; stderr: string };
@@ -56,7 +59,15 @@ export function words(s: string): string[] | null {
 }
 const object = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
 
-const desktopConfig = (home: string) => resolve(home, "Library/Application Support/Claude/claude_desktop_config.json");
+const isWindows = (env: InstallEnvironment) => (env.platform ?? process.platform) === "win32";
+const variables = (env: InstallEnvironment) => env.variables ?? process.env;
+const userHome = (env: InstallEnvironment) => resolve(env.home ?? (isWindows(env) ? windowsEnvValue(variables(env), "USERPROFILE") : undefined) ?? homedir());
+
+function desktopConfig(home: string, env: InstallEnvironment): string | null {
+  if (!isWindows(env)) return resolve(home, "Library/Application Support/Claude/claude_desktop_config.json");
+  const roaming = windowsEnvValue(variables(env), "APPDATA");
+  return roaming ? join(roaming, "Claude", "claude_desktop_config.json") : null;
+}
 export const antigravityConfig = ".gemini/config/mcp_config.json";
 export const antigravityHooks = ".gemini/config/hooks.json";
 
@@ -64,20 +75,26 @@ function appInstalled(app: string, home: string, env: InstallEnvironment): boole
   const exists = env.appExists ?? existsSync;
   return exists(`/Applications/${app}.app`) || exists(resolve(home, `Applications/${app}.app`));
 }
-function findAgentExecutable(command: string, home: string, env: InstallEnvironment): string | null {
+function findAgentExecutable(command: "claude" | "codex" | "agy", home: string, env: InstallEnvironment): string | null {
   if (env.which) return env.which(command);
-  const path = (env.variables ?? process.env).PATH;
+  if (isWindows(env)) return command === "agy" ? null : findWindowsCommand(command, variables(env), env.isFile);
+  const path = variables(env).PATH;
   return Bun.which(command, { PATH: path }) ?? Bun.which(command, { PATH: agentBinDirectories(home).join(":") });
 }
 
-const desktopInstalled = (home: string, env: InstallEnvironment) => appInstalled("Claude", home, env);
+function desktopInstalled(home: string, env: InstallEnvironment): boolean {
+  if (!isWindows(env)) return appInstalled("Claude", home, env);
+  const config = desktopConfig(home, env);
+  return !!config && (env.appExists ?? existsSync)(dirname(config));
+}
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
   !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
 
 const mcpEntry = (cli: string, bun: string, tool: string) => ({ command: bun, args: [cli, "mcp", "--tool", tool] });
 function agentRuntime(env: InstallEnvironment) {
-  const repo = resolve(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
-  return { bun: resolve(env.bun ?? process.execPath), cli: resolve(repo, "hub/src/cli.ts") };
+  const resolvePath = isWindows(env) ? win32.resolve : resolve;
+  const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
+  return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts") };
 }
 
 export function otherMcpConfig(env: InstallEnvironment = {}) {
@@ -85,9 +102,12 @@ export function otherMcpConfig(env: InstallEnvironment = {}) {
   return mcpEntry(cli, bun, "mcp");
 }
 
-export function ownsMcpEntry(value: unknown, tool: string): value is Json {
+const isTacitCLIPath = (file: string, windows: boolean) => windows
+  ? /[\\/]hub[\\/]src[\\/]cli\.ts$/i.test(file) : file.endsWith("/hub/src/cli.ts");
+
+export function ownsMcpEntry(value: unknown, tool: string, windows = process.platform === "win32"): value is Json {
   return object(value) && typeof value.command === "string" && Array.isArray(value.args) && value.args.length === 4
-    && typeof value.args[0] === "string" && value.args[0].endsWith("/hub/src/cli.ts")
+    && typeof value.args[0] === "string" && isTacitCLIPath(value.args[0], windows)
     && value.args.slice(1).join("\n") === `mcp\n--tool\n${tool}`;
 }
 
@@ -107,20 +127,20 @@ function jsonFile(file: string, lang: Lang) {
   return { file, existed, before, data };
 }
 
-function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: boolean, cli: string, bun: string, lang: Lang) {
+function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
   const { data, ...plan } = jsonFile(file, lang);
   if (data.mcpServers !== undefined && !object(data.mcpServers)) throw new AgentConfigError(cliText(`${file} 的 mcpServers 结构无效，未写入配置`, `The mcpServers section in ${file} is invalid. The configuration was not saved.`, lang), "agent_config_invalid_schema");
   const current = data.mcpServers?.[SERVER];
-  if (Object.hasOwn(data.mcpServers ?? {}, SERVER) && !ownsMcpEntry(current, tool)) {
+  if (Object.hasOwn(data.mcpServers ?? {}, SERVER) && !ownsMcpEntry(current, tool, windows)) {
     const name = LABELS[tool];
     throw new AgentConfigError(cliText(`${name} 中的 ${SERVER} 名称已被其他配置占用，请先在 ${name} 中检查该配置`, `Another ${name} connection already uses the name ${SERVER}. Check that connection first.`, lang), "agent_config_conflict");
   }
-  const legacy = ownsMcpEntry(data.mcpServers?.[LEGACY_SERVER], tool);
+  const legacy = ownsMcpEntry(data.mcpServers?.[LEGACY_SERVER], tool, windows);
   if (!install && current === undefined && !legacy) return { ...plan, after: plan.before };
   if (legacy) delete data.mcpServers[LEGACY_SERVER];
   if (install) {
     const entry: Json = tool === "antigravity"
-      ? { ...(ownsMcpEntry(current, tool) ? current : {}), ...mcpEntry(cli, bun, tool) }
+      ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool) }
       : mcpEntry(cli, bun, tool);
     if (entry.disabled === true) delete entry.disabled;
     if (!legacy && JSON.stringify(current) === JSON.stringify(entry)) return { ...plan, after: plan.before };
@@ -178,7 +198,7 @@ function diff(file: string, before: string, after: string, existed: boolean) {
     ...a.map(line => `-${line}`), ...(before && !before.endsWith("\n") ? ["\\ No newline at end of file"] : []), ...b.map(line => `+${line}`)].join("\n");
 }
 /** 删掉旧版写入的会话开始钩子，其他钩子原样保留；没有时不改、不建文件。 */
-function hookFile(file: string, lang: Lang = "zh") {
+function hookFile(file: string, lang: Lang = "zh", windows = false) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   let data: Json;
   try { data = existed ? JSON.parse(before) : {}; } catch { throw new AgentConfigError(cliText("配置文件不是合法 JSON，未写入配置。", "The configuration contains invalid JSON and was not saved.", lang), "agent_config_invalid_json"); }
@@ -187,6 +207,10 @@ function hookFile(file: string, lang: Lang = "zh") {
   const ours = (hook: any) => {
     if (!object(hook) || typeof hook.command !== "string") return false;
     const tokens = words(hook.command);
+    if (windows) {
+      const match = /^\s*(?:"[^"]+"|'[^']+'|[^\s"';&|<>]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))\s+hook\s+session-start(?:\s|$)/.exec(hook.command);
+      if (match && isTacitCLIPath((match[1] ?? match[2] ?? match[3])!, true)) return true;
+    }
     // 任何一份 Tacit 的旧钩子都删：这个功能已经撤下，留着只会在会话开始时空跑一次。
     return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
   };
@@ -308,19 +332,34 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     else if (flags[i] === "--tool" && !selected && AGENT_TOOLS.includes(flags[i + 1] as AgentTool)) selected = flags[++i] as AgentTool;
     else throw new Error(t("agents 参数无效", "Invalid agents arguments"));
   }
-  const home = resolve(env.home ?? homedir());
+  const home = userHome(env);
+  const windows = isWindows(env);
+  const desktopFile = desktopConfig(home, env);
   const { bun, cli } = agentRuntime(env);
   const print = env.print ?? console.log;
   // 只有目标不是真实家目录（测试用临时 HOME）时才覆盖环境变量：对真实用户设置 CLAUDE_CONFIG_DIR
   // 会让 claude 把全局配置写到 ~/.claude/.claude.json，而不是平时用的 ~/.claude.json。
-  const run = env.run ?? ((command, args, home) => spawnSync(command, args, { encoding: "utf8", env: home === resolve(homedir()) ? process.env : { ...process.env, HOME: home, CODEX_HOME: resolve(home, ".codex"), CLAUDE_CONFIG_DIR: resolve(home, ".claude") }, timeout: 30000 }));
+  const run: NonNullable<InstallEnvironment["run"]> = env.run ?? ((command, args, home) => {
+    if (windows) {
+      const childEnv = Object.fromEntries(Object.entries(variables(env)).filter(([key]) => !/^(codex_home|claude_config_dir|userprofile)$/i.test(key)));
+      Object.assign(childEnv, { USERPROFILE: home, CODEX_HOME: resolve(home, ".codex") });
+      const invocation = windowsCommand(command, args, childEnv);
+      const result = spawnSync(invocation.command, invocation.args, { encoding: "utf8", env: childEnv, timeout: 30000,
+        windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
+      if (result.error) throw result.error;
+      return result;
+    }
+    return spawnSync(command, args, { encoding: "utf8", env: home === resolve(homedir()) ? process.env : { ...process.env, HOME: home, CODEX_HOME: resolve(home, ".codex"), CLAUDE_CONFIG_DIR: resolve(home, ".claude") }, timeout: 30000 });
+  });
   const tools: AgentTool[] = selected ? [selected] : ["claude-code", "codex"];
-  if (!selected && action === "uninstall" && existsSync(desktopConfig(home))) tools.push("claude-desktop");
-  if (action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Claude Desktop，安装后再连接。", "Claude Desktop was not found on this Mac. Install it before connecting."));
-  if (!selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
+  if (!selected && action === "uninstall" && desktopFile && existsSync(desktopFile)) tools.push("claude-desktop");
+  if (windows && tools.includes("claude-desktop") && !desktopFile) throw new Error(t("找不到 Windows 的 APPDATA，无法连接 Claude Desktop。", "Windows APPDATA is unavailable. Claude Desktop cannot be connected."));
+  if (!windows && action === "install" && tools.includes("claude-desktop") && !desktopInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Claude Desktop，安装后再连接。", "Claude Desktop was not found on this Mac. Install it before connecting."));
+  if (windows && selected === "antigravity") throw new Error(t("Windows 暂未提供 Antigravity 自动连接。", "Automatic Antigravity setup is unavailable on Windows."));
+  if (!windows && !selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
   if (action === "install" && tools.includes("antigravity") && !antigravityInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Antigravity，安装后再连接。", "Antigravity was not found on this Mac. Install it before connecting."));
   // 先预检配置；显式断开 Antigravity 时两份文件都必须能安全更新。
-  const desktopPlan = tools.includes("claude-desktop") ? mcpFile(desktopConfig(home), "claude-desktop", action === "install", cli, bun, lang) : undefined;
+  const desktopPlan = tools.includes("claude-desktop") && desktopFile ? mcpFile(desktopFile, "claude-desktop", action === "install", cli, bun, lang, windows) : undefined;
   const planAntigravity = () => [
     mcpFile(resolve(home, antigravityConfig), "antigravity", action === "install", cli, bun, lang),
     antigravityHookFile(resolve(home, antigravityHooks), lang),
@@ -340,7 +379,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   }
   const cliTools = tools.filter(tool => tool === "claude-code" || tool === "codex");
   // 连接和断开都清掉旧版的会话开始钩子：上下文改由 AI 调用 MCP 的 project 自己查（2026-11-27）。
-  const plans = cliTools.map(tool => hookFile(resolve(home, tool === "codex" ? ".codex/hooks.json" : ".claude/settings.json"), lang));
+  const plans = cliTools.map(tool => hookFile(resolve(home, tool === "codex" ? ".codex/hooks.json" : ".claude/settings.json"), lang, windows));
   const commands = cliTools.map(tool => ({ tool, command: findAgentExecutable(tool === "codex" ? "codex" : "claude", home, env) }));
   const codexFile = resolve(home, ".codex/config.toml");
   // 提前校验 TOML，避免改完 MCP 后才发现原配置损坏。
@@ -377,6 +416,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       if (action === "install") print(`$ ${[command, ...add].map(quote).join(" ")}`);
       if (tool === "codex" && !yes && approvalPlan && approvalPlan.before !== approvalPlan.after) print(approvalDiff(approvalPlan));
       if (yes) {
+        if (windows && tool === "codex") {
+          if (action === "install") mkdirSync(dirname(codexFile), { recursive: true });
+          else if (!existsSync(dirname(codexFile))) continue;
+        }
         const execute = (args: string[]) => {
           try { return run(command, args, home); }
           catch { throw new AgentCommandError(t("无法启动 AI 工具。", "Could not start the AI tool."), "agent_spawn_failed"); }
@@ -430,27 +473,30 @@ const LABELS: Record<AgentTool, string> = { "claude-code": "Claude Code", codex:
 
 /** 只读配置文件判断是否已接入，不调用外部命令：设置页每次打开都会查，不能卡住中枢。 */
 export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
-  const home = resolve(env.home ?? homedir());
+  const home = userHome(env);
+  const windows = isWindows(env);
+  const desktopFile = desktopConfig(home, env);
   const { bun, cli } = agentRuntime(env);
   const read = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
   return AGENT_TOOLS.map(id => {
     if (id === "claude-desktop") {
       let connected = false, partial = false;
       try {
-        const text = read(desktopConfig(home));
+        const text = desktopFile && read(desktopFile);
         const data = text ? JSON.parse(text) : {};
         const entry = data?.mcpServers?.[SERVER];
-        connected = ownsMcpEntry(entry, id) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
-        partial = (Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id)) && !connected;
+        connected = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        partial = (Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id, windows)) && !connected;
       } catch { partial = true; }
       return { id, label: LABELS[id], installed: desktopInstalled(home, env), connected, partial };
     }
     if (id === "antigravity") {
+      if (windows) return { id, label: LABELS[id], installed: false, connected: false, partial: false };
       let mcp = false, configured = false;
       try {
         const data = JSON.parse(read(resolve(home, antigravityConfig)) ?? "{}");
         const entry = data?.mcpServers?.[SERVER];
-        mcp = ownsMcpEntry(entry, id) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        mcp = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
         configured = Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id);
       } catch { configured = true; }
       return { id, label: LABELS[id], installed: antigravityInstalled(home, env), connected: mcp, partial: configured && !mcp };
