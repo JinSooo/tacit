@@ -60,7 +60,7 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
   if (!PROVIDERS.includes(item.provider as Provider)) throw new ModelConfigError(`${prefix}.provider 不支持`);
   if (resolveMode(opts) === "server" && isCliProvider(item.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
   if (typeof item.model !== "string" || !item.model.trim()) throw new ModelConfigError(`${prefix}.model 必须是非空字符串`);
-  if (item.model.length > 200 || /[\x00-\x1f\x7f]/.test(item.model)) throw new ModelConfigError(`${prefix}.model 不能超过 200 字符或含控制字符`);
+  if (item.model.length > 200 || /[^a-zA-Z0-9._:/@+\-]/.test(item.model)) throw new ModelConfigError(`${prefix}.model 不能超过 200 字符，只允许字母、数字和 ._:/@+-`);
   if (Object.keys(item).some(k => !["provider", "model", "base_url", "reasoning_effort"].includes(k))) throw new ModelConfigError(`${prefix} 含未知字段（API key 必须放钥匙串）`);
   if (item.reasoning_effort !== undefined) {
     if (item.provider !== "openai-compatible") throw new ModelConfigError(`${prefix}.reasoning_effort 只适用于 OpenAI 兼容接口`);

@@ -31,16 +31,13 @@ const escapeShell = (value: string) => value.replace(/[()[\]%!^"\x60<>&|;, *?=\t
 export function windowsCommand(file: string, args: string[], env: NodeJS.ProcessEnv) {
   if (!/\.(cmd|bat)$/i.test(file)) return { command: file, args };
   if ([file, ...args].some(value => /[\0\r\n]/.test(value))) throw new Error("Invalid batch command argument");
-  const roaming = windowsEnvValue(env, "APPDATA");
-  const npmShim = /\\node_modules\\\.bin\\/i.test(file)
-    || (roaming && win32.dirname(file).toLowerCase() === win32.join(roaming, "npm").toLowerCase());
   // CRT quoting handles embedded quotes and trailing backslashes. cmd consumes one layer of
-  // caret escapes, and npm's batch shim consumes another when it forwards %*.
+  // caret escapes, and the batch wrapper consumes another when it forwards %*.
+  // The wrapper can be installed anywhere, including outside npm's default directories.
   const escaped = args.map(arg => {
     const quoted = '"' + arg.replace(/\\*(?:"|$)/g, part => part.endsWith('"')
       ? "\\".repeat(2 * part.length - 1) + '"' : part + part) + '"';
-    const once = escapeShell(quoted);
-    return npmShim ? escapeShell(once) : once;
+    return escapeShell(escapeShell(quoted));
   });
   return {
     command: windowsEnvValue(env, "ComSpec") || "cmd.exe",
