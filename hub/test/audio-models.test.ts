@@ -8,7 +8,7 @@ import { AUDIO_MODELS, MIRROR, audioModelsErrorCategory, ensureAudioModels, rank
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-test("单独下载失败时从整包取，逐个校验；已校验的文件不再下载", async () => {
+test.skipIf(process.platform === "win32")("单独下载失败时从整包取，逐个校验；已校验的文件不再下载", async () => {
   const root = mkdtempSync(join(tmpdir(), "ra-models-")), dir = join(root, "models");
   try {
     const pack = join(root, "pack"); mkdirSync(join(pack, "bundle"), { recursive: true });

@@ -11,7 +11,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 function context() { const ctx = setup(); updateGeneral(ctx.db, { language: "zh" }); cleanups.push(ctx.cleanup); return ctx; }
 
-test("数据库创建和重新打开均限制为用户读写", () => {
+test.skipIf(process.platform === "win32")("数据库创建和重新打开均限制为用户读写", () => {
   const ctx = context();
   expect(statSync(ctx.file).mode & 0o777).toBe(0o600);
   chmodSync(ctx.file, 0o644);

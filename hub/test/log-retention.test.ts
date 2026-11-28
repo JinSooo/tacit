@@ -29,6 +29,6 @@ test("后台启动时轮转达到 5 MiB 的 setup.log，并收紧活动文件和
     stop = startLogRetention(dir);
     expect(statSync(file).size).toBe(0);
     expect(readFileSync(file + ".1")).toEqual(content);
-    for (const path of [file, file + ".1"]) expect(statSync(path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") for (const path of [file, file + ".1"]) expect(statSync(path).mode & 0o777).toBe(0o600);
   } finally { stop?.(); rmSync(dir, { recursive: true, force: true }); }
 });

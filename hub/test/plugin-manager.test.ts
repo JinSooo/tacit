@@ -109,7 +109,7 @@ test("删除服务失败时保留插件以供重试", async () => {
 });
 
 // 回归：采集端暂停/停用 runner 后，插件子进程以前仍会存活并继续读取。
-test("停止 runner 会终止忽略 SIGTERM 的插件，不提交中断游标", async () => {
+test.skipIf(process.platform === "win32")("停止 runner 会终止忽略 SIGTERM 的插件，不提交中断游标", async () => {
   const childFile = join(source, "wait.ts"), pidFile = join(ctx.dir, "child.pid"), runnerFile = join(ctx.dir, "runner.ts");
   writeFileSync(childFile, `import {writeFileSync} from 'node:fs';
 process.on('SIGTERM',()=>{});

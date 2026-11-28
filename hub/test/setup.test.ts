@@ -38,7 +38,7 @@ function fixture() {
 }
 
 // 回归：中枢的 launchd 任务没有 PATH，设置页“测试连接”调 codex 时报“无法启动 codex”，整理进程却正常。2026-11-10 在真实界面上发现。
-test("中枢和整理进程带同一个 PATH，采集端由应用包启动", () => {
+test.skipIf(process.platform === "win32")("中枢和整理进程带同一个 PATH，采集端由应用包启动", () => {
   const layout = { app: "/Applications/Tacit.app", runtime: "/Applications/Tacit.app/Contents/Resources/runtime",
     bun: "/Applications/Tacit.app/Contents/Helpers/Tacit", data: "/d", path: "/tools:/usr/bin" };
   for (const job of ["hub", "distill"] as const) {
@@ -53,7 +53,7 @@ test("中枢和整理进程带同一个 PATH，采集端由应用包启动", () 
 });
 
 // 回归（2026-11-27）：代理设在 .zshrc 里时，终端里 codex 正常，launchd 拉起的后台里没有代理、调用失败。
-test("登录 shell 的代理和 CODEX_HOME 只写进中枢和整理任务", () => {
+test.skipIf(process.platform === "win32")("登录 shell 的代理和 CODEX_HOME 只写进中枢和整理任务", () => {
   const out = `motd\n\n__TACIT_ENV__\nPATH=/a:/b\nhttps_proxy=http://127.0.0.1:7890\nOPENAI_API_KEY=synthetic\nCODEX_HOME=/c\nEMPTY_PROXY=\n\n__TACIT_ENV__\n`;
   const env = parseShellEnv(out);
   expect(env).toEqual({ PATH: "/a:/b", https_proxy: "http://127.0.0.1:7890", CODEX_HOME: "/c" });
@@ -68,7 +68,7 @@ test("登录 shell 的代理和 CODEX_HOME 只写进中枢和整理任务", () =
   expect(plist("hub", { ...layout, cliEnv: {} })).not.toContain("TACIT_CLI_ENV");
 });
 
-test("后台服务 PATH 优先稳定入口，CLI 符号链接升级后无需重新准备", () => {
+test.skipIf(process.platform === "win32")("后台服务 PATH 优先稳定入口，CLI 符号链接升级后无需重新准备", () => {
   const root = mkdtempSync(join(homedir(), ".ra-path-test-")), bin = join(root, "bin");
   mkdirSync(bin);
   try {
@@ -86,7 +86,7 @@ test("后台服务 PATH 优先稳定入口，CLI 符号链接升级后无需重�
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("首次打开完整准备；之后打开没有变化时不重启后台；升级后重新准备", async () => {
+test.skipIf(process.platform === "win32")("首次打开完整准备；之后打开没有变化时不重启后台；升级后重新准备", async () => {
   const f = fixture();
   try {
     expect(await f.run()).toEqual({ full: true, restarted: true });
@@ -116,7 +116,7 @@ test("首次打开完整准备；之后打开没有变化时不重启后台；�
   } finally { f.cleanup(); }
 });
 
-test("沿用关闭登录启动的选择和停用整理的选择", async () => {
+test.skipIf(process.platform === "win32")("沿用关闭登录启动的选择和停用整理的选择", async () => {
   const f = fixture();
   try {
     const manual = join(f.data, "launch-agents");
@@ -134,7 +134,7 @@ test("沿用关闭登录启动的选择和停用整理的选择", async () => {
   } finally { f.cleanup(); }
 });
 
-test("后台服务没起来时报错，不写完成记录，下次打开重新准备", async () => {
+test.skipIf(process.platform === "win32")("后台服务没起来时报错，不写完成记录，下次打开重新准备", async () => {
   const f = fixture();
   try {
     await expect(f.run({ healthy: async () => false })).rejects.toThrow("后台服务没能启动");
@@ -144,7 +144,7 @@ test("后台服务没起来时报错，不写完成记录，下次打开重新�
 });
 
 // 回归：升级后打开时后台还在运行，bootout 后立刻 bootstrap 失败，后台服务从此没有加载（2026-11-19 安装包升级实测）。
-test("后台在运行时重新准备：等旧任务退完再加载，加载失败会重试", async () => {
+test.skipIf(process.platform === "win32")("后台在运行时重新准备：等旧任务退完再加载，加载失败会重试", async () => {
   const f = fixture();
   try {
     await f.run();
@@ -174,7 +174,7 @@ test("后台在运行时重新准备：等旧任务退完再加载，加载失�
   } finally { f.cleanup(); }
 });
 
-test("已提交的远端绑定在安装和升级时只准备采集，保留封存的中枢数据和任务定义", async () => {
+test.skipIf(process.platform === "win32")("已提交的远端绑定在安装和升级时只准备采集，保留封存的中枢数据和任务定义", async () => {
   const f = fixture();
   try {
     const identity = await identityFromRaw("61".repeat(32));
@@ -209,7 +209,7 @@ test("已提交的远端绑定在安装和升级时只准备采集，保留封�
   } finally { f.cleanup(); }
 });
 
-test("setup reports a fixed reason at each failure point", async () => {
+test.skipIf(process.platform === "win32")("setup reports a fixed reason at each failure point", async () => {
   const f = fixture();
   try {
     await expect(f.run({ app: f.home })).rejects.toMatchObject({ reason: "bundle_incomplete" });
@@ -219,7 +219,7 @@ test("setup reports a fixed reason at each failure point", async () => {
   } finally { f.cleanup(); }
 });
 
-test.each([22, null])("setup probes each second for at most 60 seconds when health returns at attempt %s", async (readyAt) => {
+test.skipIf(process.platform === "win32").each([22, null])("setup probes each second for at most 60 seconds when health returns at attempt %s", async (readyAt) => {
   const f = fixture();
   let attempts = 0;
   const waits: number[] = [];
@@ -268,7 +268,7 @@ test("startup detects a bound random port and allocates a free port with the OS"
   } finally { await server.stop(true); }
 });
 
-test("setup moves occupied default ports before loading hub and leaves fixed ports alone", async () => {
+test.skipIf(process.platform === "win32")("setup moves occupied default ports before loading hub and leaves fixed ports alone", async () => {
   const f = fixture();
   try {
     mkdirSync(f.data);
@@ -298,7 +298,7 @@ test("setup moves occupied default ports before loading hub and leaves fixed por
   } finally { f.cleanup(); }
 });
 
-test("setup only initializes Codex when Claude is unavailable and preserves existing model settings", async () => {
+test.skipIf(process.platform === "win32")("setup only initializes Codex when Claude is unavailable and preserves existing model settings", async () => {
   const f = fixture();
   try {
     const bin = join(f.home, ".npm-global/bin");
@@ -325,7 +325,7 @@ test("setup only initializes Codex when Claude is unavailable and preserves exis
   } finally { f.cleanup(); }
 });
 
-test("service PATH reaches npm CLI and a separate node, with stable manager fallbacks", () => {
+test.skipIf(process.platform === "win32")("service PATH reaches npm CLI and a separate node, with stable manager fallbacks", () => {
   const f = fixture();
   try {
     const install = (dir: string, tool: string) => {
@@ -352,7 +352,7 @@ test("service PATH reaches npm CLI and a separate node, with stable manager fall
   } finally { f.cleanup(); }
 });
 
-test("会话读取目录只传给采集端，手动接入用的配置目录不再传递", async () => {
+test.skipIf(process.platform === "win32")("会话读取目录只传给采集端，手动接入用的配置目录不再传递", async () => {
   const f = fixture();
   const paths = {
     CODEBUDDY_CONFIG_DIR: "/custom/codebuddy",
@@ -376,7 +376,7 @@ test("会话读取目录只传给采集端，手动接入用的配置目录不�
   } finally { f.cleanup(); }
 });
 
-test("setup probes separate durable ranges before considering an ephemeral port", async () => {
+test.skipIf(process.platform === "win32")("setup probes separate durable ranges before considering an ephemeral port", async () => {
   const f = fixture();
   try {
     const checked: [number, string][] = [];
@@ -392,7 +392,7 @@ test("setup probes separate durable ranges before considering an ephemeral port"
   } finally { f.cleanup(); }
 });
 
-test("normal startup restarts an already registered hub once after a default port conflict", async () => {
+test.skipIf(process.platform === "win32")("normal startup restarts an already registered hub once after a default port conflict", async () => {
   const f = fixture();
   try {
     await f.run();
@@ -429,7 +429,7 @@ test("normal startup restarts an already registered hub once after a default por
 });
 
 // 回归（第 2 轮审查）：自家后台正监听默认端口、只是健康检查慢时，探测也显示“被占”，不能因此卸载并改端口。
-test("a slow but registered hub without a port_in_use record keeps its port", async () => {
+test.skipIf(process.platform === "win32")("a slow but registered hub without a port_in_use record keeps its port", async () => {
   const f = fixture();
   try {
     await f.run();

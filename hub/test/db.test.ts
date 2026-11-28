@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -51,8 +52,8 @@ test.each([
 });
 
 test("Fresh database language defaults to English and honors only valid TACIT_LANGUAGE overrides", () => {
-  const modulePath = new URL("../src/general-settings.ts", import.meta.url).pathname;
-  const databasePath = new URL("../src/db.ts", import.meta.url).pathname;
+  const modulePath = fileURLToPath(new URL("../src/general-settings.ts", import.meta.url));
+  const databasePath = fileURLToPath(new URL("../src/db.ts", import.meta.url));
   for (const [override, expected] of [["", "en"], ["auto", "en"], ["en", "en"], ["zh", "zh"]]) {
     const result = spawnSync(process.execPath, ["-e", `
       import { HubDB } from ${JSON.stringify(databasePath)};
@@ -202,7 +203,7 @@ test("来源稳定键、修正目标和不可排序的日期逐条拒绝", () =>
 
 // 两个进程都先读到旧版本，再同时继续，稳定覆盖旧版本快照竞争。
 test("两个子进程并发迁移 v2，等锁后复读版本并跳过已完成迁移（10 次）", async () => {
-  const script = new URL("./fixtures/migrate-worker.ts", import.meta.url).pathname;
+  const script = fileURLToPath(new URL("./fixtures/migrate-worker.ts", import.meta.url));
   for (let round = 0; round < 10; round++) {
     removeProjectionSchema(ctx.db.db);
     ctx.db.db.exec("DROP TABLE speakers; DROP TABLE voice_embeddings; DROP TABLE voice_samples; DROP TABLE sample_requests; DROP TABLE audio_settings; DROP TABLE agent_reads; DROP TABLE distill_requests; ALTER TABLE threads DROP COLUMN domain; ALTER TABLE threads DROP COLUMN project_hint; DROP TABLE runtime_calls; PRAGMA user_version=2;");

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -104,7 +105,7 @@ test("a later withdrawal deletes nested private copies, and a failed page rolls 
 test("reconcile CLI reports only its error category for malformed input", () => {
   const ctx = setup();
   try {
-    const result = spawnSync(process.execPath, [new URL("../src/cli.ts", import.meta.url).pathname, "history-reconcile",
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../src/cli.ts", import.meta.url)), "history-reconcile",
       "--data-dir", ctx.dir], { input: "synthetic-text", encoding: "utf8" });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { updateGeneral } from "../src/general-settings.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -142,7 +143,7 @@ test("一次性 --backfill 不受按范围整理影响，仍只跑一次", () =>
 test("CLI distill --slice-only --backfill --from --to 按范围切片，参数不全拒绝", () => {
   store.setState("enabled_ms", localDayStart("2026-11-08")!);
   ctx.db.ingest([rec(day("2026-11-03")), rec(day("2026-11-05"))]);
-  const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const env = { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey };
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, "distill", ...args], { env, encoding: "utf8", timeout: 10000 });
   const ok = run("--slice-only", "--backfill", "--from", "2026-11-05", "--to", "2026-11-06");
