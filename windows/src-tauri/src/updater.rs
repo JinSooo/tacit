@@ -203,6 +203,8 @@ pub fn start(app: &AppHandle, data_dir: &Path) {
     if !updater_configured(app) {
         return;
     }
+    let handle = app.clone();
+    let log_dir = data_dir.to_path_buf();
     tauri::async_runtime::spawn(async move {
         let first_wait = if test_base_active() { 2 } else { 60 };
         tokio::time::sleep(Duration::from_secs(first_wait)).await;
@@ -210,9 +212,43 @@ pub fn start(app: &AppHandle, data_dir: &Path) {
             if test_base_active() || state.due(now_secs()) {
                 let _ = check_and_record(&state).await;
             }
+            e2e::auto_install(&handle, &state, &log_dir).await;
             tokio::time::sleep(Duration::from_secs(if test_base_active() { 5 } else { 3600 })).await;
         }
     });
+}
+
+/// End-to-end test hook, compiled only into `test-update-base` builds: with
+/// `TACIT_UPDATE_AUTO_INSTALL=1` install a found update without a click, and write what happened to
+/// `<data dir>/update-e2e.log` (the real error, which the app itself never shows).
+mod e2e {
+    use super::*;
+
+    #[cfg(not(feature = "test-update-base"))]
+    pub fn log(_: &Path, _: &str) {}
+
+    #[cfg(feature = "test-update-base")]
+    pub fn log(dir: &Path, text: &str) {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("update-e2e.log")) {
+            let _ = writeln!(file, "{} {text}", chrono::Utc::now().to_rfc3339());
+        }
+    }
+
+    #[cfg(feature = "test-update-base")]
+    pub async fn auto_install(app: &AppHandle, state: &UpdateState, dir: &Path) {
+        if std::env::var("TACIT_UPDATE_AUTO_INSTALL").as_deref() != Ok("1") || state.notice(APP_VERSION).is_none() {
+            return;
+        }
+        log(dir, &format!("auto install from {}", update_base()));
+        match super::install(app, state).await {
+            Ok(()) => log(dir, "install returned"),
+            Err(error) => log(dir, &format!("install failed: {error}")),
+        }
+    }
+
+    #[cfg(not(feature = "test-update-base"))]
+    pub async fn auto_install(_: &AppHandle, _: &UpdateState, _: &Path) {}
 }
 
 #[tauri::command]
@@ -257,33 +293,38 @@ pub async fn install_update(app: AppHandle, state: State<'_, Arc<UpdateState>>) 
     if state.installing.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("update_in_progress".into());
     }
-    let result = install(&app).await;
+    let result = install(&app, &state).await;
     state.installing.store(false, std::sync::atomic::Ordering::SeqCst);
     result
 }
 
-async fn install(app: &AppHandle) -> Result<(), String> {
+async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
+    // The app only ever shows a generic failure; test builds also record the real reason.
+    let fail = |code: &'static str| move |error: &dyn std::fmt::Display| {
+        e2e::log(&state.data_dir, &format!("{code}: {error}"));
+        code.to_string()
+    };
     let manifest = format!("{}{MANIFEST_PATH}", update_base())
         .parse()
-        .map_err(|_| "update_failed")?;
+        .map_err(|e| fail("update_failed")(&e))?;
     let updater = app
         .updater_builder()
         .endpoints(vec![manifest])
-        .map_err(|_| "update_failed")?
+        .map_err(|e| fail("update_failed")(&e))?
         .timeout(Duration::from_secs(600))
         .build()
-        .map_err(|_| "update_failed")?;
+        .map_err(|e| fail("update_failed")(&e))?;
     let update = updater
         .check()
         .await
-        .map_err(|_| "update_failed")?
+        .map_err(|e| fail("update_failed")(&e))?
         .ok_or("no_update")?;
     // `download` verifies the signature against the public key in tauri.conf.json before returning.
     let bytes = update
         .download(|_, _| {}, || {})
         .await
-        .map_err(|_| "update_failed")?;
-    update.install(bytes).map_err(|_| "update_failed")?;
+        .map_err(|e| fail("update_failed")(&e))?;
+    update.install(bytes).map_err(|e| fail("update_failed")(&e))?;
     Ok(())
 }
 
