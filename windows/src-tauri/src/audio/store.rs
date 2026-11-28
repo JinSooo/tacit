@@ -505,4 +505,46 @@ mod tests {
         assert!(!on_disk.windows(32).any(|w| w == first), "key must be DPAPI-sealed");
         assert!(!on_disk.is_empty());
     }
+
+    /// Manual (end-to-end preparation): writes a finished conversation holding the speech WAV into the data
+    /// directory `RA_DATA_DIR`, using that directory's own DPAPI key, as the recorder would have left it.
+    #[test]
+    #[ignore = "writes into RA_DATA_DIR"]
+    fn fixture_closed_conversation() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RA_DATA_DIR").expect("RA_DATA_DIR"));
+        let speech = crate::audio::testwav::from_env_16k().expect("TACIT_TEST_WAV");
+        let store = AudioStore::open(&dir).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let seconds = speech.len() as f64 / 16_000.0;
+        let start = now - 600.0;
+        let mut meta = AudioMetadata::new(start);
+        meta.segments.push(AudioSegment::new("sys-0001.enc".into(), Track::Sys, start, start + seconds, dbfs_of(&speech)));
+        meta.t_end = Some(iso(start + seconds));
+        meta.transition(AudioStatus::Closed, now, None).unwrap();
+        store.write_metadata(&meta).unwrap();
+        store.write_segment(&meta, "sys-0001.enc", &codec::encode(&speech).unwrap()).unwrap();
+        eprintln!("fixture {} written, {seconds:.1} s", meta.id);
+    }
+
+    fn dbfs_of(samples: &[f32]) -> f64 {
+        crate::audio::logic::dbfs(samples)
+    }
+
+    /// Manual: decodes every segment of every conversation in `RA_DATA_DIR` and compares with the recorded span.
+    #[test]
+    #[ignore = "reads RA_DATA_DIR"]
+    fn decode_data_dir_conversations() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RA_DATA_DIR").expect("RA_DATA_DIR"));
+        let store = AudioStore::open(&dir).unwrap();
+        let scan = store.conversations().unwrap();
+        eprintln!("{} conversations, {} unreadable", scan.conversations.len(), scan.unreadable);
+        for meta in &scan.conversations {
+            eprintln!("{} status {:?} t_start {} t_end {:?} apps {:?}", meta.id, meta.status, meta.t_start, meta.t_end, meta.meeting_apps);
+            for segment in &meta.segments {
+                let samples = decode_segment(&store.directory(meta).unwrap().join(&segment.file), store.key()).unwrap();
+                let span = logic::parse_time(&segment.t_end).unwrap() - logic::parse_time(&segment.t_start).unwrap();
+                eprintln!("  {} {:?} decodes to {:.2} s, recorded span {:.2} s", segment.file, segment.track, samples.len() as f64 / 16_000.0, span);
+            }
+        }
+    }
 }

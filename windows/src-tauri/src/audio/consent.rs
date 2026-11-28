@@ -231,4 +231,18 @@ mod tests {
         assert!(!blocked_by(&[None], Some(1)));
         assert!(!blocked_by(&[], None));
     }
+
+    /// Reads this machine's real registry (Windows only): the entries parse and the privacy check runs.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_consent_store_can_be_read() {
+        let entries = microphone_entries();
+        for e in &entries {
+            eprintln!("consent entry: packaged={} start={} stop={} {}", e.packaged, e.start, e.stop, e.leaf);
+        }
+        eprintln!("microphone blocked by privacy settings: {}", microphone_blocked());
+        let running = running_programs();
+        assert!(running.iter().any(|p| p.ends_with(".exe")), "process list must not be empty");
+        let _ = active_meeting_apps(&entries, |exe| running.iter().any(|r| r == exe));
+    }
 }

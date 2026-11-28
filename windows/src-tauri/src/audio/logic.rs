@@ -624,7 +624,7 @@ mod tests {
         // default is Bluetooth and another mic exists: use the other one (stable alphabetical order)
         assert_eq!(resolve_microphone(&all, Some("b"), MIC_AUTO).device, Some(builtin.clone()));
         // only Bluetooth exists: use it
-        assert_eq!(resolve_microphone(&[headset.clone()], Some("b"), MIC_AUTO).device, Some(headset.clone()));
+        assert_eq!(resolve_microphone(std::slice::from_ref(&headset), Some("b"), MIC_AUTO).device, Some(headset.clone()));
         // no default reported: prefer a non-Bluetooth one
         assert_eq!(resolve_microphone(&all, None, "").device, Some(builtin.clone()));
         // nothing at all
