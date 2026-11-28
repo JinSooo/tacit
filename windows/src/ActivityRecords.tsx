@@ -136,7 +136,7 @@ export function OriginalRecords({ records, lang, title }: { records: HistoryReco
 }
 
 export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }: {
-  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; taskHistory: () => void;
+  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; taskHistory?: () => void;
 }) {
   const t = words(lang);
   const memberKey = [...new Set(item.record_ids ?? [])].join(",");
@@ -168,8 +168,8 @@ export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }
     {Boolean(records.error) && <p className="attention" role="alert">{t.couldNotFinish}</p>}
     {records.data?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
     {records.data && <OriginalRecords records={records.data} lang={lang} title={item.title} />}
-    {(item.thread_id || !draft && memberKey) && <div className="activity-actions">
-      {item.thread_id && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
+    {(taskHistory || !draft && memberKey) && <div className="activity-actions">
+      {taskHistory && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
       {!draft && memberKey && <>
         <button className="text-button" onClick={() => { setDescription(item.description ?? ""); setFailure(false); setDialog("correct"); }}>{t.correct}</button>
         <button className="text-button attention delete-activity" onClick={() => {

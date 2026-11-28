@@ -83,6 +83,16 @@ export interface HistoryGroups {
   conversations: { title?: string | null; record_ids: string[] }[];
 }
 
+export interface TimelineDay {
+  date: string;
+  items: TimelineItem[];
+}
+
+export interface TimelinePage {
+  days: TimelineDay[];
+  next_cursor: string | null;
+}
+
 export interface TimelineFocus {
   day: string;
   record?: string;

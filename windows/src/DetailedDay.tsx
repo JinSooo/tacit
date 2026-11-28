@@ -75,6 +75,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const [selected, setSelected] = useState(focusRecord);
   const [scrollTo, setScrollTo] = useState<string>();
   const target = useRef<HTMLButtonElement>(null);
+  const consumedFocus = useRef<string>(undefined);
   const load = useCallback(async () => {
     const [records, groups] = await Promise.all([api.dayRecords(day), api.historyGroups(day)]);
     return { records, groups };
@@ -118,9 +119,10 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   }
 
   useEffect(() => {
-    if (!focusRecord) return;
+    if (!focusRecord || consumedFocus.current === focusRecord) return;
     const block = blocks.find(block => block.records.some(record => record.id === focusRecord));
     if (block) {
+      consumedFocus.current = focusRecord;
       setExpanded(block.id);
       setScrollTo(focusRecord);
     }

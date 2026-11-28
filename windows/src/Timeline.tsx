@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
+import { ActivityRow } from "./ActivityList";
 import { ActivityRecords, RecentRecords } from "./ActivityRecords";
 import { api } from "./api";
-import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
+import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
 import { DetailedDay } from "./DetailedDay";
@@ -10,20 +11,23 @@ import { DelayedMessage } from "./DelayedMessage";
 import { DayNavigation } from "./DayNavigation";
 import { useResource } from "./useResource";
 import { localDay, shiftDay } from "./dates";
-import { isSkeleton, SourceIcons } from "./SourceIcons";
+import { isSkeleton } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
 import { words } from "./words";
 
 const noOmissions: string[] = [];
 
 interface Props {
+  focus?: TimelineFocus;
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus }: Props) {
   const t = words(lang);
+  const target = useRef<HTMLButtonElement>(null);
+  const focused = useRef<TimelineFocus>(undefined);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const [revision, setRevision] = useState(0);
   const ready = snapshot?.hub.state === "running";
@@ -37,6 +41,16 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     ...polished.map(item => ({ item, draft: false })),
     ...drafts.map(item => ({ item, draft: true })),
   ].sort((a, b) => Date.parse(b.item.t_start) - Date.parse(a.item.t_start) || b.item.id.localeCompare(a.item.id));
+  const targetId = focus?.day === day ? focus.segment : undefined;
+  const targetExists = rows.some(({ item }) => item.id === targetId);
+  useEffect(() => {
+    if (!detailed && targetId && targetExists && focused.current !== focus) {
+      focused.current = focus;
+      setExpanded({ day, id: targetId });
+      target.current?.scrollIntoView({ block: "center" });
+      target.current?.focus({ preventScroll: true });
+    }
+  }, [day, detailed, focus, targetExists, targetId]);
   const newestDraft = rows.find(row => row.draft)?.item.id;
   const showProjects = new Set(rows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
@@ -69,7 +83,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
       <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
     {detailed && ready && <DetailedDay key={day} day={day} lang={lang} chapters={polished}
-      omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />}
+      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
         <button className="text-button" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
@@ -79,7 +93,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
         {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} />}
       </div>}
       {rows.length > 0 && <ol className="activities">
-        {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang}
+        {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang} rowRef={item.id === targetId ? target : undefined}
           organizing={!!organizing && item.id === newestDraft} open={expanded?.day === day && expanded.id === item.id}
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
@@ -106,22 +120,3 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   </section>;
 }
 
-function ActivityRow({ item, draft, organizing, open, project, lang, toggle, children }: {
-  item: TimelineItem; draft: boolean; organizing: boolean; open: boolean; project?: string; lang: Lang; toggle: () => void; children: React.ReactNode;
-}) {
-  const t = words(lang);
-  const title = draft && item.title_kind === "conversation" ? t.conversation : item.title;
-  return <li className="activity" data-draft={draft} data-expanded={open}>
-    <button className="activity-button" aria-expanded={open} onClick={toggle}>
-      <span className="activity-time mono-numbers">{formatTime(item.t_start, lang)}{organizing && <i className="summarizing-indicator" role="status" aria-label={t.summarizing} title={t.summarizing} />}</span>
-      <span className="activity-dot" aria-hidden />
-      <span className="activity-text">
-        <span className="activity-title">{title}</span>
-        {(item.description || item.excerpt) && <span className="activity-description">{item.description || item.excerpt}</span>}
-        <span className="activity-meta"><SourceIcons item={item} lang={lang} />{project && <span>{project}</span>}</span>
-      </span>
-      <CaretDownIcon className="activity-caret" size={14} aria-hidden />
-    </button>
-    {children}
-  </li>;
-}
