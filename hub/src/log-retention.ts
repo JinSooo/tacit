@@ -1,10 +1,17 @@
 import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, ftruncateSync, fsyncSync, lstatSync } from "node:fs";
-import { replaceFile, unlinkFile } from "./file-operations.ts";
-import { join } from "node:path";
+import { isSafeWindowsChild, replaceFile, unlinkFile } from "./file-operations.ts";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /** launchd 持有活动日志 fd，因此采用 copy-truncate；不改名活动文件。 */
 export function rotateLog(path: string, limit = 5 * 1024 * 1024): boolean {
+  if (process.platform === "win32") {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) return false;
+    if (entry.isSymbolicLink() || !entry.isFile() || !isSafeWindowsChild(dirname(path), path)) {
+      throw new Error("日志路径不是普通文件");
+    }
+  }
   let fd: number;
   try { fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; }
@@ -12,7 +19,7 @@ export function rotateLog(path: string, limit = 5 * 1024 * 1024): boolean {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error("日志路径不是普通文件");
-    fchmodSync(fd,0o600);
+    if (process.platform !== "win32") fchmodSync(fd,0o600);
     if (stat.size < limit) return false;
     // 即便旧日志很大，也只分配和保留最近 limit 字节。
     const tail = Buffer.alloc(Math.min(stat.size,limit));
