@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { BROWSERS, cleanUrl, collectBrowserHistory, withDatabaseCopy, type Browser, type BrowserState } from "./main.ts";
+import { BROWSERS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, withDatabaseCopy, type Browser, type BrowserState } from "./main.ts";
 
 const homes: string[] = [];
 const databases: Database[] = [];
@@ -57,7 +57,7 @@ async function collect(home: string, browsers: readonly Browser[], state?: Brows
   const records: RecordV1[] = [];
   const logs: string[] = [];
   const result = await collectBrowserHistory({
-    home, browsers, device: "test-mac", state, since, now,
+    platform: "darwin", home, browsers, device: "test-mac", state, since, now,
     onRecord: (record) => { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); },
     log: (message) => logs.push(message),
   });
@@ -309,7 +309,7 @@ async function cli(home: string, args: string[]) {
   return { stdout, stderr, code };
 }
 
-test("CLI 输出 JSONL 和末尾单个 checkpoint，state 只读，环境变量替换 home", async () => {
+test.skipIf(process.platform === "win32")("CLI 输出 JSONL 和末尾单个 checkpoint，state 只读，环境变量替换 home", async () => {
   const f = fixture(BROWSERS[0]!);
   f.add(1, Date.now() - 60_000);
   const first = await cli(f.home, ["--device", "test-mac"]);
@@ -329,7 +329,7 @@ test("CLI 输出 JSONL 和末尾单个 checkpoint，state 只读，环境变量�
   expect(filtered.stdout).not.toContain('"type":"record"');
 });
 
-test("CLI 输入错误或损坏库非零退出且不输出 checkpoint", async () => {
+test.skipIf(process.platform === "win32")("CLI 输入错误或损坏库非零退出且不输出 checkpoint", async () => {
   const f = fixture(BROWSERS[0]!);
   const stateFile = join(f.home, "state.json");
   writeFileSync(stateFile, '{"version":1,"profiles":{"Chrome:Default":{"lastId":"bad","recent":[]}}}');
@@ -344,4 +344,48 @@ test("CLI 输入错误或损坏库非零退出且不输出 checkpoint", async ()
   const failed = await cli(f.home, ["--device", "test-mac"]);
   expect(failed.code).toBe(1);
   expect(failed.stdout).not.toContain('"type":"checkpoint"');
+});
+
+test("Windows 分别从 Local 和 Roaming 读四种浏览器，并用 exe 标识多个 profile", async () => {
+  const local = mkdtempSync(join(tmpdir(), "ra-browser-local-"));
+  const roaming = mkdtempSync(join(tmpdir(), "ra-browser-roaming-"));
+  for (const browser of WINDOWS_BROWSERS) {
+    const { add } = fixture(browser, "Default", browser.rootVariable === "APPDATA" ? roaming : local);
+    add(1, NOW);
+  }
+  fixture(WINDOWS_BROWSERS[0]!, "Profile 2", local).add(1, NOW);
+  const records: RecordV1[] = [];
+  const result = await collectBrowserHistory({
+    platform: "win32", env: { LOCALAPPDATA: local, APPDATA: roaming }, now: NOW + 60_000,
+    device: "win-fixture", onRecord: record => records.push(record),
+  });
+  expect(result.failed).toBe(false);
+  expect(records.map(record => [record.source, record.context?.app, record.source_ref])).toEqual([
+    ["windows.browser", "chrome.exe", "Chrome:Default:1"],
+    ["windows.browser", "chrome.exe", "Chrome:Profile 2:1"],
+    ["windows.browser", "msedge.exe", "Edge:Default:1"],
+    ["windows.browser", "brave.exe", "Brave:Default:1"],
+    ["windows.browser", "firefox.exe", "Firefox:Default:1"],
+  ]);
+  expect(Object.keys(result.state.profiles)).toHaveLength(5);
+});
+
+test("Windows 被锁的历史库写固定诊断并跳过，其他浏览器继续输出", async () => {
+  const chrome = fixture(WINDOWS_BROWSERS[0]!);
+  const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
+  chrome.add(1, NOW);
+  edge.add(1, NOW);
+  const records: RecordV1[] = [], logs: string[] = [];
+  const result = await collectBrowserHistory({
+    platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
+    device: "win-fixture", onRecord: record => records.push(record), log: message => logs.push(message),
+    copyFile: (from, to, mode) => {
+      if (from === chrome.file) throw Object.assign(new Error("unredacted fixture"), { code: "EBUSY" });
+      copyFileSync(from, to, mode);
+    },
+  });
+  expect(records.map(record => record.context?.app)).toEqual(["msedge.exe"]);
+  expect(result).toMatchObject({ failed: true, state: { profiles: { "Edge:Default": { lastId: 1 } } } });
+  expect(Object.keys(result.state.profiles)).toEqual(["Edge:Default"]);
+  expect(logs).toEqual(["Chrome: Could not read history or emit records for this profile. The checkpoint was not saved."]);
 });
