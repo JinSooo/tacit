@@ -112,4 +112,3 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     </div>}
   </section>;
 }
-
