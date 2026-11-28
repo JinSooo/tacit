@@ -622,6 +622,7 @@ mod tests {
             agent_sessions: false,
             browser: false,
             screen: true,
+            audio: true,
             autostart_initialized: false,
         };
         let (runner3, _, _ptx3, _stx3) =
@@ -669,6 +670,7 @@ mod tests {
             agent_sessions: false,
             browser: true,
             screen: false,
+            audio: false,
             autostart_initialized: true,
         };
         let (mut runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_browser, Some(47921));
