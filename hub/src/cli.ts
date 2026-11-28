@@ -1,6 +1,7 @@
 import { cliLanguage, cliText } from "./agent-cli/locale.ts";
 import { join } from "node:path";
-import { closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -19,8 +20,10 @@ export function cliErrorDetail(error: unknown): string {
 }
 
 const startupMessages = {
-  db_key_missing: cliText("钥匙串里找不到数据库密钥，但已有记录库。请用之前导出的密钥备份恢复，不要重装。", "An existing database is missing its key. Restore the key from your backup."),
-  db_key_unreadable: cliText("无法读取或保存钥匙串里的数据库密钥。请检查钥匙串是否解锁。", "The database key could not be read or saved. Check that the Keychain is unlocked."),
+  db_key_missing: cliText(process.platform === "win32" ? "已有记录库，但找不到数据库密钥。请用之前导出的密钥备份恢复。" : "钥匙串里找不到数据库密钥，但已有记录库。请用之前导出的密钥备份恢复，不要重装。", "An existing database is missing its key. Restore the key from your backup."),
+  db_key_unreadable: process.platform === "win32"
+    ? cliText("无法读取或保存数据库密钥。请使用原 Windows 账号，或用之前导出的密钥备份恢复。", "The database key could not be read or saved. Use the original Windows account or restore the key from your backup.")
+    : cliText("无法读取或保存钥匙串里的数据库密钥。请检查钥匙串是否解锁。", "The database key could not be read or saved. Check that the Keychain is unlocked."),
   db_open_failed: cliText("无法打开记录库，或记录库完整性检查失败。请确认数据库密钥与记录库匹配。", "The database could not be opened or failed its integrity check. Check that the key matches the database."),
   db_migration_failed: cliText("记录库升级失败。请保留现有记录库和迁移备份。", "The database upgrade failed. Keep the current database and its migration backup."),
   port_in_use: cliText("后台服务的端口已被占用。请在设置 › 后台与连接里更换端口。", "The background service port is in use. Change it in Settings → Background service and connection."),
@@ -46,8 +49,8 @@ function reportStartupFailure(dataDir: string, code: StartupCode): void {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     try {
       writeFileSync(temp, JSON.stringify({ at: localStartupTime(), code, message: startupMessages[code] }) + "\n", { mode: 0o600, flag: "wx" });
-      renameSync(temp, target);
-    } finally { rmSync(temp, { force: true }); }
+      replaceFile(temp, target);
+    } finally { removeFile(temp, { force: true }); }
   } catch { /* 数据目录不可写时仍尝试写日志。 */ }
   try {
     const logs = join(dataDir, "logs");
@@ -108,7 +111,7 @@ async function serve(args: string[] = []): Promise<void> {
       port: config.port, lanPort: config.lanPort, mode: config.mode, localStatusPort,
       settings: { dataDir: config.dataDir, mode: config.mode, restart },
     });
-    try { rmSync(startupFile(config.dataDir), { force: true }); }
+    try { removeFile(startupFile(config.dataDir), { force: true }); }
     catch { console.error(JSON.stringify({ code: "startup_marker_remove_failed" })); }
     if (config.mode === "server") {
       console.log(cliText(
@@ -334,6 +337,20 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const { text, missing } = exportKeysForBackend();
       console.log(text);
       if (missing.length) { console.error(cliText(`没有导出：${missing.join("、")}密钥`, "Some keys could not be exported.")); process.exitCode = 1; }
+      return;
+    }
+    if (name === "import-master-key" && argv.length === 2 && process.platform === "win32") {
+      const { secretBackendOf, SecretError } = await import("./secrets/index.ts");
+      if (secretBackendOf() !== "dpapi") throw new SecretError("invalid_config");
+      const { importDpapiMasterKey } = await import("./keys.ts");
+      try {
+        importDpapiMasterKey(await Bun.stdin.text(), dataDirOf());
+        console.log(cliText("已恢复 Windows 根密钥。", "The Windows master key was restored."));
+      } catch (error) {
+        if (!(error instanceof SecretError)) throw error;
+        console.error(error.message);
+        process.exitCode = 1;
+      }
       return;
     }
     if (name === "import-db-key" && argv.length === 2) {
