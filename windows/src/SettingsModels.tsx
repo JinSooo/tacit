@@ -9,7 +9,7 @@ import { tiers, type GeneralSettings, type KeyProvider, type ModelConfig, type M
 import { useResource } from "./useResource";
 
 const userErrors = new Set(["auth", "quota", "bad_request", "config_error", "cli_missing", "cli_failed",
-  "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing"]);
+  "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing", "cli_command_too_long"]);
 
 export function modelErrorText(error: string, lang: Lang) {
   const { l } = settingsWords(lang);
@@ -23,6 +23,7 @@ export function modelErrorText(error: string, lang: Lang) {
     case "cli_outdated": return l("命令行工具版本太旧，请升级后再试。", "Update the selected command-line tool and try again.");
     case "cli_model_unavailable": return l("当前账号用不了所选的模型，请换个模型名再试。", "The selected model is unavailable to your account. Try a different model.");
     case "cli_runtime_missing": return l("命令行工具找不到 Node.js，请重新安装该工具或 Node.js。", "The command-line tool could not find Node.js. Reinstall the tool or Node.js.");
+    case "cli_command_too_long": return l("这次整理的内容太多，用 npm 装的 Claude Code 传不过去，请改用 Claude Code 的原生安装版。", "This request is too large for the npm-installed Claude Code. Install the native Claude Code instead.");
     case "cli_failed": return l("命令行工具没能完成请求，请重新测试。", "The command-line tool could not complete the request. Test the connection again.");
     case "cli_network":
     case "network": return l("连不上模型服务，请检查地址、网络或代理。", "Can’t reach the model service. Check the service address, network, or proxy.");
