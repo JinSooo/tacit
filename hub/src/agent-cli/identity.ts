@@ -7,6 +7,7 @@ import { dataDirOf, resolvePort } from "../hub-json.ts";
 import { base32, base64url, identityFromRaw, object, suite } from "../devices/envelope.ts";
 import { DeviceClient } from "../devices/client.ts";
 import { createKeychainAsync, readKeychainAsync } from "../secrets/keychain.ts";
+import { openSecretStore, secretBackendOf, type SecretStore } from "../secrets/index.ts";
 
 export const deviceAccount = "agent-device-key";
 export const contextAccount = "agent-context-cache-key";
@@ -64,8 +65,17 @@ export function fileAgentSecrets(dir: string): AgentSecrets {
   };
 }
 
-export function agentSecrets(dir: string) {
-  return process.platform === "darwin" ? { read: readKeychainAsync, create: createKeychainAsync } : fileAgentSecrets(dir);
+export function agentSecrets(dir: string, env = process.env, platform = process.platform): AgentSecrets {
+  if (platform === "darwin") return { read: readKeychainAsync, create: createKeychainAsync };
+  if (platform === "win32" && secretBackendOf(env, platform) === "dpapi") {
+    let store: SecretStore | undefined;
+    const get = () => store ??= openSecretStore({ dataDir: dir, env, platform });
+    return {
+      async read(account, signal) { signal.throwIfAborted(); return get().read(account); },
+      async create(account, value, signal) { signal.throwIfAborted(); get().create(account, value); },
+    };
+  }
+  return fileAgentSecrets(dir);
 }
 
 export async function readAgentKey(secrets: AgentSecrets, account: Account, signal: AbortSignal, create = false) {
@@ -133,7 +143,7 @@ export async function ensureAgentIdentity(options: AgentClientOptions = {}) {
   const { remote } = readHubBinding(dir);
   const existing = await readBoundAgentLink(dir, signal, remote);
   if (remote) {
-    const hex = await readAgentKey(options.secrets ?? agentSecrets(dir), agentAccount(deviceAccount, remote), signal);
+    const hex = await readAgentKey(options.secrets ?? agentSecrets(dir, env), agentAccount(deviceAccount, remote), signal);
     if (!hex) throw new Error("远端 Agent 私钥缺失，请在 Tacit 中重新登记设备");
     return existing!;
   }
@@ -142,7 +152,7 @@ export async function ensureAgentIdentity(options: AgentClientOptions = {}) {
   if (!port) throw new Error("Agent 登记需要可连接的本机中枢端口");
   const token = (await readFile(join(dir, "token"), { encoding: "utf8", signal })).trim();
   if (!token) throw new Error("Agent 登记需要本机管理令牌");
-  const secrets = options.secrets ?? agentSecrets(dir);
+  const secrets = options.secrets ?? agentSecrets(dir, env);
   const hex = await readAgentKey(secrets, deviceAccount, signal, true);
   if (!hex) throw new Error("Agent 私钥缺失");
   const { publicKey } = await identityFromRaw(hex);

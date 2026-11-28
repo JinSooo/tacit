@@ -1,0 +1,81 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DPAPI_FILE, type DpapiRun } from "../src/secrets/dpapi.ts";
+import { openSecretStore, secretBackendOf, SECRETS_FILE } from "../src/secrets/index.ts";
+import { exportKeysForBackend, importDpapiMasterKey } from "../src/keys.ts";
+import { loadConfig } from "../src/config.ts";
+import { HubDB } from "../src/db.ts";
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "tacit-dpapi-")); });
+afterEach(() => { rmSync(dir, { force: true, recursive: true }); });
+
+function dpapiRunner(user: string): DpapiRun {
+  return (command, args, input) => {
+    expect(command).toBe("powershell.exe");
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-Command"]);
+    expect(args[3]).toContain("Add-Type -AssemblyName System.Security");
+    expect(args[3]).toContain("::CurrentUser");
+    expect(args[3]).not.toContain(input);
+    const bytes = Buffer.from(input, "base64");
+    const prefix = Buffer.from(user);
+    if (args[3]?.includes("::Protect(")) {
+      expect(bytes.length).toBe(32);
+      return { status: 0, stdout: Buffer.concat([prefix, Buffer.from(bytes).reverse()]).toString("base64") };
+    }
+    if (!bytes.subarray(0, prefix.length).equals(prefix)) return { status: 1, stdout: "" };
+    return { status: 0, stdout: Buffer.from(bytes.subarray(prefix.length)).reverse().toString("base64") };
+  };
+}
+
+test("DPAPI is the Windows default and wraps the sealed-file root with the current user", () => {
+  const run = dpapiRunner("user-one");
+  const open = (runDpapi = run) => openSecretStore({ env: {}, platform: "win32", dataDir: dir, runDpapi });
+  expect(secretBackendOf({}, "win32")).toBe("dpapi");
+  expect(secretBackendOf({ RA_SECRET_BACKEND: "sealed-file" }, "win32")).toBe("sealed-file");
+  const store = open();
+  expect(store.backend).toBe("dpapi");
+  expect(store.create("db-key", "01".repeat(32))).toBe(true);
+  store.write("provider:anthropic", "synthetic-api-key");
+  store.write("agent-device-key", "02".repeat(32));
+  const sealed = readFileSync(join(dir, SECRETS_FILE));
+  expect(sealed.includes("synthetic-api-key")).toBe(false);
+  expect(open().read("agent-device-key")).toBe("02".repeat(32));
+  expect(open().read("provider:anthropic")).toBe("synthetic-api-key");
+  expect(() => open(dpapiRunner("different-user"))).toThrow(expect.objectContaining({ code: "master_key_unreadable" }));
+});
+
+test("a missing Windows master key with existing history fails closed in the existing database-key category", () => {
+  const env = { RA_DATA_DIR: dir, RA_PORT: "0" };
+  writeFileSync(join(dir, "history.db"), "synthetic-existing-database");
+  expect(() => loadConfig(env, undefined, { platform: "win32", runDpapi: () => { throw new Error("must not invoke DPAPI"); } }))
+    .toThrow(expect.objectContaining({ code: "db_key_missing", message: expect.stringContaining("密钥备份") }));
+  expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
+  expect(existsSync(join(dir, SECRETS_FILE))).toBe(false);
+});
+
+test("the exported root restores the sealed store and database under a different Windows user", () => {
+  const env = { RA_DATA_DIR: dir, RA_PORT: "0" };
+  const run = dpapiRunner("old-user");
+  const destination = join(dir, "restored");
+  mkdirSync(destination);
+  const original = openSecretStore({ env, platform: "win32", runDpapi: run });
+  const config = loadConfig(env, original);
+  new HubDB(join(dir, "history.db"), config.dbKey).close();
+  original.write("device-key", "03".repeat(32));
+  const backup = exportKeysForBackend(env, "win32", run);
+  expect(backup.missing).toEqual([]);
+  const root = backup.text.split("\n")[1]!;
+  expect(root).toMatch(/^[0-9a-f]{64}$/);
+  for (const name of [SECRETS_FILE, "history.db"]) copyFileSync(join(dir, name), join(destination, name));
+  const restore = dpapiRunner("new-user");
+  expect(() => importDpapiMasterKey("01".repeat(32), destination, restore)).toThrow();
+  expect(existsSync(join(destination, DPAPI_FILE))).toBe(false);
+  importDpapiMasterKey(root, destination, restore);
+  importDpapiMasterKey(root, destination, restore);
+  const recovered = openSecretStore({ env, dataDir: destination, platform: "win32", runDpapi: restore });
+  expect(recovered.read("db-key")).toBe(config.dbKey);
+  expect(recovered.read("device-key")).toBe("03".repeat(32));
+});

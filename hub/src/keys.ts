@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
 import { verifyDbKey } from "./db.ts";
 import { dataDirOf } from "./hub-json.ts";
+import { DPAPI_FILE, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
+import { sealedFileStore } from "./secrets/sealed-file.ts";
 
 /** 备份数据库、音频和已创建的中枢设备身份。 */
 export const DEVICE_KEY_ACCOUNT = "device-key";
@@ -112,8 +114,40 @@ export function exportSealedFileGuide(env: NodeJS.ProcessEnv = process.env, toda
 }
 
 /** 按当前后端导出：keychain 给恢复命令，sealed-file 给备份指引。 */
-export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env): { text: string; missing: string[] } {
-  return secretBackendOf(env) === "keychain" ? exportKeys() : exportSealedFileGuide(env);
+export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platform = process.platform, run?: DpapiRun): { text: string; missing: string[] } {
+  const backend = secretBackendOf(env, platform);
+  if (backend === "keychain") return exportKeys();
+  if (backend !== "dpapi") return exportSealedFileGuide(env);
+  const dataDir = dataDirOf(env, platform);
+  const root = readDpapiRoot(dataDir, run);
+  if (!root) throw new SecretError("dpapi_backup_required");
+  try {
+    const store = sealedFileStore({ dataDir }, root);
+    return {
+      text: [
+        "# Tacit Windows 密钥备份。把下一行存进密码管理器，与数据备份分开保存。",
+        root.toString("hex"),
+        `# 恢复：拷回数据目录（含 history.db 和 ${SECRETS_FILE}）。将旧的 ${DPAPI_FILE} 移到备份目录外另行保留。`,
+        "# 运行 bun hub/src/cli.ts keys import-master-key，粘贴上面的密钥并结束标准输入，再启动 Tacit。",
+      ].join("\n"),
+      missing: store.has("db-key") ? [] : ["数据库"],
+    };
+  } finally { root.fill(0); }
+}
+
+/** Validate the encrypted backup before binding its root key to the current Windows user. */
+export function importDpapiMasterKey(raw: string, dataDir: string, run?: DpapiRun): void {
+  const key = raw.trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) throw new SecretError("master_key_format");
+  const root = Buffer.from(key, "hex");
+  try {
+    const store = sealedFileStore({ dataDir }, root);
+    const dbKey = store.read("db-key");
+    if (!dbKey) throw new SecretError("dpapi_backup_required");
+    const file = join(dataDir, "history.db");
+    if (existsSync(file) && !verifyDbKey(file, dbKey)) throw new SecretError("secrets_undecryptable");
+    restoreDpapiRoot(dataDir, root, run);
+  } finally { root.fill(0); }
 }
 
 /** 从外部迁移时把原 db-key 导入当前密钥后端；绝不回显密钥，也不覆盖已有不同的密钥。 */

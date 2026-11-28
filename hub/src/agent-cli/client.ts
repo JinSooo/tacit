@@ -40,7 +40,7 @@ async function connection(tool: string | null, signal: AbortSignal, options: Age
     throw new AgentError(remote ? "Unable to read the remote AI tool connection. Check the connection in Tacit." : "Unable to read the AI tool connection");
   });
   if (!link) return { linked: null, checkBinding };
-  const secrets = options.secrets ?? agentSecrets(dir);
+  const secrets = options.secrets ?? agentSecrets(dir, env);
   return {
     checkBinding, remote,
     linked: {

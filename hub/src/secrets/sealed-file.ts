@@ -1,7 +1,8 @@
 // 服务端后端：32 字节根密钥来自数据目录之外的只读文件，其余密钥合并成一份 AES-256-GCM 密文放在 <数据目录>/secrets.enc。
 // 设计见 docs/contracts.md 6.11.3。硬规则：根密钥缺失、位置或权限不对、secrets.enc 解不开，一律失败；绝不自动生成任何密钥。
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
+import { replaceFile, removeFile, syncDirectory } from "../file-operations.ts";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { SecretError } from "./errors.ts";
 import { checkAccount, checkValue } from "./accounts.ts";
@@ -65,11 +66,13 @@ function loadRootKey(o: SealedFileOptions): Buffer {
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-export function sealedFileStore(o: SealedFileOptions): SecretStore {
+export function sealedFileStore(o: SealedFileOptions, rootKey?: Buffer): SecretStore {
   const file = join(o.dataDir, SECRETS_FILE), lockFile = `${file}.lock`;
-  const root = loadRootKey(o);
-  const fileKey = Buffer.from(hkdfSync("sha256", root, Buffer.alloc(0), HKDF_INFO, 32));
-  root.fill(0);
+  const backend = rootKey ? "dpapi" : "sealed-file";
+  const root = rootKey ?? loadRootKey(o);
+  let fileKey: Buffer;
+  try { fileKey = Buffer.from(hkdfSync("sha256", root, Buffer.alloc(0), HKDF_INFO, 32)); }
+  finally { if (!rootKey) root.fill(0); }
 
   /** 解开 secrets.enc；文件不存在是空集合（第一次写入时才创建），存在但打不开就失败。 */
   function load(): Map<string, string> {
@@ -93,7 +96,7 @@ export function sealedFileStore(o: SealedFileOptions): SecretStore {
       const map = new Map<string, string>();
       for (const [account, value] of Object.entries(parsed.entries)) {
         if (typeof value !== "string") throw 0;
-        checkAccount(account, "sealed-file");
+        checkAccount(account, backend);
         map.set(account, value);
       }
       return map;
@@ -117,12 +120,12 @@ export function sealedFileStore(o: SealedFileOptions): SecretStore {
       fsyncSync(fd);
       closeSync(fd); fd = undefined;
       o.beforeCommit?.();
-      renameSync(temp, file);
-      chmodSync(file, 0o600);
-      try { const dir = openSync(o.dataDir, "r"); try { fsyncSync(dir); } finally { closeSync(dir); } } catch { /* 目录同步尽力而为 */ }
+      replaceFile(temp, file);
+      if (process.platform !== "win32") chmodSync(file, 0o600);
+      try { syncDirectory(o.dataDir); } catch { /* 目录同步尽力而为 */ }
     } catch (error) {
       if (fd !== undefined) try { closeSync(fd); } catch { /* 忽略 */ }
-      rmSync(temp, { force: true });
+      removeFile(temp, { force: true });
       throw error instanceof SecretError ? error : new SecretError("secrets_write");
     }
   }
@@ -135,29 +138,29 @@ export function sealedFileStore(o: SealedFileOptions): SecretStore {
       try { fd = openSync(lockFile, "wx", 0o600); break; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new SecretError("secrets_write");
-        try { if (Date.now() - statSync(lockFile).mtimeMs > LOCK_STALE_MS) { rmSync(lockFile, { force: true }); continue; } } catch { continue; }
+        try { if (Date.now() - statSync(lockFile).mtimeMs > LOCK_STALE_MS) { removeFile(lockFile, { force: true }); continue; } } catch { continue; }
         if (Date.now() >= deadline) throw new SecretError("secrets_locked");
         sleep(20);
       }
     }
     try { return fn(); }
-    finally { try { closeSync(fd!); } catch { /* 忽略 */ } rmSync(lockFile, { force: true }); }
+    finally { try { closeSync(fd!); } catch { /* 忽略 */ } removeFile(lockFile, { force: true }); }
   }
 
   // 启动即硬校验：已有 secrets.enc 必须能用这把根密钥解开。
   load();
-  if (existsSync(file)) { try { chmodSync(file, 0o600); } catch { /* 只读挂载时忽略 */ } }
+  if (process.platform !== "win32" && existsSync(file)) { try { chmodSync(file, 0o600); } catch { /* 只读挂载时忽略 */ } }
 
   return {
-    backend: "sealed-file",
-    read(account) { checkAccount(account, "sealed-file"); return load().get(account) ?? null; },
-    has(account) { checkAccount(account, "sealed-file"); return load().has(account); },
+    backend,
+    read(account) { checkAccount(account, backend); return load().get(account) ?? null; },
+    has(account) { checkAccount(account, backend); return load().has(account); },
     write(account, value) {
-      checkAccount(account, "sealed-file"); checkValue(account, value);
+      checkAccount(account, backend); checkValue(account, value);
       locked(() => { const map = load(); map.set(account, value); commit(map); });
     },
     create(account, value) {
-      checkAccount(account, "sealed-file"); checkValue(account, value);
+      checkAccount(account, backend); checkValue(account, value);
       return locked(() => {
         const map = load();
         if (map.has(account)) return false;
@@ -166,7 +169,7 @@ export function sealedFileStore(o: SealedFileOptions): SecretStore {
       });
     },
     remove(account) {
-      checkAccount(account, "sealed-file");
+      checkAccount(account, backend);
       return locked(() => {
         const map = load();
         if (!map.delete(account)) return false;
