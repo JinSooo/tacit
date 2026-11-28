@@ -1,4 +1,4 @@
-import { classifyModelError, ModelError } from "./error-category.ts";
+import { classifyModelError, CLI_COMMAND_TOO_LONG_EN, MODEL_ERROR_LABELS, ModelError } from "./error-category.ts";
 import type { BackendContext, Spawn } from "./types.ts";
 import { capturedCLIEnv, cliProxyEnv, systemProxyEnv } from "../net/system-proxy.ts";
 
@@ -32,9 +32,9 @@ export function startCLI(ctx: BackendContext, command: "claude" | "codex", args:
   if (platform !== "win32") return ctx.spawn(command, args, detached ? { ...options, detached } : options);
   const file = findWindowsCommand(command, source, ctx.isFile);
   if (!file) throw Object.assign(new Error("CLI executable not found"), { code: "ENOENT" });
-  const invocation = windowsCommand(file, args, source);
+  const invocation = windowsCommand(file, args, source, { isFile: ctx.isFile, readShim: ctx.readShim, childEnv: options.env });
   return ctx.spawn(invocation.command, invocation.args,
-    { ...options, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
+    { ...options, env: invocation.env ?? options.env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
 }
 
 export function stopCLI(ctx: BackendContext, child: ReturnType<Spawn>, processGroup = false) {
@@ -82,6 +82,13 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
       reject(error);
     }
     function cannotStart(error: unknown) {
+      if (error instanceof ModelError) {
+        const detail = error.code === "cli_command_too_long"
+          ? MODEL_ERROR_LABELS.cli_command_too_long + " " + CLI_COMMAND_TOO_LONG_EN
+          : "The selected command requires Node.js, but node.exe was not found.";
+        fail(error, detail);
+        return;
+      }
       const code = spawnFailure(error);
       fail(new ModelError(code), code === "cli_missing" ? "The selected command was not found." : "The selected command could not be started.");
     }

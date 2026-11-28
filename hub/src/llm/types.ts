@@ -24,4 +24,4 @@ export interface CallObserver {
   response(text: string, apiKey?: string): void;
   failure?(detail: string): void;
 }
-export interface BackendContext { req: LLMRequest; config: ModelConfig; cwd: string; spawn: Spawn; metrics: Metrics; timeoutMs: number; observer?: CallObserver; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; isFile?: (file: string) => boolean; decodeCLIOutput?: (bytes: Buffer) => string }
+export interface BackendContext { req: LLMRequest; config: ModelConfig; cwd: string; spawn: Spawn; metrics: Metrics; timeoutMs: number; observer?: CallObserver; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; isFile?: (file: string) => boolean; readShim?: (file: string) => string; decodeCLIOutput?: (bytes: Buffer) => string }
