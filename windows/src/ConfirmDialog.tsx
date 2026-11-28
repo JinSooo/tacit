@@ -5,7 +5,7 @@ export function ConfirmDialog({ title, children, close }: { title: string; child
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
-  return <dialog ref={dialog} aria-label={title} onCancel={close}>
+  return <dialog ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); close(); }}>
     <h2>{title}</h2>
     {children}
   </dialog>;

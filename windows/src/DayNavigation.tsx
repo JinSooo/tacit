@@ -24,7 +24,8 @@ async function adjacentDays(day: string, today: string) {
     earlier ?? api.latestRecordDay(undefined, new Date(previousMonthEnd).toISOString()),
     later ?? (async () => {
       if (nextMonth > today.slice(0, 7)) return null;
-      const last = await api.latestRecordDay(localDay(nextMonth + "-01").toISOString());
+      const endOfToday = new Date(localDay(shiftDay(today, 1)).getTime() - 1);
+      const last = await api.latestRecordDay(localDay(nextMonth + "-01").toISOString(), endOfToday.toISOString());
       if (!last) return null;
       for (let key = nextMonth; key <= last.slice(0, 7); key = shiftMonth(key, 1)) {
         const found = (await api.activeDays(key)).find(date => date <= today);
@@ -38,6 +39,7 @@ async function adjacentDays(day: string, today: string) {
 
 export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready }: Props) {
   const t = words(lang);
+  const [dateDirection, setDateDirection] = useState(1);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const dateArea = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -68,17 +70,23 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
     };
   }, [calendarOpen]);
 
+  function selectDay(key: string) {
+    if (key === day) return;
+    setDateDirection(key > day ? 1 : -1);
+    setDay(key);
+  }
+
   return <div className="day-line">
     <div className="date-area" ref={dateArea}>
       <h1>
         <button ref={trigger} className="date-button" title={t.calendar} aria-expanded={calendarOpen}
           aria-haspopup="dialog" onClick={() => setCalendarOpen(!calendarOpen)}>
-          <span>{dateText}</span>{lang === "zh" && <span className="weekday">{weekday}</span>}
+          <span className="date-roll"><span key={day} className={dateDirection > 0 ? "date-number forward" : "date-number backward"}>{dateText}</span></span>{lang === "zh" && <span className="weekday">{weekday}</span>}
           <CaretDownIcon size={12} className="date-caret" aria-hidden />
         </button>
       </h1>
       {calendarOpen && <Calendar day={day} today={today} lang={lang} ready={ready} pick={key => {
-        setDay(key);
+        selectDay(key);
         setCalendarOpen(false);
         trigger.current?.focus();
       }} />}
@@ -86,10 +94,10 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
     <div className="day-controls">
       <div className="day-arrows">
         <button className="icon-button" aria-label={t.previousDay} title={t.previousDay} disabled={!adjacent?.previous}
-          onClick={() => adjacent?.previous && setDay(adjacent.previous)}><CaretLeftIcon size={14} /></button>
-        <button className="text-button neutral today-button" disabled={day === today} onClick={() => setDay(today)}>{t.today}</button>
+          onClick={() => adjacent?.previous && selectDay(adjacent.previous)}><CaretLeftIcon size={14} /></button>
+        <button className="text-button neutral today-button" disabled={day === today} onClick={() => selectDay(today)}>{t.today}</button>
         <button className="icon-button" aria-label={t.nextDay} title={t.nextDay} disabled={!adjacent?.next}
-          onClick={() => adjacent?.next && setDay(adjacent.next)}><CaretRightIcon size={14} /></button>
+          onClick={() => adjacent?.next && selectDay(adjacent.next)}><CaretRightIcon size={14} /></button>
       </div>
       <div className="density">
         <button aria-pressed={!detailed} onClick={() => setDetailed(false)}>{t.simple}</button>

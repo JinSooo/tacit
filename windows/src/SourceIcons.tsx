@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrowserIcon, ChatCircleIcon, CodeIcon, DesktopIcon, MicrophoneIcon, NoteIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { AsteriskIcon, BrowserIcon, ChatCircleIcon, CodeIcon, DesktopIcon, DeviceMobileIcon, MicrophoneIcon, NoteIcon, OpenAiLogoIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
 import type { SourceApp, TimelineItem } from "./backendTypes";
 import type { Lang } from "./i18n";
@@ -35,10 +35,14 @@ export const isSkeleton = (source: string) => skeleton.has(source);
 
 function sourceInfo(source: string, lang: Lang) {
   const zh = lang === "zh";
-  if (agentApps[source] || source.endsWith(".session")) return { label: agentApps[source]?.[0] ?? (zh ? "AI 会话" : "AI session"), glyph: TerminalWindowIcon };
+  if (agentApps[source] || source.endsWith(".session")) return {
+    label: agentApps[source]?.[0] ?? (zh ? "AI 会话" : "AI session"),
+    glyph: source === "codex.session" ? OpenAiLogoIcon : source.startsWith("claude") ? AsteriskIcon : TerminalWindowIcon,
+  };
   if (source.endsWith(".browser")) return { label: zh ? "浏览器" : "Browser", glyph: BrowserIcon };
   if (isSkeleton(source)) return { label: zh ? "屏幕和应用" : "Screen and apps", glyph: DesktopIcon };
-  if (source.endsWith(".audio")) return { label: source.startsWith("android.") ? (zh ? "手机录音" : "Phone recording") : (zh ? "对话" : "Conversation"), glyph: MicrophoneIcon };
+  if (source === "android.audio") return { label: zh ? "手机录音" : "Phone recording", glyph: DeviceMobileIcon };
+  if (source.endsWith(".audio")) return { label: zh ? "对话" : "Conversation", glyph: MicrophoneIcon };
   if (source.includes("wechat")) return { label: zh ? "微信" : "WeChat", glyph: ChatCircleIcon };
   if (source === "manual.note") return { label: zh ? "补写" : "Note", glyph: NoteIcon };
   return { label: zh ? "原始记录" : "Record", glyph: CodeIcon };
