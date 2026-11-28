@@ -19,6 +19,7 @@ export default function App() {
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
   const [detailed, setDetailed] = usePreference("tacit.detailedTimeline", false);
+  const [projectRevision, setProjectRevision] = useState(0);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [projectToRemove, setProjectToRemove] = useState<Project>();
   const [isRemoving, setIsRemoving] = useState(false);
@@ -27,7 +28,7 @@ export default function App() {
   const lang = detectLang(snapshot?.lang);
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
-  const projects = useResource("projects", api.projects, 15_000, hubReady).data ?? [];
+  const projects = useResource("projects:" + projectRevision, api.projects, 15_000, hubReady).data ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const project = route.page === "project" ? visibleProjects.find(project => project.id === route.id) : undefined;
 
@@ -103,7 +104,7 @@ export default function App() {
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
       {route.page === "timeline" && <Timeline day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed}
-        lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} statusError={Boolean(status.error)} />}
+        lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
       {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} update={setSnapshot} />}
       {route.page === "project" && project && <div className="reading-column project-view">
         <div className="project-heading">

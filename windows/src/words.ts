@@ -10,6 +10,7 @@ export function words(lang: Lang) {
     projects: text("项目", "Projects"),
     earlier: text("更早", "Earlier"),
     settings: text("设置", "Settings"),
+    navigation: text("导航", "Navigation"),
     sidebar: text("收起或展开侧栏", "Toggle sidebar"),
     removeProject: text("移除项目", "Remove project"),
     removeExplanation: text(
@@ -37,6 +38,7 @@ export function words(lang: Lang) {
     allRecords: text("这一天的全部记录", "All records for this day"),
     empty: text("这一天还没有记录", "No records for this day"),
     noTimeline: text("这一天还没有整理好的活动", "No summarized activities for this day"),
+    recordUnavailable: text("原始记录已不可用", "Original records are unavailable"),
     noSummary: text("这一天的活动", "Activities for this day"),
     loadTimeline: text("正在打开时间线…", "Loading timeline…"),
     readingRecords: text("正在打开原始记录…", "Loading original records…"),

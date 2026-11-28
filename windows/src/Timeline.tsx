@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
-import { ActivityRecords } from "./ActivityRecords";
+import { ActivityRecords, RecentRecords } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
 import { DayNavigation } from "./DayNavigation";
 import { useResource } from "./useResource";
-import { SourceIcons } from "./SourceIcons";
+import { localDay, shiftDay } from "./dates";
+import { isSkeleton, SourceIcons } from "./SourceIcons";
+import { TimelineNotice } from "./TimelineNotice";
 import { words } from "./words";
 
 interface Props {
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
-  lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean;
+  lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange }: Props) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const [revision, setRevision] = useState(0);
@@ -33,6 +35,21 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   ].sort((a, b) => Date.parse(b.item.t_start) - Date.parse(a.item.t_start) || b.item.id.localeCompare(a.item.id));
   const showProjects = new Set(rows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
+  const requests = useResource("requests", api.requests, 10_000, ready && day === today).data;
+  const organizing = requests?.some(request => request.kind === "regen_days"
+    && request.from! <= day && request.to! >= day && ["queued", "running"].includes(request.status));
+  const needsRecordCheck = !!ready && diary !== undefined && !rows.length && !diary?.detail?.summary;
+  const readPresence = useCallback(() => api.latestRecordDay(
+    localDay(day).toISOString(), new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
+  ), [day]);
+  const presence = useResource(day, readPresence, 20_000, needsRecordCheck);
+  // The current backend supplies drafts. Older responses can still expose the pending-record fold.
+  const legacyFold = !!cutoff && diary?.drafts === undefined && ready && day === today && !detailed;
+  const readRecent = useCallback(() => cutoff ? api.recentRecords(day, cutoff) : Promise.resolve([]), [day, cutoff]);
+  const recent = useResource(day + cutoff, readRecent, 20_000, legacyFold).data
+    ?.filter(record => !isSkeleton(record.source) && record.sensitivity !== "private") ?? [];
+  const [showRecent, setShowRecent] = useState(false);
+
   useEffect(() => {
     if (ready && day === today) void api.catchUpToday().catch(() => {});
   }, [ready, day, today]);
@@ -40,14 +57,23 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   return <section className="reading-column timeline">
     <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
+    <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
+      openSettings={() => go({ page: "settings" })} onProjectChange={onProjectChange} />
     {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
-    {ready && !error && diary !== undefined && !rows.length && !diary?.detail?.summary &&
-      <p className="timeline-message">{diary?.failed ? t.summaryFailed : diary?.detail ? t.noTimeline : t.empty}</p>}
+    {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
+      <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
     {!detailed && <div key={day} className="timeline-content">
+      {recent.length > 0 && cutoff && <div className="recent-fold">
+        <button className="text-button" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
+          <CaretDownIcon className="record-caret" size={12} aria-hidden />
+          {organizing ? t.summarizing : t.unprocessed(formatTime(cutoff, lang), recent.length)}
+        </button>
+        {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} />}
+      </div>}
       {rows.length > 0 && <ol className="activities">
         {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang}
-          open={expanded?.day === day && expanded.id === item.id}
+          organizing={!!organizing && item.id === drafts[0]?.id} open={expanded?.day === day && expanded.id === item.id}
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
           {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
@@ -82,14 +108,14 @@ export function DelayedMessage({ text }: { text: string }) {
   return shown ? <p className="timeline-message" role="status">{text}</p> : null;
 }
 
-function ActivityRow({ item, draft, open, project, lang, toggle, children }: {
-  item: TimelineItem; draft: boolean; open: boolean; project?: string; lang: Lang; toggle: () => void; children: React.ReactNode;
+function ActivityRow({ item, draft, organizing, open, project, lang, toggle, children }: {
+  item: TimelineItem; draft: boolean; organizing: boolean; open: boolean; project?: string; lang: Lang; toggle: () => void; children: React.ReactNode;
 }) {
   const t = words(lang);
   const title = draft && item.title_kind === "conversation" ? t.conversation : item.title;
   return <li className="activity" data-draft={draft} data-expanded={open}>
     <button className="activity-button" aria-expanded={open} onClick={toggle}>
-      <span className="activity-time mono-numbers">{formatTime(item.t_start, lang)}</span>
+      <span className="activity-time mono-numbers">{formatTime(item.t_start, lang)}{organizing && <i className="summarizing-indicator" role="status" aria-label={t.summarizing} title={t.summarizing} />}</span>
       <span className="activity-dot" aria-hidden />
       <span className="activity-text">
         <span className="activity-title">{title}</span>

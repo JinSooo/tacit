@@ -52,6 +52,7 @@ export interface HistoryRecord {
   source: string;
   title: string;
   body: string;
+  sensitivity?: "normal" | "private" | "redacted";
   t_start: string;
   t_end?: string | null;
   context?: { app?: string | null; window?: string | null; url?: string | null; extra?: Record<string, unknown> } | null;
@@ -70,9 +71,6 @@ export interface BackendStatus {
   distill: {
     config_error: string | null;
     last_ok_at: string | null;
-    requests: {
-      recent: { kind: DistillRequest["kind"]; status: DistillRequest["status"]; date_from: string | null; date_to: string | null }[];
-    };
   };
 }
 

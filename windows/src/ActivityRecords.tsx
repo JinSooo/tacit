@@ -159,6 +159,7 @@ export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }
   return <div className="activity-records">
     {records.data === undefined && !records.error && <DelayedMessage text={t.readingRecords} />}
     {Boolean(records.error) && <p className="attention" role="alert">{t.couldNotFinish}</p>}
+    {records.data?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
     {records.data && <OriginalRecords records={records.data} lang={lang} title={item.title} />}
     {(item.thread_id || !draft && memberKey) && <div className="activity-actions">
       {item.thread_id && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
@@ -184,4 +185,13 @@ export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }
       </form>
     </ConfirmDialog>}
   </div>;
+}
+
+export function RecentRecords({ ids, lang }: { ids: string; lang: Lang }) {
+  const load = useCallback(() => fetchRecords(ids), [ids]);
+  const { data, error } = useResource(ids, load);
+  const t = words(lang);
+  if (error) return <p className="attention" role="alert">{t.couldNotFinish}</p>;
+  if (!data) return <DelayedMessage text={t.readingRecords} />;
+  return <OriginalRecords records={data} lang={lang} />;
 }

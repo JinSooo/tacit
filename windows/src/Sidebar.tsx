@@ -71,7 +71,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
       </button>
     </div>
     {!collapsed && <>
-      <nav className="navigation" aria-label={t.sidebar}>
+      <nav className="navigation" aria-label={t.navigation}>
         <button className="nav-row" aria-current={route.page === "timeline" ? "page" : undefined} onClick={() => go({ page: "timeline" })}>
           <ClockCounterClockwiseIcon size={18} aria-hidden />{t.timeline}
         </button>
