@@ -31,7 +31,7 @@ export interface TimelineItem {
   apps?: SourceApp[];
   record_ids?: string[];
   project_id?: string | null;
-  thread_id?: string;
+  thread_id?: string | null;
 }
 
 export interface DayView {
@@ -40,6 +40,7 @@ export interface DayView {
     summary?: string | null;
     cutoff?: string | null;
     items?: TimelineItem[];
+    omitted_record_ids?: string[];
   } | null;
   drafts?: TimelineItem[];
   failed?: boolean;
@@ -47,16 +48,47 @@ export interface DayView {
 }
 
 // GET /v1/records/:id (hub/src/server.ts, StoredRecord in hub/src/db.ts).
-export interface HistoryRecord {
+export interface RecordSummary {
   id: string;
   source: string;
   title: string;
-  body: string;
+  device?: string;
+  corrects?: string | null;
   sensitivity?: "normal" | "private" | "redacted";
   t_start: string;
   t_end?: string | null;
   context?: { app?: string | null; window?: string | null; url?: string | null; extra?: Record<string, unknown> } | null;
 }
+
+export interface HistoryRecord extends RecordSummary {
+  body: string;
+  corrections?: HistoryRecord[];
+}
+
+export interface RecordPage {
+  records: RecordSummary[];
+  next_cursor: string | null;
+}
+
+export interface HistorySegment {
+  id: string;
+  start_ms: number;
+  thread: { id: string; title: string; brief: string | null } | null;
+  apps: (SourceApp & { name?: string | null })[];
+  record_ids: string[];
+}
+
+export interface HistoryGroups {
+  segments: HistorySegment[];
+  conversations: { title?: string | null; record_ids: string[] }[];
+}
+
+export interface TimelineFocus {
+  day: string;
+  record?: string;
+  segment?: string;
+}
+
 
 // hub/src/distill/requests.ts, hub/src/status.ts and hub/src/agents-install.ts.
 export interface DistillRequest {

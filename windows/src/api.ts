@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryRecord, Pending, Project, Source, StatusSnapshot } from "./backendTypes";
+import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -80,6 +80,21 @@ export const api = {
     } while (cursor);
     return records;
   },
+  dayRecords: async (day: string) => {
+    const query = dayRange(day);
+    const records: RecordSummary[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: RecordPage = await hubRequest<RecordPage>("/v1/records", {
+        query: { ...query, limit: "500", ...(cursor ? { cursor } : {}) },
+      });
+      records.push(...page.records);
+      cursor = page.next_cursor;
+    } while (cursor);
+    return records;
+  },
+  historyGroups: (day: string) => hubRequest<HistoryGroups>("/v1/history/segments", { query: dayRange(day) }),
+  deleteRecord: (id: string) => hubRequest(entry("/v1/records", id), { method: "DELETE", missing: null }),
   record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
   catchUpToday: () => command<DistillRequest | null>("catch_up_today"),
   correctSegment: (day: string, id: string, description: string) =>
@@ -87,3 +102,10 @@ export const api = {
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
 };
+
+function dayRange(day: string): Query {
+  return {
+    from: localDay(day).toISOString(),
+    to: new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
+  };
+}

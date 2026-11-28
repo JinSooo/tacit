@@ -1,0 +1,282 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CaretDownIcon, XIcon } from "@phosphor-icons/react";
+import { api } from "./api";
+import { durationText, recordDuration, RecordText } from "./ActivityRecords";
+import type { HistoryGroups, RecordSummary, TimelineItem } from "./backendTypes";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { DayLanes, overlaps, recordRange, type TimeRange } from "./DayLanes";
+import { localDay, shiftDay, toDayKey } from "./dates";
+import { DelayedMessage } from "./DelayedMessage";
+import { formatTime, type Lang } from "./i18n";
+import { SourceIcon, sourceLabel } from "./SourceIcons";
+import { useResource } from "./useResource";
+import { words } from "./words";
+
+interface Block {
+  id: string;
+  title: string;
+  subtitle?: string;
+  records: RecordSummary[];
+  app: { source: string; app?: string | null };
+}
+
+function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang): Block[] {
+  const index = new Map(records.map(record => [record.id, record]));
+  const blocks: Block[] = [];
+  function add(id: string, ids: string[], title?: string | null, subtitle?: string | null, app?: Block["app"]) {
+    const members = ids.flatMap(id => {
+      const record = index.get(id);
+      if (!record) return [];
+      index.delete(id);
+      return [record];
+    }).sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start));
+    const first = members[0];
+    if (!first) return;
+    const icon = app ?? { source: first.source, app: first.context?.app };
+    const label = title || sourceLabel(icon, lang);
+    const caption = subtitle || [...new Set(members.map(record => record.context?.window || record.title)
+      .filter(title => title && title !== label))].slice(0, 3).join(lang === "zh" ? "，" : ", ");
+    blocks.push({ id, title: label, subtitle: caption, records: members, app: icon });
+  }
+  for (const conversation of groups.conversations) {
+    const first = conversation.record_ids[0];
+    if (first) add("conversation:" + first, conversation.record_ids, conversation.title);
+  }
+  for (const group of groups.segments) {
+    add(group.id, group.record_ids, group.thread?.title || group.apps[0]?.name, group.thread?.brief, group.apps[0]);
+  }
+  for (const record of index.values()) add(record.id, [record.id], record.title);
+  return blocks.sort((a, b) => Date.parse(b.records[0].t_start) - Date.parse(a.records[0].t_start) || b.id.localeCompare(a.id));
+}
+
+function unionDuration(records: RecordSummary[], [from, to]: TimeRange) {
+  const intervals = records.map(recordRange).sort((a, b) => a[0] - b[0]);
+  let end = from;
+  let total = 0;
+  for (const [start, stop] of intervals) {
+    const next = Math.min(to, stop);
+    if (next > end) {
+      total += Math.max(0, next - Math.max(start, end));
+      end = next;
+    }
+  }
+  return total;
+}
+
+export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed }: {
+  day: string; lang: Lang; chapters: TimelineItem[]; omitted: string[];
+  focusRecord?: string; changed: () => void;
+}) {
+  const t = words(lang);
+  const [source, setSource] = useState<string>();
+  const [device, setDevice] = useState<string>();
+  const [brush, setBrush] = useState<TimeRange>();
+  const [expanded, setExpanded] = useState<string>();
+  const [selected, setSelected] = useState(focusRecord);
+  const [scrollTo, setScrollTo] = useState<string>();
+  const target = useRef<HTMLButtonElement>(null);
+  const load = useCallback(async () => {
+    const [records, groups] = await Promise.all([api.dayRecords(day), api.historyGroups(day)]);
+    return { records, groups };
+  }, [day]);
+  const { data, error } = useResource(day, load, 15_000);
+  const [deleted, setDeleted] = useState<Set<string>>(() => new Set());
+  const loadMissing = useCallback(() => {
+    if (!data) return Promise.resolve([]);
+    const ids = new Set(data.records.map(record => record.id));
+    return Promise.all(omitted.filter(id => !ids.has(id)).map(api.record));
+  }, [data, omitted]);
+  const extras = useResource(day + omitted.join(","), loadMissing, 0, !!data && omitted.length > 0).data;
+  const blocks = useMemo(() => {
+    if (!data) return [];
+    return makeBlocks([...data.records, ...(extras ?? []).filter(record => record !== null)]
+      .filter(record => !deleted.has(record.id)), data.groups, lang);
+  }, [data, extras, deleted, lang]);
+  const omittedSet = new Set(omitted);
+  const records = useMemo(() => blocks.flatMap(block => block.records), [blocks]);
+  const domain: TimeRange = [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()];
+  const devices = [...new Set(records.flatMap(record => record.device ? [record.device] : []))].sort();
+  const deviceRecords = records.filter(record => !device || device === record.device);
+  const visible = blocks.flatMap(block => {
+    const filtered = block.records.filter(record => (!device || device === record.device) &&
+      (!source || source === record.source) && (!brush || overlaps(recordRange(record), brush)));
+    return filtered.length ? [{ ...block, records: filtered }] : [];
+  }).sort((a, b) => Date.parse(b.records[0].t_start) - Date.parse(a.records[0].t_start));
+  const earliest = useMemo(() => records.reduce((first, record) => Math.min(first, Date.parse(record.t_start)), Infinity), [records]);
+  const duration = useMemo(() => unionDuration(records, [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()]), [day, records]);
+
+  function reveal(id: string) {
+    setSource(undefined);
+    setDevice(undefined);
+    setBrush(undefined);
+    setSelected(id);
+    const block = blocks.find(block => block.records.some(record => record.id === id));
+    if (block) {
+      setExpanded(block.id);
+      setScrollTo(id);
+    }
+  }
+
+  useEffect(() => {
+    if (!focusRecord) return;
+    const block = blocks.find(block => block.records.some(record => record.id === focusRecord));
+    if (block) {
+      setExpanded(block.id);
+      setScrollTo(focusRecord);
+    }
+  }, [focusRecord, blocks]);
+
+  useEffect(() => {
+    if (!scrollTo || !target.current) return;
+    target.current.scrollIntoView({ block: "center" });
+    target.current.focus({ preventScroll: true });
+    setScrollTo(undefined);
+  }, [scrollTo, visible.length]);
+
+  function deletedRecord(id: string) {
+    setDeleted(ids => new Set([...ids, id]));
+    setSelected(undefined);
+    changed();
+  }
+
+  const hours = new Map<number, Block[]>();
+  for (const block of visible) {
+    const start = recordRange(block.records[0])[0];
+    const hour = Math.max(domain[0], domain[0] + Math.floor((start - domain[0]) / 3_600_000) * 3_600_000);
+    const list = hours.get(hour) ?? [];
+    list.push(block);
+    hours.set(hour, list);
+  }
+  const time = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
+
+  return <div className={selected ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      if (selected) setSelected(undefined);
+      else setBrush(undefined);
+    }
+  }}>
+    <div className="day-contents">
+      {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
+      {!error && !data && <DelayedMessage text={t.readingRecords} />}
+      {data && !records.length && <p className="timeline-message">{t.empty}</p>}
+      {records.length > 0 && <>
+        <div className="detail-stats muted mono-numbers">
+          <span>{t.activityCount(blocks.length)}</span>
+          {duration > 0 && <span>{t.activeTime(durationText(duration, lang))}</span>}
+          <span>{t.firstStart(time(earliest))}</span>
+        </div>
+        <DayLanes records={deviceRecords} chapters={chapters} domain={domain} lang={lang} source={source} setSource={setSource}
+          brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} />
+        <div className="history-filters">
+          {devices.length > 1 && <select aria-label={t.device} value={device ?? ""} onChange={event => {
+            setDevice(event.target.value || undefined);
+            setSource(undefined);
+          }}>
+            <option value="">{t.allDevices}</option>
+            {devices.map(id => <option key={id}>{id}</option>)}
+          </select>}
+          {hours.size > 1 || brush ? <select aria-label={t.timeRange} value={brush?.join(",") ?? ""} onChange={event => {
+            const [start, end] = event.target.value.split(",").map(Number);
+            setBrush(start && end ? [start, end] : undefined);
+          }}>
+            <option value="">{t.allHours}</option>
+            {brush && (brush[1] - brush[0] !== 3_600_000 || !((brush[0] - domain[0]) % 3_600_000 === 0)) &&
+              <option value={brush.join(",")}>{time(brush[0])}–{time(brush[1])}</option>}
+            {Array.from({ length: Math.ceil((domain[1] - domain[0]) / 3_600_000) }, (_, i) => domain[0] + i * 3_600_000).map(start =>
+              <option key={start} value={[start, start + 3_600_000].join(",")}>{time(start)}</option>)}
+          </select> : null}
+        </div>
+        {!visible.length && <p className="timeline-message">{t.noMatchingRecords}</p>}
+        {[...hours].map(([start, list]) => <section className="history-hour" key={start}>
+          <h2 className="mono-numbers">{time(start)}</h2>
+          {list.map(block => {
+            const open = expanded === block.id;
+            return <div className="history-block" key={block.id}>
+              <button className="record-row" aria-expanded={open} onClick={() => {
+                setExpanded(open ? undefined : block.id);
+                if (!open) setSelected(block.records[0].id);
+              }}>
+                <SourceIcon size={20} app={block.app} lang={lang} />
+                <span className="record-caption">
+                  <strong>{block.title}</strong>
+                  {block.subtitle && <span className="muted history-subtitle">{block.subtitle}</span>}
+                  <span className="muted">{t.recordCount(block.records.length)}{block.records.some(record => omittedSet.has(record.id)) && <>　{t.omitted}</>}</span>
+                </span>
+                <CaretDownIcon size={12} className="record-caret" aria-hidden />
+              </button>
+              {open && <ul className="history-members">{block.records.map(record => <li key={record.id}>
+                <button className="record-row" ref={scrollTo === record.id ? target : undefined}
+                  aria-current={selected === record.id ? "true" : undefined} onClick={() => setSelected(record.id)}>
+                  <SourceIcon app={{ source: record.source, app: record.context?.app }} lang={lang} />
+                  <span className="record-caption"><strong>{record.title || sourceLabel({ source: record.source }, lang)}</strong>
+                    <span className="muted mono-numbers">{formatTime(record.t_start, lang)}{omittedSet.has(record.id) && <>　{t.omitted}</>}</span>
+                  </span>
+                </button>
+              </li>)}</ul>}
+            </div>;
+          })}
+        </section>)}
+      </>}
+    </div>
+    {selected && <RecordInspector key={selected} id={selected} lang={lang} close={() => setSelected(undefined)} deleted={deletedRecord} />}
+  </div>;
+}
+
+function RecordInspector({ id, lang, close, deleted }: { id: string; lang: Lang; close: () => void; deleted: (id: string) => void }) {
+  const t = words(lang);
+  const load = useCallback(() => api.record(id), [id]);
+  const { data: record, error } = useResource(id, load);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await api.deleteRecord(id);
+      deleted(id);
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+
+  const current = record?.corrections?.at(-1);
+  const icon = { source: record?.source ?? "", app: record?.context?.app };
+  const fields = [[t.app, record?.context?.app], [t.window, record?.context?.window], [t.address, record?.context?.url]]
+    .filter(([, value]) => value);
+  const date = record && new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" }).format(localDay(toDayKey(new Date(record.t_start))));
+  const time = record && formatTime(record.t_start, lang);
+  const end = record && formatTime(record.t_end, lang);
+  const duration = record ? recordDuration(record) : 0;
+  return <aside className="history-inspector">
+    <div className="inspector-heading">
+      {record && <h2>{record.title || sourceLabel(icon, lang)}</h2>}
+      <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
+    </div>
+    {!error && record === undefined && <DelayedMessage text={t.readingRecords} />}
+    {error ? <p className="attention" role="alert">{t.couldNotFinish}</p> : null}
+    {record === null && <p className="muted">{t.recordUnavailable}</p>}
+    {record && <>
+      <div className="inspector-meta muted mono-numbers"><SourceIcon app={icon} lang={lang} size={20} />
+        {[sourceLabel(icon, lang), [date, end && end !== time ? time + "–" + end : time].join(" "),
+          duration > 0 ? durationText(duration, lang) : ""].filter(Boolean).join(" · ")}
+      </div>
+      <RecordText record={current ? { ...record, body: current.body } : record} lang={lang} folded actions={
+        <button className="text-button attention delete-activity" onClick={() => { setFailed(false); setConfirm(true); }}>{t.delete}</button>
+      } />
+      {current && <RecordText record={record} lang={lang} folded />}
+      {fields.length > 0 && <><h3>{t.context}</h3><dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></>}
+    </>}
+    {confirm && <ConfirmDialog title={t.deleteRecord} close={() => { if (!busy) setConfirm(false); }}>
+      <p>{t.deleteCount(1)}</p>
+      {failed && <p className="attention" role="alert">{t.couldNotFinish}</p>}
+      <div className="dialog-actions">
+        <button className="text-button neutral" autoFocus disabled={busy} onClick={() => setConfirm(false)}>{t.cancel}</button>
+        <button className="text-button attention" disabled={busy} onClick={() => void remove()}>{t.delete}</button>
+      </div>
+    </ConfirmDialog>}
+  </aside>;
+}

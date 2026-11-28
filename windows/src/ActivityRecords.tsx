@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon, CopyIcon } from "@phosphor-icons/react";
 import { api } from "./api";
-import type { HistoryRecord, TimelineItem } from "./backendTypes";
+import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { formatTime, type Lang } from "./i18n";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
@@ -19,9 +19,7 @@ async function fetchRecords(key: string) {
   return result.sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
 }
 
-function duration(record: HistoryRecord, lang: Lang) {
-  const ms = Date.parse(record.t_end ?? "") - Date.parse(record.t_start);
-  if (!(ms > 0)) return "";
+export function durationText(ms: number, lang: Lang) {
   const minutes = Math.floor(ms / 60_000);
   const zh = lang === "zh";
   if (!minutes) return zh ? "不到 1 分钟" : "Less than a minute";
@@ -29,6 +27,10 @@ function duration(record: HistoryRecord, lang: Lang) {
   const remaining = minutes % 60;
   if (!hours) return zh ? `${minutes} 分钟` : `${minutes} min`;
   return zh ? `${hours} 小时 ${remaining} 分` : `${hours} hr ${remaining} min`;
+}
+
+export function recordDuration(record: RecordSummary) {
+  return Math.max(0, (Date.parse(record.t_end ?? "") || Date.parse(record.t_start)) - Date.parse(record.t_start));
 }
 
 function readingText(record: HistoryRecord, lang: Lang) {
@@ -51,9 +53,10 @@ function readingText(record: HistoryRecord, lang: Lang) {
     : body;
 }
 
-function RecordText({ record, lang }: { record: HistoryRecord; lang: Lang }) {
+export function RecordText({ record, lang, actions, folded = false }: { record: HistoryRecord; lang: Lang; actions?: React.ReactNode; folded?: boolean }) {
   const t = words(lang);
   const body = useRef<HTMLParagraphElement>(null);
+  const [rawOpen, setRawOpen] = useState(!folded);
   const [showAll, setShowAll] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -66,7 +69,7 @@ function RecordText({ record, lang }: { record: HistoryRecord; lang: Lang }) {
     const observer = new ResizeObserver(() => setOverflow(element.scrollHeight > element.clientHeight + 1));
     observer.observe(element);
     return () => observer.disconnect();
-  }, [record.body, showAll]);
+  }, [record.body, showAll, rawOpen]);
 
   async function copy() {
     setError(false);
@@ -83,10 +86,14 @@ function RecordText({ record, lang }: { record: HistoryRecord; lang: Lang }) {
   return <div className="record-text">
     <div className="record-actions">
       <button className="text-button" onClick={() => void copy()}><CopyIcon size={14} />{copied ? t.copied : t.copy}</button>
+      {actions}
     </div>
     {error && <p role="alert" className="attention">{t.couldNotFinish}</p>}
-    <p ref={body} className={showAll ? "raw-body" : "raw-body clipped"}>{readingText(record, lang)}</p>
-    {overflow && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t.collapse : t.expandAll}</button>}
+    {folded && <button className="text-button neutral raw-disclosure" aria-expanded={rawOpen} onClick={() => setRawOpen(!rawOpen)}>
+      <CaretDownIcon className="record-caret" size={12} aria-hidden />{t.raw}
+    </button>}
+    {rawOpen && <><p ref={body} className={showAll ? "raw-body" : "raw-body clipped"}>{readingText(record, lang)}</p>
+    {overflow && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t.collapse : t.expandAll}</button>}</>}
   </div>;
 }
 
@@ -97,7 +104,7 @@ function RecordRow({ record, lang, sameTitle }: { record: HistoryRecord; lang: L
   const source = sourceLabel(app, lang);
   const start = formatTime(record.t_start, lang);
   const end = formatTime(record.t_end, lang);
-  const detail = [sameTitle ? undefined : source, start === end || !end ? start : start + "–" + end, duration(record, lang)]
+  const detail = [sameTitle ? undefined : source, start === end || !end ? start : start + "–" + end, recordDuration(record) > 0 ? durationText(recordDuration(record), lang) : undefined]
     .filter(Boolean).join(" · ");
   return <div className="original-record">
     <button className="record-row" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${record.title || source}, ${t.raw}`}>
