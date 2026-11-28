@@ -12,6 +12,7 @@ pub mod record;
 pub mod redaction;
 pub mod segmenter;
 pub mod uploader;
+mod updater;
 mod window;
 
 use crate::capture::{CaptureHandle, CaptureShared};
@@ -351,6 +352,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             open_or_focus_window(app);
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -373,10 +375,15 @@ pub fn run() {
             settings_cmds::settings_export_keys,
             settings_cmds::settings_open_status,
             settings_cmds::settings_test_model,
+            updater::update_notice,
+            updater::skip_update,
+            updater::check_update,
+            updater::install_update,
         ])
         .setup(|app| {
             let paths = AppPaths::resolve();
             let _ = std::fs::create_dir_all(&paths.data_dir);
+            updater::start(app.handle(), &paths.data_dir);
             let lang = Lang::detect();
             let mut settings = load_collector_settings(&paths.data_dir);
 

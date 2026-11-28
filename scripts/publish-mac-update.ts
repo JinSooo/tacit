@@ -3,6 +3,7 @@
 // 签名来自 scripts/release-dmg.sh 写出的 dist/Tacit-<版本>.dmg.sparkle。
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { formatLatest } from "./latest-json.ts";
 
 const root = join(import.meta.dir, "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version as string;
@@ -20,6 +21,6 @@ if (!head.ok) throw new Error(`Release 上还没有 ${asset}（HTTP ${head.statu
 const latestPath = join(root, "site/src/latest.json");
 const latest = JSON.parse(readFileSync(latestPath, "utf8"));
 latest.mac = { version, url: `https://github.com/JinSooo/tacit/releases/tag/${tag}` };
-writeFileSync(latestPath, `{\n  "mac": ${JSON.stringify(latest.mac).replaceAll('":', '": ').replaceAll(',"', ', "').replace("{", "{ ").replace(/}$/, " }")},\n  "android": ${JSON.stringify(latest.android).replaceAll('":', '": ').replaceAll(',"', ', "').replace("{", "{ ").replace(/}$/, " }")}\n}\n`);
+writeFileSync(latestPath, formatLatest(latest));
 writeFileSync(join(root, "site/src/appcast.json"), JSON.stringify({ version, length, edSignature }, null, 2) + "\n");
 console.log(`已把官网的 Mac 最新版本改成 ${version}；提交后运行 bun site/build.ts 并部署。`);
