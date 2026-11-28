@@ -1,3 +1,4 @@
+mod hub_api;
 pub mod capture;
 pub mod config;
 pub mod hub_supervisor;
@@ -316,6 +317,9 @@ pub fn run() {
             Some(vec!["--autostart"]),
         ))
         .invoke_handler(tauri::generate_handler![
+            hub_api::hub_request,
+            hub_api::catch_up_today,
+            hub_api::open_logs_folder,
             get_status,
             set_source_enabled,
             toggle_pause,
