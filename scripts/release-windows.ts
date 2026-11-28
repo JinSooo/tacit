@@ -1,5 +1,5 @@
 // 在 Windows 机器上运行（用 Bun）：构建前端、准备运行时、打 NSIS 安装包并签更新签名。
-//   bun scripts/release-windows.ts <版本> <更新私钥路径> [--bun-zip <bun-windows-x64.zip>] [--e2e]
+//   bun scripts/release-windows.ts <版本> <更新私钥路径> [--bun-zip <bun-windows-x64-baseline.zip>] [--e2e]
 // 产物在 dist/windows/：Tacit-<版本>-setup.exe 和同名 .sig。上传 Release 前不要改文件名。
 // --e2e 只用来在测试机上演练安装和更新（构建里允许 TACIT_UPDATE_BASE 改更新源），产物带 -e2e，不能发布。
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
