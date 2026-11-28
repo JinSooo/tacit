@@ -470,3 +470,27 @@ test("剥离中英文会话开场及转义包装，保留后面的用户原话",
     expect(cleanUserText(`<context source="tacit">\n${injected}\n</context>\n核对标题`)).toBe("核对标题");
   }
 });
+
+test("Windows Codex cwd 找到仓库并按大小写无关的目录边界排除内部调用", async () => {
+  const s = setup();
+  s.write(s.file("codex", "project.jsonl"), [meta("d:/PROJECTS/Pengzhou/src/./"), codex("user", "合成项目会话")]);
+  s.write(s.file("codex", "excluded.jsonl"), [
+    { ...meta("d:/DATA/Distill-Work/child"), payload: { id: "excluded", cwd: "d:/DATA/Distill-Work/child" } },
+    codex("user", "合成内部会话"),
+  ]);
+  s.write(s.file("codex", "keep.jsonl"), [
+    { ...meta("d:/data/distill-work-sibling"), payload: { id: "keep", cwd: "d:/data/distill-work-sibling" } },
+    codex("user", "合成相邻目录会话"),
+  ]);
+  const records: RecordV1[] = [];
+  await collect({
+    device: "win-fixture", platform: "win32", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir,
+    now: base + 3_600_000, excludeDirs: ["D:\\data\\distill-work"],
+    pathExists: file => file.toLowerCase() === "d:\\projects\\pengzhou\\.git",
+    onRecord: record => { records.push(record); },
+  });
+  expect(records.map(record => record.body).sort()).toEqual(["[我] 合成相邻目录会话", "[我] 合成项目会话"]);
+  expect(records.find(record => record.body.includes("项目"))?.context).toMatchObject({
+    repo: "D:\\PROJECTS\\Pengzhou", cwd: "D:\\PROJECTS\\Pengzhou\\src",
+  });
+});

@@ -1,10 +1,11 @@
 import { AGENT_SESSION_SOURCES } from "../record-sources.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
-import { basename, resolve } from "node:path";
+import { basename } from "node:path";
 import { ulid, type RecordV1 } from "../../../packages/record/index.ts";
 import { DistillStore, type Frame, type Project, type ProjectKeys } from "./store.ts";
 
+import { repositoryPathKey } from "../repo-identity.ts";
 import { projectForRemote, repoContainsPath, repositoryRemote, resolveRepository } from "./repos.ts";
 
 function recordRepo(record: RecordV1) {
@@ -13,7 +14,8 @@ function recordRepo(record: RecordV1) {
 
 export function ignoredRepo(path: string, repos: string[], repository = repos.length ? resolveRepository(path, []) : null) {
   // git 能识别时以仓库根和 worktree 根为准，让独立的嵌套仓库仍可作为自己的项目。
-  return repos.some(key => repository ? [repository.root, repository.worktree].includes(resolve(key)) : repoContainsPath(key, path));
+  const roots = repository && [repository.root, repository.worktree].map(root => repositoryPathKey(root));
+  return repos.some(key => roots ? roots.includes(repositoryPathKey(key)) : repoContainsPath(key, path));
 }
 
 function ignoredChat(chat: string | null | undefined, chats: string[]) {
@@ -22,6 +24,16 @@ function ignoredChat(chat: string | null | undefined, chats: string[]) {
 
 function ignoredHost(host: string | undefined, hosts: string[]) {
   return !!host && hosts.some(key => key.toLowerCase() === host.toLowerCase());
+}
+
+function repoAliases(paths: string[]) {
+  if (process.platform !== "win32") return [...new Set(paths)];
+  const aliases = new Map<string, string>();
+  for (const path of paths) {
+    const key = repositoryPathKey(path);
+    if (!aliases.has(key)) aliases.set(key, path);
+  }
+  return [...aliases.values()];
 }
 
 export class DistillRules {
@@ -36,9 +48,10 @@ export class DistillRules {
       const repository = discovered ?? resolveRepository(path, projects);
       if (!repository || ignoredRepo(path, ignored.repos, repository)) return null;
       const { root: repo, worktree } = repository;
-      const existing = projects.find(p => p.keys.repos.some(key => resolve(key) === repo)) ?? projectForRemote(remote, projects);
+      const repoKey = repositoryPathKey(repo);
+      const existing = projects.find(p => p.keys.repos.some(key => repositoryPathKey(key) === repoKey)) ?? projectForRemote(remote, projects);
       if (existing) {
-        const repos = [...new Set([...existing.keys.repos, repo, worktree])];
+        const repos = repoAliases([...existing.keys.repos, repo, worktree]);
         const remotes = remote && !existing.keys.remotes?.includes(remote) ? [...(existing.keys.remotes ?? []), remote] : undefined;
         if (repos.length !== existing.keys.repos.length || remotes) {
           existing.keys = { ...existing.keys, repos, ...(remotes ? { remotes } : {}) };
@@ -46,7 +59,7 @@ export class DistillRules {
         }
         return existing;
       }
-      const project: Project = { id: ulid(),name: basename(repo),confirmed: 0,keys: { repos: [...new Set([repo, worktree])],hosts: [],chats: [], ...(remote ? { remotes: [remote] } : {}) } };
+      const project: Project = { id: ulid(),name: basename(repo),confirmed: 0,keys: { repos: repoAliases([repo, worktree]),hosts: [],chats: [], ...(remote ? { remotes: [remote] } : {}) } };
       this.store.upsertProject(project);
       this.store.createPending({ id: ulid(),kind: "project",payload: { project_id: project.id },created_at: new Date().toISOString() });
       return project;
@@ -104,7 +117,7 @@ export class DistillRules {
 export function projectByName(store: DistillStore, text: string, ignored = store.ignoredProjectKeys()): Project | null {
   const lower = text.toLowerCase();
   const hits = store.projects().filter(p => p.name.trim().length >= 4 && lower.includes(p.name.trim().toLowerCase())
-    && !p.keys.repos.some(repo => ignored.repos.some(key => resolve(key) === resolve(repo)))
+    && !p.keys.repos.some(repo => ignored.repos.some(key => repositoryPathKey(key) === repositoryPathKey(repo)))
     && !p.keys.chats.some(chat => ignoredChat(chat, ignored.chats))
     && !p.keys.hosts.some(host => ignoredHost(host, ignored.hosts)));
   // 一个文本里写了两个项目名时不猜。
