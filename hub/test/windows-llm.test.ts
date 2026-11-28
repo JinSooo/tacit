@@ -7,6 +7,7 @@ import { text } from "node:stream/consumers";
 import { findWindowsCommand, windowsCommand } from "../src/llm/windows-command.ts";
 import { cliEnv, run } from "../src/llm/process.ts";
 import type { BackendContext } from "../src/llm/types.ts";
+import { validateTier } from "../src/llm/config.ts";
 
 const env = {
   Path: 'C:\\Tools;"D:\\Tools and SDK"',
@@ -39,12 +40,20 @@ test("Windows 保留 CLI 登录所需环境并转义批处理命令的路径、�
   expect(windowsCommand("C:\\Tools\\codex.exe", args, env)).toEqual({ command: "C:\\Tools\\codex.exe", args });
   expect(windowsCommand("D:\\Tools and SDK\\claude.bat", args, env)).toEqual({
     command: env.ComSpec, windowsVerbatimArguments: true,
-    args: ["/d", "/s", "/v:off", "/c", String.raw`"D:\Tools^ and^ SDK\claude.bat ^"^" ^"a^ ^&^ b^" ^"\^"^%X^%^!\^"^" ^"C:\Tail\\^""`],
+    args: ["/d", "/s", "/v:off", "/c", String.raw`"D:\Tools^ and^ SDK\claude.bat ^^^"^^^" ^^^"a^^^ ^^^&^^^ b^^^" ^^^"\^^^"^^^%X^^^%^^^!\^^^"^^^" ^^^"C:\Tail\\^^^""`],
   });
   expect(windowsCommand(env.APPDATA + "\\npm\\claude.cmd", ["&"], env).args[4]).toEndWith(' ^^^"^^^&^^^""');
   expect(() => windowsCommand("C:\\Tools\\claude.cmd", ["bad\nline"], env)).toThrow();
   expect(cliEnv({ ...env, ANTHROPIC_BASE_URL: "https://ignored.example" }, {}, "win32"))
     .toEqual({ ...env, NO_PROXY: "", CI: "1" });
+});
+
+test("model names allow provider identifiers and reject whitespace and shell punctuation", () => {
+  const model = "org/model_v2.1:preview@release+fast-2026";
+  expect(validateTier({ provider: "anthropic", model }, "tiers.minute").model).toBe(model);
+  for (const bad of ["model&name", "model name", "model\n", 'model"name', "模型"]) {
+    expect(() => validateTier({ provider: "anthropic", model: bad }, "tiers.minute")).toThrow("tiers.minute.model");
+  }
 });
 
 function context(spawnFake: BackendContext["spawn"]): BackendContext {
@@ -67,9 +76,11 @@ test("Windows 批处理通过 cmd 启动且 stdin 读完即关闭，错误类别
       expect(command).toBe(env.ComSpec);
       expect(args.slice(0, 4)).toEqual(["/d", "/s", "/v:off", "/c"]);
       expect(options.windowsVerbatimArguments).toBe(true);
+      expect(args[4]).not.toContain("synthetic history");
       return spawn(process.execPath, ["-e",
-        'const input = JSON.parse(await Bun.stdin.text()); if (input.prompt === "prompt") console.error(' + JSON.stringify(message) + "); process.exit(1);"]);
+        'const input = JSON.parse(await Bun.stdin.text()); if (input.prompt === "synthetic history" && input.system === "system") console.error(' + JSON.stringify(message) + "); process.exit(1);"]);
     });
+    ctx.req.prompt = "synthetic history";
     await expect(run(ctx, "claude", ["-p"])).rejects.toMatchObject({ code });
   }
   const missing = { ...context(() => { throw new Error("unexpected spawn"); }), isFile: () => false };
@@ -91,16 +102,17 @@ test("Windows CLI 超时后用 taskkill 终止整个子进程树", async () => {
   await expect(run({ ...ctx, timeoutMs: 30 }, "claude", [])).rejects.toMatchObject({ code: "timeout" });
 });
 
-test.skipIf(process.platform !== "win32")("真实 cmd.exe 执行 npm 风格 shim 并保留 argv", async () => {
+test.skipIf(process.platform !== "win32")("真实 cmd.exe 在非 npm 目录执行转发 %* 的 shim 并保留 argv", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tacit-win-cli-"));
   try {
-    const npm = join(dir, "npm");
-    mkdirSync(npm);
-    const file = join(npm, "claude.cmd");
+    const shims = join(dir, "custom shims");
+    mkdirSync(shims);
+    const file = join(shims, "claude.cmd");
     const script = join(dir, "echo.js");
     writeFileSync(script, "console.log(JSON.stringify(process.argv.slice(2)));");
     writeFileSync(file, '@echo off\r\nsetlocal\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%FIXTURE_BUN%" "%FIXTURE_SCRIPT%" %*\r\n');
-    const args = ["", "a & b", '"%FIXTURE_BUN%!"', "C:\\Tail\\", '{"type":"object"}'];
+    const args = ["", "空格 中文", '&|<>^%!"', '"%FIXTURE_BUN%!"', "C:\\Tail\\", '{"type":"object"}',
+      "-c", 'model_providers.fixture.base_url="https://a.example/x?a=1&b=2"'];
     const childEnv = { ...process.env, APPDATA: dir, FIXTURE_BUN: process.execPath, FIXTURE_SCRIPT: script };
     const invocation = windowsCommand(file, args, childEnv);
     const child = spawn(invocation.command, invocation.args, { env: childEnv, windowsVerbatimArguments: true });
