@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
-test("评测用 Codex 作答，沿用默认模型且不加载用户其他配置", async () => {
+// 假的 codex 是带 shebang 的脚本，Windows 不认；评测工具只在 Mac 上跑，不随安装包发出。
+test.skipIf(process.platform === "win32")("评测用 Codex 作答，沿用默认模型且不加载用户其他配置", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tacit-accuracy-config-"));
   try {
     const model = "synthetic-codex-model";
