@@ -4,7 +4,7 @@ import { api, native } from "./api";
 import type { SourceApp, TimelineItem } from "./backendTypes";
 import type { Lang } from "./i18n";
 
-const agentApps: Record<string, [string, string[]]> = {
+const agentApps = new Map<string, [string, string[]]>(Object.entries({
   "claude_code.session": ["Claude Code", ["claude.exe"]],
   "claude.desktop": ["Claude", ["claude.exe"]],
   "claude-desktop.session": ["Claude", ["claude.exe"]],
@@ -17,8 +17,9 @@ const agentApps: Record<string, [string, string[]]> = {
   "droid.session": ["Droid", ["droid.exe"]],
   "qwen_code.session": ["Qwen Code", ["qwen.exe"]],
   "gemini_cli.session": ["Gemini CLI", ["gemini.exe"]],
-};
-const knownApps: Record<string, string> = {
+} as Record<string, [string, string[]]>));
+// App names come from the recorded window titles, so they must never resolve through Object.prototype.
+const knownApps = new Map(Object.entries({
   "brave.exe": "Brave",
   "chrome.exe": "Chrome",
   "firefox.exe": "Firefox",
@@ -26,17 +27,17 @@ const knownApps: Record<string, string> = {
   "code.exe": "Visual Studio Code",
   "explorer.exe": "File Explorer",
   "wechat.exe": "WeChat",
-};
-const browserExecutables: Record<string, string> = {
+}));
+const browserExecutables = new Map(Object.entries({
   safari: "safari.exe", chrome: "chrome.exe", brave: "brave.exe", edge: "msedge.exe", firefox: "firefox.exe",
-};
+}));
 const skeleton = new Set(["mac.screen", "windows.screen", "mac.browser", "windows.browser", "mac.app", "android.usage"]);
 export const isSkeleton = (source: string) => skeleton.has(source);
 
 function sourceInfo(source: string, lang: Lang) {
   const zh = lang === "zh";
-  if (agentApps[source] || source.endsWith(".session")) return {
-    label: agentApps[source]?.[0] ?? (zh ? "AI 会话" : "AI session"),
+  if (agentApps.has(source) || source.endsWith(".session")) return {
+    label: agentApps.get(source)?.[0] ?? (zh ? "AI 会话" : "AI session"),
     glyph: source === "codex.session" ? OpenAiLogoIcon : source.startsWith("claude") ? AsteriskIcon : TerminalWindowIcon,
   };
   if (source.endsWith(".browser")) return { label: zh ? "浏览器" : "Browser", glyph: BrowserIcon };
@@ -50,16 +51,17 @@ function sourceInfo(source: string, lang: Lang) {
 
 function exeNames({ source, app }: SourceApp): string[] {
   const name = app?.toLowerCase();
-  if (name?.endsWith(".exe")) return [name, ...(agentApps[source]?.[1] ?? []).filter(exe => exe !== name)];
-  if (name && browserExecutables[name]) return [browserExecutables[name]];
-  return agentApps[source]?.[1] ?? [];
+  const agentExecutables = agentApps.get(source)?.[1] ?? [];
+  if (name?.endsWith(".exe")) return [name, ...agentExecutables.filter(exe => exe !== name)];
+  const browser = name ? browserExecutables.get(name) : undefined;
+  return browser ? [browser] : agentExecutables;
 }
 
 export function sourceLabel(app: SourceApp, lang: Lang): string {
   const exe = exeNames(app)[0];
   const fallback = sourceInfo(app.source, lang).label;
-  if (agentApps[app.source]) return fallback;
-  if (exe) return knownApps[exe] ?? exe.replace(/\.exe$/, "");
+  if (agentApps.has(app.source)) return fallback;
+  if (exe) return knownApps.get(exe) ?? exe.replace(/\.exe$/, "");
   return app.app && !app.app.includes(".") ? app.app : fallback;
 }
 

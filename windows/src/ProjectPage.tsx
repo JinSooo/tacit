@@ -1,11 +1,12 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CaretDownIcon, DotsThreeIcon } from "@phosphor-icons/react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
-import type { Project, TimelinePage } from "./backendTypes";
+import type { Project } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { TaskFactsDisclosure } from "./TaskPage";
+import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -17,31 +18,43 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
   const t = words(lang);
   const [expanded, setExpanded] = useState<string>();
   const [revision, setRevision] = useState(0);
-  const [additional, setAdditional] = useState<TimelinePage>();
+  // Read synchronously by requests that finish later, so an answer from before a change is dropped.
+  const generation = useRef(0);
+  const mounted = useRef(true);
+  const [more, setMore] = useState<ExtraPages>();
+  const [shownInStory, setShownInStory] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const loadContext = useCallback(() => api.projectContext(project.id), [project.id]);
   const loadProgress = useCallback(() => api.timeline({ project_id: project.id }), [project.id]);
-  const context = useResource(project.id, loadContext, 180_000, true, revision);
-  const { data, error } = useResource(project.id, loadProgress, additional ? 0 : 180_000, true, revision);
-  const page = additional ?? data;
+  // The revision is part of the key: after a change nothing read before it may stay on screen, even if re-reading fails.
+  const key = project.id + ":" + revision;
+  const context = useResource(key, loadContext, 180_000);
+  const { data, error } = useResource(key, loadProgress, 180_000);
+  const page = mergePages(data, more, revision);
+  const days = useMemo(() => withoutShown(page?.days ?? [], shownInStory), [page?.days, shownInStory]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   function changed() {
-    setAdditional(undefined);
-    setRevision(n => n + 1);
+    generation.current += 1;
+    setMore(undefined);
+    setFailed(false);
+    setRevision(generation.current);
   }
 
   async function loadMore() {
     if (!page?.next_cursor || busy) return;
+    const started = generation.current;
     setFailed(false);
     setBusy(true);
     try {
       const next = await api.timeline({ project_id: project.id }, page.next_cursor);
-      setAdditional({ days: [...page.days, ...next.days], next_cursor: next.next_cursor });
+      if (!mounted.current || generation.current !== started) return;
+      setMore({ revision: started, days: [...(more?.revision === started ? more.days : []), ...next.days], next_cursor: next.next_cursor });
     } catch {
-      setFailed(true);
+      if (mounted.current && generation.current === started) setFailed(true);
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -67,7 +80,10 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
       {context.data?.map(task => {
         const open = expanded === task.id;
         return <div className="project-task" key={task.id}>
-          <button className="project-task-button" aria-expanded={open} onClick={() => setExpanded(open ? undefined : task.id)}>
+          <button className="project-task-button" aria-expanded={open} onClick={() => {
+            setExpanded(open ? undefined : task.id);
+            setShownInStory(new Set());
+          }}>
             <span className="project-task-summary">
               <strong>{task.title}</strong>
               {task.brief && <span>{task.brief}</span>}
@@ -77,7 +93,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
             <CaretDownIcon className="record-caret" size={14} aria-hidden />
           </button>
           {open && <div className="project-task-story">
-            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} />
+            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} shown={setShownInStory} />
             <TaskFactsDisclosure id={task.id} lang={lang} changed={changed} />
           </div>}
         </div>;
@@ -88,7 +104,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
       <h2>{t.recentProgress}</h2>
       {!error && !page && <DelayedMessage text={t.loadTimeline} />}
       {page?.days.length === 0 && <p className="muted">{t.noProjectProgress}</p>}
-      {page?.days.map(({ date, items }) => <section key={date} className="grouped-activities">
+      {days.map(({ date, items }) => <section key={date} className="grouped-activities">
         <DayHeading day={date} lang={lang} />
         <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} />
       </section>)}

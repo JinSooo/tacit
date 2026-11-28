@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
 import type { TimelineDay, TimelinePage } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
+import { segmentKey } from "./projectPaging";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -19,11 +20,20 @@ async function history(id: string, signal: AbortSignal) {
   return days.reverse().map(day => ({ ...day, items: [...day.items].reverse() }));
 }
 
-export function StoryUpdates({ id, lang, version = 0, changed }: { id: string; lang: Lang; version?: number; changed: () => void }) {
+export function StoryUpdates({ id, lang, version = 0, changed, shown }: {
+  id: string; lang: Lang; version?: number; changed: () => void;
+  /** Reports which segments this story lists, so a page can avoid listing them a second time. */
+  shown?: (keys: ReadonlySet<string>) => void;
+}) {
   const t = words(lang);
   const [revision, setRevision] = useState(0);
   const load = useCallback((signal: AbortSignal) => history(id, signal), [id]);
-  const { data, error } = useResource(id, load, 0, true, revision + version);
+  const { data, error } = useResource(id + ":" + (revision + version), load);
+  useEffect(() => {
+    if (!shown) return;
+    shown(new Set((data ?? []).flatMap(day => day.items.map(item => segmentKey(day.date, item.id)))));
+    return () => shown(new Set());
+  }, [data, shown]);
   if (error) return <p role="alert" className="attention">{t.couldNotFinish}</p>;
   if (!data) return <DelayedMessage text={t.loadTimeline} />;
   if (!data.length) return <p className="muted">{t.noTaskHistory}</p>;
