@@ -345,6 +345,12 @@ pub mod tests {
         pub resets: usize,
     }
 
+    impl Default for FakeVad {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     impl FakeVad {
         pub fn new() -> Self {
             Self { stream_pos: 0, start: None, buf: Vec::new(), quiet: 0, done: Vec::new(), resets: 0 }
@@ -497,22 +503,41 @@ pub mod tests {
         assert!((s[0].start - 500.0).abs() < 0.04);
     }
 
-    /// Runs only where the sherpa-onnx library and the Silero model are available:
-    /// `TACIT_SHERPA_DIR` (DLL directory) and `TACIT_VAD_MODEL` (silero_vad.onnx).
-    #[test]
-    fn real_silero_ignores_silence_and_finds_a_tone_burst_free_stream() {
+    /// Runs only where the sherpa-onnx library, the Silero model and a speech WAV are available:
+    /// `TACIT_SHERPA_DIR` (DLL directory), `TACIT_VAD_MODEL` (silero_vad.onnx), `TACIT_TEST_WAV`.
+    fn real_vad() -> Option<Pipeline<SherpaVad>> {
         let (Some(dir), Some(model)) = (std::env::var_os("TACIT_SHERPA_DIR"), std::env::var_os("TACIT_VAD_MODEL")) else {
             eprintln!("skipped: sherpa-onnx library or model not configured");
-            return;
+            return None;
         };
         let api = SherpaApi::load(&Path::new(&dir).join(DLL_NAME)).expect("load sherpa-onnx");
-        let vad = SherpaVad::new(api, Path::new(&model)).expect("create vad");
-        let mut p = Pipeline::new(vad);
-        // 5 s of quiet noise must produce no segments
+        Some(Pipeline::new(SherpaVad::new(api, Path::new(&model)).expect("create vad")))
+    }
+
+    #[test]
+    fn real_silero_ignores_quiet_noise_and_keeps_speech_with_the_right_times() {
+        let Some(mut p) = real_vad() else { return };
+        // 5 s of quiet noise: nothing
         let (segments, t) = feed_real(&mut p, &quiet(5.0), 1000.0);
         assert!(segments.is_empty());
         assert!(p.flush().is_empty());
-        let _ = t;
+        let Some(speech) = crate::audio::testwav::from_env_16k() else { return };
+        let speech_seconds = speech.len() as f64 / SAMPLE_RATE;
+        // noise, speech, then 3 s of silence so the detector can close the last segment
+        let mut audio = quiet(2.0);
+        audio.extend(&speech);
+        audio.extend(quiet(3.0));
+        let (mut segments, _) = feed_real(&mut p, &audio, t + 100.0);
+        segments.extend(p.flush());
+        assert!(!segments.is_empty(), "speech must be found");
+        let kept: f64 = segments.iter().map(|s| s.samples.len() as f64 / SAMPLE_RATE).sum();
+        assert!(kept > speech_seconds * 0.6 && kept < speech_seconds + 1.0, "kept {kept:.1} s of {speech_seconds:.1} s of speech");
+        let first = &segments[0];
+        assert!((first.start - (t + 100.0 + 2.0)).abs() < 1.5, "first segment starts at {:.2} s", first.start - (t + 100.0));
+        for pair in segments.windows(2) {
+            assert!(pair[1].start >= pair[0].end - 0.05, "segments must not overlap");
+        }
+        eprintln!("real VAD: {} segments, {kept:.1} s kept of {speech_seconds:.1} s", segments.len());
     }
 
     fn feed_real(p: &mut Pipeline<SherpaVad>, audio: &[f32], mut t: f64) -> (Vec<SpeechSegment>, f64) {

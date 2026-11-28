@@ -19,6 +19,8 @@ pub mod recorder;
 pub mod resample;
 pub mod store;
 pub mod sync;
+#[cfg(test)]
+mod testwav;
 pub mod vad;
 #[cfg(windows)]
 pub mod wasapi;

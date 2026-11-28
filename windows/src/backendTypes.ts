@@ -154,7 +154,7 @@ export interface AgentState {
   connected: boolean;
 }
 
-export type Source = "agent-sessions" | "browser" | "screen";
+export type Source = "agent-sessions" | "browser" | "screen" | "audio";
 
 export interface SourceRun {
   running: boolean;
@@ -172,12 +172,34 @@ export interface ScreenRun {
 }
 
 // Tauri get_status, windows/src-tauri/src/{lib,window}.rs.
+export interface AudioRun {
+  state: "off" | "paused" | "preparing" | "recording" | "failed";
+  today: number;
+  pending: number;
+  micDevice?: string | null;
+  micNotice?: "disconnected" | "no_device" | null;
+  micIssue?: "blocked" | "silent" | null;
+  micFailure?: string | null;
+  sysFailure?: string | null;
+  failure?: string | null;
+  modelError?: string | null;
+  lastSavedAt?: string | null;
+  unreadable: number;
+}
+
+export interface MicrophoneChoices {
+  setting: string;
+  devices: { id: string; name: string; bluetooth: boolean }[];
+  listed: boolean;
+}
+
 export interface StatusSnapshot {
   lang: string;
   paused: boolean;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
-  settings: { agentSessions: boolean; browser: boolean; screen: boolean };
+  settings: { agentSessions: boolean; browser: boolean; screen: boolean; audio: boolean };
   agentSessions: SourceRun;
   browser: SourceRun;
   screen: ScreenRun;
+  audio: AudioRun;
 }

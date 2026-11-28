@@ -93,6 +93,7 @@ fn describe(device: &IMMDevice) -> Option<MicDevice> {
     Some(MicDevice { id, name, bluetooth })
 }
 
+#[derive(Default)]
 pub struct WasapiHost;
 
 impl WasapiHost {
@@ -563,5 +564,145 @@ mod tests {
         assert_eq!(decode(&(-16384i16).to_le_bytes(), SampleKind::Int16), vec![-0.5]);
         assert_eq!(decode(&[0x00, 0x00, 0x40], SampleKind::Int24), vec![0.5]);
         assert_eq!(decode(&(0x4000_0000i32).to_le_bytes(), SampleKind::Int32), vec![0.5]);
+    }
+
+    struct Stopper {
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Stopper {
+        fn finish(mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Manual hardware test: `cargo test loopback_smoke -- --ignored --nocapture`, then play any sound
+    /// on the default output device (for example `windows/scripts/play.ps1`) while it runs.
+    #[test]
+    #[ignore = "needs an output device and something playing"]
+    fn loopback_smoke() {
+        use crate::audio::host::{FrameSink, Msg};
+        use crate::audio::logic::Track;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // A 440 Hz tone from 2 s to 8 s, played by this process so the test needs nothing else.
+        let tone: Vec<f32> = (0..16_000 * 6).map(|i| 0.2 * (i as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin()).collect();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            render(&tone, 16_000);
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let sink = FrameSink::new(tx, Track::Sys, 1, Arc::clone(&queued));
+        let (thread_stop, thread_sink) = (Arc::clone(&stop), sink.clone());
+        let capture = std::thread::spawn(move || {
+            let _com = Com::new();
+            let device = test_output();
+            eprintln!("capturing {}", property_string(&device, &PKEY_DEVICE_FRIENDLY_NAME).unwrap_or_default());
+            let stream = open_stream(&device, true, true).expect("loopback stream");
+            let _ = run(&stream, &thread_sink, &thread_stop);
+        });
+        let handle = Stopper { stop, thread: Some(capture) };
+        let (mut frames, mut samples, mut peak, mut first, mut last) = (0usize, 0usize, 0.0f32, None, 0.0f64);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            if let Ok(Msg::Frames { start, samples: s, .. }) = rx.recv_timeout(Duration::from_millis(200)) {
+                queued.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                frames += 1;
+                samples += s.len();
+                peak = s.iter().fold(peak, |p, v| p.max(v.abs()));
+                first.get_or_insert(start);
+                last = start + s.len() as f64 / 16_000.0;
+            }
+        }
+        handle.finish();
+        eprintln!("loopback: {frames} frames, {:.1} s of audio, peak {peak:.3}, span {:.1} s", samples as f64 / 16_000.0, last - first.unwrap_or(last));
+        assert!(frames > 0, "no audio was delivered");
+    }
+
+    /// The output device for hardware tests: `TACIT_OUT_ID` if set, otherwise the default.
+    fn test_output() -> IMMDevice {
+        let enumerator = enumerator().unwrap();
+        match std::env::var("TACIT_OUT_ID") {
+            Ok(id) => open_device(&enumerator, &Source::Microphone(id)).unwrap(),
+            Err(_) => unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.unwrap(),
+        }
+    }
+
+    /// Plays mono samples on the default output device through WASAPI (shared mode, Windows converts the rate).
+    /// Test tool: it makes a sound the loopback capture must see, without depending on other programs.
+    fn render(samples: &[f32], rate: u32) {
+        use windows::Win32::Media::Audio::{
+            IAudioRenderClient, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        };
+        let _com = Com::new();
+        let device = test_output();
+        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.unwrap();
+        let format = WAVEFORMATEX {
+            wFormatTag: 1,
+            nChannels: 1,
+            nSamplesPerSec: rate,
+            nAvgBytesPerSec: rate * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        unsafe {
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                    10_000_000,
+                    0,
+                    &format,
+                    None,
+                )
+                .expect("render initialize");
+            let out: IAudioRenderClient = client.GetService().unwrap();
+            let capacity = client.GetBufferSize().unwrap();
+            client.Start().unwrap();
+            let mut written = 0usize;
+            while written < samples.len() {
+                let free = capacity - client.GetCurrentPadding().unwrap();
+                let n = (free as usize).min(samples.len() - written);
+                if n > 0 {
+                    let buffer = out.GetBuffer(n as u32).unwrap() as *mut i16;
+                    for (i, s) in samples[written..written + n].iter().enumerate() {
+                        *buffer.add(i) = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                    }
+                    out.ReleaseBuffer(n as u32, 0).unwrap();
+                    written += n;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            while client.GetCurrentPadding().unwrap() > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = client.Stop();
+        }
+    }
+
+    /// Manual: plays the WAV in `TACIT_TEST_WAV` on the default output device.
+    #[test]
+    #[ignore = "plays a sound"]
+    fn play_test_wav() {
+        let wav = crate::audio::testwav::from_env().expect("set TACIT_TEST_WAV");
+        render(&wav.samples, wav.rate);
+    }
+
+
+    /// Manual: `TACIT_MUTE=0` / `TACIT_MUTE=1` unmutes / mutes the output device (`TACIT_OUT_ID`, default if unset).
+    #[test]
+    #[ignore = "changes the system mute state"]
+    fn set_output_mute() {
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        let mute = std::env::var("TACIT_MUTE").map(|v| v == "1").expect("set TACIT_MUTE=0 or 1");
+        let _com = Com::new();
+        let volume: IAudioEndpointVolume = unsafe { test_output().Activate(CLSCTX_ALL, None) }.unwrap();
+        unsafe { volume.SetMute(mute, std::ptr::null()) }.unwrap();
+        eprintln!("muted = {}", unsafe { volume.GetMute() }.unwrap().as_bool());
     }
 }

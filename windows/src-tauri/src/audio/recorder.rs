@@ -820,6 +820,21 @@ impl Recorder {
     }
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// Manual: with a fake `zoom.exe` running and a matching consent-store entry (see the test notes in the
+    /// hand-over), the real probe must report it.
+    #[test]
+    #[ignore = "needs a prepared registry entry and a running zoom.exe"]
+    fn the_real_probe_sees_a_meeting_app_using_the_microphone() {
+        let apps = WindowsProbe.meeting_apps();
+        eprintln!("meeting apps: {apps:?}");
+        assert_eq!(apps, vec!["zoom.exe".to_string()]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1457,5 +1472,74 @@ mod tests {
         r.paused.store(true, Ordering::SeqCst);
         r.tick_at(t0 + 3.0);
         assert!(r.changes.load(Ordering::SeqCst) > after_start);
+    }
+
+    /// The microphone path without a microphone: a speech WAV goes through the whole recorder
+    /// (real VAD, FLAC, encryption, disk) as if it came from the microphone. Needs the sherpa-onnx
+    /// library, the Silero model and a WAV: `TACIT_SHERPA_DIR`, `TACIT_VAD_MODEL`, `TACIT_TEST_WAV`.
+    #[test]
+    fn a_speech_file_fed_as_the_microphone_becomes_a_decodable_closed_conversation() {
+        let (Some(dir), Some(model), Some(speech)) = (
+            std::env::var_os("TACIT_SHERPA_DIR"),
+            std::env::var_os("TACIT_VAD_MODEL"),
+            crate::audio::testwav::from_env_16k(),
+        ) else {
+            eprintln!("skipped: sherpa-onnx library, model or speech WAV not configured");
+            return;
+        };
+        let api = crate::audio::vad::SherpaApi::load(&Path::new(&dir).join(crate::audio::vad::DLL_NAME)).unwrap();
+        let model = PathBuf::from(model);
+        let mut r = rig();
+        r.rec.cfg.vad = Arc::new(move || {
+            crate::audio::vad::SherpaVad::new(Arc::clone(&api), &model)
+                .map(|v| Box::new(v) as Box<dyn VoiceDetector>)
+                .map_err(|_| "vad_failed")
+        });
+        let t0 = r.start();
+        assert_eq!(r.rec.snapshot().state, "recording");
+
+        let sink = r.host.sink(true);
+        let mut audio = vec![0.0005f32; 16_000 * 2];
+        audio.extend(&speech);
+        audio.extend(vec![0.0005f32; 16_000 * 3]);
+        let began = std::time::Instant::now();
+        for (i, chunk) in audio.chunks(1600).enumerate() {
+            let start = t0 + i as f64 * 0.1;
+            assert!(sink.frames(start, chunk.to_vec()));
+            r.clock.set(start + 0.1);
+            r.pump();
+        }
+        let end = t0 + audio.len() as f64 / 16_000.0;
+        eprintln!(
+            "pipeline cost: {:.0} ms of work for {:.1} s of audio ({:.1} ms per second of audio)",
+            began.elapsed().as_secs_f64() * 1000.0,
+            audio.len() as f64 / 16_000.0,
+            began.elapsed().as_secs_f64() * 1000.0 / (audio.len() as f64 / 16_000.0)
+        );
+        r.tick_at(end + 5.0);
+        assert!(r.rec.current().is_some(), "still within the 60 s window");
+        r.tick_at(end + 62.0);
+
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        let meta = &all[0];
+        assert_eq!(meta.status, AudioStatus::Closed);
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        let mut total = 0usize;
+        let mut last_end = 0.0f64;
+        for segment in &meta.segments {
+            assert_eq!(segment.track, Track::Mic);
+            let samples = decode_segment(&store.directory(meta).unwrap().join(&segment.file), store.key()).unwrap();
+            let seconds = samples.len() as f64 / 16_000.0;
+            let span = logic::parse_time(&segment.t_end).unwrap() - logic::parse_time(&segment.t_start).unwrap();
+            assert!((seconds - span).abs() <= 1.0, "{} decodes to {seconds:.2} s but spans {span:.2} s", segment.file);
+            total += samples.len();
+            last_end = last_end.max(logic::parse_time(&segment.t_end).unwrap());
+        }
+        let speech_seconds = speech.len() as f64 / 16_000.0;
+        let kept = total as f64 / 16_000.0;
+        assert!(kept > speech_seconds * 0.6 && kept < speech_seconds + 1.5, "kept {kept:.1} of {speech_seconds:.1} s");
+        assert_eq!(meta.t_end.as_deref().and_then(logic::parse_time), Some(last_end));
+        eprintln!("mic WAV: {} segments, {kept:.1} s kept of {speech_seconds:.1} s of speech, t_end ok", meta.segments.len());
     }
 }
