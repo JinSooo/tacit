@@ -1,7 +1,8 @@
 import { cliLanguage, cliText } from "./agent-cli/locale.ts";
 import { sandboxLaunch, type PluginSandbox } from "./plugin-sandbox.ts";
 import { logFailure } from "./diagnostics.ts";
-import { mkdirSync, renameSync, rmSync, writeFileSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { replaceFile, removeFile, unlinkFile } from "./file-operations.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -201,7 +202,7 @@ export async function runPlugin(options: {
       const tempFile = join(dir, `.state-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
       try {
         writeFileSync(tempFile, JSON.stringify(checkpoint) + "\n", { mode: 0o600, flag: "wx" });
-        renameSync(tempFile, stateFile);
+        replaceFile(tempFile, stateFile);
         summary.stateWritten = true;
         for (const file of release) {
           let target: string;
@@ -216,11 +217,11 @@ export async function runPlugin(options: {
             if (!isAbsolute(file) || !inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside) || !statSync(target).isFile()) {
               summary.releaseErrors++; continue;
             }
-            unlinkSync(target);
+            unlinkFile(target);
             summary.released++;
           } catch { summary.releaseErrors++; }
         }
-      } finally { rmSync(tempFile, { force: true }); }
+      } finally { removeFile(tempFile, { force: true }); }
     }
   } catch (e) {
     kill("SIGKILL");

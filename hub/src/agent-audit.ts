@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { constants, openSync, closeSync, fsyncSync, writeFileSync, readFileSync, mkdirSync, chmodSync, lstatSync, readdirSync, renameSync, unlinkSync, fstatSync } from "node:fs";
+import { constants, openSync, closeSync, fsyncSync, writeFileSync, readFileSync, mkdirSync, chmodSync, lstatSync, readdirSync, fstatSync } from "node:fs";
+import { replaceFile, unlinkFile, syncDirectory } from "./file-operations.ts";
 import { join } from "node:path";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { diagnostic } from "./diagnostics.ts";
@@ -34,9 +35,6 @@ function directory(queue: Queue, create = false): boolean {
     return true;
   } catch (error) { if (missing(error)) return false; throw error; }
 }
-function syncDirectory(path: string) {
-  const fd = openSync(path, constants.O_RDONLY); try { fsyncSync(fd); } finally { closeSync(fd); }
-}
 function persist(queue: Queue, row: AgentAuditRow) {
   if (!queue.directory) return; // :memory: 数据库本身也不跨进程保存。
   directory(queue, true);
@@ -49,10 +47,10 @@ function persist(queue: Queue, row: AgentAuditRow) {
   try {
     fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
     writeFileSync(fd, bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
-    renameSync(temp, target); syncDirectory(queue.directory);
+    replaceFile(temp, target); syncDirectory(queue.directory);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    try { unlinkSync(temp); } catch (e) { if (!missing(e)) throw e; }
+    try { unlinkFile(temp); } catch (e) { if (!missing(e)) throw e; }
   }
 }
 function decodePending(key: Buffer, id: string, bytes: Buffer): AgentAuditRow | undefined {
@@ -93,7 +91,7 @@ function restore(queue: Queue) {
       continue;
     }
     if (!queue.corruptNotRemoved.has(name)) corrupt++;
-    try { unlinkSync(path); queue.corruptNotRemoved.delete(name); }
+    try { unlinkFile(path); queue.corruptNotRemoved.delete(name); }
     catch (e) {
       if (missing(e)) queue.corruptNotRemoved.delete(name);
       else queue.corruptNotRemoved.add(name);
@@ -139,7 +137,7 @@ export function flushAgentAudit(hub: HubDB): void {
       }
     })) {
       for (const id of queue.rows.keys()) if (queue.directory) {
-        try { unlinkSync(join(queue.directory, `${id}.enc`)); } catch (e) { if (!missing(e)) throw e; }
+        try { unlinkFile(join(queue.directory, `${id}.enc`)); } catch (e) { if (!missing(e)) throw e; }
       }
       queue.rows.clear(); clearInterval(queue.timer); queue.timer = undefined;
     }
