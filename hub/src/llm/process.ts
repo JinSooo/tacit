@@ -4,6 +4,7 @@ import { capturedCLIEnv, cliProxyEnv, systemProxyEnv } from "../net/system-proxy
 
 import { findWindowsCommand, windowsCommand } from "./windows-command.ts";
 import { windowsEnvValue, windowsSystemPath } from "../windows-env.ts";
+import { decodeWindowsOutput } from "./windows-output.ts";
 
 export function input(ctx: BackendContext): string {
   return JSON.stringify({ system: ctx.req.system, prompt: ctx.req.prompt });
@@ -59,8 +60,12 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
   return new Promise((resolve, reject) => {
     let stdout = "", stderr = "", settled = false, failure: ModelError | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const stdoutLimit = 8 * 1024 * 1024;
     const stderrLimit = 64 * 1024;
     let stderrTruncated = false;
+    const windows = (ctx.platform ?? process.platform) === "win32";
+    const stdoutBytes: Buffer[] = [], stderrBytes: Buffer[] = [];
+    let stdoutLength = 0, stderrLength = 0;
     observeRequest(ctx, "cli", { input: JSON.parse(input(ctx)), schema: ctx.req.schema });
     // 不继承额外的终端输入通道；认证仍由 CLI 自己处理。
     let child: ReturnType<Spawn>;
@@ -79,14 +84,28 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
       fail(new ModelError(code), code === "cli_missing" ? "The selected command was not found." : "The selected command could not be started.");
     }
     timer = setTimeout(() => { failure = new ModelError("timeout"); stopCLI(ctx, child, true); }, ctx.timeoutMs);
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    const overflow = () => { failure = new ModelError("schema_mismatch"); stopCLI(ctx, child, true); };
+    if (!windows) { child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8"); }
+    child.stdout.on("data", (chunk: string | Buffer) => {
       if (failure) return;
+      if (Buffer.isBuffer(chunk)) {
+        if (stdoutLength + chunk.length > 4 * stdoutLimit) { overflow(); return; }
+        stdoutLength += chunk.length;
+        stdoutBytes.push(chunk);
+        return;
+      }
       stdout += chunk;
       ctx.metrics.outputChars += Array.from(chunk).length;
-      if (stdout.length > 8 * 1024 * 1024) { failure = new ModelError("schema_mismatch"); stopCLI(ctx, child, true); }
+      if (stdout.length > stdoutLimit) overflow();
     });
-    child.stderr.on("data", (chunk: string) => {
+    child.stderr.on("data", (chunk: string | Buffer) => {
+      if (Buffer.isBuffer(chunk)) {
+        const remaining = stderrLimit - stderrLength;
+        if (remaining > 0) stderrBytes.push(chunk.subarray(0, remaining));
+        stderrLength += Math.min(chunk.length, remaining);
+        stderrTruncated ||= chunk.length > remaining;
+        return;
+      }
       const remaining = stderrLimit - stderr.length;
       stderr += chunk.slice(0, remaining);
       stderrTruncated ||= chunk.length > remaining;
@@ -95,6 +114,25 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
     child.stdin.on("error", () => { /* 提前退出时由 close 统一报告。 */ });
     child.on("close", code => {
       if (settled) return;
+      if (windows) {
+        const decode = ctx.decodeCLIOutput ?? (bytes => decodeWindowsOutput(bytes, ctx.env));
+        try {
+          stdout = decode(Buffer.concat(stdoutBytes, stdoutLength));
+          ctx.metrics.outputChars += Array.from(stdout).length;
+          if (stdout.length > stdoutLimit) {
+            stdout = stdout.slice(0, stdoutLimit);
+            failure ??= new ModelError("schema_mismatch");
+          }
+          let diagnostics = Buffer.concat(stderrBytes, stderrLength);
+          // Discard an incomplete last line before detecting encoding or recording diagnostics.
+          if (stderrTruncated) diagnostics = diagnostics.subarray(0, Math.max(0, diagnostics.lastIndexOf(0x0a)));
+          stderr = decode(diagnostics);
+          stderrTruncated = false;
+        } catch {
+          fail(new ModelError("cli_failed"), "The command output could not be decoded.");
+          return;
+        }
+      }
       try { ctx.observer?.response(stdout); }
       catch { fail(new ModelError("usage_record_failed")); return; }
       if (failure) {
