@@ -148,9 +148,9 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
         {visibleChapters.map(({ title, start, end }, index) => {
           const left = Math.max(0, (start - from) / span);
           const next = visibleChapters[index + 1]?.start ?? to;
-          return <button key={index} title={title}
+          return <button key={index} title={title} aria-label={title}
             style={{ left: `${left * 100}%`, width: `${Math.max(0, Math.min(1 - left, (Math.min(next, end) - Math.max(start, from)) / span)) * 100}%` }}
-            onClick={() => setBrush([start, Math.max(start + 1, end)])}>{title}</button>;
+            onClick={() => setBrush([start, Math.max(start + 1, end)])}><span>{title}</span></button>;
         })}
       </div>}
       <div className="lane-labels">

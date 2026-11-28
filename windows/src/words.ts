@@ -62,6 +62,8 @@ export function words(lang: Lang) {
     zoomOut: text("缩小时间轴", "Zoom out on timeline"),
     panEarlier: text("向前平移", "Pan earlier"),
     panLater: text("向后平移", "Pan later"),
+    readRecord: text("在阅读栏打开", "Open in reading column"),
+    returnToDetails: text("回到详情栏", "Return to details pane"),
     closeDetails: text("关闭详情", "Close details"),
     deleteRecord: text("删除这条原始记录？", "Delete this original record?"),
     more: text("更多", "More"),

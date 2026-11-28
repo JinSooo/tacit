@@ -415,8 +415,13 @@ textarea { width: 100%; resize: vertical; }
 .lane-plot { display: grid; grid-template-columns: minmax(88px, 120px) minmax(0, 1fr); align-items: start; gap: 4px 8px; }
 .lane-chapters { grid-column: 2; height: 24px; position: relative; overflow: hidden; }
 .lane-chapters button {
-  position: absolute; top: 0; text-align: left; overflow: hidden; white-space: nowrap;
-  text-overflow: ellipsis; font-size: var(--caption); color: var(--accent); padding: 2px 4px;
+  position: absolute; top: 0; height: 22px; text-align: left; overflow: hidden; white-space: nowrap;
+  container-type: inline-size; font-size: var(--caption); color: var(--accent); padding: 0;
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.lane-chapters span { display: block; padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; }
+@container (width < 42px) {
+  .lane-chapters span { visibility: hidden; }
 }
 .lane-labels { grid-column: 1; display: grid; }
 .lane-labels button { height: 24px; text-align: left; padding-inline: 4px; color: var(--muted); font-size: var(--caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -442,7 +447,11 @@ textarea { width: 100%; resize: vertical; }
 }
 .inspector-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
 .inspector-heading h2 { font: var(--title)/1.35 var(--serif); padding-top: 4px; }
-.inspector-heading button { margin-left: auto; flex: none; }
+.inspector-controls { margin-inline-start: auto; flex: none; display: flex; }
+.reading-record .history-inspector {
+  position: static; width: min(100%, 800px); margin: 0 auto; padding-inline: 0;
+  border: 0; max-height: none; overflow: visible;
+}
 .inspector-meta { display: flex; align-items: center; gap: 8px; font-size: var(--caption); margin: 8px 0; }
 .history-inspector h3 { font-size: var(--body); margin: 12px 0 4px; }
 .history-inspector dl, .history-inspector dd { margin: 0; min-width: 0; }
@@ -452,7 +461,11 @@ textarea { width: 100%; resize: vertical; }
 @media (max-width: 970px) {
   .lane-ticks span:nth-child(even) { display: none; }
 }
-@media (max-width: 780px) {
+@media (max-width: 900px) {
+  .lane-plot { grid-template-columns: minmax(64px, 80px) minmax(0, 1fr); }
+  .lane-ticks span:nth-child(3) { display: none; }
+}
+@media (max-width: 680px) {
   .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr); }
   .history-inspector { position: relative; top: auto; grid-row: 1; border-left: 0; border-bottom: 1px solid var(--line); padding-inline: 0; }
 }
