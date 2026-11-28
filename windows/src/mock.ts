@@ -372,6 +372,9 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "catch_up_today":
     case "app_icon": return null;
     case "update_notice": return scenario === "update" ? { version: "0.1.1" } : null;
+    case "skip_update":
+    case "install_update": return undefined;
+    case "check_update": return { configured: true, currentVersion: "0.1.0", available: scenario === "update", version: scenario === "update" ? "0.1.1" : null };
     case "hub_request": return structuredClone(request(args));
     default: throw new Error("Unknown browser fixture command");
   }

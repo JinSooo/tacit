@@ -1,0 +1,153 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { formatLatest } from "./latest-json.ts";
+import { BUN_WINDOWS, fetchBunWindows, stageRuntime, WINDOWS_PREBUILD } from "./stage-runtime.ts";
+import {
+  buildUpdateManifest, checkVersions, installerName, installerUrl, PLATFORM_KEY, parseReleaseArgs, releasePage,
+  tauriBuildArgs, tauriInstallerName, windowsTag,
+} from "./windows-release.ts";
+
+const root = join(import.meta.dir, "..");
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+const tauriConf = JSON.parse(read("windows/src-tauri/tauri.conf.json"));
+
+test("随包 Bun 的版本、下载地址和校验值写死", () => {
+  expect(BUN_WINDOWS.version).toBe("1.4.5");
+  expect(BUN_WINDOWS.url).toBe("https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip");
+  expect(BUN_WINDOWS.sha256).toBe("815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30");
+  expect(WINDOWS_PREBUILD).toBe("win32-x64.node");
+});
+
+test("Bun 压缩包与固定校验值不符时拒绝使用", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tacit-bunzip-"));
+  try {
+    const fake = join(dir, "fake.zip");
+    writeFileSync(fake, "not bun");
+    await expect(fetchBunWindows(join(dir, "cache"), fake)).rejects.toThrow("sha256");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Windows 运行目录只保留 win32-x64 的 SQLite 原生模块", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tacit-stage-"));
+  try {
+    const src = join(dir, "src");
+    for (const part of ["hub/src", "packages/record", "schema", "plugins", "web/dist"]) {
+      mkdirSync(join(src, part), { recursive: true });
+      writeFileSync(join(src, part, "file.txt"), part);
+    }
+    writeFileSync(join(src, "bun.lock"), "");
+    writeFileSync(join(src, "package.json"), JSON.stringify({ dependencies: { "better-sqlite3-multiple-ciphers": "1" } }));
+    const pkg = join(src, "node_modules/better-sqlite3-multiple-ciphers");
+    mkdirSync(join(pkg, "prebuilds"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "better-sqlite3-multiple-ciphers" }));
+    for (const name of ["win32-x64.node", "win32-arm64.node", "darwin-arm64.node"]) writeFileSync(join(pkg, "prebuilds", name), name);
+    const dest = join(dir, "runtime");
+    stageRuntime(src, dest, { prebuild: WINDOWS_PREBUILD });
+    expect(readdirSync(join(dest, "node_modules/better-sqlite3-multiple-ciphers/prebuilds"))).toEqual(["win32-x64.node"]);
+    expect(existsSync(join(dest, "hub/src/file.txt"))).toBe(true);
+    expect(existsSync(join(dest, "web/dist/file.txt"))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("发版名字：tag、安装包、Release 地址", () => {
+  expect(windowsTag("0.1.0")).toBe("windows-v0.1.0");
+  expect(installerName("0.1.0")).toBe("Tacit-0.1.0-setup.exe");
+  expect(installerName("0.1.0", true)).toBe("Tacit-0.1.0-e2e-setup.exe");
+  expect(tauriInstallerName("0.1.0")).toBe("Tacit_0.1.0_x64-setup.exe");
+  expect(releasePage("0.1.0")).toBe("https://github.com/JinSooo/tacit/releases/tag/windows-v0.1.0");
+  expect(installerUrl("0.1.0")).toBe("https://github.com/JinSooo/tacit/releases/download/windows-v0.1.0/Tacit-0.1.0-setup.exe");
+});
+
+test("更新清单是 Tauri 静态格式，指向 Release 里的安装包", () => {
+  const manifest = buildUpdateManifest({ version: "0.1.0", signature: "c2ln\n", pubDate: "2026-11-29T00:00:00.000Z" });
+  expect(PLATFORM_KEY).toBe("windows-x86_64");
+  expect(manifest).toEqual({
+    version: "0.1.0", notes: "", pub_date: "2026-11-29T00:00:00.000Z",
+    platforms: { "windows-x86_64": { signature: "c2ln", url: "https://github.com/JinSooo/tacit/releases/download/windows-v0.1.0/Tacit-0.1.0-setup.exe" } },
+  });
+});
+
+test("发版前核对三处版本号", () => {
+  const sources = { tauriConf: read("windows/src-tauri/tauri.conf.json"), packageJson: read("windows/package.json"), cargoToml: read("windows/src-tauri/Cargo.toml") };
+  const version = tauriConf.version as string;
+  expect(checkVersions(version, sources)).toEqual([]);
+  expect(checkVersions("9.9.9", sources)).toHaveLength(3);
+  expect(checkVersions("v1", sources).length).toBeGreaterThan(0);
+  expect(checkVersions(version, { ...sources, packageJson: '{"version":"0.0.1"}' })).toEqual(["windows/package.json 的版本是 0.0.1，不是 " + version]);
+});
+
+test("发版命令行：正式构建绝不带测试更新源", () => {
+  expect(parseReleaseArgs(["0.1.0", "key"])).toEqual({ version: "0.1.0", key: "key", bunZip: undefined, e2e: false });
+  expect(parseReleaseArgs(["0.1.0", "key", "--bun-zip", "b.zip", "--e2e"])).toEqual({ version: "0.1.0", key: "key", bunZip: "b.zip", e2e: true });
+  expect(() => parseReleaseArgs(["0.1.0"])).toThrow("用法");
+  expect(() => parseReleaseArgs(["0.1.0", "key", "--features"])).toThrow("不认识");
+  expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("feature");
+  expect(tauriBuildArgs({ e2e: true })).toContain("test-update-base");
+  expect(read("windows/src-tauri/Cargo.toml")).toMatch(/\[features\]\n(?:#.*\n)*test-update-base = \[\]\n/);
+  expect(read("windows/src-tauri/Cargo.toml")).not.toMatch(/^default\s*=/m);
+});
+
+test("更新源只在测试构建里能改，发行版固定线上地址", () => {
+  const rust = read("windows/src-tauri/src/updater.rs");
+  // 读 TACIT_UPDATE_BASE 的那一处必须被 test-update-base 特性包着，别处不许读它。
+  const gated = /#\[cfg\(feature = "test-update-base"\)\]\s*if let Ok\(value\) = std::env::var\("TACIT_UPDATE_BASE"\)/.test(rust);
+  expect(gated).toBe(true);
+  expect(rust.match(/std::env::var\("TACIT_UPDATE_BASE"\)/g)).toHaveLength(1);
+  const base = /pub const UPDATE_BASE: &str = "([^"]+)"/.exec(rust)![1];
+  expect(base).toBe("https://tacit.jinso.top");
+  expect(tauriConf.plugins.updater.endpoints).toEqual([`${base}/windows-update.json`]);
+  expect(rust).toContain('const LATEST_PATH: &str = "/latest.json"');
+});
+
+test("更新公钥已写进配置，安装包按当前用户装、不要求管理员", () => {
+  const key = Buffer.from(tauriConf.plugins.updater.pubkey, "base64").toString();
+  expect(key).toStartWith("untrusted comment: minisign public key");
+  expect(tauriConf.plugins.updater.windows.installMode).toBe("passive");
+  const release = JSON.parse(read("windows/src-tauri/windows/release.conf.json")).bundle;
+  expect(release.targets).toEqual(["nsis"]);
+  expect(release.createUpdaterArtifacts).toBe(true);
+  expect(release.windows.nsis.installMode).toBe("currentUser");
+  expect(release.resources).toEqual({ "../../dist/windows/stage/runtime": "runtime" });
+});
+
+test("安装和卸载只结束安装目录里的 Tacit 与 bun，不碰数据目录", () => {
+  const hooks = read("windows/src-tauri/windows/hooks.nsh");
+  expect(hooks).toContain("$INSTDIR");
+  expect(hooks).toMatch(/NSIS_HOOK_PREINSTALL[\s\S]*TacitStopProcesses/);
+  expect(hooks).toMatch(/NSIS_HOOK_PREUNINSTALL[\s\S]*TacitStopProcesses/);
+  expect(hooks).not.toContain("record-anything");
+  expect(hooks).not.toMatch(/LOCALAPPDATA|APPDATA/);
+  expect(hooks).not.toContain("/IM");
+});
+
+test("官网 latest.json 的 windows 条目与更新清单一致，且不比正在发的版本新", () => {
+  const latest = JSON.parse(read("site/src/latest.json")).windows as { version: string; url: string };
+  expect(Bun.semver.order(latest.version, tauriConf.version)).toBeLessThanOrEqual(0);
+  expect(latest.url).toBe(releasePage(latest.version));
+  const manifestPath = join(root, "site/src/windows-update.json");
+  if (existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(manifest.version).toBe(latest.version);
+    expect(manifest.platforms[PLATFORM_KEY].url).toBe(installerUrl(latest.version));
+    expect(manifest.platforms[PLATFORM_KEY].signature.length).toBeGreaterThan(0);
+  } else {
+    // 还没发过 Windows 版：占位条目 0.0.0，更新器没有清单可读。
+    expect(latest.version).toBe("0.0.0");
+  }
+});
+
+test("latest.json 改一个平台的条目时，其余平台原样保留", () => {
+  const current = read("site/src/latest.json");
+  expect(formatLatest(JSON.parse(current))).toBe(current);
+  const parsed = JSON.parse(current);
+  parsed.windows = { version: "0.1.0", url: releasePage("0.1.0") };
+  const next = JSON.parse(formatLatest(parsed));
+  expect(next.mac).toEqual(JSON.parse(current).mac);
+  expect(next.android).toEqual(JSON.parse(current).android);
+  expect(next.windows.version).toBe("0.1.0");
+  // Mac 发版脚本改 mac 条目后也不能丢掉 windows。
+  const afterMac = JSON.parse(formatLatest({ ...JSON.parse(current), mac: { version: "9.9.9", url: "u" } }));
+  expect(afterMac.windows).toEqual(JSON.parse(current).windows);
+});

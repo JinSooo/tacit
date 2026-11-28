@@ -1307,6 +1307,8 @@ export function build(): BuildResult {
   cpSync(join(src, "assets"), join(dist, "assets"), { recursive: true });
   // Mac 应用每天读一次 latest.json 判断有没有新版本（collector UpdateManifest），点“更新”后 Sparkle 读 appcast.xml 下载安装。
   cpSync(join(src, "latest.json"), join(dist, "latest.json"));
+  // Windows 应用内更新读它（Tauri 更新器），首个 Windows 版本发布前还没有。
+  if (existsSync(join(src, "windows-update.json"))) cpSync(join(src, "windows-update.json"), join(dist, "windows-update.json"));
   writeFileSync(join(dist, "appcast.xml"), renderAppcast(appcast, versions));
 
   for (const [pagePath, html] of builtPages) {

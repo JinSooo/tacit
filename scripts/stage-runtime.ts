@@ -1,11 +1,25 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const SQLITE_PKG = "better-sqlite3-multiple-ciphers";
 const SQLITE_SKIP = new Set(["deps", "src", "binding.gyp"]);
 
-/** 安装快照仅含运行所需代码、契约、网页和生产依赖，不保留指向工作区的链接。 */
-export function stageRuntime(source: string, destination: string) {
+/** Windows 安装包里随附的 Bun：版本和校验值写死，下载后不符就拒绝使用。 */
+export const BUN_WINDOWS = {
+  version: "1.4.5",
+  asset: "bun-windows-x64.zip",
+  url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip",
+  sha256: "815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30",
+} as const;
+export const WINDOWS_PREBUILD = "win32-x64.node";
+
+export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+/** 安装快照仅含运行所需代码、契约、网页和生产依赖，不保留指向工作区的链接。
+ * `prebuild` 指定要保留的 SQLite 原生模块，默认是当前平台；为别的平台暂存时显式传入。 */
+export function stageRuntime(source: string, destination: string, options: { prebuild?: string } = {}) {
   source = resolve(source); destination = resolve(destination);
   if (existsSync(destination)) throw new Error("运行目录必须是新的暂存目录");
   mkdirSync(destination, { recursive: true });
@@ -27,7 +41,7 @@ export function stageRuntime(source: string, destination: string) {
     copied.add(target);
     let keepPrebuild: string | null = null;
     if (name === SQLITE_PKG) {
-      keepPrebuild = `${process.platform}-${process.arch}.node`;
+      keepPrebuild = options.prebuild ?? `${process.platform}-${process.arch}.node`;
       const prebuildPath = join(found, "prebuilds", keepPrebuild);
       if (!existsSync(prebuildPath) || !statSync(prebuildPath).isFile()) {
         throw new Error(`缺少当前平台的 SQLite 原生模块：${SQLITE_PKG}/prebuilds/${keepPrebuild}`);
@@ -50,6 +64,40 @@ export function stageRuntime(source: string, destination: string) {
   };
   const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
   for (const name of Object.keys(manifest.dependencies)) copyDependency(name, source, destination);
+}
+/** 取 Bun 的 Windows 压缩包：先看 `zip` 或缓存里有没有符合校验值的，没有才下载；任何来源都必须校验通过。 */
+export async function fetchBunWindows(cacheDir: string, zip?: string): Promise<Uint8Array> {
+  const cached = join(cacheDir, `bun-${BUN_WINDOWS.version}-${BUN_WINDOWS.asset}`);
+  for (const path of [zip, cached]) {
+    if (path && existsSync(path)) {
+      const bytes = readFileSync(path);
+      if (sha256Hex(bytes) === BUN_WINDOWS.sha256) return bytes;
+      if (path === zip) throw new Error(`${path} 的 sha256 与固定的 Bun ${BUN_WINDOWS.version} 不符`);
+    }
+  }
+  const response = await fetch(BUN_WINDOWS.url, { redirect: "follow" });
+  if (!response.ok) throw new Error(`下载 Bun ${BUN_WINDOWS.version} 失败（HTTP ${response.status}）`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (sha256Hex(bytes) !== BUN_WINDOWS.sha256) throw new Error(`下载的 Bun 与固定的 sha256 不符，已丢弃`);
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cached, bytes);
+  return bytes;
+}
+
+/** Windows 运行目录：后台快照加 `bun.exe`（Tacit.exe 按 <exe 目录>\runtime\ 找它们）。 */
+export async function stageWindowsRuntime(source: string, destination: string, options: { cacheDir: string; bunZip?: string }) {
+  const zip = await fetchBunWindows(options.cacheDir, options.bunZip);
+  stageRuntime(source, destination, { prebuild: WINDOWS_PREBUILD });
+  const work = mkdtempSync(join(tmpdir(), "tacit-bun-"));
+  try {
+    writeFileSync(join(work, "bun.zip"), zip);
+    // Windows 10 起自带的 tar（bsdtar）能解 zip。
+    const extracted = Bun.spawnSync(["tar", "-xf", "bun.zip", "-C", "."], { cwd: work });
+    if (extracted.exitCode !== 0) throw new Error(`解压 Bun 失败：${extracted.stderr.toString()}`);
+    cpSync(join(work, "bun-windows-x64", "bun.exe"), join(resolve(destination), "bun.exe"));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 }
 if (import.meta.main) {
   if (process.argv.length !== 4) throw new Error("用法：stage-runtime <源码目录> <新运行目录>");

@@ -63,7 +63,10 @@ export const api = {
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
   backendStatus: () => hubRequest<BackendStatus>("/v1/status"),
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
-  updateNotice: () => native ? Promise.resolve(null) : command<{ version: string } | null>("update_notice"),
+  updateNotice: () => command<{ version: string } | null>("update_notice"),
+  skipUpdate: () => command<void>("skip_update"),
+  installUpdate: () => command<void>("install_update"),
+  checkUpdate: () => command<{ configured: boolean; currentVersion: string; available: boolean; version: string | null }>("check_update"),
   agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
   timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
