@@ -1,4 +1,4 @@
-use crate::record::Record;
+use crate::record::{clamp_title, Record, MAX_TITLE_CHARS};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use fancy_regex::{Captures, Regex};
@@ -387,7 +387,9 @@ pub fn redact_record(input: &Record) -> Record {
         clean
     }
 
-    record.title = redact_main(&record.title, clip_password.as_deref(), &mut count);
+    let redacted_title = redact_main(&record.title, clip_password.as_deref(), &mut count);
+    record.title = clamp_title(&redacted_title, MAX_TITLE_CHARS);
+    debug_assert!(record.title.chars().count() <= MAX_TITLE_CHARS);
     record.body = redact_main(&record.body, clip_password.as_deref(), &mut count);
 
     if let Some(ctx) = &mut record.context {
@@ -539,5 +541,58 @@ mod tests {
             serde_json::Value::String("[已脱敏:GitHub]".to_string())
         );
         assert_eq!(rec.body, fake);
+    }
+
+    #[test]
+    fn redacts_long_title_before_clamping_to_200_chars() {
+        // Case 1: 199-char title containing a short password whose replacement expands length > 200.
+        let prefix = "文".repeat(185);
+        let expanding_title = format!("{prefix} password=1234");
+        assert!(expanding_title.chars().count() <= MAX_TITLE_CHARS);
+        let rec1 = Record::new(
+            "win-test0001".to_string(),
+            "windows.screen".to_string(),
+            "span".to_string(),
+            1_794_000_000_000,
+            Some(1_794_000_020_000),
+            None,
+            expanding_title,
+            String::new(),
+            Capture {
+                method: "api".to_string(),
+                confidence: None,
+            },
+        );
+        let clean1 = redact_record(&rec1);
+        assert!(
+            clean1.title.chars().count() <= MAX_TITLE_CHARS,
+            "redacted title exceeded 200 chars: {}",
+            clean1.title.chars().count()
+        );
+        assert!(!clean1.title.contains("1234"));
+        assert_eq!(clean1.sensitivity, "redacted");
+        assert_eq!(clean1.redactions, Some(1));
+
+        // Case 2: >200-char title with a secret starting near char 195 must be redacted before clamping.
+        let secret = format!("ghp_{}", "xY9".repeat(12));
+        let long_title = format!("{} {secret}", "文".repeat(192));
+        let rec2 = Record::new(
+            "win-test0001".to_string(),
+            "windows.screen".to_string(),
+            "span".to_string(),
+            1_794_000_000_000,
+            Some(1_794_000_020_000),
+            None,
+            long_title,
+            String::new(),
+            Capture {
+                method: "api".to_string(),
+                confidence: None,
+            },
+        );
+        let clean2 = redact_record(&rec2);
+        assert!(clean2.title.chars().count() <= MAX_TITLE_CHARS);
+        assert!(!clean2.title.contains("ghp_"));
+        assert_eq!(clean2.redactions, Some(1));
     }
 }

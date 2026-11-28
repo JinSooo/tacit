@@ -67,6 +67,8 @@ pub struct Record {
     pub corrects: Option<String>,
 }
 
+pub const MAX_TITLE_CHARS: usize = 200;
+
 impl Record {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -80,6 +82,11 @@ impl Record {
         body: String,
         capture: Capture,
     ) -> Self {
+        let normalized_title = if title.trim().is_empty() {
+            "（无标题）".to_string()
+        } else {
+            title
+        };
         Self {
             id: make_ulid(start_ms),
             schema: 1,
@@ -91,7 +98,7 @@ impl Record {
             t_start: format_local_iso(start_ms),
             t_end: end_ms.map(format_local_iso),
             context,
-            title: clamp_title(&title, 200),
+            title: normalized_title,
             body,
             media: None,
             capture,
@@ -220,19 +227,26 @@ pub fn capture_prefix(text: &str, limit: usize, suffix: &str) -> String {
     format!("{prefix}{suffix}")
 }
 
-/// Collapse whitespace to single spaces and clamp to `max_chars` characters.
+/// Collapse whitespace to single spaces and clamp to `max_chars` Unicode scalar values.
 pub fn clamp_title(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let val = if collapsed.is_empty() {
         "（无标题）".to_string()
     } else {
         collapsed
     };
-    if val.chars().count() <= max_chars {
+    let mut clamped = if val.chars().count() <= max_chars {
         val
     } else {
         capture_prefix(&val, max_chars.saturating_sub(1), "…")
+    };
+    if clamped.chars().count() > max_chars {
+        clamped = clamped.chars().take(max_chars).collect();
     }
+    clamped
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use crate::config::{current_port, read_token};
+use crate::config::read_token;
 use crate::AppState;
 use chrono::{DateTime, Local, Utc};
 use reqwest::{Client, Method};
@@ -30,6 +30,12 @@ fn valid_path(path: &str) -> bool {
     })
 }
 
+/// The only port the window bridge may use: the one the managed backend announced and
+/// identified as this data directory's backend. `None` means no request leaves the process.
+fn ready_target(ready_port: Option<u16>) -> Result<u16, &'static str> {
+    ready_port.ok_or("background_unavailable")
+}
+
 async fn request(
     state: &AppState,
     method: Method,
@@ -53,7 +59,9 @@ async fn request(
         .as_ref()
         .map_err(|_| "background_unavailable")?;
     let directory = &state.paths.data_dir;
-    let port = current_port(directory);
+    // Only talk to the backend this app launched and identified (see `verify_hub_identity`):
+    // another local service on the same port must never see the admin token.
+    let port = ready_target(state.hub.ready_port())?;
     let token = read_token(directory).ok_or("background_unavailable")?;
     let mut outgoing = client
         .request(method, format!("http://127.0.0.1:{port}{path}"))
@@ -166,9 +174,9 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
                 SW_SHOWNORMAL,
             )
         };
-        return (result as isize > 32)
+        (result as isize > 32)
             .then_some(())
-            .ok_or_else(|| "cannot_open_logs".into());
+            .ok_or_else(|| "cannot_open_logs".into())
     }
 
     #[cfg(not(windows))]
@@ -180,7 +188,13 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-    use super::valid_path;
+    use super::{ready_target, valid_path};
+
+    #[test]
+    fn bridge_refuses_to_send_until_backend_is_identified() {
+        assert_eq!(ready_target(None), Err("background_unavailable"));
+        assert_eq!(ready_target(Some(47823)), Ok(47823));
+    }
 
     #[test]
     fn bridge_stays_below_versioned_api_root() {

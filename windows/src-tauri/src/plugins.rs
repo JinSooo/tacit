@@ -1,5 +1,5 @@
-use crate::config::{current_port, read_device_id, AppPaths, CollectorSettings};
-use crate::hub_supervisor::{configure_no_window, kill_process_tree};
+use crate::config::{read_device_id, AppPaths, CollectorSettings};
+use crate::hub_supervisor::{configure_no_window, terminate_child_tree, wait_for_shutdown};
 use crate::locale::Lang;
 use crate::record::format_local_iso;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, RwLock};
 
@@ -48,6 +49,12 @@ pub struct PluginRunStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PluginExecOutcome {
+    Cancelled,
+    Finished(Option<PluginSummary>, Option<String>),
+}
+
 pub fn parse_plugin_summary(stdout: &str) -> Option<PluginSummary> {
     let last_line = stdout
         .lines()
@@ -86,23 +93,45 @@ pub fn plugin_failure_message(failure: Option<&str>, lang: Lang) -> String {
 pub struct PluginRunner {
     paths: AppPaths,
     lang: Lang,
+    paused: Arc<AtomicBool>,
+    settings: Arc<RwLock<CollectorSettings>>,
+    ready_port: watch::Receiver<Option<u16>>,
+    shutdown: watch::Receiver<bool>,
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
     locks: HashMap<String, Arc<Mutex<()>>>,
+    cancel_txs: HashMap<String, watch::Sender<u64>>,
+    manual_tasks: std::sync::Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl PluginRunner {
-    pub fn new(paths: AppPaths, lang: Lang) -> Self {
+    pub fn new(
+        paths: AppPaths,
+        lang: Lang,
+        paused: Arc<AtomicBool>,
+        settings: Arc<RwLock<CollectorSettings>>,
+        ready_port: watch::Receiver<Option<u16>>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
         let mut statuses = HashMap::new();
         let mut locks = HashMap::new();
+        let mut cancel_txs = HashMap::new();
         for name in BUILTIN_PLUGINS {
             statuses.insert(name.to_string(), PluginRunStatus::default());
             locks.insert(name.to_string(), Arc::new(Mutex::new(())));
+            let (tx, _) = watch::channel(0u64);
+            cancel_txs.insert(name.to_string(), tx);
         }
         Self {
             paths,
             lang,
+            paused,
+            settings,
+            ready_port,
+            shutdown,
             statuses: Arc::new(RwLock::new(statuses)),
             locks,
+            cancel_txs,
+            manual_tasks: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -115,11 +144,54 @@ impl PluginRunner {
             .unwrap_or_default()
     }
 
+    /// Immediately terminate a running plugin process tree (e.g. when its source is disabled).
+    pub fn cancel_plugin(&self, name: &str) {
+        if let Some(tx) = self.cancel_txs.get(name) {
+            tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
+    }
+
+    /// Immediately terminate all running plugin process trees (e.g. on pause or shutdown).
+    pub fn cancel_all(&self) {
+        for tx in self.cancel_txs.values() {
+            tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
+    }
+
+    async fn is_source_enabled(&self, name: &str) -> bool {
+        let cfg = self.settings.read().await;
+        match name {
+            "agent-sessions" => cfg.agent_sessions,
+            "browser" => cfg.browser,
+            _ => false,
+        }
+    }
+
+    async fn can_start_on_port(&self, name: &str) -> Option<u16> {
+        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
+        if !self.is_source_enabled(name).await {
+            return None;
+        }
+        *self.ready_port.borrow()
+    }
+
     pub async fn run_one(&self, name: &str, on_change: &Arc<dyn Fn() + Send + Sync>) {
         let Some(lock) = self.locks.get(name) else {
             return;
         };
         let Ok(_guard) = lock.try_lock() else {
+            return;
+        };
+        let Some(cancel_tx) = self.cancel_txs.get(name) else {
+            return;
+        };
+        // Subscribe BEFORE checking paused/enabled/shutdown so no concurrent cancel can be missed.
+        let mut cancel_rx = cancel_tx.subscribe();
+        let mut shutdown_rx = self.shutdown.clone();
+
+        let Some(port) = self.can_start_on_port(name).await else {
             return;
         };
 
@@ -131,34 +203,46 @@ impl PluginRunner {
         }
         on_change();
 
-        let (summary, error) = self.exec_plugin(name).await;
-        let finished_at = format_local_iso(chrono::Utc::now().timestamp_millis());
+        let outcome = self
+            .exec_plugin(name, port, &mut cancel_rx, &mut shutdown_rx)
+            .await;
 
-        {
-            let mut map = self.statuses.write().await;
-            let entry = map.entry(name.to_string()).or_default();
-            entry.running = false;
-            entry.last_run_at = Some(finished_at);
-            entry.summary = summary;
-            entry.error = error;
+        match outcome {
+            PluginExecOutcome::Cancelled => {
+                let mut map = self.statuses.write().await;
+                let entry = map.entry(name.to_string()).or_default();
+                entry.running = false;
+            }
+            PluginExecOutcome::Finished(summary, error) => {
+                let finished_at = format_local_iso(chrono::Utc::now().timestamp_millis());
+                let mut map = self.statuses.write().await;
+                let entry = map.entry(name.to_string()).or_default();
+                entry.running = false;
+                entry.last_run_at = Some(finished_at);
+                entry.summary = summary;
+                entry.error = error;
+            }
         }
         on_change();
     }
 
-    pub async fn sync_enabled(
-        self: &Arc<Self>,
-        settings: CollectorSettings,
-        on_change: Arc<dyn Fn() + Send + Sync>,
-    ) {
+    pub async fn sync_enabled(self: &Arc<Self>, on_change: Arc<dyn Fn() + Send + Sync>) {
+        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.ready_port.borrow().is_none() {
+            return;
+        }
+        let cfg = self.settings.read().await.clone();
         let mut handles = Vec::new();
-        if settings.agent_sessions {
+        if cfg.agent_sessions {
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
             handles.push(tokio::spawn(async move {
                 runner.run_one("agent-sessions", &cb).await;
             }));
         }
-        if settings.browser {
+        if cfg.browser {
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
             handles.push(tokio::spawn(async move {
@@ -170,21 +254,49 @@ impl PluginRunner {
         }
     }
 
+    /// Manual sync entry point (tray menu & UI button). Respects pause, source toggles,
+    /// Hub readiness, and tracks spawned tasks so quit can cancel and wait for them cleanly.
+    pub fn trigger_manual_sync(self: &Arc<Self>, on_change: Arc<dyn Fn() + Send + Sync>) {
+        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.ready_port.borrow().is_none() {
+            return;
+        }
+        let runner = Arc::clone(self);
+        let handle = tauri::async_runtime::spawn(async move {
+            runner.sync_enabled(on_change).await;
+        });
+        if let Ok(mut guard) = self.manual_tasks.lock() {
+            guard.retain(|h| !h.inner().is_finished());
+            guard.push(handle);
+        }
+    }
+
+    /// Cancel all active plugins and wait for any manual sync tasks to exit.
+    pub async fn stop_all_and_wait(&self) {
+        self.cancel_all();
+        let tasks: Vec<_> = self
+            .manual_tasks
+            .lock()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+
     pub fn spawn_scheduler(
         self: Arc<Self>,
-        paused: Arc<AtomicBool>,
-        settings: Arc<RwLock<CollectorSettings>>,
-        mut shutdown: watch::Receiver<bool>,
         on_change: Arc<dyn Fn() + Send + Sync>,
     ) -> tauri::async_runtime::JoinHandle<()> {
         tauri::async_runtime::spawn(async move {
+            let mut shutdown = self.shutdown.clone();
             // Brief initial delay so Hub can finish starting before the first scheduled run.
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(15)) => {}
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        return;
-                    }
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    return;
                 }
             }
 
@@ -192,36 +304,43 @@ impl PluginRunner {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             loop {
+                if *shutdown.borrow() {
+                    break;
+                }
                 tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut shutdown) => {
+                        self.cancel_all();
+                        break;
+                    }
                     _ = ticker.tick() => {
-                        if paused.load(Ordering::Relaxed) {
+                        if self.paused.load(Ordering::SeqCst) || *shutdown.borrow() {
                             continue;
                         }
-                        let cfg = settings.read().await.clone();
-                        self.sync_enabled(cfg, Arc::clone(&on_change)).await;
-                    }
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() {
-                            break;
-                        }
+                        self.sync_enabled(Arc::clone(&on_change)).await;
                     }
                 }
             }
         })
     }
 
-    async fn exec_plugin(&self, name: &str) -> (Option<PluginSummary>, Option<String>) {
+    async fn exec_plugin(
+        &self,
+        name: &str,
+        port: u16,
+        cancel_rx: &mut watch::Receiver<u64>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> PluginExecOutcome {
         let bun = &self.paths.bun_exe;
         let cli = self.paths.hub_cli();
         let entry = self.paths.plugin_entry(name);
         if !bun.exists() || !cli.exists() || !entry.exists() {
-            return (
+            return PluginExecOutcome::Finished(
                 None,
                 Some(plugin_failure_message(Some("missing_file"), self.lang)),
             );
         }
 
-        let port = current_port(&self.paths.data_dir);
         let hub_url = format!("http://127.0.0.1:{port}");
 
         let mut cmd = Command::new(bun);
@@ -242,10 +361,33 @@ impl PluginRunner {
             .stderr(Stdio::piped());
         configure_no_window(&mut cmd);
 
-        let child = match cmd.spawn() {
+        self.exec_plugin_command(
+            cmd,
+            Duration::from_secs(PLUGIN_TIMEOUT_SECS),
+            cancel_rx,
+            shutdown_rx,
+        )
+        .await
+    }
+
+    pub(crate) async fn exec_plugin_command(
+        &self,
+        mut cmd: Command,
+        timeout: Duration,
+        cancel_rx: &mut watch::Receiver<u64>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> PluginExecOutcome {
+        if *shutdown_rx.borrow()
+            || self.paused.load(Ordering::SeqCst)
+            || cancel_rx.has_changed().unwrap_or(false)
+        {
+            return PluginExecOutcome::Cancelled;
+        }
+
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(_) => {
-                return (
+                return PluginExecOutcome::Finished(
                     None,
                     Some(plugin_failure_message(Some("missing_file"), self.lang)),
                 );
@@ -253,44 +395,80 @@ impl PluginRunner {
         };
         let pid = child.id();
 
-        let output = match tokio::time::timeout(
-            Duration::from_secs(PLUGIN_TIMEOUT_SECS),
-            child.wait_with_output(),
-        )
-        .await
-        {
-            Ok(Ok(out)) => out,
-            Ok(Err(_)) => {
-                return (None, Some(plugin_failure_message(None, self.lang)));
+        let stdout_task = child.stdout.take().map(|mut out| {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = out.read_to_end(&mut buf).await;
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+        let stderr_task = child.stderr.take().map(|mut err| {
+            tokio::spawn(async move {
+                let mut sink = Vec::new();
+                let _ = err.read_to_end(&mut sink).await;
+            })
+        });
+
+        let status = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(shutdown_rx) => {
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Cancelled;
             }
-            Err(_) => {
-                if let Some(pid) = pid {
-                    kill_process_tree(pid);
-                }
-                return (
+            changed = cancel_rx.changed() => {
+                let _ = changed;
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Cancelled;
+            }
+            _ = tokio::time::sleep(timeout) => {
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Finished(
                     None,
                     Some(plugin_failure_message(Some("timeout"), self.lang)),
                 );
             }
+            res = child.wait() => res,
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = match stdout_task {
+            Some(h) => h.await.unwrap_or_default(),
+            None => String::new(),
+        };
+        if let Some(h) = stderr_task {
+            let _ = h.await;
+        }
+
+        let Ok(exit_status) = status else {
+            return PluginExecOutcome::Finished(
+                None,
+                Some(plugin_failure_message(None, self.lang)),
+            );
+        };
+
         let summary = parse_plugin_summary(&stdout);
         let error = match &summary {
             Some(s) if s.failure.is_some() => {
                 Some(plugin_failure_message(s.failure.as_deref(), self.lang))
             }
             Some(s) if s.exit_code != 0 => Some(plugin_failure_message(None, self.lang)),
-            None if !output.status.success() => Some(plugin_failure_message(None, self.lang)),
+            None if !exit_status.success() => Some(plugin_failure_message(None, self.lang)),
             _ => None,
         };
-        (summary, error)
+        PluginExecOutcome::Finished(summary, error)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+    use tempfile::tempdir;
 
     #[test]
     fn parses_last_line_plugin_summary() {
@@ -310,5 +488,203 @@ mod tests {
         assert_eq!(summary.failure.as_deref(), Some("network"));
         let msg = plugin_failure_message(summary.failure.as_deref(), Lang::En);
         assert!(msg.contains("background service"));
+    }
+
+    fn mk_test_runner(
+        dir: &std::path::Path,
+        paused: bool,
+        settings: CollectorSettings,
+        ready_port: Option<u16>,
+    ) -> (
+        Arc<PluginRunner>,
+        Arc<AtomicBool>,
+        watch::Sender<Option<u16>>,
+        watch::Sender<bool>,
+    ) {
+        let paths = AppPaths {
+            data_dir: dir.to_path_buf(),
+            runtime_dir: dir.join("runtime"),
+            bun_exe: dir.join("runtime/bun.exe"),
+        };
+        let paused_flag = Arc::new(AtomicBool::new(paused));
+        let settings_lock = Arc::new(RwLock::new(settings));
+        let (port_tx, port_rx) = watch::channel(ready_port);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let runner = Arc::new(PluginRunner::new(
+            paths,
+            Lang::En,
+            Arc::clone(&paused_flag),
+            settings_lock,
+            port_rx,
+            shutdown_rx,
+        ));
+        (runner, paused_flag, port_tx, shutdown_tx)
+    }
+
+    fn slow_cursor_writer_cmd(cursor_file: &std::path::Path) -> Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("cmd.exe");
+            let script = format!(
+                "ping -n 10 127.0.0.1 >nul & echo committed > \"{}\"",
+                cursor_file.display()
+            );
+            cmd.args(["/C", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            configure_no_window(&mut cmd);
+            cmd
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("sh");
+            let script = format!("sleep 10; echo committed > '{}'", cursor_file.display());
+            cmd.args(["-c", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd
+        }
+    }
+
+    #[tokio::test]
+    async fn paused_disabled_or_unready_hub_prevents_plugin_start() {
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
+        // 1. Paused: even with ready Hub and enabled settings, sync_enabled must not run anything.
+        let (runner, _, _ptx, _stx) =
+            mk_test_runner(dir.path(), true, CollectorSettings::default(), Some(47921));
+        runner.sync_enabled(Arc::clone(&on_change)).await;
+        assert!(runner.status("agent-sessions").await.last_run_at.is_none());
+        assert!(runner.status("browser").await.last_run_at.is_none());
+
+        // 2. Hub not ready: must not spawn plugins against unverified port.
+        let (runner2, _, _ptx2, _stx2) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        runner2.sync_enabled(Arc::clone(&on_change)).await;
+        assert!(runner2.status("agent-sessions").await.last_run_at.is_none());
+        assert!(runner2.status("browser").await.last_run_at.is_none());
+
+        // 3. Disabled source: run_one must skip it.
+        let disabled = CollectorSettings {
+            agent_sessions: false,
+            browser: false,
+            screen: true,
+            autostart_initialized: false,
+        };
+        let (runner3, _, _ptx3, _stx3) =
+            mk_test_runner(dir.path(), false, disabled, Some(47921));
+        runner3.run_one("agent-sessions", &on_change).await;
+        runner3.run_one("browser", &on_change).await;
+        assert!(runner3.status("agent-sessions").await.last_run_at.is_none());
+        assert!(runner3.status("browser").await.last_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn manual_sync_respects_pause_disable_and_hub_readiness() {
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let queued = |runner: &PluginRunner| runner.manual_tasks.lock().unwrap().len();
+
+        // Paused: the tray / button entry must not even queue a task.
+        let (paused, _, _p1, _s1) =
+            mk_test_runner(dir.path(), true, CollectorSettings::default(), Some(47921));
+        paused.trigger_manual_sync(Arc::clone(&on_change));
+        assert_eq!(queued(&paused), 0);
+
+        // Backend not identified yet: nothing may be started against an unverified port.
+        let (unready, _, _p2, _s2) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        unready.trigger_manual_sync(Arc::clone(&on_change));
+        assert_eq!(queued(&unready), 0);
+
+        // Both sources disabled: a manual sync may queue its task but must run no plugin.
+        let off = CollectorSettings {
+            agent_sessions: false,
+            browser: false,
+            ..CollectorSettings::default()
+        };
+        let (disabled, _, _p3, _s3) = mk_test_runner(dir.path(), false, off, Some(47921));
+        disabled.trigger_manual_sync(Arc::clone(&on_change));
+        disabled.stop_all_and_wait().await;
+        assert!(disabled.status("agent-sessions").await.last_run_at.is_none());
+        assert!(disabled.status("browser").await.last_run_at.is_none());
+        assert!(!disabled.status("browser").await.running);
+    }
+
+    #[tokio::test]
+    async fn pause_or_disable_terminates_running_plugin_without_committing_cursor() {
+        let dir = tempdir().unwrap();
+        let cursor_file = dir.path().join("state.json");
+        let (runner, _, _ptx, _stx) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
+        let mut cancel_rx = runner.cancel_txs["agent-sessions"].subscribe();
+        let mut shutdown_rx = runner.shutdown.clone();
+
+        let cmd = slow_cursor_writer_cmd(&cursor_file);
+        let runner_cancel = Arc::clone(&runner);
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            runner_cancel.cancel_plugin("agent-sessions");
+        });
+
+        let start = Instant::now();
+        let outcome = runner
+            .exec_plugin_command(
+                cmd,
+                Duration::from_secs(30),
+                &mut cancel_rx,
+                &mut shutdown_rx,
+            )
+            .await;
+        killer.await.unwrap();
+
+        assert_eq!(outcome, PluginExecOutcome::Cancelled);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "plugin was not terminated promptly: {:?}",
+            start.elapsed()
+        );
+        assert!(
+            !cursor_file.exists(),
+            "terminated plugin must not commit its cursor"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_terminates_running_plugin_promptly() {
+        let dir = tempdir().unwrap();
+        let cursor_file = dir.path().join("state-shutdown.json");
+        let (runner, _, _ptx, shutdown_tx) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
+        let mut cancel_rx = runner.cancel_txs["browser"].subscribe();
+        let mut shutdown_rx = runner.shutdown.clone();
+
+        let cmd = slow_cursor_writer_cmd(&cursor_file);
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let start = Instant::now();
+        let outcome = runner
+            .exec_plugin_command(
+                cmd,
+                Duration::from_secs(30),
+                &mut cancel_rx,
+                &mut shutdown_rx,
+            )
+            .await;
+        stopper.await.unwrap();
+
+        assert_eq!(outcome, PluginExecOutcome::Cancelled);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "plugin did not exit on shutdown: {:?}",
+            start.elapsed()
+        );
+        assert!(!cursor_file.exists());
     }
 }
