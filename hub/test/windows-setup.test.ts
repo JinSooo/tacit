@@ -1,0 +1,85 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_PORT } from "../src/hub-json.ts";
+import { parseWindowsSetupArgs, setupWindows, windowsDistillEnabled, type WindowsSetupOptions } from "../src/setup.ts";
+import { readWindowsDevice } from "../src/windows-device.ts";
+import { verifyDbKey } from "../src/db.ts";
+import { loadConfig } from "../src/config.ts";
+
+let root: string, data: string, options: WindowsSetupOptions;
+const readJSON = (file: string) => JSON.parse(readFileSync(join(data, file), "utf8"));
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "tacit-windows-setup-"));
+  const runtime = join(root, "runtime"), bun = join(root, "bun.exe");
+  data = join(root, "data");
+  for (const dir of [join("hub", "src"), "plugins", "packages", "node_modules"]) mkdirSync(join(runtime, dir), { recursive: true });
+  writeFileSync(join(runtime, "hub", "src", "cli.ts"), "");
+  writeFileSync(bun, "");
+  options = {
+    runtime, bun, version: "0.1.0", platform: "win32", bunVersion: "1.4.5",
+    env: { RA_DATA_DIR: data, RA_PORT: "0" }, home: root,
+    // The platform runner is exercised separately. Here we use the real sealed store and database.
+    runDpapi: (_command, _args, input) => ({ status: 0, stdout: input }),
+    probePort: async port => port,
+    which: command => command === "codex" ? join(root, "codex.exe") : null,
+    relocate: () => [],
+    log: () => {},
+  };
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test("Windows setup parses the launcher contract and rejects incomplete or duplicate flags", () => {
+  const { runtime, bun, version } = options;
+  const args = ["--windows-runtime", runtime, "--bun", bun, "--version", version];
+  expect(parseWindowsSetupArgs([...args, "--install", "--no-distill"])).toEqual({ runtime, bun, version, install: true, noDistill: true });
+  expect(() => parseWindowsSetupArgs(args.slice(0, -1))).toThrow();
+  expect(() => parseWindowsSetupArgs([...args, "--bun", bun])).toThrow();
+});
+
+test("Windows setup rejects old Bun before touching the data directory", async () => {
+  for (const bunVersion of ["1.3.14", "1.4.4", "1.4.5-canary.1"]) {
+    await expect(setupWindows({ ...options, bunVersion })).rejects.toMatchObject({ reason: "bun_too_old" });
+  }
+  expect(existsSync(data)).toBe(false);
+});
+
+test("Windows setup initializes encrypted history, model selection, device and runtime configuration", async () => {
+  const calls: string[][] = [];
+  const run = (overrides: Partial<WindowsSetupOptions> = {}) =>
+    setupWindows({ ...options, relocate(runtime, bun, home) { calls.push([runtime, bun, home]); return []; }, ...overrides });
+  expect(await run({ noDistill: true })).toEqual({ full: true, restarted: false });
+  const config = loadConfig(options.env, undefined, { platform: "win32", runDpapi: options.runDpapi });
+  expect(config.mode).toBe("mac");
+  expect(verifyDbKey(join(data, "history.db"), config.dbKey)).toBe(true);
+  expect(existsSync(join(data, "logs", "setup.log"))).toBe(true);
+  expect(existsSync(join(data, "token"))).toBe(true);
+  expect(existsSync(join(data, "agent-token"))).toBe(true);
+  const device = readWindowsDevice(data);
+  expect(device).toMatch(/^win-[a-z2-7]{8}$/);
+  expect(readJSON("windows-device.json")).toEqual({ device });
+  expect(readJSON("collector.json")).toEqual({ repo: options.runtime, bun: options.bun });
+  expect(readJSON("app-setup.json")).toEqual({ app: options.runtime, version: options.version, distill: false });
+  expect(windowsDistillEnabled(data)).toBe(false);
+  expect(readJSON("models.json").tiers.minute.provider).toBe("codex-cli");
+  expect(calls).toEqual([[options.runtime, options.bun, root]]);
+  writeFileSync(join(data, "collector.json"), JSON.stringify({ ...readJSON("collector.json"), keep: 42 }));
+  writeFileSync(join(data, "models.json"), "{}");
+  expect((await run()).full).toBe(false);
+  expect((await run({ version: "0.2.0", install: true })).full).toBe(true);
+  expect(readJSON("collector.json").keep).toBe(42);
+  expect(readJSON("models.json")).toEqual({});
+  expect(readWindowsDevice(data)).toBe(device);
+  expect(windowsDistillEnabled(data)).toBe(false);
+  expect(calls).toHaveLength(2);
+});
+
+test("Windows setup chooses a fallback for the default port and preserves an occupied fixed port", async () => {
+  const probePort = async (port: number) => port === DEFAULT_PORT ? null : port;
+  await setupWindows({ ...options, env: { RA_DATA_DIR: data, RA_LAN_PORT: "0" }, probePort });
+  expect(readJSON("hub.json").port).toBe(47825);
+  writeFileSync(join(data, "hub.json"), JSON.stringify({ port: DEFAULT_PORT, timezone: "UTC" }));
+  await expect(setupWindows({ ...options, env: { RA_DATA_DIR: data }, probePort, install: true })).rejects.toMatchObject({ reason: "port_in_use" });
+  expect(readJSON("hub.json")).toEqual({ port: DEFAULT_PORT, timezone: "UTC" });
+});

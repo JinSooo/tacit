@@ -79,10 +79,13 @@ function validMigrationBackup(file: string, backup: string, key: string, version
 function ensureMigrationBackup(file: string, key: string, version: number): void {
   const backup = `${file}.migration-v${version}.bak`, temp = `${backup}.tmp`;
   removeFile(temp, { force: true });
-  if (validMigrationBackup(file, backup, key, version)) { chmodSync(backup, 0o600); return; }
+  if (validMigrationBackup(file, backup, key, version)) {
+    if (process.platform !== "win32") chmodSync(backup, 0o600);
+    return;
+  }
   try {
     retryFileOperation(() => copyFileSync(file, temp, constants.COPYFILE_EXCL));
-    chmodSync(temp, 0o600);
+    if (process.platform !== "win32") chmodSync(temp, 0o600);
     const fd = openSync(temp, process.platform === "win32" ? "r+" : "r");
     try { fsyncSync(fd); } finally { closeSync(fd); }
     replaceFile(temp, backup);
@@ -128,7 +131,7 @@ export class HubDB {
     this.db = new Database(file, options);
     let migrating = false;
     try {
-      if (!frozen && file !== ":memory:") chmodSync(file, 0o600);
+      if (process.platform !== "win32" && !frozen && file !== ":memory:") chmodSync(file, 0o600);
       setCipher(this.db, key);
       this.db.pragma("busy_timeout=5000");
       const version = this.db.pragma("user_version", { simple: true }) as number;
