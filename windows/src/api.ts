@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryRecord, Pending, Project, Source, StatusSnapshot } from "./backendTypes";
+import type { AgentState, BackendStatus, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -47,7 +47,17 @@ export const api = {
   logs: () => command<void>("open_logs_folder"),
   icon: (exe: string) => command<string | null>("app_icon", { exe }),
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
+  projectContext: async (id: string) => (
+    await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
+  ).threads,
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
+  task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
+  taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
+  correctFact: (fact: Fact, text: string) => hubRequest<Fact>("/v1/facts", {
+    method: "POST",
+    body: { kind: fact.kind, text, evidence: fact.evidence, supersedes: fact.id, thread_id: fact.thread_id, project_id: fact.project_id },
+  }),
+  detachFact: (id: string) => hubRequest(entry("/v1/facts", id) + "/detach", { method: "POST" }),
   pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
@@ -55,6 +65,12 @@ export const api = {
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
   updateNotice: () => native ? Promise.resolve(null) : command<{ version: string } | null>("update_notice"),
   agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
+  timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
+    hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
+  searchRecords: (q: string, cursor?: string | null) => hubRequest<RecordPage>("/v1/records", {
+    query: { q, limit: "50", ...(cursor ? { cursor } : {}) },
+  }),
+  timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
   day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),
   activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
   latestRecordDay: async (from?: string, to?: string) => {
@@ -80,6 +96,22 @@ export const api = {
     } while (cursor);
     return records;
   },
+  dayRecords: async (day: string, signal: AbortSignal) => {
+    const query = dayRange(day);
+    const records: RecordSummary[] = [];
+    let cursor: string | null = null;
+    do {
+      signal.throwIfAborted();
+      const page: RecordPage = await hubRequest<RecordPage>("/v1/records", {
+        query: { ...query, limit: "500", ...(cursor ? { cursor } : {}) },
+      });
+      records.push(...page.records);
+      cursor = page.next_cursor;
+    } while (cursor);
+    return records;
+  },
+  historyGroups: (day: string) => hubRequest<HistoryGroups>("/v1/history/segments", { query: dayRange(day) }),
+  deleteRecord: (id: string) => hubRequest(entry("/v1/records", id), { method: "DELETE", missing: null }),
   record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
   catchUpToday: () => command<DistillRequest | null>("catch_up_today"),
   correctSegment: (day: string, id: string, description: string) =>
@@ -87,3 +119,10 @@ export const api = {
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
 };
+
+function dayRange(day: string): Query {
+  return {
+    from: localDay(day).toISOString(),
+    to: new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
+  };
+}
