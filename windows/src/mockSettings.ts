@@ -44,6 +44,7 @@ export function createMockSettings(scenario: string, now: string) {
     },
   };
   const requests: DistillRequest[] = [];
+  let audioRetention = 7;
   return {
     request(path: string, method: string, body: Record<string, unknown>) {
       if (path === "/v1/status") {
@@ -64,6 +65,11 @@ export function createMockSettings(scenario: string, now: string) {
         if (method === "PUT") Object.assign(general, body);
         return general;
       }
+      if (path === "/v1/audio/settings") {
+        if (method === "PUT") audioRetention = Number(body.retention_days);
+        return { retention_days: audioRetention };
+      }
+      if (path === "/v1/audio/purge") return { purge_before: now };
       if (path === "/v1/settings/agents") return { tools, other_mcp: otherMcp };
       if (path.startsWith("/v1/settings/agents/") && method === "PUT") {
         const tool = tools.find(item => item.id === path.split("/").at(-1));

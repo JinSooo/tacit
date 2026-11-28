@@ -15,6 +15,7 @@ export interface Strings {
   aiSessions: string;
   browser: string;
   screen: string;
+  audio: string;
   syncing: string;
   notRunYet: string;
   disabled: string;
@@ -37,6 +38,7 @@ const zh: Strings = {
   aiSessions: "AI 会话",
   browser: "浏览器",
   screen: "前台应用与窗口",
+  audio: "录音",
   syncing: "正在同步…",
   notRunYet: "尚未运行",
   disabled: "已关闭",
@@ -60,6 +62,7 @@ const en: Strings = {
   aiSessions: "AI sessions",
   browser: "Browser",
   screen: "Active apps and windows",
+  audio: "Recording",
   syncing: "Syncing…",
   notRunYet: "Not run yet",
   disabled: "Off",

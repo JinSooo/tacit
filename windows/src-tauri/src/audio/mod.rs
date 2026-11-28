@@ -1,0 +1,272 @@
+//! Recording (data source `windows.audio`): two tracks (microphone and system sound), voice-only,
+//! split into conversations, encrypted on this PC, cleaned up by the retention setting.
+//!
+//! * `wasapi`   — capture (Windows only): microphone + loopback, resampled to 16 kHz mono.
+//! * `vad`      — sherpa-onnx Silero VAD through its C API, and the per-track pipeline.
+//! * `recorder` — the single recorder thread: conversations, devices, health, status.
+//! * `store`    — encrypted `audio/<day>/<ULID>/` layout of `docs/contracts.md` 5.3; `decode_segment` for the transcriber.
+//! * `sync`     — retention / purge / delete requests from the background service.
+//! * `consent`  — Windows microphone privacy state and "which meeting app is using the microphone".
+//!
+//! Transcription is not part of this module: a conversation ends as `status: "closed"` and waits.
+
+pub mod codec;
+pub mod consent;
+pub mod host;
+pub mod logic;
+pub mod models;
+pub mod recorder;
+pub mod resample;
+pub mod store;
+pub mod sync;
+#[cfg(test)]
+mod testwav;
+pub mod vad;
+#[cfg(windows)]
+pub mod wasapi;
+
+pub use recorder::AudioSnapshot;
+pub use store::{decode_segment, load_or_create_key, AudioStore};
+
+use crate::config::{atomic_write, AppPaths};
+use host::{CaptureHost, Msg};
+use logic::{MicDevice, MIC_AUTO, MIC_SYSTEM};
+use recorder::{Config, Recorder, Shared, VadFactory, WindowsProbe};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{watch, Notify};
+
+const SETTINGS_FILE: &str = "audio-settings.json";
+
+pub fn load_microphone_setting(data_dir: &Path) -> String {
+    std::fs::read_to_string(data_dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("microphone").and_then(|m| m.as_str()).map(str::to_string))
+        .filter(|m| valid_setting(m))
+        .unwrap_or_else(|| MIC_AUTO.to_string())
+}
+
+fn save_microphone_setting(data_dir: &Path, setting: &str) -> std::io::Result<()> {
+    atomic_write(&data_dir.join(SETTINGS_FILE), serde_json::json!({ "microphone": setting }).to_string().as_bytes())
+}
+
+/// `auto`, `system`, or a device id (endpoint ids are short ASCII-ish strings).
+fn valid_setting(setting: &str) -> bool {
+    matches!(setting, MIC_AUTO | MIC_SYSTEM) || (!setting.is_empty() && setting.len() <= 256 && !setting.chars().any(char::is_control))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrophoneList {
+    /// `auto`, `system` or a device id
+    pub setting: String,
+    pub devices: Vec<MicDevice>,
+    /// `None` when the devices could not be listed.
+    pub listed: bool,
+}
+
+pub struct AudioService {
+    pub shared: Arc<Shared>,
+    host: Arc<dyn CaptureHost>,
+    data_dir: std::path::PathBuf,
+    tx: Sender<Msg>,
+    sync_wake: Arc<Notify>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+#[cfg(windows)]
+fn platform_host() -> Arc<dyn CaptureHost> {
+    Arc::new(wasapi::WasapiHost::new())
+}
+
+/// Elsewhere (development machines) there is no capture backend: nothing records and the list is empty.
+#[cfg(not(windows))]
+fn platform_host() -> Arc<dyn CaptureHost> {
+    struct NoHost;
+    impl CaptureHost for NoHost {
+        fn microphones(&self) -> Result<(Vec<MicDevice>, Option<String>), String> {
+            Ok((Vec::new(), None))
+        }
+        fn default_output(&self) -> Option<String> {
+            None
+        }
+        fn start(&self, _: host::Source, _: host::FrameSink) -> Result<Box<dyn host::CaptureHandle>, String> {
+            Err("unsupported platform".into())
+        }
+        fn watch_devices(&self, _: Sender<Msg>) -> Result<Box<dyn Send>, String> {
+            Err("unsupported platform".into())
+        }
+    }
+    Arc::new(NoHost)
+}
+
+/// Loads the sherpa-onnx library once and builds a detector per track.
+pub fn production_vad(data_dir: &Path) -> VadFactory {
+    let model = models::vad_model(data_dir);
+    let api: Mutex<Option<Arc<vad::SherpaApi>>> = Mutex::new(None);
+    Arc::new(move || {
+        let mut guard = api.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(vad::SherpaApi::load(&vad::library_path()).map_err(|_| "library_missing")?);
+        }
+        let detector = vad::SherpaVad::new(Arc::clone(guard.as_ref().unwrap()), &model).map_err(|_| "vad_failed")?;
+        Ok(Box::new(detector) as Box<dyn vad::VoiceDetector>)
+    })
+}
+
+impl AudioService {
+    /// Starts the recorder thread. Nothing is captured, no key is created and no model is downloaded
+    /// until recording is both enabled and not paused.
+    pub fn start(
+        paths: &AppPaths,
+        enabled: bool,
+        paused: Arc<AtomicBool>,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Arc<Self> {
+        let host = platform_host();
+        let shared = Shared::new(enabled, paused, load_microphone_setting(&paths.data_dir));
+        let (tx, rx) = channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let config = Config {
+            data_dir: paths.data_dir.clone(),
+            host: Arc::clone(&host),
+            vad: production_vad(&paths.data_dir),
+            models: Arc::new(models::BunModels::new(paths.data_dir.clone(), paths.bun_exe.clone(), paths.hub_cli())),
+            probe: Arc::new(WindowsProbe),
+            clock: recorder::system_clock(),
+            on_change,
+        };
+        let recorder = Recorder::new(config, Arc::clone(&shared), tx.clone(), queued);
+        let thread = std::thread::Builder::new()
+            .name("tacit-audio".into())
+            .spawn(move || recorder.run(rx))
+            .ok();
+        Arc::new(Self {
+            shared,
+            host,
+            data_dir: paths.data_dir.clone(),
+            tx,
+            sync_wake: Arc::new(Notify::new()),
+            thread: Mutex::new(thread),
+        })
+    }
+
+    /// Spawns the retention / deletion sync with the background service.
+    pub fn spawn_sync(
+        &self,
+        ready_port: watch::Receiver<Option<u16>>,
+        shutdown: watch::Receiver<bool>,
+    ) -> tauri::async_runtime::JoinHandle<()> {
+        let ctx = sync::SyncContext {
+            data_dir: self.data_dir.clone(),
+            ready_port,
+            shared: Arc::clone(&self.shared),
+            wake: Arc::clone(&self.sync_wake),
+        };
+        tauri::async_runtime::spawn(sync::run(ctx, shutdown))
+    }
+
+    pub fn snapshot(&self) -> AudioSnapshot {
+        self.shared.snapshot.lock().unwrap().clone()
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        if enabled {
+            self.shared.manual_retry.store(true, Ordering::SeqCst);
+        }
+        self.shared.enabled.store(enabled, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Pause / resume / quit changed something: look again now.
+    pub fn wake(&self) {
+        let _ = self.tx.send(Msg::Wake);
+    }
+
+    pub fn wake_sync(&self) {
+        self.sync_wake.notify_one();
+    }
+
+    pub fn set_microphone(&self, setting: &str) -> Result<(), String> {
+        if !valid_setting(setting) {
+            return Err("invalid_microphone".into());
+        }
+        save_microphone_setting(&self.data_dir, setting).map_err(|_| "microphone_save_failed".to_string())?;
+        *self.shared.microphone.lock().unwrap() = setting.to_string();
+        self.wake();
+        Ok(())
+    }
+
+    pub fn microphones(&self) -> MicrophoneList {
+        let setting = self.shared.microphone.lock().unwrap().clone();
+        match self.host.microphones() {
+            Ok((devices, _)) => MicrophoneList { setting, devices, listed: true },
+            Err(_) => MicrophoneList { setting, devices: Vec::new(), listed: false },
+        }
+    }
+
+    /// Ends the recording (closing any conversation in progress) and waits for the thread.
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(Msg::Shutdown);
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- commands
+
+#[tauri::command]
+pub(crate) async fn audio_microphones(state: tauri::State<'_, Arc<crate::AppState>>) -> Result<MicrophoneList, String> {
+    let audio = Arc::clone(&state.audio);
+    tokio::task::spawn_blocking(move || audio.microphones()).await.map_err(|_| "microphones_unavailable".to_string())
+}
+
+#[tauri::command]
+pub(crate) fn audio_set_microphone(state: tauri::State<'_, Arc<crate::AppState>>, setting: String) -> Result<(), String> {
+    state.audio.set_microphone(&setting)
+}
+
+/// Opens Windows "Privacy & security › Microphone".
+#[tauri::command]
+pub(crate) fn audio_open_microphone_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let uri: Vec<u16> = std::ffi::OsStr::new("ms-settings:privacy-microphone").encode_wide().chain([0]).collect();
+        let result = unsafe { ShellExecuteW(null_mut(), null(), uri.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+        (result as isize > 32).then_some(()).ok_or_else(|| "cannot_open_settings".into())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("cannot_open_settings".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn microphone_setting_roundtrips_and_rejects_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        save_microphone_setting(dir.path(), "system").unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "system");
+        save_microphone_setting(dir.path(), "{0.0.1.00000000}.{abc}").unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "{0.0.1.00000000}.{abc}");
+        std::fs::write(dir.path().join(SETTINGS_FILE), r#"{"microphone":""}"#).unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        std::fs::write(dir.path().join(SETTINGS_FILE), "not json").unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        assert!(!valid_setting("a\nb"));
+        assert!(!valid_setting(&"x".repeat(300)));
+    }
+}

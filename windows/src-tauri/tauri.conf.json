@@ -25,7 +25,12 @@
       "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "resources": {
+      "../vendor/sherpa-onnx/sherpa-onnx-c-api.dll": "sherpa-onnx-c-api.dll",
+      "../vendor/sherpa-onnx/onnxruntime.dll": "onnxruntime.dll",
+      "../vendor/sherpa-onnx/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll"
+    }
   },
   "plugins": {
     "updater": {

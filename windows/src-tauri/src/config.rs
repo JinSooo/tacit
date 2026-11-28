@@ -16,6 +16,7 @@ pub struct CollectorSettings {
     pub agent_sessions: bool,
     pub browser: bool,
     pub screen: bool,
+    pub audio: bool,
     pub autostart_initialized: bool,
 }
 
@@ -25,6 +26,7 @@ impl Default for CollectorSettings {
             agent_sessions: true,
             browser: true,
             screen: true,
+            audio: true,
             autostart_initialized: false,
         }
     }
@@ -282,6 +284,7 @@ pub async fn update_source_enabled_serialized(
         "agent-sessions" => updated.agent_sessions = enabled,
         "browser" => updated.browser = enabled,
         "screen" => updated.screen = enabled,
+        "audio" => updated.audio = enabled,
         _ => return Err("unknown source".to_string()),
     }
     {
@@ -425,6 +428,7 @@ mod tests {
             agent_sessions: false,
             browser: true,
             screen: false,
+            audio: false,
             autostart_initialized: true,
         };
         save_collector_settings(dir.path(), &updated).unwrap();
@@ -471,6 +475,7 @@ mod tests {
             agent_sessions: false,
             browser: false,
             screen: false,
+            audio: true,
             autostart_initialized: false,
         };
         assert_eq!(settings.read().await.clone(), expected);

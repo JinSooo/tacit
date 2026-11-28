@@ -221,11 +221,16 @@ function removeRecord(id: string) {
 let snapshot: StatusSnapshot = {
   lang, paused: false,
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
-  settings: { agentSessions: true, browser: true, screen: true },
+  settings: { agentSessions: true, browser: true, screen: true, audio: true },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
   screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0 },
+  audio: {
+    state: "recording", today: 2, pending: 1, micDevice: "Array Microphone", lastSavedAt: at(today, "10:40"), unreadable: 0,
+    micIssue: scenario === "mic-blocked" ? "blocked" : scenario === "mic-silent" ? "silent" : null,
+  },
 };
+let microphone = "auto";
 
 const settingsMock = createMockSettings(scenario, at(today, "10:48"));
 
@@ -356,7 +361,7 @@ function request(args: Record<string, unknown>): HubResponse {
   return response(null, 404);
 }
 
-const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen" };
+const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", audio: "audio" };
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
   switch (name) {
@@ -367,6 +372,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "set_source_enabled": {
       const key = sourceKeys[args.source as Source];
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };
+      if (key === "audio") snapshot.audio = { ...snapshot.audio, state: args.enabled ? "recording" : "off" };
       return structuredClone(snapshot);
     }
     case "sync_plugins_now":
@@ -378,13 +384,19 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       const key = sourceKeys[args.source as Source];
       const time = new Date().toISOString();
       if (key === "screen") snapshot.screen.lastRunAt = time;
-      else snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
+      else if (key !== "audio") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
       return structuredClone(snapshot);
     }
     case "settings_sync_all": return structuredClone(snapshot);
     case "skip_update":
     case "install_update": return undefined;
     case "check_update": return { configured: true, currentVersion: "0.1.0", available: scenario === "update", version: scenario === "update" ? "0.1.1" : null };
+    case "audio_microphones": return {
+      setting: microphone, listed: true,
+      devices: [{ id: "mic-array", name: "Array Microphone", bluetooth: false }, { id: "headset", name: "Headset (Hands-Free)", bluetooth: true }],
+    };
+    case "audio_set_microphone": microphone = String(args.setting); return undefined;
+    case "audio_open_microphone_settings": return undefined;
     case "hub_request": return structuredClone(request(args));
     default: return structuredClone(settingsMock.command(name, args));
   }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CaretRightIcon, ListChecksIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "./api";
+import { audioWords } from "./audioWords";
 import type { Pending, Project, StatusSnapshot } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
@@ -61,6 +62,20 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
   }
   if (snapshot?.hub.state === "starting") return <div className="notice-line muted" role="status">{t.starting}</div>;
   const lines = [];
+  const micIssue = snapshot?.audio?.micIssue;
+  if (micIssue) {
+    const a = audioWords(lang);
+    lines.push(<div className="notice-line" key="microphone">
+      <div className="notice-unavailable">
+        <span className="attention"><WarningIcon size={16} aria-hidden />{a.micIssue[micIssue]}</span>
+        <button className="text-button" onClick={() => {
+          setLogError(false);
+          void api.openMicrophoneSettings().catch(() => setLogError(true));
+        }}>{a.openPrivacy}</button>
+      </div>
+      {logError && <p className="attention" role="alert">{t.couldNotFinish}</p>}
+    </div>);
+  }
   if (remaining.length) {
     lines.push(<details className="notice-line" key="pending">
       <summary className="notice-summary">
