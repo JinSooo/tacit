@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DelayedMessage } from "./DelayedMessage";
+import { modelNameValid, modelTestFailureCode } from "./modelName";
 import type { Lang } from "./i18n";
 import { dateTime, Row, Section, SettingsError } from "./SettingsControls";
 import { settingsWords } from "./words";
@@ -18,6 +19,8 @@ export function modelErrorText(error: string, lang: Lang) {
     case "quota": return l("模型服务的额度用完了，恢复后会自动继续。", "The model service ran out of quota. Summarizing will resume when quota is available.");
     case "bad_request": return l("模型服务拒绝了请求，请检查模型名、地址和思考强度。", "The service rejected the request. Check the model name, address, and reasoning effort.");
     case "config_error": return l("模型设置有问题，请检查后重新保存。", "Check your model settings and save them again.");
+    case "test_invalid": return l("模型名或地址无效，请检查后再测试。", "The model name or address is not valid. Check them and test again.");
+    case "test_busy": return l("已有一次测试在运行，请等它结束后再试。", "A test is already running. Try again when it finishes.");
     case "cli_missing": return l("没找到所选的命令行工具，请安装并登录。", "Install and sign in to the selected command-line tool.");
     case "cli_not_logged_in": return l("命令行工具没登录，请在终端登录后再试。", "Sign in to the selected command-line tool in your terminal.");
     case "cli_outdated": return l("命令行工具版本太旧，请升级后再试。", "Update the selected command-line tool and try again.");
@@ -91,7 +94,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
   const draft = edits ?? saved;
   const separate = split ?? !tiers.every(tier => same(draft[tier], draft.minute));
   const changed = !tiers.every(tier => same(draft[tier], saved[tier]));
-  const canSave = tiers.every(tier => /^[a-z0-9._:/@+\-]{1,200}$/i.test(draft[tier].model));
+  const canSave = tiers.every(tier => modelNameValid(draft[tier].provider, draft[tier].model));
   const health = status.data?.distill;
   const failure = visibleModelError(health);
   const displayFailure = failure ?? (info.config_error ? { error: "config_error", tier: null } : undefined);
@@ -141,8 +144,8 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
     try {
       const result = await api.testModel(tier, config, lang);
       setTests(previous => ({ ...previous, [tier]: { config, result } }));
-    } catch {
-      setTests(previous => ({ ...previous, [tier]: { config, result: { ok: false, error: "unknown", detail: null } } }));
+    } catch (error) {
+      setTests(previous => ({ ...previous, [tier]: { config, result: { ok: false, error: modelTestFailureCode(error), detail: null } } }));
     } finally { setTesting(undefined); }
   }
   const otherKeys = (Object.keys(info.keys) as KeyProvider[]).filter(provider =>
@@ -168,7 +171,9 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
             {info.providers.map(item => <option key={item.id} value={item.id}>{providerName(item.id)}</option>)}
           </select>
         </Row>
-        <Row title={t.l("模型", "Model")}><input aria-label={t.l("模型", "Model")} value={config.model} maxLength={200}
+        <Row title={t.l("模型", "Model")} detail={config.model.trim() && !modelNameValid(config.provider, config.model)
+          ? (config.provider.endsWith("-cli") ? t.l("命令行工具的模型名只能用字母、数字和 . _ : / @ + -，且不能以 - 开头。", "Command-line model names may only use letters, numbers, and . _ : / @ + -, and cannot start with -.")
+            : t.l("模型名太长，或含有特殊字符。", "The model name is too long or contains control characters.")) : undefined}><input aria-label={t.l("模型", "Model")} value={config.model} maxLength={200}
           disabled={busy || !!testing} onChange={event => edit(tier, { ...config, model: event.target.value })} /></Row>
         {provider?.base_url && <Row title={t.l("地址", "Address")}>
           <input aria-label={t.l("地址", "Address")} placeholder={config.provider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"}
@@ -188,7 +193,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
           </select>
         </Row>}
         <Row title={first ? t.latestSummary : undefined} detail={first ? dateTime(health?.last_ok_at, lang) || (status.error ? t.unavailable : t.noSummary) : undefined}>
-          <button type="button" className="text-button" disabled={busy || !!testing || !config.model.trim()} onClick={() => void test(tier)}>
+          <button type="button" className="text-button" disabled={busy || !!testing || !modelNameValid(config.provider, config.model)} onClick={() => void test(tier)}>
             {testing === tier ? t.l("正在测试…", "Testing…") : t.l("测试连接", "Test connection")}
           </button>
         </Row>

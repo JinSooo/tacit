@@ -238,6 +238,15 @@ pub(crate) fn settings_open_status(
     }
 }
 
+/// The background answers 400 for a configuration it refuses and 409 while another test is running.
+fn model_test_error(status: u16) -> &'static str {
+    match status {
+        400 => "model_test_invalid",
+        409 => "model_test_busy",
+        _ => "model_test_failed",
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn settings_test_model(
     state: State<'_, Arc<AppState>>,
@@ -265,11 +274,25 @@ pub(crate) async fn settings_test_model(
         .send()
         .await
         .map_err(|_| "model_test_failed")?;
-    let response = response
-        .error_for_status()
-        .map_err(|_| "model_test_failed")?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(model_test_error(status.as_u16()).into());
+    }
     response
         .json()
         .await
         .map_err(|_| "model_test_failed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_test_error;
+
+    #[test]
+    fn model_test_failures_keep_invalid_configuration_and_busy_apart() {
+        assert_eq!(model_test_error(400), "model_test_invalid");
+        assert_eq!(model_test_error(409), "model_test_busy");
+        assert_eq!(model_test_error(500), "model_test_failed");
+        assert_eq!(model_test_error(401), "model_test_failed");
+    }
 }
