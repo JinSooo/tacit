@@ -22,6 +22,8 @@ export interface ModelSettings {
   keys: Record<KeyProvider, boolean | null>;
   providers: { id: Provider; label: string; needs_key: boolean; base_url: boolean }[];
   last_failure_detail: Partial<Record<Tier, string | null>>;
+  /** When each tier's saved configuration last passed a connection test. */
+  tested_at?: Partial<Record<Tier, string | null>>;
 }
 export interface ModelTest { ok: boolean; ms?: number; error: string | null; detail: string | null }
 export interface TimelineSettings {

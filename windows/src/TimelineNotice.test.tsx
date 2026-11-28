@@ -1,0 +1,105 @@
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { click, removeDom, render, settle } from "./testing";
+
+const state = {
+  distill: { last_ok_at: null as string | null, config_error: null as string | null },
+  tested: null as string | null,
+  tools: [{ id: "claude-code", connected: false }] as { id: string; connected: boolean }[],
+  pending: [] as unknown[],
+  logs: 0,
+};
+
+mock.module("./api", () => ({
+  native: false,
+  RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
+  api: {
+    backendStatus: async () => ({ distill: state.distill }),
+    models: async () => ({ tested_at: { minute: state.tested } }),
+    agents: async () => state.tools,
+    pending: async () => state.pending,
+    updateNotice: async () => null,
+    logs: async () => { state.logs += 1; },
+    icon: async () => null,
+  },
+}));
+const { TimelineNotice } = await import("./TimelineNotice");
+
+const running = { hub: { state: "running" } } as never;
+const mount = (snapshot = running, statusError = false) => render(
+  <TimelineNotice snapshot={snapshot} statusError={statusError} projects={[]} lang="en" openSettings={() => {}} onProjectChange={() => {}} />);
+const checklist = (container: HTMLElement) => [...container.querySelectorAll("details")].find(item => item.textContent?.includes("Setup checklist"));
+
+afterAll(removeDom);
+beforeEach(() => {
+  localStorage.clear();
+  state.distill = { last_ok_at: null, config_error: null };
+  state.tested = null;
+  state.tools = [{ id: "claude-code", connected: false }];
+  state.pending = [];
+  state.logs = 0;
+});
+
+test("the checklist opens by itself while something is unfinished, and a manual collapse is remembered", async () => {
+  let view = await mount();
+  await settle();
+  expect(checklist(view.container)?.open).toBe(true);
+  await click(checklist(view.container)!.querySelector("summary"));
+  expect(checklist(view.container)?.open).toBe(false);
+  await view.unmount();
+
+  view = await mount();
+  await settle();
+  expect(checklist(view.container)?.open).toBe(false);
+  await view.unmount();
+
+  // Everything gets finished: the list goes away and its memory is cleared with it.
+  state.tools = [{ id: "claude-code", connected: true }];
+  state.tested = "2026-01-12T09:00:00.000Z";
+  view = await mount();
+  await settle();
+  expect(checklist(view.container)).toBeUndefined();
+  await view.unmount();
+
+  // Something needs attention again: the list opens by itself.
+  state.tools = [{ id: "claude-code", connected: false }];
+  view = await mount();
+  await settle();
+  expect(checklist(view.container)?.open).toBe(true);
+  await view.unmount();
+});
+
+test("a saved model that passed a connection test counts as connected, without a finished summarizing round", async () => {
+  state.tools = [{ id: "claude-code", connected: true }];
+  let view = await mount();
+  await settle();
+  expect(view.container.textContent).toContain("Connect a summary model");
+  await view.unmount();
+
+  state.tested = "2026-01-12T09:00:00.000Z";
+  state.pending = [{ id: "voice-1", kind: "voice", payload: {} }];
+  view = await mount();
+  await settle();
+  expect(checklist(view.container)).toBeUndefined();
+  expect(view.container.textContent).toContain("Is this your voice?");
+  await view.unmount();
+});
+
+test("questions waiting for the user are not hidden by an unfinished checklist", async () => {
+  state.pending = [{ id: "voice-1", kind: "voice", payload: {} }];
+  const view = await mount();
+  await settle();
+  expect(checklist(view.container)).toBeDefined();
+  expect(view.container.textContent).toContain("1 to confirm");
+  await view.unmount();
+});
+
+test("a background that did not start says why and offers the log folder", async () => {
+  const failed = { hub: { state: "failed", message: "An existing database is missing its key. Restore your key backup." } } as never;
+  const view = await mount(failed);
+  await settle();
+  expect(view.container.textContent).toContain("missing its key");
+  expect(view.container.textContent).not.toContain("isn’t running");
+  await click([...view.container.querySelectorAll("button")].find(button => button.textContent === "Open log folder"));
+  expect(state.logs).toBe(1);
+  await view.unmount();
+});

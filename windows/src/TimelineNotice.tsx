@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowCircleUpIcon, CaretRightIcon, ListChecksIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "./api";
 import type { Pending, Project, StatusSnapshot } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
+import { isExpanded, modelConnected, readCollapsed, rememberedCollapse, writeCollapsed } from "./setupChecklist";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -23,15 +24,32 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const [logError, setLogError] = useState(false);
   const remaining = pending?.filter(item => !resolved.has(item.id)) ?? [];
+  const models = useResource("models-notice", api.models, poll, ready);
   const distill = backendStatus.data?.distill;
-  const needsModel = distill && (!!distill.config_error || !distill.last_ok_at);
-  const needsTool = tools && !tools.some(tool => tool.connected);
+  const connected = modelConnected(distill?.last_ok_at, models.data?.tested_at?.minute);
+  // A model that was never summarized with is only reported once the saved configuration's test result is known.
+  const needsModel = !!distill && (!!distill.config_error || !connected && (!!models.data || !!models.error));
+  const needsTool = !!tools && !tools.some(tool => tool.connected);
+  const unfinished = new Set([...needsModel ? ["model"] : [], ...needsTool ? ["tools"] : []]);
+  const completed = new Set([...distill && connected && !distill.config_error ? ["model"] : [], ...tools && !needsTool ? ["tools"] : []]);
+  const [collapsedWith, setCollapsedWith] = useState(readCollapsed);
+  const unfinishedKey = [...unfinished].sort().join("|") + "#" + [...completed].sort().join("|");
+  useEffect(() => {
+    const next = rememberedCollapse(unfinished, completed, collapsedWith);
+    if (next.size !== collapsedWith.size || [...next].some(item => !collapsedWith.has(item))) {
+      writeCollapsed(next);
+      setCollapsedWith(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unfinishedKey]);
+  const setupOpen = isExpanded(unfinished, collapsedWith);
 
   if (snapshot?.hub.state === "failed" || statusError
       || backendStatus.error instanceof RequestError && backendStatus.error.status === 0) {
+    const reason = snapshot?.hub.state === "failed" ? snapshot.hub.message : undefined;
     return <div className="notice-line">
       <div className="notice-unavailable">
-        <span className="attention"><WarningIcon size={16} aria-hidden />{t.unavailable}</span>
+        <span className="attention" role="alert"><WarningIcon size={16} aria-hidden />{reason || t.unavailable}</span>
         <button className="text-button" onClick={() => {
           setLogError(false);
           void api.logs().catch(() => setLogError(true));
@@ -41,22 +59,9 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
     </div>;
   }
   if (snapshot?.hub.state === "starting") return <div className="notice-line muted" role="status">{t.starting}</div>;
-  if (needsModel || needsTool) {
-    return <details className="notice-line" key="setup">
-      <summary className="notice-summary">
-        <ListChecksIcon size={16} aria-hidden />{t.setup}<CaretRightIcon className="notice-caret" size={12} aria-hidden />
-      </summary>
-      <div className="notice-content">
-        <ul className="checklist">
-          {needsModel && <li>{t.setupModels}</li>}
-          {needsTool && <li>{t.setupTools}</li>}
-        </ul>
-        <button className="text-button" onClick={openSettings}>{t.settings}</button>
-      </div>
-    </details>;
-  }
+  const lines = [];
   if (remaining.length) {
-    return <details className="notice-line" key="pending">
+    lines.push(<details className="notice-line" key="pending">
       <summary className="notice-summary">
         <TrayIcon size={16} aria-hidden />{t.pending(remaining.length)}<CaretRightIcon className="notice-caret" size={12} aria-hidden />
       </summary>
@@ -66,15 +71,34 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
           if (item.kind !== "voice") onProjectChange();
         }} />)}
       </div>
-    </details>;
+    </details>);
   }
   if (update) {
-    return <div className="notice-line notice-unavailable">
+    lines.push(<div className="notice-line notice-unavailable" key="update">
       <span className="update-notice"><ArrowCircleUpIcon size={16} aria-hidden />{t.update}</span>
       <span className="muted mono-numbers">{update.version}</span>
-    </div>;
+    </div>);
   }
-  return null;
+  if (unfinished.size) {
+    lines.push(<details className="notice-line" key="setup" open={setupOpen}>
+      <summary className="notice-summary" onClick={event => {
+        event.preventDefault();
+        const next = setupOpen ? new Set(unfinished) : new Set<string>();
+        writeCollapsed(next);
+        setCollapsedWith(next);
+      }}>
+        <ListChecksIcon size={16} aria-hidden />{t.setup}<CaretRightIcon className="notice-caret" size={12} aria-hidden />
+      </summary>
+      <div className="notice-content">
+        <ul className="checklist">
+          {needsModel && <li>{t.setupModels}</li>}
+          {needsTool && <li>{t.setupTools}</li>}
+        </ul>
+        <button className="text-button" onClick={openSettings}>{t.settings}</button>
+      </div>
+    </details>);
+  }
+  return lines.length ? <>{lines}</> : null;
 }
 
 function PendingRow({ item, projects, lang, done }: { item: Pending; projects: Project[]; lang: Lang; done: () => void }) {

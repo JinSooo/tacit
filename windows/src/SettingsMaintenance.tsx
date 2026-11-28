@@ -5,6 +5,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { shiftDay, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
+import { maintenanceErrorText } from "./maintenanceErrors";
 import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsRunLog } from "./SettingsRunLog";
 import type { OpenAuditTarget } from "./settingsTypes";
@@ -37,8 +38,8 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
     setError(undefined);
     setMessage(undefined);
     try { await operation(); }
-    catch {
-      setError(t.failed);
+    catch (failure) {
+      setError(maintenanceErrorText(failure, lang));
     } finally { setBusy(undefined); }
   }
 
