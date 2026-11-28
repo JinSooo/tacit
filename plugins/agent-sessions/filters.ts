@@ -54,7 +54,8 @@ export function cleanLegacyUserText(text: string): string {
   }
   if (injectionRules.some(rule => rule.pattern.test(value))) return "";
   // 指令标题也由客户端生成；保留关闭标签之后可能追加的真实问题。
-  value = value.replace(/^# AGENTS\.md instructions for[^\n]*\n\s*(?=<INSTRUCTIONS>)/, "");
+  // 新版 Codex（2026-11 Windows 上实测）只写 "# AGENTS.md instructions"，不带 " for <目录>"，正文用 CRLF。
+  value = value.replace(/^# AGENTS\.md instructions(?: for[^\r\n]*)?\r?\n\s*(?=<INSTRUCTIONS>)/, "");
   // 重复到稳定，处理无换行拼接且标签顺序不同的上下文块。
   let previous: string;
   do {

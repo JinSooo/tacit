@@ -63,6 +63,9 @@ describe("注入过滤列表", async () => {
   });
   test("相邻块、项目指令、未闭合块和普通引用", async () => {
     expect(cleanUserText("# AGENTS.md instructions for /synthetic\n\n<INSTRUCTIONS>合成规则</INSTRUCTIONS><environment_context>合成环境</environment_context>\n用户正文")).toBe("用户正文");
+    // 回归：新版 Codex 的标题不带 " for <目录>"、指令正文是 CRLF，整段曾被当成用户原话写进标题。
+    expect(cleanUserText("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n- 合成规则\r\n- 第二条\r\n</INSTRUCTIONS>")).toBe("");
+    expect(cleanUserText("# AGENTS.md instructions\r\n\r\n<INSTRUCTIONS>合成规则</INSTRUCTIONS>\n用户正文")).toBe("用户正文");
     expect(cleanUserText("<system-reminder>未闭合")).toBe("");
     expect(cleanUserText("请过滤 <system-reminder> 等标签")).toBe("请过滤 <system-reminder> 等标签");
     expect(cleanUserText("<local-command-stdout>输出</local-command-stdout>")).toBe("");
