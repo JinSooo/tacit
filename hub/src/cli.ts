@@ -1,5 +1,4 @@
 import { cliLanguage, cliText } from "./agent-cli/locale.ts";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -450,7 +449,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     if (transport && (hub || tokenFile)) throw new Error(cliText("--transport stdio 不能与 --hub 或 --token-file 同用", "--transport stdio cannot be combined with --hub or --token-file"));
     if (hub || transport) {
-      const dataDir = process.env.RA_DATA_DIR ?? join(homedir(), "Library/Application Support/record-anything");
+      const dataDir = dataDirOf();
       const summary = await runPlugin({ hub, tokenFile, transport, device: runPluginDevice, dataDir, name: name!, command: argv.slice(separator + 1) });
       console.log(JSON.stringify(summary));
       if (summary.exitCode !== 0 || summary.rejected || summary.protocolErrors || summary.releaseErrors) process.exitCode = 1;

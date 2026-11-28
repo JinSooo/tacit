@@ -1,0 +1,19 @@
+import { expect, test } from "bun:test";
+import { join, win32 } from "node:path";
+import { dataDirOf, hubModeOf } from "../src/hub-json.ts";
+
+test("Windows and macOS use the existing local mode value by default", () => {
+  expect(hubModeOf({}, "win32")).toBe("mac");
+  expect(hubModeOf({}, "darwin")).toBe("mac");
+  expect(hubModeOf({}, "linux")).toBe("server");
+  expect(hubModeOf({ RA_HUB_MODE: "server" }, "win32")).toBe("server");
+});
+
+test("Windows resolves the data directory from the override, LocalAppData, or the user home", () => {
+  const home = win32.join("C:\\", "Users", "Example");
+  const local = win32.join("D:\\", "Local Data");
+  expect(dataDirOf({ RA_DATA_DIR: "override", LOCALAPPDATA: local }, "win32", home)).toBe("override");
+  expect(dataDirOf({ LOCALAPPDATA: local }, "win32", home)).toBe(win32.join(local, "record-anything"));
+  expect(dataDirOf({}, "win32", home)).toBe(win32.join(home, "AppData", "Local", "record-anything"));
+  expect(dataDirOf({}, "darwin", home)).toBe(join(home, "Library", "Application Support", "record-anything"));
+});
