@@ -3,7 +3,7 @@ import { api, native } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { detectLang } from "./i18n";
-import { ProjectPage } from "./ProjectPage";
+import { ProjectMissing, ProjectPage } from "./ProjectPage";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
@@ -45,7 +45,8 @@ export default function App() {
   const lang = preference === "auto" ? detectLang(snapshot?.lang) : preference;
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
-  const projects = useResource("projects:" + projectRevision, api.projects, 15_000, hubReady).data ?? [];
+  const projectList = useResource("projects:" + projectRevision, api.projects, 15_000, hubReady).data;
+  const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const project = route.page === "project" ? visibleProjects.find(project => project.id === route.id) : undefined;
 
@@ -165,8 +166,9 @@ export default function App() {
         }}
         initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
           : mockScenario === "settings-offline" ? "background" : "general"} />}
-      {route.page === "project" && project && <ProjectPage key={project.id} project={project} lang={lang}
-        collapsed={collapsed} remove={confirmRemove} openTask={openTask} />}
+      {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
+        collapsed={collapsed} remove={confirmRemove} openTask={openTask} />
+        : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
       {route.page === "task" && <TaskPage key={route.id} id={route.id} lang={lang} back={() => go(taskOrigin)} />}
     </main>
     {projectToRemove && <ConfirmDialog title={t.removeProject} close={() => { if (!isRemoving) setProjectToRemove(undefined); }}>

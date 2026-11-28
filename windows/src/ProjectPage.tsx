@@ -11,6 +11,18 @@ import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
+/** What the project page shows when its project is not in the list: still loading, backend away, or removed. */
+export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; ready: boolean; loaded: boolean; leave: () => void }) {
+  const t = words(lang);
+  useEffect(() => {
+    if (ready && loaded) leave();
+    // Only a loaded list that really lacks the project means it is gone.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, loaded]);
+  if (!ready) return <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>;
+  return loaded ? null : <DelayedMessage text={t.loadTimeline} />;
+}
+
 export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
   project: Project; lang: Lang; collapsed: boolean; remove: (project: Project) => void;
   openTask: (id: string) => void;

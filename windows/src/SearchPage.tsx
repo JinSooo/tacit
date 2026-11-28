@@ -60,6 +60,7 @@ export function SearchPage({ lang, projects, open, openTask, query, setQuery, re
       <input type="search" autoFocus value={query} maxLength={4096} aria-label={t.search} placeholder={t.searchPlaceholder}
         onChange={event => setQuery(event.target.value)} />
     </form>
+    {!ready && normalized && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
     {ready && submitted && submitted === normalized &&
       <SearchMatches key={submitted} query={submitted} lang={lang} projects={projects} open={open} openTask={openTask} />}
   </section>;
