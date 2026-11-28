@@ -91,7 +91,7 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
     child.stdout.on("data", (chunk: string | Buffer) => {
       if (failure) return;
       if (Buffer.isBuffer(chunk)) {
-        if (stdoutLength + chunk.length > 4 * stdoutLimit) { overflow(); return; }
+        if (stdoutLength + chunk.length > 3 * stdoutLimit) { overflow(); return; }
         stdoutLength += chunk.length;
         stdoutBytes.push(chunk);
         return;
@@ -120,11 +120,11 @@ export function run(ctx: BackendContext, command: "claude" | "codex", args: stri
         const decode = ctx.decodeCLIOutput ?? (bytes => decodeWindowsOutput(bytes, ctx.env));
         try {
           stdout = decode(Buffer.concat(stdoutBytes, stdoutLength));
-          ctx.metrics.outputChars += Array.from(stdout).length;
           if (stdout.length > stdoutLimit) {
             stdout = stdout.slice(0, stdoutLimit);
             failure ??= new ModelError("schema_mismatch");
           }
+          ctx.metrics.outputChars += Array.from(stdout).length;
           let diagnostics = Buffer.concat(stderrBytes, stderrLength);
           // Discard an incomplete last line before detecting encoding or recording diagnostics.
           if (stderrTruncated) diagnostics = diagnostics.subarray(0, Math.max(0, diagnostics.lastIndexOf(0x0a)));
