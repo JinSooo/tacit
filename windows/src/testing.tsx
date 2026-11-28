@@ -1,6 +1,13 @@
 // Minimal DOM rendering helpers for component tests (bun test + happy-dom).
+// Importing this file installs a DOM; call `removeDom()` in `afterAll` so other test files in the same run keep the real globals.
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+
+if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register({ url: "http://localhost/" });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+export const removeDom = () => GlobalRegistrator.unregister();
 
 export interface Rendered { container: HTMLElement; unmount: () => Promise<void> }
 
