@@ -3,7 +3,7 @@ import type { Lang } from "../../hub/src/i18n/language.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
+import { dataDirOf } from "../../hub/src/hub-json.ts";
 import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
@@ -228,7 +228,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     progress.cwd = session.cwd;
   }
   // 提炼层自己调用 claude/codex 时在 distill-work 里运行；这些会话不是用户的活动，绝不能采回 History（否则会自己记录自己）。
-  const excluded = (options.excludeDirs ?? [path.join(process.env.RA_DATA_DIR ?? path.join(os.homedir(), "Library/Application Support/record-anything"), "distill-work")])
+  const excluded = (options.excludeDirs ?? [path.join(dataDirOf(), "distill-work")])
     .flatMap(dir => { const all = [path.resolve(dir)]; try { all.push(fs.realpathSync(dir)); } catch {} return all; });
   const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => cwd === dir || cwd.startsWith(dir + path.sep));
   const isClosed = (hour: string, session: Session, id: number) => now > Number(hour) + HOUR + 10 * 60_000

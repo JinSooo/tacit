@@ -1,7 +1,7 @@
 // 中枢端口和数据目录的唯一来源。Agent 侧薄进程（MCP、钩子）也会引用，只能依赖 node 内置模块。
 import { readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
 
 export const DEFAULT_PORT = 47823;
@@ -9,6 +9,7 @@ export const DEFAULT_LAN_PORT = 47824;
 /** hub.json 里允许的端口：避开需要特权的 0–1023。 */
 export const PORT_MIN = 1024, PORT_MAX = 65535;
 export type PortSource = "env" | "file" | "default";
+// "mac" is the existing wire value for local mode, including on Windows.
 export type HubMode = "mac" | "server";
 export type TimezoneSource = "env" | "file" | "unset";
 
@@ -16,13 +17,15 @@ export const UTC_TIMEZONE_WARNING = "当前服务端时区为 UTC 且未显式�
 
 export function hubModeOf(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): HubMode {
   const value = env.RA_HUB_MODE?.trim();
-  if (!value) return platform === "darwin" ? "mac" : "server";
+  if (!value) return platform === "darwin" || platform === "win32" ? "mac" : "server";
   if (value === "mac" || value === "server") return value;
   throw new Error("RA_HUB_MODE 必须是 mac 或 server");
 }
 
-export function dataDirOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.RA_DATA_DIR ?? join(homedir(), "Library/Application Support/record-anything");
+export function dataDirOf(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): string {
+  if (env.RA_DATA_DIR !== undefined) return env.RA_DATA_DIR;
+  if (platform === "win32") return win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "record-anything");
+  return join(home, "Library/Application Support/record-anything");
 }
 
 function readHubFile(dataDir: string): Record<string, unknown> | null {
