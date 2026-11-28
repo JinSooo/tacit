@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
 pub const DEFAULT_PORT: u16 = 47823;
 pub const PORT_MIN: u16 = 1024;
@@ -150,31 +153,49 @@ pub fn resolve_bun_exe(
     exe_dir.join("runtime").join("bun.exe")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfiguredPort {
+    Fixed(u16),
+    Ephemeral,
+}
+
 /// Port resolution priority: RA_PORT env > <data_dir>/hub.json "port" > 47823.
-pub fn resolve_port(data_dir: &Path, env_port: Option<&str>) -> u16 {
+/// Preserves RA_PORT=0 as `ConfiguredPort::Ephemeral` so the shell does not
+/// mistakenly fall back to hub.json or 47823 when Hub binds a random port.
+pub fn resolve_configured_port(data_dir: &Path, env_port: Option<&str>) -> ConfiguredPort {
     if let Some(raw) = env_port {
         let trimmed = raw.trim();
         if let Ok(port) = trimmed.parse::<u16>() {
-            if port >= 1 {
-                return port;
+            if port == 0 {
+                return ConfiguredPort::Ephemeral;
             }
+            return ConfiguredPort::Fixed(port);
         }
     }
     if let Ok(text) = fs::read_to_string(data_dir.join("hub.json")) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(port) = val.get("port").and_then(|v| v.as_u64()) {
                 if (PORT_MIN as u64..=PORT_MAX as u64).contains(&port) {
-                    return port as u16;
+                    return ConfiguredPort::Fixed(port as u16);
                 }
             }
         }
     }
-    DEFAULT_PORT
+    ConfiguredPort::Fixed(DEFAULT_PORT)
 }
 
-pub fn current_port(data_dir: &Path) -> u16 {
+pub fn current_configured_port(data_dir: &Path) -> ConfiguredPort {
     let env_port = std::env::var("RA_PORT").ok();
-    resolve_port(data_dir, env_port.as_deref())
+    resolve_configured_port(data_dir, env_port.as_deref())
+}
+
+/// Port resolution priority: RA_PORT env > <data_dir>/hub.json "port" > 47823.
+/// Returns 0 when `RA_PORT=0` (ephemeral port chosen by Hub at runtime).
+pub fn resolve_port(data_dir: &Path, env_port: Option<&str>) -> u16 {
+    match resolve_configured_port(data_dir, env_port) {
+        ConfiguredPort::Fixed(port) => port,
+        ConfiguredPort::Ephemeral => 0,
+    }
 }
 
 pub fn read_token(data_dir: &Path) -> Option<String> {
@@ -245,6 +266,94 @@ pub fn save_setup_state(data_dir: &Path, state: &SetupState) -> std::io::Result<
     atomic_write(&data_dir.join("windows-setup-state.json"), json.as_bytes())
 }
 
+/// Serialize source toggle updates, persist atomically, and roll back in-memory state on error.
+pub async fn update_source_enabled_serialized(
+    data_dir: &Path,
+    settings: &RwLock<CollectorSettings>,
+    write_lock: &AsyncMutex<()>,
+    screen_enabled: &AtomicBool,
+    source: &str,
+    enabled: bool,
+) -> Result<CollectorSettings, String> {
+    let _serial = write_lock.lock().await;
+    let prev = settings.read().await.clone();
+    let mut updated = prev.clone();
+    match source {
+        "agent-sessions" => updated.agent_sessions = enabled,
+        "browser" => updated.browser = enabled,
+        "screen" => updated.screen = enabled,
+        _ => return Err("unknown source".to_string()),
+    }
+    {
+        let mut guard = settings.write().await;
+        *guard = updated.clone();
+    }
+    screen_enabled.store(updated.screen, Ordering::SeqCst);
+
+    if let Err(err) = save_collector_settings(data_dir, &updated) {
+        {
+            let mut guard = settings.write().await;
+            *guard = prev.clone();
+        }
+        screen_enabled.store(prev.screen, Ordering::SeqCst);
+        return Err(format!("failed to save settings: {err}"));
+    }
+
+    Ok(updated)
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let src_wide: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_wide: Vec<u16> = dst
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let mut last_err = None;
+    for attempt in 0..5u64 {
+        let res = unsafe {
+            MoveFileExW(
+                PCWSTR(src_wide.as_ptr()),
+                PCWSTR(dst_wide.as_ptr()),
+                flags,
+            )
+        };
+        match res {
+            Ok(()) => return Ok(()),
+            Err(_) => {
+                let io_err = std::io::Error::last_os_error();
+                let raw = io_err.raw_os_error().unwrap_or(0);
+                // Retry briefly only on transient antivirus/indexer sharing violations.
+                if (raw == 5 || raw == 32) && attempt < 4 {
+                    last_err = Some(io_err);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                    continue;
+                }
+                return Err(io_err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("MoveFileExW failed")))
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, dst)
+}
+
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -255,20 +364,19 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         .unwrap_or("file");
     let suffix: u64 = rand::random();
     let tmp = path.with_file_name(format!(".{file_name}.{suffix:016x}.tmp"));
-    fs::write(&tmp, data)?;
-    // On Windows, fs::rename replaces existing files in modern Rust/NTFS,
-    // but if an older/locked edge occurs, remove and retry once.
-    if let Err(err) = fs::rename(&tmp, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(err2);
-            }
-        } else {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = replace_file_atomic(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
     Ok(())
 }
@@ -276,6 +384,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use tempfile::tempdir;
 
     #[test]
@@ -293,6 +402,21 @@ mod tests {
     }
 
     #[test]
+    fn ra_port_zero_resolves_as_ephemeral_without_falling_back() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("hub.json"), r#"{"port": 47999}"#).unwrap();
+        assert_eq!(
+            resolve_configured_port(dir.path(), Some("0")),
+            ConfiguredPort::Ephemeral
+        );
+        assert_eq!(resolve_port(dir.path(), Some("0")), 0);
+        assert_eq!(
+            resolve_configured_port(dir.path(), Some(" 0 ")),
+            ConfiguredPort::Ephemeral
+        );
+    }
+
+    #[test]
     fn collector_settings_roundtrip() {
         let dir = tempdir().unwrap();
         let def = load_collector_settings(dir.path());
@@ -305,6 +429,70 @@ mod tests {
         };
         save_collector_settings(dir.path(), &updated).unwrap();
         assert_eq!(load_collector_settings(dir.path()), updated);
+    }
+
+    #[tokio::test]
+    async fn serialized_source_toggles_persist_and_rollback_on_write_failure() {
+        let dir = tempdir().unwrap();
+        let settings = Arc::new(RwLock::new(CollectorSettings::default()));
+        let write_lock = Arc::new(AsyncMutex::new(()));
+        let screen_enabled = Arc::new(AtomicBool::new(true));
+
+        // Run concurrent toggles on distinct sources; all changes must survive on disk.
+        let (r1, r2, r3) = tokio::join!(
+            update_source_enabled_serialized(
+                dir.path(),
+                &settings,
+                &write_lock,
+                &screen_enabled,
+                "agent-sessions",
+                false
+            ),
+            update_source_enabled_serialized(
+                dir.path(),
+                &settings,
+                &write_lock,
+                &screen_enabled,
+                "browser",
+                false
+            ),
+            update_source_enabled_serialized(
+                dir.path(),
+                &settings,
+                &write_lock,
+                &screen_enabled,
+                "screen",
+                false
+            ),
+        );
+        assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
+
+        let expected = CollectorSettings {
+            agent_sessions: false,
+            browser: false,
+            screen: false,
+            autostart_initialized: false,
+        };
+        assert_eq!(settings.read().await.clone(), expected);
+        assert_eq!(load_collector_settings(dir.path()), expected);
+        assert!(!screen_enabled.load(Ordering::SeqCst));
+
+        // Force write failure by placing a directory at the target file path.
+        let bad_dir = tempdir().unwrap();
+        fs::create_dir(bad_dir.path().join("windows-collector.json")).unwrap();
+        let err = update_source_enabled_serialized(
+            bad_dir.path(),
+            &settings,
+            &write_lock,
+            &screen_enabled,
+            "screen",
+            true,
+        )
+        .await;
+        assert!(err.is_err(), "expected write failure error");
+        // In-memory settings and screen_enabled must roll back to previous values.
+        assert_eq!(settings.read().await.clone(), expected);
+        assert!(!screen_enabled.load(Ordering::SeqCst));
     }
 
     #[test]
