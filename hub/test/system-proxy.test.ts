@@ -208,7 +208,7 @@ test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
   try {
     const read = systemProxyReader("win32", (command, args) => {
       calls.push([command, ...args]);
-      return { status: 0, stdout: output(8080) } as ReturnType<typeof childProcess.spawnSync<string>>;
+      return { status: 0, stdout: output(8080), stderr: "", pid: 1, signal: null, output: [] };
     }, (command, args, done) => {
       calls.push([command, ...args]);
       complete = done;
