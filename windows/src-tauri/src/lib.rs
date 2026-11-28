@@ -1,5 +1,6 @@
 mod app_icons;
 mod hub_api;
+mod settings_cmds;
 pub mod capture;
 pub mod config;
 pub mod hub_supervisor;
@@ -310,6 +311,15 @@ pub fn run() {
             set_source_enabled,
             toggle_pause,
             sync_plugins_now,
+            settings_cmds::settings_local,
+            settings_cmds::settings_language,
+            settings_cmds::settings_run_source,
+            settings_cmds::settings_sync_all,
+            settings_cmds::settings_import_history,
+            settings_cmds::settings_diagnostic,
+            settings_cmds::settings_export_keys,
+            settings_cmds::settings_open_status,
+            settings_cmds::settings_test_model,
         ])
         .setup(|app| {
             let paths = AppPaths::resolve();
