@@ -158,11 +158,7 @@ export function cliProxyEnv(source: NodeJS.ProcessEnv, captured: NodeJS.ProcessE
   const http = proxySetting(layers, [...aliases.http, ...aliases.all], windows);
   const https = proxySetting(layers, [...aliases.https, ...aliases.all], windows);
   const userLayers = [source, captured];
-  // Both CLI clients share one NO_PROXY across protocols. Windows registry exceptions
-  // must not silently bypass a proxy supplied in the environment for either protocol.
-  const userProxy = windows && proxySetting(userLayers, [...aliases.http, ...aliases.https, ...aliases.all], windows);
-  const defaultBypass = bypassList(...aliases.no.map(key => defaults[key]))
-    .filter(rule => !userProxy || DIRECT.includes(rule));
+  const defaultBypass = bypassList(...aliases.no.map(key => defaults[key]));
   const no = bypassList(...userLayers.flatMap(layer => aliases.no.map(key => settingValue(layer, key, windows))), ...defaultBypass)
     .filter(rule => !windows || rule.toLowerCase() !== "<local>").join(",");
   // 大小写视为同一个设置。高层的 ALL_PROXY 也能覆盖低层的 HTTP(S)_PROXY。
@@ -225,17 +221,15 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
     : undefined;
   const windows = system.platform === "win32";
   const userLayers = [source, capturedCLIEnv(source, windows)];
-  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
-  // Bun's HTTP and WebSocket transports only accept HTTP(S) proxies.
-  const supports = (value: string) => /^https?:\/\//i.test(value) && URL.canParse(value);
-  const userProxy = proxySetting(userLayers, keys, windows, supports)?.[1];
-  const useSystemRules = !windows || !userProxy;
-  if (useSystemRules && system.bypassLocal && !host.includes(".") && !isIP(host)) return;
+  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return;
   if (bypassList(...userLayers.flatMap(layer => aliases.no.map(key => settingValue(layer, key, windows))),
-    ...DIRECT, ...(useSystemRules ? system.exceptions : []))
+    ...DIRECT, ...system.exceptions)
     .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return;
 
-  return userProxy ?? proxySetting([systemProxyEnv(system)], keys, windows, supports)?.[1];
+  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
+  // The direct rules apply to both transports. Only Bun filters proxy URLs by protocol.
+  const supports = (value: string) => /^https?:\/\//i.test(value) && URL.canParse(value);
+  return proxySetting([...userLayers, systemProxyEnv(system)], keys, windows, supports)?.[1];
 }
 
 export function proxiedFetch(input: string | URL | Request, init?: RequestInit,

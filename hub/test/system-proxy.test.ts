@@ -189,14 +189,19 @@ test("Windows 注册表代理支持通用和分协议地址、本地名及通配
     exceptions: ["*.direct.example", "exact.example"], bypassLocal: true, platform: "win32",
   });
   const explicit = { Https_Proxy: "http://explicit.example:8080", No_Proxy: "my.direct.example" };
+  const socks = { All_Proxy: "socks5://explicit.example:1080" };
+  const captured = { TACIT_CLI_ENV: JSON.stringify(explicit) };
   for (const target of ["intranet", "foo.direct.example", "exact.example"]) {
-    expect(proxyFor("https://" + target, {}, system)).toBeUndefined();
-    expect(proxyFor("https://" + target, explicit, system)).toBe(explicit.Https_Proxy);
+    for (const source of [{}, explicit, captured, socks]) {
+      expect(proxyFor("https://" + target, source, system)).toBeUndefined();
+    }
   }
   for (const target of ["my.direct.example", "192.168.9.2", "127.0.0.1"]) {
     expect(proxyFor("https://" + target, explicit, system)).toBeUndefined();
   }
   expect(proxyFor("https://example.invalid", explicit, system)).toBe(explicit.Https_Proxy);
+  expect(proxyFor("https://example.invalid", captured, system)).toBe(explicit.Https_Proxy);
+  expect(proxyFor("https://example.invalid", socks, system)).toBe(system.https);
   expect(proxyFor("http://example.invalid", {}, system)).toBe(system.http);
   expect(proxyFor("https://example.invalid", {}, parseWindowsProxy(registry("proxy.example:8080")))).toBe(system.http);
   const disabled = parseWindowsProxy(registry("proxy.example:8080", "0x0"));
@@ -212,8 +217,14 @@ test("Windows 注册表代理支持通用和分协议地址、本地名及通配
   expect(cli.https_proxy).toBe(explicit.Https_Proxy);
   expect(cli.NO_PROXY?.split(",")).toContain("my.direct.example");
   expect(cli.NO_PROXY?.split(",")).toContain("127.0.0.0/8");
-  expect(cli.NO_PROXY?.split(",")).not.toContain("exact.example");
-  expect(cliEnv({}, systemProxyEnv(disabled), "win32").NO_PROXY?.split(",")).not.toContain("exact.example");
+  for (const source of [explicit, captured, socks]) {
+    const bypass = cliEnv(source, defaults, "win32").NO_PROXY?.split(",");
+    expect(bypass).toContain("exact.example");
+    expect(bypass).toContain("*.direct.example");
+    expect(bypass).not.toContain("<local>");
+  }
+  expect(cliEnv(socks, defaults, "win32").all_proxy).toBe(socks.All_Proxy);
+  expect(cliEnv(explicit, systemProxyEnv(disabled), "win32").NO_PROXY?.split(",")).not.toContain("exact.example");
 });
 
 test("Windows 用 reg.exe 查询一次，30 秒到期后后台更新", () => {
