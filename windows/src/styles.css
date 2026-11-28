@@ -471,3 +471,17 @@ textarea { width: 100%; resize: vertical; }
 @media (max-width: 550px) {
   .activity-jump { margin-inline-start: 68px; }
 }
+
+.project-heading .overview { margin-top: 4px; }
+.project-menu { flex: none; z-index: 2; }
+.project-section { margin-top: 32px; }
+.project-section > h2 { color: var(--reading); font-weight: 550; margin-bottom: 12px; }
+.project-task { border-top: 1px solid var(--line); }
+.project-task-button { display: flex; align-items: start; justify-content: space-between; gap: 16px; width: 100%; text-align: left; padding: 12px 4px; }
+.project-task-button:hover { background: var(--fill); }
+.project-task-summary { display: grid; gap: 4px; color: var(--reading); }
+.project-task-summary > strong { color: var(--ink); font-size: var(--title); font-weight: 550; }
+.project-open-questions { display: grid; gap: 4px; color: var(--muted); font-size: var(--caption); }
+.project-open-questions > span { display: list-item; list-style: disc; margin-inline-start: 16px; }
+.project-context-note { font-size: var(--caption); margin-top: 12px; }
+.project-task-story { padding: 0 4px 12px 12px; }

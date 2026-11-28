@@ -7,6 +7,13 @@ export interface Project {
   last_ms?: number | null;
 }
 
+export interface TaskSummary {
+  id: string;
+  title: string;
+  brief?: string | null;
+  open?: string[];
+}
+
 export interface Pending {
   id: string;
   kind: "project" | "merge" | "voice";

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { CaretLeftIcon, DotsThreeIcon } from "@phosphor-icons/react";
+import { CaretLeftIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { detectLang } from "./i18n";
+import { ProjectPage } from "./ProjectPage";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
@@ -118,20 +119,8 @@ export default function App() {
       {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
         query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={id => go({ page: "task", id })} />}
       {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} update={setSnapshot} />}
-      {route.page === "project" && project && <div className="reading-column project-view">
-        <div className="project-heading">
-          <h1>{project.name}</h1>
-          <details className="project-menu">
-            <summary className="icon-button" aria-label={t.removeProject}><DotsThreeIcon size={20} aria-hidden /></summary>
-            <div className="context-menu"><button className="nav-row attention" onClick={event => {
-              event.currentTarget.closest("details")?.removeAttribute("open");
-              confirmRemove(project);
-            }}>{t.removeProject}</button></div>
-          </details>
-        </div>
-        {project.brief && <p className="overview">{project.brief}</p>}
-        {route.task && <p>{t.taskHistory}</p>}
-      </div>}
+      {route.page === "project" && project && <ProjectPage key={project.id} project={project} lang={lang}
+        collapsed={collapsed} remove={confirmRemove} openTask={id => go({ page: "task", id })} />}
       {route.page === "task" && <div className="reading-column project-view">
         <button className="text-button" onClick={() => go({ page: "timeline" })}><CaretLeftIcon size={14} />{t.back}</button>
         <h1>{t.taskHistory}</h1>
