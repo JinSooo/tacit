@@ -15,8 +15,8 @@ const tauriConf = JSON.parse(read("windows/src-tauri/tauri.conf.json"));
 
 test("随包 Bun 的版本、下载地址和校验值写死", () => {
   expect(BUN_WINDOWS.version).toBe("1.4.5");
-  expect(BUN_WINDOWS.url).toBe("https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip");
-  expect(BUN_WINDOWS.sha256).toBe("815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30");
+  expect(BUN_WINDOWS.url).toBe("https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64-baseline.zip");
+  expect(BUN_WINDOWS.sha256).toBe("3c081c73865e7a3453a9d514cc2ba3d699880621bcf67bb17241ff5194cb1d4b");
   expect(WINDOWS_PREBUILD).toBe("win32-x64.node");
 });
 

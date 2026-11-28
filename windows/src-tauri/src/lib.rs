@@ -168,39 +168,47 @@ fn sync_plugins_action(app: &AppHandle) {
 }
 
 fn quit_action(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    if state.quitting.swap(true, Ordering::SeqCst) {
-        return;
-    }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let state = handle.state::<Arc<AppState>>();
-        // Capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
-        let total_budget = std::time::Duration::from_secs(12);
-        let _ = tokio::time::timeout(total_budget, async {
-            let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
-            if let Some(mut cap) = cap {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    tokio::task::spawn_blocking(move || cap.stop()),
-                )
-                .await;
-            }
-            let _ = state.shutdown_tx.send(true);
-            state.plugins.cancel_all();
-            let handles: Vec<_> = state
-                .bg_handles
-                .lock()
-                .map(|mut g| g.drain(..).collect())
-                .unwrap_or_default();
-            state.plugins.stop_all_and_wait().await;
-            for h in handles {
-                let _ = h.await;
-            }
-        })
-        .await;
-        handle.exit(0);
+        if stop_services(&handle).await {
+            handle.exit(0);
+        }
     });
+}
+
+/// Stops capture, plugins and the background service the way quitting does, so the database
+/// is closed cleanly. Returns false when a quit is already under way. Used by quit and by the
+/// in-app update before the installer replaces the files.
+pub(crate) async fn stop_services(app: &AppHandle) -> bool {
+    let state = app.state::<Arc<AppState>>();
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    // Capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
+    let total_budget = std::time::Duration::from_secs(12);
+    let _ = tokio::time::timeout(total_budget, async {
+        let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut cap) = cap {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || cap.stop()),
+            )
+            .await;
+        }
+        let _ = state.shutdown_tx.send(true);
+        state.plugins.cancel_all();
+        let handles: Vec<_> = state
+            .bg_handles
+            .lock()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        state.plugins.stop_all_and_wait().await;
+        for h in handles {
+            let _ = h.await;
+        }
+    })
+    .await;
+    true
 }
 
 #[tauri::command]

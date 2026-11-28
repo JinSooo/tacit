@@ -6,12 +6,16 @@ import { dirname, join, resolve } from "node:path";
 const SQLITE_PKG = "better-sqlite3-multiple-ciphers";
 const SQLITE_SKIP = new Set(["deps", "src", "binding.gyp"]);
 
-/** Windows 安装包里随附的 Bun：版本和校验值写死，下载后不符就拒绝使用。 */
+/**
+ * Windows 安装包里随附的 Bun：版本和校验值写死，下载后不符就拒绝使用。
+ * 用 baseline 版：标准版要求 AVX2，没有它的老 CPU 一启动后台就崩；baseline 只慢一点。
+ */
 export const BUN_WINDOWS = {
   version: "1.4.5",
-  asset: "bun-windows-x64.zip",
-  url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip",
-  sha256: "815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30",
+  asset: "bun-windows-x64-baseline.zip",
+  folder: "bun-windows-x64-baseline",
+  url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64-baseline.zip",
+  sha256: "3c081c73865e7a3453a9d514cc2ba3d699880621bcf67bb17241ff5194cb1d4b",
 } as const;
 export const WINDOWS_PREBUILD = "win32-x64.node";
 
@@ -94,7 +98,7 @@ export async function stageWindowsRuntime(source: string, destination: string, o
     // Windows 10 起自带的 tar（bsdtar）能解 zip。
     const extracted = Bun.spawnSync(["tar", "-xf", "bun.zip", "-C", "."], { cwd: work });
     if (extracted.exitCode !== 0) throw new Error(`解压 Bun 失败：${extracted.stderr.toString()}`);
-    cpSync(join(work, "bun-windows-x64", "bun.exe"), join(resolve(destination), "bun.exe"));
+    cpSync(join(work, BUN_WINDOWS.folder, "bun.exe"), join(resolve(destination), "bun.exe"));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -324,7 +324,15 @@ async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| fail("update_failed")(&e))?;
-    update.install(bytes).map_err(|e| fail("update_failed")(&e))?;
+    // Close the background service and its database before the installer force-stops what is left.
+    if !crate::stop_services(app).await {
+        return Err("update_in_progress".into());
+    }
+    if let Err(error) = update.install(bytes) {
+        fail("update_failed")(&error);
+        // Everything is stopped already; start again on the old version rather than sit idle.
+        app.restart();
+    }
     Ok(())
 }
 
