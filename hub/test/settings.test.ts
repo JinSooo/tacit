@@ -457,7 +457,12 @@ test("AI 工具接入：连接只登记 MCP、不写钩子，状态随之变化�
   expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
 
   const missing = await call(h, "PUT", "/v1/settings/agents/codex", { connected: true });
-  expect(missing).toEqual({ status: 409, body: { error: "这台 Mac 上没找到 Codex，装好并登录后再连接。" } });
+  const device = process.platform === "win32" ? "Windows 电脑" : "Mac ";
+  expect(missing).toEqual({ status: 409, body: { error: `这台 ${device}上没找到 Codex，装好并登录后再连接。` } });
+  const windows = handler({ agents: { ...agents, platform: "win32" } });
+  expect(await call(windows, "PUT", "/v1/settings/agents/codex", { connected: true })).toEqual({
+    status: 409, body: { error: "这台 Windows 电脑上没找到 Codex，装好并登录后再连接。" },
+  });
   expect(existsSync(join(home, ".codex"))).toBe(false);
 
   const disconnected = await call(h, "PUT", "/v1/settings/agents/claude-code", { connected: false });
