@@ -380,8 +380,8 @@ test("信箱离线时移除设备并保留待吊销项，重连时吊销并删�
     await eventually(async () => (await remote(box, box.down)).status === 401 || undefined);
     await eventually(() => !hub.db.db.prepare("SELECT 1 FROM relay_mailboxes WHERE device=?").get(removed.device) || undefined);
   } finally {
-    await hub.dispose();
     if (online) relay.stop(true);
+    await hub.dispose();
   }
 });
 
