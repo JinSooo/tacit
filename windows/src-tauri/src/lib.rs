@@ -155,7 +155,8 @@ fn quit_action(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<Arc<AppState>>();
-        let total_budget = std::time::Duration::from_secs(8);
+        // Capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
+        let total_budget = std::time::Duration::from_secs(12);
         let _ = tokio::time::timeout(total_budget, async {
             let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
             if let Some(mut cap) = cap {

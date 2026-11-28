@@ -264,7 +264,8 @@ mod win_impl {
         WTS_SESSIONSTATE_UNLOCK,
     };
     use windows::Win32::System::StationsAndDesktops::{
-        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS,
+        DESKTOP_CONTROL_FLAGS, UOI_NAME,
     };
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::{
@@ -369,7 +370,7 @@ mod win_impl {
         }
 
         // Fallback: inspect active input desktop name (Winlogon / Screen-saver means locked).
-        if let Ok(hdesk) = unsafe { OpenInputDesktop(0, false, 0x0001) } {
+        if let Ok(hdesk) = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x0001)) } {
             let mut name_buf = [0u16; 128];
             let mut needed = 0u32;
             let got = unsafe {
@@ -606,7 +607,7 @@ mod win_impl {
         };
 
         let timer_hwnd = notify_win.as_ref().map(|w| w.hwnd);
-        let timer_id = unsafe { SetTimer(timer_hwnd, TIMER_ID, POLL_INTERVAL_MS, None) };
+        let timer_id = unsafe { SetTimer(timer_hwnd.unwrap_or_default(), TIMER_ID, POLL_INTERVAL_MS, None) };
 
         // Initial sample immediately on start.
         sample_now();
@@ -631,7 +632,7 @@ mod win_impl {
 
         if timer_id != 0 {
             unsafe {
-                let _ = KillTimer(timer_hwnd, timer_id);
+                let _ = KillTimer(timer_hwnd.unwrap_or_default(), timer_id);
             }
         }
         drop(notify_win);

@@ -93,6 +93,7 @@ pub struct ScreenRun {
     last_run_at: Option<String>,
     accepted_total: u64,
     outbox_files: usize,
+    outbox_quarantined: u64,
     last_error: Option<String>,
 }
 
@@ -102,6 +103,7 @@ impl From<ScreenUploadStatus> for ScreenRun {
             last_run_at: status.last_run_at,
             accepted_total: status.accepted_total,
             outbox_files: status.outbox_files,
+            outbox_quarantined: status.outbox_quarantined,
             last_error: status.last_error,
         }
     }
@@ -121,11 +123,13 @@ mod tests {
         let screen = ScreenRun::from(ScreenUploadStatus {
             last_run_at: Some(time.clone()),
             outbox_files: 3,
+            outbox_quarantined: 2,
             ..Default::default()
         });
         assert_eq!(serde_json::to_value(source).unwrap()["lastRunAt"], time);
         let screen = serde_json::to_value(screen).unwrap();
         assert_eq!(screen["lastRunAt"], time);
         assert_eq!(screen["outboxFiles"], 3);
+        assert_eq!(screen["outboxQuarantined"], 2);
     }
 }
