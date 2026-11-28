@@ -37,6 +37,10 @@ const errorCode = (error: unknown) => (error as { code?: unknown } | null)?.code
 const startupFile = (dataDir: string) => join(dataDir, "hub-startup-error.json");
 const supervisedWindows = () => process.platform === "win32" && process.env[SUPERVISED_STDIN_ENV] === "1";
 
+export function exitAfterClosing(close: () => void, exit: (status: number) => void = process.exit): void {
+  try { close(); } finally { exit(0); }
+}
+
 function localStartupTime(): string {
   // 其他模块加载失败时也能写启动诊断。
   const now = new Date(), offset = -now.getTimezoneOffset();
@@ -430,7 +434,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const url = `http://127.0.0.1:${port}/#token=${encodeURIComponent(token)}`;
     if (argv.includes("--print")) console.log(url);
     else {
-      const opened = spawnSync("open", [url]);
+      const opened = spawnSync("open", [url], { windowsHide: true });
       if (opened.status !== 0) throw new Error(cliText("无法打开浏览器", "Unable to open the browser"));
     }
     return;
@@ -481,9 +485,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       } : undefined,
     });
     const unwatch = controlled ? watchStdin(process.stdin, () => {
-      for (const child of children) if (!killWindowsTree(child.pid)) child.kill("SIGKILL");
-      db.close();
-      process.exit(0);
+      for (const child of children) {
+        try { if (!killWindowsTree(child.pid)) child.kill("SIGKILL"); }
+        catch { /* The child may have already exited. */ }
+      }
+      exitAfterClosing(() => db.close());
     }) : undefined;
     try { await runDistill({ db, llm, once: flags.includes("--once"), backfill: flags.includes("--backfill"), range, dataDir: config.dataDir, mode: config.mode }); }
     finally { unwatch?.(); db.close(); }

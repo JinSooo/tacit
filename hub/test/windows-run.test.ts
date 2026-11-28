@@ -1,12 +1,55 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { spawn, spawnSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SUPERVISED_STDIN_ENV, defaultSupervisorSpawn, runSupervisor, type SupervisedExit } from "../src/supervisor.ts";
+import { exitAfterClosing } from "../src/cli.ts";
+import { repositoryRemote, resolveRepository } from "../src/distill/repos.ts";
+import { systemProxyReader } from "../src/net/system-proxy.ts";
+import { gitRevision, PluginManager } from "../src/plugin-manager.ts";
+import { runPlugin } from "../src/run-plugin.ts";
+import { setup } from "./helpers.ts";
+
+test("distill exits on supervisor EOF even when closing its database throws", () => {
+  const exits: number[] = [];
+  expect(() => exitAfterClosing(() => { throw new Error("synthetic database close error"); },
+    status => { exits.push(status); })).toThrow("synthetic database close error");
+  expect(exits).toEqual([0]);
+});
+
+test("background git, registry and plugin children request hidden Windows consoles", async () => {
+  const ctx = setup();
+  const sync = spyOn(childProcess, "spawnSync").mockReturnValue({ status: 1, stdout: "", stderr: "", pid: 0, signal: null, output: [] });
+  const child = spyOn(childProcess, "spawn");
+  const refresh = spyOn(childProcess, "execFile").mockReturnValue(new childProcess.ChildProcess());
+  const now = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(now);
+  try {
+    expect(resolveRepository(ctx.dir, [])).toBeNull();
+    expect(repositoryRemote(ctx.dir)).toBeNull();
+    expect(() => gitRevision(ctx.dir)).toThrow("无法确定插件提交");
+    await expect(new PluginManager(ctx.dir).prepare("https://git.example.invalid/plugin.git")).rejects.toThrow("无法读取 Git 仓库");
+    const registry = systemProxyReader("win32");
+    registry();
+    clock.mockReturnValue(now + 30_000);
+    registry();
+    expect(sync.mock.calls).toHaveLength(5);
+    for (const options of sync.mock.calls.map(call => call[2])) expect(options).toMatchObject({ windowsHide: true });
+    expect(refresh.mock.calls).toHaveLength(1);
+    expect(refresh.mock.calls[0]![2]).toMatchObject({ windowsHide: true });
+    expect(await runPlugin({ db: ctx.db, dataDir: ctx.dir, name: "console-fixture",
+      command: [process.execPath, "-e", "process.exit(0)"] })).toMatchObject({ exitCode: 0 });
+    expect(child.mock.calls).toHaveLength(1);
+    expect(child.mock.calls[0]![2]).toMatchObject({ windowsHide: true });
+  } finally {
+    clock.mockRestore(); refresh.mockRestore(); child.mockRestore(); sync.mockRestore(); ctx.cleanup();
+  }
+});
 
 test("stdin EOF wakes pending restarts, stops running children, and waits for exit", async () => {
   const input = new PassThrough(), signals = new EventEmitter();

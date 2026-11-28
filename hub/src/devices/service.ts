@@ -59,7 +59,7 @@ function json(result: Result) {
 }
 function computerName() {
   const result = spawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], {
-    encoding: "utf8", timeout: 1_000, stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8", timeout: 1_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
   });
   return result.stdout?.trim() || hostname();
 }
