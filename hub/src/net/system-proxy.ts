@@ -6,6 +6,7 @@ type SystemProxy = {
   https?: string;
   socks?: string;
   pac?: boolean;
+  bypassLocal?: boolean;
   exceptions: string[];
 };
 
@@ -42,20 +43,25 @@ export function parseWindowsProxy(output: string): SystemProxy {
     if (field) fields.set(field[1]!.toLowerCase(), field[2]!);
   }
   const exceptions = (fields.get("proxyoverride") ?? "").split(";").map(rule => rule.trim().toLowerCase()).filter(Boolean);
-  if (Number(fields.get("proxyenable")) !== 1) return { exceptions };
+  const bypass = { exceptions, bypassLocal: exceptions.includes("<local>") };
+  if (Number(fields.get("proxyenable")) !== 1) return bypass;
   const server = fields.get("proxyserver") ?? "";
   const address = (value: string) => {
     const entry = value.trim();
-    if (!/^(?:https?:\/\/)?(?:\[[\da-f:]+\]|[^\s/:@?#=;]+):\d{1,5}$/i.test(entry)) return;
+    const port = /^(?:https?:\/\/)?(?:\[[\da-f:]+\]|[^\s\\/:@?#=;]+):(\d{1,5})$/i.exec(entry)?.[1];
+    if (!port || Number(port) === 0) return;
     const url = /^https?:\/\//i.test(entry) ? entry : "http://" + entry;
     if (URL.canParse(url)) return url;
   };
-  if (!server.includes("=")) return { http: address(server), https: address(server), exceptions };
+  if (!server.includes("=")) {
+    const proxy = address(server);
+    return { http: proxy, https: proxy, ...bypass };
+  }
   const entries = new Map(server.split(";").map(pair => {
     const [scheme, value = ""] = pair.split("=", 2);
     return [scheme!.trim().toLowerCase(), address(value)] as const;
   }));
-  return { http: entries.get("http"), https: entries.get("https"), exceptions };
+  return { http: entries.get("http"), https: entries.get("https"), ...bypass };
 }
 
 const INTERNET_SETTINGS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
@@ -169,7 +175,6 @@ function ipNumber(host: string, version: number): bigint {
 }
 
 function matches(host: string, port: string, rule: string): boolean {
-  if (rule.toLowerCase() === "<local>") return !host.includes(".") && !isIP(host);
   const [network, width, extra] = rule.split("/");
   if (width !== undefined) {
     let ip = network!.replace(/^\[(.*)\]$/, "$1");
@@ -197,6 +202,7 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
   const secure = target.protocol === "https:" || target.protocol === "wss:";
   if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return;
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return;
   const port = target.port || (secure ? "443" : "80");
   const ipv6 = isIP(host) === 6 ? ipNumber(host, 6) : 0n;
   const mapped = ipv6 >> 32n === 0xffffn
