@@ -1,4 +1,6 @@
-use crate::config::{atomic_write, current_port, read_token, AppPaths, APP_VERSION};
+use crate::config::{
+    atomic_write, current_configured_port, read_token, AppPaths, ConfiguredPort, APP_VERSION,
+};
 use crate::hub_supervisor::{configure_no_window, HubState};
 use crate::{emit_status_changed, AppState, StatusSnapshot};
 use serde_json::{json, Value};
@@ -21,7 +23,11 @@ pub(crate) fn settings_local(state: State<'_, Arc<AppState>>) -> Value {
     json!({
         "language": language_preference(&state.paths),
         "version": APP_VERSION,
-        "port": state.hub.ready_port().unwrap_or_else(|| current_port(&state.paths.data_dir))
+        // 后台已确认就绪时用它实际监听的端口；还没起来时显示配置的端口（RA_PORT=0 这种临时端口此时未知）。
+        "port": state.hub.ready_port().or(match current_configured_port(&state.paths.data_dir) {
+            ConfiguredPort::Fixed(port) => Some(port),
+            ConfiguredPort::Ephemeral => None,
+        })
     })
 }
 
@@ -103,7 +109,7 @@ async fn request_upload(state: &AppState) -> Result<(), String> {
         }
     })
     .await
-    .map_err(|_| "upload_unavailable")
+    .map_err(|_| "upload_unavailable".to_string())
 }
 
 #[tauri::command]
@@ -129,12 +135,11 @@ pub(crate) async fn settings_import_history(
 }
 
 async fn run_history_plugins(
-    _state: &AppState,
-    _since: &str,
-    _on_change: Arc<dyn Fn() + Send + Sync>,
+    state: &AppState,
+    since: &str,
+    on_change: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
-    // The runner must apply --since under the same lock as scheduled reads.
-    Err("history_import_unavailable".into())
+    state.plugins.import_enabled(since, on_change).await
 }
 
 #[tauri::command]
@@ -222,9 +227,9 @@ pub(crate) fn settings_open_status(
                 SW_SHOWNORMAL,
             )
         };
-        return (result as isize > 32)
+        (result as isize > 32)
             .then_some(())
-            .ok_or("cannot_open_status".into());
+            .ok_or("cannot_open_status".into())
     }
     #[cfg(not(windows))]
     {

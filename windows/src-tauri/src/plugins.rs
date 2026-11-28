@@ -14,6 +14,8 @@ use tokio::sync::{watch, Mutex, RwLock};
 
 pub const PLUGIN_INTERVAL_SECS: u64 = 300;
 pub const PLUGIN_TIMEOUT_SECS: u64 = 180;
+/// 导入可能要读很多年的日志，和 Mac 的 PluginImport.timeout 一样放宽到 30 分钟。
+pub const PLUGIN_IMPORT_TIMEOUT_SECS: u64 = 1800;
 pub const BUILTIN_PLUGINS: [&str; 2] = ["agent-sessions", "browser"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -178,6 +180,16 @@ impl PluginRunner {
     }
 
     pub async fn run_one(&self, name: &str, on_change: &Arc<dyn Fn() + Send + Sync>) {
+        self.run_one_since(name, None, on_change).await;
+    }
+
+    /// `since` 是 RFC 3339 时间，用于维护里的“重新导入最近 7 天 / 导入全部历史”；与定时读取共用同一把锁。
+    pub async fn run_one_since(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         let Some(lock) = self.locks.get(name) else {
             return;
         };
@@ -204,7 +216,7 @@ impl PluginRunner {
         on_change();
 
         let outcome = self
-            .exec_plugin(name, port, &mut cancel_rx, &mut shutdown_rx)
+            .exec_plugin(name, port, since, &mut cancel_rx, &mut shutdown_rx)
             .await;
 
         match outcome {
@@ -252,6 +264,37 @@ impl PluginRunner {
         for h in handles {
             let _ = h.await;
         }
+    }
+
+    /// 维护入口：带 `--since` 重读所有已启用的来源。暂停、后台未就绪时直接返回错误，不启动插件。
+    pub async fn import_enabled(
+        self: &Arc<Self>,
+        since: &str,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+            return Err("source_inactive".into());
+        }
+        if self.ready_port.borrow().is_none() {
+            return Err("background_unavailable".into());
+        }
+        let cfg = self.settings.read().await.clone();
+        let mut handles = Vec::new();
+        for (name, enabled) in [("agent-sessions", cfg.agent_sessions), ("browser", cfg.browser)] {
+            if !enabled {
+                continue;
+            }
+            let runner = Arc::clone(self);
+            let cb = Arc::clone(&on_change);
+            let since = since.to_string();
+            handles.push(tokio::spawn(async move {
+                runner.run_one_since(name, Some(&since), &cb).await;
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+        Ok(())
     }
 
     /// Manual sync entry point (tray menu & UI button). Respects pause, source toggles,
@@ -328,6 +371,7 @@ impl PluginRunner {
         &self,
         name: &str,
         port: u16,
+        since: Option<&str>,
         cancel_rx: &mut watch::Receiver<u64>,
         shutdown_rx: &mut watch::Receiver<bool>,
     ) -> PluginExecOutcome {
@@ -352,10 +396,12 @@ impl PluginRunner {
         if let Some(device) = read_device_id(&self.paths.data_dir) {
             cmd.arg("--device").arg(device);
         }
-        cmd.arg("--")
-            .arg(bun)
-            .arg(&entry)
-            .env("RA_DATA_DIR", &self.paths.data_dir)
+        cmd.arg("--").arg(bun).arg(&entry);
+        // 与 Mac 的 PluginImport.arguments 一致：--since 跟在插件命令后面，交给插件本身。
+        if let Some(since) = since {
+            cmd.arg("--since").arg(since);
+        }
+        cmd.env("RA_DATA_DIR", &self.paths.data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -363,7 +409,11 @@ impl PluginRunner {
 
         self.exec_plugin_command(
             cmd,
-            Duration::from_secs(PLUGIN_TIMEOUT_SECS),
+            Duration::from_secs(if since.is_some() {
+                PLUGIN_IMPORT_TIMEOUT_SECS
+            } else {
+                PLUGIN_TIMEOUT_SECS
+            }),
             cancel_rx,
             shutdown_rx,
         )
@@ -580,6 +630,56 @@ mod tests {
         runner3.run_one("browser", &on_change).await;
         assert!(runner3.status("agent-sessions").await.last_run_at.is_none());
         assert!(runner3.status("browser").await.last_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn import_enabled_refuses_when_paused_or_backend_unready() {
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let (paused, _, _p1, _s1) =
+            mk_test_runner(dir.path(), true, CollectorSettings::default(), Some(47921));
+        assert_eq!(
+            paused.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
+            Err("source_inactive".to_string())
+        );
+        let (unready, _, _p2, _s2) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        assert_eq!(
+            unready.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
+            Err("background_unavailable".to_string())
+        );
+        assert!(paused.status("browser").await.last_run_at.is_none());
+        assert!(unready.status("browser").await.last_run_at.is_none());
+    }
+
+    /// 维护里的导入要把 --since 跟在插件命令后面传给插件（与 Mac 的 PluginImport 一致）。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn import_enabled_passes_since_after_the_plugin_command() {
+        let dir = tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(runtime.join("hub/src")).unwrap();
+        std::fs::create_dir_all(runtime.join("plugins/browser")).unwrap();
+        std::fs::write(runtime.join("hub/src/cli.ts"), "").unwrap();
+        std::fs::write(runtime.join("plugins/browser/main.ts"), "").unwrap();
+        let args_file = dir.path().join("args.txt");
+        let fake_bun = runtime.join("fakebun.cmd");
+        std::fs::write(&fake_bun, format!("@echo %* > \"{}\"\r\n", args_file.display())).unwrap();
+        let only_browser = CollectorSettings {
+            agent_sessions: false,
+            browser: true,
+            screen: false,
+            autostart_initialized: true,
+        };
+        let (mut runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_browser, Some(47921));
+        Arc::get_mut(&mut runner).unwrap().paths.bun_exe = fake_bun;
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        runner.import_enabled("2026-01-01T00:00:00Z", on_change).await.unwrap();
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        let plugin = args.find("main.ts").expect("plugin entry passed");
+        let since = args.find("--since 2026-01-01T00:00:00Z").expect("--since passed");
+        assert!(since > plugin, "--since must follow the plugin command: {args}");
+        assert!(runner.status("browser").await.last_run_at.is_some());
     }
 
     #[tokio::test]
