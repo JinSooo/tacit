@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +13,10 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "tacit-dpapi-")); });
 afterEach(() => { rmSync(dir, { force: true, recursive: true }); });
 
-function dpapiRunner(user: string): DpapiRun {
+function dpapiRunner(user: string, systemRoot?: string): DpapiRun {
   return (command, args, input) => {
-    expect(command).toBe("powershell.exe");
+    expect(command).toMatch(/^[a-z]:\\.+\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
+    if (systemRoot) expect(command).toBe(systemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-Command"]);
     expect(args[3]).toContain("Add-Type -AssemblyName System.Security");
     expect(args[3]).toContain("::CurrentUser");
@@ -31,8 +33,9 @@ function dpapiRunner(user: string): DpapiRun {
 }
 
 test("DPAPI is the Windows default and wraps the sealed-file root with the current user", () => {
-  const run = dpapiRunner("user-one");
-  const open = (runDpapi = run) => openSecretStore({ env: {}, platform: "win32", dataDir: dir, runDpapi });
+  const systemRoot = "D:\\Custom Windows";
+  const run = dpapiRunner("user-one", systemRoot);
+  const open = (runDpapi = run) => openSecretStore({ env: { systemRoot }, platform: "win32", dataDir: dir, runDpapi });
   expect(secretBackendOf({}, "win32")).toBe("dpapi");
   expect(secretBackendOf({ RA_SECRET_BACKEND: "sealed-file" }, "win32")).toBe("sealed-file");
   const store = open();
@@ -88,6 +91,26 @@ test("explicit DB-key import can initialize DPAPI only after verifying the exist
   expect(readFileSync(dbFile).equals(before)).toBe(true);
   expect(openSecretStore(storeOptions).read("db-key")).toBe(dbKey);
 });
+
+test.skipIf(process.platform !== "win32")("Windows CLI restores an existing encrypted DB using native DPAPI", () => {
+  const dbKey = "42".repeat(32);
+  const db = join(dir, "history.db");
+  new HubDB(db, dbKey).close();
+  const env = { ...process.env, RA_DATA_DIR: dir, RA_SECRET_BACKEND: "dpapi", TACIT_LANGUAGE: "en" };
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  const restore = (key: string) => spawnSync(process.execPath, [cli, "keys", "import-db-key"], {
+    env, input: key + "\n", encoding: "utf8", windowsHide: true,
+  });
+  const rejected = restore("43".repeat(32));
+  expect(rejected.status).toBe(1);
+  expect(rejected.stderr.trim()).toBe("The supplied key could not open the existing history.db. Import stopped.");
+  expect(existsSync(join(dir, DPAPI_FILE))).toBe(false);
+  const restored = restore(dbKey);
+  expect(restored.status).toBe(0);
+  expect(restored.stderr).toBe("");
+  expect(restored.stdout.trim()).toBe("Imported the database key into secrets.enc.");
+  expect(openSecretStore({ env }).read("db-key")).toBe(dbKey);
+}, 15_000);
 
 test("the exported root restores the sealed store and database under a different Windows user", () => {
   const env = { RA_DATA_DIR: dir, RA_PORT: "0" };
