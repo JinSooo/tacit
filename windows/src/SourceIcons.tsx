@@ -5,7 +5,7 @@ import type { SourceApp, TimelineItem } from "./backendTypes";
 import type { Lang } from "./i18n";
 
 const agentApps: Record<string, [string, string[]]> = {
-  "claude.session": ["Claude Code", ["claude.exe"]],
+  "claude_code.session": ["Claude Code", ["claude.exe"]],
   "claude.desktop": ["Claude", ["claude.exe"]],
   "claude-desktop.session": ["Claude", ["claude.exe"]],
   "codex.session": ["Codex", ["codex.exe", "chatgpt.exe"]],
@@ -13,10 +13,10 @@ const agentApps: Record<string, [string, string[]]> = {
   "opencode.session": ["OpenCode", ["opencode.exe"]],
   "codebuddy.session": ["CodeBuddy", ["codebuddy.exe"]],
   "workbuddy.session": ["WorkBuddy", ["workbuddy.exe"]],
-  "copilot.session": ["Copilot CLI", ["copilot.exe"]],
+  "copilot_cli.session": ["Copilot CLI", ["copilot.exe"]],
   "droid.session": ["Droid", ["droid.exe"]],
-  "qwen.session": ["Qwen Code", ["qwen.exe"]],
-  "gemini.session": ["Gemini CLI", ["gemini.exe"]],
+  "qwen_code.session": ["Qwen Code", ["qwen.exe"]],
+  "gemini_cli.session": ["Gemini CLI", ["gemini.exe"]],
 };
 const knownApps: Record<string, string> = {
   "brave.exe": "Brave",
