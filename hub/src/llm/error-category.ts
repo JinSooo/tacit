@@ -4,8 +4,11 @@ export const MODEL_ERROR_LABELS = {
   schema_mismatch: "返回格式不对", cli_missing: "没找到命令行工具", cli_failed: "命令行调用失败", usage_record_failed: "用量记录失败",
   cli_not_logged_in: "命令行工具未登录", cli_outdated: "命令行工具版本不兼容",
   cli_model_unavailable: "命令行模型不可用", cli_network: "命令行工具连不上模型服务", cli_runtime_missing: "找不到 Node.js",
+  cli_command_too_long: "Windows 批处理启动命令太长，请改用 Claude Code 原生安装版。",
   config_error: "模型配置无效", unknown: "未知错误",
 } as const;
+
+export const CLI_COMMAND_TOO_LONG_EN = "The Windows batch command is too long. Use the native Claude Code installer.";
 
 export type ModelErrorCategory = keyof typeof MODEL_ERROR_LABELS;
 export type ModelErrorCode = ModelErrorCategory | `${ModelErrorCategory}:${number}`;
