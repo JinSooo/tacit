@@ -3,6 +3,7 @@ import { sandboxLaunch, type PluginSandbox } from "./plugin-sandbox.ts";
 import { logFailure } from "./diagnostics.ts";
 import { mkdirSync, writeFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { replaceFile, removeFile, unlinkFile } from "./file-operations.ts";
+import { readWindowsDevice } from "./windows-device.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -44,11 +45,12 @@ export async function runPlugin(options: {
   db?: HubDB; hub?: string; tokenFile?: string; transport?: "stdio"; stdio?: PluginStdioTransport;
   dataDir: string; name: string; command: string[]; device?: string;
   allowedSource?: string; sandbox?: PluginSandbox; env?: NodeJS.ProcessEnv; cwd?: string;
-  report?: (summary: PluginSummary) => void;
+  report?: (summary: PluginSummary) => void; platform?: NodeJS.Platform;
 }): Promise<PluginSummary> {
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(options.name)) throw new Error("插件名称无效");
   if (!options.command.length) throw new Error("缺少插件命令");
-  const device = options.device ?? "mac";
+  const windowsHub = !!options.hub && (options.platform ?? process.platform) === "win32";
+  const device = windowsHub ? readWindowsDevice(options.dataDir) : options.device ?? "mac";
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(device)) throw new Error("设备名无效");
   const isStdio = options.transport === "stdio";
   if (options.transport !== undefined && !isStdio) throw new Error("不支持的传输方式");
@@ -169,7 +171,8 @@ export async function runPlugin(options: {
             batch.push(message.record);
             batchBytes += Buffer.byteLength(JSON.stringify(message.record)) + (batch.length > 1 ? 1 : 0);
           } else {
-            batch.push(message.record);
+            const record = message.record;
+            batch.push(windowsHub && record && typeof record === "object" && !Array.isArray(record) ? { ...record, device } : record);
           }
           if (batch.length === batchLimit) await flush();
         } else if (message.type === "checkpoint" && Object.hasOwn(message, "state")) {
