@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { open } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
 import { proxiedFetch } from "./net/system-proxy.ts";
 
@@ -42,6 +42,11 @@ export const AUDIO_MODELS: Model[] = [
     urls: [`${SENSE_MODELSCOPE}/tokens.txt`, `${MIRROR}/sense-voice-tokens.txt`, `https://huggingface.co/csukuangfj/${SENSE}/resolve/main/tokens.txt`],
     archive: { url: `${GITHUB}/asr-models/${SENSE}.tar.bz2`, member: `${SENSE}/tokens.txt` } },
 ];
+
+/** 系统自带的 tar：macOS 的 /usr/bin/tar；Windows 10 起自带的 bsdtar（能解 bzip2），按绝对路径调，不走 PATH。 */
+export function systemTar(platform = process.platform, systemRoot = process.env.SystemRoot): string {
+  return platform === "win32" ? win32.join(systemRoot ?? "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+}
 
 export async function sha256(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -229,7 +234,7 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
           log(`下载 ${new URL(model.archive.url).hostname}`);
           await download(model.archive.url, packed, o);
           const members = missing.filter(m => m.archive?.url === model.archive!.url).map(m => m.archive!.member);
-          const tar = spawnSync("/usr/bin/tar", ["-xjf", packed, "-C", extracted, ...members], { stdio: "ignore", windowsHide: true });
+          const tar = spawnSync(systemTar(), ["-xjf", packed, "-C", extracted, ...members], { stdio: "ignore", windowsHide: true });
           removeFile(packed, { force: true });
           if (tar.status !== 0) throw new AudioModelsError("extract");
           archives.set(model.archive.url, extracted);

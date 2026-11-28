@@ -34,13 +34,17 @@ if (import.meta.main) {
   run([process.execPath, "install", "--frozen-lockfile"], join(root, "windows"));
   run([process.execPath, "x", "vite", "build", "--config", "web/vite.config.ts", "--logLevel", "warn"], root);
 
-  // 2. 运行时：后台快照加固定版本的 bun.exe。
+  // 2. 录音用的 sherpa-onnx DLL（固定版本、校验 sha256，已就位则跳过）；release 构建缺了会直接失败。
+  run([join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "windows", "scripts", "fetch-sherpa.ps1")], root);
+
+  // 3. 运行时：后台快照加固定版本的 bun.exe。
   const stage = join(out, "stage", "runtime");
   rmSync(join(out, "stage"), { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   await stageWindowsRuntime(root, stage, { cacheDir: join(out, "cache"), bunZip });
 
-  // 3. 安装包和更新签名。私钥只以路径交给 Tauri，不读进环境变量或输出。
+  // 4. 安装包和更新签名。私钥只以路径交给 Tauri，不读进环境变量或输出。
   const bundle = join(root, "windows/src-tauri/target/release/bundle/nsis");
   rmSync(join(bundle, tauriInstallerName(version)), { force: true });
   rmSync(join(bundle, `${tauriInstallerName(version)}.sig`), { force: true });
@@ -48,7 +52,7 @@ if (import.meta.main) {
     TAURI_SIGNING_PRIVATE_KEY: key, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
   });
 
-  // 4. 收集产物，清掉暂存目录。
+  // 5. 收集产物，清掉暂存目录。
   const name = installerName(version, e2e);
   cpSync(join(bundle, tauriInstallerName(version)), join(out, name));
   cpSync(join(bundle, `${tauriInstallerName(version)}.sig`), join(out, `${name}.sig`));
