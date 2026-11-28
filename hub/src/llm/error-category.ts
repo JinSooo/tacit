@@ -36,7 +36,7 @@ export class ModelError extends Error {
 }
 
 function cliCategory(message: string, status: number | undefined): ModelErrorCategory | undefined {
-  if (/\benv:\s*node:\s*no such file or directory|\bnode:\s*command not found/i.test(message)) return "cli_runtime_missing";
+  if (/\benv:\s*node:\s*no such file or directory|\bnode:\s*command not found|["']node(?:\.exe)?["']\s*(?:is not recognized|不是内部或外部命令)/i.test(message)) return "cli_runtime_missing";
   if (/\bmodel\b[^\r\n]{0,180}(?:not found|not exist|(?:not|isn't) supported|not available|not have access)|\b(?:model_not_found|unsupported_model)\b|\b(?:do not|don't) have access to (?:the |this )?model/i.test(message)) return "cli_model_unavailable";
   if (status === 401 || /\b(?:401|unauthorized|not (?:logged|signed) in|authentication_error|invalid_api_key|oauth token (?:has )?expired)\b|\b(?:codex|claude) login\b|(?:run|use)\s+`?\/login\b|\b(?:please|must) (?:log|sign) in\b|\bsign in again\b|\baccess token could not be refreshed\b|没有登录|登录已过期/i.test(message)) return "cli_not_logged_in";
   if (/\b(?:unexpected argument|unknown (?:option|argument)|unrecognized (?:option|argument))\b|\berror:\s*unrecognized\b|^\s*usage:/im.test(message)) return "cli_outdated";

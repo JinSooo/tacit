@@ -1,6 +1,9 @@
+import { win32 } from "node:path";
 import { classifyModelError, ModelError } from "./error-category.ts";
 import type { BackendContext, Spawn } from "./types.ts";
 import { capturedCLIEnv, cliProxyEnv, systemProxyEnv } from "../net/system-proxy.ts";
+
+import { findWindowsCommand, windowsCommand, windowsEnvValue } from "./windows-command.ts";
 
 export function input(ctx: BackendContext): string {
   return JSON.stringify({ system: ctx.req.system, prompt: ctx.req.prompt });
@@ -10,15 +13,50 @@ export function input(ctx: BackendContext): string {
  * 代理和 CODEX_HOME 只决定 CLI 怎么连网、去哪读登录，照常传。 */
 export const SHELL_ENV = /^(CODEX_HOME|(?:http|https|all|no)_proxy|(?:HTTP|HTTPS|ALL|NO)_PROXY)$/;
 const KEEP_ENV = /^(HOME|USER|LOGNAME|PATH|SHELL|TMPDIR|LANG|LC_[A-Z_]+|TERM|__CF_USER_TEXT_ENCODING)$/;
-/** 显式设置优先于安装时保存的登录 shell 环境，再回落到 macOS 系统代理。 */
-export function cliEnv(source: NodeJS.ProcessEnv = process.env, defaults = systemProxyEnv()): NodeJS.ProcessEnv {
+const WINDOWS_ENV = /^(APPDATA|LOCALAPPDATA|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|SystemRoot|WINDIR|ComSpec|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData|CommonProgramFiles(?:\(x86\))?|CommonProgramW6432|TEMP|TMP)$/i;
+/** 显式设置优先于安装时保存的登录 shell 环境，再回落到系统代理。 */
+export function cliEnv(source: NodeJS.ProcessEnv = process.env, defaults = systemProxyEnv(), platform = process.platform): NodeJS.ProcessEnv {
   const captured = capturedCLIEnv(source);
-  const kept = Object.fromEntries(Object.entries(source).filter(([key]) => KEEP_ENV.test(key)));
-  const codexHome = source.CODEX_HOME ?? captured.CODEX_HOME;
+  const kept = Object.fromEntries(Object.entries(source).filter(([key]) => KEEP_ENV.test(key) || platform === "win32" && (WINDOWS_ENV.test(key) || /^path$/i.test(key))));
+  const codexHome = (platform === "win32" ? windowsEnvValue(source, "CODEX_HOME") : source.CODEX_HOME) ?? captured.CODEX_HOME;
   return { ...kept, ...cliProxyEnv(source, captured, defaults),
     ...(codexHome === undefined ? {} : { CODEX_HOME: codexHome }), CI: "1" };
 }
-export function run(ctx: BackendContext, command: string, args: string[]): Promise<string> {
+export function startCLI(ctx: BackendContext, command: "claude" | "codex", args: string[], detached = false) {
+  const platform = ctx.platform ?? process.platform;
+  const source = ctx.env ?? process.env;
+  const options = { cwd: ctx.cwd, stdio: "pipe" as const, env: cliEnv(source, undefined, platform) };
+  if (platform !== "win32") return ctx.spawn(command, args, detached ? { ...options, detached } : options);
+  const file = findWindowsCommand(command, source, ctx.isFile);
+  if (!file) throw Object.assign(new Error("CLI executable not found"), { code: "ENOENT" });
+  const invocation = windowsCommand(file, args, source);
+  return ctx.spawn(invocation.command, invocation.args,
+    { ...options, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
+}
+
+export function stopCLI(ctx: BackendContext, child: ReturnType<Spawn>, processGroup = false) {
+  const killChild = () => { try { child.kill("SIGKILL"); } catch { /* Already exited. */ } };
+  const platform = ctx.platform ?? process.platform;
+  const pid = child.pid;
+  if (!pid) { killChild(); return; }
+  if (platform === "win32") {
+    const root = windowsEnvValue(ctx.env ?? process.env, "SystemRoot");
+    try {
+      const killer = ctx.spawn(root ? win32.join(root, "System32", "taskkill.exe") : "taskkill.exe",
+        ["/T", "/F", "/PID", String(pid)], { stdio: "pipe", windowsHide: true });
+      killer.stdin.on("error", () => {});
+      killer.stdin.end();
+      killer.stdout.resume();
+      killer.stderr.resume();
+      killer.once("error", killChild);
+      killer.once("close", code => { if (code !== 0) killChild(); });
+    } catch { killChild(); }
+  } else if (processGroup) {
+    try { process.kill(-pid, "SIGKILL"); } catch { killChild(); }
+  } else killChild();
+}
+
+export function run(ctx: BackendContext, command: "claude" | "codex", args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     let stdout = "", stderr = "", settled = false, failure: ModelError | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,12 +65,8 @@ export function run(ctx: BackendContext, command: string, args: string[]): Promi
     observeRequest(ctx, "cli", { input: JSON.parse(input(ctx)), schema: ctx.req.schema });
     // 不继承额外的终端输入通道；认证仍由 CLI 自己处理。
     let child: ReturnType<Spawn>;
-    try { child = ctx.spawn(command, args, { cwd: ctx.cwd, stdio: "pipe", detached: process.platform !== "win32", env: cliEnv() }); }
+    try { child = startCLI(ctx, command, args, true); }
     catch (error) { cannotStart(error); return; }
-    function stop() {
-      try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); }
-      catch { child.kill("SIGKILL"); }
-    }
     function fail(error: ModelError, detail?: string) {
       if (settled) return;
       settled = true;
@@ -45,13 +79,13 @@ export function run(ctx: BackendContext, command: string, args: string[]): Promi
       const code = spawnFailure(error);
       fail(new ModelError(code), code === "cli_missing" ? "The selected command was not found." : "The selected command could not be started.");
     }
-    timer = setTimeout(() => { failure = new ModelError("timeout"); stop(); }, ctx.timeoutMs);
+    timer = setTimeout(() => { failure = new ModelError("timeout"); stopCLI(ctx, child, true); }, ctx.timeoutMs);
     child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       if (failure) return;
       stdout += chunk;
       ctx.metrics.outputChars += Array.from(chunk).length;
-      if (stdout.length > 8 * 1024 * 1024) { failure = new ModelError("schema_mismatch"); stop(); }
+      if (stdout.length > 8 * 1024 * 1024) { failure = new ModelError("schema_mismatch"); stopCLI(ctx, child, true); }
     });
     child.stderr.on("data", (chunk: string) => {
       const remaining = stderrLimit - stderr.length;
