@@ -485,3 +485,18 @@ textarea { width: 100%; resize: vertical; }
 .project-open-questions > span { display: list-item; list-style: disc; margin-inline-start: 16px; }
 .project-context-note { font-size: var(--caption); margin-top: 12px; }
 .project-task-story { padding: 0 4px 12px 12px; }
+
+.task-page h1 { margin-top: 12px; }
+.task-facts { margin-top: 8px; }
+.fact-group { margin-top: 16px; }
+.fact-group h2 { font-size: var(--title); font-weight: 550; color: var(--reading); margin-bottom: 4px; }
+.fact-row { padding-block: 8px; border-top: 1px solid var(--line); }
+.fact-reason, .fact-actions { font-size: var(--caption); }
+.fact-reason { margin-top: 4px; }
+.fact-actions, .fact-corrections { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+.fact-corrections { opacity: 0; }
+.fact-row:hover .fact-corrections, .fact-row:focus-within .fact-corrections { opacity: 1; }
+.fact-menu { position: fixed; min-width: 156px; }
+@media (hover: none) {
+  .fact-corrections { opacity: 1; }
+}

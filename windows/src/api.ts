@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentState, BackendStatus, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -51,6 +51,13 @@ export const api = {
     await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
   ).threads,
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
+  task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
+  taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
+  correctFact: (fact: Fact, text: string) => hubRequest<Fact>("/v1/facts", {
+    method: "POST",
+    body: { kind: fact.kind, text, evidence: fact.evidence, supersedes: fact.id, thread_id: fact.thread_id, project_id: fact.project_id },
+  }),
+  detachFact: (id: string) => hubRequest(entry("/v1/facts", id) + "/detach", { method: "POST" }),
   pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
