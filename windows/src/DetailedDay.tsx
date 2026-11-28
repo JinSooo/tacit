@@ -84,12 +84,15 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   }, [day]);
   const { data, error } = useResource(day, load, 15_000);
   const [deleted, setDeleted] = useState<Set<string>>(() => new Set());
+  // The day list holds records that start on this day. Two kinds of record can still belong here: the ones kept off the
+  // timeline, and the record being opened from a search, which may have started before midnight.
+  const wanted = useMemo(() => [...new Set([...omitted, ...(focusRecord ? [focusRecord] : [])])], [omitted, focusRecord]);
   const loadMissing = useCallback(() => {
     if (!data) return Promise.resolve([]);
     const ids = new Set(data.records.map(record => record.id));
-    return Promise.all(omitted.filter(id => !ids.has(id)).map(api.record));
-  }, [data, omitted]);
-  const extras = useResource(day + omitted.join(","), loadMissing, 0, !!data && omitted.length > 0).data;
+    return Promise.all(wanted.filter(id => !ids.has(id)).map(api.record));
+  }, [data, wanted]);
+  const extras = useResource(day + wanted.join(","), loadMissing, 0, !!data && wanted.length > 0).data;
   const blocks = useMemo(() => {
     if (!data) return [];
     return makeBlocks([...data.records, ...(extras ?? []).filter(record => record !== null)]
