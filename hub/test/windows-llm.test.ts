@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { findWindowsCommand, windowsCommand } from "../src/llm/windows-command.ts";
 import { cliEnv, run } from "../src/llm/process.ts";
 import type { BackendContext } from "../src/llm/types.ts";
@@ -103,7 +104,7 @@ test.skipIf(process.platform !== "win32")("真实 cmd.exe 执行 npm 风格 shim
     const childEnv = { ...process.env, APPDATA: dir, FIXTURE_BUN: process.execPath, FIXTURE_SCRIPT: script };
     const invocation = windowsCommand(file, args, childEnv);
     const child = spawn(invocation.command, invocation.args, { env: childEnv, windowsVerbatimArguments: true });
-    const out = new Response(child.stdout).text(), err = new Response(child.stderr).text();
+    const out = text(child.stdout), err = text(child.stderr);
     child.stdin.end();
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
