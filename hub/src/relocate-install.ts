@@ -51,11 +51,16 @@ function parseToml(text: string) {
 /** 仅迁移本应用已有的 AI 连接。同一工具的几份配置要么全部迁移、要么都不动（避免半迁移，例如权限规则已改名而 MCP 登记还是旧名）；工具之间互不影响。 */
 export function relocateInstall(
   runtime: string, bun: string, home = homedir(), log: (category: MigrationCategory) => void = console.warn,
+  options: { windows?: boolean; env?: NodeJS.ProcessEnv } = {},
 ) {
   const cli = join(resolve(runtime), "hub/src/cli.ts"), updated: string[] = [];
+  const roaming = options.env?.APPDATA ?? join(home, "AppData", "Roaming");
+  const desktop = options.windows
+    ? resolve(roaming, "Claude", "claude_desktop_config.json")
+    : "Library/Application Support/Claude/claude_desktop_config.json";
   const plans = new Map<string, { file: string; before: string; after: string }[]>(), failed = new Set<string>();
   const migrate = (group: string, relative: string, parse: (text: string) => any, update: (data: any, before: string) => string | undefined) => {
-    const file = join(home, relative);
+    const file = resolve(home, relative);
     const fail = (category: MigrationCategory) => { log(category); failed.add(group); };
     let before: string, data: any, after: string | undefined;
     try { before = readFileSync(file, "utf8"); }
@@ -74,7 +79,7 @@ export function relocateInstall(
   };
   for (const [relative, tool, mcp] of [
     [".claude/settings.json", "claude-code", false], [".codex/hooks.json", "codex", false],
-    [".claude.json", "claude-code", true], [antigravityConfig, "antigravity", true], ["Library/Application Support/Claude/claude_desktop_config.json", "claude-desktop", true],
+    [".claude.json", "claude-code", true], [antigravityConfig, "antigravity", true], [desktop, "claude-desktop", true],
   ] as const) {
     migrate(tool, relative, JSON.parse, (data, before) => {
       let changed = false;
@@ -133,7 +138,7 @@ export function relocateInstall(
     const before = renameCodexServer(original, existing), data = before === original ? existing : parseToml(before);
     const entry = data.mcp_servers?.[SERVER];
     if (owns(entry, "codex") && (entry.args[0] !== cli || entry.command !== bun)) {
-      const sections = [...before.matchAll(/^[ \t]*(\[(?!\[)[^\n]+\])[ \t]*(?:#.*)?$/gm)];
+      const sections = [...before.matchAll(/^[ \t]*(\[(?!\[)[^\n]+\])[ \t\r]*(?:#.*)?$/gm)];
       const index = sections.findIndex(s => {
         try { return !!(Bun.TOML.parse(`${s[1]}\n__ra = true`) as any).mcp_servers?.[SERVER]?.__ra; } catch { return false; }
       });

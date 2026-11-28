@@ -305,6 +305,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     try {
       const runtime = await import("./setup.ts");
       SetupError = runtime.SetupError;
+      if (process.platform === "win32") {
+        await runtime.setupWindows({ ...runtime.parseWindowsSetupArgs(argv.slice(1)), lang: cliLanguage() });
+        return;
+      }
       const app = argv[argv.indexOf("--app") + 1];
       const flags = argv.slice(1).filter((a, i, all) => a !== "--app" && all[i - 1] !== "--app");
       if (!argv.includes("--app") || !app || flags.some(f => !["--install", "--no-distill", "--retry"].includes(f))) {

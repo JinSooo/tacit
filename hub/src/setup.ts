@@ -6,13 +6,17 @@ import { readHubBinding } from "./hub-binding.ts";
 import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { dataDirOf, resolveLanBinding, resolvePort, writeHubPort } from "./hub-json.ts";
 import { initializeCodexConfig } from "./llm/config.ts";
 import { SHELL_ENV } from "./llm/process.ts";
 import { AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
 import { agentBinDirectories, SYSTEM_BIN_DIRS } from "./agent-path.ts";
+import { removeFile, replaceFile } from "./file-operations.ts";
+import { ensureWindowsDevice } from "./windows-device.ts";
+import type { OpenSecretStoreOptions } from "./secrets/index.ts";
 
 /** 已撤下的采集来源（2026-11-22）：升级时清掉它们在采集端留下的开关和配置。 */
 const REMOVED_SETTINGS = ["git", "shell", "files", "clipboard", "calendar"].map(s => `source.${s}.enabled`).concat("files.directories");
@@ -161,7 +165,7 @@ export interface SetupOptions {
 interface Stamp { app: string; version: string; distill: boolean }
 /** 只装入写给用户的固定文案，系统异常交给 CLI 按错误码处理。 */
 export class SetupError extends Error {
-  constructor(readonly reason: "bundle_incomplete" | "database" | "background_blocked" | "service_unhealthy" | "port_in_use", message: string) {
+  constructor(readonly reason: "bundle_incomplete" | "database" | "background_blocked" | "service_unhealthy" | "port_in_use" | "bun_too_old", message: string) {
     super(message);
   }
 }
@@ -200,6 +204,131 @@ function writePrivate(file: string, text: string) {
 }
 function readJSON(file: string): any {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+}
+
+const portInUse = (lang: Lang) => new SetupError("port_in_use", cliText(
+    "后台服务的端口被占用了。请在设置 › 后台与连接里更换端口。",
+    "The background service port is in use. Change it in Settings → Background service and connection.",
+    lang,
+));
+
+async function prepareLocalPorts(data: string, env: NodeJS.ProcessEnv, lang: Lang, probe: typeof probePort, movePort: boolean, binding: ReturnType<typeof resolvePort>): Promise<number> {
+  let { port, source } = binding;
+  const lan = resolveLanBinding(data, env);
+  if (movePort) {
+    if (source !== "default") throw portInUse(lang);
+    const free = await alternatePort(probe, "127.0.0.1", 47825, lan.port);
+    if (free === null) throw portInUse(lang);
+    writeHubPort(data, free);
+    port = free;
+  }
+  // 设备监听按需打开；用户固定的设备端口保持原值。
+  if (lan.source === "default" && (lan.port === port || await probe(lan.port, "0.0.0.0") === null)) {
+    const free = await alternatePort(probe, "0.0.0.0", 47925, port);
+    if (free !== null) writeHubPort(data, free, "lan_port");
+  }
+  return port;
+}
+
+export interface WindowsSetupOptions extends Pick<SetupOptions, "lang" | "install" | "home" | "env" | "probePort" | "log"> {
+  runtime: string;
+  bun: string;
+  version: string;
+  noDistill?: boolean;
+  platform?: NodeJS.Platform;
+  bunVersion?: string;
+  runDpapi?: OpenSecretStoreOptions["runDpapi"];
+  which?: (name: string) => string | null;
+  relocate?: SetupOptions["relocate"];
+}
+
+function checkWindowsBun(version: string, lang: Lang) {
+  const [, major, minor, patch, suffix] = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(version) ?? [];
+  const order = Number(major) - 1 || Number(minor) - 4 || Number(patch) - 5;
+  if (major && (order > 0 || (order === 0 && !suffix?.startsWith("-")))) return;
+  throw new SetupError("bun_too_old", cliText("Windows 版 Tacit 需要 Bun 1.4.5 或更高版本。", "Tacit for Windows requires Bun 1.4.5 or later.", lang));
+}
+
+export function parseWindowsSetupArgs(args: string[]): Pick<WindowsSetupOptions, "runtime" | "bun" | "version" | "install" | "noDistill"> {
+  const usage = "Usage: bun hub/src/cli.ts setup --windows-runtime <dir> --bun <bun.exe> --version <version> [--install] [--no-distill]";
+  const options = new Map<string, string>();
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]!;
+    if (options.has(flag)) throw new Error(usage);
+    if (flag === "--install" || flag === "--no-distill") { options.set(flag, "true"); continue; }
+    const value = args[++i];
+    if (!["--windows-runtime", "--bun", "--version"].includes(flag) || !value?.trim() || value.startsWith("--")) throw new Error(usage);
+    options.set(flag, value);
+  }
+  const runtime = options.get("--windows-runtime"), bun = options.get("--bun"), version = options.get("--version");
+  if (!runtime || !bun || !version) throw new Error(usage);
+  return { runtime, bun, version, install: options.has("--install"), noDistill: options.has("--no-distill") };
+}
+
+function writeWindowsSetupFile(file: string, value: object) {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    replaceFile(temp, file);
+  } finally { removeFile(temp, { force: true }); }
+}
+
+export function windowsDistillEnabled(data: string): boolean {
+  return readJSON(join(data, "app-setup.json"))?.distill !== false;
+}
+
+/** Prepare the bundled runtime. Tacit.exe owns when to start and stop it. */
+export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: boolean; restarted: false }> {
+  const platform = o.platform ?? process.platform, env = o.env ?? process.env, home = o.home ?? homedir();
+  const lang = o.lang ?? "zh", log = o.log ?? console.log;
+  const t = (zh: string, en: string) => cliText(zh, en, lang);
+  if (platform !== "win32") throw new Error("Windows setup requires Windows");
+  checkWindowsBun(o.bunVersion ?? Bun.version, lang);
+  const runtime = resolve(o.runtime), bun = resolve(o.bun);
+  const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile();
+  if (!isFile(bun) || !isFile(join(runtime, "hub", "src", "cli.ts")) ||
+      ["plugins", "packages", "node_modules"].some(dir => !statSync(join(runtime, dir), { throwIfNoEntry: false })?.isDirectory())) {
+    throw new SetupError("bundle_incomplete", t("Tacit 安装包不完整", "The Tacit installation is incomplete"));
+  }
+  const data = dataDirOf(env, platform, home), stampFile = join(data, "app-setup.json");
+  const collector = join(data, "collector.json"), previousCollector = readJSON(collector);
+  const previous = readJSON(stampFile) as Stamp | null;
+  const distill = !o.noDistill && previous?.distill !== false;
+  const full = !!o.install || previous?.app !== runtime || previous?.version !== o.version || previousCollector?.bun !== bun;
+  mkdirSync(join(data, "logs"), { recursive: true });
+  closeSync(openSync(join(data, "logs", "setup.log"), "a", 0o600));
+
+  if (full) {
+    const probe = o.probePort ?? probePort;
+    const binding = resolvePort(env, data);
+    await prepareLocalPorts(data, env, lang, probe, binding.port !== 0 && await probe(binding.port, "127.0.0.1") === null, binding);
+    try {
+      const [{ loadConfig }, { HubDB }] = await Promise.all([import("./config.ts"), import("./db.ts")]);
+      const config = loadConfig({ ...env, RA_DATA_DIR: data }, undefined, { platform, runDpapi: o.runDpapi });
+      new HubDB(join(data, "history.db"), config.dbKey).close();
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      const message = code === "db_key_missing" || code === "master_key_unreadable"
+        ? t("无法读取数据库密钥。请用之前导出的密钥备份恢复。", "The database key could not be read. Restore the key from your backup.")
+        : t("无法打开加密数据库。请检查数据库和密钥。", "Could not open the encrypted database. Check the database and its key.");
+      throw new SetupError("database", message);
+    }
+    const which = o.which ?? (tool => Bun.which(tool, { PATH: env.PATH }) ?? Bun.which(`${tool}.cmd`, { PATH: env.PATH }));
+    if (!existsSync(join(data, "models.json")) && !which("claude") && which("codex")) await initializeCodexConfig(data);
+    try {
+      const relocated = o.relocate
+        ? o.relocate(runtime, bun, home, log)
+        : (await import("./relocate-install.ts")).relocateInstall(runtime, bun, home, log, { windows: true, env });
+      const count = relocated.length;
+      log(t(`已更新 ${count} 份 AI 工具连接配置。`, `Updated ${count} AI tool connections.`));
+    } catch {
+      log(t("AI 工具连接没有迁移，请在 设置 › AI 工具 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI tools."));
+    }
+    writeWindowsSetupFile(collector, { ...previousCollector, repo: runtime, bun });
+  }
+  ensureWindowsDevice(data);
+  if (full || previous?.distill !== distill) writeWindowsSetupFile(stampFile, { app: runtime, version: o.version, distill } satisfies Stamp);
+  return { full, restarted: false };
 }
 
 export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted: boolean }> {
@@ -324,24 +453,8 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     if (needsLoad) rmSync(startupMarker, { force: true });
     let { port, source } = resolvePort(env, data);
     const probe = o.probePort ?? probePort;
-    const occupied = () => new SetupError("port_in_use", t(
-      "后台服务的端口被占用了。请在设置 › 后台与连接里更换端口。",
-      "The background service port is in use. Change it in Settings → Background service and connection.",
-    ));
     const startHub = async (movePort: boolean) => {
-      const lan = resolveLanBinding(data, env);
-      if (movePort) {
-        if (source !== "default") throw occupied();
-        const free = await alternatePort(probe, "127.0.0.1", 47825, lan.port);
-        if (free === null) throw occupied();
-        writeHubPort(data, free);
-        port = free;
-      }
-      // Mac 的设备监听按需打开。只为默认值腾出端口，用户固定的设备端口保持原值。
-      if (lan.source === "default" && (lan.port === port || await probe(lan.port, "0.0.0.0") === null)) {
-        const free = await alternatePort(probe, "0.0.0.0", 47925, port);
-        if (free !== null) writeHubPort(data, free, "lan_port");
-      }
+      port = await prepareLocalPorts(data, env, lang, probe, movePort, { port, source });
       await load("hub");
     };
     if (needsLoad) await startHub(port !== 0 && await probe(port, "127.0.0.1") === null);
@@ -370,7 +483,7 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     }
     if (!ready) {
       const code = readJSON(startupMarker)?.code;
-      if (code === "port_in_use") throw occupied();
+      if (code === "port_in_use") throw portInUse(lang);
       if (["db_key_missing", "db_key_unreadable", "db_open_failed", "db_migration_failed"].includes(code)) {
         throw new SetupError("database", t("无法打开加密数据库。请检查钥匙串和数据库密钥。", "Could not open the encrypted database. Check the Keychain and your database key."));
       }
