@@ -30,7 +30,8 @@ export function setup() {
   const config = loadConfig({ RA_DATA_DIR: dir, RA_DB_KEY: "synthetic-db-key-0123456789", RA_PORT: "0" });
   const file = join(dir, "history.db");
   const db = new HubDB(file, config.dbKey);
-  return { dir, config, file, db, cleanup() { db.close(); removeFile(dir, { recursive: true, force: true }); } };
+  const ctx = { dir, config, file, db, cleanup() { ctx.db.close(); removeFile(dir, { recursive: true, force: true }); } };
+  return ctx;
 }
 
 // 只跳过操作系统明确禁止监听的环境，其他网络错误仍使测试失败。
