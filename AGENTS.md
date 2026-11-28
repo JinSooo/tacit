@@ -186,6 +186,7 @@
 - 后台在 Windows 上按本机模式运行（模式值沿用 `mac`，指“本机模式”，不改已发客户端读到的字段），由 Tacit.exe 托管起停，登录启动用当前用户的启动项，不装 Windows 服务。数据目录 `%LOCALAPPDATA%\record-anything`；根密钥用 DPAPI（当前用户）加密后放在数据目录，其余密钥照服务端存进 `secrets.enc`。
 - 设备号 `win-<8 位 base32>`；来源 `windows.screen`、`windows.browser`，录音、微信届时用 `windows.audio`、`windows.wechat`。①–④ 同机时走带管理令牌的本机接口（`/v1/ingest`、`run-plugin --hub`），设备协议到 ⑤ 再接。
 - 发版和 Mac、Android 各自独立：tag `windows-v<版本>`，Release 标题 `Tacit v<版本> - Windows`，`latest.json` 加 `windows` 条目；安装包 `Tacit-<版本>-setup.exe`（NSIS，只出 x64）。暂不做代码签名，试用说明里写明 SmartScreen 要点“仍要运行”；应用内更新用 Tauri 更新插件，更新签名钥匙和其他签名钥匙一起备份。
+- 录音（2026-11-29 Claude 决定）：规则全部同 Mac（麦克风和系统声音两路、只留人声、间隔 60 秒分场、有“我”的声音才转写、会议软件正在用麦克风时例外、本机转写、后台不收音频、保留期同一设置）。麦克风默认“自动”：跟随系统默认输入，但默认输入是蓝牙耳机、电脑上又有别的麦克风时用别的（一开蓝牙麦克风耳机就切到通话模式、音质变差）；设置里可改成“跟随系统默认”或指定设备，选中的设备断开时回到“自动”。会议软件是否在用麦克风读系统的麦克风使用记录，名单同 Mac，按程序名认，浏览器不算。音频密钥用 DPAPI（当前用户）封在数据目录。
 
 ### 冻结范围
 
