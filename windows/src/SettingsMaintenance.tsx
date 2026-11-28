@@ -37,8 +37,8 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
     setError(undefined);
     setMessage(undefined);
     try { await operation(); }
-    catch (failure) {
-      setError(failure === "history_import_unavailable" ? l("此版本还不能重新导入历史。", "History reimport is unavailable in this build.") : t.failed);
+    catch {
+      setError(t.failed);
     } finally { setBusy(undefined); }
   }
 
