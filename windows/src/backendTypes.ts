@@ -58,6 +58,12 @@ export interface TimelineItem {
   thread_id?: string | null;
 }
 
+export interface DayChapter {
+  start: string;
+  end: string;
+  text: string;
+}
+
 export interface DayView {
   date: string;
   detail: {
@@ -65,6 +71,7 @@ export interface DayView {
     cutoff?: string | null;
     items?: TimelineItem[];
     omitted_record_ids?: string[];
+    timeline?: DayChapter[];
   } | null;
   drafts?: TimelineItem[];
   failed?: boolean;

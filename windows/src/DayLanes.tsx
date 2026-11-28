@@ -1,12 +1,37 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { CaretLeftIcon, CaretRightIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react";
-import type { RecordSummary, TimelineItem } from "./backendTypes";
+import type { DayChapter, RecordSummary } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
-import { sourceLabel } from "./SourceIcons";
+import { toDayKey } from "./dates";
+import { isSkeleton } from "./SourceIcons";
 import { words } from "./words";
 
 export type TimeRange = [number, number];
-const colors = ["#698da0", "#a58a53", "#8d7aa7", "#76966d", "#b47c72"];
+const colors = {
+  screen: "#698da0", browser: "#8d7aa7", agent: "#a58a53",
+  terminal: "#76966d", voice: "#b47c72", other: "#8f8174",
+};
+type Lane = keyof typeof colors;
+const laneOrder = Object.keys(colors) as Lane[];
+const hour = 3_600_000;
+
+function laneFor(source: string): Lane {
+  if (source.endsWith(".browser")) return "browser";
+  if (isSkeleton(source)) return "screen";
+  if (source.endsWith(".session") || source === "claude.desktop") return "agent";
+  if (source.endsWith(".shell") || source.endsWith(".git")) return "terminal";
+  if (source.endsWith(".audio") || source.includes("wechat") || source === "android.notification") return "voice";
+  return "other";
+}
+
+function chapterRanges(chapters: DayChapter[] | undefined, day: string, endOfDay: number) {
+  return (chapters ?? []).flatMap(chapter => {
+    const start = Date.parse(day + "T" + chapter.start.slice(0, 5) + ":00");
+    const end = Date.parse(day + "T" + chapter.end.slice(0, 5) + ":00");
+    return Number.isFinite(start) && Number.isFinite(end)
+      ? [{ title: chapter.text, start, end: end <= start ? endOfDay : end }] : [];
+  });
+}
 const rowHeight = 24;
 
 export function recordRange(record: RecordSummary): TimeRange {
@@ -18,9 +43,9 @@ export function overlaps([start, end]: TimeRange, [from, to]: TimeRange) {
   return start < to && end >= from;
 }
 
-export function DayLanes({ records, chapters, domain, lang, source, setSource, brush, setBrush, selected, reveal }: {
-  records: RecordSummary[]; chapters: TimelineItem[]; domain: TimeRange; lang: Lang;
-  source?: string; setSource: (source?: string) => void;
+export function DayLanes({ records, chapters, day, domain, lang, source, setSource, brush, setBrush, selected, reveal }: {
+  records: RecordSummary[]; chapters?: DayChapter[]; day: string; domain: TimeRange; lang: Lang;
+  source?: string; setSource: (source?: Lane) => void;
   brush?: TimeRange; setBrush: (range?: TimeRange) => void; selected?: string; reveal: (id: string) => void;
 }) {
   const t = words(lang);
@@ -28,19 +53,34 @@ export function DayLanes({ records, chapters, domain, lang, source, setSource, b
   const [drag, setDrag] = useState<TimeRange>();
   const origin = useRef<number | undefined>(undefined);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const full = domain[1] - domain[0];
-  const [from, to] = windowRange ?? domain;
-  const span = to - from;
-  const lanes = new Map<string, { record: RecordSummary; range: TimeRange }[]>();
-  for (const record of records) {
-    const list = lanes.get(record.source) ?? [];
-    list.push({ record, range: recordRange(record) });
-    lanes.set(record.source, list);
-  }
-  const sources = [...lanes.keys()].sort();
+  const parsedChapters = chapterRanges(chapters, day, domain[1]);
+  const lanes = useMemo(() => {
+    const result = new Map<Lane, { record: RecordSummary; range: TimeRange }[]>();
+    for (const record of records) {
+      const name = laneFor(record.source);
+      const list = result.get(name) ?? [];
+      list.push({ record, range: recordRange(record) });
+      result.set(name, list);
+    }
+    return result;
+  }, [records]);
+  const sources = laneOrder.filter(name => lanes.has(name));
+  const [first, last] = records.reduce(([start, end], record) => {
+    const [a, b] = recordRange(record);
+    return [Math.min(start, a), Math.max(end, b)];
+  }, [domain[1], day === toDayKey() ? Date.now() : domain[0]]);
+  const low = Math.min(first, ...parsedChapters.map(chapter => chapter.start));
+  const high = Math.max(last, ...parsedChapters.map(chapter => chapter.end));
+  const end = Math.min(domain[1], domain[0] + (Math.floor((high - domain[0]) / hour) + 1) * hour);
+  const start = Math.max(domain[0], Math.min(end - 4 * hour, domain[0] + Math.floor((low - domain[0]) / hour) * hour));
+  const fullEnd = Math.max(end, Math.min(domain[1], start + 4 * hour));
+  const full = fullEnd - start;
+  const span = windowRange ? Math.min(full, windowRange[1] - windowRange[0]) : full;
+  const from = Math.max(start, Math.min(windowRange?.[0] ?? start, fullEnd - span));
+  const to = from + span;
   const format = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
-  const visibleChapters = chapters.map(item => ({ item, start: Date.parse(item.t_start), end: Date.parse(item.t_end) }))
-    .filter(({ start, end }) => overlaps([start, end], [from, to])).sort((a, b) => a.start - b.start);
+  const visibleChapters = parsedChapters.filter(({ start, end }) => overlaps([start, end], [from, to]))
+    .sort((a, b) => a.start - b.start);
 
   useEffect(() => {
     const element = canvas.current;
@@ -65,7 +105,7 @@ export function DayLanes({ records, chapters, domain, lang, source, setSource, b
         ctx.globalAlpha = source && source !== name ? .26 : .82;
         for (const { record, range } of lanes.get(name) ?? []) {
           if (!overlaps(range, [from, to])) continue;
-          ctx.fillStyle = record.id === selected ? style.getPropertyValue("--accent") : colors[i % colors.length];
+          ctx.fillStyle = record.id === selected ? style.getPropertyValue("--accent") : colors[name];
           const left = Math.min(width - 2, x(range[0]));
           ctx.fillRect(left, y, Math.max(2, x(range[1]) - left), 10);
         }
@@ -86,9 +126,9 @@ export function DayLanes({ records, chapters, domain, lang, source, setSource, b
     return () => { observer.disconnect(); theme.removeEventListener("change", draw); };
   });
 
-  function show(start: number, length: number) {
+  function show(position: number, length: number) {
     const width = Math.max(Math.min(full, 15 * 60_000), Math.min(full, length));
-    const left = Math.max(domain[0], Math.min(start, domain[1] - width));
+    const left = Math.max(start, Math.min(position, fullEnd - width));
     setWindowRange(width === full ? undefined : [left, left + width]);
   }
 
@@ -105,17 +145,17 @@ export function DayLanes({ records, chapters, domain, lang, source, setSource, b
   return <div className="day-lanes">
     <div className="lane-plot">
       {visibleChapters.length > 0 && <div className="lane-chapters">
-        {visibleChapters.map(({ item, start, end }, index) => {
+        {visibleChapters.map(({ title, start, end }, index) => {
           const left = Math.max(0, (start - from) / span);
           const next = visibleChapters[index + 1]?.start ?? to;
-          return <button key={item.id} title={item.title}
-            style={{ left: `${left * 100}%`, width: `${Math.max(0, Math.min(1 - left, (next - Math.max(start, from)) / span)) * 100}%` }}
-            onClick={() => setBrush([start, Math.max(start + 1, end)])}>{item.title}</button>;
+          return <button key={index} title={title}
+            style={{ left: `${left * 100}%`, width: `${Math.max(0, Math.min(1 - left, (Math.min(next, end) - Math.max(start, from)) / span)) * 100}%` }}
+            onClick={() => setBrush([start, Math.max(start + 1, end)])}>{title}</button>;
         })}
       </div>}
       <div className="lane-labels">
         {sources.map(name => <button key={name} type="button" aria-pressed={source === name}
-          onClick={() => setSource(source === name ? undefined : name)}>{sourceLabel({ source: name }, lang)}</button>)}
+          onClick={() => setSource(source === name ? undefined : name)}>{t.lanes[name]}</button>)}
       </div>
       <canvas ref={canvas} style={{ height: sources.length * rowHeight }} aria-hidden="true"
         onPointerDown={event => {
@@ -142,10 +182,14 @@ export function DayLanes({ records, chapters, domain, lang, source, setSource, b
         <span key={part}>{format(from + span * part)}</span>)}</div>
     </div>
     <div className="lane-tools">
-      <button className="icon-button" title={t.panEarlier} aria-label={t.panEarlier} disabled={from <= domain[0]} onClick={() => show(from - span / 2, span)}><CaretLeftIcon size={16} /></button>
-      <button className="icon-button" title={t.panLater} aria-label={t.panLater} disabled={to >= domain[1]} onClick={() => show(from + span / 2, span)}><CaretRightIcon size={16} /></button>
+      <button className="icon-button" title={t.panEarlier} aria-label={t.panEarlier} disabled={from <= start} onClick={() => show(from - span / 2, span)}><CaretLeftIcon size={16} /></button>
+      <button className="icon-button" title={t.panLater} aria-label={t.panLater} disabled={to >= fullEnd} onClick={() => show(from + span / 2, span)}><CaretRightIcon size={16} /></button>
       <button className="icon-button" title={t.zoomOut} aria-label={t.zoomOut} disabled={span >= full} onClick={() => show(from - span / 2, span * 2)}><MinusIcon size={16} /></button>
       <button className="icon-button" title={t.zoomIn} aria-label={t.zoomIn} disabled={span <= Math.min(full, 15 * 60_000)} onClick={() => show(from + span / 4, span / 2)}><PlusIcon size={16} /></button>
     </div>
   </div>;
+}
+
+export function matchesLane(record: RecordSummary, lane: string | undefined) {
+  return !lane || laneFor(record.source) === lane;
 }

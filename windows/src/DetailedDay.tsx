@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CaretDownIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { durationText, recordDuration, RecordText } from "./ActivityRecords";
-import type { HistoryGroups, RecordSummary, TimelineItem } from "./backendTypes";
+import type { DayChapter, HistoryGroups, RecordSummary } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { DayLanes, overlaps, recordRange, type TimeRange } from "./DayLanes";
-import { localDay, shiftDay, toDayKey } from "./dates";
+import { DayLanes, matchesLane, overlaps, recordRange, type TimeRange } from "./DayLanes";
+import { localDay, shiftDay } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
@@ -15,6 +15,7 @@ import { words } from "./words";
 interface Block {
   id: string;
   title: string;
+  start: number;
   subtitle?: string;
   records: RecordSummary[];
   app: { source: string; app?: string | null };
@@ -36,7 +37,7 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
     const label = title || sourceLabel(icon, lang);
     const caption = subtitle || [...new Set(members.map(record => record.context?.window || record.title)
       .filter(title => title && title !== label))].slice(0, 3).join(lang === "zh" ? "，" : ", ");
-    blocks.push({ id, title: label, subtitle: caption, records: members, app: icon });
+    blocks.push({ id, title: label, start: Date.parse(members.at(-1)!.t_start), subtitle: caption, records: members, app: icon });
   }
   for (const conversation of groups.conversations) {
     const first = conversation.record_ids[0];
@@ -46,7 +47,7 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
     add(group.id, group.record_ids, group.thread?.title || group.apps[0]?.name, group.thread?.brief, group.apps[0]);
   }
   for (const record of index.values()) add(record.id, [record.id], record.title);
-  return blocks.sort((a, b) => Date.parse(b.records[0].t_start) - Date.parse(a.records[0].t_start) || b.id.localeCompare(a.id));
+  return blocks.sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
 }
 
 function unionDuration(records: RecordSummary[], [from, to]: TimeRange) {
@@ -64,7 +65,7 @@ function unionDuration(records: RecordSummary[], [from, to]: TimeRange) {
 }
 
 export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed }: {
-  day: string; lang: Lang; chapters: TimelineItem[]; omitted: string[];
+  day: string; lang: Lang; chapters?: DayChapter[]; omitted: string[];
   focusRecord?: string; changed: () => void;
 }) {
   const t = words(lang);
@@ -76,8 +77,8 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const [scrollTo, setScrollTo] = useState<string>();
   const target = useRef<HTMLButtonElement>(null);
   const consumedFocus = useRef<string>(undefined);
-  const load = useCallback(async () => {
-    const [records, groups] = await Promise.all([api.dayRecords(day), api.historyGroups(day)]);
+  const load = useCallback(async (signal: AbortSignal) => {
+    const [records, groups] = await Promise.all([api.dayRecords(day, signal), api.historyGroups(day)]);
     return { records, groups };
   }, [day]);
   const { data, error } = useResource(day, load, 15_000);
@@ -100,9 +101,9 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const deviceRecords = records.filter(record => !device || device === record.device);
   const visible = blocks.flatMap(block => {
     const filtered = block.records.filter(record => (!device || device === record.device) &&
-      (!source || source === record.source) && (!brush || overlaps(recordRange(record), brush)));
-    return filtered.length ? [{ ...block, records: filtered }] : [];
-  }).sort((a, b) => Date.parse(b.records[0].t_start) - Date.parse(a.records[0].t_start));
+      matchesLane(record, source) && (!brush || overlaps(recordRange(record), brush)));
+    return filtered.length ? [{ ...block, start: Date.parse(filtered.at(-1)!.t_start), records: filtered }] : [];
+  }).sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
   const earliest = useMemo(() => records.reduce((first, record) => Math.min(first, Date.parse(record.t_start)), Infinity), [records]);
   const duration = useMemo(() => unionDuration(records, [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()]), [day, records]);
 
@@ -143,8 +144,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
 
   const hours = new Map<number, Block[]>();
   for (const block of visible) {
-    const start = recordRange(block.records[0])[0];
-    const hour = Math.max(domain[0], domain[0] + Math.floor((start - domain[0]) / 3_600_000) * 3_600_000);
+    const hour = Math.max(domain[0], domain[0] + Math.floor((block.start - domain[0]) / 3_600_000) * 3_600_000);
     const list = hours.get(hour) ?? [];
     list.push(block);
     hours.set(hour, list);
@@ -167,7 +167,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
           {duration > 0 && <span>{t.activeTime(durationText(duration, lang))}</span>}
           <span>{t.firstStart(time(earliest))}</span>
         </div>
-        <DayLanes records={deviceRecords} chapters={chapters} domain={domain} lang={lang} source={source} setSource={setSource}
+        <DayLanes records={deviceRecords} chapters={chapters} day={day} domain={domain} lang={lang} source={source} setSource={setSource}
           brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} />
         <div className="history-filters">
           {devices.length > 1 && <select aria-label={t.device} value={device ?? ""} onChange={event => {
@@ -177,7 +177,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
             <option value="">{t.allDevices}</option>
             {devices.map(id => <option key={id}>{id}</option>)}
           </select>}
-          {hours.size > 1 || brush ? <select aria-label={t.timeRange} value={brush?.join(",") ?? ""} onChange={event => {
+          {blocks.length > 1 || brush ? <select aria-label={t.timeRange} value={brush?.join(",") ?? ""} onChange={event => {
             const [start, end] = event.target.value.split(",").map(Number);
             setBrush(start && end ? [start, end] : undefined);
           }}>
@@ -189,7 +189,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
           </select> : null}
         </div>
         {!visible.length && <p className="timeline-message">{t.noMatchingRecords}</p>}
-        {[...hours].map(([start, list]) => <section className="history-hour" key={start}>
+        {[...hours].map(([start, list]) => <section className="history-hour" key={start} style={{ "--history-height": `${32 + list.length * 80}px` } as CSSProperties}>
           <h2 className="mono-numbers">{time(start)}</h2>
           {list.map(block => {
             const open = expanded === block.id;
@@ -249,7 +249,7 @@ function RecordInspector({ id, lang, close, deleted }: { id: string; lang: Lang;
   const icon = { source: record?.source ?? "", app: record?.context?.app };
   const fields = [[t.app, record?.context?.app], [t.window, record?.context?.window], [t.address, record?.context?.url]]
     .filter(([, value]) => value);
-  const date = record && new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" }).format(localDay(toDayKey(new Date(record.t_start))));
+  const date = record && new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" }).format(new Date(record.t_start));
   const time = record && formatTime(record.t_start, lang);
   const end = record && formatTime(record.t_end, lang);
   const duration = record ? recordDuration(record) : 0;

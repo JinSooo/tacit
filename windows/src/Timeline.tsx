@@ -82,7 +82,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
       <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
-    {detailed && ready && <DetailedDay key={day} day={day} lang={lang} chapters={polished}
+    {detailed && ready && <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline}
       focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
