@@ -96,11 +96,12 @@ export const api = {
     } while (cursor);
     return records;
   },
-  dayRecords: async (day: string) => {
+  dayRecords: async (day: string, signal: AbortSignal) => {
     const query = dayRange(day);
     const records: RecordSummary[] = [];
     let cursor: string | null = null;
     do {
+      signal.throwIfAborted();
       const page: RecordPage = await hubRequest<RecordPage>("/v1/records", {
         query: { ...query, limit: "500", ...(cursor ? { cursor } : {}) },
       });
