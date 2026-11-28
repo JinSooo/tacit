@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 
 import { agentBinDirectories } from "./agent-path.ts";
 import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
+import { decodeWindowsOutput } from "./llm/windows-output.ts";
 import { windowsEnvValue } from "./windows-env.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
@@ -345,10 +346,11 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       const childEnv = Object.fromEntries(Object.entries(variables(env)).filter(([key]) => !/^(codex_home|claude_config_dir|userprofile)$/i.test(key)));
       Object.assign(childEnv, { USERPROFILE: home, CODEX_HOME: resolve(home, ".codex") });
       const invocation = windowsCommand(command, args, childEnv);
-      const result = spawnSync(invocation.command, invocation.args, { encoding: "utf8", env: childEnv, timeout: 30000,
+      const result = spawnSync(invocation.command, invocation.args, { env: childEnv, timeout: 30000,
         windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
       if (result.error) throw result.error;
-      return result;
+      return { status: result.status, stdout: decodeWindowsOutput(result.stdout, childEnv),
+        stderr: decodeWindowsOutput(result.stderr, childEnv) };
     }
     return spawnSync(command, args, { encoding: "utf8", env: home === resolve(homedir()) ? process.env : { ...process.env, HOME: home, CODEX_HOME: resolve(home, ".codex"), CLAUDE_CONFIG_DIR: resolve(home, ".claude") }, timeout: 30000 });
   });

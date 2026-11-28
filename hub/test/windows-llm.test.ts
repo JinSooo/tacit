@@ -8,6 +8,7 @@ import { findWindowsCommand, windowsCommand } from "../src/llm/windows-command.t
 import { cliEnv, run } from "../src/llm/process.ts";
 import type { BackendContext } from "../src/llm/types.ts";
 import { validateTier } from "../src/llm/config.ts";
+import { decodeWindowsOutput } from "../src/llm/windows-output.ts";
 
 const env = {
   Path: 'C:\\Tools;"D:\\Tools and SDK"',
@@ -100,6 +101,30 @@ test("Windows CLI 超时后用 taskkill 终止整个子进程树", async () => {
     return spawn(process.execPath, ["-e", "process.exit(0)"]);
   });
   await expect(run({ ...ctx, timeoutMs: 30 }, "claude", [])).rejects.toMatchObject({ code: "timeout" });
+});
+
+test("Windows CLI decodes real CP936 bytes before recording and classifying errors", async () => {
+  const hex = "276e6f64652720b2bbcac7c4dab2bfbbf2cde2b2bfc3fcc1eea3acd2b2b2bbcac7bfc9d4cbd0d0b5c4b3ccd0f2";
+  const message = "'node' 不是内部或外部命令，也不是可运行的程序";
+  let probes = 0;
+  const codePage = (command: string, args: readonly string[]) => {
+    probes++;
+    expect(command).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(args).toEqual(["/d", "/v:off", "/c", "chcp"]);
+    return { status: 0, stdout: "当前代码页: 936\r\n" };
+  };
+  const decodeCLIOutput = (bytes: Buffer) => decodeWindowsOutput(bytes, env, codePage);
+  const failures: string[] = [];
+  const ctx = context(() => spawn(process.execPath, ["-e", `process.stderr.write(Buffer.from("${hex}", "hex")); process.exitCode = 1;`]));
+  await expect(run({ ...ctx, decodeCLIOutput, observer: {
+    request() {}, response() {}, failure(detail) { failures.push(detail); },
+  } }, "claude", [])).rejects.toMatchObject({ code: "cli_runtime_missing" });
+  expect(failures).toEqual([message]);
+
+  ctx.spawn = () => spawn(process.execPath, ["-e", 'process.stdout.write(Buffer.from("7b22726573756c74223a22d6d0cec4227d", "hex"));']);
+  expect(await run({ ...ctx, decodeCLIOutput }, "claude", [])).toBe('{"result":"中文"}');
+  expect(decodeWindowsOutput(Buffer.from("UTF-8 中文"), env, codePage)).toBe("UTF-8 中文");
+  expect(probes).toBe(2);
 });
 
 test.skipIf(process.platform !== "win32")("真实 cmd.exe 在非 npm 目录执行转发 %* 的 shim 并保留 argv", async () => {
