@@ -1,0 +1,37 @@
+// Minimal DOM rendering helpers for component tests (bun test + happy-dom).
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+export interface Rendered { container: HTMLElement; unmount: () => Promise<void> }
+
+export async function render(node: ReactNode): Promise<Rendered> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root: Root = createRoot(container);
+  await act(async () => { root.render(node); });
+  return {
+    container,
+    async unmount() {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+/** Lets pending promises and effects settle. */
+export const settle = (ms = 0) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+
+export const click = (element: Element | null | undefined) => {
+  if (!element) throw new Error("Element to click was not found");
+  return act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
+};
+
+export const byText = (container: ParentNode, selector: string, text: string) =>
+  [...container.querySelectorAll(selector)].find(element => element.textContent?.includes(text));
+
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
