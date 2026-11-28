@@ -12,7 +12,7 @@ import { DistillStore } from "./distill/store.ts";
 import { createHash } from "node:crypto";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
-import { AGENT_SESSION_SOURCES, requiresSourceRef, recordDeviceFilter, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { deviceAllowsSource, requiresSourceRef, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
 import { chatAliases } from "./chat-aliases.ts";
 import { relaySchema } from "./devices/relay-store.ts";
@@ -271,9 +271,7 @@ export class HubDB {
           if (r.device !== device) errors.push("/device 必须与配对设备一致");
           if (r.source === "manual.correction") {
             if (!crossDeviceCorrections && (!r.corrects || !owner.get(r.corrects, device))) errors.push("/corrects 必须指向本设备的记录");
-          } else if (r.source !== "manual.note" && !(platform === "mac"
-            ? r.source.startsWith("mac.") || r.source.startsWith("plugin.ext_") || AGENT_SESSION_SOURCES.has(r.source)
-            : platform === "android" && r.source.startsWith("android."))) {
+          } else if (r.source !== "manual.note" && !deviceAllowsSource(platform, r.source)) {
             errors.push("/source 不支持此设备来源");
           }
           if (errors.length) { result.rejected.push({ index: i, errors }); return; }
@@ -402,7 +400,7 @@ export class HubDB {
       const seen = new Set<string>();
       // 只读到够填满本页。经过游标前的匹配时也记下代表，下一页不会补出已折叠的旧片段。
       for (const row of this.db.prepare<unknown[], Row>(sql).iterate(...args)) {
-        if (row.source === "mac.screen") {
+        if (typeof row.source === "string" && SCREEN_SOURCES.has(row.source)) {
           const context = typeof row.context === "string" ? JSON.parse(row.context) as RecordV1["context"] : null;
           const key = JSON.stringify([row.device, row.title, context?.app, context?.window, context?.url, row.sensitivity === "private"]);
           if (seen.has(key)) continue;
