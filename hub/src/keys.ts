@@ -1,9 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
 import { verifyDbKey } from "./db.ts";
 import { dataDirOf } from "./hub-json.ts";
-import { DPAPI_FILE, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
+import { DPAPI_FILE, dpapiStoreForVerifiedDbRecovery, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
 import { sealedFileStore } from "./secrets/sealed-file.ts";
 
 /** 备份数据库、音频和已创建的中枢设备身份。 */
@@ -153,19 +153,28 @@ export function importDpapiMasterKey(raw: string, dataDir: string, run?: DpapiRu
 /** 从外部迁移时把原 db-key 导入当前密钥后端；绝不回显密钥，也不覆盖已有不同的密钥。 */
 export function importDbKey(
   rawKey: string,
-  options: { env?: NodeJS.ProcessEnv; dataDir?: string; store?: SecretStore } = {},
+  options: { env?: NodeJS.ProcessEnv; dataDir?: string; store?: SecretStore; platform?: NodeJS.Platform; runDpapi?: DpapiRun } = {},
 ): { backend: SecretStore["backend"]; status: "imported" | "unchanged" } {
   const key = rawKey.trim().toLowerCase();
   if (!/^[0-9a-f]{32,128}$/.test(key)) {
     throw Object.assign(new Error("数据库密钥格式无效，必须是 32–128 位十六进制字符"), { code: "invalid_key" });
   }
   const env = options.env ?? process.env;
-  const dataDir = options.dataDir ?? dataDirOf(env);
-  const dbFile = join(dataDir, "history.db");
-  if (existsSync(dbFile) && !verifyDbKey(dbFile, key)) {
+  const platform = options.platform ?? process.platform;
+  const dataDir = options.dataDir ?? dataDirOf(env, platform);
+  const dpapi = !options.store && platform === "win32" && secretBackendOf(env, platform) === "dpapi";
+  let dbFile = join(dataDir, "history.db");
+  if (dpapi && existsSync(dataDir) && !existsSync(dbFile)) {
+    const name = readdirSync(dataDir).find(name => name.toLowerCase() === "history.db");
+    if (name) dbFile = join(dataDir, name);
+  }
+  const hasDatabase = existsSync(dbFile);
+  if (hasDatabase && !verifyDbKey(dbFile, key)) {
     throw Object.assign(new Error("提供的数据库密钥无法打开现有 history.db，已中止导入"), { code: "db_key_mismatch" });
   }
-  const store = options.store ?? openSecretStore({ env, dataDir });
+  const store = options.store ?? (dpapi && hasDatabase
+    ? dpapiStoreForVerifiedDbRecovery(dataDir, options.runDpapi)
+    : openSecretStore({ env, dataDir, platform, runDpapi: options.runDpapi }));
   const existing = store.read("db-key");
   if (existing !== null) {
     if (existing.toLowerCase() === key) return { backend: store.backend, status: "unchanged" };
