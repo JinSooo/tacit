@@ -1,4 +1,5 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { replaceFile, removeFile } from "./file-operations.ts";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -82,8 +83,8 @@ function snapshotHash(directory: string): string {
 }
 function atomic(file: string, value: unknown) {
   const tmp = `${file}.${randomUUID()}.tmp`;
-  try { writeFileSync(tmp, JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" }); renameSync(tmp, file); }
-  finally { rmSync(tmp, { force: true }); }
+  try { writeFileSync(tmp, JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" }); replaceFile(tmp, file); }
+  finally { removeFile(tmp, { force: true }); }
 }
 export class PluginManager {
   root: string;
@@ -111,7 +112,7 @@ export class PluginManager {
           { timeout: 60_000, stdio: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes" } });
         if (r.status !== 0) fail("无法读取 Git 仓库，请检查地址、网络和本机 Git 权限");
         revision = gitRevision(code);
-        rmSync(join(code, ".git"), { recursive: true, force: true });
+        removeFile(join(code, ".git"), { recursive: true, force: true });
       }
       const hash = snapshotHash(code), manifest = manifestAt(code);
       if (id && manifest.id !== id) fail("更新清单的 id 与原插件不同");
@@ -122,7 +123,7 @@ export class PluginManager {
       const preview = { ticket, manifest, origin: source, values, updating: !!id, revision, contentHash: hash, previousRevision: old?.revision };
       atomic(join(stage, "preview.json"), { ...preview, hash });
       return preview;
-    } catch (error) { rmSync(stage, { recursive: true, force: true }); throw error; }
+    } catch (error) { removeFile(stage, { recursive: true, force: true }); throw error; }
   }
   stage(ticket: string): string { if (!/^[0-9a-f-]{36}$/.test(ticket)) fail("安装预览已失效，请重新选择"); return join(this.root, ".preview-" + ticket); }
   install(ticket: string, input: unknown): InstalledPlugin {
@@ -133,11 +134,11 @@ export class PluginManager {
     approvePaths(m, values, this.dataDir);
     const installed = { manifest: m, origin: p.origin, values, revision: p.revision, contentHash: p.hash };
     atomic(join(stage, "installed.json"), installed);
-    rmSync(join(stage, "preview.json"));
+    removeFile(join(stage, "preview.json"));
     const backup = join(this.root, ".previous-" + randomUUID());
-    if (p.updating) renameSync(target, backup);
-    try { renameSync(stage, target); } catch (error) { if (p.updating) renameSync(backup, target); throw error; }
-    rmSync(backup, { recursive: true, force: true });
+    if (p.updating) replaceFile(target, backup);
+    try { replaceFile(stage, target); } catch (error) { if (p.updating) replaceFile(backup, target); throw error; }
+    removeFile(backup, { recursive: true, force: true });
     return installed;
   }
   configure(id: string, input: unknown): InstalledPlugin {
@@ -160,8 +161,8 @@ export class PluginManager {
         deleted += result.deleted;
       }
     }
-    rmSync(this.path(id), { recursive: true });
-    rmSync(join(this.dataDir, "plugins", id), { recursive: true, force: true });
+    removeFile(this.path(id), { recursive: true });
+    removeFile(join(this.dataDir, "plugins", id), { recursive: true, force: true });
     return { deleted };
   }
   async dispatch(r: PluginRequest): Promise<unknown> {
@@ -171,7 +172,7 @@ export class PluginManager {
       case "install": return { plugin: this.install(r.ticket ?? "", r.values ?? {}) };
       case "configure": return { plugin: this.configure(r.id ?? "", r.values ?? {}) };
       case "uninstall": return await this.uninstall(r.id ?? "", r.deleteRecords === true, r.hub);
-      case "discard": rmSync(this.stage(r.ticket ?? ""), { recursive: true, force: true }); return {};
+      case "discard": removeFile(this.stage(r.ticket ?? ""), { recursive: true, force: true }); return {};
       default: return fail("未知插件操作");
     }
   }

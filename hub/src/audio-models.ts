@@ -1,6 +1,7 @@
 // 录音用的本机语音模型：第一次开启录音时下载到数据目录，逐个校验 sha256 后原子替换。
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { replaceFile, removeFile } from "./file-operations.ts";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -218,7 +219,7 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
           log("下载失败");
         }
         if (ok) break;
-        rmSync(staged, { force: true });
+        removeFile(staged, { force: true });
       }
       if (!ok && model.archive) {
         let extracted = archives.get(model.archive.url);
@@ -229,20 +230,20 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
           await download(model.archive.url, packed, o);
           const members = missing.filter(m => m.archive?.url === model.archive!.url).map(m => m.archive!.member);
           const tar = spawnSync("/usr/bin/tar", ["-xjf", packed, "-C", extracted, ...members], { stdio: "ignore" });
-          rmSync(packed, { force: true });
+          removeFile(packed, { force: true });
           if (tar.status !== 0) throw new AudioModelsError("extract");
           archives.set(model.archive.url, extracted);
         }
         const from = join(extracted, model.archive.member);
         if (!existsSync(from)) throw new AudioModelsError("extract");
-        renameSync(from, staged);
+        replaceFile(from, staged);
         ok = model.sha256.includes(await sha256(staged));
         if (!ok) failure = new AudioModelsError("checksum", "语音模型校验失败");
       }
       if (!ok) throw failure;
       const target = join(dir, model.file);
       mkdirSync(dirname(target), { recursive: true });
-      renameSync(staged, target);
+      replaceFile(staged, target);
     }
-  } finally { rmSync(staging, { recursive: true, force: true }); }
+  } finally { removeFile(staging, { recursive: true, force: true }); }
 }

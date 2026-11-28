@@ -1,5 +1,6 @@
 // 中枢端口和数据目录的唯一来源。Agent 侧薄进程（MCP、钩子）也会引用，只能依赖 node 内置模块。
-import { readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { replaceFile, removeFile } from "./file-operations.ts";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -140,6 +141,6 @@ export function writeHubPort(dataDir: string, port: number, field: "port" | "lan
   const file = join(dataDir, "hub.json"), temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify({ ...current, [field]: port }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    renameSync(temp, file);
-  } catch (error) { rmSync(temp, { force: true }); throw error; }
+    replaceFile(temp, file);
+  } catch (error) { removeFile(temp, { force: true }); throw error; }
 }

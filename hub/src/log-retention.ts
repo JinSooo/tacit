@@ -1,4 +1,5 @@
-import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, renameSync, ftruncateSync, fsyncSync, unlinkSync, lstatSync } from "node:fs";
+import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, ftruncateSync, fsyncSync, lstatSync } from "node:fs";
+import { replaceFile, unlinkFile } from "./file-operations.ts";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -27,10 +28,10 @@ export function rotateLog(path: string, limit = 5 * 1024 * 1024): boolean {
       try { if (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink()) throw new Error("日志副本路径无效"); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
     }
-    try { renameSync(`${path}.1`,`${path}.2`); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-    renameSync(temp,`${path}.1`); ftruncateSync(fd,0);fsyncSync(fd);
+    try { replaceFile(`${path}.1`,`${path}.2`); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+    replaceFile(temp,`${path}.1`); ftruncateSync(fd,0);fsyncSync(fd);
     return true;
-  } finally { closeSync(fd); try { unlinkSync(temp); } catch {} }
+  } finally { closeSync(fd); try { unlinkFile(temp); } catch {} }
 }
 
 export function startLogRetention(dataDir: string): () => void {

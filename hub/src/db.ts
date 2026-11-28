@@ -2,7 +2,8 @@
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
 import { createRequire } from "node:module";
 const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sqlite3-multiple-ciphers");
-import { copyFileSync, constants, chmodSync, unlinkSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, constants, chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
+import { replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
@@ -77,17 +78,16 @@ function validMigrationBackup(file: string, backup: string, key: string, version
 /** 持有源库写锁并且尚未修改迁移页。临时文件可以在中断后安全重建。 */
 function ensureMigrationBackup(file: string, key: string, version: number): void {
   const backup = `${file}.migration-v${version}.bak`, temp = `${backup}.tmp`;
-  rmSync(temp, { force: true });
+  removeFile(temp, { force: true });
   if (validMigrationBackup(file, backup, key, version)) { chmodSync(backup, 0o600); return; }
   try {
-    copyFileSync(file, temp, constants.COPYFILE_EXCL);
+    retryFileOperation(() => copyFileSync(file, temp, constants.COPYFILE_EXCL));
     chmodSync(temp, 0o600);
-    const fd = openSync(temp, "r");
+    const fd = openSync(temp, process.platform === "win32" ? "r+" : "r");
     try { fsyncSync(fd); } finally { closeSync(fd); }
-    renameSync(temp, backup);
-    const dir = openSync(dirname(file), "r");
-    try { fsyncSync(dir); } finally { closeSync(dir); }
-  } finally { rmSync(temp, { force: true }); }
+    replaceFile(temp, backup);
+    syncDirectory(dirname(file));
+  } finally { removeFile(temp, { force: true }); }
 }
 
 /** 与存储实验一致：中文重叠两字，非中文原样交给 unicode61。 */
@@ -229,7 +229,7 @@ export class HubDB {
           const path = join(dirname(file), backup);
           try {
             if (!lstatSync(path).isFile()) throw new Error("迁移备份路径无效");
-            unlinkSync(path);
+            unlinkFile(path);
           } catch (e) {
             // 另一个进程可能已通过完整性检查并清理了同一份备份。
             if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
