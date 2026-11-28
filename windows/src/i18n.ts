@@ -1,0 +1,91 @@
+export type Lang = "zh" | "en";
+
+export function detectLang(hint?: string): Lang {
+  const value = (hint || navigator.language || "en").toLowerCase();
+  return value.startsWith("zh") ? "zh" : "en";
+}
+
+export interface Strings {
+  backgroundService: string;
+  running: string;
+  starting: string;
+  paused: string;
+  resume: string;
+  sources: string;
+  aiSessions: string;
+  browser: string;
+  screen: string;
+  syncing: string;
+  notRunYet: string;
+  disabled: string;
+  notRecording: string;
+  recording: string;
+  noNewRecords: string;
+  addedRecords: (n: number) => string;
+  pendingOutbox: (n: number) => string;
+  screenUploaded: (time: string, total: number) => string;
+  syncNow: string;
+}
+
+const zh: Strings = {
+  backgroundService: "后台服务",
+  running: "运行中",
+  starting: "正在启动…",
+  paused: "已暂停记录",
+  resume: "继续",
+  sources: "数据源",
+  aiSessions: "AI 会话",
+  browser: "浏览器",
+  screen: "前台应用与窗口",
+  syncing: "正在同步…",
+  notRunYet: "尚未运行",
+  disabled: "已关闭",
+  notRecording: "未在记录",
+  recording: "正在记录",
+  noNewRecords: "暂无新增",
+  addedRecords: (n) => `新增 ${n.toLocaleString("zh-CN")} 条`,
+  pendingOutbox: (n) => `${n.toLocaleString("zh-CN")} 条待发送`,
+  screenUploaded: (time, total) =>
+    `${time}，累计 ${total.toLocaleString("zh-CN")} 条`,
+  syncNow: "同步 AI 会话和浏览器",
+};
+
+const en: Strings = {
+  backgroundService: "Background service",
+  running: "Running",
+  starting: "Starting…",
+  paused: "Recording paused",
+  resume: "Resume",
+  sources: "Sources",
+  aiSessions: "AI sessions",
+  browser: "Browser",
+  screen: "Active apps and windows",
+  syncing: "Syncing…",
+  notRunYet: "Not run yet",
+  disabled: "Off",
+  notRecording: "Not recording",
+  recording: "Recording",
+  noNewRecords: "No new records",
+  addedRecords: (n) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "record" : "records"} added`,
+  pendingOutbox: (n) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "batch" : "batches"} queued`,
+  screenUploaded: (time, total) =>
+    `${time}, ${total.toLocaleString("en-US")} ${total === 1 ? "record" : "records"} sent`,
+  syncNow: "Sync AI sessions and browser",
+};
+
+export function stringsFor(lang: Lang): Strings {
+  return lang === "zh" ? zh : en;
+}
+
+export function formatTime(iso: string | null | undefined, lang: Lang): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: lang === "zh" ? false : undefined,
+  }).format(date);
+}

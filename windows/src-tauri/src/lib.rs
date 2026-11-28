@@ -1,0 +1,417 @@
+pub mod capture;
+pub mod config;
+pub mod hub_supervisor;
+pub mod locale;
+pub mod outbox;
+pub mod plugins;
+pub mod policy;
+pub mod record;
+pub mod redaction;
+pub mod segmenter;
+pub mod uploader;
+
+use crate::capture::{CaptureHandle, CaptureShared};
+use crate::config::{load_collector_settings, save_collector_settings, AppPaths, CollectorSettings};
+use crate::hub_supervisor::{HubState, HubSupervisor};
+use crate::locale::Lang;
+use crate::plugins::{PluginRunStatus, PluginRunner};
+use crate::uploader::{spawn_uploader_loop, ScreenUploadStatus, Uploader};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tokio::sync::{mpsc, watch, RwLock};
+
+const TRAY_ID: &str = "tacit-tray";
+const WINDOW_LABEL: &str = "main";
+const MENU_OPEN: &str = "open";
+const MENU_PAUSE: &str = "pause";
+const MENU_SYNC: &str = "sync";
+const MENU_QUIT: &str = "quit";
+
+const ICON_RECORDING: &[u8] = include_bytes!("../icons/tray-recording.png");
+const ICON_PAUSED: &[u8] = include_bytes!("../icons/tray-paused.png");
+const ICON_WARNING: &[u8] = include_bytes!("../icons/tray-warning.png");
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSnapshot {
+    pub lang: String,
+    pub paused: bool,
+    pub hub: HubState,
+    pub settings: CollectorSettings,
+    pub agent_sessions: PluginRunStatus,
+    pub browser: PluginRunStatus,
+    pub screen: ScreenUploadStatus,
+}
+
+pub struct AppState {
+    pub paths: AppPaths,
+    pub lang: Lang,
+    pub paused: Arc<AtomicBool>,
+    pub settings: Arc<RwLock<CollectorSettings>>,
+    pub capture_shared: Arc<CaptureShared>,
+    pub capture_handle: Mutex<Option<CaptureHandle>>,
+    pub hub: Arc<HubSupervisor>,
+    pub plugins: Arc<PluginRunner>,
+    pub uploader: Arc<Uploader>,
+    pub shutdown_tx: watch::Sender<bool>,
+    pub quitting: Arc<AtomicBool>,
+    pub tray_pause_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    pub tray_icon: Mutex<Option<TrayIcon<tauri::Wry>>>,
+    pub bg_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+impl AppState {
+    pub async fn snapshot(&self) -> StatusSnapshot {
+        StatusSnapshot {
+            lang: self.lang.code().to_string(),
+            paused: self.paused.load(Ordering::Relaxed),
+            hub: self.hub.state().await,
+            settings: self.settings.read().await.clone(),
+            agent_sessions: self.plugins.status("agent-sessions").await,
+            browser: self.plugins.status("browser").await,
+            screen: self.uploader.status().await,
+        }
+    }
+}
+
+fn emit_status_changed(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<Arc<AppState>>();
+        let snap = state.snapshot().await;
+        update_tray_appearance(&state, &snap);
+        if let Some(window) = handle.get_webview_window(WINDOW_LABEL) {
+            let _ = window.emit("status-changed", &snap);
+        }
+    });
+}
+
+fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
+    if let Ok(guard) = state.tray_pause_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let label = if snap.paused {
+                state.lang.pick("继续记录", "Resume recording")
+            } else {
+                state.lang.pick("暂停记录", "Pause recording")
+            };
+            let _ = item.set_text(label);
+        }
+    }
+
+    if let Ok(guard) = state.tray_icon.lock() {
+        if let Some(tray) = guard.as_ref() {
+            let icon_bytes = if snap.paused {
+                ICON_PAUSED
+            } else if matches!(snap.hub, HubState::Failed { .. }) {
+                ICON_WARNING
+            } else {
+                ICON_RECORDING
+            };
+            if let Ok(img) = Image::from_bytes(icon_bytes) {
+                let _ = tray.set_icon(Some(img));
+            }
+        }
+    }
+}
+
+fn open_or_focus_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+
+    let _ = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Tacit")
+        .inner_size(460.0, 520.0)
+        .min_inner_size(380.0, 420.0)
+        .resizable(true)
+        .center()
+        .build();
+}
+
+fn toggle_pause_action(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let next = !state.paused.load(Ordering::SeqCst);
+    state.paused.store(next, Ordering::SeqCst);
+    state.capture_shared.paused.store(next, Ordering::SeqCst);
+    emit_status_changed(app);
+}
+
+fn sync_plugins_action(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<Arc<AppState>>();
+        let settings = state.settings.read().await.clone();
+        let notify_handle = handle.clone();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            emit_status_changed(&notify_handle);
+        });
+        state.plugins.sync_enabled(settings, on_change).await;
+    });
+}
+
+fn quit_action(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<Arc<AppState>>();
+        if let Ok(mut guard) = state.capture_handle.lock() {
+            if let Some(mut cap) = guard.take() {
+                cap.stop();
+            }
+        }
+        let _ = state.shutdown_tx.send(true);
+        let handles: Vec<_> = state
+            .bg_handles
+            .lock()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), async move {
+            for h in handles {
+                let _ = h.await;
+            }
+        })
+        .await;
+        handle.exit(0);
+    });
+}
+
+#[tauri::command]
+async fn get_status(state: tauri::State<'_, Arc<AppState>>) -> Result<StatusSnapshot, String> {
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+async fn set_source_enabled(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    source: String,
+    enabled: bool,
+) -> Result<StatusSnapshot, String> {
+    let updated = {
+        let mut guard = state.settings.write().await;
+        match source.as_str() {
+            "agent-sessions" => guard.agent_sessions = enabled,
+            "browser" => guard.browser = enabled,
+            "screen" => guard.screen = enabled,
+            _ => return Err("unknown source".to_string()),
+        }
+        guard.clone()
+    };
+    state
+        .capture_shared
+        .screen_enabled
+        .store(updated.screen, Ordering::SeqCst);
+    save_collector_settings(&state.paths.data_dir, &updated)
+        .map_err(|e| format!("failed to save settings: {e}"))?;
+    emit_status_changed(&app);
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+async fn toggle_pause(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<StatusSnapshot, String> {
+    toggle_pause_action(&app);
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+async fn sync_plugins_now(app: AppHandle) -> Result<(), String> {
+    sync_plugins_action(&app);
+    Ok(())
+}
+
+fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
+    let lang = state.lang;
+    let open_item = MenuItem::with_id(
+        app,
+        MENU_OPEN,
+        lang.pick("打开 Tacit", "Open Tacit"),
+        true,
+        None::<&str>,
+    )?;
+    let pause_item = MenuItem::with_id(
+        app,
+        MENU_PAUSE,
+        lang.pick("暂停记录", "Pause recording"),
+        true,
+        None::<&str>,
+    )?;
+    let sync_item = MenuItem::with_id(
+        app,
+        MENU_SYNC,
+        lang.pick("立即同步 AI 会话和浏览器", "Sync AI sessions and browser"),
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        MENU_QUIT,
+        lang.pick("退出", "Quit"),
+        true,
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(app, &[&open_item, &pause_item, &sync_item, &sep, &quit_item])?;
+
+    let icon = Image::from_bytes(ICON_RECORDING)?;
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip("Tacit")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            MENU_OPEN => open_or_focus_window(app),
+            MENU_PAUSE => toggle_pause_action(app),
+            MENU_SYNC => sync_plugins_action(app),
+            MENU_QUIT => quit_action(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                open_or_focus_window(tray.app_handle());
+            }
+            _ => {}
+        })
+        .build(app)?;
+
+    if let Ok(mut guard) = state.tray_pause_item.lock() {
+        *guard = Some(pause_item);
+    }
+    if let Ok(mut guard) = state.tray_icon.lock() {
+        *guard = Some(tray);
+    }
+    Ok(())
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            open_or_focus_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            set_source_enabled,
+            toggle_pause,
+            sync_plugins_now,
+        ])
+        .setup(|app| {
+            let paths = AppPaths::resolve();
+            let _ = std::fs::create_dir_all(&paths.data_dir);
+            let lang = Lang::detect();
+            let mut settings = load_collector_settings(&paths.data_dir);
+
+            // Enable login autostart by default on first run unless disabled for isolated tests.
+            let skip_autostart = std::env::var("TACIT_NO_AUTOSTART")
+                .ok()
+                .as_deref()
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            if !settings.autostart_initialized
+                && !skip_autostart
+                && app.autolaunch().enable().is_ok()
+            {
+                settings.autostart_initialized = true;
+                let _ = save_collector_settings(&paths.data_dir, &settings);
+            }
+
+            let paused = Arc::new(AtomicBool::new(false));
+            let (rec_tx, rec_rx) = mpsc::unbounded_channel();
+            let capture_shared = Arc::new(CaptureShared {
+                paused: AtomicBool::new(false),
+                screen_enabled: AtomicBool::new(settings.screen),
+                data_dir: paths.data_dir.clone(),
+                on_records: rec_tx,
+            });
+            let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
+
+            let uploader = Arc::new(Uploader::new(paths.data_dir.clone()));
+            let hub = Arc::new(HubSupervisor::new(paths.clone(), lang));
+            let plugins = Arc::new(PluginRunner::new(paths.clone(), lang));
+            let settings_lock = Arc::new(RwLock::new(settings));
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+            let notify_handle = app.handle().clone();
+            let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                emit_status_changed(&notify_handle);
+            });
+
+            let uploader_handle =
+                spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
+            let hub_handle =
+                Arc::clone(&hub).spawn(shutdown_rx.clone(), Arc::clone(&on_change));
+            let plugin_handle = Arc::clone(&plugins).spawn_scheduler(
+                Arc::clone(&paused),
+                Arc::clone(&settings_lock),
+                shutdown_rx,
+                on_change,
+            );
+
+            let state = Arc::new(AppState {
+                paths,
+                lang,
+                paused,
+                settings: settings_lock,
+                capture_shared,
+                capture_handle: Mutex::new(Some(capture_handle)),
+                hub,
+                plugins,
+                uploader,
+                shutdown_tx,
+                quitting: Arc::new(AtomicBool::new(false)),
+                tray_pause_item: Mutex::new(None),
+                tray_icon: Mutex::new(None),
+                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle]),
+            });
+
+            setup_tray(app, &state)?;
+            app.manage(state);
+
+            if std::env::args().any(|a| a == "--show")
+                || std::env::var("TACIT_SHOW_WINDOW").ok().as_deref() == Some("1")
+            {
+                open_or_focus_window(app.handle());
+            }
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Tacit");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let quitting = app_handle
+                .try_state::<Arc<AppState>>()
+                .is_some_and(|s| s.quitting.load(Ordering::SeqCst));
+            if !quitting {
+                // Closing the status window destroys its WebView while keeping Tacit in the tray.
+                api.prevent_exit();
+            }
+        }
+    });
+}
