@@ -1,3 +1,4 @@
+mod app_icons;
 mod hub_api;
 pub mod capture;
 pub mod config;
@@ -10,25 +11,26 @@ pub mod record;
 pub mod redaction;
 pub mod segmenter;
 pub mod uploader;
+mod window;
 
 use crate::capture::{CaptureHandle, CaptureShared};
 use crate::config::{load_collector_settings, save_collector_settings, AppPaths, CollectorSettings};
 use crate::hub_supervisor::{HubState, HubSupervisor};
 use crate::locale::Lang;
-use crate::plugins::{PluginRunStatus, PluginRunner};
-use crate::uploader::{spawn_uploader_loop, ScreenUploadStatus, Uploader};
+use crate::plugins::PluginRunner;
+use crate::uploader::{spawn_uploader_loop, Uploader};
+use crate::window::{open_or_focus_window, ScreenRun, SourceRun, SourceSettings, WINDOW_LABEL};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tokio::sync::{mpsc, watch, RwLock};
 
 const TRAY_ID: &str = "tacit-tray";
-const WINDOW_LABEL: &str = "main";
 const MENU_OPEN: &str = "open";
 const MENU_PAUSE: &str = "pause";
 const MENU_SYNC: &str = "sync";
@@ -44,10 +46,10 @@ pub struct StatusSnapshot {
     pub lang: String,
     pub paused: bool,
     pub hub: HubState,
-    pub settings: CollectorSettings,
-    pub agent_sessions: PluginRunStatus,
-    pub browser: PluginRunStatus,
-    pub screen: ScreenUploadStatus,
+    pub settings: SourceSettings,
+    pub agent_sessions: SourceRun,
+    pub browser: SourceRun,
+    pub screen: ScreenRun,
 }
 
 pub struct AppState {
@@ -73,10 +75,10 @@ impl AppState {
             lang: self.lang.code().to_string(),
             paused: self.paused.load(Ordering::Relaxed),
             hub: self.hub.state().await,
-            settings: self.settings.read().await.clone(),
-            agent_sessions: self.plugins.status("agent-sessions").await,
-            browser: self.plugins.status("browser").await,
-            screen: self.uploader.status().await,
+            settings: SourceSettings::from(&*self.settings.read().await),
+            agent_sessions: self.plugins.status("agent-sessions").await.into(),
+            browser: self.plugins.status("browser").await.into(),
+            screen: self.uploader.status().await.into(),
         }
     }
 }
@@ -119,23 +121,6 @@ fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
             }
         }
     }
-}
-
-fn open_or_focus_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
-    }
-
-    let _ = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-        .title("Tacit")
-        .inner_size(460.0, 520.0)
-        .min_inner_size(380.0, 420.0)
-        .resizable(true)
-        .center()
-        .build();
 }
 
 fn toggle_pause_action(app: &AppHandle) {
@@ -317,6 +302,7 @@ pub fn run() {
             Some(vec!["--autostart"]),
         ))
         .invoke_handler(tauri::generate_handler![
+            app_icons::app_icon,
             hub_api::hub_request,
             hub_api::catch_up_today,
             hub_api::open_logs_folder,
@@ -396,7 +382,8 @@ pub fn run() {
             setup_tray(app, &state)?;
             app.manage(state);
 
-            if std::env::args().any(|a| a == "--show")
+            if !std::env::args().any(|a| a == "--autostart")
+                || std::env::args().any(|a| a == "--show")
                 || std::env::var("TACIT_SHOW_WINDOW").ok().as_deref() == Some("1")
             {
                 open_or_focus_window(app.handle());
@@ -413,7 +400,7 @@ pub fn run() {
                 .try_state::<Arc<AppState>>()
                 .is_some_and(|s| s.quitting.load(Ordering::SeqCst));
             if !quitting {
-                // Closing the status window destroys its WebView while keeping Tacit in the tray.
+                // Closing the main window destroys its WebView while keeping Tacit in the tray.
                 api.prevent_exit();
             }
         }
