@@ -583,6 +583,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_sync_respects_pause_disable_and_hub_readiness() {
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let queued = |runner: &PluginRunner| runner.manual_tasks.lock().unwrap().len();
+
+        // Paused: the tray / button entry must not even queue a task.
+        let (paused, _, _p1, _s1) =
+            mk_test_runner(dir.path(), true, CollectorSettings::default(), Some(47921));
+        paused.trigger_manual_sync(Arc::clone(&on_change));
+        assert_eq!(queued(&paused), 0);
+
+        // Backend not identified yet: nothing may be started against an unverified port.
+        let (unready, _, _p2, _s2) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        unready.trigger_manual_sync(Arc::clone(&on_change));
+        assert_eq!(queued(&unready), 0);
+
+        // Both sources disabled: a manual sync may queue its task but must run no plugin.
+        let off = CollectorSettings {
+            agent_sessions: false,
+            browser: false,
+            ..CollectorSettings::default()
+        };
+        let (disabled, _, _p3, _s3) = mk_test_runner(dir.path(), false, off, Some(47921));
+        disabled.trigger_manual_sync(Arc::clone(&on_change));
+        disabled.stop_all_and_wait().await;
+        assert!(disabled.status("agent-sessions").await.last_run_at.is_none());
+        assert!(disabled.status("browser").await.last_run_at.is_none());
+        assert!(!disabled.status("browser").await.running);
+    }
+
+    #[tokio::test]
     async fn pause_or_disable_terminates_running_plugin_without_committing_cursor() {
         let dir = tempdir().unwrap();
         let cursor_file = dir.path().join("state.json");

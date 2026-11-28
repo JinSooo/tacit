@@ -912,8 +912,14 @@ mod tests {
             let en = setup_error_message(Some(reason), Lang::En);
             assert_ne!(zh, fallback_zh, "missing zh mapping for {reason}");
             assert_ne!(en, fallback_en, "missing en mapping for {reason}");
-            assert!(!zh.contains(reason), "raw code leaked in zh: {zh}");
-            assert!(!en.contains(reason), "raw code leaked in en: {en}");
+            // Machine codes such as `bun_too_old` must never reach the user; plain words
+            // that happen to equal a code (for example `database`) are fine in a sentence.
+            for text in [&zh, &en] {
+                assert!(!text.contains("setup_error"), "raw prefix leaked: {text}");
+                if reason.contains('_') {
+                    assert!(!text.contains(reason), "raw code leaked: {text}");
+                }
+            }
         }
     }
 

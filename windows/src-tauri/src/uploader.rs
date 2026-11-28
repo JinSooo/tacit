@@ -761,7 +761,7 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_srv = Arc::clone(&hits);
         let server = tokio::spawn(async move {
-            if let Ok((_sock, _)) =
+            if let Ok(Ok((_sock, _))) =
                 tokio::time::timeout(Duration::from_millis(300), listener.accept()).await
             {
                 hits_srv.fetch_add(1, Ordering::SeqCst);

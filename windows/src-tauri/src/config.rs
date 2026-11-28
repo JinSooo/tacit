@@ -198,11 +198,6 @@ pub fn resolve_port(data_dir: &Path, env_port: Option<&str>) -> u16 {
     }
 }
 
-pub fn current_port(data_dir: &Path) -> u16 {
-    let env_port = std::env::var("RA_PORT").ok();
-    resolve_port(data_dir, env_port.as_deref())
-}
-
 pub fn read_token(data_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(data_dir.join("token")).ok()?;
     let trimmed = text.trim();
