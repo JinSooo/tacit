@@ -51,3 +51,5 @@ export interface ServiceStatus extends BackendStatus {
   };
 }
 export interface AgentSettings { tools: AgentState[]; other_mcp: { command: string; args: string[] } }
+
+export type OpenAuditTarget = (kind: "task" | "project" | "record", id: string) => Promise<void>;

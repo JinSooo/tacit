@@ -30,7 +30,7 @@ export function createMockSettings(scenario: string, now: string) {
     { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup" },
     { id: "claude-desktop", label: "Claude Desktop", installed: false, connected: false },
   ];
-  const otherMcp = { command: "C:\\Example\\Tacit\\runtime\\bun.exe", args: ["C:\\Example\\Tacit\\runtime\\hub\\src\\cli.ts", "mcp"] };
+  const otherMcp = { command: "C:\\Example\\Tacit\\runtime\\bun.exe", args: ["C:\\Example\\Tacit\\runtime\\hub\\src\\cli.ts", "mcp", "--tool", "mcp"] };
   const status: ServiceStatus = {
     listen: { host: "127.0.0.1", port: 47823 },
     hub: { started_at: now, bun: "1.4.5" },

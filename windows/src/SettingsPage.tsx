@@ -8,18 +8,18 @@ import { stringsFor, type Lang } from "./i18n";
 import { dateTime, CopyButton, Row, Section, SettingsError, Switch } from "./SettingsControls";
 import { SettingsMaintenance } from "./SettingsMaintenance";
 import { SettingsModels } from "./SettingsModels";
-import type { LanguagePreference, LocalSettings, UpdateCheck } from "./settingsTypes";
-import { settingsWords } from "./settingsWords";
+import type { LanguagePreference, LocalSettings, OpenAuditTarget, UpdateCheck } from "./settingsTypes";
+import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
 type Panel = "general" | "sources" | "models" | "agents" | "privacy" | "maintenance" | "background";
 const panels: Panel[] = ["general", "sources", "models", "agents", "privacy", "maintenance", "background"];
 type Run = (operation: () => Promise<void>) => Promise<void>;
 
-export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel }: {
+export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel, openAuditTarget }: {
   snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
   setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
-  initialPanel: Panel;
+  initialPanel: Panel; openAuditTarget: OpenAuditTarget;
 }) {
   const t = settingsWords(lang);
   const [panel, setPanel] = useState(initialPanel);
@@ -38,7 +38,7 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
         <Row title={t.pause}><Switch label={t.pause} checked={snapshot?.paused ?? false} disabled={busy || !snapshot}
           change={() => void run(async () => update(await api.pause()))} /></Row>
       </Section>}</Actions>}
-      {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} />}
+      {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} />}
       {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} />}
     </div>
   </div>;
@@ -97,6 +97,7 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
   const t = settingsWords(lang);
   const s = stringsFor(lang);
   const [source, choose] = useState<Source>("agent-sessions");
+  const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
   const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen };
   function status(id: Source) {
     if (!snapshot) return {};
@@ -106,11 +107,11 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
     const error = "lastError" in run ? run.lastError : "error" in run ? run.error : undefined;
     const warning = "warning" in run ? run.warning : undefined;
     const active = "running" in run && run.running;
-    const result = error || warning || ("accepted" in run && run.accepted != null
+    const result = error || warning || (id === "screen" ? screenRun?.result : undefined) || ("accepted" in run && run.accepted != null
       ? run.accepted ? s.addedRecords(run.accepted) : s.noNewRecords
       : "acceptedTotal" in run && run.acceptedTotal ? t.l(`累计发送 ${run.acceptedTotal.toLocaleString()} 条`, `${run.acceptedTotal.toLocaleString()} sent in total`) : undefined);
     const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : active ? s.syncing : result || (id === "screen" ? s.recording : s.notRunYet);
-    return { enabled, active, summary, result, error: enabled && Boolean(error || warning), time: dateTime(run.lastRunAt, lang) };
+    return { enabled, active, summary, result, error: enabled && Boolean(error || warning), time: dateTime(id === "screen" && screenRun && screenRun.time > (run.lastRunAt ?? "") ? screenRun.time : run.lastRunAt, lang) };
   }
   const selected = status(source);
   return <Actions lang={lang}>{(run, busy) => <div className="settings-sources">
@@ -126,8 +127,15 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
       })}</Section>)}</div>
     <Section title={titles[source]}>
       <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
-        <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused}
-          onClick={() => void run(async () => update(await api.runSource(source)))}>{selected.active || busy ? s.syncing : t.run}</button>
+        <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused || snapshot?.hub.state !== "running"}
+          onClick={() => void run(async () => {
+            const next = await api.runSource(source);
+            update(next);
+            if (source === "screen") {
+              const sent = next.screen.acceptedTotal - (snapshot?.screen.acceptedTotal ?? 0);
+              setScreenRun({ time: new Date().toISOString(), result: sent > 0 ? s.addedRecords(sent) : s.noNewRecords });
+            }
+          })}>{selected.active || busy ? s.syncing : t.run}</button>
       </Row>
       {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
       {source === "agent-sessions" && <Row title={t.supportedTools} detail={AGENT_SESSIONS.map(tool => tool.label).join(lang === "zh" ? "、" : ", ")} />}
@@ -137,31 +145,32 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
 
 function Agents({ lang, ready }: { lang: Lang; ready: boolean }) {
   const t = settingsWords(lang);
-  const [revision, refresh] = useState(0);
-  const { data, error } = useResource("agent-settings", api.agentSettings, 15_000, ready, revision);
-  const [changed, setChanged] = useState<Awaited<ReturnType<typeof api.setAgent>>["tools"]>();
-  const tools = (changed ?? data?.tools ?? []).filter(tool => ["claude-code", "codex", "claude-desktop"].includes(tool.id));
+  const { data, error } = useResource("agent-settings", api.agentSettings, 15_000, ready);
+  const [changed, setChanged] = useState<{ base: typeof data; tools: Awaited<ReturnType<typeof api.setAgent>>["tools"] }>();
+  const tools = ((changed && changed.base === data ? changed.tools : data?.tools) ?? []).filter(tool => ["claude-code", "codex", "claude-desktop"].includes(tool.id));
   const [undo, setUndo] = useState<{ id: string; connected: boolean }>();
   if (!ready || !data) return !ready ? <p className="settings-message attention">{t.unavailable}</p> : error ? <SettingsError lang={lang} /> : <DelayedMessage text={t.loading} />;
+  const mcpConfig = JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2);
+  const restartDesktop = undo?.id === "claude-desktop";
   return <Actions lang={lang}>{(run, busy) => <>
     <Section footer={undo && <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
-      setChanged((await api.setAgent(undo.id, undo.connected)).tools);
+      setChanged({ base: data, tools: (await api.setAgent(undo.id, undo.connected)).tools });
       setUndo(undefined);
-      refresh(n => n + 1);
     })}>{t.undo}</button>}>
-      {tools.map(tool => <Row key={tool.id} title={tool.label} detail={!tool.installed && !tool.connected ? t.l("这台电脑上没找到", "Not found on this computer") : undefined}>
+      {tools.map(tool => <Row key={tool.id} title={tool.label} detail={restartDesktop && tool.id === "claude-desktop"
+        ? t.l("完全退出并重新打开 Claude Desktop 后生效。", "Quit and reopen Claude Desktop to apply the change.")
+        : !tool.installed && !tool.connected ? t.l("这台电脑上没找到", "Not found on this computer") : undefined}>
         <button type="button" className="text-button" disabled={busy || (!tool.connected && !tool.installed)}
           onClick={() => void run(async () => {
             const result = await api.setAgent(tool.id, !tool.connected);
-            setChanged(result.tools);
+            setChanged({ base: data, tools: result.tools });
             setUndo({ id: tool.id, connected: tool.connected });
-            refresh(n => n + 1);
           })}>{tool.connected ? t.l("断开", "Disconnect") : t.l("连接", "Connect")}</button>
       </Row>)}
     </Section>
     <Section title={t.l("其他 AI 工具", "Other AI tools")}>
-      <Row title={t.l("MCP 配置", "MCP configuration")}><CopyButton lang={lang} value={JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2)} /></Row>
-      <pre className="settings-code">{JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2)}</pre>
+      <Row title={t.l("MCP 配置", "MCP configuration")}><CopyButton lang={lang} value={mcpConfig} /></Row>
+      <pre className="settings-code">{mcpConfig}</pre>
     </Section>
   </>}</Actions>;
 }

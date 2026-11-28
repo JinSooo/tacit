@@ -258,6 +258,10 @@ function request(args: Record<string, unknown>): HubResponse {
     const open = facts.filter(fact => fact.kind === "open" && !fact.invalid_at && !fact.superseded_by).slice(-2).reverse().map(fact => fact.text);
     return response({ threads: matching ? [{ ...tasks[0], open }] : [] });
   }
+  if (parts[2] === "projects" && id && method === "GET") {
+    const project = projects.find(project => project.id === id);
+    return project ? response(project) : response(null, 404);
+  }
   if (parts[2] === "threads" && id) {
     const task = tasks.find(task => task.id === id);
     return task ? response({ ...task, ...(query.level === "detail" ? { facts: facts.filter(fact => fact.thread_id === id) } : {}) }) : response(null, 404);

@@ -7,10 +7,13 @@ import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsRunLog } from "./SettingsRunLog";
-import { settingsWords } from "./settingsWords";
+import type { OpenAuditTarget } from "./settingsTypes";
+import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsMaintenance({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (value: StatusSnapshot) => void }) {
+export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }: {
+  lang: Lang; snapshot?: StatusSnapshot; update: (value: StatusSnapshot) => void; openAuditTarget: OpenAuditTarget;
+}) {
   const t = settingsWords(lang);
   const { l } = t;
   const today = toDayKey();
@@ -59,7 +62,7 @@ export function SettingsMaintenance({ lang, snapshot, update }: { lang: Lang; sn
     });
   }
 
-  if (logs) return <SettingsRunLog lang={lang} ready={ready} back={() => setLogs(false)} />;
+  if (logs) return <SettingsRunLog lang={lang} ready={ready} back={() => setLogs(false)} openAuditTarget={openAuditTarget} />;
   return <>
     <Section>
       <Row title={l("立即同步全部", "Sync all now")}
@@ -101,20 +104,14 @@ export function SettingsMaintenance({ lang, snapshot, update }: { lang: Lang; sn
       </Row>
     </Section>
     <Section>
-      <Row title={l("诊断信息", "Diagnostics")}>
-        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("diagnostic", showDiagnostic)}>{l("复制诊断信息", "Copy diagnostics")}</button>
-      </Row>
-      <Row title={l("日志文件夹", "Log folder")}>
-        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("logs", api.logs)}>{t.openLogs}</button>
-      </Row>
-      <Row title={l("密钥备份", "Key backup")}>
-        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("backup", async () => {
-          setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });
-        })}>{l("导出密钥备份", "Export key backup")}</button>
-      </Row>
-      <Row title={t.runLog}>
-        <button type="button" className="text-button" onClick={() => setLogs(true)}>{l("打开运行记录", "Open run log")}</button>
-      </Row>
+      <button type="button" className="settings-maintenance-link" disabled={!!busy}
+        onClick={() => void run("diagnostic", showDiagnostic)}>{l("复制诊断信息", "Copy diagnostics")}</button>
+      <button type="button" className="settings-maintenance-link" disabled={!!busy}
+        onClick={() => void run("logs", api.logs)}>{t.openLogs}</button>
+      <button type="button" className="settings-maintenance-link" disabled={!!busy} onClick={() => void run("backup", async () => {
+        setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });
+      })}>{l("导出密钥备份", "Export key backup")}</button>
+      <button type="button" className="settings-maintenance-link" onClick={() => setLogs(true)}>{l("打开运行记录", "Open run log")}</button>
     </Section>
     {error && <p className="settings-message attention" role="alert">{error}</p>}
     {!!busy && <DelayedMessage text={t.working} />}
@@ -131,4 +128,3 @@ export function SettingsMaintenance({ lang, snapshot, update }: { lang: Lang; sn
 function RunResult({ text, error }: { text: string; error?: boolean }) {
   return <span className={"settings-result" + (error ? " attention" : "")} role="status">{text}</span>;
 }
-

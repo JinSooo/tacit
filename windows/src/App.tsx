@@ -155,6 +155,14 @@ export default function App() {
         query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} />}
       {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
         setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
+        openAuditTarget={async (kind, id) => {
+          if (kind === "task") openTask(id);
+          else if (kind === "project") go({ page: "project", id });
+          else {
+            const location = await api.timelineLocation(id);
+            openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
+          }
+        }}
         initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
           : mockScenario === "settings-offline" ? "background" : "general"} />}
       {route.page === "project" && project && <ProjectPage key={project.id} project={project} lang={lang}

@@ -1,22 +1,23 @@
 import { useCallback, useState } from "react";
 import { CaretRight } from "@phosphor-icons/react";
 import { AGENT_TOOLS } from "../../packages/record/agent-tools";
-import { hubRequest } from "./api";
+import { auditTarget, hubRequest } from "./api";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { dateTime, Row, Section, SettingsError } from "./SettingsControls";
 import { modelErrorText } from "./SettingsModels";
-import { settingsWords } from "./settingsWords";
+import type { OpenAuditTarget } from "./settingsTypes";
+import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
 type Tab = "models" | "reads" | "background";
 type Call = {
   id: string; at: string; task: string | null; model: string | null; error: string | null;
   ms: number | null; input_tokens: number | null; output_tokens: number | null;
-  application_state: string; provider_state: string; validation_state: string;
+  application_state: string;
 };
 type Read = {
-  id: string; at: string; tool: string; kind: string; args: { q?: string; snapshot?: string; call_id?: string };
+  id: string; at: string; tool: string; kind: string; args: { q?: string; snapshot_state?: string };
   result_ids: string[];
 };
 type Page<T> = { entries: T[]; next_cursor: string | null };
@@ -29,7 +30,9 @@ const readPage = async (cursor?: string): Promise<Page<Read>> => {
   return { entries: page.reads, next_cursor: page.next_cursor };
 };
 
-export function SettingsRunLog({ lang, ready, back }: { lang: Lang; ready: boolean; back: () => void }) {
+export function SettingsRunLog({ lang, ready, back, openAuditTarget }: {
+  lang: Lang; ready: boolean; back: () => void; openAuditTarget: OpenAuditTarget;
+}) {
   const t = settingsWords(lang);
   const [tab, setTab] = useState<Tab>("models");
   const labels = { models: t.l("模型整理", "Model summaries"), reads: t.l("AI 工具读取", "AI tool reads"), background: t.l("后台运行", "Background activity") };
@@ -43,7 +46,7 @@ export function SettingsRunLog({ lang, ready, back }: { lang: Lang; ready: boole
       {!ready ? <p className="attention">{t.unavailable}</p>
         : tab === "background" ? <BackgroundLog lang={lang} />
         : tab === "models" ? <Logs key="models" lang={lang} load={modelPage} row={(entry, open) => <ModelLog lang={lang} call={entry} open={open} />} />
-        : <Logs key="reads" lang={lang} load={readPage} row={(entry, open) => <ReadLog lang={lang} read={entry} open={open} />} />}
+        : <Logs key="reads" lang={lang} load={readPage} row={(entry, open) => <ReadLog lang={lang} read={entry} open={open} openAuditTarget={openAuditTarget} />} />}
     </section>
   </>;
 }
@@ -110,7 +113,9 @@ function ModelLog({ lang, call, open }: { lang: Lang; call: Call; open: boolean 
   </>;
 }
 
-function ReadLog({ lang, read, open }: { lang: Lang; read: Read; open: boolean }) {
+function ReadLog({ lang, read, open, openAuditTarget }: {
+  lang: Lang; read: Read; open: boolean; openAuditTarget: OpenAuditTarget;
+}) {
   const t = settingsWords(lang);
   const labels: Record<string, string> = {
     context: t.l("查看项目进展", "Read project progress"), project: t.l("查看项目进展", "Read project progress"),
@@ -122,11 +127,27 @@ function ReadLog({ lang, read, open }: { lang: Lang; read: Read; open: boolean }
     <span className="row-sub">{AGENT_TOOLS.find(tool => tool.id === read.tool)?.label ?? read.tool}</span>
     <span className="row-sub">{dateTime(read.at, lang)}</span>
   </>;
+  const ids = [...new Set(read.result_ids)];
   return <>
     {read.args.q && <p>{t.l("搜索词", "Search terms")} <strong>{read.args.q}</strong></p>}
-    <p className="row-sub">{t.l(`返回 ${read.result_ids.length} 条结果`, `${read.result_ids.length} ${read.result_ids.length === 1 ? "result" : "results"} returned`)}</p>
-    {read.args.call_id && <RunSnapshot id={read.args.call_id} lang={lang} />}
+    <p className="row-sub">{t.l(`返回 ${ids.length} 条结果`, `${ids.length} ${ids.length === 1 ? "result" : "results"} returned`)}</p>
+    {ids.map(id => <AuditTargetLink key={id} id={id} lang={lang} open={openAuditTarget} />)}
+    {read.kind === "context" && <details>
+      <summary>{t.l("保存的项目进展", "Saved project progress")}</summary><RunSnapshot id={read.id} lang={lang} />
+    </details>}
   </>;
+}
+
+function AuditTargetLink({ id, lang, open }: { id: string; lang: Lang; open: OpenAuditTarget }) {
+  const t = settingsWords(lang);
+  const load = useCallback(() => auditTarget(id), [id]);
+  const { data, error } = useResource(id, load);
+  const [failed, setFailed] = useState(false);
+  if (error || failed) return <SettingsError lang={lang} />;
+  if (data === undefined) return <DelayedMessage text={t.loading} />;
+  if (!data) return <span className="row-sub">{t.l("这条内容已删除或无法打开", "This item is no longer available")}</span>;
+  return <button type="button" className="text-button settings-target"
+    onClick={() => void open(data.kind, data.id).catch(() => setFailed(true))}>{data.title}</button>;
 }
 
 function BackgroundLog({ lang }: { lang: Lang }) {
@@ -149,7 +170,7 @@ function BackgroundLog({ lang }: { lang: Lang }) {
 
 function RunSnapshot({ id, lang }: { id: string; lang: Lang }) {
   const t = settingsWords(lang);
-  const load = useCallback(() => hubRequest<{ content_state: string; transport: string; request: unknown; response: string | null } | null>(
+  const load = useCallback(() => hubRequest<{ content_state: string; transport: string; kind: string; request: unknown; response: string | null } | null>(
     "/v1/runtime/calls/" + encodeURIComponent(id), { missing: null }), [id]);
   const { data, error } = useResource(id, load, 5_000);
   if (error) return <SettingsError lang={lang} />;
@@ -157,7 +178,8 @@ function RunSnapshot({ id, lang }: { id: string; lang: Lang }) {
   if (data?.content_state !== "available") return <p className="row-sub">{t.l("正文已过期、被清除或当时未保存。", "The content expired, was cleared, or was never saved.")}</p>;
   return <>
     {data.transport === "cli" && <p className="row-sub">{t.l("这里显示交给命令行工具的内容。", "This shows the input sent to the command-line tool.")}</p>}
-    {data.request != null && <details open><summary>{t.l("请求", "Request")}</summary><pre className="settings-code">{JSON.stringify(data.request, null, 2)}</pre></details>}
+    {data.request != null && <details open><summary>{t.l("请求", "Request")}</summary><pre className="settings-code">{data.kind === "context" && typeof data.request === "object" && "text" in data.request
+      ? String(data.request.text) : JSON.stringify(data.request, null, 2)}</pre></details>}
     {data.response && <details><summary>{t.l("回复", "Response")}</summary><pre className="settings-code">{data.response}</pre></details>}
   </>;
 }
