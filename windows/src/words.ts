@@ -128,6 +128,7 @@ export function words(lang: Lang) {
       `This permanently deletes ${number(count)} original ${count === 1 ? "record" : "records"}.`,
     ),
     unavailable: text("后台服务未启动", "Background service isn’t running"),
+    unavailableRefresh: text("后台服务暂时不可用，恢复后会自动刷新。", "The background service is unavailable right now. This page refreshes when it’s back."),
     starting: text("正在启动后台服务…", "Starting background service…"),
     logs: text("打开日志文件夹", "Open log folder"),
     setup: text("准备清单", "Setup checklist"),
