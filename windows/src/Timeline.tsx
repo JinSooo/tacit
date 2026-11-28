@@ -65,6 +65,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
       <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
+    {detailed && ready && <p className="timeline-message">{t.detailedPlaceholder}</p>}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
         <button className="text-button" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
