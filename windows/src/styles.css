@@ -381,3 +381,26 @@ textarea { width: 100%; resize: vertical; }
   animation: spin 1s linear infinite;
 }
 @keyframes spin { to { rotate: 360deg; } }
+
+@media (max-width: 520px) {
+  .sidebar:not(.sidebar-collapsed) { flex-basis: 140px; padding-inline: 8px; }
+  .sidebar-footer { align-items: start; flex-direction: column; }
+  .sidebar-actions { margin-left: 0; }
+  .reading-column, .settings-page { width: calc(100% - 32px); padding-block: 24px; }
+  .timeline { --time-column: 62px; --axis-gutter: 16px; }
+  .day-controls { flex-wrap: wrap; gap: 4px 8px; }
+  .day-calendar { width: min(284px, calc(100vw - 172px)); padding-inline: 8px; }
+  .activity-caret { margin-inline-start: 2px; }
+}
+
+.date-roll { overflow: hidden; }
+.date-number { display: block; animation: roll-date var(--standard) ease-out; }
+.date-number.forward { --direction: 1; }
+.date-number.backward { --direction: -1; }
+@keyframes roll-date {
+  from { opacity: .35; translate: 0 calc(var(--direction) * 35%); }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .date-number { animation: none; }
+}

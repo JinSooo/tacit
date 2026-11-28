@@ -5,7 +5,7 @@ import type { HistoryRecord, TimelineItem } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { formatTime, type Lang } from "./i18n";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
-import { DelayedMessage } from "./Timeline";
+import { DelayedMessage } from "./DelayedMessage";
 import { useResource } from "./useResource";
 import { words } from "./words";
 

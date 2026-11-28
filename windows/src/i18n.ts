@@ -83,7 +83,8 @@ export function formatTime(iso: string | null | undefined, lang: Lang): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : undefined, {
+  const locale = lang === "zh" ? "zh-CN" : navigator.language.startsWith("en") ? navigator.language : "en";
+  return new Intl.DateTimeFormat(locale, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: lang === "zh" ? false : undefined,

@@ -50,7 +50,9 @@ function screenResultText(
     return { text: t.paused, attention: false };
   }
   if (status.lastError) {
-    return { text: status.lastError, attention: true };
+    const unable = lang === "zh" ? "记录暂未发送" : "Couldn’t send records";
+    const pending = status.outboxFiles > 0 ? t.pendingOutbox(status.outboxFiles) : "";
+    return { text: pending ? unable + (lang === "zh" ? "，" : ", ") + pending : unable, attention: true };
   }
   if (status.outboxFiles > 0) {
     return { text: t.pendingOutbox(status.outboxFiles), attention: false };

@@ -5,6 +5,7 @@ import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
+import { DelayedMessage } from "./DelayedMessage";
 import { DayNavigation } from "./DayNavigation";
 import { useResource } from "./useResource";
 import { localDay, shiftDay } from "./dates";
@@ -33,11 +34,12 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     ...polished.map(item => ({ item, draft: false })),
     ...drafts.map(item => ({ item, draft: true })),
   ].sort((a, b) => Date.parse(b.item.t_start) - Date.parse(a.item.t_start) || b.item.id.localeCompare(a.item.id));
+  const newestDraft = rows.find(row => row.draft)?.item.id;
   const showProjects = new Set(rows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
   const requests = useResource("requests", api.requests, 10_000, ready && day === today).data;
   const organizing = requests?.some(request => request.kind === "regen_days"
-    && request.from! <= day && request.to! >= day && ["queued", "running"].includes(request.status));
+    && request.from && request.from <= day && request.to && request.to >= day && ["queued", "running"].includes(request.status));
   const needsRecordCheck = !!ready && diary !== undefined && !rows.length && !diary?.detail?.summary;
   const readPresence = useCallback(() => api.latestRecordDay(
     localDay(day).toISOString(), new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
@@ -73,7 +75,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       </div>}
       {rows.length > 0 && <ol className="activities">
         {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang}
-          organizing={!!organizing && item.id === drafts[0]?.id} open={expanded?.day === day && expanded.id === item.id}
+          organizing={!!organizing && item.id === newestDraft} open={expanded?.day === day && expanded.id === item.id}
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
           {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
@@ -97,15 +99,6 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       </footer>}
     </div>}
   </section>;
-}
-
-export function DelayedMessage({ text }: { text: string }) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setShown(true), 350);
-    return () => window.clearTimeout(timer);
-  }, []);
-  return shown ? <p className="timeline-message" role="status">{text}</p> : null;
 }
 
 function ActivityRow({ item, draft, organizing, open, project, lang, toggle, children }: {
