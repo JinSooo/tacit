@@ -67,6 +67,7 @@ export const englishStatusNames = {
     "mac.shell": "Terminal", "mac.git": "Git", "mac.browser": "Browser", ...AGENT_SESSION_NAMES,
     "manual.note": "Note", "manual.correction": "Correction", "manual.agent": "AI note",
     "android.audio": "Phone recording", "android.notification": "Phone chat", "android.usage": "Phone app", "claude_desktop.session": "Claude Desktop",
+    "windows.audio": "Conversation", "windows.screen": "Screen", "windows.browser": "Browser",
   },
 } satisfies Record<string, Record<string, string>>;
 

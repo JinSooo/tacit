@@ -290,6 +290,18 @@ test("删 mac.audio 联动声纹和样本、按设备下发删除，ack 后不�
   expect(() => upload("delete-ref",120)).toThrow();
 });
 
+test("删 windows.audio 同样联动声纹、只给 Windows 设备下发删除", async () => {
+  const device = "win-abcdefgh";
+  upload("win-delete-ref",120,0,device);
+  const r = fixture({ source: "windows.audio", device, source_ref: "win-delete-ref", kind: "span", t_end: "2026-11-08T10:01:00+08:00" });
+  expect(ctx.db.ingest([r]).accepted).toBe(1);
+  expect((await call(`/v1/records/${r.id}`,"DELETE")).status).toBe(200);
+  expect(ctx.db.db.prepare("SELECT 1 FROM voice_embeddings WHERE conversation_ref=?").get("win-delete-ref")).toBeUndefined();
+  expect(audio.sync(device).delete_conversations).toEqual(["win-delete-ref"]);
+  expect(audio.sync("mac").delete_conversations).toEqual([]);
+  expect(() => upload("win-delete-ref",120,0,device)).toThrow();
+});
+
 test("删除失败时声纹与下发队列和记录一起回滚", () => {
   upload("rollback",120);
   const r = fixture({ source: "mac.audio", source_ref: "rollback" }); ctx.db.ingest([r]);
