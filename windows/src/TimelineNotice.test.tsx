@@ -1,5 +1,5 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
-import { click, removeDom, render, settle } from "./testing";
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { click, installDom, removeDom, render, settle } from "./testing";
 
 const state = {
   distill: { last_ok_at: null as string | null, config_error: null as string | null },
@@ -29,6 +29,7 @@ const mount = (snapshot = running, statusError = false) => render(
   <TimelineNotice snapshot={snapshot} statusError={statusError} projects={[]} lang="en" openSettings={() => {}} onProjectChange={() => {}} />);
 const checklist = (container: HTMLElement) => [...container.querySelectorAll("details")].find(item => item.textContent?.includes("Setup checklist"));
 
+beforeAll(installDom);
 afterAll(removeDom);
 beforeEach(() => {
   localStorage.clear();
