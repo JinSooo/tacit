@@ -30,7 +30,7 @@ export function saveLines(db: HubDB, ref: string, lines: { at: string; speaker_i
   const insert = db.db.prepare("INSERT INTO conversation_lines VALUES(?,?,?,?)");
   for (const [at, l] of best) insert.run(ref, at, l.speaker_id, Number(l.hidden));
   // 认人变了，这段对话的总结按新的写法重写。
-  for (const r of db.db.prepare("SELECT id FROM records WHERE source='mac.audio' AND source_ref=?").all(ref) as { id: string }[]) removeSummariesOf(db, r.id);
+  for (const r of db.db.prepare(`SELECT id FROM records WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).all(ref) as { id: string }[]) removeSummariesOf(db, r.id);
   return best.size;
 }
 

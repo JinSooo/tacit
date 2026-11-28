@@ -80,6 +80,7 @@ export const sourceNames: Record<string, string> = {
   "mac.shell": "终端", "mac.git": "Git", "mac.browser": "浏览器", ...AGENT_SESSION_NAMES,
   "manual.note": "补写", "manual.correction": "修正", "manual.agent": "AI 补写",
   "android.audio": "手机录音", "android.notification": "手机聊天", "android.usage": "手机应用", "claude_desktop.session": "Claude Desktop",
+  "windows.audio": "对话", "windows.screen": "屏幕", "windows.browser": "浏览器",
 };
 /**
  * 列表、时间轴、依据和读取记录里显示的记录标题，规则和 Mac 端 RecordTitles 一致：
