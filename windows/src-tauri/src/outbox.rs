@@ -1,6 +1,7 @@
 use crate::config::atomic_write;
 use crate::record::Record;
 use crate::redaction::redact_record;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +17,8 @@ pub enum OutboxError {
     Json(#[from] serde_json::Error),
     #[error("encryption error: {0}")]
     Crypto(String),
+    #[error("outbox is full")]
+    Full,
 }
 
 pub trait OutboxCipher: Send + Sync {
@@ -149,10 +152,12 @@ pub struct OutboxStats {
     pub files: usize,
     pub dropped_files: u64,
     pub corrupted_files: u64,
+    pub quarantined_files: u64,
 }
 
 #[derive(Debug)]
 pub struct OutboxBatchFile {
+    pub id: String,
     pub path: PathBuf,
     pub records: Vec<Record>,
 }
@@ -164,6 +169,8 @@ pub struct DiskOutbox<C: OutboxCipher> {
     seq: AtomicU64,
     dropped_files: AtomicU64,
     corrupted_files: AtomicU64,
+    #[cfg(test)]
+    blocked_removals: std::sync::Mutex<HashSet<PathBuf>>,
 }
 
 impl<C: OutboxCipher> DiskOutbox<C> {
@@ -175,15 +182,74 @@ impl<C: OutboxCipher> DiskOutbox<C> {
             seq: AtomicU64::new(0),
             dropped_files: AtomicU64::new(0),
             corrupted_files: AtomicU64::new(0),
+            #[cfg(test)]
+            blocked_removals: std::sync::Mutex::new(HashSet::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_removal(&self, path: &Path) {
+        self.blocked_removals
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unblock_removal(&self, path: &Path) {
+        self.blocked_removals.lock().unwrap().remove(path);
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Redact, encrypt, and persist a batch of records to `<dir>/<ts>-<seq>.bin`,
-    /// evicting oldest files if total size exceeds `max_bytes`.
+    pub fn quarantine_dir(&self) -> PathBuf {
+        self.dir.join("quarantine")
+    }
+
+    fn try_remove_file(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            if self.blocked_removals.lock().unwrap().contains(path) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated undeletable file",
+                ));
+            }
+        }
+        fs::remove_file(path)
+    }
+
+    /// Evict oldest deletable files until `existing + needed_bytes <= max_bytes`.
+    /// Returns `Err(OutboxError::Full)` if sufficient space cannot be freed.
+    fn make_space_for(&self, needed_bytes: u64) -> Result<u64, OutboxError> {
+        if needed_bytes > self.max_bytes {
+            return Err(OutboxError::Full);
+        }
+        let files = self.list_bin_files()?;
+        let mut total: u64 = files.iter().map(|(_, len)| *len).sum();
+        let mut dropped = 0u64;
+        for (path, len) in files {
+            if total.saturating_add(needed_bytes) <= self.max_bytes {
+                break;
+            }
+            if self.try_remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            self.dropped_files.fetch_add(dropped, Ordering::Relaxed);
+        }
+        if total.saturating_add(needed_bytes) > self.max_bytes {
+            return Err(OutboxError::Full);
+        }
+        Ok(dropped)
+    }
+
+    /// Redact, encrypt, make space BEFORE writing, and persist a batch of records to
+    /// `<dir>/<ts>-<seq>.bin`. Refuses to write with `OutboxError::Full` if space cannot be freed.
     pub fn save_batch(&self, records: &[Record]) -> Result<PathBuf, OutboxError> {
         if records.is_empty() {
             return Err(OutboxError::Crypto("cannot save empty batch".to_string()));
@@ -193,19 +259,38 @@ impl<C: OutboxCipher> DiskOutbox<C> {
         let plain = serde_json::to_vec(&clean)?;
         let cipher = self.cipher.encrypt(&plain)?;
 
+        self.make_space_for(cipher.len() as u64)?;
+
         let ts = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let file = self.dir.join(format!("{ts:016}-{seq:08}.bin"));
         atomic_write(&file, &cipher)?;
-        self.enforce_cap()?;
         Ok(file)
     }
 
     /// Return the oldest readable batch file without deleting it.
-    /// Corrupted files are quarantined/removed so they do not block newer batches.
     pub fn peek_oldest(&self) -> Result<Option<OutboxBatchFile>, OutboxError> {
+        self.peek_oldest_skipping(&HashSet::new())
+    }
+
+    /// Return the oldest readable batch file whose batch ID is not in `skip_ids`.
+    /// Files that fail decryption or JSON parsing are moved to `<dir>/quarantine/` rather than deleted.
+    pub fn peek_oldest_skipping(
+        &self,
+        skip_ids: &HashSet<String>,
+    ) -> Result<Option<OutboxBatchFile>, OutboxError> {
         let files = self.list_bin_files()?;
         for (path, _) in files {
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if skip_ids.contains(&id) {
+                continue;
+            }
             let bytes = match fs::read(&path) {
                 Ok(b) => b,
                 Err(_) => continue,
@@ -216,26 +301,52 @@ impl<C: OutboxCipher> DiskOutbox<C> {
                 .and_then(|plain| Ok(serde_json::from_slice::<Vec<Record>>(&plain)?))
             {
                 Ok(records) if !records.is_empty() => {
-                    return Ok(Some(OutboxBatchFile { path, records }));
+                    return Ok(Some(OutboxBatchFile { id, path, records }));
                 }
                 _ => {
-                    let _ = fs::remove_file(&path);
-                    self.corrupted_files.fetch_add(1, Ordering::Relaxed);
+                    self.quarantine_file(&path);
                 }
             }
         }
         Ok(None)
     }
 
+    fn quarantine_file(&self, path: &Path) {
+        let qdir = self.quarantine_dir();
+        if fs::create_dir_all(&qdir).is_err() {
+            return;
+        }
+        let base_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("corrupt.bin");
+        let mut dest = qdir.join(base_name);
+        if dest.exists() {
+            let suffix: u32 = rand::random();
+            dest = qdir.join(format!("{suffix:08x}-{base_name}"));
+        }
+        let moved = if fs::rename(path, &dest).is_ok() {
+            true
+        } else if fs::copy(path, &dest).is_ok() {
+            let _ = self.try_remove_file(path);
+            true
+        } else {
+            false
+        };
+        if moved {
+            self.corrupted_files.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Delete an acknowledged outbox file.
     pub fn remove(&self, path: &Path) -> Result<(), OutboxError> {
         if path.exists() {
-            fs::remove_file(path)?;
+            self.try_remove_file(path)?;
         }
         Ok(())
     }
 
-    /// Enforce total disk size cap by deleting the oldest files first.
+    /// Enforce total disk size cap by deleting the oldest deletable files first.
     pub fn enforce_cap(&self) -> Result<u64, OutboxError> {
         let files = self.list_bin_files()?;
         let mut total: u64 = files.iter().map(|(_, len)| *len).sum();
@@ -244,7 +355,7 @@ impl<C: OutboxCipher> DiskOutbox<C> {
             if total <= self.max_bytes {
                 break;
             }
-            if fs::remove_file(&path).is_ok() {
+            if self.try_remove_file(&path).is_ok() {
                 total = total.saturating_sub(len);
                 dropped += 1;
             }
@@ -258,12 +369,29 @@ impl<C: OutboxCipher> DiskOutbox<C> {
     pub fn stats(&self) -> OutboxStats {
         let files = self.list_bin_files().unwrap_or_default();
         let bytes = files.iter().map(|(_, len)| *len).sum();
+        let quarantined = self.count_quarantine_files();
+        let corrupted = self.corrupted_files.load(Ordering::Relaxed).max(quarantined);
         OutboxStats {
             bytes,
             files: files.len(),
             dropped_files: self.dropped_files.load(Ordering::Relaxed),
-            corrupted_files: self.corrupted_files.load(Ordering::Relaxed),
+            corrupted_files: corrupted,
+            quarantined_files: quarantined,
         }
+    }
+
+    fn count_quarantine_files(&self) -> u64 {
+        let qdir = self.quarantine_dir();
+        let Ok(rd) = fs::read_dir(&qdir) else {
+            return 0;
+        };
+        let mut count = 0u64;
+        for entry in rd.flatten() {
+            if entry.metadata().is_ok_and(|m| m.is_file()) {
+                count += 1;
+            }
+        }
+        count
     }
 
     fn list_bin_files(&self) -> Result<Vec<(PathBuf, u64)>, OutboxError> {
@@ -374,6 +502,49 @@ mod tests {
         let oldest = outbox.peek_oldest().unwrap().unwrap();
         assert_ne!(oldest.records[0].title, "first");
         assert_ne!(oldest.records[0].title, "second");
+    }
+
+    #[test]
+    fn quarantines_unreadable_corrupt_file_instead_of_deleting() {
+        let dir = tempdir().unwrap();
+        let outbox = DiskOutbox::new(dir.path().to_path_buf(), 1024 * 1024, XorCipher(0x5A));
+        let corrupt = dir.path().join("0000000000000001-00000000.bin");
+        fs::write(&corrupt, b"corrupted-not-valid-json").unwrap();
+        let valid_file = outbox.save_batch(&[sample_record("valid-batch")]).unwrap();
+        assert!(valid_file.exists());
+
+        let loaded = outbox.peek_oldest().unwrap().unwrap();
+        assert_eq!(loaded.records[0].title, "valid-batch");
+        assert!(!corrupt.exists(), "corrupt file should be moved out of active dir");
+
+        let quarantined = outbox
+            .quarantine_dir()
+            .join("0000000000000001-00000000.bin");
+        assert!(quarantined.exists(), "corrupt file must be preserved in quarantine/");
+        assert_eq!(fs::read(&quarantined).unwrap(), b"corrupted-not-valid-json");
+
+        let stats = outbox.stats();
+        assert_eq!(stats.quarantined_files, 1);
+    }
+
+    #[test]
+    fn refuses_write_when_undeletable_old_files_prevent_freeing_space() {
+        let dir = tempdir().unwrap();
+        // Each batch is ~280 bytes; cap at 400 bytes so only 1 batch fits.
+        let outbox = DiskOutbox::new(dir.path().to_path_buf(), 400, XorCipher(0x33));
+        let first = outbox.save_batch(&[sample_record("locked-first")]).unwrap();
+        outbox.block_removal(&first);
+
+        let err = outbox
+            .save_batch(&[sample_record("second-must-fail")])
+            .unwrap_err();
+        assert!(matches!(err, OutboxError::Full), "expected OutboxError::Full, got {err:?}");
+
+        let stats = outbox.stats();
+        assert_eq!(stats.files, 1);
+        assert!(stats.bytes <= 400, "bytes {} exceeded cap 400", stats.bytes);
+
+        outbox.unblock_removal(&first);
     }
 
     #[cfg(windows)]

@@ -14,10 +14,10 @@ pub(crate) async fn app_icon(exe: String) -> Option<String> {
         {
             return None;
         }
-        return tauri::async_runtime::spawn_blocking(move || windows::icon(&exe))
+        tauri::async_runtime::spawn_blocking(move || windows::icon(&exe))
             .await
             .ok()
-            .flatten();
+            .flatten()
     }
     #[cfg(not(windows))]
     {
