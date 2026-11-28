@@ -38,6 +38,17 @@ export async function hubRequest<T>(
   return response.body as T;
 }
 
+type AuditTarget = { kind: "task" | "project" | "record"; title: string; id: string };
+
+export async function auditTarget(id: string): Promise<AuditTarget | null> {
+  const task = await hubRequest<{ title: string } | null>(entry("/v1/threads", id), { missing: null });
+  if (task) return { kind: "task", title: task.title, id };
+  const project = await hubRequest<{ name: string } | null>(entry("/v1/projects", id), { missing: null });
+  if (project) return { kind: "project", title: project.name, id };
+  const record = await hubRequest<{ title: string } | null>(entry("/v1/records", id), { missing: null });
+  return record ? { kind: "record", title: record.title, id } : null;
+}
+
 export const api = {
   status: () => command<StatusSnapshot>("get_status"),
   onStatus: (apply: (snapshot: StatusSnapshot) => void) => native
@@ -51,13 +62,18 @@ export const api = {
   setLanguage: (language: LanguagePreference) => command<void>("settings_language", { language }),
   autostart: () => command<boolean>("plugin:autostart|is_enabled"),
   setAutostart: (enabled: boolean) => command<void>(enabled ? "plugin:autostart|enable" : "plugin:autostart|disable"),
-  checkUpdate: () => command<UpdateCheck>("check_update"),
+  checkUpdate: async (): Promise<UpdateCheck> => {
+    const result = await command<UpdateCheck | string | null>("check_update");
+    if (!result || result === "未配置" || result === "not_configured") return { status: "not_configured" };
+    if (typeof result === "string") throw new Error("Unknown update status");
+    return result;
+  },
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
   importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
   exportKeys: () => command<string>("settings_export_keys"),
-  openStatus: () => command<void>("settings_open_status"),
+  openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),
   saveModels: (tiers: ModelTiers) => hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers } }),

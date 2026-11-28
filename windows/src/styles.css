@@ -522,7 +522,8 @@ textarea { width: 100%; resize: vertical; }
 .settings-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; margin-left: auto; }
 .settings-actions select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: var(--control); background: var(--fill); padding: 8px; }
 .settings-actions input, .settings-actions select { min-width: 0; max-width: 100%; }
-.settings-actions input:not([type="date"]) { width: min(248px, 100%); }
+.settings-actions:has(input:not([type]), input[type="url"]) { flex: 0 1 248px; }
+.settings-actions input:not([type="date"]) { width: 100%; }
 .settings-actions input[type="number"] { width: min(128px, 100%); }
 .settings-message { margin: 8px 0; font-size: var(--body); }
 .settings-sources { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
@@ -550,3 +551,11 @@ textarea { width: 100%; resize: vertical; }
   .settings-sources { grid-template-columns: 1fr; gap: 0; }
   .settings-nav { gap: 4px; }
 }
+
+.settings-usage-footer { display: flex; width: 100%; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.settings-target { justify-self: start; text-align: left; }
+
+.settings-maintenance-link { display: block; width: 100%; text-align: left; padding: 12px 16px; color: var(--accent); }
+.settings-maintenance-link + .settings-maintenance-link { border-top: 1px solid var(--line); }
+.settings-maintenance-link:hover:not(:disabled) { background: var(--fill); }

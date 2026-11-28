@@ -4,8 +4,8 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { dateTime, Row, Section, SettingsError } from "./SettingsControls";
-import { settingsWords } from "./settingsWords";
-import { tiers, type KeyProvider, type ModelConfig, type ModelSettings, type ModelTest, type ModelTiers, type ServiceStatus, type Tier, type TimelineSettings } from "./settingsTypes";
+import { settingsWords } from "./words";
+import { tiers, type GeneralSettings, type KeyProvider, type ModelConfig, type ModelSettings, type ModelTest, type ModelTiers, type ServiceStatus, type Tier, type TimelineSettings } from "./settingsTypes";
 import { useResource } from "./useResource";
 
 const userErrors = new Set(["auth", "quota", "bad_request", "config_error", "cli_missing", "cli_failed",
@@ -41,7 +41,7 @@ function visibleModelError(status: ServiceStatus["distill"] | undefined) {
   const failure = status?.last_error;
   if (!failure || failure.recovered) return;
   if (userErrors.has(failure.error.split(":")[0])) return failure;
-  const since = Date.parse(failure.tier_last_ok_at ?? failure.at);
+  const since = Date.parse(failure.tier_last_ok_at ?? status?.enabled_at ?? failure.at);
   if (Date.now() - since >= 3_600_000) return failure;
 }
 
@@ -76,6 +76,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
   const t = settingsWords(lang);
   const names = tierNames(lang);
   const [edits, setEdits] = useState<ModelTiers>();
+  const [localSave, setLocalSave] = useState<{ base: ModelSettings; tiers: ModelTiers }>();
   const [split, setSplit] = useState<boolean>();
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<Tier>();
@@ -85,7 +86,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
   const [keyValue, setKeyValue] = useState("");
   const [keyError, setKeyError] = useState(false);
   const status = useResource("model-health", api.serviceStatus, 10_000);
-  const saved = info.tiers ?? fallbackTiers;
+  const saved = (localSave?.base === info ? localSave.tiers : info.tiers) ?? fallbackTiers;
   const draft = edits ?? saved;
   const separate = split ?? !tiers.every(tier => same(draft[tier], draft.minute));
   const changed = !tiers.every(tier => same(draft[tier], saved[tier]));
@@ -127,7 +128,8 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
     setBusy(true);
     try {
       const result = await api.saveModels(draft);
-      setEdits(result.tiers ?? draft);
+      setLocalSave({ base: info, tiers: result.tiers ?? draft });
+      setEdits(undefined);
       refresh();
     } catch { setError(modelErrorText("config_error", lang)); }
     finally { setBusy(false); }
@@ -228,10 +230,11 @@ function TimelineOptions({ lang }: { lang: Lang }) {
   const [revision, refresh] = useState(0);
   const resource = useResource("timeline-options", api.generalSettings, 15_000, true, revision);
   const [patch, setPatch] = useState<Partial<TimelineSettings>>({});
+  const [localSave, setLocalSave] = useState<{ base: GeneralSettings; value: GeneralSettings }>();
   const [limit, setLimit] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const data = resource.data;
+  const data = localSave && localSave.base === resource.data ? localSave.value : resource.data;
   if (!data) return resource.error ? <SettingsError lang={lang} /> : null;
   const curr = { ...data, ...patch };
   const cap = limit === undefined ? curr.daily_token_limit : limit === "" ? null : Number(limit);
@@ -241,19 +244,28 @@ function TimelineOptions({ lang }: { lang: Lang }) {
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 0 });
   const usage = data.model_usage;
   return <Section title={t.l("时间线整理", "Timeline summaries")}
-    footer={dirty && <div className="settings-actions">
-      <button type="button" className="text-button neutral" disabled={busy} onClick={() => { setPatch({}); setLimit(undefined); setError(false); }}>{t.undo}</button>
-      <button type="button" className="text-button" disabled={busy || !valid} onClick={async () => {
-        setBusy(true);
-        setError(false);
-        try {
-          const saved = await api.saveGeneral({ timeline_polish: curr.timeline_polish, timeline_overview: curr.timeline_overview, daily_token_limit: cap });
-          setPatch({ timeline_polish: saved.timeline_polish, timeline_overview: saved.timeline_overview, daily_token_limit: saved.daily_token_limit });
-          setLimit(undefined);
-          refresh(n => n + 1);
-        } catch { setError(true); }
-        finally { setBusy(false); }
-      }}>{busy ? t.working : t.save}</button>
+    footer={<div className="settings-usage-footer">
+      <button type="button" className="text-button" onClick={() => void api.openStatus("usage").catch(() => setError(true))}>
+        {t.l("查看详细用量", "View usage details")}
+      </button>
+      {dirty && <div className="settings-actions">
+        <button type="button" className="text-button neutral" disabled={busy}
+          onClick={() => { setPatch({}); setLimit(undefined); setError(false); }}>{t.undo}</button>
+        <button type="button" className="text-button" disabled={busy || !valid} onClick={async () => {
+          setBusy(true);
+          setError(false);
+          try {
+            const saved = await api.saveGeneral({
+              ...patch, ...(cap !== data.daily_token_limit ? { daily_token_limit: cap } : {}),
+            });
+            if (resource.data) setLocalSave({ base: resource.data, value: saved });
+            setPatch({});
+            setLimit(undefined);
+            refresh(n => n + 1);
+          } catch { setError(true); }
+          finally { setBusy(false); }
+        }}>{busy ? t.working : t.save}</button>
+      </div>}
     </div>}>
     <Row title={t.l("时间线润色", "Timeline polish")}>
       <select aria-label={t.l("时间线润色", "Timeline polish")} value={curr.timeline_polish} disabled={busy}

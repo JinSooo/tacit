@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { settingsWords } from "./settingsWords";
+import { settingsWords } from "./words";
 import type { Lang } from "./i18n";
 
 export function Section({ title, children, footer }: { title?: string; children: ReactNode; footer?: ReactNode }) {
-  return <section className="section">
+  return <section className="section" aria-label={title}>
     {title && <h2 className="section-label">{title}</h2>}
     <div className="card">{children}</div>
     {footer && <div className="footer">{footer}</div>}
