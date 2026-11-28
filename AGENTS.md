@@ -179,6 +179,14 @@
 - 官网 `/` 优先按 `localStorage` 中的 `tacit-lang` 选择语言，没有偏好时按浏览器语言分流。以 `zh` 开头的语言进入 `/zh/`，其余默认进入 `/en/`。禁用 JavaScript 时通过静态 HTML 回落到 `/en/`。中英文都有首页、独立下载页（`/download/`）和文档站（`/docs/`），顶栏用图标切换语言和深浅色。首页只放一个按访问设备匹配的下载按钮和对应设备的系统要求，其他平台进下载页；顶栏只留一个“下载”按钮（2026-11-26 用户确认）。英文示例日只展示 Tacit 实际支持的来源。
 - 面向用户的文档采用英文优先。根目录与子目录的 `README.md` 为英文原文，`README.zh-CN.md` 为中文译本。用户指南的英文原文放在 `docs/<slug>.md`，中文译本放在 `docs/zh/<slug>.md`。设计、契约、界面规范与本文件只维护中文（`docs/ui.md` 附英文词汇对照列）。
 
+### Windows 端（2026-11-28 用户确认）
+
+- 先让 Windows 单独可用（后台跑在这台电脑上），功能对齐 Mac；和 Mac 或远端后台互联放最后（用户：“接入不着急，先在 Windows 自身做好”）。顺序：① 后台 + 采集（AI 会话、浏览器、前台应用与窗口骨架）+ 本机 AI 工具接 MCP；② 查看窗口 + 安装包 + 应用内更新，首发 `windows-v0.1.0`；③ 录音；④ 屏幕正文和微信；⑤ 互联。
+- 技术栈：Tauri 2（Rust 写外壳、系统接口和录音推理）+ React 界面 + 随包 Bun 跑同一套后台和插件，代码在 `windows/`。选它而不是 C# 的依据是在测试机上实测：只剩托盘时整棵进程树 4 MB，WPF 是 53 MB；窗口开着两者相近（88 / 75 MB）。所以窗口关掉就销毁 WebView，不做隐藏。Windows 上 Bun 须 ≥ 1.4.5（1.3.14 打开加密库会崩溃）。
+- 后台在 Windows 上按本机模式运行（模式值沿用 `mac`，指“本机模式”，不改已发客户端读到的字段），由 Tacit.exe 托管起停，登录启动用当前用户的启动项，不装 Windows 服务。数据目录 `%LOCALAPPDATA%\record-anything`；根密钥用 DPAPI（当前用户）加密后放在数据目录，其余密钥照服务端存进 `secrets.enc`。
+- 设备号 `win-<8 位 base32>`；来源 `windows.screen`、`windows.browser`，录音、微信届时用 `windows.audio`、`windows.wechat`。①–④ 同机时走带管理令牌的本机接口（`/v1/ingest`、`run-plugin --hub`），设备协议到 ⑤ 再接。
+- 发版和 Mac、Android 各自独立：tag `windows-v<版本>`，Release 标题 `Tacit v<版本> - Windows`，`latest.json` 加 `windows` 条目；安装包 `Tacit-<版本>-setup.exe`（NSIS，只出 x64）。暂不做代码签名，试用说明里写明 SmartScreen 要点“仍要运行”；应用内更新用 Tauri 更新插件，更新签名钥匙和其他签名钥匙一起备份。
+
 ### 冻结范围
 
 - 冻结（代码保留、默认关闭、入口收起、不再投入，不删代码和已有记录）：第三方插件安装与沙箱、本地模型、Claude Desktop、网页端（只留状态页）。（2026-11-16 确认）
