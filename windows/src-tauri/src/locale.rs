@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::sync::OnceLock;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Zh,
@@ -46,6 +49,66 @@ impl Lang {
     }
 }
 
+/// The language the user chose in settings (`ui-language` in the data folder); `None` follows the system.
+pub fn preference(data_dir: &Path) -> Option<Lang> {
+    match std::fs::read_to_string(data_dir.join("ui-language")).as_deref() {
+        Ok("zh") => Some(Lang::Zh),
+        Ok("en") => Some(Lang::En),
+        _ => None,
+    }
+}
+
+/// The language Tacit's own status text should use right now. Read on every use, so a change in
+/// settings applies at once.
+pub fn resolve(data_dir: &Path, system: Lang) -> Lang {
+    preference(data_dir).unwrap_or(system)
+}
+
+/// Status text that Rust has already produced, with a stable code for each, in both languages.
+fn known_messages() -> &'static [(&'static str, String, String)] {
+    static TABLE: OnceLock<Vec<(&'static str, String, String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        use crate::hub_supervisor::{setup_error_message, startup_message_for_code, unreachable_message};
+        use crate::plugins::plugin_failure_message;
+        let mut table: Vec<(&'static str, String, String)> = Vec::new();
+        let mut add = |code: &'static str, zh: String, en: String| table.push((code, zh, en));
+        for code in [
+            "bundle_incomplete", "bun_too_old", "database", "db_key_missing", "db_key_unreadable",
+            "db_open_failed", "port_in_use", "background_blocked", "service_unhealthy",
+        ] {
+            add(code, setup_error_message(Some(code), Lang::Zh), setup_error_message(Some(code), Lang::En));
+        }
+        add("db_migration_failed", setup_error_message(Some("db_migration_failed"), Lang::Zh),
+            setup_error_message(Some("db_migration_failed"), Lang::En));
+        add("setup_failed", setup_error_message(None, Lang::Zh), setup_error_message(None, Lang::En));
+        for code in ["db_key_missing", "db_key_unreadable", "db_open_failed", "db_migration_failed", "port_in_use"] {
+            add(code, startup_message_for_code(Some(code), Lang::Zh), startup_message_for_code(Some(code), Lang::En));
+        }
+        add("startup_failed", startup_message_for_code(None, Lang::Zh), startup_message_for_code(None, Lang::En));
+        add("unreachable", unreachable_message(Lang::Zh), unreachable_message(Lang::En));
+        add("upload_queue_full", crate::uploader::queue_full_message(Lang::Zh), crate::uploader::queue_full_message(Lang::En));
+        for (code, failure) in [("plugin_permission", Some("permission")), ("plugin_missing_file", Some("missing_file")),
+            ("plugin_network", Some("network")), ("plugin_timeout", Some("timeout")), ("plugin_failed", None)] {
+            add(code, plugin_failure_message(failure, Lang::Zh), plugin_failure_message(failure, Lang::En));
+        }
+        table
+    })
+}
+
+/// Fixed category of a status message Tacit wrote itself (for diagnostics), without the text.
+pub fn message_code(message: &str) -> Option<&'static str> {
+    known_messages().iter().find(|(_, zh, en)| message == zh || message == en).map(|(code, _, _)| *code)
+}
+
+/// A status message written earlier, in the language chosen now. Anything else (for example text
+/// from another program) is returned unchanged.
+pub fn localize_known(message: &str, lang: Lang) -> String {
+    known_messages().iter()
+        .find(|(_, zh, en)| message == zh || message == en)
+        .map(|(_, zh, en)| lang.pick(zh, en).to_string())
+        .unwrap_or_else(|| message.to_string())
+}
+
 pub fn from_locale_tag(tag: &str) -> Lang {
     let lower = tag.trim().to_ascii_lowercase();
     if lower.starts_with("zh") {
@@ -76,5 +139,40 @@ mod tests {
         assert_eq!(from_locale_tag("zh_Hans_CN.UTF-8"), Lang::Zh);
         assert_eq!(from_locale_tag("en-US"), Lang::En);
         assert_eq!(from_locale_tag("ja-JP"), Lang::En);
+    }
+
+    #[test]
+    fn preference_file_overrides_the_system_language_and_is_read_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(resolve(dir.path(), Lang::Zh), Lang::Zh);
+        std::fs::write(dir.path().join("ui-language"), "en").unwrap();
+        assert_eq!(resolve(dir.path(), Lang::Zh), Lang::En);
+        std::fs::write(dir.path().join("ui-language"), "zh").unwrap();
+        assert_eq!(resolve(dir.path(), Lang::En), Lang::Zh);
+        std::fs::write(dir.path().join("ui-language"), "auto").unwrap();
+        assert_eq!(resolve(dir.path(), Lang::En), Lang::En);
+    }
+
+    #[test]
+    fn earlier_status_text_follows_a_language_change() {
+        let zh = crate::hub_supervisor::startup_message_for_code(Some("db_key_missing"), Lang::Zh);
+        let en = crate::hub_supervisor::startup_message_for_code(Some("db_key_missing"), Lang::En);
+        assert_eq!(localize_known(&zh, Lang::En), en);
+        assert_eq!(localize_known(&en, Lang::Zh), zh);
+        assert_eq!(message_code(&zh), Some("db_key_missing"));
+        assert_eq!(localize_known("outbox save failed: disk", Lang::En), "outbox save failed: disk");
+        assert_eq!(message_code("HTTP 500"), None);
+        let plugin = crate::plugins::plugin_failure_message(Some("timeout"), Lang::Zh);
+        assert_eq!(localize_known(&plugin, Lang::En), crate::plugins::plugin_failure_message(Some("timeout"), Lang::En));
+    }
+
+    #[test]
+    fn every_known_message_differs_between_languages_and_maps_back_to_its_code() {
+        for (code, zh, en) in known_messages() {
+            assert_ne!(zh, en, "{code}");
+            assert_eq!(localize_known(zh, Lang::En), *en, "{code}");
+            assert_eq!(localize_known(en, Lang::Zh), *zh, "{code}");
+            assert!(message_code(zh).is_some() && message_code(en).is_some(), "{code}");
+        }
     }
 }

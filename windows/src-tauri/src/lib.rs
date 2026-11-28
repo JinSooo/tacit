@@ -75,15 +75,33 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The language to speak right now: the choice saved in settings, else the system language.
+    pub fn current_lang(&self) -> Lang {
+        locale::resolve(&self.paths.data_dir, self.lang)
+    }
+
     pub async fn snapshot(&self) -> StatusSnapshot {
+        let lang = self.current_lang();
+        // Messages written before a language change are shown in the language chosen now.
+        let local = |message: String| locale::localize_known(&message, lang);
+        let mut hub = self.hub.state().await;
+        if let HubState::Failed { message } = &mut hub {
+            *message = local(std::mem::take(message));
+        }
+        let mut agent_sessions: SourceRun = self.plugins.status("agent-sessions").await.into();
+        let mut browser: SourceRun = self.plugins.status("browser").await.into();
+        let mut screen: ScreenRun = self.uploader.status().await.into();
+        agent_sessions.localize(lang);
+        browser.localize(lang);
+        screen.localize(lang);
         StatusSnapshot {
-            lang: self.lang.code().to_string(),
+            lang: lang.code().to_string(),
             paused: self.paused.load(Ordering::Relaxed),
-            hub: self.hub.state().await,
+            hub,
             settings: SourceSettings::from(&*self.settings.read().await),
-            agent_sessions: self.plugins.status("agent-sessions").await.into(),
-            browser: self.plugins.status("browser").await.into(),
-            screen: self.uploader.status().await.into(),
+            agent_sessions,
+            browser,
+            screen,
         }
     }
 }
@@ -104,9 +122,9 @@ fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
     if let Ok(guard) = state.tray_pause_item.lock() {
         if let Some(item) = guard.as_ref() {
             let label = if snap.paused {
-                state.lang.pick("继续记录", "Resume recording")
+                state.current_lang().pick("继续记录", "Resume recording")
             } else {
-                state.lang.pick("暂停记录", "Pause recording")
+                state.current_lang().pick("暂停记录", "Pause recording")
             };
             let _ = item.set_text(label);
         }
@@ -227,8 +245,13 @@ async fn sync_plugins_now(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
-    let lang = state.lang;
+/// The tray menu in the language chosen now, with the pause item (its text follows the paused state).
+fn build_tray_menu<M: Manager<tauri::Wry>>(
+    app: &M,
+    state: &AppState,
+) -> tauri::Result<(Menu<tauri::Wry>, MenuItem<tauri::Wry>)> {
+    let lang = state.current_lang();
+    let paused = state.paused.load(Ordering::SeqCst);
     let open_item = MenuItem::with_id(
         app,
         MENU_OPEN,
@@ -239,7 +262,11 @@ fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
     let pause_item = MenuItem::with_id(
         app,
         MENU_PAUSE,
-        lang.pick("暂停记录", "Pause recording"),
+        if paused {
+            lang.pick("继续记录", "Resume recording")
+        } else {
+            lang.pick("暂停记录", "Pause recording")
+        },
         true,
         None::<&str>,
     )?;
@@ -258,8 +285,28 @@ fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-
     let menu = Menu::with_items(app, &[&open_item, &pause_item, &sync_item, &sep, &quit_item])?;
+    Ok((menu, pause_item))
+}
+
+/// Called after the language setting changes: relabel the tray menu and tell the window.
+pub(crate) fn language_changed(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    if let Ok((menu, pause_item)) = build_tray_menu(app, &state) {
+        if let Ok(guard) = state.tray_icon.lock() {
+            if let Some(tray) = guard.as_ref() {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+        if let Ok(mut guard) = state.tray_pause_item.lock() {
+            *guard = Some(pause_item);
+        }
+    }
+    emit_status_changed(app);
+}
+
+fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
+    let (menu, pause_item) = build_tray_menu(app, state)?;
 
     let icon = Image::from_bytes(ICON_RECORDING)?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)

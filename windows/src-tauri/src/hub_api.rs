@@ -66,7 +66,7 @@ async fn request(
     let mut outgoing = client
         .request(method, format!("http://127.0.0.1:{port}{path}"))
         .bearer_auth(token)
-        .header(reqwest::header::ACCEPT_LANGUAGE, state.lang.code());
+        .header(reqwest::header::ACCEPT_LANGUAGE, state.current_lang().code());
     if let Some(query) = query {
         outgoing = outgoing.query(&query);
     }

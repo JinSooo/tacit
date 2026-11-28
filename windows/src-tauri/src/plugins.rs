@@ -51,6 +51,19 @@ pub struct PluginRunStatus {
     pub error: Option<String>,
 }
 
+/// How one run of a source ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunResult {
+    /// The plugin ran and reported no failure.
+    Done,
+    /// The plugin ran and failed (its message is in the source status).
+    Failed,
+    /// It did not run: paused, disabled, backend not ready, or a run was in progress and not waited for.
+    Skipped,
+    /// It was stopped part way (pause, disabling the source, quitting).
+    Cancelled,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PluginExecOutcome {
     Cancelled,
@@ -94,6 +107,7 @@ pub fn plugin_failure_message(failure: Option<&str>, lang: Lang) -> String {
 
 pub struct PluginRunner {
     paths: AppPaths,
+    /// System language; the preference file wins when it names one.
     lang: Lang,
     paused: Arc<AtomicBool>,
     settings: Arc<RwLock<CollectorSettings>>,
@@ -135,6 +149,10 @@ impl PluginRunner {
             cancel_txs,
             manual_tasks: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    fn lang(&self) -> Lang {
+        crate::locale::resolve(&self.paths.data_dir, self.lang)
     }
 
     pub async fn status(&self, name: &str) -> PluginRunStatus {
@@ -184,27 +202,45 @@ impl PluginRunner {
     }
 
     /// `since` 是 RFC 3339 时间，用于维护里的“重新导入最近 7 天 / 导入全部历史”；与定时读取共用同一把锁。
+    /// A run already in progress is not interrupted: this one is skipped.
     pub async fn run_one_since(
         &self,
         name: &str,
         since: Option<&str>,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) {
-        let Some(lock) = self.locks.get(name) else {
-            return;
+        let _ = self.run_checked(name, since, false, on_change).await;
+    }
+
+    /// Runs one source and says how it went. With `wait`, a run already in progress is waited for
+    /// (and then this one runs); without it, this one is skipped.
+    pub(crate) async fn run_checked(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        wait: bool,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> RunResult {
+        let (Some(lock), Some(cancel_tx)) = (self.locks.get(name), self.cancel_txs.get(name)) else {
+            return RunResult::Skipped;
         };
-        let Ok(_guard) = lock.try_lock() else {
-            return;
-        };
-        let Some(cancel_tx) = self.cancel_txs.get(name) else {
-            return;
+        let mut shutdown_rx = self.shutdown.clone();
+        let _guard = if wait {
+            tokio::select! {
+                guard = lock.lock() => guard,
+                _ = wait_for_shutdown(&mut shutdown_rx) => return RunResult::Cancelled,
+            }
+        } else {
+            match lock.try_lock() {
+                Ok(guard) => guard,
+                Err(_) => return RunResult::Skipped,
+            }
         };
         // Subscribe BEFORE checking paused/enabled/shutdown so no concurrent cancel can be missed.
         let mut cancel_rx = cancel_tx.subscribe();
-        let mut shutdown_rx = self.shutdown.clone();
 
         let Some(port) = self.can_start_on_port(name).await else {
-            return;
+            return RunResult::Skipped;
         };
 
         {
@@ -219,11 +255,12 @@ impl PluginRunner {
             .exec_plugin(name, port, since, &mut cancel_rx, &mut shutdown_rx)
             .await;
 
-        match outcome {
+        let result = match outcome {
             PluginExecOutcome::Cancelled => {
                 let mut map = self.statuses.write().await;
                 let entry = map.entry(name.to_string()).or_default();
                 entry.running = false;
+                RunResult::Cancelled
             }
             PluginExecOutcome::Finished(summary, error) => {
                 let finished_at = format_local_iso(chrono::Utc::now().timestamp_millis());
@@ -232,10 +269,13 @@ impl PluginRunner {
                 entry.running = false;
                 entry.last_run_at = Some(finished_at);
                 entry.summary = summary;
+                let failed = error.is_some();
                 entry.error = error;
+                if failed { RunResult::Failed } else { RunResult::Done }
             }
-        }
+        };
         on_change();
+        result
     }
 
     pub async fn sync_enabled(self: &Arc<Self>, on_change: Arc<dyn Fn() + Send + Sync>) {
@@ -266,10 +306,22 @@ impl PluginRunner {
         }
     }
 
-    /// 维护入口：带 `--since` 重读所有已启用的来源。暂停、后台未就绪时直接返回错误，不启动插件。
+    /// 维护入口：带 `--since` 重读所有已启用的来源。暂停、后台未就绪、没有已启用的来源时返回错误，不启动插件。
+    /// Waits for a run in progress, and fails if any source did not finish.
     pub async fn import_enabled(
         self: &Arc<Self>,
         since: &str,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        self.run_enabled(Some(since), true, on_change).await
+    }
+
+    /// Reads every enabled source now, waiting for a run already in progress, and reports whether
+    /// all of them finished. `require_any` also fails when no source is enabled (nothing was read).
+    pub async fn run_enabled(
+        self: &Arc<Self>,
+        since: Option<&str>,
+        require_any: bool,
         on_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
@@ -286,15 +338,25 @@ impl PluginRunner {
             }
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
-            let since = since.to_string();
+            let since = since.map(str::to_owned);
             handles.push(tokio::spawn(async move {
-                runner.run_one_since(name, Some(&since), &cb).await;
+                runner.run_checked(name, since.as_deref(), true, &cb).await
             }));
         }
-        for h in handles {
-            let _ = h.await;
+        if handles.is_empty() && require_any {
+            return Err("source_inactive".into());
         }
-        Ok(())
+        let mut outcome = Ok(());
+        for handle in handles {
+            let error = match handle.await {
+                Ok(RunResult::Done) => continue,
+                Ok(RunResult::Failed) => "source_failed",
+                Ok(RunResult::Skipped | RunResult::Cancelled) => "source_inactive",
+                Err(_) => "source_failed",
+            };
+            outcome = Err(error.to_string());
+        }
+        outcome
     }
 
     /// Manual sync entry point (tray menu & UI button). Respects pause, source toggles,
@@ -381,7 +443,7 @@ impl PluginRunner {
         if !bun.exists() || !cli.exists() || !entry.exists() {
             return PluginExecOutcome::Finished(
                 None,
-                Some(plugin_failure_message(Some("missing_file"), self.lang)),
+                Some(plugin_failure_message(Some("missing_file"), self.lang())),
             );
         }
 
@@ -439,7 +501,7 @@ impl PluginRunner {
             Err(_) => {
                 return PluginExecOutcome::Finished(
                     None,
-                    Some(plugin_failure_message(Some("missing_file"), self.lang)),
+                    Some(plugin_failure_message(Some("missing_file"), self.lang())),
                 );
             }
         };
@@ -480,7 +542,7 @@ impl PluginRunner {
                 if let Some(h) = stderr_task { let _ = h.await; }
                 return PluginExecOutcome::Finished(
                     None,
-                    Some(plugin_failure_message(Some("timeout"), self.lang)),
+                    Some(plugin_failure_message(Some("timeout"), self.lang())),
                 );
             }
             res = child.wait() => res,
@@ -497,17 +559,17 @@ impl PluginRunner {
         let Ok(exit_status) = status else {
             return PluginExecOutcome::Finished(
                 None,
-                Some(plugin_failure_message(None, self.lang)),
+                Some(plugin_failure_message(None, self.lang())),
             );
         };
 
         let summary = parse_plugin_summary(&stdout);
         let error = match &summary {
             Some(s) if s.failure.is_some() => {
-                Some(plugin_failure_message(s.failure.as_deref(), self.lang))
+                Some(plugin_failure_message(s.failure.as_deref(), self.lang()))
             }
-            Some(s) if s.exit_code != 0 => Some(plugin_failure_message(None, self.lang)),
-            None if !exit_status.success() => Some(plugin_failure_message(None, self.lang)),
+            Some(s) if s.exit_code != 0 => Some(plugin_failure_message(None, self.lang())),
+            None if !exit_status.success() => Some(plugin_failure_message(None, self.lang())),
             _ => None,
         };
         PluginExecOutcome::Finished(summary, error)
@@ -650,6 +712,56 @@ mod tests {
         );
         assert!(paused.status("browser").await.last_run_at.is_none());
         assert!(unready.status("browser").await.last_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn import_enabled_reports_a_source_that_could_not_run_instead_of_finishing() {
+        // The runtime is missing, so the plugin cannot start: that is a failure, not "done".
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let (runner, _, _p, _s) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
+        assert_eq!(
+            runner.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
+            Err("source_failed".to_string())
+        );
+        assert!(runner.status("browser").await.error.is_some());
+
+        // Nothing enabled: nothing was read, which is not a successful import either.
+        let none = CollectorSettings { agent_sessions: false, browser: false, screen: true, autostart_initialized: true };
+        let (idle, _, _p2, _s2) = mk_test_runner(dir.path(), false, none, Some(47921));
+        assert_eq!(
+            idle.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
+            Err("source_inactive".to_string())
+        );
+        // A sync that has nothing to read is fine.
+        assert_eq!(idle.run_enabled(None, false, on_change).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn import_waits_for_a_run_in_progress_instead_of_skipping_it() {
+        let dir = tempdir().unwrap();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let only_browser = CollectorSettings { agent_sessions: false, browser: true, screen: false, autostart_initialized: true };
+        let (runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_browser, Some(47921));
+        let running = runner.locks["browser"].clone().lock_owned().await;
+        let import = tokio::spawn({
+            let runner = Arc::clone(&runner);
+            async move { runner.import_enabled("2026-01-01T00:00:00Z", on_change).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!import.is_finished(), "the import must wait for the run that is in progress");
+        assert!(runner.status("browser").await.last_run_at.is_none());
+        drop(running);
+        // After the wait it really runs (and fails here, because there is no runtime).
+        assert_eq!(import.await.unwrap(), Err("source_failed".to_string()));
+        assert!(runner.status("browser").await.last_run_at.is_some());
+
+        // A scheduled run still skips when one is in progress.
+        let busy = runner.locks["browser"].clone().lock_owned().await;
+        let skipped = runner.run_checked("browser", None, false, &(Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>)).await;
+        assert_eq!(skipped, RunResult::Skipped);
+        drop(busy);
     }
 
     /// 维护里的导入要把 --since 跟在插件命令后面传给插件（与 Mac 的 PluginImport 一致）。
