@@ -96,7 +96,7 @@ export function createMockSettings(scenario: string, now: string) {
         case "plugin:autostart|is_enabled": return autostart;
         case "plugin:autostart|enable": autostart = true; return;
         case "plugin:autostart|disable": autostart = false; return;
-        case "check_update": return { status: scenario === "settings" ? "current" : "not_configured" };
+        case "check_update": return { configured: scenario === "settings", currentVersion: "0.1.0", available: false, version: null };
         case "settings_test_model": return status.distill.last_error
           ? { ok: false, error: "auth:401", detail: models.last_failure_detail.day } : { ok: true, ms: 932 };
         case "settings_diagnostic": return {

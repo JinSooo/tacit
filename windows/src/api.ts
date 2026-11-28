@@ -63,10 +63,10 @@ export const api = {
   autostart: () => command<boolean>("plugin:autostart|is_enabled"),
   setAutostart: (enabled: boolean) => command<void>(enabled ? "plugin:autostart|enable" : "plugin:autostart|disable"),
   checkUpdate: async (): Promise<UpdateCheck> => {
-    const result = await command<UpdateCheck | string | null>("check_update");
-    if (!result || result === "未配置" || result === "not_configured") return { status: "not_configured" };
-    if (typeof result === "string") throw new Error("Unknown update status");
-    return result;
+    // A failed check (offline, update service down) rejects; the settings page reports it as unreachable.
+    const result = await command<{ configured: boolean; currentVersion: string; available: boolean; version: string | null }>("check_update");
+    if (!result.configured) return { status: "not_configured" };
+    return result.available && result.version ? { status: "available", version: result.version } : { status: "current" };
   },
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
@@ -106,7 +106,9 @@ export const api = {
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
   backendStatus: () => hubRequest<BackendStatus>("/v1/status"),
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
-  updateNotice: () => native ? Promise.resolve(null) : command<{ version: string } | null>("update_notice"),
+  updateNotice: () => command<{ version: string } | null>("update_notice"),
+  skipUpdate: () => command<void>("skip_update"),
+  installUpdate: () => command<void>("install_update"),
   agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
   timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
