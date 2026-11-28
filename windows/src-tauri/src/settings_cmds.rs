@@ -59,6 +59,7 @@ pub(crate) async fn settings_run_source(
         "screen" => settings.screen,
         "agent-sessions" => settings.agent_sessions,
         "browser" => settings.browser,
+        "audio" => settings.audio,
         _ => return Err("unknown_source".into()),
     };
     if !enabled || state.paused.load(Ordering::SeqCst) || state.quitting.load(Ordering::SeqCst) {
@@ -67,7 +68,10 @@ pub(crate) async fn settings_run_source(
     if state.hub.ready_port().is_none() {
         return Err("background_unavailable".into());
     }
-    if source == "screen" {
+    if source == "audio" {
+        // "Run now" for recording means: check retention and deletion requests with the background service now.
+        state.audio.wake_sync();
+    } else if source == "screen" {
         request_upload(&state).await?;
         emit_status_changed(&app);
     } else {

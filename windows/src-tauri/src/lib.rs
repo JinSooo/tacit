@@ -1,6 +1,7 @@
 mod app_icons;
 mod hub_api;
 mod settings_cmds;
+pub mod audio;
 pub mod capture;
 pub mod config;
 pub mod hub_supervisor;
@@ -15,6 +16,7 @@ pub mod uploader;
 mod updater;
 mod window;
 
+use crate::audio::{AudioService, AudioSnapshot};
 use crate::capture::{CaptureHandle, CaptureShared};
 use crate::config::{
     load_collector_settings, save_collector_settings, update_source_enabled_serialized, AppPaths,
@@ -55,6 +57,7 @@ pub struct StatusSnapshot {
     pub agent_sessions: SourceRun,
     pub browser: SourceRun,
     pub screen: ScreenRun,
+    pub audio: AudioSnapshot,
 }
 
 pub struct AppState {
@@ -68,6 +71,7 @@ pub struct AppState {
     pub hub: Arc<HubSupervisor>,
     pub plugins: Arc<PluginRunner>,
     pub uploader: Arc<Uploader>,
+    pub audio: Arc<AudioService>,
     pub shutdown_tx: watch::Sender<bool>,
     pub quitting: Arc<AtomicBool>,
     pub tray_pause_item: Mutex<Option<MenuItem<tauri::Wry>>>,
@@ -103,6 +107,7 @@ impl AppState {
             agent_sessions,
             browser,
             screen,
+            audio: self.audio.snapshot(),
         }
     }
 }
@@ -155,6 +160,7 @@ fn toggle_pause_action(app: &AppHandle) {
     if next {
         state.plugins.cancel_all();
     }
+    state.audio.wake();
     emit_status_changed(app);
 }
 
@@ -184,9 +190,16 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
     if state.quitting.swap(true, Ordering::SeqCst) {
         return false;
     }
-    // Capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
-    let total_budget = std::time::Duration::from_secs(12);
+    // Audio close (3s) + capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
+    let total_budget = std::time::Duration::from_secs(15);
     let _ = tokio::time::timeout(total_budget, async {
+        // Close the conversation in progress and stop both tracks before anything else goes away.
+        let audio = Arc::clone(&state.audio);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || audio.shutdown()),
+        )
+        .await;
         let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
         if let Some(mut cap) = cap {
             let _ = tokio::time::timeout(
@@ -223,7 +236,7 @@ async fn set_source_enabled(
     source: String,
     enabled: bool,
 ) -> Result<StatusSnapshot, String> {
-    let _updated = update_source_enabled_serialized(
+    let updated = update_source_enabled_serialized(
         &state.paths.data_dir,
         &state.settings,
         &state.settings_write_lock,
@@ -234,6 +247,9 @@ async fn set_source_enabled(
     .await?;
     if !enabled && matches!(source.as_str(), "agent-sessions" | "browser") {
         state.plugins.cancel_plugin(&source);
+    }
+    if source == "audio" {
+        state.audio.set_enabled(updated.audio);
     }
     emit_status_changed(&app);
     Ok(state.snapshot().await)
@@ -387,6 +403,9 @@ pub fn run() {
             updater::skip_update,
             updater::check_update,
             updater::install_update,
+            audio::audio_microphones,
+            audio::audio_set_microphone,
+            audio::audio_open_microphone_settings,
         ])
         .setup(|app| {
             let paths = AppPaths::resolve();
@@ -418,6 +437,7 @@ pub fn run() {
             });
             let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
 
+            let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
             let settings_write_lock = Arc::new(AsyncMutex::new(()));
             let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -443,6 +463,13 @@ pub fn run() {
                 emit_status_changed(&notify_handle);
             });
 
+            let audio = AudioService::start(
+                &paths,
+                audio_enabled,
+                Arc::clone(&paused),
+                Arc::clone(&on_change),
+            );
+            let audio_handle = audio.spawn_sync(uploader.ready_port_rx(), shutdown_rx.clone());
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
             let hub_handle =
@@ -460,11 +487,12 @@ pub fn run() {
                 hub,
                 plugins,
                 uploader,
+                audio,
                 shutdown_tx,
                 quitting: Arc::new(AtomicBool::new(false)),
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
-                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle]),
+                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle]),
             });
 
             setup_tray(app, &state)?;

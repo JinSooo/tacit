@@ -684,6 +684,7 @@ mod tests {
             agent_sessions: false,
             browser: false,
             screen: true,
+            audio: true,
             autostart_initialized: false,
         };
         let (runner3, _, _ptx3, _stx3) =
@@ -728,7 +729,7 @@ mod tests {
         assert!(runner.status("browser").await.error.is_some());
 
         // Nothing enabled: nothing was read, which is not a successful import either.
-        let none = CollectorSettings { agent_sessions: false, browser: false, screen: true, autostart_initialized: true };
+        let none = CollectorSettings { agent_sessions: false, browser: false, screen: true, audio: false, autostart_initialized: true };
         let (idle, _, _p2, _s2) = mk_test_runner(dir.path(), false, none, Some(47921));
         assert_eq!(
             idle.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
@@ -742,7 +743,7 @@ mod tests {
     async fn import_waits_for_a_run_in_progress_instead_of_skipping_it() {
         let dir = tempdir().unwrap();
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let only_browser = CollectorSettings { agent_sessions: false, browser: true, screen: false, autostart_initialized: true };
+        let only_browser = CollectorSettings { agent_sessions: false, browser: true, screen: false, audio: false, autostart_initialized: true };
         let (runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_browser, Some(47921));
         let running = runner.locks["browser"].clone().lock_owned().await;
         let import = tokio::spawn({
@@ -781,6 +782,7 @@ mod tests {
             agent_sessions: false,
             browser: true,
             screen: false,
+            audio: false,
             autostart_initialized: true,
         };
         let (mut runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_browser, Some(47921));

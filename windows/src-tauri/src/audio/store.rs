@@ -1,0 +1,550 @@
+//! Local encrypted audio storage (`docs/contracts.md` 5.3), shared by the recorder and the
+//! transcription process.
+//!
+//! ```text
+//! <data dir>/audio/<YYYY-MM-DD>/<conversation ULID>/
+//!   meta.json            RAAE1 ‖ nonce(12) ‖ ciphertext ‖ tag(16), AAD = "meta.json" (plain JSON is still read)
+//!   mic-0001.enc …       nonce(12) ‖ ciphertext ‖ tag(16), AES-256-GCM, no AAD; plaintext is a FLAC stream
+//!   sys-0001.enc …
+//! ```
+//!
+//! The 32-byte key is random, sealed with DPAPI (current user) in `<data dir>/audio-key.dpapi`.
+//! Nothing decrypted ever touches the disk. Writes go to a temp file first and are renamed.
+
+use super::codec::{self, CodecError};
+use super::logic::{self, AudioError, AudioMetadata, AudioStatus, Track, UnixSeconds};
+use crate::config::atomic_write;
+use crate::outbox::{default_cipher, OutboxCipher};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const KEY_FILE: &str = "audio-key.dpapi";
+const DOC_HEADER: &[u8] = b"RAAE1";
+const NONCE: usize = 12;
+const TAG: usize = 16;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("crypto error")]
+    Crypto,
+    #[error("metadata error: {0}")]
+    Meta(#[from] AudioError),
+    #[error("codec error: {0}")]
+    Codec(#[from] CodecError),
+}
+
+pub type Key32 = [u8; 32];
+
+/// Loads the audio key, creating it on first use. The key file is DPAPI-sealed for the current user.
+pub fn load_or_create_key(data_dir: &Path) -> Result<Key32, StoreError> {
+    let path = data_dir.join(KEY_FILE);
+    let cipher = default_cipher();
+    if let Ok(sealed) = fs::read(&path) {
+        return unseal(&cipher, &sealed);
+    }
+    fs::create_dir_all(data_dir)?;
+    let key: Key32 = rand::random();
+    let sealed = cipher.encrypt(&key).map_err(|_| StoreError::Crypto)?;
+    // create_new: if another process won the race, use its key instead of overwriting it.
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(&sealed)?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Read back: this is what every other process will see.
+    unseal(&cipher, &fs::read(&path)?)
+}
+
+fn unseal(cipher: &impl OutboxCipher, sealed: &[u8]) -> Result<Key32, StoreError> {
+    let plain = cipher.decrypt(sealed).map_err(|_| StoreError::Crypto)?;
+    plain.try_into().map_err(|_| StoreError::Crypto)
+}
+
+fn seal(key: &Key32, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, StoreError> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let nonce: [u8; NONCE] = rand::random();
+    let mut out = nonce.to_vec();
+    out.extend(
+        cipher
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad })
+            .map_err(|_| StoreError::Crypto)?,
+    );
+    Ok(out)
+}
+
+fn open(key: &Key32, combined: &[u8], aad: &[u8]) -> Result<Vec<u8>, StoreError> {
+    if combined.len() < NONCE + TAG {
+        return Err(StoreError::Crypto);
+    }
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    cipher
+        .decrypt(Nonce::from_slice(&combined[..NONCE]), Payload { msg: &combined[NONCE..], aad })
+        .map_err(|_| StoreError::Crypto)
+}
+
+/// Decrypts and decodes one segment file to 16 kHz mono samples in [-1, 1].
+/// This is the entry point for the transcription process.
+pub fn decode_segment(path: &Path, key: &Key32) -> Result<Vec<f32>, StoreError> {
+    let combined = fs::read(path)?;
+    Ok(codec::decode(&open(key, &combined, b"")?)?)
+}
+
+/// Encrypts an already-encoded segment payload (see `codec::encode`).
+pub fn seal_segment(key: &Key32, payload: &[u8]) -> Result<Vec<u8>, StoreError> {
+    seal(key, payload, b"")
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub conversations: Vec<AudioMetadata>,
+    /// Directories whose metadata could not be read or validated. They are left untouched.
+    pub unreadable: usize,
+}
+
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+#[derive(Default)]
+pub struct MetaCache {
+    map: std::collections::HashMap<PathBuf, (Stamp, AudioMetadata)>,
+}
+
+pub struct AudioStore {
+    root: PathBuf,
+    key: Key32,
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn reject_link(path: &Path) -> Result<(), StoreError> {
+    if is_link(path) { Err(AudioError::InvalidPath.into()) } else { Ok(()) }
+}
+
+impl AudioStore {
+    pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
+        Self::with_key(data_dir, load_or_create_key(data_dir)?)
+    }
+
+    pub fn with_key(data_dir: &Path, key: Key32) -> Result<Self, StoreError> {
+        let root = data_dir.join("audio");
+        fs::create_dir_all(&root)?;
+        reject_link(&root)?;
+        Ok(Self { root, key })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn key(&self) -> &Key32 {
+        &self.key
+    }
+
+    pub fn directory(&self, meta: &AudioMetadata) -> Result<PathBuf, StoreError> {
+        meta.validate()?;
+        let parent = self.root.join(meta.day()?);
+        let dir = parent.join(&meta.id);
+        reject_link(&parent)?;
+        reject_link(&dir)?;
+        Ok(dir)
+    }
+
+    /// The two tracks' first segments can arrive out of order; the open directory moves with the start time.
+    pub fn move_open_conversation(&self, old: &AudioMetadata, new: &AudioMetadata) -> Result<(), StoreError> {
+        if old.status != AudioStatus::Open || new.status != AudioStatus::Open || old.id != new.id {
+            return Err(AudioError::InvalidTransition.into());
+        }
+        let (from, to) = (self.directory(old)?, self.directory(new)?);
+        if from == to {
+            return Ok(());
+        }
+        fs::create_dir_all(to.parent().ok_or(AudioError::InvalidPath)?)?;
+        fs::rename(&from, &to)?;
+        if let Err(e) = self.write_metadata(new) {
+            let _ = fs::rename(&to, &from);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn write_metadata(&self, meta: &AudioMetadata) -> Result<(), StoreError> {
+        let dir = self.directory(meta)?;
+        fs::create_dir_all(&dir)?;
+        let mut out = DOC_HEADER.to_vec();
+        out.extend(seal(&self.key, &meta.encoded()?, b"meta.json")?);
+        atomic_write(&dir.join("meta.json"), &out)?;
+        Ok(())
+    }
+
+    pub fn read_metadata(&self, dir: &Path) -> Result<AudioMetadata, StoreError> {
+        reject_link(dir)?;
+        let file = dir.join("meta.json");
+        reject_link(&file)?;
+        let data = fs::read(&file)?;
+        let plain = match data.strip_prefix(DOC_HEADER) {
+            Some(rest) => open(&self.key, rest, b"meta.json")?,
+            None => data, // legacy / hand-written plain JSON
+        };
+        let meta = AudioMetadata::decode(&plain)?;
+        if self.directory(&meta)? != dir {
+            return Err(AudioError::InvalidPath.into());
+        }
+        Ok(meta)
+    }
+
+    pub fn conversations(&self) -> Result<Scan, StoreError> {
+        self.scan(None)
+    }
+
+    /// Like `conversations`, but reuses the parsed metadata of files that did not change
+    /// (same length and modification time), so a periodic inventory does not decrypt everything again.
+    pub fn conversations_cached(&self, cache: &mut MetaCache) -> Result<Scan, StoreError> {
+        self.scan(Some(cache))
+    }
+
+    fn scan(&self, mut cache: Option<&mut MetaCache>) -> Result<Scan, StoreError> {
+        let mut scan = Scan::default();
+        let mut seen = std::collections::HashSet::new();
+        for day in fs::read_dir(&self.root)? {
+            let day = day?.path();
+            if is_link(&day) || !day.is_dir() {
+                continue;
+            }
+            for dir in fs::read_dir(&day)? {
+                let dir = dir?.path();
+                if is_link(&dir) || !dir.is_dir() {
+                    continue;
+                }
+                let stamp = fs::metadata(dir.join("meta.json")).ok().map(|m| (m.len(), m.modified().ok()));
+                if let (Some(cache), Some(stamp)) = (cache.as_deref(), stamp) {
+                    if let Some((cached, meta)) = cache.map.get(&dir) {
+                        if *cached == stamp {
+                            seen.insert(dir.clone());
+                            scan.conversations.push(meta.clone());
+                            continue;
+                        }
+                    }
+                }
+                match self.read_metadata(&dir) {
+                    Ok(meta) => {
+                        if let (Some(cache), Some(stamp)) = (cache.as_deref_mut(), stamp) {
+                            cache.map.insert(dir.clone(), (stamp, meta.clone()));
+                            seen.insert(dir.clone());
+                        }
+                        scan.conversations.push(meta);
+                    }
+                    Err(_) => scan.unreadable += 1,
+                }
+            }
+        }
+        if let Some(cache) = cache {
+            cache.map.retain(|path, _| seen.contains(path));
+        }
+        Ok(scan)
+    }
+
+    pub fn write_segment(&self, meta: &AudioMetadata, file: &str, payload: &[u8]) -> Result<(), StoreError> {
+        self.validate_file(file)?;
+        let dir = self.directory(meta)?;
+        fs::create_dir_all(&dir)?;
+        atomic_write(&dir.join(file), &seal_segment(&self.key, payload)?)?;
+        Ok(())
+    }
+
+    pub fn read_segment(&self, meta: &AudioMetadata, file: &str) -> Result<Vec<f32>, StoreError> {
+        self.validate_file(file)?;
+        let path = self.directory(meta)?.join(file);
+        reject_link(&path)?;
+        decode_segment(&path, &self.key)
+    }
+
+    fn validate_file(&self, file: &str) -> Result<(), StoreError> {
+        if logic::valid_segment_file(file, Track::Mic) || logic::valid_segment_file(file, Track::Sys) {
+            Ok(())
+        } else {
+            Err(AudioError::InvalidPath.into())
+        }
+    }
+
+    /// Deletes conversations that are past retention, before `purge_before`, or listed in `deleting`.
+    /// Open conversations are never touched. Returns the ids that may be acknowledged to the hub:
+    /// everything deleted plus requested ids that are not on this machine (anymore).
+    pub fn cleanup(
+        &self,
+        now: UnixSeconds,
+        retention_days: u32,
+        purge_before: Option<UnixSeconds>,
+        deleting: &[String],
+    ) -> Result<Vec<String>, StoreError> {
+        if retention_days > 365 || !deleting.iter().all(|id| logic::valid_id(id)) {
+            return Err(AudioError::InvalidMetadata.into());
+        }
+        let scan = self.conversations()?;
+        let mut deleted = Vec::new();
+        for meta in scan.conversations.iter().filter(|m| m.status != AudioStatus::Open) {
+            if deleting.contains(&meta.id) || logic::should_delete(meta, now, retention_days, purge_before) {
+                let dir = self.directory(meta)?;
+                fs::remove_dir_all(&dir)?;
+                if let Some(parent) = dir.parent() {
+                    let _ = fs::remove_dir(parent); // only succeeds when the day directory is empty
+                }
+                deleted.push(meta.id.clone());
+            }
+        }
+        for id in deleting {
+            let still_open = scan.conversations.iter().any(|m| &m.id == id && m.status == AudioStatus::Open);
+            if !still_open && !deleted.contains(id) {
+                deleted.push(id.clone());
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// After a crash or forced exit: close conversations left open, drop those with no segments.
+    pub fn recover_interrupted(&self, now: UnixSeconds) -> Result<(), StoreError> {
+        for mut meta in self.conversations()?.conversations.into_iter().filter(|m| m.status == AudioStatus::Open) {
+            let end = meta.segments.iter().filter_map(|s| logic::parse_time(&s.t_end)).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+            match end {
+                None => fs::remove_dir_all(self.directory(&meta)?)?,
+                Some(end) => {
+                    meta.t_end = Some(logic::iso(end));
+                    meta.transition(AudioStatus::Closed, now, None)?;
+                    self.write_metadata(&meta)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::logic::{iso, AudioSegment};
+    use tempfile::tempdir;
+
+    const KEY: Key32 = [7; 32];
+
+    fn tone(n: usize) -> Vec<f32> {
+        (0..n).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect()
+    }
+
+    fn closed_meta(id: &str, start: f64, end: f64) -> AudioMetadata {
+        let mut m = AudioMetadata::with_id(id.into(), start);
+        m.segments.push(AudioSegment::new("sys-0001.enc".into(), Track::Sys, start, end, -20.0));
+        m.t_end = Some(iso(end));
+        m.transition(AudioStatus::Closed, end, None).unwrap();
+        m
+    }
+
+    fn write_conversation(store: &AudioStore, meta: &AudioMetadata, samples: &[f32]) {
+        store.write_metadata(meta).unwrap();
+        store.write_segment(meta, "sys-0001.enc", &codec::encode(samples).unwrap()).unwrap();
+    }
+
+    const A: &str = "01J00000000000000000000001";
+    const B: &str = "01J00000000000000000000002";
+    const NOW: f64 = 1_795_000_000.0;
+
+    #[test]
+    fn segment_file_is_nonce_ciphertext_tag_and_decodes_to_the_same_length() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let samples = tone(16_000 * 2 + 5);
+        let meta = closed_meta(A, NOW - 10.0, NOW);
+        write_conversation(&store, &meta, &samples);
+
+        let path = store.directory(&meta).unwrap().join("sys-0001.enc");
+        let raw = fs::read(&path).unwrap();
+        let payload = codec::encode(&samples).unwrap();
+        assert_eq!(raw.len(), NONCE + payload.len() + TAG);
+        assert!(!raw.windows(4).any(|w| w == b"fLaC"), "plaintext FLAC magic must not appear on disk");
+
+        let back = decode_segment(&path, &KEY).unwrap();
+        assert_eq!(back.len(), samples.len());
+        assert_eq!(store.read_segment(&meta, "sys-0001.enc").unwrap().len(), samples.len());
+        assert!(decode_segment(&path, &[8; 32]).is_err(), "wrong key must fail");
+        let mut tampered = raw.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        fs::write(&path, tampered).unwrap();
+        assert!(decode_segment(&path, &KEY).is_err(), "tag must be checked");
+    }
+
+    #[test]
+    fn nonces_are_never_reused() {
+        let a = seal_segment(&KEY, b"same").unwrap();
+        let b = seal_segment(&KEY, b"same").unwrap();
+        assert_ne!(a[..NONCE], b[..NONCE]);
+    }
+
+    #[test]
+    fn metadata_is_encrypted_on_disk_and_plain_json_is_still_read() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let meta = closed_meta(A, NOW - 10.0, NOW);
+        store.write_metadata(&meta).unwrap();
+        let path = store.directory(&meta).unwrap();
+        let raw = fs::read(path.join("meta.json")).unwrap();
+        assert!(raw.starts_with(b"RAAE1"));
+        assert!(!String::from_utf8_lossy(&raw).contains("segments"));
+        assert_eq!(store.read_metadata(&path).unwrap(), meta);
+        fs::write(path.join("meta.json"), meta.encoded().unwrap()).unwrap();
+        assert_eq!(store.read_metadata(&path).unwrap(), meta);
+    }
+
+    #[test]
+    fn metadata_in_the_wrong_directory_is_rejected() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let meta = closed_meta(A, NOW - 10.0, NOW);
+        store.write_metadata(&meta).unwrap();
+        let moved = store.root().join("2000-01-01").join(A);
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(store.directory(&meta).unwrap(), &moved).unwrap();
+        assert!(store.read_metadata(&moved).is_err());
+        let scan = store.conversations().unwrap();
+        assert_eq!((scan.conversations.len(), scan.unreadable), (0, 1));
+    }
+
+    #[test]
+    fn open_conversation_moves_when_an_earlier_segment_arrives() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let old = AudioMetadata::with_id(A.into(), logic::parse_time("2026-11-30T00:00:05+00:00").unwrap());
+        store.write_metadata(&old).unwrap();
+        let mut new = old.clone();
+        new.t_start = "2026-11-29T23:59:58+00:00".into();
+        store.move_open_conversation(&old, &new).unwrap();
+        assert!(!store.directory(&old).unwrap().exists());
+        assert_eq!(store.read_metadata(&store.directory(&new).unwrap()).unwrap().t_start, new.t_start);
+    }
+
+    #[test]
+    fn cleanup_applies_retention_purge_and_explicit_deletes_but_never_open_ones() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let old = closed_meta(A, NOW - 20.0 * 86_400.0, NOW - 20.0 * 86_400.0 + 60.0);
+        let fresh = closed_meta(B, NOW - 120.0, NOW - 60.0);
+        let open = AudioMetadata::with_id("01J00000000000000000000003".into(), NOW - 30.0);
+        for m in [&old, &fresh] {
+            write_conversation(&store, m, &tone(1600));
+        }
+        store.write_metadata(&open).unwrap();
+
+        // retention 0 = keep; nothing deleted
+        assert!(store.cleanup(NOW, 0, None, &[]).unwrap().is_empty());
+        // 7 days: only the old one
+        assert_eq!(store.cleanup(NOW, 7, None, &[]).unwrap(), vec![A.to_string()]);
+        assert!(!store.directory(&old).unwrap().exists());
+        assert!(store.directory(&fresh).unwrap().exists());
+        // purge "now": every closed conversation, never the open one
+        assert_eq!(store.cleanup(NOW, 0, Some(NOW), &[]).unwrap(), vec![B.to_string()]);
+        assert!(store.directory(&open).unwrap().exists());
+        // asking to delete an open one must not ack it; asking for an unknown one acks it
+        let acked = store.cleanup(NOW, 0, None, &[open.id.clone(), "01J0000000000000000000000Z".into()]).unwrap();
+        assert_eq!(acked, vec!["01J0000000000000000000000Z".to_string()]);
+        // invalid ids are refused outright
+        assert!(store.cleanup(NOW, 0, None, &["../x".into()]).is_err());
+        assert!(store.cleanup(NOW, 400, None, &[]).is_err());
+    }
+
+    #[test]
+    fn explicit_delete_removes_the_directory_and_empty_day_folder() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let m = closed_meta(A, NOW - 120.0, NOW - 60.0);
+        write_conversation(&store, &m, &tone(1600));
+        let day = store.directory(&m).unwrap().parent().unwrap().to_path_buf();
+        assert_eq!(store.cleanup(NOW, 0, None, &[A.into()]).unwrap(), vec![A.to_string()]);
+        assert!(!day.exists());
+    }
+
+    #[test]
+    fn recovery_closes_interrupted_conversations_and_drops_empty_ones() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let mut with_audio = AudioMetadata::with_id(A.into(), NOW - 100.0);
+        with_audio.segments.push(AudioSegment::new("mic-0001.enc".into(), Track::Mic, NOW - 99.0, NOW - 90.0, -30.0));
+        store.write_metadata(&with_audio).unwrap();
+        let empty = AudioMetadata::with_id(B.into(), NOW - 50.0);
+        store.write_metadata(&empty).unwrap();
+
+        store.recover_interrupted(NOW).unwrap();
+        let metas = store.conversations().unwrap().conversations;
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].status, AudioStatus::Closed);
+        assert_eq!(metas[0].t_end.as_deref(), Some(iso(NOW - 90.0).as_str()));
+    }
+
+    #[test]
+    fn invalid_segment_names_are_refused() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let m = closed_meta(A, NOW - 120.0, NOW - 60.0);
+        assert!(store.write_segment(&m, "../evil.enc", b"x").is_err());
+        assert!(store.write_segment(&m, "meta.json", b"x").is_err());
+    }
+
+    #[test]
+    fn key_is_created_once_and_reused() {
+        let dir = tempdir().unwrap();
+        let first = load_or_create_key(dir.path()).unwrap();
+        let second = load_or_create_key(dir.path()).unwrap();
+        assert_eq!(first, second);
+        let on_disk = fs::read(dir.path().join(KEY_FILE)).unwrap();
+        #[cfg(windows)]
+        assert!(!on_disk.windows(32).any(|w| w == first), "key must be DPAPI-sealed");
+        assert!(!on_disk.is_empty());
+    }
+
+    /// Manual (end-to-end preparation): writes a finished conversation holding the speech WAV into the data
+    /// directory `RA_DATA_DIR`, using that directory's own DPAPI key, as the recorder would have left it.
+    #[test]
+    #[ignore = "writes into RA_DATA_DIR"]
+    fn fixture_closed_conversation() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RA_DATA_DIR").expect("RA_DATA_DIR"));
+        let speech = crate::audio::testwav::from_env_16k().expect("TACIT_TEST_WAV");
+        let store = AudioStore::open(&dir).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let seconds = speech.len() as f64 / 16_000.0;
+        let start = now - 600.0;
+        let mut meta = AudioMetadata::new(start);
+        meta.segments.push(AudioSegment::new("sys-0001.enc".into(), Track::Sys, start, start + seconds, dbfs_of(&speech)));
+        meta.t_end = Some(iso(start + seconds));
+        meta.transition(AudioStatus::Closed, now, None).unwrap();
+        store.write_metadata(&meta).unwrap();
+        store.write_segment(&meta, "sys-0001.enc", &codec::encode(&speech).unwrap()).unwrap();
+        eprintln!("fixture {} written, {seconds:.1} s", meta.id);
+    }
+
+    fn dbfs_of(samples: &[f32]) -> f64 {
+        crate::audio::logic::dbfs(samples)
+    }
+
+    /// Manual: decodes every segment of every conversation in `RA_DATA_DIR` and compares with the recorded span.
+    #[test]
+    #[ignore = "reads RA_DATA_DIR"]
+    fn decode_data_dir_conversations() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RA_DATA_DIR").expect("RA_DATA_DIR"));
+        let store = AudioStore::open(&dir).unwrap();
+        let scan = store.conversations().unwrap();
+        eprintln!("{} conversations, {} unreadable", scan.conversations.len(), scan.unreadable);
+        for meta in &scan.conversations {
+            eprintln!("{} status {:?} t_start {} t_end {:?} apps {:?}", meta.id, meta.status, meta.t_start, meta.t_end, meta.meeting_apps);
+            for segment in &meta.segments {
+                let samples = decode_segment(&store.directory(meta).unwrap().join(&segment.file), store.key()).unwrap();
+                let span = logic::parse_time(&segment.t_end).unwrap() - logic::parse_time(&segment.t_start).unwrap();
+                eprintln!("  {} {:?} decodes to {:.2} s, recorded span {:.2} s", segment.file, segment.track, samples.len() as f64 / 16_000.0, span);
+            }
+        }
+    }
+}

@@ -3,9 +3,11 @@ import { CaretRight } from "@phosphor-icons/react";
 import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
 import { api } from "./api";
 import type { Source, StatusSnapshot } from "./backendTypes";
+import { audioWords } from "./audioWords";
 import { DelayedMessage } from "./DelayedMessage";
 import { stringsFor, type Lang } from "./i18n";
 import { dateTime, CopyButton, Row, Section, SettingsError, Switch } from "./SettingsControls";
+import { AudioDetail } from "./SettingsAudio";
 import { SettingsMaintenance } from "./SettingsMaintenance";
 import { SettingsModels } from "./SettingsModels";
 import type { LanguagePreference, LocalSettings, OpenAuditTarget, UpdateCheck } from "./settingsTypes";
@@ -92,15 +94,24 @@ function General({ lang, local, preference, setPreference }: {
   </Section>}</Actions>;
 }
 
-const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen" } as const;
+const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", audio: "audio" } as const;
 function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
   const t = settingsWords(lang);
   const s = stringsFor(lang);
   const [source, choose] = useState<Source>("agent-sessions");
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
-  const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen };
+  const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, audio: s.audio };
+  const a = audioWords(lang);
   function status(id: Source) {
     if (!snapshot) return {};
+    if (id === "audio") {
+      const audio = snapshot.audio;
+      const enabled = snapshot.settings.audio;
+      const problems = a.problems(audio);
+      const attention = problems.length > 0 && audio.failure !== "model_downloading";
+      const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : problems[0] ?? a.summary(audio);
+      return { enabled, active: false, summary, result: undefined, error: enabled && !snapshot.paused && attention, time: dateTime(audio.lastSavedAt, lang) };
+    }
     const key = sourceKeys[id];
     const enabled = snapshot.settings[key];
     const run = snapshot[key];
@@ -115,7 +126,7 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
   }
   const selected = status(source);
   return <Actions lang={lang}>{(run, busy) => <div className="settings-sources">
-    <div>{([ [t.conversations, ["agent-sessions"]], [t.desktopEvents, ["browser", "screen"]] ] as [string, Source[]][]).map(([title, ids]) =>
+    <div>{([ [t.conversations, ["agent-sessions", "audio"]], [t.desktopEvents, ["browser", "screen"]] ] as [string, Source[]][]).map(([title, ids]) =>
       <Section title={title} key={title}>{ids.map(id => {
         const current = status(id);
         return <Row key={id} title={<button type="button" className="settings-source-link" aria-pressed={source === id} onClick={() => choose(id)}>
@@ -125,7 +136,10 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
             change={() => void run(async () => update(await api.source(id, !current.enabled)))} />
         </Row>;
       })}</Section>)}</div>
-    <Section title={titles[source]}>
+    {source === "audio" ? <div>
+      <Section title={titles[source]}><Row title={a.note} /></Section>
+      <AudioDetail lang={lang} ready={snapshot?.hub.state === "running"} audio={snapshot?.audio} busy={busy} run={run} />
+    </div> : <Section title={titles[source]}>
       <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
         <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused || snapshot?.hub.state !== "running"}
           onClick={() => void run(async () => {
@@ -139,7 +153,7 @@ function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnap
       </Row>
       {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
       {source === "agent-sessions" && <Row title={t.supportedTools} detail={AGENT_SESSIONS.map(tool => tool.label).join(lang === "zh" ? "、" : ", ")} />}
-    </Section>
+    </Section>}
   </div>}</Actions>;
 }
 

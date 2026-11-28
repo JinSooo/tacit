@@ -45,6 +45,7 @@ pub struct SourceSettings {
     agent_sessions: bool,
     browser: bool,
     screen: bool,
+    audio: bool,
 }
 
 impl From<&CollectorSettings> for SourceSettings {
@@ -53,6 +54,7 @@ impl From<&CollectorSettings> for SourceSettings {
             agent_sessions: settings.agent_sessions,
             browser: settings.browser,
             screen: settings.screen,
+            audio: settings.audio,
         }
     }
 }
