@@ -5,6 +5,7 @@ import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineItem } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
+import { DetailedDay } from "./DetailedDay";
 import { DelayedMessage } from "./DelayedMessage";
 import { DayNavigation } from "./DayNavigation";
 import { useResource } from "./useResource";
@@ -12,6 +13,8 @@ import { localDay, shiftDay } from "./dates";
 import { isSkeleton, SourceIcons } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
 import { words } from "./words";
+
+const noOmissions: string[] = [];
 
 interface Props {
   day: string; today: string; setDay: (day: string) => void;
@@ -40,7 +43,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const requests = useResource("requests", api.requests, 10_000, ready && day === today).data;
   const organizing = requests?.some(request => request.kind === "regen_days"
     && request.from && request.from <= day && request.to && request.to >= day && ["queued", "running"].includes(request.status));
-  const needsRecordCheck = !!ready && diary !== undefined && !rows.length && !diary?.detail?.summary;
+  const needsRecordCheck = !detailed && !!ready && diary !== undefined && !rows.length && !diary?.detail?.summary;
   const readPresence = useCallback(() => api.latestRecordDay(
     localDay(day).toISOString(), new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
   ), [day]);
@@ -56,7 +59,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     if (ready && day === today) void api.catchUpToday().catch(() => {});
   }, [ready, day, today]);
 
-  return <section className="reading-column timeline">
+  return <section className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
     <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
@@ -65,7 +68,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
       <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
-    {detailed && ready && <p className="timeline-message">{t.detailedPlaceholder}</p>}
+    {detailed && ready && <DetailedDay key={day} day={day} lang={lang} chapters={polished}
+      omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
         <button className="text-button" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
