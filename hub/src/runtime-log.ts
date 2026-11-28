@@ -1,5 +1,6 @@
-import { constants, openSync, closeSync, fstatSync, readSync } from "node:fs";
+import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { isSafeWindowsChild } from "./file-operations.ts";
 import { InputError, type HubDB } from "./db.ts";
 import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
@@ -222,8 +223,25 @@ export function discardedCall(hub: HubDB, id?: string) {
 /** 只展示结构化状态字段；不返回 stderr 原文、路径、标题或任意文件。 */
 export function backgroundLog(dataDir: string, source: string) {
   if (!["hub","distill","collector"].includes(source)) throw new InputError("日志来源无效");
+  const logsDir = join(dataDir, "logs");
+  const file = join(logsDir, `${source}.log`);
+  if (process.platform === "win32") {
+    const dataStat = lstatSync(dataDir, { throwIfNoEntry: false });
+    if (!dataStat) return { source, events: [], skipped: 0 };
+    if (!dataStat.isDirectory() || dataStat.isSymbolicLink()) throw new InputError("日志路径无效");
+    const logsStat = lstatSync(logsDir, { throwIfNoEntry: false });
+    if (!logsStat) return { source, events: [], skipped: 0 };
+    if (!logsStat.isDirectory() || logsStat.isSymbolicLink() || !isSafeWindowsChild(dataDir, logsDir)) {
+      throw new InputError("日志路径无效");
+    }
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    if (!entry) return { source, events: [], skipped: 0 };
+    if (entry.isSymbolicLink() || !entry.isFile() || !isSafeWindowsChild(logsDir, file)) {
+      throw new InputError("日志路径无效");
+    }
+  }
   let fd: number;
-  try { fd = openSync(join(dataDir,"logs",`${source}.log`),constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { fd = openSync(file,constants.O_RDONLY | constants.O_NOFOLLOW); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { source, events: [], skipped: 0 }; throw error; }
   try {
     const stat = fstatSync(fd);

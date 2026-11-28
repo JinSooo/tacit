@@ -202,11 +202,18 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(messages[4].isError).toBe(true); expect(messages[4].content[0].text).toContain("404");
     // 从真实生成的 Desktop 配置启动进程，覆盖带空格的路径及独立审计身份。
     const desktopHome = join(ctx.dir, "desktop home");
-    connectAgent("claude-desktop", true, { home: desktopHome, repo: resolve(import.meta.dir, "../.."), bun: process.execPath, appExists: () => true });
-    const entry = JSON.parse(readFileSync(join(desktopHome, "Library/Application Support/Claude/claude_desktop_config.json"), "utf8")).mcpServers["tacit"];
+    const desktopAppData = join(desktopHome, "AppData", "Roaming");
+    const desktopEnv = process.platform === "win32" ? { variables: { ...process.env, APPDATA: desktopAppData } } : {};
+    connectAgent("claude-desktop", true, { home: desktopHome, repo: resolve(import.meta.dir, "../.."), bun: process.execPath, appExists: () => true, ...desktopEnv });
+    const desktopFile = process.platform === "win32"
+      ? join(desktopAppData, "Claude", "claude_desktop_config.json")
+      : join(desktopHome, "Library/Application Support/Claude/claude_desktop_config.json");
+    const entry = JSON.parse(readFileSync(desktopFile, "utf8")).mcpServers["tacit"];
     const desktop = Bun.spawn([entry.command, ...entry.args], {
-      cwd: "/",
-      env: { PATH: "/usr/bin:/bin", HOME: desktopHome, RA_DATA_DIR: ctx.dir, RA_PORT: String(server.port) },
+      cwd: process.platform === "win32" ? ctx.dir : "/",
+      env: process.platform === "win32"
+        ? { ...process.env, USERPROFILE: desktopHome, HOME: desktopHome, RA_DATA_DIR: ctx.dir, RA_PORT: String(server.port) }
+        : { PATH: "/usr/bin:/bin", HOME: desktopHome, RA_DATA_DIR: ctx.dir, RA_PORT: String(server.port) },
       stdin: new TextEncoder().encode([rpc(1, "initialize", { protocolVersion: "2025-06-18" }), rpc(2, "tools/list"), call(3, "now")].join("\n") + "\n"),
       stdout: "pipe", stderr: "pipe",
     });

@@ -105,9 +105,9 @@ test("git 失败时取最长路径边界，失败缓存不遮蔽新增或合并�
   const missing = join(ctx.dir, "missing");
   expect(resolveRepoRoot(missing, store.projects())).toBeNull();
   store.upsertProject({ id: "other", name: "合成嵌套项目", keys: { repos: ["/synthetic/main", missing], hosts: [], chats: [] } });
-  expect(resolveRepoRoot(missing, store.projects())).toBe("/synthetic/main");
+  expect(resolveRepoRoot(missing, store.projects())).toBe(repositoryPath("/synthetic/main"));
   store.upsertProject({ ...store.project("other")!, keys: { repos: ["/synthetic/merged", missing], hosts: [], chats: [] } });
-  expect(resolveRepoRoot(missing, store.projects())).toBe("/synthetic/merged");
+  expect(resolveRepoRoot(missing, store.projects())).toBe(repositoryPath("/synthetic/merged"));
   expect(resolveRepoRoot(missing + "-suffix", store.projects())).toBeNull();
   expect(projectForPath(join(repo, "nested", "file"), [
     ...store.projects(), { id: "nested", name: "合成嵌套项目", keys: { repos: [join(repo, "nested")], hosts: [], chats: [] } },

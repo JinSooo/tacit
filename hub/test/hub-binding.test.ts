@@ -39,8 +39,11 @@ test("后台绑定只有文件不存在才算本机，损坏、矛盾、链接�
       write(bad);
       expect(() => readHubBinding(dir)).toThrow();
     }
-    write({ ...base, generation: 2, target: "remote", phase: "committed", remote }, 0o644);
-    expect(() => readHubBinding(dir)).toThrow();
+    if (process.platform !== "win32") {
+      // Windows 上 stat.mode 不反映 Unix 组/其他用户权限位；非 win32 仍严格检查 0600。
+      write({ ...base, generation: 2, target: "remote", phase: "committed", remote }, 0o644);
+      expect(() => readHubBinding(dir)).toThrow();
+    }
     rmSync(file);
     symlinkSync(join(dir, "missing"), file);
     expect(() => readHubBinding(dir)).toThrow();
@@ -48,7 +51,7 @@ test("后台绑定只有文件不存在才算本机，损坏、矛盾、链接�
     rmSync(file);
     write({ ...base, generation: 0, target: "local", phase: "local", remote: null });
     const linked = dir + "-link";
-    symlinkSync(dir, linked);
-    try { expect(() => readHubBinding(linked)).toThrow(); } finally { rmSync(linked); }
+    symlinkSync(dir, linked, process.platform === "win32" ? "dir" : undefined);
+    try { expect(() => readHubBinding(linked)).toThrow(); } finally { rmSync(linked, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

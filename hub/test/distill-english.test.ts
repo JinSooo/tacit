@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020.js";
+import { toLocalIso } from "../../packages/record/index.ts";
 import { dayDrafts } from "../src/distill/day-review.ts";
 import {
   CONVERSATION_SYSTEM_EN, briefSchema, conversationSchema, dayOverviewSchema, daySchema,
@@ -14,7 +15,7 @@ import { createLLM } from "../src/llm/index.ts";
 import { fixture, setup } from "./helpers.ts";
 
 const date = "2026-02-06", start = localDayStart(date)!;
-const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+const at = (minutes: number) => toLocalIso(start + minutes * 60_000);
 const chat = (minutes: number, body: string, from_me = 1, name = "Sunledger") => fixture({
   source: "mac.wechat", title: name, t_start: at(minutes), body,
   context: { chat: name, extra: { from_me } },

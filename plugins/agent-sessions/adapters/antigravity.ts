@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { cleanUserText } from "../filters.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
+import { withReadOnlySqlite } from "./sqlite.ts";
 import type { SessionAdapter } from "./types.ts";
 
 interface Summary {
@@ -16,7 +16,6 @@ interface Summary {
 
 function readSummaries(root: string): Map<string, Summary> | null {
   const file = path.join(root, "conversation_summaries.db");
-  let db: Database | undefined;
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return new Map();
@@ -30,27 +29,24 @@ function readSummaries(root: string): Map<string, Summary> | null {
     try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
     // 有 -shm 说明写入端可能还开着库，只能走带锁的 mode=ro；immutable 只给已完全关闭的库。
     const immutable = !activeWal && !fs.existsSync(file + "-shm") && (header[18] === 2 || header[19] === 2);
-    const uri = pathToFileURL(path.resolve(file));
-    uri.search = immutable ? "mode=ro&immutable=1" : "mode=ro";
-    db = new Database(uri.href, { readonly: true });
-    db.exec("PRAGMA busy_timeout = 1000");
-    const rows = db.query<Summary, []>(`
-      SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth
-      FROM conversation_summaries
-    `).all();
-    if (immutable && hasUncheckpointedWal()) return null;
-    return new Map(rows.map(row => [row.conversation_id, row]));
+    return withReadOnlySqlite(file, immutable, db => {
+      db.exec("PRAGMA busy_timeout = 1000");
+      const rows = db.query<Summary, []>(`
+        SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth
+        FROM conversation_summaries
+      `).all();
+      if (immutable && hasUncheckpointedWal()) return null;
+      return new Map(rows.map(row => [row.conversation_id, row]));
+    });
   } catch {
     return null;
-  } finally {
-    db?.close();
   }
 }
 
 function workspaceCwd(workspaceUris: string | null | undefined): string | null {
   const value = workspaceUris?.trim();
   if (!value) return null;
-  let candidates: unknown[] = value.split(/[\s,;]+(?=file:\/\/|\/)/);
+  let candidates: unknown[] = value.split(/[\s,;]+(?=file:\/\/|\/|[A-Za-z]:[\\/])/);
   if (value.startsWith("[") || value.startsWith('"')) {
     try {
       const parsed: unknown = JSON.parse(value);

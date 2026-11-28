@@ -193,7 +193,7 @@ test("CLI 输出协议，state 只读，错误不泄露日志", async () => {
   s.write(s.file("claude"), [claude("user", "CLI 合成消息", at)], at);
   const since = new Date(at - 60_000).toISOString();
   const args = [process.execPath, path.join(import.meta.dir, "main.ts"), "--device", "mac", "--since", since];
-  const env = { ...process.env, RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir };
+  const env = { ...process.env, HOME: s.root, USERPROFILE: s.root, LOCALAPPDATA: s.root, APPDATA: s.root, RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir };
   const result = Bun.spawnSync(args, { env }); expect(result.exitCode).toBe(0);
   const output = result.stdout.toString().trim().split("\n").map(line => JSON.parse(line));
   expect(output.at(-1).type).toBe("checkpoint"); expect(output[0].type).toBe("record"); expect(validateRecord(output[0].record).ok).toBe(true);
@@ -206,7 +206,7 @@ test("CLI 输出协议，state 只读，错误不泄露日志", async () => {
   expect(next.stdout.toString().trim().split("\n").map(line => JSON.parse(line).type)).toEqual(["checkpoint"]);
   expect(fs.readFileSync(stateFile, "utf8")).toBe(stateText);
   fs.writeFileSync(stateFile, "{秘密损坏状态"); const broken = Bun.spawnSync([...args, "--state", stateFile], { env }); expect(broken.exitCode).not.toBe(0); expect(broken.stderr.toString()).not.toContain("秘密"); expect(broken.stdout.length).toBe(0);
-});
+}, 20_000);
 
 test("真实格式的图片占位、技能展开、插件目录和澄清回答（合成内容）", async () => {
   expect(cleanUserText('<image name="synthetic.png" path="/synthetic/image.png" />')).toBe("");

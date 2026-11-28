@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { base32, base64url, object } from "./devices/envelope.ts";
+import { isSafeWindowsChild } from "./file-operations.ts";
 
 export interface RemoteHubBinding {
   hub_id: string;
@@ -13,9 +14,17 @@ const maxBindingBytes = 64 * 1024;
 
 function readBindingFile(file: string): string | null {
   // 与 Mac 端一致：数据目录本身是符号链接时拒绝（Mac 用 O_DIRECTORY|O_NOFOLLOW 打开目录）。
-  const dir = lstatSync(dirname(file), { throwIfNoEntry: false });
+  const parent = dirname(file);
+  const dir = lstatSync(parent, { throwIfNoEntry: false });
   if (!dir) return null;
-  if (!dir.isDirectory()) throw new Error("后台绑定目录不安全");
+  if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error("后台绑定目录不安全");
+  if (process.platform === "win32") {
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    if (!entry) return null;
+    if (entry.isSymbolicLink() || !entry.isFile() || !isSafeWindowsChild(parent, file)) {
+      throw new Error("后台绑定文件不安全");
+    }
+  }
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
@@ -25,7 +34,9 @@ function readBindingFile(file: string): string | null {
   try {
     const stat = fstatSync(fd);
     // Mac 是唯一写方，固定 0600；符号链接、非普通文件、他人可写或过大一律当损坏，不回退本机。
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > maxBindingBytes) throw new Error("后台绑定文件不安全");
+    // Windows 上 stat.mode 无 Unix 含义，改由上方目录归属与非符号链接/重解析点校验保证。
+    const unsafeMode = process.platform !== "win32" && (stat.mode & 0o077) !== 0;
+    if (!stat.isFile() || unsafeMode || stat.size > maxBindingBytes) throw new Error("后台绑定文件不安全");
     return readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
 }

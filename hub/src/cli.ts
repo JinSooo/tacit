@@ -359,7 +359,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       if (secretBackendOf() !== "dpapi") throw new SecretError("invalid_config");
       const { importDpapiMasterKey } = await import("./keys.ts");
       try {
-        importDpapiMasterKey(await Bun.stdin.text(), dataDirOf());
+        // Windows 上非顶层 await 里调用 Bun.stdin.text() 不会保活事件循环、会直接退出 0；改用同步读 fd 0。
+        importDpapiMasterKey(readFileSync(0, "utf8"), dataDirOf());
         console.log(cliText("已恢复 Windows 根密钥。", "The Windows master key was restored."));
       } catch (error) {
         if (!(error instanceof SecretError)) throw error;
@@ -370,7 +371,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     if (name === "import-db-key" && argv.length === 2) {
       const { importDbKey } = await import("./keys.ts");
-      const raw = await Bun.stdin.text();
+      const raw = readFileSync(0, "utf8");
       try {
         const result = importDbKey(raw);
         const target = result.backend === "keychain" ? cliText("钥匙串", "the Keychain") : "secrets.enc";
