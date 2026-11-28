@@ -1,18 +1,18 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState } from "react";
 import { CaretDownIcon, DotsThreeIcon } from "@phosphor-icons/react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
 import type { Project, TimelinePage } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
+import { TaskFactsDisclosure } from "./TaskPage";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-export function ProjectPage({ project, lang, collapsed, remove, openTask, taskDetails }: {
+export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
   project: Project; lang: Lang; collapsed: boolean; remove: (project: Project) => void;
   openTask: (id: string) => void;
-  taskDetails?: (id: string, changed: () => void) => ReactNode;
 }) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<string>();
@@ -22,9 +22,8 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask, taskDe
   const [failed, setFailed] = useState(false);
   const loadContext = useCallback(() => api.projectContext(project.id), [project.id]);
   const loadProgress = useCallback(() => api.timeline({ project_id: project.id }), [project.id]);
-  const key = project.id + ":" + revision;
-  const context = useResource(key, loadContext, 180_000);
-  const { data, error } = useResource(key, loadProgress, additional ? 0 : 180_000);
+  const context = useResource(project.id, loadContext, 180_000, true, revision);
+  const { data, error } = useResource(project.id, loadProgress, additional ? 0 : 180_000, true, revision);
   const page = additional ?? data;
 
   function changed() {
@@ -79,7 +78,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask, taskDe
           </button>
           {open && <div className="project-task-story">
             <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} />
-            {taskDetails?.(task.id, changed)}
+            <TaskFactsDisclosure id={task.id} lang={lang} changed={changed} />
           </div>}
         </div>;
       })}

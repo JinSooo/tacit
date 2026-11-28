@@ -14,6 +14,23 @@ export interface TaskSummary {
   open?: string[];
 }
 
+export interface Fact {
+  id: string;
+  kind: "decision" | "rejected" | "open" | "next" | "inference";
+  text: string;
+  evidence: string[];
+  thread_id?: string | null;
+  project_id?: string | null;
+  reason?: string | null;
+  origin: "llm" | "user";
+  invalid_at?: string | null;
+  superseded_by?: string | null;
+}
+
+export interface TaskDetail extends TaskSummary {
+  facts: Fact[];
+}
+
 export interface Pending {
   id: string;
   kind: "project" | "merge" | "voice";

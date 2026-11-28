@@ -18,13 +18,13 @@ import { words } from "./words";
 const noOmissions: string[] = [];
 
 interface Props {
-  focus?: TimelineFocus;
+  focus?: TimelineFocus; openTask: (id: string, focus: TimelineFocus) => void;
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus, openTask }: Props) {
   const t = words(lang);
   const target = useRef<HTMLButtonElement>(null);
   const focused = useRef<TimelineFocus>(undefined);
@@ -99,14 +99,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
           {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
             changed={() => { setRevision(n => n + 1); }}
-            taskHistory={() => {
-              if (!item.thread_id) return;
-              if (item.project_id && projects.some(project => project.id === item.project_id)) {
-                go({ page: "project", id: item.project_id, task: item.thread_id });
-              } else {
-                go({ page: "task", id: item.thread_id });
-              }
-            }} />}
+            taskHistory={item.thread_id ? () => openTask(item.thread_id!, { day, segment: item.id }) : undefined} />}
         </ActivityRow>)}
       </ol>}
       {ready && diary !== undefined && <footer className="timeline-footer">

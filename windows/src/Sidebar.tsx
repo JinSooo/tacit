@@ -6,7 +6,7 @@ import { words } from "./words";
 
 export type Route =
   | { page: "timeline" | "search" | "settings" }
-  | { page: "project"; id: string; task?: string }
+  | { page: "project"; id: string }
   | { page: "task"; id: string };
 
 export function usePreference(key: string, fallback: boolean) {

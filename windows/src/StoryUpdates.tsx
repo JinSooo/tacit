@@ -23,7 +23,7 @@ export function StoryUpdates({ id, lang, version = 0, changed }: { id: string; l
   const t = words(lang);
   const [revision, setRevision] = useState(0);
   const load = useCallback((signal: AbortSignal) => history(id, signal), [id]);
-  const { data, error } = useResource(id + ":" + revision + ":" + version, load);
+  const { data, error } = useResource(id, load, 0, true, revision + version);
   if (error) return <p role="alert" className="attention">{t.couldNotFinish}</p>;
   if (!data) return <DelayedMessage text={t.loadTimeline} />;
   if (!data.length) return <p className="muted">{t.noTaskHistory}</p>;
