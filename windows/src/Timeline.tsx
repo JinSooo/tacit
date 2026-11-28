@@ -9,6 +9,7 @@ import type { Route } from "./Sidebar";
 import { DetailedDay } from "./DetailedDay";
 import { DelayedMessage } from "./DelayedMessage";
 import { DayNavigation } from "./DayNavigation";
+import { useCatchUp } from "./useCatchUp";
 import { useResource } from "./useResource";
 import { localDay, shiftDay } from "./dates";
 import { isSkeleton } from "./SourceIcons";
@@ -69,9 +70,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     ?.filter(record => !isSkeleton(record.source) && record.sensitivity !== "private") ?? [];
   const [showRecent, setShowRecent] = useState(false);
 
-  useEffect(() => {
-    if (ready && day === today) void api.catchUpToday().catch(() => {});
-  }, [ready, day, today]);
+  useCatchUp(!!ready && day === today && !error, diary, api.catchUpToday);
 
   return <section className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
     <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />
