@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 import { agentBinDirectories } from "./agent-path.ts";
-import { findWindowsCommand, windowsCommand, windowsEnvValue } from "./llm/windows-command.ts";
+import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
+import { windowsEnvValue } from "./windows-env.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 

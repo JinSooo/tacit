@@ -1,9 +1,9 @@
-import { win32 } from "node:path";
 import { classifyModelError, ModelError } from "./error-category.ts";
 import type { BackendContext, Spawn } from "./types.ts";
 import { capturedCLIEnv, cliProxyEnv, systemProxyEnv } from "../net/system-proxy.ts";
 
-import { findWindowsCommand, windowsCommand, windowsEnvValue } from "./windows-command.ts";
+import { findWindowsCommand, windowsCommand } from "./windows-command.ts";
+import { windowsEnvValue, windowsSystemPath } from "../windows-env.ts";
 
 export function input(ctx: BackendContext): string {
   return JSON.stringify({ system: ctx.req.system, prompt: ctx.req.prompt });
@@ -40,9 +40,8 @@ export function stopCLI(ctx: BackendContext, child: ReturnType<Spawn>, processGr
   const pid = child.pid;
   if (!pid) { killChild(); return; }
   if (platform === "win32") {
-    const root = windowsEnvValue(ctx.env ?? process.env, "SystemRoot");
     try {
-      const killer = ctx.spawn(root ? win32.join(root, "System32", "taskkill.exe") : "taskkill.exe",
+      const killer = ctx.spawn(windowsSystemPath("taskkill.exe", ctx.env),
         ["/T", "/F", "/PID", String(pid)], { stdio: "pipe", windowsHide: true });
       killer.stdin.on("error", () => {});
       killer.stdin.end();
