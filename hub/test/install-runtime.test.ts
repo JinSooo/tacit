@@ -61,7 +61,8 @@ test("迁移后的连接在设置页显示为已连接（路径不含需要引�
   expect(states.filter(s => s.id === "claude-code" || s.id === "codex").map(s => [s.id, s.connected, s.partial])).toEqual([["claude-code", true, false], ["codex", true, false]]);
 });
 
-test("升级迁移 Antigravity 的 MCP、删掉旧的会话开始钩子组，其他配置原样保留", () => {
+// Antigravity 在 Windows 上的配置路径尚未确认，产品代码在 win32 上不提供 Antigravity 自动连接与状态检查。
+test.skipIf(process.platform === "win32")("升级迁移 Antigravity 的 MCP、删掉旧的会话开始钩子组，其他配置原样保留", () => {
   const home = temp(), runtime = join(home, "Tacit runtime's"), bun = join(home, "bin/bun");
   const mcp = join(home, ".gemini/config/mcp_config.json"), hooks = join(home, ".gemini/config/hooks.json");
   const original = { type: "command", command: "/old/bun /old/runtime/hub/src/cli.ts hook session-start --tool antigravity", timeout: 5 };
@@ -95,7 +96,7 @@ test("迁移跳过损坏文件与非本应用条目，其他文件继续迁移",
   expect(relocateInstall("/runtime", "/bun", home, message => messages.push(message))).toEqual([file, desktop]);
   expect([codex, hooks, agMcp].map(path => readFileSync(path, "utf8"))).toEqual(before);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
-  expect(readFileSync(desktop, "utf8")).toContain("/runtime/hub/src/cli.ts");
+  expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers.tacit.args[0]).toBe(join(resolve("/runtime"), "hub/src/cli.ts"));
   expect(messages).toEqual(["agent_config_no_tacit_entry", "agent_config_invalid_json", "agent_config_invalid_toml"]);
   write(join(home, ".codex/config.toml"), '[mcp_servers.record-anything]\ncommand="other"\nargs=["custom"]\n');
   write(join(home, ".claude.json"), { mcpServers: { "record-anything": { command: "other" } } });

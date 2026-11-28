@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { agentStatus, connectAgent, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
 const dirs: string[] = [];
@@ -314,7 +314,7 @@ test("Antigravity 预览、连接、重复连接和断开保留其他条目，�
   });
   // 连接只写 MCP，旧版会话开始钩子组整组删掉，其他组不动。
   expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual(groups);
-  const backup = (file: string) => readdirSync(dirname(file)).filter(name => name.startsWith(file.split("/").at(-1) + ".ra-backup-"));
+  const backup = (file: string) => readdirSync(dirname(file)).filter(name => name.startsWith(basename(file) + ".ra-backup-"));
   const connected = [mcp, hooks].map(file => readFileSync(file, "utf8"));
   const firstBackups = [mcp, hooks].map(backup);
   connectAgent("antigravity", true, ctx.env);
