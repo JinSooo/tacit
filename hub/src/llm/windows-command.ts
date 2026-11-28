@@ -1,10 +1,6 @@
 import { statSync } from "node:fs";
 import { win32 } from "node:path";
-
-export function windowsEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = Object.keys(env).find(key => key.toLowerCase() === name.toLowerCase());
-  return key === undefined ? undefined : env[key];
-}
+import { windowsEnvValue, windowsSystemPath } from "../windows-env.ts";
 
 export function findWindowsCommand(command: "claude" | "codex", env: NodeJS.ProcessEnv,
   isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true): string | null {
@@ -40,7 +36,7 @@ export function windowsCommand(file: string, args: string[], env: NodeJS.Process
     return escapeShell(escapeShell(quoted));
   });
   return {
-    command: windowsEnvValue(env, "ComSpec") || "cmd.exe",
+    command: windowsEnvValue(env, "ComSpec") || windowsSystemPath("cmd.exe", env),
     args: ["/d", "/s", "/v:off", "/c", '"' + [escapeShell(file), ...escaped].join(" ") + '"'],
     windowsVerbatimArguments: true,
   };

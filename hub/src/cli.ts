@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { applyTimezone, dataDirOf, hubModeOf, timezoneStatus } from "./hub-json.ts";
 import { httpOrigin } from "./devices/http-origin.ts";
 import { SUPERVISED_STDIN_ENV, killWindowsTree, watchStdin } from "./supervisor.ts";
+import { windowsEnvValue } from "./windows-env.ts";
 import type { HubDB as Database } from "./db.ts";
 
 /** 错误消息可能夹带路径、凭据或记录正文。 */
@@ -260,7 +261,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const summary = await runPlugin({ name, dataDir, hub, transport, device, allowedSource: pluginSource(name),
       sandbox: { code, manifest: plugin.manifest, values: plugin.values },
       command: [process.execPath, "--no-install", "--no-env-file", join(code, plugin.manifest.entry), ...argv.slice(idx)], cwd: code,
-      env: { PATH: process.env.PATH, HOME: homedir(), TMPDIR: process.env.TMPDIR, RA_PLUGIN_CONFIG: JSON.stringify(plugin.values) } });
+      env: { PATH: process.platform === "win32" ? windowsEnvValue(process.env, "PATH") : process.env.PATH,
+        HOME: homedir(), TMPDIR: process.env.TMPDIR, RA_PLUGIN_CONFIG: JSON.stringify(plugin.values) } });
     console.log(JSON.stringify(summary));
     if (summary.exitCode !== 0 || summary.rejected || summary.protocolErrors || summary.releaseErrors) process.exitCode = 1;
     return;

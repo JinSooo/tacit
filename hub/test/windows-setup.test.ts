@@ -19,11 +19,11 @@ beforeEach(() => {
   writeFileSync(bun, "");
   options = {
     runtime, bun, version: "0.1.0", platform: "win32", bunVersion: "1.4.5",
-    env: { RA_DATA_DIR: data, RA_PORT: "0" }, home: root,
+    env: { RA_DATA_DIR: data, RA_PORT: "0", LocalAppData: "C:\\Fixture\\Local" }, home: root,
     // The platform runner is exercised separately. Here we use the real sealed store and database.
     runDpapi: (_command, _args, input) => ({ status: 0, stdout: input }),
     probePort: async port => port,
-    which: command => command === "codex" ? join(root, "codex.exe") : null,
+    isCliFile: file => file === "C:\\Fixture\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
     relocate: () => [],
     log: () => {},
   };
@@ -67,12 +67,27 @@ test("Windows setup initializes encrypted history, model selection, device and r
   writeFileSync(join(data, "collector.json"), JSON.stringify({ ...readJSON("collector.json"), keep: 42 }));
   writeFileSync(join(data, "models.json"), "{}");
   expect((await run()).full).toBe(false);
+  expect(windowsDistillEnabled(data)).toBe(false);
   expect((await run({ version: "0.2.0", install: true })).full).toBe(true);
   expect(readJSON("collector.json").keep).toBe(42);
   expect(readJSON("models.json")).toEqual({});
   expect(readWindowsDevice(data)).toBe(device);
-  expect(windowsDistillEnabled(data)).toBe(false);
+  expect(windowsDistillEnabled(data)).toBe(true);
   expect(calls).toHaveLength(2);
+  await run({ install: true, noDistill: true });
+  expect(windowsDistillEnabled(data)).toBe(false);
+});
+
+test("Windows first setup prefers Claude from mixed-case Path, native install, or npm over Codex", async () => {
+  for (const claude of ["C:\\Custom\\claude.CMD", "C:\\Fixture\\.local\\bin\\claude.exe", "C:\\Roaming\\npm\\claude.cmd"]) {
+    const dir = join(data, String(claude.length));
+    const lookup: string[] = [];
+    await setupWindows({ ...options, env: { ...options.env, RA_DATA_DIR: dir,
+      Path: "C:\\Custom", Pathext: ".CMD;.EXE", UserProfile: "C:\\Fixture", AppData: "C:\\Roaming" },
+      isCliFile: file => { lookup.push(file); return file === claude || options.isCliFile!(file); } });
+    expect(lookup).toContain(claude);
+    expect(existsSync(join(dir, "models.json"))).toBe(false);
+  }
 });
 
 test("Windows setup chooses a fallback for the default port and preserves an occupied fixed port", async () => {
