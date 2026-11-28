@@ -1,6 +1,7 @@
 import type { HubResponse } from "./api";
 import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
+import { createMockSettings } from "./mockSettings";
 import { detectLang } from "./i18n";
 
 const params = new URLSearchParams(window.location.search);
@@ -126,11 +127,11 @@ const facts: Fact[] = [
     thread_id: taskId, project_id: "seed-library", origin: "llm", evidence: ["earlier-seed"] },
 ];
 
-if (["detailed", "long-history", "project-history"].includes(scenario)) {
+if (["detailed", "detailed-multiple-devices", "long-history", "project-history"].includes(scenario)) {
   const item = days.get(today)?.detail;
   const screen = record(today, "fixture-omitted", "windows.screen", text("活动登记表", "Exchange register"),
     text("活动\n日期\n负责人\n登记台签到表需要填写活动名称和负责人。", "Exchange\nDate\nContact\nInclude the event name and its contact person on the register."), "12:02", "12:10", "code.exe");
-  screen.device = "win-sample02";
+  if (scenario !== "detailed") screen.device = "win-sample02";
   if (item) item.omitted_record_ids = [screen.id];
   const recipe = record(today, "fixture-recipe", "manual.note", text("食谱卡按季节归档", "Filed recipe cards by season"),
     text("把秋天的四张食谱和冬天的九张食谱放到分隔页后。", "Filed four autumn recipes and nine winter recipes behind separate dividers."), "17:20");
@@ -219,12 +220,14 @@ function removeRecord(id: string) {
 
 let snapshot: StatusSnapshot = {
   lang, paused: false,
-  hub: scenario === "offline" ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
+  hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
   settings: { agentSessions: true, browser: true, screen: true },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
   screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0 },
 };
+
+const settingsMock = createMockSettings(scenario, at(today, "10:48"));
 
 const response = (body: unknown, status = 200): HubResponse => ({ status, body });
 
@@ -247,13 +250,8 @@ function request(args: Record<string, unknown>): HubResponse {
   const parts = path.split("/").map(decodeURIComponent);
   const id = parts[3];
 
-  if (path === "/v1/status") return response({ distill: {
-    config_error: scenario === "setup" ? "model" : null, last_ok_at: scenario === "setup" ? null : at(today, "10:48"),
-  } });
-  if (path === "/v1/settings/agents") return response({ tools: [
-    { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup" },
-  ] });
-  if (path === "/v1/distill/requests") return response({ requests: [] });
+  const settingsResponse = settingsMock.request(path, method, body);
+  if (settingsResponse !== undefined) return response(settingsResponse, path === "/v1/distill/requests" && method === "POST" ? 202 : 200);
   if (path === "/v1/projects") return response({ projects });
   if (parts[2] === "projects" && parts[4] === "context") {
     const matching = scenario !== "empty-views" && id === "seed-library" && projects.some(project => project.id === id);
@@ -372,7 +370,15 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "catch_up_today":
     case "app_icon": return null;
     case "update_notice": return scenario === "update" ? { version: "0.1.1" } : null;
+    case "settings_run_source": {
+      const key = sourceKeys[args.source as Source];
+      const time = new Date().toISOString();
+      if (key === "screen") snapshot.screen.lastRunAt = time;
+      else snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
+      return structuredClone(snapshot);
+    }
+    case "settings_sync_all": return structuredClone(snapshot);
     case "hub_request": return structuredClone(request(args));
-    default: throw new Error("Unknown browser fixture command");
+    default: return structuredClone(settingsMock.command(name, args));
   }
 }

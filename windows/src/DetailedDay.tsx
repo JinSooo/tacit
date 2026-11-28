@@ -99,9 +99,10 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const records = useMemo(() => blocks.flatMap(block => block.records), [blocks]);
   const domain: TimeRange = [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()];
   const devices = [...new Set(records.flatMap(record => record.device ? [record.device] : []))].sort();
-  const deviceRecords = records.filter(record => !device || device === record.device);
+  const visibleDevice = devices.length > 1 && device && devices.includes(device) ? device : undefined;
+  const deviceRecords = records.filter(record => !visibleDevice || visibleDevice === record.device);
   const visible = blocks.flatMap(block => {
-    const filtered = block.records.filter(record => (!device || device === record.device) &&
+    const filtered = block.records.filter(record => (!visibleDevice || visibleDevice === record.device) &&
       matchesLane(record, source) && (!brush || overlaps(recordRange(record), brush)));
     return filtered.length ? [{ ...block, start: Date.parse(filtered.at(-1)!.t_start), records: filtered }] : [];
   }).sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
@@ -177,7 +178,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
         <DayLanes records={deviceRecords} chapters={chapters} day={day} domain={domain} lang={lang} source={source} setSource={setSource}
           brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} />
         <div className="history-filters">
-          {devices.length > 1 && <select aria-label={t.device} value={device ?? ""} onChange={event => {
+          {devices.length > 1 && <select aria-label={t.device} value={visibleDevice ?? ""} onChange={event => {
             setDevice(event.target.value || undefined);
             setSource(undefined);
           }}>

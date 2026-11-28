@@ -145,12 +145,11 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   return <div className="day-lanes">
     <div className="lane-plot">
       {visibleChapters.length > 0 && <div className="lane-chapters">
-        {visibleChapters.map(({ title, start, end }, index) => {
-          const left = Math.max(0, (start - from) / span);
-          const next = visibleChapters[index + 1]?.start ?? to;
-          return <button key={index} title={title} aria-label={title}
-            style={{ left: `${left * 100}%`, width: `${Math.max(0, Math.min(1 - left, (Math.min(next, end) - Math.max(start, from)) / span)) * 100}%` }}
-            onClick={() => setBrush([start, Math.max(start + 1, end)])}><span>{title}</span></button>;
+        {visibleChapters.map(({ title, start, end }) => {
+          const range: TimeRange = [start, Math.max(start + 1, end)];
+          const selected = brush?.[0] === range[0] && brush?.[1] === range[1];
+          return <button type="button" key={`${start}-${end}-${title}`} aria-pressed={selected}
+            onClick={() => setBrush(selected ? undefined : range)}>{title}</button>;
         })}
       </div>}
       <div className="lane-labels">

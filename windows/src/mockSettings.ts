@@ -1,0 +1,113 @@
+import type { AgentState, DistillRequest } from "./backendTypes";
+import type { GeneralSettings, LanguagePreference, ModelConfig, ModelSettings, ModelTiers, ServiceStatus } from "./settingsTypes";
+
+export function createMockSettings(scenario: string, now: string) {
+  let preference: LanguagePreference = "auto";
+  let autostart = true;
+  const invalidKey = scenario === "settings-invalid-key";
+  const model: ModelConfig = {
+    provider: "openai-compatible", model: "example-notebook", base_url: "https://models.example.test/v1", reasoning_effort: "medium",
+  };
+  const common: ModelTiers = { minute: model, hour: model, day: model };
+  const models: ModelSettings = {
+    tiers: scenario === "settings-split"
+      ? { minute: { provider: "claude-cli", model: "haiku" }, hour: model, day: { provider: "codex-cli", model: "gpt-5" } } : common,
+    keys: { anthropic: true, "openai-compatible": true },
+    providers: [
+      { id: "claude-cli", label: "Claude Code", needs_key: false, base_url: false },
+      { id: "codex-cli", label: "Codex", needs_key: false, base_url: false },
+      { id: "anthropic", label: "Anthropic API", needs_key: true, base_url: true },
+      { id: "openai-compatible", label: "OpenAI-compatible API", needs_key: true, base_url: true },
+    ],
+    config_error: null, last_failure_detail: invalidKey ? { day: "The fictional OpenAI-compatible service rejected the stored credential." } : {},
+  };
+  const general: GeneralSettings = {
+    timeline_polish: "after_segment", timeline_overview: "hourly", daily_token_limit: null, ranges: { daily_token_limit: [1, 1_000_000_000] },
+    model_usage: { days_with_usage: 6, average_daily_tokens: 7_241, average_daily_timeline_tokens: 1_879, today_tokens: 5_306 },
+  };
+  const tools: AgentState[] = [
+    { id: "claude-code", label: "Claude Code", installed: true, connected: false },
+    { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup" },
+    { id: "claude-desktop", label: "Claude Desktop", installed: false, connected: false },
+  ];
+  const otherMcp = { command: "C:\\Example\\Tacit\\runtime\\bun.exe", args: ["C:\\Example\\Tacit\\runtime\\hub\\src\\cli.ts", "mcp"] };
+  const status: ServiceStatus = {
+    listen: { host: "127.0.0.1", port: 47823 },
+    hub: { started_at: now, bun: "1.4.5" },
+    database: { bytes: 3_725_312 },
+    records: { total: 173 },
+    llm_today: { used_tokens: general.model_usage.today_tokens, token_limit: general.daily_token_limit },
+    distill: {
+      config_error: scenario === "setup" ? "config_error" : null,
+      last_ok_at: scenario === "setup" ? null : now,
+      last_error: invalidKey ? { at: now, tier: "day", error: "auth:401", recovered: false, tier_last_ok_at: null } : null,
+    },
+  };
+  const requests: DistillRequest[] = [];
+  return {
+    request(path: string, method: string, body: Record<string, unknown>) {
+      if (path === "/v1/status") {
+        status.llm_today = { used_tokens: general.model_usage.today_tokens, token_limit: general.daily_token_limit };
+        return status;
+      }
+      if (path === "/v1/settings/models") {
+        if (method === "PUT") models.tiers = body.tiers as ModelTiers;
+        return models;
+      }
+      if (path.startsWith("/v1/settings/keys/")) {
+        const provider = path.split("/").at(-1) as keyof ModelSettings["keys"];
+        models.keys[provider] = method === "PUT";
+        if (method === "PUT" && provider === "openai-compatible") status.distill.last_error = null;
+        return { provider, set: method === "PUT", deleted: method === "DELETE" };
+      }
+      if (path === "/v1/settings/general") {
+        if (method === "PUT") Object.assign(general, body);
+        return general;
+      }
+      if (path === "/v1/settings/agents") return { tools, other_mcp: otherMcp };
+      if (path.startsWith("/v1/settings/agents/") && method === "PUT") {
+        const tool = tools.find(item => item.id === path.split("/").at(-1));
+        if (tool) tool.connected = Boolean(body.connected);
+        return { tools };
+      }
+      if (path === "/v1/distill/requests") {
+        if (method === "GET") return { requests };
+        const request = { id: `summary-${requests.length + 1}`, ...body, status: "queued" } as DistillRequest;
+        requests.unshift(request);
+        window.setTimeout(() => { request.status = "done"; }, 1_000);
+        return request;
+      }
+      if (path === "/v1/runtime/models") return { calls: [{
+        id: "fictional-call", at: now, task: "day", model: model.model,
+        error: invalidKey ? "auth:401" : null, ms: 932, input_tokens: 714, output_tokens: 153,
+        application_state: invalidKey ? "not_applied" : "applied",
+      }], next_cursor: null };
+      if (path === "/v1/runtime/calls/fictional-call") return { content_state: "available", transport: "http",
+        request: { sample: "Summarize the seed exchange check-in" }, response: "The label format was approved." };
+      if (path === "/v1/audit") return { reads: [{
+        id: "fictional-read", at: now, tool: "codex", kind: "search", args: { q: "seed exchange" }, result_ids: ["today-seed"],
+      }], next_cursor: null };
+      if (path === "/v1/runtime/background") return { events: [{ at: now, step: "ingest", accepted: 4 }] };
+    },
+    command(name: string, args: Record<string, unknown>) {
+      switch (name) {
+        case "settings_local": return { version: "0.1.0", port: 47823, language: preference };
+        case "settings_language": preference = args.language as LanguagePreference; return;
+        case "plugin:autostart|is_enabled": return autostart;
+        case "plugin:autostart|enable": autostart = true; return;
+        case "plugin:autostart|disable": autostart = false; return;
+        case "check_update": return { status: scenario === "settings" ? "current" : "not_configured" };
+        case "settings_test_model": return status.distill.last_error
+          ? { ok: false, error: "auth:401", detail: models.last_failure_detail.day } : { ok: true, ms: 932 };
+        case "settings_diagnostic": return {
+          version: "0.1.0", background_service: scenario === "settings-offline" ? "background_unavailable" : "running",
+          agent_sessions: { running: false, failed: false }, screen: { sent: 12, queued_batches: 0 },
+        };
+        case "settings_export_keys": return "Fictional key backup for interface preview only.";
+        case "settings_import_history":
+        case "settings_open_status": return;
+        default: throw new Error(`Unknown mock command: ${name}`);
+      }
+    },
+  };
+}
