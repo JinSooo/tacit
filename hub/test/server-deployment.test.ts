@@ -412,8 +412,8 @@ test("时区校验与 UTC 告警：hub.json timezone 校验、状态接口提示
   const st = hubStatus(ctx.db, { port: null, lanPort: 47824, mode: "server", env: { RA_HUB_MODE: "server" }, dataDir: ctx.dir, processTimezone: "Etc/UTC" });
   expect(st.timezone.warning).toBe(UTC_TIMEZONE_WARNING);
 
-  // 真实 serve 子进程：未配置时区（TZ="" 在 POSIX 下对应 UTC）时向 stderr 打一行告警
-  if (!bindDenied) {
+  // 真实 serve 子进程：未配置时区（TZ="" 仅在 POSIX 下对应 UTC，Windows 空 TZ 仍使用系统时区）时向 stderr 打一行告警
+  if (!bindDenied && process.platform !== "win32") {
     const dir2 = makeTempDir();
     const { env } = sealedEnv(dir2, { RA_LAN_PORT: "0", TZ: "" });
     const child = Bun.spawn([process.execPath, cli, "serve"], { env, stdout: "pipe", stderr: "pipe" });

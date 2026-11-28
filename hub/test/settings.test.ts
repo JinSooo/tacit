@@ -227,19 +227,25 @@ test("keys：PUT/DELETE 只接受两种 provider，key 从不出现在响应、�
 });
 
 test("models/test：用未保存的配置调一次，不写 llm_usage；错误已脱敏；参数非法 400", async () => {
-  const script = join(ctx.dir, "fake-claude");
-  writeFileSync(script, `#!${process.execPath}
-const input = await Bun.stdin.text();
+  const script = join(ctx.dir, "fake-claude.ts");
+  writeFileSync(script, `import { readFileSync } from "node:fs";
+readFileSync(0, "utf8");
 if (process.env.TEST_MODE === "rate") { console.error("HTTP 429"); process.exit(3); }
 if (process.env.TEST_MODE === "fail") { console.error("synthetic failure token=${SECRET}"); process.exit(3); }
 if (process.env.TEST_MODE === "login") { console.log(JSON.stringify({ type: "result", subtype: "error", is_error: true, result: "Not logged in · Please run /login" })); process.exit(0); }
 console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { ok: true }, usage: {} }));
 `);
-  chmodSync(script, 0o700);
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === "path") ?? "PATH";
+  const savedPath = process.env[pathKey];
+  if (process.platform === "win32") {
+    writeFileSync(join(ctx.dir, "claude.exe"), "");
+    process.env[pathKey] = `${ctx.dir};${savedPath ?? ""}`;
+  }
   const calls: string[][] = [];
-  const spawnWith = (mode: string): Spawn => (_cmd, args, options) => { calls.push(args); return nodeSpawn(script, args, { ...options, env: { ...options.env, TEST_MODE: mode } }); };
+  const spawnWith = (mode: string): Spawn => (_cmd, args, options) => { calls.push(args); return nodeSpawn(process.execPath, [script, ...args], { ...options, env: { ...options.env, TEST_MODE: mode } }); };
   const usage = () => (ctx.db.db.prepare("SELECT count(*) n FROM llm_usage").get() as { n: number }).n;
 
+  try {
   const cooldown = JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), kind: "quota" });
   const state = () => ctx.db.db.prepare("SELECT v FROM distill_state WHERE k='llm_cooldown'").get();
   ctx.db.db.prepare("INSERT INTO distill_state(k,v) VALUES('llm_cooldown',?)").run(cooldown);
@@ -293,6 +299,11 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
   for (const body of [{}, { tier: "week" }, { tier: "minute", config: tier("unknown") }, { tier: "minute", extra: 1 }]) expect((await call(h, "POST", "/v1/settings/models/test", body)).status).toBe(400);
   writeFileSync(join(ctx.dir, "models.json"), "{");
   expect((await call(h, "POST", "/v1/settings/models/test", { tier: "minute" })).body.error).toBe("模型设置有问题，请检查后重新保存。");
+  } finally {
+    if (process.platform === "win32") {
+      if (savedPath === undefined) delete process.env[pathKey]; else process.env[pathKey] = savedPath;
+    }
+  }
 });
 
 test("general：默认值、范围、只改给出的字段；注入上限和提炼生命周期现读", async () => {
@@ -383,7 +394,8 @@ test("设置路由：未知路径和方法 404，Host 校验照旧", async () =>
   expect(wrongHost.status).toBe(421);
 });
 
-test("钥匙串封装：key 经 stdin 交给 security -i，不进进程参数；退出码 44 视为不存在", async () => {
+// 仅测试 macOS /usr/bin/security 钥匙串封装；Windows 上模型密钥走 DPAPI / sealed-file（见 secrets.test.ts、dpapi.test.ts）。
+test.skipIf(process.platform === "win32")("钥匙串封装：key 经 stdin 交给 security -i，不进进程参数；退出码 44 视为不存在", async () => {
   const log = join(ctx.dir, "security.jsonl"), fake = join(ctx.dir, "fake-security");
   // 假的 security：记录 argv 和 stdin，按 FAKE_CODE 退出；不碰真实钥匙串。
   writeFileSync(fake, `#!${process.execPath}

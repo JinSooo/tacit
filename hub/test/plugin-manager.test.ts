@@ -140,8 +140,9 @@ try { console.log(JSON.stringify(await runPlugin({db,name:'ext-example',dataDir:
 
 
 test("真实 Git 提交能固定识别；安装快照留存内容哈希且来源后续改动不影响它", async () => {
+  const git = process.platform === "win32" ? "git" : "/usr/bin/git";
   for (const args of [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"]]) {
-    expect(spawnSync("/usr/bin/git", ["-C", source, ...args], { stdio: "ignore" }).status).toBe(0);
+    expect(spawnSync(git, ["-C", source, ...args], { stdio: "ignore" }).status).toBe(0);
   }
   const revision = gitRevision(source); expect(revision).toMatch(/^[a-f0-9]{40}$/);
   const preview = await manager.prepare(source);

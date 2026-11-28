@@ -62,8 +62,10 @@ function approvePaths(m: PluginManifest, values: InstalledPlugin["values"], data
     if (typeof values[key] === "string" && values[key]) values[key] = realpathSync(values[key] as string);
   }
 }
+const GIT = process.platform === "win32" ? "git" : "/usr/bin/git";
+
 export function gitRevision(directory: string): string {
-  const r = spawnSync("/usr/bin/git", ["-C", directory, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", timeout: 5000 });
+  const r = spawnSync(GIT, ["-C", directory, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", timeout: 5000 });
   const revision = r.stdout?.trim();
   if (r.status !== 0 || !/^[0-9a-f]{40,64}$/.test(revision ?? "")) fail("无法确定插件提交，未安装");
   return revision;
@@ -108,7 +110,7 @@ export class PluginManager {
       } else {
         let url: URL; try { url = new URL(source); } catch { return fail("Git 地址需使用 https:// 或 ssh://"); }
         if (!["https:", "ssh:"].includes(url.protocol) || url.password || url.protocol === "https:" && url.username) fail("Git 地址需使用 HTTPS 或 SSH，不能包含密码或令牌");
-        const r = spawnSync("/usr/bin/git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--", source, code],
+        const r = spawnSync(GIT, ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--", source, code],
           { timeout: 60_000, stdio: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes" } });
         if (r.status !== 0) fail("无法读取 Git 仓库，请检查地址、网络和本机 Git 权限");
         revision = gitRevision(code);
@@ -178,6 +180,6 @@ export class PluginManager {
   }
 }
 export async function pluginCLI() {
-  try { const request = await Bun.stdin.json() as PluginRequest; console.log(JSON.stringify(await new PluginManager(dataDirOf()).dispatch(request))); }
+  try { const request = JSON.parse(readFileSync(0, "utf8")) as PluginRequest; console.log(JSON.stringify(await new PluginManager(dataDirOf()).dispatch(request))); }
   catch (error) { console.log(JSON.stringify({ error: error instanceof PluginError || error instanceof SandboxError ? error.message : "插件操作失败，请检查目录权限和清单后重试" })); process.exitCode = 1; }
 }
