@@ -7,6 +7,11 @@ export function words(lang: Lang) {
   return {
     timeline: text("时间线", "Timeline"),
     search: text("搜索", "Search"),
+    searchPlaceholder: text("搜索活动和原始记录", "Search activities and original records"),
+    searching: text("正在搜索…", "Searching…"),
+    noResults: text("没有找到匹配的记录", "No matching records"),
+    loadMore: text("加载更多", "Load more"),
+    openTimeline: text("在时间线打开", "Open in timeline"),
     projects: text("项目", "Projects"),
     earlier: text("更早", "Earlier"),
     settings: text("设置", "Settings"),

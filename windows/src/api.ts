@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot } from "./backendTypes";
+import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TimelinePage } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -55,6 +55,12 @@ export const api = {
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
   updateNotice: () => native ? Promise.resolve(null) : command<{ version: string } | null>("update_notice"),
   agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
+  timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
+    hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
+  searchRecords: (q: string, cursor?: string | null) => hubRequest<RecordPage>("/v1/records", {
+    query: { q, limit: "50", ...(cursor ? { cursor } : {}) },
+  }),
+  timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
   day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),
   activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
   latestRecordDay: async (from?: string, to?: string) => {

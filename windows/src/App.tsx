@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { CaretLeftIcon, DotsThreeIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
-import type { Project, StatusSnapshot } from "./backendTypes";
+import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { detectLang } from "./i18n";
+import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { Timeline } from "./Timeline";
@@ -16,6 +17,8 @@ export default function App() {
   const status = useResource("status", api.status, 5_000);
   const [route, go] = useState<Route>({ page: "timeline" });
   const [day, setDay] = useState(toDayKey);
+  const [focus, setFocus] = useState<TimelineFocus>();
+  const [searchQuery, setSearchQuery] = useState("");
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
   const [detailed, setDetailed] = usePreference("tacit.detailedTimeline", false);
@@ -89,6 +92,13 @@ export default function App() {
     }
   }
 
+  function openLocation(location: TimelineFocus) {
+    setDay(location.day);
+    setFocus(location);
+    setDetailed(Boolean(location.record));
+    go({ page: "timeline" });
+  }
+
   function confirmRemove(project: Project) {
     setRemoveError(false);
     setProjectToRemove(project);
@@ -103,8 +113,10 @@ export default function App() {
       }} />
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
-      {route.page === "timeline" && <Timeline day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed}
+      {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={setDetailed}
         lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
+      {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
+        query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={id => go({ page: "task", id })} />}
       {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} update={setSnapshot} />}
       {route.page === "project" && project && <div className="reading-column project-view">
         <div className="project-heading">

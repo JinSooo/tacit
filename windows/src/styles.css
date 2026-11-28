@@ -459,3 +459,15 @@ textarea { width: 100%; resize: vertical; }
   .lane-plot { grid-template-columns: minmax(52px, 75px) minmax(0, 1fr); }
   .lane-ticks span:nth-child(3) { display: none; }
 }
+
+.search-field { display: flex; align-items: center; gap: 8px; padding-inline: 12px; background: var(--fill); border-radius: var(--control); color: var(--muted); }
+.search-field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search-field input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; padding-block: 8px; color: var(--ink); }
+.search-results { margin-top: 24px; }
+.grouped-activities { margin-block: 16px 24px; content-visibility: auto; contain-intrinsic-block-size: auto 120px; }
+.day-heading { font-size: var(--caption); font-weight: 500; color: var(--muted); margin-bottom: 4px; }
+.search-record { border-top: 1px solid var(--line); justify-content: start; }
+.activity-jump { margin: 0 0 12px 110px; }
+@media (max-width: 550px) {
+  .activity-jump { margin-inline-start: 68px; }
+}
