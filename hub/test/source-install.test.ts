@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { base32 } from "../src/devices/envelope.ts";
 
-test("源码升级准备失败时恢复旧包和原先运行的任务，成功时删除旧包备份", () => {
+test.skipIf(process.platform === "win32")("源码升级准备失败时恢复旧包和原先运行的任务，成功时删除旧包备份", () => {
   const root = mkdtempSync(join(tmpdir(), "tacit-install-test-"));
   const home = join(root, "isolated-home"), state = join(root, "state"), bin = join(root, "bin");
   const data = join(home, "Library/Application Support/record-anything");

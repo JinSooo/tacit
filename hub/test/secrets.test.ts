@@ -1,6 +1,6 @@
 import { checkAccount } from "../src/secrets/accounts.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
@@ -17,7 +17,7 @@ beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "ra-secrets-"));
   data = join(base, "data"); keyDir = join(base, "keys"); keyFile = join(keyDir, "master.key");
   mkdirSync(data, { recursive: true, mode: 0o700 }); mkdirSync(keyDir, { recursive: true });
-  writeFileSync(keyFile, ROOT + "\n", { mode: 0o400 });
+  writeFileSync(keyFile, ROOT + "\n", { mode: process.platform === "win32" ? 0o600 : 0o400 });
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
@@ -56,7 +56,7 @@ test("sealed-file：文件内容是密文，权限 0600，没有残留临时文�
   const raw = readFileSync(file);
   for (const needle of [DB_KEY, PROVIDER_KEY, "db-key", "provider", ROOT]) expect(raw.toString("latin1")).not.toContain(needle);
   expect(Bun.file(file).size).toBeGreaterThan(30);
-  expect(Bun.spawnSync(["stat", "-f", "%Lp", file]).stdout.toString().trim()).toBe("600");
+  if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(readdirSync(data).sort()).toEqual(["secrets.enc"]);
   // 每次写入用新随机数：同样内容再写一遍，密文不同。
   s.write("db-key", DB_KEY);
@@ -98,9 +98,9 @@ test("sealed-file：写入中途失败时旧文件完整、不留临时文件；
   expect(existsSync(lock)).toBe(false);
 });
 
-test("sealed-file：根密钥放在数据目录内（含符号链接绕过）被拒", () => {
+test.skipIf(process.platform === "win32")("sealed-file：根密钥放在数据目录内（含符号链接绕过）被拒", () => {
   const inside = join(data, "master.key");
-  writeFileSync(inside, ROOT, { mode: 0o400 });
+  writeFileSync(inside, ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   expect(reason(() => sealedFileStore({ dataDir: data, masterKeyFile: inside }))).toBe("master_key_in_data_dir");
   // 数据目录里放一个指向目录外根密钥的链接，同样拒绝（链接本身就在数据目录里）。
   const link = join(data, "link.key");
@@ -115,7 +115,7 @@ test("sealed-file：根密钥放在数据目录内（含符号链接绕过）被
   expect(readdirSync(data).sort()).toEqual(["link.key", "master.key"]); // 没有新建任何密钥文件
 });
 
-test("sealed-file：根密钥权限过宽、不是文件、相对路径、格式不对都被拒", () => {
+test.skipIf(process.platform === "win32")("sealed-file：根密钥权限过宽、不是文件、相对路径、格式不对都被拒", () => {
   for (const mode of [0o644, 0o640, 0o604, 0o660]) {
     chmodSync(keyFile, mode);
     expect(reason(() => open())).toBe("master_key_permissions");
@@ -128,12 +128,12 @@ test("sealed-file：根密钥权限过宽、不是文件、相对路径、格式
   expect(reason(() => sealedFileStore({ dataDir: data, masterKeyFile: "keys/master.key" }))).toBe("master_key_path");
   for (const bad of ["abc", "zz".repeat(32), ROOT + ROOT]) {
     const f = join(keyDir, "bad.key");
-    rmSync(f, { force: true }); writeFileSync(f, bad, { mode: 0o400 });
+    rmSync(f, { force: true }); writeFileSync(f, bad, { mode: process.platform === "win32" ? 0o600 : 0o400 });
     expect(reason(() => sealedFileStore({ dataDir: data, masterKeyFile: f }))).toBe("master_key_format");
   }
   // 原始 32 字节也接受。
   const raw = join(keyDir, "raw.key");
-  writeFileSync(raw, Buffer.from(ROOT, "hex"), { mode: 0o400 });
+  writeFileSync(raw, Buffer.from(ROOT, "hex"), { mode: process.platform === "win32" ? 0o600 : 0o400 });
   const a = sealedFileStore({ dataDir: data, masterKeyFile: raw });
   a.write("db-key", DB_KEY);
   expect(open().read("db-key")).toBe(DB_KEY); // 与十六进制写法是同一把密钥
@@ -148,7 +148,7 @@ test("sealed-file：缺根密钥或根密钥不对时失败，不新建任何文
   expect(reason(() => sealedFileStore({ dataDir: data }))).toBe("master_key_missing");
   // 错的根密钥：AEAD 解不开，直接失败。
   const wrong = join(keyDir, "wrong.key");
-  writeFileSync(wrong, OTHER_ROOT, { mode: 0o400 });
+  writeFileSync(wrong, OTHER_ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   expect(reason(() => sealedFileStore({ dataDir: data, masterKeyFile: wrong }))).toBe("secrets_undecryptable");
   // 文件被截断 / 篡改。
   for (const mutate of [(b: Buffer) => b.subarray(0, b.length - 1), (b: Buffer) => { const c = Buffer.from(b); c[c.length - 20] ^= 1; return c; }, () => Buffer.from("garbage")]) {
@@ -164,7 +164,7 @@ test("sealed-file：缺根密钥或根密钥不对时失败，不新建任何文
 test("sealed-file：错误只带固定类别，不含密钥、账号名或路径", () => {
   const wrong = join(keyDir, "wrong.key");
   open().write("db-key", DB_KEY);
-  writeFileSync(wrong, OTHER_ROOT, { mode: 0o400 });
+  writeFileSync(wrong, OTHER_ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   for (const fn of [
     () => sealedFileStore({ dataDir: data, masterKeyFile: wrong }),
     () => open().write("db-key", "bad value"),
@@ -318,7 +318,7 @@ test("loadConfig（sealed-file）：已有数据库时缺根密钥、缺 secrets
   rmSync(keyFile);
   expect(() => loadConfig(env)).toThrow(expect.objectContaining({ code: "master_key_unreadable" }));
   // 根密钥换成别的：解不开 secrets.enc。
-  writeFileSync(keyFile, OTHER_ROOT, { mode: 0o400 });
+  writeFileSync(keyFile, OTHER_ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   expect(() => loadConfig(env)).toThrow(expect.objectContaining({ code: "master_key_unreadable", reason: "secrets_undecryptable" }));
   expect(readFileSync(secrets).equals(before)).toBe(true);
   // 完全没提供根密钥。
@@ -326,7 +326,7 @@ test("loadConfig（sealed-file）：已有数据库时缺根密钥、缺 secrets
   expect(snapshot()).toEqual(files);
 
   // secrets.enc 丢了（根密钥是对的）：数据库在，不得新建 db-key。
-  writeFileSync(keyFile + ".tmp", ROOT, { mode: 0o400 });
+  writeFileSync(keyFile + ".tmp", ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   rmSync(keyFile); symlinkSync(keyFile + ".tmp", keyFile);
   rmSync(secrets);
   expect(() => loadConfig(env)).toThrow(expect.objectContaining({ code: "db_key_missing" }));
@@ -335,7 +335,7 @@ test("loadConfig（sealed-file）：已有数据库时缺根密钥、缺 secrets
 
 test("loadConfig（sealed-file）：根密钥在数据目录内时拒绝启动，不创建 secrets.enc", () => {
   const inside = join(data, "master.key");
-  writeFileSync(inside, ROOT, { mode: 0o400 });
+  writeFileSync(inside, ROOT, { mode: process.platform === "win32" ? 0o600 : 0o400 });
   expect(() => loadConfig({ RA_SECRET_BACKEND: "sealed-file", RA_DATA_DIR: data, RA_MASTER_KEY_FILE: inside, RA_PORT: "0" })).toThrow(expect.objectContaining({ code: "master_key_unreadable", reason: "master_key_in_data_dir" }));
   expect(existsSync(join(data, "secrets.enc"))).toBe(false);
 });

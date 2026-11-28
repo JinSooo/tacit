@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -216,7 +217,7 @@ test("较早的孤立辅助事件不会倒挂进未来同应用片段", () => {
 // 测试不能调用真实模型：子进程测试用 --slice-only。
 test("CLI distill --slice-only --backfill 真实子进程处理后退出，未知参数拒绝", () => {
   ctx.db.ingest([rec(0)]);
-  const cli = new URL("../src/cli.ts",import.meta.url).pathname;
+  const cli = fileURLToPath(new URL("../src/cli.ts",import.meta.url));
   const env = { ...process.env,RA_DATA_DIR: ctx.dir,RA_DB_KEY: ctx.config.dbKey };
   const result = spawnSync(process.execPath,[cli,"distill","--slice-only","--backfill"],{ env,encoding: "utf8",timeout: 10000 });
   expect(result.status).toBe(0);
@@ -330,7 +331,7 @@ test("merge pending 合并真实迁移，keep 持久化无序项目对且不再�
 });
 
 
-test("git 路径探测在进程内缓存，跨规则实例也不重复 spawn，失败结果同样缓存", () => {
+test.skipIf(process.platform === "win32")("git 路径探测在进程内缓存，跨规则实例也不重复 spawn，失败结果同样缓存", () => {
   const count = join(ctx.dir,"git-count"), missing = join(ctx.dir,"not-a-repo");
   const envNames = ["PATH","RA_SYNTHETIC_GIT_COUNT","RA_SYNTHETIC_GIT_MISSING"] as const;
   const previous = envNames.map(name => process.env[name]);

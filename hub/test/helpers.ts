@@ -1,9 +1,10 @@
 import { createServer } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { loadConfig } from "../src/config.ts";
+import { removeFile } from "../src/file-operations.ts";
 import { HubDB } from "../src/db.ts";
 import type { DayOutput } from "../src/distill/prompts.ts";
 import type { DistillStore } from "../src/distill/store.ts";
@@ -29,7 +30,7 @@ export function setup() {
   const config = loadConfig({ RA_DATA_DIR: dir, RA_DB_KEY: "synthetic-db-key-0123456789", RA_PORT: "0" });
   const file = join(dir, "history.db");
   const db = new HubDB(file, config.dbKey);
-  return { dir, config, file, db, cleanup() { db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { dir, config, file, db, cleanup() { db.close(); removeFile(dir, { recursive: true, force: true }); } };
 }
 
 // 只跳过操作系统明确禁止监听的环境，其他网络错误仍使测试失败。

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { expect, spyOn, test } from "bun:test";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ test("重开数据库时丢弃坏审计暂存，恢复真实子进程的加密�
     const r=await new AgentReads(db).handle('timeline',new URLSearchParams({tool:'codex'}));
     console.log(JSON.stringify({status:r.status,hasRecord:(await r.text()).includes(process.env.PROBE_RECORD!)}));
     process.exit(0);
-  `], { cwd: new URL("../../", import.meta.url).pathname, env: { ...process.env, PROBE_DB: ctx.file, PROBE_KEY: ctx.config.dbKey, PROBE_RECORD: original.id }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  `], { cwd: fileURLToPath(new URL("../../", import.meta.url)), env: { ...process.env, PROBE_DB: ctx.file, PROBE_KEY: ctx.config.dbKey, PROBE_RECORD: original.id }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const reader = child.stdout.getReader();
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready");
@@ -50,7 +51,7 @@ test("重开数据库时丢弃坏审计暂存，恢复真实子进程的加密�
       ]);
     } finally { diagnostics.mockRestore(); }
   } finally {
-    child.kill(); if (ctx.db.db.inTransaction) ctx.db.db.exec("ROLLBACK"); ctx.cleanup();
+    child.kill(); await child.exited; if (ctx.db.db.inTransaction) ctx.db.db.exec("ROLLBACK"); ctx.cleanup();
   }
 });
 
