@@ -9,6 +9,8 @@ import { cliEnv, run } from "../src/llm/process.ts";
 import type { BackendContext } from "../src/llm/types.ts";
 import { validateTier } from "../src/llm/config.ts";
 import { decodeWindowsOutput } from "../src/llm/windows-output.ts";
+import { claudeCLI } from "../src/llm/claude-cli.ts";
+import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
 
 const env = {
   Path: 'C:\\Tools;"D:\\Tools and SDK"',
@@ -82,10 +84,35 @@ test("Windows 批处理通过 cmd 启动且 stdin 读完即关闭，错误类别
         'const input = JSON.parse(await Bun.stdin.text()); if (input.prompt === "synthetic history" && input.system === "system") console.error(' + JSON.stringify(message) + "); process.exit(1);"]);
     });
     ctx.req.prompt = "synthetic history";
-    await expect(run(ctx, "claude", ["-p"])).rejects.toMatchObject({ code });
+    await expect(claudeCLI(ctx)).rejects.toMatchObject({ code });
   }
   const missing = { ...context(() => { throw new Error("unexpected spawn"); }), isFile: () => false };
   await expect(run(missing, "claude", [])).rejects.toMatchObject({ code: "cli_missing" });
+});
+
+test("Windows Codex receives History through stdin at its exec entry point", async () => {
+  const history = "synthetic History with multiple\nlines";
+  let runs = 0;
+  const ctx = context((command, args) => {
+    expect(command).toBe(env.ComSpec);
+    expect(args[4]).not.toContain("synthetic");
+    if (!args[4]?.includes("^^^\"exec^^^\"")) {
+      return spawn(process.execPath, ["-e", "process.exit(1)"]);
+    }
+    runs++;
+    return spawn(process.execPath, ["-e", `
+      const input = JSON.parse(await Bun.stdin.text());
+      if (input.prompt === ${JSON.stringify(history)} && input.system === "system") console.error("Not logged in");
+      process.exitCode = 1;
+    `]);
+  });
+  ctx.isFile = file => file === "C:\\Tools\\codex.CMD";
+  ctx.req.prompt = history;
+  resetCodexProbes();
+  try {
+    await expect(codexCLI(ctx)).rejects.toMatchObject({ code: "cli_not_logged_in" });
+    expect(runs).toBe(1);
+  } finally { resetCodexProbes(); }
 });
 
 test("Windows CLI 超时后用 taskkill 终止整个子进程树", async () => {
