@@ -8,6 +8,7 @@ import { base32, base64url, identityFromRaw, object, suite } from "../devices/en
 import { DeviceClient } from "../devices/client.ts";
 import { createKeychainAsync, readKeychainAsync } from "../secrets/keychain.ts";
 import { openSecretStore, secretBackendOf, type SecretStore } from "../secrets/index.ts";
+import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
 
 export const deviceAccount = "agent-device-key";
 export const contextAccount = "agent-context-cache-key";
@@ -37,13 +38,19 @@ const exists = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "E
 
 export async function atomicWrite(path: string, value: string | Buffer, create = false) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const windows = process.platform === "win32";
+  if (windows && create) { publishPrivateFile(path, value); return; }
   const temp = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   try {
     await writeFile(temp, value, { mode: 0o600, flag: "wx" });
     if (create) {
       try { await link(temp, path); } catch (error) { if (!exists(error)) throw error; }
-    } else await rename(temp, path);
-  } finally { await rm(temp, { force: true }); }
+    } else if (windows) replaceFile(temp, path);
+    else await rename(temp, path);
+  } finally {
+    if (windows) removeFile(temp, { force: true });
+    else await rm(temp, { force: true });
+  }
 }
 
 export function fileAgentSecrets(dir: string): AgentSecrets {
