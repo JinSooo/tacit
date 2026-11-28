@@ -11,7 +11,7 @@ import {
   type RecordV1,
 } from "../../packages/record/index.ts";
 
-import { MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { browserSource } from "../../packages/record/desktop-sources.ts";
 
 type Engine = "chromium" | "firefox" | "safari";
 export interface Browser {
@@ -148,8 +148,9 @@ interface CollectOptions {
 export async function collectBrowserHistory(options: CollectOptions): Promise<{ state: BrowserState; failed: boolean }> {
   const env = options.env ?? process.env;
   const home = options.home ?? env.RA_BROWSER_HOME;
-  const windows = (options.platform ?? process.platform) === "win32";
-  const source = windows ? WINDOWS_BROWSER_SOURCE : MAC_BROWSER_SOURCE;
+  const platform = options.platform ?? process.platform;
+  const windows = platform === "win32";
+  const source = browserSource(platform);
   const state: BrowserState = structuredClone(options.state ?? { version: 1, profiles: {} });
   const log = options.log ?? ((message: string) => console.error(message));
   const t = (zh: string, en: string) => cliText(zh, en, options.lang ?? "zh");
