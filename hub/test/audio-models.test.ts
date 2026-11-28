@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, audioModelsErrorCategory, ensureAudioModels, rankDownloadSources, type Model } from "../src/audio-models.ts";
+import { AUDIO_MODELS, MIRROR, audioModelsErrorCategory, ensureAudioModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -288,4 +288,10 @@ test("下载、内容校验和坏压缩包分别给出固定错误类别", async
       expect(result).toBe(category);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("上游整包兜底按平台找系统自带的 tar（Windows 上没有 /usr/bin/tar）", () => {
+  expect(systemTar("darwin")).toBe("/usr/bin/tar");
+  expect(systemTar("win32", "D:\\Windows")).toBe("D:\\Windows\\System32\\tar.exe");
+  expect(systemTar("win32", undefined)).toBe("C:\\Windows\\System32\\tar.exe");
 });
