@@ -1,0 +1,89 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { AgentState, BackendStatus, DayView, DistillRequest, HistoryRecord, Pending, Project, Source, StatusSnapshot } from "./backendTypes";
+import { localDay, shiftDay, toDayKey } from "./dates";
+
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+type Query = Record<string, string>;
+export interface HubResponse { status: number; body: unknown }
+export const native = isTauri();
+const mock = () => import("./mock");
+const entry = (base: string, id: string) => base + "/" + encodeURIComponent(id);
+
+export class RequestError extends Error {
+  constructor(readonly status: number) {
+    super("Backend request failed");
+  }
+}
+
+async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+  return native ? invoke<T>(name, args) : (await mock()).mockCommand(name, args) as T;
+}
+
+export async function hubRequest<T>(
+  path: string, { method = "GET", query, body, missing }: {
+    method?: Method; query?: Query; body?: unknown; missing?: null;
+  } = {},
+): Promise<T> {
+  let response: HubResponse;
+  try {
+    response = await command<HubResponse>("hub_request", { method, path, query, body });
+  } catch {
+    throw new RequestError(0);
+  }
+  if (response.status === 404 && missing === null) return null as T;
+  if (response.status < 200 || response.status >= 300) throw new RequestError(response.status);
+  return response.body as T;
+}
+
+export const api = {
+  status: () => command<StatusSnapshot>("get_status"),
+  onStatus: (apply: (snapshot: StatusSnapshot) => void) => native
+    ? listen<StatusSnapshot>("status-changed", event => apply(event.payload))
+    : Promise.resolve(() => {}),
+  pause: () => command<StatusSnapshot>("toggle_pause"),
+  source: (source: Source, enabled: boolean) => command<StatusSnapshot>("set_source_enabled", { source, enabled }),
+  sync: () => command<void>("sync_plugins_now"),
+  logs: () => command<void>("open_logs_folder"),
+  icon: (exe: string) => command<string | null>("app_icon", { exe }),
+  projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
+  removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
+  pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
+  resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
+    hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
+  backendStatus: () => hubRequest<BackendStatus>("/v1/status"),
+  requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
+  updateNotice: () => native ? Promise.resolve(null) : command<{ version: string } | null>("update_notice"),
+  agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
+  day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),
+  activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
+  latestRecordDay: async (from?: string, to?: string) => {
+    const query: Query = { limit: "1" };
+    if (from) query.from = from;
+    if (to) query.to = to;
+    const { records } = await hubRequest<{ records: Pick<HistoryRecord, "t_start">[] }>("/v1/records", { query });
+    return records.length ? toDayKey(new Date(records[0].t_start)) : null;
+  },
+  recentRecords: async (date: string, cutoff: string) => {
+    const records: HistoryRecord[] = [];
+    let cursor: string | null = null;
+    do {
+      const query: Query = {
+        from: new Date(Date.parse(cutoff) + 1).toISOString(),
+        to: new Date(localDay(shiftDay(date, 1)).getTime() - 1).toISOString(),
+        limit: "200",
+      };
+      if (cursor) query.cursor = cursor;
+      const page = await hubRequest<{ records: HistoryRecord[]; next_cursor: string | null }>("/v1/records", { query });
+      records.push(...page.records);
+      cursor = page.next_cursor;
+    } while (cursor);
+    return records;
+  },
+  record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
+  catchUpToday: () => command<DistillRequest | null>("catch_up_today"),
+  correctSegment: (day: string, id: string, description: string) =>
+    hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
+  deleteSegment: (day: string, id: string, recordIds: string[]) =>
+    hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
+};

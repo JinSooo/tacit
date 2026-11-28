@@ -1,0 +1,116 @@
+import { useEffect, useState } from "react";
+import { AsteriskIcon, BrowserIcon, ChatCircleIcon, CodeIcon, DesktopIcon, DeviceMobileIcon, MicrophoneIcon, NoteIcon, OpenAiLogoIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { api, native } from "./api";
+import type { SourceApp, TimelineItem } from "./backendTypes";
+import type { Lang } from "./i18n";
+
+const agentApps: Record<string, [string, string[]]> = {
+  "claude_code.session": ["Claude Code", ["claude.exe"]],
+  "claude.desktop": ["Claude", ["claude.exe"]],
+  "claude-desktop.session": ["Claude", ["claude.exe"]],
+  "codex.session": ["Codex", ["codex.exe", "chatgpt.exe"]],
+  "antigravity.session": ["Antigravity", ["antigravity.exe"]],
+  "opencode.session": ["OpenCode", ["opencode.exe"]],
+  "codebuddy.session": ["CodeBuddy", ["codebuddy.exe"]],
+  "workbuddy.session": ["WorkBuddy", ["workbuddy.exe"]],
+  "copilot_cli.session": ["Copilot CLI", ["copilot.exe"]],
+  "droid.session": ["Droid", ["droid.exe"]],
+  "qwen_code.session": ["Qwen Code", ["qwen.exe"]],
+  "gemini_cli.session": ["Gemini CLI", ["gemini.exe"]],
+};
+const knownApps: Record<string, string> = {
+  "brave.exe": "Brave",
+  "chrome.exe": "Chrome",
+  "firefox.exe": "Firefox",
+  "msedge.exe": "Microsoft Edge",
+  "code.exe": "Visual Studio Code",
+  "explorer.exe": "File Explorer",
+  "wechat.exe": "WeChat",
+};
+const browserExecutables: Record<string, string> = {
+  safari: "safari.exe", chrome: "chrome.exe", brave: "brave.exe", edge: "msedge.exe", firefox: "firefox.exe",
+};
+const skeleton = new Set(["mac.screen", "windows.screen", "mac.browser", "windows.browser", "mac.app", "android.usage"]);
+export const isSkeleton = (source: string) => skeleton.has(source);
+
+function sourceInfo(source: string, lang: Lang) {
+  const zh = lang === "zh";
+  if (agentApps[source] || source.endsWith(".session")) return {
+    label: agentApps[source]?.[0] ?? (zh ? "AI 会话" : "AI session"),
+    glyph: source === "codex.session" ? OpenAiLogoIcon : source.startsWith("claude") ? AsteriskIcon : TerminalWindowIcon,
+  };
+  if (source.endsWith(".browser")) return { label: zh ? "浏览器" : "Browser", glyph: BrowserIcon };
+  if (isSkeleton(source)) return { label: zh ? "屏幕和应用" : "Screen and apps", glyph: DesktopIcon };
+  if (source === "android.audio") return { label: zh ? "手机录音" : "Phone recording", glyph: DeviceMobileIcon };
+  if (source.endsWith(".audio")) return { label: zh ? "对话" : "Conversation", glyph: MicrophoneIcon };
+  if (source.includes("wechat")) return { label: zh ? "微信" : "WeChat", glyph: ChatCircleIcon };
+  if (source === "manual.note") return { label: zh ? "补写" : "Note", glyph: NoteIcon };
+  return { label: zh ? "原始记录" : "Record", glyph: CodeIcon };
+}
+
+function exeNames({ source, app }: SourceApp): string[] {
+  const name = app?.toLowerCase();
+  if (name?.endsWith(".exe")) return [name, ...(agentApps[source]?.[1] ?? []).filter(exe => exe !== name)];
+  if (name && browserExecutables[name]) return [browserExecutables[name]];
+  return agentApps[source]?.[1] ?? [];
+}
+
+export function sourceLabel(app: SourceApp, lang: Lang): string {
+  const exe = exeNames(app)[0];
+  const fallback = sourceInfo(app.source, lang).label;
+  if (agentApps[app.source]) return fallback;
+  if (exe) return knownApps[exe] ?? exe.replace(/\.exe$/, "");
+  return app.app && !app.app.includes(".") ? app.app : fallback;
+}
+
+const icons = new Map<string, Promise<string | null>>();
+function nativeIcon(exe: string) {
+  const existing = icons.get(exe);
+  if (existing) return existing;
+  if (icons.size >= 128) icons.clear();
+  const lookup = api.icon(exe).catch(() => null);
+  icons.set(exe, lookup);
+  return lookup;
+}
+
+export function SourceIcon({ app, lang, size = 14 }: { app: SourceApp; lang: Lang; size?: number }) {
+  const names = exeNames(app).join("|");
+  const [image, setImage] = useState<{ names: string; png: string }>();
+  useEffect(() => {
+    if (!native || !names) return;
+    let active = true;
+    async function load() {
+      for (const exe of names.split("|")) {
+        const png = await nativeIcon(exe);
+        if (!active) return;
+        if (png) {
+          setImage({ names, png });
+          return;
+        }
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [names]);
+  const label = sourceLabel(app, lang);
+  const Glyph = sourceInfo(app.source, lang).glyph;
+  return <span className="source-icon" title={label} aria-label={label} role="img">
+    {image?.names === names ? <img alt="" src={image.png} width={size} height={size} /> : <Glyph size={size} aria-hidden />}
+  </span>;
+}
+
+export function SourceIcons({ item, lang }: { item: TimelineItem; lang: Lang }) {
+  const apps = (item.apps ?? []).filter(app => app.app);
+  const withApp = new Set(apps.map(app => app.source));
+  const candidates = [...apps, ...item.sources.filter(source => !withApp.has(source)).map(source => ({ source }))];
+  const seen = new Set<string>();
+  const unique = candidates.flatMap(app => {
+    const key = exeNames(app)[0] ?? app.source;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ key, app }];
+  });
+  return <span className="source-icons" title={unique.map(({ app }) => sourceLabel(app, lang)).join(lang === "zh" ? "、" : ", ")}>
+    {unique.slice(0, 3).map(({ key, app }) => <SourceIcon key={key} app={app} lang={lang} />)}
+  </span>;
+}
