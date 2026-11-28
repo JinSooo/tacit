@@ -1,0 +1,3 @@
+{
+  "plugins": { "updater": { "dangerousInsecureTransportProtocol": true } }
+}
