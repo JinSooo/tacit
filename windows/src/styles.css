@@ -304,3 +304,33 @@ textarea { width: 100%; resize: vertical; }
 .calendar-grid button[aria-pressed="true"] span { color: var(--on-accent); background: var(--accent); }
 .calendar-grid i { width: 4px; height: 4px; border-radius: 50%; }
 .calendar-grid i[data-active="true"] { background: var(--accent); }
+
+.activity-records {
+  position: relative;
+  margin-left: calc(var(--time-column) + var(--axis-gutter));
+  padding-bottom: 16px;
+  animation: day-change var(--standard) ease-out;
+}
+.record-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 12px;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-left: -8px;
+  width: calc(100% + 8px);
+  text-align: left;
+}
+.record-row:hover { background: var(--fill); }
+.record-caption { display: grid; overflow-wrap: anywhere; }
+.record-caption strong { font-weight: 550; }
+.record-caption .muted { font-size: var(--caption); }
+.record-caret { margin-top: 4px; color: var(--muted); transition: rotate var(--quick); }
+[aria-expanded="true"] > .record-caret { rotate: 180deg; }
+.record-text { padding-bottom: 12px; }
+.record-actions { display: flex; gap: 8px; }
+.raw-body { color: var(--reading); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; margin: 8px 0; }
+.raw-body.clipped { max-height: calc(40 * 1.5em); overflow: hidden; }
+.background-records { margin: 4px 0; }
+.activity-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 8px; }
+.delete-activity { margin-inline-start: auto; }
