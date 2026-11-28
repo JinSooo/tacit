@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentState, BackendStatus, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, ServiceStatus, Tier, TimelineSettings, UpdateCheck } from "./settingsTypes";
+import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -45,6 +47,31 @@ export const api = {
   source: (source: Source, enabled: boolean) => command<StatusSnapshot>("set_source_enabled", { source, enabled }),
   sync: () => command<void>("sync_plugins_now"),
   logs: () => command<void>("open_logs_folder"),
+  localSettings: () => command<LocalSettings>("settings_local"),
+  setLanguage: (language: LanguagePreference) => command<void>("settings_language", { language }),
+  autostart: () => command<boolean>("plugin:autostart|is_enabled"),
+  setAutostart: (enabled: boolean) => command<void>(enabled ? "plugin:autostart|enable" : "plugin:autostart|disable"),
+  checkUpdate: () => command<UpdateCheck>("check_update"),
+  runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
+  syncAll: () => command<StatusSnapshot>("settings_sync_all"),
+  importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
+  diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
+  exportKeys: () => command<string>("settings_export_keys"),
+  openStatus: () => command<void>("settings_open_status"),
+  serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
+  models: () => hubRequest<ModelSettings>("/v1/settings/models"),
+  saveModels: (tiers: ModelTiers) => hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers } }),
+  testModel: (tier: Tier, config: ModelConfig, language: Lang) => command<ModelTest>("settings_test_model", { body: { tier, config }, language }),
+  saveKey: (provider: KeyProvider, key: string) => hubRequest(entry("/v1/settings/keys", provider), { method: "PUT", body: { key } }),
+  deleteKey: (provider: KeyProvider) => hubRequest(entry("/v1/settings/keys", provider), { method: "DELETE" }),
+  generalSettings: () => hubRequest<GeneralSettings>("/v1/settings/general"),
+  saveGeneral: (body: Partial<TimelineSettings & { language: Lang }>) => hubRequest<GeneralSettings>("/v1/settings/general", { method: "PUT", body }),
+  agentSettings: () => hubRequest<AgentSettings>("/v1/settings/agents"),
+  setAgent: (id: string, connected: boolean) => hubRequest<Pick<AgentSettings, "tools"> & { note?: string }>(
+    entry("/v1/settings/agents", id), { method: "PUT", body: { connected } },
+  ),
+  requestSummary: (body: { kind: "round" } | { kind: "backfill"; from: string; to: string }) =>
+    hubRequest<DistillRequest>("/v1/distill/requests", { method: "POST", body }),
   icon: (exe: string) => command<string | null>("app_icon", { exe }),
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
   projectContext: async (id: string) => (

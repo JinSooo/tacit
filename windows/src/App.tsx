@@ -11,31 +11,59 @@ import { TaskPage } from "./TaskPage";
 import { Timeline } from "./Timeline";
 import { toDayKey } from "./dates";
 import { useResource } from "./useResource";
+import type { LanguagePreference } from "./settingsTypes";
 import { words } from "./words";
+
+const mockScenario = !native ? new URLSearchParams(location.search).get("mock") : null;
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<StatusSnapshot>();
   const status = useResource("status", api.status, 5_000);
-  const [route, go] = useState<Route>({ page: "timeline" });
+  const [route, go] = useState<Route>({ page: mockScenario?.startsWith("settings") ? "settings" : "timeline" });
   const [day, setDay] = useState(toDayKey);
   const [focus, setFocus] = useState<TimelineFocus>();
   const [searchQuery, setSearchQuery] = useState("");
   const [taskOrigin, setTaskOrigin] = useState<Route>({ page: "timeline" });
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
-  const [detailed, setDetailed] = usePreference("tacit.detailedTimeline", false);
+  const [storedDetailed, setStoredDetailed] = usePreference("tacit.detailedTimeline", false);
+  const [initialDetailed, setInitialDetailed] = useState(mockScenario === "detailed" || mockScenario === "detailed-multiple-devices");
+  const detailed = initialDetailed || storedDetailed;
+  function setDetailed(next: boolean) {
+    setInitialDetailed(false);
+    setStoredDetailed(next);
+  }
   const [projectRevision, setProjectRevision] = useState(0);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [projectToRemove, setProjectToRemove] = useState<Project>();
   const [isRemoving, setIsRemoving] = useState(false);
   const [error, setError] = useState(false);
   const [removeError, setRemoveError] = useState(false);
-  const lang = detectLang(snapshot?.lang);
+  const local = useResource("local-settings", api.localSettings);
+  const [language, setLanguage] = useState<LanguagePreference>();
+  const preference = language ?? local.data?.language ?? "auto";
+  const lang = preference === "auto" ? detectLang(snapshot?.lang) : preference;
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
   const projects = useResource("projects:" + projectRevision, api.projects, 15_000, hubReady).data ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const project = route.page === "project" ? visibleProjects.find(project => project.id === route.id) : undefined;
+
+  useEffect(() => {
+    if (!native || !hubReady || !local.data) return;
+    let active = true;
+    let retry: number | undefined;
+    function apply() {
+      void api.saveGeneral({ language: lang }).catch(() => {
+        if (active) retry = window.setTimeout(apply, 5_000);
+      });
+    }
+    apply();
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+    };
+  }, [lang, hubReady, local.data]);
 
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : (navigator.language.startsWith("en") ? navigator.language : "en");
@@ -125,7 +153,10 @@ export default function App() {
         lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
       {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
         query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} />}
-      {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} update={setSnapshot} />}
+      {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
+        setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
+        initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
+          : mockScenario === "settings-offline" ? "background" : "general"} />}
       {route.page === "project" && project && <ProjectPage key={project.id} project={project} lang={lang}
         collapsed={collapsed} remove={confirmRemove} openTask={openTask} />}
       {route.page === "task" && <TaskPage key={route.id} id={route.id} lang={lang} back={() => go(taskOrigin)} />}

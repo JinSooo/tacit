@@ -1,177 +1,195 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { CaretRight } from "@phosphor-icons/react";
+import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
 import { api } from "./api";
-import type { ScreenRun, Source, SourceRun, StatusSnapshot } from "./backendTypes";
-import { formatTime, stringsFor, type Lang, type Strings } from "./i18n";
+import type { Source, StatusSnapshot } from "./backendTypes";
+import { DelayedMessage } from "./DelayedMessage";
+import { stringsFor, type Lang } from "./i18n";
+import { dateTime, CopyButton, Row, Section, SettingsError, Switch } from "./SettingsControls";
+import { SettingsMaintenance } from "./SettingsMaintenance";
+import { SettingsModels } from "./SettingsModels";
+import type { LanguagePreference, LocalSettings, UpdateCheck } from "./settingsTypes";
+import { settingsWords } from "./settingsWords";
+import { useResource } from "./useResource";
 
-function pluginResultText(
-  enabled: boolean,
-  status: SourceRun,
-  t: Strings,
-  lang: Lang,
-): { text: string; attention: boolean } {
-  if (status.running) {
-    return { text: t.syncing, attention: false };
-  }
-  if (!enabled) {
-    return { text: t.disabled, attention: false };
-  }
-  if (status.error) {
-    const time = formatTime(status.lastRunAt, lang);
-    return {
-      text: time ? `${time}${lang === "zh" ? "，" : ", "}${status.error}` : status.error,
-      attention: true,
-    };
-  }
-  if (!status.lastRunAt) {
-    return { text: t.notRunYet, attention: false };
-  }
-  const time = formatTime(status.lastRunAt, lang);
-  const sep = lang === "zh" ? "，" : ", ";
-  const warning = status.warning;
-  if (warning) {
-    return { text: `${time}${sep}${warning}`, attention: true };
-  }
-  const accepted = status.accepted ?? 0;
-  const detail = accepted > 0 ? t.addedRecords(accepted) : t.noNewRecords;
-  return { text: `${time}${sep}${detail}`, attention: false };
-}
+type Panel = "general" | "sources" | "models" | "agents" | "privacy" | "maintenance" | "background";
+const panels: Panel[] = ["general", "sources", "models", "agents", "privacy", "maintenance", "background"];
+type Run = (operation: () => Promise<void>) => Promise<void>;
 
-function screenResultText(
-  enabled: boolean,
-  paused: boolean,
-  status: ScreenRun,
-  t: Strings,
-  lang: Lang,
-): { text: string; attention: boolean } {
-  if (!enabled) {
-    return { text: t.disabled, attention: false };
-  }
-  if (paused) {
-    return { text: t.paused, attention: false };
-  }
-  if (status.lastError) {
-    const unable = lang === "zh" ? "记录暂未发送" : "Couldn’t send records";
-    const pending = status.outboxFiles > 0 ? t.pendingOutbox(status.outboxFiles) : "";
-    return { text: pending ? unable + (lang === "zh" ? "，" : ", ") + pending : unable, attention: true };
-  }
-  if (status.outboxFiles > 0) {
-    return { text: t.pendingOutbox(status.outboxFiles), attention: false };
-  }
-  if (status.lastRunAt && status.acceptedTotal > 0) {
-    return {
-      text: t.screenUploaded(formatTime(status.lastRunAt, lang), status.acceptedTotal),
-      attention: false,
-    };
-  }
-  return { text: t.recording, attention: false };
-}
-
-interface SourceRowProps {
-  title: string;
-  detail: string;
-  attention: boolean;
-  checked: boolean;
-  onToggle: () => void;
-}
-
-function SourceRow({ title, detail, attention, checked, onToggle }: SourceRowProps) {
-  return (
-    <div className="row">
-      <div className="row-text">
-        <div className="row-title">{title}</div>
-        <div className={attention ? "row-sub attention" : "row-sub"}>{detail}</div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={title}
-        className="switch"
-        onClick={onToggle}
-      >
-        <span className="switch-thumb" />
-      </button>
-    </div>
-  );
-}
-
-export function SettingsPage({ snapshot, lang, update }: {
-  snapshot?: StatusSnapshot; lang: Lang; update: (snapshot: StatusSnapshot) => void;
+export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel }: {
+  snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
+  setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
+  initialPanel: Panel;
 }) {
-  const t = stringsFor(lang);
+  const t = settingsWords(lang);
+  const [panel, setPanel] = useState(initialPanel);
+  const ready = snapshot?.hub.state === "running";
+  return <div className="settings-page">
+    <h1>{t.title}</h1>
+    <nav className="settings-nav" aria-label={t.title}>
+      {panels.map(key => <button type="button" key={key} aria-current={panel === key ? "page" : undefined} onClick={() => setPanel(key)}>{t[key]}</button>)}
+    </nav>
+    <div key={panel}>
+      {panel === "general" && <General lang={lang} local={local} preference={preference} setPreference={setPreference} />}
+      {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
+      {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
+      {panel === "agents" && <Agents lang={lang} ready={ready} />}
+      {panel === "privacy" && <Actions lang={lang}>{(run, busy) => <Section>
+        <Row title={t.pause}><Switch label={t.pause} checked={snapshot?.paused ?? false} disabled={busy || !snapshot}
+          change={() => void run(async () => update(await api.pause()))} /></Row>
+      </Section>}</Actions>}
+      {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} />}
+      {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} />}
+    </div>
+  </div>;
+}
+
+function Actions({ lang, children }: { lang: Lang; children: (run: Run, busy: boolean) => ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  async function run(operation: () => Promise<StatusSnapshot | void>) {
+  async function run(operation: () => Promise<void>) {
     setBusy(true);
     setError(false);
-    try {
-      const result = await operation();
-      if (result) update(result);
-    } catch {
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
+    try { await operation(); }
+    catch { setError(true); }
+    finally { setBusy(false); }
   }
-  const toggleSource = (source: Source, enabled: boolean) => run(() => api.source(source, enabled));
-  const hubLine = snapshot?.hub.state === "failed" ? snapshot.hub.message
-    : snapshot?.hub.state === "running" ? t.running : t.starting;
+  return <>{children(run, busy)}{error && <SettingsError lang={lang} />}</>;
+}
 
-  const agentDetail = snapshot
-    ? pluginResultText(snapshot.settings.agentSessions, snapshot.agentSessions, t, lang)
-    : { text: t.notRunYet, attention: false };
-  const browserDetail = snapshot
-    ? pluginResultText(snapshot.settings.browser, snapshot.browser, t, lang)
-    : { text: t.notRunYet, attention: false };
-  const screenDetail = snapshot
-    ? screenResultText(snapshot.settings.screen, snapshot.paused, snapshot.screen, t, lang)
-    : { text: t.recording, attention: false };
+function General({ lang, local, preference, setPreference }: {
+  lang: Lang; local?: LocalSettings; preference: LanguagePreference;
+  setPreference: (preference: LanguagePreference) => Promise<void>;
+}) {
+  const t = settingsWords(lang);
+  const autostart = useResource("autostart", api.autostart);
+  const [enabled, setEnabled] = useState<boolean>();
+  const [checking, setChecking] = useState(false);
+  const probe = useResource("updater", api.checkUpdate);
+  const [result, setResult] = useState<UpdateCheck>();
+  const updater = result ?? probe.data;
+  const updateMessage = result?.status === "available" ? t.l("可以更新到 ", "Update available: ") + (result.version ?? "")
+    : result?.status === "current" ? t.currentUpdate : result?.status === "unreachable" ? t.noUpdateConnection : undefined;
+  const launchesOnLogin = enabled ?? autostart.data;
+  return <Actions lang={lang}>{(run, busy) => <Section>
+    <Row title={t.language}><select aria-label={t.language} value={preference} disabled={busy || !local}
+      onChange={event => void run(() => setPreference(event.target.value as LanguagePreference))}>
+      <option value="auto">{t.systemLanguage}</option><option value="zh">中文</option><option value="en">English</option>
+    </select></Row>
+    <Row title={t.autoStart} detail={autostart.error ? t.failed : undefined}>
+      <Switch label={t.autoStart} checked={launchesOnLogin ?? false} disabled={busy || launchesOnLogin === undefined}
+        change={() => void run(async () => { await api.setAutostart(!launchesOnLogin); setEnabled(!launchesOnLogin); })} />
+    </Row>
+    <Row title={t.version} detail={updateMessage ? <span role="status">{updateMessage}</span> : undefined}>
+      {local?.version && <span className="mono-numbers">{local.version}</span>}
+      {updater && updater.status !== "not_configured" && <button type="button" className="text-button" disabled={checking} onClick={async () => {
+        setChecking(true);
+        try { setResult(await api.checkUpdate()); }
+        catch { setResult({ status: "unreachable" }); }
+        finally { setChecking(false); }
+      }}>{checking ? t.working : t.checkUpdate}</button>}
+    </Row>
+  </Section>}</Actions>;
+}
 
-  return (
-    <div className="settings-page">
-      <h1>{lang === "zh" ? "设置" : "Settings"}</h1>
-      <section className="section">
-        <h2 className="section-label">{t.backgroundService}</h2>
-        <div className="card">
-          <div className={snapshot?.hub.state === "failed" ? "row attention" : "row"}>{hubLine}</div>
-        </div>
-      </section>
-      {error && <p role="alert" className="attention">{lang === "zh" ? "操作未完成，请稍后重试。" : "Couldn’t finish. Try again later."}</p>}
-      <fieldset disabled={busy || !snapshot}>
-      <section className="section">
-        <h2 className="section-label">{t.sources}</h2>
-        <div className="card">
-          <SourceRow
-            title={t.aiSessions}
-            detail={agentDetail.text}
-            attention={agentDetail.attention}
-            checked={snapshot?.settings.agentSessions ?? true}
-            onToggle={() =>
-              toggleSource("agent-sessions", !(snapshot?.settings.agentSessions ?? true))
-            }
-          />
-          <SourceRow
-            title={t.browser}
-            detail={browserDetail.text}
-            attention={browserDetail.attention}
-            checked={snapshot?.settings.browser ?? true}
-            onToggle={() => toggleSource("browser", !(snapshot?.settings.browser ?? true))}
-          />
-          <SourceRow
-            title={t.screen}
-            detail={screenDetail.text}
-            attention={screenDetail.attention}
-            checked={snapshot?.settings.screen ?? true}
-            onToggle={() => toggleSource("screen", !(snapshot?.settings.screen ?? true))}
-          />
-        </div>
-        <div className="footer">
-          <button type="button" className="text-button" onClick={() => void run(api.sync)}>
-            {t.syncNow}
-          </button>
-        </div>
-      </section>
-      </fieldset>
-    </div>
-  );
+const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen" } as const;
+function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
+  const t = settingsWords(lang);
+  const s = stringsFor(lang);
+  const [source, choose] = useState<Source>("agent-sessions");
+  const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen };
+  function status(id: Source) {
+    if (!snapshot) return {};
+    const key = sourceKeys[id];
+    const enabled = snapshot.settings[key];
+    const run = snapshot[key];
+    const error = "lastError" in run ? run.lastError : "error" in run ? run.error : undefined;
+    const warning = "warning" in run ? run.warning : undefined;
+    const active = "running" in run && run.running;
+    const result = error || warning || ("accepted" in run && run.accepted != null
+      ? run.accepted ? s.addedRecords(run.accepted) : s.noNewRecords
+      : "acceptedTotal" in run && run.acceptedTotal ? t.l(`累计发送 ${run.acceptedTotal.toLocaleString()} 条`, `${run.acceptedTotal.toLocaleString()} sent in total`) : undefined);
+    const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : active ? s.syncing : result || (id === "screen" ? s.recording : s.notRunYet);
+    return { enabled, active, summary, result, error: enabled && Boolean(error || warning), time: dateTime(run.lastRunAt, lang) };
+  }
+  const selected = status(source);
+  return <Actions lang={lang}>{(run, busy) => <div className="settings-sources">
+    <div>{([ [t.conversations, ["agent-sessions"]], [t.desktopEvents, ["browser", "screen"]] ] as [string, Source[]][]).map(([title, ids]) =>
+      <Section title={title} key={title}>{ids.map(id => {
+        const current = status(id);
+        return <Row key={id} title={<button type="button" className="settings-source-link" aria-pressed={source === id} onClick={() => choose(id)}>
+          {titles[id]}<CaretRight size={12} aria-hidden="true" />
+        </button>} detail={<span className={current.error ? "attention" : undefined}>{current.summary}</span>}>
+          <Switch label={titles[id]} checked={current.enabled ?? false} disabled={busy || !snapshot}
+            change={() => void run(async () => update(await api.source(id, !current.enabled)))} />
+        </Row>;
+      })}</Section>)}</div>
+    <Section title={titles[source]}>
+      <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
+        <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused}
+          onClick={() => void run(async () => update(await api.runSource(source)))}>{selected.active || busy ? s.syncing : t.run}</button>
+      </Row>
+      {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
+      {source === "agent-sessions" && <Row title={t.supportedTools} detail={AGENT_SESSIONS.map(tool => tool.label).join(lang === "zh" ? "、" : ", ")} />}
+    </Section>
+  </div>}</Actions>;
+}
+
+function Agents({ lang, ready }: { lang: Lang; ready: boolean }) {
+  const t = settingsWords(lang);
+  const [revision, refresh] = useState(0);
+  const { data, error } = useResource("agent-settings", api.agentSettings, 15_000, ready, revision);
+  const [changed, setChanged] = useState<Awaited<ReturnType<typeof api.setAgent>>["tools"]>();
+  const tools = (changed ?? data?.tools ?? []).filter(tool => ["claude-code", "codex", "claude-desktop"].includes(tool.id));
+  const [undo, setUndo] = useState<{ id: string; connected: boolean }>();
+  if (!ready || !data) return !ready ? <p className="settings-message attention">{t.unavailable}</p> : error ? <SettingsError lang={lang} /> : <DelayedMessage text={t.loading} />;
+  return <Actions lang={lang}>{(run, busy) => <>
+    <Section footer={undo && <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
+      setChanged((await api.setAgent(undo.id, undo.connected)).tools);
+      setUndo(undefined);
+      refresh(n => n + 1);
+    })}>{t.undo}</button>}>
+      {tools.map(tool => <Row key={tool.id} title={tool.label} detail={!tool.installed && !tool.connected ? t.l("这台电脑上没找到", "Not found on this computer") : undefined}>
+        <button type="button" className="text-button" disabled={busy || (!tool.connected && !tool.installed)}
+          onClick={() => void run(async () => {
+            const result = await api.setAgent(tool.id, !tool.connected);
+            setChanged(result.tools);
+            setUndo({ id: tool.id, connected: tool.connected });
+            refresh(n => n + 1);
+          })}>{tool.connected ? t.l("断开", "Disconnect") : t.l("连接", "Connect")}</button>
+      </Row>)}
+    </Section>
+    <Section title={t.l("其他 AI 工具", "Other AI tools")}>
+      <Row title={t.l("MCP 配置", "MCP configuration")}><CopyButton lang={lang} value={JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2)} /></Row>
+      <pre className="settings-code">{JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2)}</pre>
+    </Section>
+  </>}</Actions>;
+}
+
+function Background({ lang, snapshot, local }: { lang: Lang; snapshot?: StatusSnapshot; local?: LocalSettings }) {
+  const t = settingsWords(lang);
+  const s = stringsFor(lang);
+  const ready = snapshot?.hub.state === "running";
+  const { data, error } = useResource("background", api.serviceStatus, 15_000, ready);
+  const failed = snapshot?.hub.state === "failed";
+  const port = data?.listen?.port ?? local?.port;
+  return <Actions lang={lang}>{(run, busy) => <Section>
+    <Row title={t.background} detail={failed ? <span className="attention">{snapshot.hub.state === "failed" && snapshot.hub.message}</span> : ready ? undefined : s.starting}>
+      {ready && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openStatus)}>{t.l("打开网页版", "Open web view")}</button>}
+      {failed && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.logs)}>{t.openLogs}</button>}
+    </Row>
+    <Row title={t.l("地址", "Address")}><code>{data?.listen?.host ?? "127.0.0.1"}</code></Row>
+    {port && <Row title={t.l("端口", "Port")}><code>{port}</code></Row>}
+    {ready && <Row title={t.l("详细状态", "Details")} detail={error ? t.unavailable : undefined}>
+      {data && <dl className="settings-status">
+        {data.hub?.started_at && <><dt>{t.l("启动时间", "Started")}</dt><dd>{dateTime(data.hub.started_at, lang)}</dd></>}
+        {!!data.records?.total && <><dt>{t.l("已保存记录", "Saved records")}</dt><dd>{data.records.total.toLocaleString()}</dd></>}
+        {!!data.database?.bytes && <><dt>{t.l("记录库大小", "Database size")}</dt><dd>{(data.database.bytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB</dd></>}
+        {data.llm_today && (data.llm_today.used_tokens > 0 || data.llm_today.token_limit !== null) && <>
+          <dt>{t.l("今日模型用量", "Model usage today")}</dt>
+          <dd>{data.llm_today.used_tokens.toLocaleString()}{data.llm_today.token_limit !== null ? " / " + data.llm_today.token_limit.toLocaleString() : ""} tokens</dd>
+        </>}
+      </dl>}
+    </Row>}
+  </Section>}</Actions>;
 }
