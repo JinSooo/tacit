@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn as nodeSpawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHandler } from "../src/server.ts";
 import { resolvePort, writeHubPort } from "../src/hub-json.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "../src/general-settings.ts";
@@ -42,7 +42,8 @@ const tier = (provider: string, model = "synthetic-model", extra = {}) => ({ pro
 
 test("Desktop 设置接口连接、断开、重启提示及鉴权；无需编程 CLI", async () => {
   const home = join(ctx.dir, "desktop-home");
-  const agents = { home, repo: "/tmp/合成仓库", bun: "/tmp/bun", which: () => null, appExists: () => false };
+  const variables = process.platform === "win32" ? { APPDATA: join(home, "AppData", "Roaming") } : undefined;
+  const agents = { home, repo: "/tmp/合成仓库", bun: "/tmp/bun", which: () => null, appExists: () => false, ...(variables ? { variables } : {}) };
   const h = handler({ agents });
   const path = "/v1/settings/agents/claude-desktop";
   expect((await call(h, "PUT", path, { connected: true }, false)).status).toBe(401);
@@ -60,24 +61,40 @@ test("Desktop 设置接口连接、断开、重启提示及鉴权；无需编程
 
 test("设置接口只列自带工具，通用 MCP 配置与自动连接使用同一本机路径", async () => {
   const home = join(ctx.dir, "ai-tools-home");
-  const h = handler({ agents: { home, bun: "/synthetic/bun", repo: "/synthetic/Tacit", which: command => `/synthetic/${command}`, appExists: () => false } });
+  const appData = join(home, "AppData", "Roaming");
+  const agents = {
+    home, bun: "/synthetic/bun", repo: "/synthetic/Tacit", which: (command: string) => `/synthetic/${command}`,
+    appExists: () => process.platform === "win32",
+    ...(process.platform === "win32" ? { variables: { APPDATA: appData } } : {}),
+  };
+  const h = handler({ agents });
   const path = "/v1/settings/agents";
   const status = await call(h, "GET", path);
   expect(status.status).toBe(200);
   expect(status.body.tools.map((tool: { id: string }) => tool.id)).toEqual(["claude-code", "codex", "claude-desktop", "antigravity"]);
   expect(status.body.other_mcp).toEqual({
-    command: "/synthetic/bun", args: ["/synthetic/Tacit/hub/src/cli.ts", "mcp", "--tool", "mcp"],
+    command: resolve("/synthetic/bun"), args: [join(resolve("/synthetic/Tacit"), "hub/src/cli.ts"), "mcp", "--tool", "mcp"],
   });
   for (const id of ["cursor", "gemini-cli", "opencode", "qwen-code", "droid", "copilot-cli", "codebuddy", "workbuddy", "kimi-cli"]) for (const connected of [true, false]) {
     expect((await call(h, "PUT", `${path}/${id}`, { connected })).status).toBe(400);
   }
   expect(existsSync(home)).toBe(false);
-  const connected = await call(h, "PUT", `${path}/antigravity`, { connected: true });
-  expect(connected.status).toBe(200);
-  expect(connected.body.tools.find((tool: any) => tool.id === "antigravity")).toMatchObject({ connected: true, partial: false });
-  const config = JSON.parse(readFileSync(join(home, ".gemini/config/mcp_config.json"), "utf8")).mcpServers.tacit;
-  expect(status.body.other_mcp).toEqual({ command: config.command, args: [...config.args.slice(0, -1), "mcp"] });
-  expect(existsSync(join(home, ".gemini/settings.json"))).toBe(false);
+  if (process.platform === "win32") {
+    // Antigravity 在 Windows 上未确认配置路径，产品代码暂不提供自动连接；改用 Claude Desktop 验证同一本机路径。
+    expect((await call(h, "PUT", `${path}/antigravity`, { connected: true })).status).toBe(409);
+    const connected = await call(h, "PUT", `${path}/claude-desktop`, { connected: true });
+    expect(connected.status).toBe(200);
+    expect(connected.body.tools.find((tool: any) => tool.id === "claude-desktop")).toMatchObject({ connected: true, partial: false });
+    const config = JSON.parse(readFileSync(join(appData, "Claude", "claude_desktop_config.json"), "utf8")).mcpServers.tacit;
+    expect(status.body.other_mcp).toEqual({ command: config.command, args: [...config.args.slice(0, -1), "mcp"] });
+  } else {
+    const connected = await call(h, "PUT", `${path}/antigravity`, { connected: true });
+    expect(connected.status).toBe(200);
+    expect(connected.body.tools.find((tool: any) => tool.id === "antigravity")).toMatchObject({ connected: true, partial: false });
+    const config = JSON.parse(readFileSync(join(home, ".gemini/config/mcp_config.json"), "utf8")).mcpServers.tacit;
+    expect(status.body.other_mcp).toEqual({ command: config.command, args: [...config.args.slice(0, -1), "mcp"] });
+    expect(existsSync(join(home, ".gemini/settings.json"))).toBe(false);
+  }
 });
 
 test("端口优先级：RA_PORT > hub.json > 47823；hub.json 无效时报错，写入保留其他字段", () => {
