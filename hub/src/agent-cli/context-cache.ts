@@ -1,5 +1,6 @@
 import { createDecipheriv } from "node:crypto";
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeGitRemote, originArgs } from "../repo-identity.ts";
@@ -13,12 +14,13 @@ const filename = /^[0-9A-HJKMNP-TV-Z]{26}\.enc$/;
 function gitOutput(args: string[], signal: AbortSignal): Promise<string | null> {
   if (signal.aborted) return Promise.resolve(null);
   return new Promise(resolve => {
-    execFile("git", args, { encoding: "utf8", signal, timeout: 200, maxBuffer: 8192, killSignal: "SIGKILL" },
+    execFile("git", args, { encoding: "utf8", signal, timeout: 200, maxBuffer: 8192, killSignal: "SIGKILL", windowsHide: true },
       (error, stdout) => resolve(error ? null : stdout.trim()));
   });
 }
 
 export async function gitOrigin(cwd: string, signal: AbortSignal) {
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return null;
   const output = await gitOutput(originArgs(cwd), signal);
   return output && normalizeGitRemote(output) || null;
 }

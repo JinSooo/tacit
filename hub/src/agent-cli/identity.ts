@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readHubBinding, type RemoteHubBinding } from "../hub-binding.ts";
@@ -8,7 +8,7 @@ import { base32, base64url, identityFromRaw, object, suite } from "../devices/en
 import { DeviceClient } from "../devices/client.ts";
 import { createKeychainAsync, readKeychainAsync } from "../secrets/keychain.ts";
 import { openSecretStore, secretBackendOf, type SecretStore } from "../secrets/index.ts";
-import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
+import { isSafeWindowsChild, publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
 
 export const deviceAccount = "agent-device-key";
 export const contextAccount = "agent-context-cache-key";
@@ -56,12 +56,24 @@ export async function atomicWrite(path: string, value: string | Buffer, create =
 export function fileAgentSecrets(dir: string): AgentSecrets {
   return {
     async read(account, signal) {
+      const file = join(dir, account);
+      if (process.platform === "win32") {
+        const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+        if (!dirStat) return null;
+        if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new Error("Agent 密钥文件权限或格式无效");
+        const entry = lstatSync(file, { throwIfNoEntry: false });
+        if (!entry) return null;
+        if (entry.isSymbolicLink() || !entry.isFile() || !isSafeWindowsChild(dir, file)) {
+          throw new Error("Agent 密钥文件权限或格式无效");
+        }
+      }
       let fd: Awaited<ReturnType<typeof open>>;
-      try { fd = await open(join(dir, account), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+      try { fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
       catch (error) { if (missing(error)) return null; throw error; }
       try {
         const stat = await fd.stat();
-        if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.size > 65) throw new Error("Agent 密钥文件权限或格式无效");
+        const unsafeMode = process.platform !== "win32" && (stat.mode & 0o777) !== 0o600;
+        if (!stat.isFile() || unsafeMode || stat.size > 65) throw new Error("Agent 密钥文件权限或格式无效");
         return (await fd.readFile({ encoding: "utf8", signal })).trim();
       } finally { await fd.close(); }
     },

@@ -2,7 +2,7 @@ import { cliText } from "./agent-cli/locale.ts";
 import type { Lang } from "./i18n/language.ts";
 import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
@@ -92,7 +92,7 @@ const antigravityInstalled = (home: string, env: InstallEnvironment) =>
 
 const mcpEntry = (cli: string, bun: string, tool: string) => ({ command: bun, args: [cli, "mcp", "--tool", tool] });
 function agentRuntime(env: InstallEnvironment) {
-  const resolvePath = isWindows(env) ? win32.resolve : resolve;
+  const resolvePath = isWindows(env) ? win32.resolve : env.platform ? posix.resolve : resolve;
   const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
   return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts") };
 }
