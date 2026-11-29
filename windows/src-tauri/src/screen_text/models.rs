@@ -6,7 +6,10 @@
 //! conversations is enabled; if a download fails, waits at least 6 hours in this process before
 //! trying again.
 
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +20,8 @@ pub const FILES: [&str; 2] = [MODEL_FILE, DICT_FILE];
 
 /// Minimum wait in the same process after a failed download before trying again.
 pub const RETRY_COOLDOWN: Duration = Duration::from_secs(6 * 3600);
+const LOCK_RETRY: Duration = Duration::from_secs(30);
+const LOCK_FILE: &str = ".ocr-download.lock";
 
 pub fn ocr_models_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join(DIR_NAME)
@@ -53,12 +58,111 @@ pub fn failure_category(stderr: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-type Runner = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+type Runner = Arc<dyn Fn(&Mutex<State>) -> Result<(), String> + Send + Sync>;
+
+fn try_download_lock(model_dir: &Path) -> io::Result<Option<File>> {
+    std::fs::create_dir_all(model_dir)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // The exclusive share mode lives on the open file object, including an inherited
+        // handle. A collector crash therefore leaves the lock with Bun until Bun exits.
+        match options.share_mode(0).open(model_dir.join(LOCK_FILE)) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(32) => Ok(None), // ERROR_SHARING_VIOLATION
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let file = options.open(model_dir.join(LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+fn run_downloader(
+    state: &Mutex<State>,
+    data_dir: &Path,
+    bun_exe: &Path,
+    hub_cli: &Path,
+) -> Result<(), String> {
+    if !bun_exe.is_file() || !hub_cli.is_file() {
+        return Err("missing_install".into());
+    }
+    let lock = try_download_lock(&ocr_models_dir(data_dir))
+        .map_err(|_| "disk".to_string())?
+        .ok_or_else(|| "busy".to_string())?;
+    let mut command = Command::new(bun_exe);
+    command
+        .arg(hub_cli)
+        .arg("ocr-models")
+        .env("RA_DATA_DIR", data_dir)
+        // This command never reads stdin. Passing the lock handle lets Bun retain exclusivity
+        // even if the app crashes, and the OS releases it when the final handle closes.
+        .stdin(Stdio::from(lock))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut stderr = {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
+            return Ok(());
+        }
+        let mut child = command.spawn().map_err(|_| "missing_install".to_string())?;
+        drop(command);
+        let stderr = child.stderr.take().expect("piped download stderr");
+        state.child = Some(child);
+        stderr
+    };
+
+    // Drain stderr outside the lock so exit can kill the child even while this thread is reading.
+    let mut output = Vec::new();
+    let _ = stderr.read_to_end(&mut output);
+    loop {
+        {
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(child) = state.child.as_mut() else {
+                return Ok(()); // Shutdown already killed and reaped the child.
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    state.child = None;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(failure_category(&String::from_utf8_lossy(&output)))
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    state.child = None;
+                    return Err("unknown".to_string());
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
 
 #[derive(Default)]
 struct State {
     running: bool,
     verified: bool,
+    stopped: bool,
+    child: Option<Child>,
+    last_busy_at: Option<Instant>,
     last_failed_at: Option<Instant>,
     last_failure: Option<String>,
 }
@@ -73,28 +177,8 @@ pub struct OcrModelDownloader {
 impl OcrModelDownloader {
     pub fn new(data_dir: PathBuf, bun_exe: PathBuf, hub_cli: PathBuf) -> Self {
         let data_for_run = data_dir.clone();
-        let runner: Runner = Arc::new(move || {
-            if !bun_exe.is_file() || !hub_cli.is_file() {
-                return Err("missing_install".to_string());
-            }
-            let mut command = std::process::Command::new(&bun_exe);
-            command
-                .arg(&hub_cli)
-                .arg("ocr-models")
-                .env("RA_DATA_DIR", &data_for_run)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
-            match command.output() {
-                Ok(output) if output.status.success() => Ok(()),
-                Ok(output) => Err(failure_category(&String::from_utf8_lossy(&output.stderr))),
-                Err(_) => Err("missing_install".to_string()),
-            }
+        let runner: Runner = Arc::new(move |state| {
+            run_downloader(state, &data_for_run, &bun_exe, &hub_cli)
         });
         Self::with_runner(data_dir, RETRY_COOLDOWN, runner)
     }
@@ -120,6 +204,16 @@ impl OcrModelDownloader {
             .clone()
     }
 
+    /// Permanently stop new checks and reap the child on app exit.
+    pub fn shutdown(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
+        if let Some(mut child) = state.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     pub fn verified(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).verified
     }
@@ -138,13 +232,13 @@ impl OcrModelDownloader {
         let now = Instant::now();
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.running {
+            if state.running || state.stopped {
                 return false;
             }
             if repair || !self.ready() {
                 state.verified = false;
             }
-            if state.verified {
+            if state.verified || state.last_busy_at.is_some_and(|at| at.elapsed() < LOCK_RETRY) {
                 return false;
             }
             if state
@@ -161,14 +255,20 @@ impl OcrModelDownloader {
         let spawned = std::thread::Builder::new()
             .name("tacit-ocr-models".into())
             .spawn(move || {
-                let outcome = (runner)();
+                let outcome = (runner)(&state);
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.running = false;
+                if guard.stopped {
+                    return;
+                }
                 match outcome {
                     Ok(()) => {
                         guard.verified = true;
                         guard.last_failed_at = None;
                         guard.last_failure = None;
+                    }
+                    Err(category) if category == "busy" => {
+                        guard.last_busy_at = Some(Instant::now());
                     }
                     Err(category) => {
                         if std::env::var_os("TACIT_SCREEN_TEXT_TRACE").is_some() {
@@ -202,6 +302,39 @@ mod tests {
             assert!(Instant::now() < deadline, "download state did not settle");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn download_lock_is_exclusive_per_directory_and_reopens_after_release() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let first = try_download_lock(first_dir.path()).unwrap().unwrap();
+        assert!(try_download_lock(first_dir.path()).unwrap().is_none());
+        assert!(try_download_lock(other_dir.path()).unwrap().is_some());
+        drop(first);
+        assert!(try_download_lock(first_dir.path()).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_kills_download_and_releases_child_owned_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bun = dir.path().join("fake-bun");
+        let script = dir.path().join("cli.ts");
+        std::fs::write(&bun, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&script, "").unwrap();
+        let dl = OcrModelDownloader::new(dir.path().to_path_buf(), bun, script);
+        assert!(dl.ensure_background());
+        wait_until(|| dl.state.lock().unwrap().child.is_some());
+        let model_dir = ocr_models_dir(dir.path());
+        assert!(try_download_lock(&model_dir).unwrap().is_none());
+
+        dl.shutdown();
+        assert!(!dl.ensure_background());
+        assert!(try_download_lock(&model_dir).unwrap().is_some());
     }
 
     #[test]
@@ -241,7 +374,7 @@ mod tests {
         let dl = OcrModelDownloader::with_runner(
             dir.path().to_path_buf(),
             RETRY_COOLDOWN,
-            Arc::new(move || {
+            Arc::new(move |_| {
                 calls_ref.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }),
@@ -268,7 +401,7 @@ mod tests {
         let dl = OcrModelDownloader::with_runner(
             dir.path().to_path_buf(),
             Duration::from_millis(60),
-            Arc::new(move || {
+            Arc::new(move |_| {
                 let n = calls_ref.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     let _ = gate_rx.lock().unwrap().recv();
