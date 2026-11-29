@@ -5,8 +5,8 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { collect, type State } from "./main.ts";
-import { cleanUserText, injectionRules, injectedBlockRules } from "./filters.ts";
-import { framing } from "../../hub/src/agent-cli/context-language.ts";
+import { cleanUserText, injectionRules, injectedBlockRules } from "../../packages/record/session-text.ts";
+import { framing } from "../../packages/record/context-framing.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 
 const temporary: string[] = [];

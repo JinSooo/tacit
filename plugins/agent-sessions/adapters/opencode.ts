@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
-import { cleanUserText } from "../filters.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
 import type { DatabaseSessionAdapter } from "./types.ts";
 

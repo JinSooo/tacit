@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { cleanLegacyUserText } from "../filters.ts";
+import { cleanLegacyUserText } from "../../../packages/record/session-text.ts";
 import { ignored, parseMessage, unknown, type Json, type Parsed } from "../session-events.ts";
 import { walkJsonl, type SessionAdapter } from "./types.ts";
 

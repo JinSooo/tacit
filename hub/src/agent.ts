@@ -14,7 +14,7 @@ import { readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { SKELETON_SOURCES } from "./record-sources.ts";
-import { framing } from "./agent-cli/context-language.ts";
+import { framing } from "../../packages/record/context-framing.ts";
 import { summaryLength, type Lang } from "./i18n/index.ts";
 
 const QUERY_AUDIT_CHARS = 200;

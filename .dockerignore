@@ -17,7 +17,5 @@ hub/test
 *.test.ts
 *.dmg
 *.log
-plugins/**
-!plugins/agent-sessions
-!plugins/agent-sessions/filters.ts
+plugins
 schema/fixtures
