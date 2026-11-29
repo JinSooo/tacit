@@ -14,6 +14,30 @@ pub const REC_BASE_WIDTH: usize = 320;
 pub const REC_MAX_WIDTH: usize = 3200;
 pub const DEFAULT_CACHE_CAPACITY: usize = 256;
 
+#[derive(Debug, Clone)]
+pub struct RecognizedLine {
+    pub text: String,
+    pub pass1_text: String,
+    /// Union of the word bounds in OCR image pixels, in left/top/right/bottom order.
+    /// A recognizer result without usable word geometry can still be used as screen text.
+    pub bounds: Option<ScreenRect>,
+}
+
+/// Redact both versions before either can be passed to layout or record production.
+#[cfg(any(windows, test))]
+pub(crate) fn mask_ocr_frame<'a>(lines: impl Iterator<Item = &'a mut RecognizedLine>) {
+    use crate::redaction::{mask_private_key_text, read_has_private_key};
+    let lines: Vec<_> = lines.collect();
+    if read_has_private_key(lines.iter().flat_map(|line| {
+        [line.pass1_text.as_str(), line.text.as_str()]
+    })) {
+        for line in lines {
+            line.text = mask_private_key_text(&line.text);
+            line.pass1_text = mask_private_key_text(&line.pass1_text);
+        }
+    }
+}
+
 /// Any line containing at least one ASCII letter is routed to the PP-OCRv6_small recognition model
 /// when available. Unlike `is_latin_dominant_line`, this catches mixed Chinese-English lines as
 /// well as English lines where Windows `zh-Hans-CN` OCR misread `-` as `一` or `l` as `丨`.
@@ -509,6 +533,28 @@ impl LineRecCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masks_whole_frame_when_reread_damages_first_pass_pem_boundary() {
+        use crate::redaction::PRIVATE_KEY_PLACEHOLDER;
+
+        let mut lines = [
+            RecognizedLine {
+                text: "-----BEGIN PRIVATE KEY----".into(),
+                pass1_text: "-----BEGIN PRIVATE KEY-----".into(),
+                bounds: None,
+            },
+            RecognizedLine {
+                text: "SyntheticFixtureOnly01234".into(),
+                pass1_text: "SyntheticFixtureOnly01234".into(),
+                bounds: None,
+            },
+        ];
+        mask_ocr_frame(lines.iter_mut());
+        assert_eq!(lines[0].pass1_text, PRIVATE_KEY_PLACEHOLDER);
+        assert_eq!(lines[1].text, PRIVATE_KEY_PLACEHOLDER);
+        assert_eq!(lines[1].pass1_text, PRIVATE_KEY_PLACEHOLDER);
+    }
 
     #[test]
     fn routing_triggers_on_any_ascii_letter_and_skips_pure_chinese() {

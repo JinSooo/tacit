@@ -17,7 +17,8 @@ use super::logic::{
 use super::models::ocr_models_dir;
 use super::rec_logic::{choose_reread_path, LineRereadPath};
 use super::rec_onnx::{FrameRereadStats, OnnxLineRecognizer, OnnxLineResult};
-use crate::redaction::{mask_private_key_text, read_has_private_key};
+use super::rec_logic::mask_ocr_frame;
+pub use super::rec_logic::RecognizedLine;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -52,14 +53,6 @@ pub struct OcrOutcome {
     pub height: i32,
     pub backend: Backend,
     pub reread: FrameRereadStats,
-}
-
-#[derive(Debug, Clone)]
-pub struct RecognizedLine {
-    pub text: String,
-    /// Union of the word bounds in OCR image pixels, in left/top/right/bottom order.
-    /// A recognizer result without usable word geometry can still be used as screen text.
-    pub bounds: Option<ScreenRect>,
 }
 
 /// An in-memory capture of one window already sized for the recognizer.
@@ -295,7 +288,8 @@ impl OcrReader {
                     .collect();
                 assemble_ocr_words(&boxes)
             };
-            if let Some(mut clean) = assembled {
+            if let Some(pass1_text) = assembled {
+                let mut clean = pass1_text.clone();
                 let excluded = x0 <= x1 && skip((x0 + x1) / 2.0, (y0 + y1) / 2.0);
                 let bounds = (x0 < x1 && y0 < y1)
                     .then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32));
@@ -341,23 +335,17 @@ impl OcrReader {
                         }
                     }
                 }
-                out.push((RecognizedLine { text: clean, bounds }, excluded));
+                out.push((RecognizedLine { text: clean, pass1_text, bounds }, excluded));
             }
         }
         let reread = self.onnx.as_ref().map_or_else(FrameRereadStats::default, |lock| {
             lock.lock().unwrap_or_else(|e| e.into_inner()).finish_frame()
         });
-        // A boundary can be in a box excluded from the result; it still applies to this read.
-        let mask = read_has_private_key(out.iter().map(|(line, _)| line.text.as_str()));
+        // A boundary in an excluded box still applies to the whole read.
+        mask_ocr_frame(out.iter_mut().map(|(line, _)| line));
         let lines = out
             .into_iter()
-            .filter(|&(_, excluded)| !excluded)
-            .map(|(mut line, _)| {
-                if mask {
-                    line.text = mask_private_key_text(&line.text);
-                }
-                line
-            })
+            .filter_map(|(line, excluded)| (!excluded).then_some(line))
             .collect();
         Some((lines, reread))
     }
