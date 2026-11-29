@@ -1,9 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentState, BackendStatus, ConversationDetail, MicrophoneChoices, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
-import type { AgentSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, ServiceStatus, Tier, TimelineSettings, UpdateCheck } from "./settingsTypes";
+import type { AgentSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
+import { updateCheck, type RawUpdateCheck } from "./updateCheck";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -62,12 +63,7 @@ export const api = {
   setLanguage: (language: LanguagePreference) => command<void>("settings_language", { language }),
   autostart: () => command<boolean>("autostart_is_enabled"),
   setAutostart: (enabled: boolean) => command<void>("autostart_set", { enabled }),
-  checkUpdate: async (): Promise<UpdateCheck> => {
-    // A failed check (offline, update service down) rejects; the settings page reports it as unreachable.
-    const result = await command<{ configured: boolean; currentVersion: string; available: boolean; version: string | null }>("check_update");
-    if (!result.configured) return { status: "not_configured" };
-    return result.available && result.version ? { status: "available", version: result.version } : { status: "current" };
-  },
+  checkUpdate: () => updateCheck(() => command<RawUpdateCheck>("check_update")),
   microphones: () => command<MicrophoneChoices>("audio_microphones"),
   setMicrophone: (setting: string) => command<void>("audio_set_microphone", { setting }),
   openMicrophoneSettings: () => command<void>("audio_open_microphone_settings"),
