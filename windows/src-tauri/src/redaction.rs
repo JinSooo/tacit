@@ -3,7 +3,16 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use fancy_regex::{Captures, Regex};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::OnceLock;
+
+const PLACEHOLDER_PREFIX: &str = "[已脱敏:";
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScreenTextByte {
+    pub ocr: bool,
+    pub redaction_start: bool,
+}
 
 struct Patterns {
     auth_basic: Regex,
@@ -74,7 +83,12 @@ fn patterns() -> &'static Patterns {
     })
 }
 
-fn replace_with<F>(input: &str, regex: &Regex, mut transform: F) -> (String, u64)
+fn replace_with<F>(
+    input: &str,
+    regex: &Regex,
+    screen_bytes: &mut Option<Vec<ScreenTextByte>>,
+    mut transform: F,
+) -> (String, u64)
 where
     F: FnMut(&Captures<'_>, usize, usize) -> Option<String>,
 {
@@ -82,6 +96,7 @@ where
     let mut last = 0usize;
     let mut count = 0u64;
     let mut search_from = 0usize;
+    let mut updated_bytes = None;
 
     while search_from <= input.len() {
         let next = match regex.captures_from_pos(input, search_from) {
@@ -93,6 +108,32 @@ where
         let end = whole.end();
 
         if let Some(replacement) = transform(&next, start, end) {
+            if let Some(bytes) = screen_bytes.as_ref() {
+                let updated = updated_bytes.get_or_insert_with(|| Vec::with_capacity(input.len()));
+                updated.extend_from_slice(&bytes[last..start]);
+                // Every transform inserts one placeholder and may preserve a prefix and suffix
+                // of the matched text (for example the URL around a password).
+                let marker = replacement
+                    .rfind(PLACEHOLDER_PREFIX)
+                    .expect("redaction placeholder");
+                let marker_end =
+                    marker + replacement[marker..].find(']').expect("placeholder end") + 1;
+                let suffix = replacement.len() - marker_end;
+                updated.extend_from_slice(&bytes[start..start + marker]);
+                let ocr = bytes[start + marker..end - suffix]
+                    .iter()
+                    .any(|byte| byte.ocr);
+                let marker_start = updated.len();
+                updated.resize(
+                    marker_start + marker_end - marker,
+                    ScreenTextByte {
+                        ocr,
+                        redaction_start: false,
+                    },
+                );
+                updated[marker_start].redaction_start = true;
+                updated.extend_from_slice(&bytes[end - suffix..end]);
+            }
             output.push_str(&input[last..start]);
             output.push_str(&replacement);
             last = end;
@@ -112,6 +153,10 @@ where
     }
 
     output.push_str(&input[last..]);
+    if let Some(mut updated) = updated_bytes {
+        updated.extend_from_slice(&screen_bytes.as_ref().unwrap()[last..]);
+        *screen_bytes = Some(updated);
+    }
     (output, count)
 }
 
@@ -184,33 +229,62 @@ fn slice_char_window(text: &str, match_start_byte: usize, match_end_byte: usize)
 
 /// Redact secrets in a string, matching `hub/src/redact.ts` and `schema/fixtures/redaction.json`.
 pub fn redact_string(input: &str) -> (String, u64) {
+    redact_with_screen_bytes(input, &mut None)
+}
+
+/// Redact the whole screen body and carry the source of each byte through the replacements so
+/// that the caller can split it into records with independent capture and redaction metadata.
+pub(crate) fn redact_screen_text(
+    input: &str,
+    ocr_ranges: Vec<Range<usize>>,
+) -> (String, Vec<ScreenTextByte>) {
+    let mut bytes = vec![ScreenTextByte::default(); input.len()];
+    for range in ocr_ranges {
+        for byte in &mut bytes[range] {
+            byte.ocr = true;
+        }
+    }
+    let mut screen_bytes = Some(bytes);
+    let (text, _) = redact_with_screen_bytes(input, &mut screen_bytes);
+    (text, screen_bytes.unwrap())
+}
+
+fn redact_with_screen_bytes(
+    input: &str,
+    screen_bytes: &mut Option<Vec<ScreenTextByte>>,
+) -> (String, u64) {
+    if input.is_empty() {
+        return (String::new(), 0);
+    }
     let p = patterns();
     let mut count = 0u64;
 
-    let (mut text, c) = replace_with(input, &p.auth_basic, |caps, _, _| {
+    let (mut text, c) = replace_with(input, &p.auth_basic, screen_bytes, |caps, _, _| {
         Some(format!("{}[已脱敏:Basic]", caps.get(1)?.as_str()))
     });
     count += c;
 
     for (label, regex) in &p.simple {
-        let (next, c) = replace_with(&text, regex, |_, _, _| Some(format!("[已脱敏:{label}]")));
+        let (next, c) = replace_with(&text, regex, screen_bytes, |_, _, _| {
+            Some(format!("[已脱敏:{label}]"))
+        });
         text = next;
         count += c;
     }
 
-    let (next, c) = replace_with(&text, &p.map_key, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.map_key, screen_bytes, |caps, _, _| {
         Some(format!("{}[已脱敏:地图密钥]", caps.get(1)?.as_str()))
     });
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.bearer, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.bearer, screen_bytes, |caps, _, _| {
         Some(format!("{}[已脱敏:Bearer]", caps.get(1)?.as_str()))
     });
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.standalone_basic, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.standalone_basic, screen_bytes, |caps, _, _| {
         let value = caps.get(2)?.as_str();
         if value.len() % 4 != 0 {
             return None;
@@ -229,7 +303,7 @@ pub fn redact_string(input: &str) -> (String, u64) {
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.url_password, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.url_password, screen_bytes, |caps, _, _| {
         Some(format!(
             "{}[已脱敏:URL密码]{}",
             caps.get(1)?.as_str(),
@@ -239,7 +313,7 @@ pub fn redact_string(input: &str) -> (String, u64) {
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.url_creds, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.url_creds, screen_bytes, |caps, _, _| {
         Some(format!(
             "{}[已脱敏:URL凭据]{}",
             caps.get(1)?.as_str(),
@@ -249,7 +323,7 @@ pub fn redact_string(input: &str) -> (String, u64) {
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.assignment, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.assignment, screen_bytes, |caps, _, _| {
         let value = caps.get(3)?.as_str();
         if char_classes(value) >= 2 && shannon_entropy(value) >= 3.5 {
             let quote = caps.get(2)?.as_str();
@@ -266,13 +340,13 @@ pub fn redact_string(input: &str) -> (String, u64) {
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.account_pair, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.account_pair, screen_bytes, |caps, _, _| {
         Some(format!("{}[已脱敏:账号密码]", caps.get(1)?.as_str()))
     });
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.short_password, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.short_password, screen_bytes, |caps, _, _| {
         let value = caps.get(3)?.as_str();
         if char_classes(value) >= 2 || value.bytes().all(|b| b.is_ascii_digit()) {
             let quote = caps.get(2)?.as_str();
@@ -289,7 +363,7 @@ pub fn redact_string(input: &str) -> (String, u64) {
     text = next;
     count += c;
 
-    let (next, c) = replace_with(&text, &p.login_line, |caps, _, _| {
+    let (next, c) = replace_with(&text, &p.login_line, screen_bytes, |caps, _, _| {
         let value = caps.get(4)?.as_str();
         if char_classes(value) >= 3 {
             Some(format!(
@@ -306,7 +380,7 @@ pub fn redact_string(input: &str) -> (String, u64) {
     count += c;
 
     let snapshot = text.clone();
-    let (next, c) = replace_with(&text, &p.single_line, |caps, start, end| {
+    let (next, c) = replace_with(&text, &p.single_line, screen_bytes, |caps, start, end| {
         let value = caps.get(3)?.as_str();
         if !is_clipboard_password(value) {
             return None;
@@ -469,6 +543,16 @@ mod tests {
             let (text, count) = redact_string(&ex.input);
             assert_eq!(text, ex.text, "text mismatch for input: {:?}", ex.input);
             assert_eq!(count, ex.count, "count mismatch for input: {:?}", ex.input);
+            let (screen_text, bytes) = redact_screen_text(&ex.input, vec![0..ex.input.len()]);
+            assert_eq!(screen_text, ex.text);
+            assert_eq!(bytes.len(), screen_text.len());
+            assert!(bytes.iter().all(|byte| byte.ocr));
+            let mut starts = bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| byte.redaction_start);
+            assert_eq!(starts.clone().count() as u64, ex.count);
+            assert!(starts.all(|(index, _)| screen_text[index..].starts_with(PLACEHOLDER_PREFIX)));
         }
 
         for ex in &fixture.clipboard {

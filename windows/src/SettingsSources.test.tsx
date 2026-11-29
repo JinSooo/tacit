@@ -78,3 +78,15 @@ test("Screen text says what it needs: Active apps and windows first, or a Chines
   expect(row(view.container, "Screen text").textContent).not.toContain("English only");
   await view.unmount();
 });
+
+test("Screen text with another recognizer reports missing Chinese and opens language settings", async () => {
+  overrides = { language: "other" };
+  const view = await mount();
+  expect(row(view.container, "Screen text").textContent).toContain("No Chinese recognition");
+  await click(byText(view.container, "button", "Screen text"));
+  expect(view.container.textContent).toContain("To recognize Chinese, add Simplified Chinese in the system language settings.");
+  expect(view.container.textContent).not.toMatch(/only English|English only/i);
+  await click(byText(view.container, "button", "Open language settings"));
+  expect(calls.language).toBe(1);
+  await view.unmount();
+});

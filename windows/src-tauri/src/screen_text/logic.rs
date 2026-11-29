@@ -213,7 +213,7 @@ impl Backoff {
     pub fn slow_down(&mut self, key: &str, cost_ms: u64, factor: i64) {
         if let Some(e) = self.entries.get_mut(key) {
             let wanted = (cost_ms as i64).saturating_mul(factor);
-            e.interval_ms = e.interval_ms.max(wanted).min(MAX_SLOW_WAIT_MS);
+            e.interval_ms = e.interval_ms.max(wanted.min(MAX_SLOW_WAIT_MS));
         }
     }
 
@@ -333,7 +333,7 @@ pub fn clean_ocr_line(line: &str) -> Option<String> {
 pub enum OcrLanguage {
     /// Simplified Chinese (which also reads Latin text).
     Chinese,
-    /// Only English (or another Latin-script language): Chinese text would come out as noise.
+    /// An English recognizer, without Chinese support.
     English,
     /// Neither: the first installed recognizer.
     Other,
@@ -486,6 +486,21 @@ mod tests {
             Some(false),
             "screenshot text off: never allowed"
         );
+    }
+
+    #[test]
+    fn planner_lets_unchanged_screenshot_text_back_off_to_two_minutes() {
+        let mut planner = ReadPlanner::default();
+        let text = WindowText {
+            lines: vec!["Virtual garden schedule".into()],
+            ..WindowText::default()
+        };
+        for at in [0, 15_001, 45_002, 105_003] {
+            assert_eq!(planner.plan("w", at, true), Some(true));
+            planner.finished("w", true, &text, 500);
+        }
+        assert_eq!(planner.plan("w", 165_004, true), Some(false));
+        assert_eq!(planner.plan("w", 225_004, true), Some(true));
     }
 
     #[test]

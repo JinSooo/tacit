@@ -15,3 +15,14 @@ test("broken screen lines are joined into readable ones for screen records only"
   // The stored text is untouched, and records from other sources are shown as they are.
   expect(readingText({ source: "claude_code.session", body }, "en")).toBe(body);
 });
+
+test("English localizes stored speaker markers without rewriting captured screen or browser text", () => {
+  const body = "我：虚构花园计划的第一项是种下一棵苹果树。\n其他人：周日下午会带工具来帮忙。\n[我]把水壶放在门口，等大家来了再用。";
+  for (const source of ["windows.screen", "windows.browser", "manual"]) {
+    expect(readingText({ source, body }, "en")).toBe(body);
+  }
+  const translated = "Me：虚构花园计划的第一项是种下一棵苹果树。\nOthers：周日下午会带工具来帮忙。\n[Me]把水壶放在门口，等大家来了再用。";
+  for (const source of ["windows.audio", "codex.session"]) {
+    expect(readingText({ source, body }, "en")).toBe(translated);
+  }
+});
