@@ -86,7 +86,7 @@ if (mode === "limit") { console.log(JSON.stringify({type:"result", subtype:"succ
 if (mode === "exit" || mode === "echo") { console.error(mode === "echo" ? JSON.parse(stdin).prompt : "x".repeat(900)); process.exit(2); }
 const data = mode === "schema" ? {text:42} : mode === "legacy-day"
   ? {highlight:{activity:"a1",text:"已完成试排。"},items:[],omissions:[]} : {text:"hello"};
-const plain = mode === "brief" ? ${JSON.stringify(wrappedBrief)} : mode === "brief-long" ? "字".repeat(201) : null;
+const plain = mode === "brief" || mode === "brief-null" ? ${JSON.stringify(wrappedBrief)} : mode === "brief-long" ? "字".repeat(201) : null;
 if (args[0] === "exec") {
   const schemaFile = args[args.indexOf("--output-schema")+1];
   const opt = (k) => { const a = args.find(x => x.startsWith(k + "=")); return a && JSON.parse(a.slice(k.length + 1)); };
@@ -96,7 +96,8 @@ if (args[0] === "exec") {
   writeFileSync(args[args.indexOf("-o")+1], plain ?? (mode === "json" ? "not json" : JSON.stringify(data)));
   console.log(JSON.stringify({type:"turn.completed", usage:{input_tokens:12, output_tokens:3}}));
 } else console.log(mode === "json" ? "not json" : JSON.stringify({type:"result", subtype: mode === "envelope" ? "error_during_execution" : "success", is_error:false,
-  ...(plain === null ? { structured_output:data } : { result:plain }), usage:{input_tokens:12, output_tokens:3}}));
+  ...(plain === null ? { structured_output:data } : { result:plain }),
+  ...(mode === "brief-null" ? { structured_output:null } : {}), usage:{input_tokens:12, output_tokens:3}}));
 appendFileSync(log, JSON.stringify({event:"end", at:Date.now()})+"\\n");
 `);
   await chmod(script, 0o700);
@@ -325,6 +326,14 @@ test("CLI 环境：带上安装时记下的代理和 CODEX_HOME，不带中转�
     https_proxy: "http://127.0.0.1:1", TACIT_CLI_ENV: JSON.stringify({ https_proxy: "http://127.0.0.1:2", ALL_PROXY: "socks5://127.0.0.1:3", CODEX_HOME: "/c", OPENAI_API_KEY: "x" }) }, noSystemProxy);
   expect(env).toEqual({ HOME: "/h", PATH: "/p", https_proxy: "http://127.0.0.1:1", ALL_PROXY: "socks5://127.0.0.1:3", CODEX_HOME: "/c", NO_PROXY: noSystemProxy.NO_PROXY, CI: "1" });
   expect(cliEnv({ HOME: "/h", TACIT_CLI_ENV: "{" }, noSystemProxy)).toEqual({ HOME: "/h", NO_PROXY: noSystemProxy.NO_PROXY, CI: "1" });
+});
+
+test("Claude structured_output 为 null 时允许简介回退", async () => {
+  const f = await fixture("claude-cli", "brief-null");
+  const result = await f.llm.complete(briefRequest);
+  expect(result.ok && result.data).toEqual({ brief: briefSentence });
+  const strict = await f.llm.complete(request);
+  expect(!strict.ok && strict.error).toBe("schema_mismatch");
 });
 
 for (const provider of ["claude-cli", "codex-cli"]) {

@@ -16,7 +16,7 @@ export async function claudeCLI(ctx: BackendContext): Promise<unknown> {
     }
     throw new ModelError(classifyModelError(outer?.result, "cli_failed"));
   }
-  if (outer.structured_output === undefined) {
+  if (outer.structured_output === undefined || outer.structured_output === null) {
     if (!ctx.req.plainTextField || typeof outer.result !== "string") throw new ModelError("schema_mismatch");
     ctx.metrics.outputChars = Array.from(outer.result).length;
     return parseModelOutput(outer.result, ctx.req.plainTextField);
