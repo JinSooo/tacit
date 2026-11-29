@@ -9,8 +9,14 @@ import AudioStore
 final class FakeModels: Inference {
   var transcriptions = 0
   var text: ([Float]) -> String = { _ in "合成测试文字" }
-  func embedding(_ samples: [Float]) throws -> [Float] { [1] + Array(repeating: 0, count: 511) }
-  func transcribe(_ samples: [Float]) throws -> Recognition { transcriptions += 1; return Recognition(text: text(samples), confidence: 0.9) }
+  var vector: ([Float]) -> [Float] = { _ in [1] + Array(repeating: 0, count: 511) }
+  var afterTranscribe: () throws -> Void = {}
+  func embedding(_ samples: [Float]) throws -> [Float] { vector(samples) }
+  func transcribe(_ samples: [Float]) throws -> Recognition {
+    transcriptions += 1
+    try afterTranscribe()
+    return Recognition(text: text(samples), confidence: 0.9)
+  }
 }
 final class FakeHub: HubTransport {
   var voice = true
@@ -369,14 +375,19 @@ func clusterProbe() throws {
     let hub = FakeHub(), models = FakeModels()
     models.text = { $0[0] < 0.15 ? micText : system }
     let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { $0[0] == 1 ? micAudio : sysAudio }) { models }
-    #expect(try await worker.run() == 0)
-    let body = try #require(hub.records.first?["body"] as? String)
-    let micClock = "[\(WorkerLogic.clock(meta.t_start, seconds: true))]"
-    #expect(body.contains(micClock) == !hidden)
-    if !hidden { #expect(body.contains(question)) }
-    if !meetings.isEmpty { #expect(body.contains(system)) }
-    let url = try worker.cacheURL(meta)
-    var cache = try JSONDecoder().decode(SpeakerCache.self, from: store.readPrivateData(at: url))
+    if meetings.isEmpty {
+      // Legacy records could already have passed the old presence rule.
+      try meta.transition(to: .done, at: Date())
+      try store.updateMetadata(meta)
+    } else {
+      #expect(try await worker.run() == 0)
+      let body = try #require(hub.records.first?["body"] as? String)
+      let micClock = "[\(WorkerLogic.clock(meta.t_start, seconds: true))]"
+      #expect(body.contains(micClock) == !hidden)
+      if !hidden { #expect(body.contains(question)) }
+      #expect(body.contains(system))
+    }
+    var cache = try worker.clustered(meta)
     cache.version = 3
     try worker.save(cache, meta)
     #expect(try await worker.run() == 0)
@@ -495,4 +506,55 @@ func workerProcessesExpiredPendingAudioOnlyOnRemoteAndHonorsExplicitDeletion(mod
     #expect(hub.records.isEmpty)
     #expect(inference.transcriptions == 0)
   }
+}
+
+@Test(arguments: [false, true], [false, true])
+func workerRequiresSelfSpeechAfterEchoRemoval(meeting: Bool, matchingLoopbackVoiceprint: Bool) async throws {
+  let audio = [Float(0.1), 0.2, -0.1].map { [Float](repeating: $0, count: 48000) }
+  let (root, store, original) = try fixture(audio,
+    meetings: meeting ? ["us.zoom.xos"] : [], encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  let start = try #require(AudioPolicy.date(meta.t_start))
+  meta.segments[1] = AudioSegment(file: meta.segments[1].file, track: .sys,
+                                  start: start.addingTimeInterval(1), end: start.addingTimeInterval(4), dbfs: -20)
+  try store.writeMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { samples in
+    let sameVoice = samples[0] == 0.1 || (samples[0] == 0.2 && matchingLoopbackVoiceprint)
+    return (sameVoice ? [1, 0] : [0, 1]) + Array(repeating: 0, count: 510)
+  }
+  models.text = { $0[0] > 0 ? "明天下午三点开会" : "收到，我会带上测试材料" }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (meeting ? .done : .skipped))
+  if meeting {
+    #expect((hub.records.first?["body"] as? String)?.contains("测试材料") == true)
+  } else {
+    #expect(models.transcriptions > 0)
+    #expect(hub.records.isEmpty)
+    #expect(hub.paths.contains("/v1/audio/conversations/\(meta.id)/skipped"))
+  }
+}
+
+@Test(arguments: [false, true])
+func workerDiscardsTranscriptionWhenAudioWasDeleted(remove: Bool) async throws {
+  let audio = [Float](repeating: 0.1, count: 48000)
+  let (root, store, meta) = try fixture([audio], encode: { _ in Data([1]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = try store.directory(for: meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.afterTranscribe = {
+    if remove {
+      let deleted = try store.cleanup(now: Date(), retentionDays: 7, deleting: [meta.id])
+      #expect(deleted == [meta.id])
+    }
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in audio }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(models.transcriptions == 1)
+  #expect(FileManager.default.fileExists(atPath: directory.path) == !remove)
+  #expect(hub.records.count == (remove ? 0 : 1))
+  #expect(try await worker.run() == 0)
+  #expect(models.transcriptions == 1)
 }

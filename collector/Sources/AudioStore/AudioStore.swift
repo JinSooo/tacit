@@ -79,6 +79,11 @@ public final class AudioStore {
     try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try writePrivateData(try meta.encoded(), to: dir.appendingPathComponent("meta.json"))
   }
+  /// Update a closed conversation without recreating a directory removed during transcription.
+  public func updateMetadata(_ meta: AudioMetadata) throws {
+    let dir = try directory(for: meta)
+    try writePrivateData(try meta.encoded(), to: dir.appendingPathComponent("meta.json"))
+  }
   public func readMetadata(at directory: URL, readOnly: Bool = false) throws -> AudioMetadata {
     try rejectLink(directory); try rejectLink(directory.appendingPathComponent("meta.json"))
     let meta = try AudioMetadata.decode(readPrivateData(at: directory.appendingPathComponent("meta.json"), migrate: !readOnly))
