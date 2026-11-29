@@ -3,7 +3,7 @@ import { AgentReads } from "../agent.ts";
 import { conversationDetail } from "../conversations.ts";
 import { InputError, recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
-import { localDateString } from "../distill/requests.ts";
+import { localDateString, localDayStartAt } from "../local-date.ts";
 import { DistillStore, type Project, type Thread } from "../distill/store.ts";
 import { historySegments } from "../history.ts";
 import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-status.ts";
@@ -280,10 +280,9 @@ export class Projection {
       return { epoch: head.epoch, reset: true, changes: [], cursor: 0, more: true, server_time: this.serverTime() };
     }
     if (cursor === 0) {
-      const oldest = new Date(this.clock);
-      oldest.setDate(oldest.getDate() - window + 1);
+      const oldest = localDayStartAt(this.clock, 1 - window);
       this.sql.prepare("UPDATE devices SET projection_window_from=?,projection_window_until=? WHERE id=?")
-        .run(localDateString(+oldest), head.seq, device);
+        .run(localDateString(oldest), head.seq, device);
     }
     const state = this.sql.prepare<[string], { projection_window_from: string | null; projection_window_until: number | null }>(
       "SELECT projection_window_from,projection_window_until FROM devices WHERE id=?").get(device);

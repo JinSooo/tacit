@@ -1,5 +1,5 @@
 import { InputError } from "../db.ts";
-import { localDayStart } from "../distill/requests.ts";
+import { localDayStart } from "../local-date.ts";
 import { GENERAL_DEFAULTS } from "../general-settings.ts";
 import { KEY_PROVIDERS } from "../llm/config.ts";
 import { securityEventID } from "../security-audit.ts";

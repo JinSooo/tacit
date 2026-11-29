@@ -2,7 +2,8 @@ import { updateGeneral } from "../src/general-settings.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { DistillStore } from "../src/distill/store.ts";
-import { requestsSchema, DistillRequests, defaultBackfillRange, localDayStart } from "../src/distill/requests.ts";
+import { requestsSchema, DistillRequests, defaultBackfillRange } from "../src/distill/requests.ts";
+import { localDayStart } from "../src/local-date.ts";
 import { backfillRange, distillTick, sliceStep, tickSafely, type LLM, type LoopState } from "../src/distill/run.ts";
 import { HubDB } from "../src/db.ts";
 import { createHandler } from "../src/server.ts";
@@ -152,6 +153,21 @@ test("CLI distill --slice-only --backfill --from --to 按范围切片，参数�
   expect(run("--slice-only", "--backfill", "--from", "2026-11-05").status).toBe(1);
   expect(run("--slice-only", "--from", "2026-11-05", "--to", "2026-11-06").status).toBe(1);
   expect(run("--slice-only", "--backfill", "--from", "2026-13-01", "--to", "2026-11-06").status).toBe(1);
+});
+
+test("补整理午夜跳时的日期时，不切入次日凌晨的记录", () => {
+  const included = rec(Date.parse("2018-11-05T01:59:59Z"));
+  const excluded = rec(Date.parse("2018-11-05T02:00:00Z"));
+  expect(ctx.db.ingest([included, excluded]).accepted).toBe(2);
+  store.setState("enabled_ms", Date.parse("2018-11-06T02:00:00Z"));
+  store.setState("last_rowid", (ctx.db.db.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number }).n);
+  const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+  const env = { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey, TZ: "America/Sao_Paulo" };
+  const result = spawnSync(process.execPath, [cli, "distill", "--slice-only", "--backfill",
+    "--from", "2018-11-04", "--to", "2018-11-04"], { env, encoding: "utf8", timeout: 10000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).backfill).toEqual({ days: 1, frames: 1 });
+  expect(store.frames().flatMap(frame => frame.record_ids)).toEqual([included.id]);
 });
 
 // 2026-11-12：导入全部历史时 hub 连续写入，心跳写入等锁超过 5 秒抛 SQLITE_BUSY，常驻提炼进程整个退出。
