@@ -7,6 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
 import { isExpanded, modelConnected, readCollapsed, rememberedCollapse, writeCollapsed } from "./setupChecklist";
 import { UpdateNotice } from "./UpdateNotice";
+import { VoiceQuestion } from "./VoiceQuestion";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -82,10 +83,15 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
         <TrayIcon size={16} aria-hidden />{t.pending(remaining.length)}<CaretRightIcon className="notice-caret" size={12} aria-hidden />
       </summary>
       <div className="notice-content">
-        {remaining.map(item => <PendingRow key={item.id} item={item} projects={projects} lang={lang} done={() => {
-          setResolved(previous => new Set([...previous, item.id]));
-          if (item.kind !== "voice") onProjectChange();
-        }} />)}
+        {remaining.map(item => {
+          const done = () => {
+            setResolved(previous => new Set([...previous, item.id]));
+            if (item.kind !== "voice") onProjectChange();
+          };
+          return item.kind === "voice"
+            ? <VoiceQuestion key={item.id} item={item} lang={lang} done={done} />
+            : <PendingRow key={item.id} item={item} projects={projects} lang={lang} done={done} />;
+        })}
       </div>
     </details>);
   }
@@ -180,10 +186,6 @@ function PendingRow({ item, projects, lang, done }: { item: Pending; projects: P
       <strong>{t.mergeQuestion}</strong>
       <div>{[projectName("a"), projectName("b")].filter(Boolean).join(zh ? "、" : ", ")}</div>
       <div className="notice-actions">{button(t.merge, "merge")}{button(t.keepSeparate, "keep")}</div>
-    </>}
-    {item.kind === "voice" && <>
-      <strong>{t.whoseVoice}</strong>
-      <div className="notice-actions">{button(t.myVoice, "me")}{button(t.ignore, "ignore")}</div>
     </>}
     {error && !rename && !ignore && <p className="attention" role="alert">{t.couldNotFinish}</p>}
   </div>;

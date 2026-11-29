@@ -21,7 +21,16 @@ const records = new Map<string, HistoryRecord>();
 const days = new Map<string, DayView>();
 const pending: Pending[] = scenario === "pending"
   ? [{ id: "pending-seeds", kind: "project", payload: { project_id: "seed-library" } }]
-  : [];
+  : scenario === "voice"
+    ? [{ id: "pending-voice", kind: "voice", payload: {
+      speaker_id: "speaker-a", label: "说话人 A", conversations: 3, seconds: 187,
+      samples: [
+        { id: "sample-1", mime: "audio/wav", at: new Date(Date.now() - 3 * 3_600_000).toISOString(), said: undefined },
+        { id: "sample-2", mime: "audio/wav", at: new Date(Date.now() - 26 * 3_600_000).toISOString(), said: text("明天下午三点评审发布方案", "Let’s review the release plan tomorrow at three") },
+      ],
+      samples_pending: false,
+    } }]
+    : [];
 
 function record(day: string, id: string, source: string, title: string, body: string, start: string, end?: string, app?: string) {
   const row: HistoryRecord = {
@@ -99,6 +108,45 @@ function seedDay(day: string, prefix: string) {
 }
 seedDay(today, "today");
 seedDay(earlier, "earlier");
+
+// A recorded conversation (windows.audio): the stored transcript, and what the service reads out of it.
+const conversationLines: [string, string, string, string][] = [
+  ["10:02:11", "我", "明天下午三点评审发布方案。", "Let’s review the release plan tomorrow at three."],
+  ["10:02:19", "对方", "好，我提前把幻灯片准备好。", "Good, I’ll have the slides ready beforehand."],
+  ["10:02:32", "我", "测试报告周五之前发给大家。", "I’ll send the test report to everyone before Friday."],
+  ["10:02:44", "对方", "预算先按保守的方案走。", "Let’s keep the budget conservative for now."],
+  ["10:03:05", "我", "好，那就这样定了，我来整理纪要。", "Agreed, I’ll write up the notes."],
+];
+if (["conversation", "voice"].includes(scenario)) {
+  const body = conversationLines.map(([time, who, zh, en]) => `[${time}] ${who}：${text(zh, en)}`).join("\n");
+  const conversation = record(today, "conversation-1", "windows.audio", text("对话 · 10:02–10:04 · 我、对方", "Conversation · 10:02–10:04 · Me, Speaker"), body, "10:02", "10:04");
+  const item = activity("activity-conversation", text("定下发布评审时间", "Settled the release review time"), text(
+    "约好明天下午三点评审发布方案，测试报告周五前发出，预算先按保守方案。",
+    "Set the release review for tomorrow at three, the test report goes out before Friday, and the budget stays conservative.",
+  ), [conversation], "seed-library");
+  const detail = days.get(today)?.detail;
+  if (detail) { detail.items = [...(detail.items ?? []), item]; }
+}
+function conversationDetail(recordId: string) {
+  const row = records.get(recordId);
+  if (!row || row.source !== "windows.audio") return null;
+  const names: Record<string, string> = { 我: text("我", "Me"), 对方: text("对方", "Speaker") };
+  return {
+    id: row.id, record_ids: [row.id], start: row.t_start, end: row.t_end ?? row.t_start, app: null, state: "ready" as const,
+    title: text("发布评审安排", "Release review plan"),
+    summary: text(
+      "两人约定明天下午三点评审发布方案，对方提前备好幻灯片；测试报告周五前发出，预算先按保守方案走。",
+      "The two agreed to review the release plan tomorrow at three, with the slides ready beforehand. The test report goes out before Friday and the budget stays conservative.",
+    ),
+    points: [
+      text("评审时间：明天下午三点", "Review: tomorrow at three"),
+      text("测试报告周五前发给大家", "Test report goes out before Friday"),
+      text("预算先按保守方案", "Budget stays conservative"),
+    ],
+    turns: conversationLines.map(([time, who, zh, en]) => ({ at: at(today, time.slice(0, 5)), speaker: names[who] ?? who, text: text(zh, en) })),
+    records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body }],
+  };
+}
 const pottery = record(older, "old-ceramics", "manual.note", text("标好陶艺路线的入口", "Marked the entrance for the ceramics walk"),
   text("从南门进，沿两处展柜走到拉坯区。", "Enter through the south gate and pass two displays on the way to the throwing area."), "15:12");
 days.set(older, { date: older, detail: { items: [activity("old-activity", pottery.title, pottery.body, [pottery], "ceramic-guide")] } });
@@ -310,6 +358,15 @@ function request(args: Record<string, unknown>): HubResponse {
     removeProject(id);
     return response({ removed: true });
   }
+  if (path === "/v1/speakers") return response({ speakers: [
+    { id: "speaker-a", label: "说话人 A", name: null, is_me: false, confirmed: false, conversations: 3, seconds: 187 },
+    { id: "speaker-b", label: "说话人 B", name: null, is_me: false, confirmed: false, conversations: 2, seconds: 64 },
+    { id: "speaker-c", label: "说话人 C", name: text("林老师", "Ms. Lin"), is_me: false, confirmed: true, conversations: 4, seconds: 410 },
+  ] });
+  if (parts[2] === "conversations" && id) {
+    const detail = conversationDetail(id);
+    return detail ? response(detail) : response(null, 404);
+  }
   if (path === "/v1/pending") return response({ pending });
   if (parts[2] === "pending" && method === "POST") {
     const index = pending.findIndex(item => item.id === id);
@@ -361,6 +418,25 @@ function request(args: Record<string, unknown>): HubResponse {
   return response(null, 404);
 }
 
+/** A short synthetic clip (three tone bursts) as a 16 kHz mono WAV, base64. */
+function sampleWav(id: string): string {
+  const rate = 16_000, seconds = 2.4, count = Math.floor(rate * seconds);
+  const bytes = new Uint8Array(44 + count * 2);
+  const view = new DataView(bytes.buffer);
+  const write = (offset: number, value: string) => [...value].forEach((char, index) => { bytes[offset + index] = char.charCodeAt(0); });
+  write(0, "RIFF"); view.setUint32(4, 36 + count * 2, true); write(8, "WAVEfmt "); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); write(36, "data"); view.setUint32(40, count * 2, true);
+  const pitch = id.endsWith("2") ? 220 : 180;
+  for (let i = 0; i < count; i++) {
+    const t = i / rate, burst = Math.max(0, Math.sin(Math.PI * ((t * 1.25) % 1)));
+    view.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * pitch * t) * burst * 0.5 * 32767), true);
+  }
+  let binary = "";
+  bytes.forEach(byte => { binary += String.fromCharCode(byte); });
+  return btoa(binary);
+}
+
 const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", audio: "audio" };
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
@@ -397,6 +473,8 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     };
     case "audio_set_microphone": microphone = String(args.setting); return undefined;
     case "audio_open_microphone_settings": return undefined;
+    case "audio_voice_sample": return { mime: "audio/wav", data: sampleWav(String(args.id)) };
+    case "audio_voice_resolved": return undefined;
     case "hub_request": return structuredClone(request(args));
     default: return structuredClone(settingsMock.command(name, args));
   }

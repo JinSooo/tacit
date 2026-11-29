@@ -3,6 +3,7 @@ import { CaretDownIcon, CopyIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ConversationBlocks, isConversation } from "./ConversationDetail";
 import { formatTime, type Lang } from "./i18n";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
 import { DelayedMessage } from "./DelayedMessage";
@@ -123,9 +124,16 @@ export function OriginalRecords({ records, lang, title }: { records: HistoryReco
   const background = content.length ? records.filter(record => isSkeleton(record.source)) : [];
   const row = (record: HistoryRecord) => <RecordRow key={record.id} record={record} lang={lang}
     sameTitle={records.length === 1 && record.title.trim() === title?.trim()} />;
+  // Recorded conversations read as a summary and a cleaned-up transcript, in the place of their first record.
+  const conversations = content.filter(isConversation);
+  const raw = (members: HistoryRecord[]) => members.map(record => <RecordText key={record.id} record={record} lang={lang} folded />);
+  const shown = (content.length ? content : records).flatMap(record => {
+    if (!isConversation(record)) return [row(record)];
+    return record === conversations[0] ? [<ConversationBlocks key={"conversation:" + record.id} records={conversations} lang={lang} raw={raw} rows={members => members.map(row)} />] : [];
+  });
 
   return <>
-    {(content.length ? content : records).map(row)}
+    {shown}
     {background.length > 0 && <div className="background-records">
       <button className="text-button neutral" aria-expanded={showBackground} onClick={() => setShowBackground(!showBackground)}>
         <CaretDownIcon className="record-caret" size={12} aria-hidden />{t.backgroundRecords(background.length)}
