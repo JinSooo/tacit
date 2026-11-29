@@ -3,7 +3,9 @@
 //! is worth running. Ported from `collector/Sources/CollectorCore/Policy.swift` and
 //! `Record.swift` (`Text`); the Mac tests for those are ported next to them.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use fancy_regex::Regex;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -292,7 +294,8 @@ pub fn signature(text: &WindowText) -> String {
     for (path, lines) in &text.editable {
         out.push_str(&format!("\n#{path:?}\n{}", lines.join("\n")));
     }
-    out
+    // The scheduler only needs equality. It should not keep a copy of the raw read.
+    STANDARD.encode(Sha256::digest(out.as_bytes()))
 }
 
 fn is_cjk(c: char) -> bool {

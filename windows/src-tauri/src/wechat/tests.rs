@@ -449,20 +449,33 @@ fn records_follow_windows_contract_and_redact_secrets() {
 fn redacts_private_key_fragments_in_partial_visible_bubbles() {
     let now = at(2026, 11, 10, 18, 0);
     let mut builder = RecordBuilder::default();
-    let view = direct_view(
-        "合成联系人",
-        &[
-            "-----BEGIN EC PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
-            "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----",
-        ],
-        "17:00",
-    );
-    let records = builder.records(view, "win-fixture", &now);
-    assert_eq!(records.len(), 2);
-    for record in records {
-        assert_eq!(record.body, "[已脱敏:私钥]");
-        assert_eq!(record.redactions, Some(1));
+    for text in [
+        "-----BEGIN EC PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
+        "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----",
+    ] {
+        let view = direct_view("合成联系人", &[text], "17:00");
+        let records = builder.records(view, "win-fixture", &now);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].body, "[已脱敏:私钥]");
+        assert_eq!(records[0].redactions, Some(1));
     }
+}
+
+#[test]
+fn redacts_private_key_split_across_bubbles_before_remembering_the_ocr_read() {
+    let now = at(2026, 11, 10, 18, 0);
+    let mut builder = RecordBuilder::default();
+    let first_line = "FakeFixtureOnlyFirstLine12345678";
+    let last_line = "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----";
+    let view = direct_view("合成联系人", &[first_line, last_line, "公开消息"], "17:00");
+    let original_ref = fingerprint("合成联系人", &view.messages[0]);
+    let records = builder.records(view.clone(), "win-fixture", &now);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].body, "[已脱敏:私钥]");
+    assert_eq!(records[0].redactions, Some(1));
+    assert_eq!(records[0].source_ref.as_deref(), Some(original_ref.as_str()));
+    assert_eq!(records[1].body, "公开消息");
+    assert!(builder.records(view, "win-fixture", &now).is_empty());
 }
 
 #[test]

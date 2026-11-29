@@ -2,6 +2,7 @@ use crate::record::{clamp_title, Record, MAX_TITLE_CHARS};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use fancy_regex::{Captures, Regex};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -22,21 +23,6 @@ fn private_key_markers() -> &'static Regex {
     })
 }
 
-/// Preserve a PEM block's line order and repeated lines until we can compare the complete keys.
-pub(crate) fn keep_private_key_line(line: &str, in_key: &mut bool) -> bool {
-    let mut keep = *in_key
-        && (is_pem_body_line(line)
-            || line.starts_with("Proc-Type:")
-            || line.starts_with("DEK-Info:"));
-    if line.contains("PRIVATE KEY-----") {
-        for marker in private_key_markers().captures_iter(line).flatten() {
-            *in_key = &marker[1] == "BEGIN";
-            keep = true;
-        }
-    }
-    keep
-}
-
 fn is_pem_body_line(line: &str) -> bool {
     !line.is_empty()
         && line
@@ -44,10 +30,88 @@ fn is_pem_body_line(line: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
-/// PEM ranges in text assembled from partial reads. The flag identifies complete keys, whose
-/// captured bytes can be compared for deduplication.
-fn captured_private_keys(input: &str) -> Vec<(Range<usize>, bool)> {
-    let mut ranges: Vec<(Range<usize>, bool)> = Vec::new();
+pub(crate) type PrivateKeyLine = [u8; 32];
+
+pub(crate) struct PrivateKeyRead {
+    pub chunks: Vec<PrivateKeyChunk>,
+    pub key_lines: HashSet<PrivateKeyLine>,
+}
+
+pub(crate) struct PrivateKeyChunk {
+    pub text: String,
+    pub redactions: u64,
+}
+
+/// Scrub one read while preserving the boundaries of its draft fields or OCR messages.
+pub(crate) fn redact_private_key_read(
+    chunks: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Option<PrivateKeyRead> {
+    let mut input = String::new();
+    let mut spans = Vec::new();
+    for chunk in chunks {
+        let chunk = chunk.as_ref();
+        if !input.is_empty() && !chunk.is_empty() {
+            input.push('\n');
+        }
+        let start = input.len();
+        input.push_str(chunk);
+        spans.push(start..input.len());
+    }
+    let ranges = captured_private_key_ranges(&input);
+    if ranges.is_empty() {
+        return None;
+    }
+    let key_lines: HashSet<_> = ranges
+        .iter()
+        .flat_map(|range| input[range.clone()].lines())
+        .filter_map(private_key_line)
+        .collect();
+    let chunks = spans
+        .into_iter()
+        .map(|span| {
+            let mut text = String::new();
+            let mut redactions = 0;
+            let mut cursor = span.start;
+            let first = ranges.partition_point(|range| range.end <= span.start);
+            for range in ranges[first..]
+                .iter()
+                .take_while(|range| range.start < span.end)
+            {
+                text.push_str(&input[cursor..range.start.max(span.start)]);
+                if range.start >= span.start {
+                    text.push_str(PRIVATE_KEY_PLACEHOLDER);
+                    redactions += 1;
+                }
+                cursor = range.end.min(span.end);
+            }
+            text.push_str(&input[cursor..span.end]);
+            if !key_lines.is_empty() {
+                text = text
+                    .split('\n')
+                    .filter(|line| {
+                        private_key_line(line).is_none_or(|hash| !key_lines.contains(&hash))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            PrivateKeyChunk { text, redactions }
+        })
+        .collect();
+    Some(PrivateKeyRead { chunks, key_lines })
+}
+
+/// Recognize long base64 lines so earlier sightings of the same material can be purged.
+pub(crate) fn private_key_line(line: &str) -> Option<PrivateKeyLine> {
+    let line = line.trim_end_matches('\r');
+    (line.len() >= 16 && is_pem_body_line(line)).then(|| Sha256::digest(line.as_bytes()).into())
+}
+
+/// Find complete and partial PEM blocks within a single captured text.
+fn captured_private_key_ranges(input: &str) -> Vec<Range<usize>> {
+    if !input.contains("PRIVATE KEY-----") {
+        return Vec::new();
+    }
+    let mut ranges: Vec<Range<usize>> = Vec::new();
     let mut open = Vec::new();
     let mut markers = private_key_markers().captures_iter(input).flatten().peekable();
     while let Some(marker) = markers.next() {
@@ -59,11 +123,11 @@ fn captured_private_keys(input: &str) -> Vec<(Range<usize>, bool)> {
             if expected == kind {
                 open.pop();
                 if open.is_empty() {
-                    ranges.push((start..whole.end(), true));
+                    ranges.push(start..whole.end());
                 }
             }
         } else {
-            let lower_bound = ranges.last().map_or(0, |(range, _)| range.end);
+            let lower_bound = ranges.last().map_or(0, |range| range.end);
             let mut start = line_start(input, lower_bound, whole.start());
             while start > lower_bound {
                 let previous = line_start(input, lower_bound, start - 1);
@@ -85,12 +149,12 @@ fn captured_private_keys(input: &str) -> Vec<(Range<usize>, bool)> {
             } else {
                 line_end
             };
-            ranges.push((start..end, false));
+            ranges.push(start..end);
         }
     }
     if let Some(&(_, start)) = open.first() {
-        let lower_bound = ranges.last().map_or(0, |(range, _)| range.end);
-        ranges.push((line_start(input, lower_bound, start)..input.len(), false));
+        let lower_bound = ranges.last().map_or(0, |range| range.end);
+        ranges.push(line_start(input, lower_bound, start)..input.len());
     }
     ranges
 }
@@ -105,44 +169,26 @@ fn redact_captured_private_keys(
     input: &str,
     screen_bytes: &mut Option<Vec<ScreenTextByte>>,
 ) -> Option<(String, u64)> {
-    if !input.contains("PRIVATE KEY-----") {
+    let ranges = captured_private_key_ranges(input);
+    if ranges.is_empty() {
         return None;
     }
-    let mut seen = HashSet::new();
+    let count = ranges.len() as u64;
     let mut output = String::with_capacity(input.len());
-    let mut updated = screen_bytes
-        .as_ref()
-        .map(|_| Vec::with_capacity(input.len()));
+    let mut updated = screen_bytes.as_ref().map(|_| Vec::with_capacity(input.len()));
     let mut cursor = 0;
-    let mut count = 0;
-    for (range, complete) in captured_private_keys(input) {
-        let duplicate = screen_bytes.is_some() && complete && !seen.insert(&input[range.clone()]);
-        let mut start = range.start;
-        let ends_line = range.end == input.len() || input[range.end..].starts_with(['\r', '\n']);
-        if duplicate && ends_line {
-            // Drop the separator of a duplicate on its own lines along with the block.
-            if let Some(prefix) = input[cursor..start].strip_suffix('\n') {
-                start = cursor + prefix.trim_end_matches('\r').len();
-            }
-        }
-        output.push_str(&input[cursor..start]);
-        if !duplicate {
-            output.push_str(PRIVATE_KEY_PLACEHOLDER);
-            count += 1;
-        }
+    for range in ranges {
+        output.push_str(&input[cursor..range.start]);
+        output.push_str(PRIVATE_KEY_PLACEHOLDER);
         if let (Some(bytes), Some(updated)) = (screen_bytes.as_ref(), updated.as_mut()) {
-            updated.extend_from_slice(&bytes[cursor..start]);
-            if !duplicate {
-                let marker_start = updated.len();
-                updated.resize(
-                    marker_start + PRIVATE_KEY_PLACEHOLDER.len(),
-                    ScreenTextByte {
-                        ocr: bytes[range.clone()].iter().any(|byte| byte.ocr),
-                        redaction_start: false,
-                    },
-                );
-                updated[marker_start].redaction_start = true;
-            }
+            updated.extend_from_slice(&bytes[cursor..range.start]);
+            updated.resize(
+                updated.len() + PRIVATE_KEY_PLACEHOLDER.len(),
+                ScreenTextByte {
+                    ocr: bytes[range.clone()].iter().any(|byte| byte.ocr),
+                    redaction_start: false,
+                },
+            );
         }
         cursor = range.end;
     }
@@ -397,7 +443,13 @@ pub(crate) fn redact_screen_text(
     let pem_redacted = redact_captured_private_keys(input, &mut screen_bytes);
     let input = pem_redacted.as_ref().map_or(input, |(text, _)| text.as_str());
     let (text, _) = redact_with_screen_bytes(input, &mut screen_bytes);
-    (text, screen_bytes.unwrap())
+    let mut bytes = screen_bytes.unwrap();
+    // Mark only the placeholders that survived line deduplication, including those
+    // inserted before buffering. The split uses these positions for per-record counts.
+    for (start, _) in text.match_indices(PRIVATE_KEY_PLACEHOLDER) {
+        bytes[start].redaction_start = true;
+    }
+    (text, bytes)
 }
 
 fn redact_with_screen_bytes(
