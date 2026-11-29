@@ -695,8 +695,7 @@ impl Recorder {
             let mut active_start: Option<Option<f64>> = None;
             for (other_track, pipeline) in &self.pipelines {
                 if *other_track != track && pipeline.speech_active() {
-                    let start_with_grace = pipeline.active_speech_start().map(|t| t - 1.0);
-                    active_start = match (active_start, start_with_grace) {
+                    active_start = match (active_start, pipeline.active_speech_start()) {
                         (Some(None), _) | (_, None) => Some(None),
                         (None, Some(t)) => Some(Some(t)),
                         (Some(Some(a)), Some(b)) => Some(Some(a.min(b))),
@@ -1751,6 +1750,35 @@ mod tests {
         assert_eq!(all.len(), 1, "must stay one conversation, not split into two: {all:?}");
         assert_eq!(all[0].segments.len(), 3);
         let _ = end1;
+    }
+
+    #[test]
+    fn interleaved_tracks_split_just_after_sixty_seconds_of_silence() {
+        let mut r = rig();
+        let t0 = r.start();
+        let t = r.play(false, t0, 2.0, true);
+        r.play(false, t, 1.0, false);
+        let first_end = r.rec.boundary.last_speech_end().unwrap();
+
+        // System VAD confirms just before +60.6 s, with an estimated segment start
+        // just after +60.3 s. Its longer segment is still active when the mic is saved.
+        let sys_start = first_end + 60.3;
+        let mut system = vec![0.001; 9 * 512];
+        system.extend([0.3; 512]);
+        r.rec.process_frames(Track::Sys, sys_start, system);
+        assert!(r.rec.pipelines[&Track::Sys].speech_active());
+
+        let mic_end = r.play(true, first_end + 60.1, 1.0, true);
+        r.play(true, mic_end, 1.0, false);
+        assert_eq!(r.conversations().len(), 2, "the mic should start a new conversation");
+
+        let sys_end = r.play(false, sys_start + 0.32, 3.0, true);
+        r.play(false, sys_end, 1.0, false);
+        let all = r.conversations();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].status, AudioStatus::Closed);
+        assert_eq!(all[0].segments.len(), 1);
+        assert_eq!(all[1].segments.len(), 2);
     }
 
     #[test]
