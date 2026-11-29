@@ -33,6 +33,15 @@ class RelayHTTPError extends Error {
   }
 }
 
+function relayRetryAfterMs(header: string | null, now: number): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^[0-9]+$/.test(value)) return Number(value) * 1000;
+  const date = new Date(value);
+  // Date.parse also accepts strings outside the GMT HTTP date format, including decimal numbers.
+  if (value.length === 29 && date.toUTCString() === value) return Math.max(0, date.getTime() - now);
+  return undefined;
+}
+
 function relayURL(value: unknown) {
   if (typeof value !== "string") throw new WireError(400, "需要信箱地址");
   let url: URL;
@@ -198,8 +207,8 @@ export class RelayService {
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      const seconds = Number(response.headers.get("retry-after"));
-      throw new RelayHTTPError(response.status, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined);
+      const retryAfter = response.status === 429 ? relayRetryAfterMs(response.headers.get("retry-after"), this.clock()) : undefined;
+      throw new RelayHTTPError(response.status, retryAfter);
     }
     return response;
   }
@@ -268,7 +277,7 @@ export class RelayService {
     return method === "PUT" ? "reply" : "withdraw";
   }
 
-  private async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
+  async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
     // 暂停期间不碰网络：被限流后每轮重试只会继续耗请求次数（2026-11-24 发现每 5 秒一次、每分钟约 26 条 429）。
     if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
