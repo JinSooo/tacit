@@ -1,3 +1,5 @@
+import { sliceFrames, type Frame } from "./frames.ts";
+import { chatAliases } from "../chat-aliases.ts";
 import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "../devices/projection-store.ts";
 import { classifyModelError } from "../llm/error-category.ts";
 import { tryWriteWithoutWaiting } from "../db-busy.ts";
@@ -12,7 +14,6 @@ import { recordSpans, unionSeconds } from "../durations.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
 import { localDateString, localDayStart } from "./requests.ts";
 
-export interface Frame { id: string; t_start_ms: number; t_end_ms: number; key: string; record_ids: string[]; chars: number; private: number; status: "new" | "assigned" | "ignored" | "candidate" | "candidate_expired" }
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
 export interface Thread { id: string; domain?: "work" | "life" | null; project_hint?: string | null; project_id?: string | null; status: "active" | "paused" | "done" | "abandoned" | "archived"; title: string; brief?: string | null; detail?: unknown; first_ms?: number; last_ms?: number; active_minutes?: number; sessions?: number; needs_regen?: number; updated_at?: string }
@@ -65,6 +66,24 @@ export class DistillStore {
     })();
   }
   frames(): Frame[] { return this.sql.prepare("SELECT * FROM frames ORDER BY t_start_ms,id").all().map(r => decode<Frame>(r as Row)); }
+  persistFrames(cursor: number, now = Date.now(), before?: number) {
+    return this.sql.transaction(() => {
+      const enabled = this.getState<number>("enabled_ms") ?? now;
+      const lastRowid = this.getState<number>("last_rowid") ?? 0;
+      // rowid 捕获迟到记录；时间窗口重新捞取上轮尚未结束的活动。
+      const rows = (before !== undefined
+        ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.rowid>? OR t_start_ms>?) AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastRowid,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+      const result = sliceFrames(rows.map(r => this.hub.get(r.id)!),cursor,now,chatAliases(this.hub));
+      const frames = result.frames.map(f => ({ ...f,id: ulid() }));
+      for (const frame of frames) this.createFrame(frame);
+      if (before === undefined) {
+        const row = this.sql.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number | null };
+        this.setState("last_rowid",Math.max(lastRowid,row.n ?? 0));
+      }
+      return { frames, cursor_ms: result.cursor_ms };
+    })();
+  }
   createFrame(frame: Frame) {
     if (!frame.record_ids.length || new Set(frame.record_ids).size !== frame.record_ids.length) throw new InputError("片段记录不能为空或重复");
     this.sql.transaction(() => {

@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { projectStep, distillRound, frameView, assignStep, digestStep, LIMITS, type LLM } from "../src/distill/run.ts";
-import { persistFrames } from "../src/distill/frames.ts";
 import { ulid, toLocalIso } from "../../packages/record/index.ts";
 import * as P from "../src/distill/prompts.ts";
 import { conversationsIn, saveSummary } from "../src/conversations.ts";
@@ -145,7 +144,7 @@ test("批量展开大量手机录音片段不触发 O(N²) 窗口重查与内存
   expect(ctx.db.ingest(records).accepted).toBe(300);
   const firstGroup = conversationsIn(ctx.db, base, base + 650 * MIN, "phone-synth")[0]!;
   saveSummary(ctx.db, firstGroup, { title: "苗圃浇水讨论", summary: "确认明天上午完成浇水。", points: ["明天上午完成"] });
-  const persisted = persistFrames(ctx.db, 0, base + 700 * MIN);
+  const persisted = store.persistFrames(0, base + 700 * MIN);
   expect(persisted.frames).toHaveLength(300);
 
   const rssBefore = process.memoryUsage().rss;

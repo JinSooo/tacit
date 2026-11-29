@@ -13,8 +13,8 @@ import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
 import { activeCooldown, ModelCooldown, withModelCooldown } from "./cooldown.ts";
 import type { LLMRequest, LLMResult } from "../llm/index.ts";
-import { applyTimelineCorrections, DistillStore, timelineCorrectionKey, type Frame, type Thread, type TimelineCorrections } from "./store.ts";
-import { persistFrames } from "./frames.ts";
+import { applyTimelineCorrections, DistillStore, timelineCorrectionKey, type Thread, type TimelineCorrections } from "./store.ts";
+import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
 import { DistillRequests, localDayStart, localDateString } from "./requests.ts";
 import * as P from "./prompts.ts";
@@ -133,7 +133,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
       const rows = db.db.prepare("SELECT t_start_ms FROM records WHERE t_start_ms<? ORDER BY t_start_ms").all(enabled) as { t_start_ms: number }[];
       for (const start of new Set(rows.map(r => startOfDay(r.t_start_ms)))) {
         const end = new Date(start); end.setDate(end.getDate() + 1);
-        const r = persistFrames(db, start - 1, Number.MAX_SAFE_INTEGER, Math.min(end.getTime(), enabled));
+        const r = store.persistFrames(start - 1, Number.MAX_SAFE_INTEGER, Math.min(end.getTime(), enabled));
         created += r.frames.length; touched.push(...r.frames);
       }
       store.setState("backfill_done", true);
@@ -151,7 +151,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
     if (queued.length) {
       // 从最早的导入日一直切到现在，一个窗口处理：跨午夜的录音和实时会话不会在日界被拆开，
       // 按正常规则闭合（未安静满的下一轮再看）；标记重整沿用新片段及其录音覆盖的日期。
-      const r = persistFrames(db, Math.min(...queued.map(q => q.start)) - 1, now, now + 1);
+      const r = store.persistFrames(Math.min(...queued.map(q => q.start)) - 1, now, now + 1);
       created += r.frames.length;
       markFrameReviewDays(store, r.frames, now + 1);
       const unframed = db.db.prepare(`SELECT 1 FROM records r WHERE t_start_ms>=? AND t_start_ms<?
@@ -161,7 +161,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
         if (q.next <= now && (!unframed.get(q.start, q.next) || q.next + 48 * 3_600_000 <= now)) dequeue.run(q.date);
       }
     }
-    const result = persistFrames(db, cursor, now);
+    const result = store.persistFrames(cursor, now);
     created += result.frames.length; touched.push(...result.frames);
     store.setState("cursor_ms", result.cursor_ms);
     markFrameReviewDays(store, touched, now + 1);
@@ -1130,7 +1130,7 @@ export function backfillRange(db: HubDB, from: string, to: string, opts: { enabl
   opts.onProgress?.(0, days.length);
   days.forEach((day, i) => {
     const next = new Date(day); next.setDate(next.getDate() + 1);
-    const r = persistFrames(db, Math.max(day, start) - 1, Number.MAX_SAFE_INTEGER, Math.min(next.getTime(), stop));
+    const r = store.persistFrames(Math.max(day, start) - 1, Number.MAX_SAFE_INTEGER, Math.min(next.getTime(), stop));
     markFrameReviewDays(store, r.frames, stop);
     frames += r.frames.length;
     opts.onProgress?.(i + 1, days.length);

@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { HubDB } from "../src/db.ts";
-import { DistillStore, type Frame, type Fact } from "../src/distill/store.ts";
-import { sliceFrames, frameKey, persistFrames } from "../src/distill/frames.ts";
+import { DistillStore, type Fact } from "../src/distill/store.ts";
+import type { Frame } from "../src/distill/frames.ts";
+import { sliceFrames, frameKey } from "../src/distill/frames.ts";
 import { DistillRules } from "../src/distill/rules.ts";
 import { sliceStep as distillOnce, frameView } from "../src/distill/run.ts";
 import { createHandler } from "../src/server.ts";
@@ -115,12 +116,12 @@ test("切片键优先级、十分钟边界、两小时边界、剪贴板跟随�
 test("开放片段阻止 cursor 越过它，重复轮次不丢失、不重复，同时间记录一起处理", () => {
   const a = rec(0), b = rec(20), c = rec(20,{ app: "other.app" }); ctx.db.ingest([a,b,c]);
   store.setState("enabled_ms",base-1);
-  let result = persistFrames(ctx.db,base-1,base+25*60000);
+  let result = store.persistFrames(base-1,base+25*60000);
   expect(result.frames.flatMap(f => f.record_ids)).toEqual([a.id]);
   expect(result.cursor_ms).toBe(base+20*60000-1);
-  result = persistFrames(ctx.db,result.cursor_ms,base+31*60000);
+  result = store.persistFrames(result.cursor_ms,base+31*60000);
   expect(result.frames.flatMap(f => f.record_ids).sort()).toEqual([b.id,c.id].sort());
-  expect(persistFrames(ctx.db,result.cursor_ms,base+60*60000).frames).toHaveLength(0);
+  expect(store.persistFrames(result.cursor_ms,base+60*60000).frames).toHaveLength(0);
   expect(() => store.createFrame(frame([a.id]))).toThrow();
 });
 
