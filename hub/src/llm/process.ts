@@ -121,13 +121,14 @@ export function parseModelOutput(text: string, plainTextField?: string): unknown
   try {
     const parsed: unknown = JSON.parse(content);
     if (typeof parsed !== "string") return parsed;
+    if (parsed === "") return { [plainTextField]: "" };
     plain = parsed.trim();
   } catch {
     const quotes = /^(?:"([^"]*)"|'([^']*)'|“([^“”]*)”|‘([^‘’]*)’)$/.exec(content);
     plain = (quotes?.slice(1).find(part => part !== undefined) ?? content).trim();
   }
   // 不把残缺的结构化结果或未闭合的包装当成简介。
-  if (!plain || /^(?:\{|\[|`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
+  if (!plain || /^(?:\{|\[\s*[{"0-9\]]|`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
   return { [plainTextField]: plain };
 }
 export function tokens(value: unknown): number | null {
