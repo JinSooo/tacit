@@ -31,8 +31,86 @@ public enum RecordRedaction {
   }
   public static func string(_ input: String) -> (text: String, count: Int) { redact(input) }
 
-  public static func isPrivateKeyDelimiter(_ line: String) -> Bool {
-    line.contains("PRIVATE KEY-----") && (line.contains("-----BEGIN ") || line.contains("-----END "))
+  private static let privateKeyBoundary = try! NSRegularExpression(
+    pattern: #"-----(BEGIN|END) ((?:[A-Z0-9]+ )*PRIVATE KEY)-----"#
+  )
+  private static let privateKeyBodyLine = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9+/=]{16,}\z"#)
+  private static let privateKeyMarker = "[已脱敏:私钥]"
+
+  static func screenPrivateKeyBoundary(in line: String) -> Bool? {
+    guard line.contains("PRIVATE KEY-----"),
+          let last = privateKeyBoundary.matches(in: line, range: NSRange(line.startIndex..., in: line)).last
+    else { return nil }
+    return (line as NSString).substring(with: last.range(at: 1)) == "BEGIN"
+  }
+
+  /// Complete PEMs have an identity. Partial PEMs are covered without assuming which key they belong to.
+  private static func screenPrivateKeyEdits(_ input: String) -> [(NSRange, String)] {
+    guard input.contains("PRIVATE KEY-----") else { return [] }
+    let source = input as NSString
+    let markers = privateKeyBoundary.matches(in: input, range: NSRange(location: 0, length: source.length))
+    var edits: [(NSRange, String)] = []
+    var seen = Set<String>()
+    var openings: [(kind: String, range: NSRange)] = []
+    var cursor = 0
+
+    func line(at offset: Int) -> (start: Int, end: Int) {
+      var start = 0, end = 0
+      source.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: offset, length: 0))
+      return (max(cursor, start), end)
+    }
+
+    for marker in markers where marker.range.location >= cursor {
+      let kind = source.substring(with: marker.range(at: 2))
+      if source.substring(with: marker.range(at: 1)) == "BEGIN" {
+        openings.append((kind, marker.range))
+        continue
+      }
+
+      let markerEnd = NSMaxRange(marker.range)
+      var end = markerEnd
+      let start: Int
+      let replacement: String
+      if let opening = openings.last {
+        guard opening.kind == kind else { continue }
+        openings.removeLast()
+        guard openings.isEmpty else { continue }
+
+        let payloadStart = NSMaxRange(opening.range)
+        let payload = source.substring(with: NSRange(location: payloadStart, length: marker.range.location - payloadStart))
+        let unique = seen.insert(kind + "\n" + payload.filter { !$0.isWhitespace }).inserted
+        replacement = unique ? privateKeyMarker : ""
+        let firstLine = line(at: opening.range.location).start
+        let lastLine = line(at: markerEnd - 1).end
+        let prefix = source.substring(with: NSRange(location: firstLine, length: opening.range.location - firstLine))
+        let suffix = source.substring(with: NSRange(location: markerEnd, length: lastLine - markerEnd))
+        if !unique && prefix.allSatisfy(\.isWhitespace) && suffix.allSatisfy(\.isWhitespace) {
+          // Drop the duplicate's own lines without leaving an empty line between records.
+          start = firstLine > cursor ? line(at: firstLine - 1).end : firstLine
+          end = lastLine
+        } else {
+          start = opening.range.location
+        }
+      } else {
+        end = line(at: markerEnd - 1).end
+        var firstLine = line(at: marker.range.location).start
+        while firstLine > cursor {
+          let previous = line(at: firstLine - 1)
+          let body = NSRange(location: previous.start, length: previous.end - previous.start)
+          guard privateKeyBodyLine.firstMatch(in: input, range: body) != nil else { break }
+          firstLine = previous.start
+        }
+        start = firstLine
+        replacement = privateKeyMarker
+      }
+      edits.append((NSRange(location: start, length: end - start), replacement))
+      cursor = end
+    }
+    if let opening = openings.first {
+      let start = line(at: opening.range.location).start
+      edits.append((NSRange(location: start, length: source.length - start), privateKeyMarker))
+    }
+    return edits
   }
 
   /// Keep track of the actual replacements so split records can count them and keep each marker whole.
@@ -40,7 +118,7 @@ public enum RecordRedaction {
     let attribute = NSAttributedString.Key("Redaction")
     var marked: NSMutableAttributedString?
     var serial = 0
-    let (text, _) = redact(input) { range, replacement in
+    func track(_ range: NSRange, _ replacement: String) {
       if marked == nil { marked = NSMutableAttributedString(string: input) }
       guard let marked else { return }
       let piece = NSMutableAttributedString(string: replacement)
@@ -56,6 +134,17 @@ public enum RecordRedaction {
       }
       marked.replaceCharacters(in: range, with: piece)
     }
+    let edits = screenPrivateKeyEdits(input)
+    var safe = input
+    if !edits.isEmpty {
+      let buffer = NSMutableString(string: input)
+      for (range, replacement) in edits.reversed() {
+        track(range, replacement)
+        buffer.replaceCharacters(in: range, with: replacement)
+      }
+      safe = buffer as String
+    }
+    let (text, _) = redact(safe, track: track)
     var replacements: [Range<String.Index>] = []
     if let marked {
       marked.enumerateAttribute(attribute, in: NSRange(location: 0, length: marked.length)) { value, range, _ in
