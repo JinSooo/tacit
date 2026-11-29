@@ -1,9 +1,6 @@
 use crate::record::{Capture, Record, RecordContext};
-use crate::redaction::{
-    private_key_line, redact_private_key_read, redact_screen_text, PrivateKeyLine, ScreenTextByte,
-};
+use crate::redaction::{mask_private_key_text, read_has_private_key, redact_screen_text, ScreenTextByte};
 use crate::screen_text::logic::{keeps_text, FieldPath};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -106,7 +103,6 @@ struct Current {
     url: Option<String>,
     lines: Vec<(String, &'static str)>,
     seen: HashSet<String>,
-    private_key_lines: HashSet<PrivateKeyLine>,
     editable: BTreeMap<FieldPath, (Vec<String>, &'static str)>,
     // Count the text actually retained, including each draft and one newline per line.
     buffered_chars: usize,
@@ -120,35 +116,6 @@ impl Current {
         } else {
             false
         }
-    }
-
-    fn forget_private_key_lines(&mut self, discovered: HashSet<PrivateKeyLine>) {
-        if discovered.is_empty() {
-            return;
-        }
-        // An earlier read may have seen the same lines without a delimiter. Discard those
-        // copies, and keep only hashes to recognize the lines in later reads of this segment.
-        self.lines.retain(|(line, _)| {
-            if matches_private_key_line(line, &discovered) {
-                self.buffered_chars -= line.chars().count() + 1;
-                self.seen.remove(line);
-                false
-            } else {
-                true
-            }
-        });
-        self.editable.retain(|_, (lines, _)| {
-            lines.retain(|line| {
-                if matches_private_key_line(line, &discovered) {
-                    self.buffered_chars -= line.chars().count() + 1;
-                    false
-                } else {
-                    true
-                }
-            });
-            !lines.is_empty()
-        });
-        self.private_key_lines.extend(discovered);
     }
 
     fn continuation(&self) -> Self {
@@ -165,42 +132,6 @@ impl Current {
             ..Self::default()
         }
     }
-}
-
-fn matches_private_key_line(line: &str, known: &HashSet<PrivateKeyLine>) -> bool {
-    !known.is_empty() && private_key_line(line).is_some_and(|hash| known.contains(&hash))
-}
-
-/// Scrub one read in document order, then put the remaining text back in its original draft field.
-fn redact_read<'a>(
-    lines: &'a [String],
-    editable: &mut BTreeMap<FieldPath, Vec<String>>,
-) -> (Cow<'a, [String]>, HashSet<PrivateKeyLine>) {
-    if !lines
-        .iter()
-        .chain(editable.values().flatten())
-        .any(|line| line.contains("PRIVATE KEY-----"))
-    {
-        return (Cow::Borrowed(lines), HashSet::new());
-    }
-    let chunks =
-        std::iter::once(lines.join("\n")).chain(editable.values().map(|draft| draft.join("\n")));
-    let Some(read) = redact_private_key_read(chunks) else {
-        return (Cow::Borrowed(lines), HashSet::new());
-    };
-    let mut groups = read.chunks.into_iter().map(|chunk| {
-        chunk
-            .text
-            .split_terminator('\n')
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect()
-    });
-    let lines = groups.next().unwrap_or_default();
-    for (field, redacted) in editable.values_mut().zip(groups) {
-        *field = redacted;
-    }
-    (Cow::Owned(lines), read.key_lines)
 }
 
 /// Merges continuous foreground window observations into `windows.screen` span records.
@@ -354,23 +285,28 @@ impl Segmenter {
     fn append(
         &mut self,
         lines: &[String],
-        mut editable: BTreeMap<FieldPath, Vec<String>>,
+        editable: BTreeMap<FieldPath, Vec<String>>,
         method: &'static str,
     ) -> Vec<Record> {
         let Some(c) = &mut self.current else {
             return Vec::new();
         };
-        let (lines, discovered) = redact_read(lines, &mut editable);
-        c.forget_private_key_lines(discovered);
-        for line in lines.iter() {
-            if !matches_private_key_line(line, &c.private_key_lines)
-                && c.push_line(line.clone(), method)
-            {
-                c.buffered_chars += line.chars().count() + 1;
+        let mask = read_has_private_key(
+            lines.iter().chain(editable.values().flatten()).map(String::as_str),
+        );
+        for line in lines {
+            let line = if mask { mask_private_key_text(line) } else { line.clone() };
+            let chars = line.chars().count() + 1;
+            if c.push_line(line, method) {
+                c.buffered_chars += chars;
             }
         }
         for (position, mut lines) in editable {
-            lines.retain(|line| !matches_private_key_line(line, &c.private_key_lines));
+            if mask {
+                for line in &mut lines {
+                    *line = mask_private_key_text(line);
+                }
+            }
             let previous = if lines.is_empty() {
                 c.editable.remove(&position)
             } else {
@@ -999,25 +935,32 @@ mod tests {
         let current = s.current.as_ref().unwrap();
         assert_eq!(
             current.lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
-            ["Public notes", "[已脱敏:私钥][已脱敏:私钥]"]
+            ["Public notes", KEY_MARKER, "[已脱敏:私钥][已脱敏:私钥]"]
         );
-        assert_key_redactions(&s.flush(), 2);
+        assert_key_redactions(&s.flush(), 3);
     }
 
     #[test]
-    fn later_orphan_end_removes_body_already_buffered_from_a_read_without_markers() {
+    fn complete_key_read_preserves_an_earlier_ordinary_line() {
         let mut s = Segmenter::new("win-fixture", SegmenterConfig::default());
-        s.observe(text_obs(0, "fixture.txt", &[FAKE_A, "Public notes"]));
-        let key = s.current_key().unwrap().to_owned();
-        let generation = s.current_generation().unwrap();
-        s.apply_text(
-            &key, 0, generation, &[FAKE_A.into(), END_KEY.into()], Default::default(),
-            METHOD_OCR, T0 + 1000,
-        );
+        s.observe(text_obs(0, "fixture.txt", &["示例编号", FAKE_A, "说明完毕"]));
+        s.observe(text_obs(1, "fixture.txt", &[BEGIN_KEY, FAKE_A, END_KEY]));
         let records = s.flush();
-        assert_eq!(bodies(&records), ["Public notes\n[已脱敏:私钥]"]);
-        assert_eq!(records[0].capture.method, "ocr");
-        assert_key_redactions(&records, 1);
+        assert_eq!(
+            bodies(&records),
+            [format!("示例编号\n{FAKE_A}\n说明完毕\n{KEY_MARKER}")]
+        );
+        assert_eq!(records[0].redactions, Some(1));
+    }
+
+    #[test]
+    fn orphan_footer_preserves_public_prefix_and_suffix() {
+        let mut s = Segmenter::new("win-fixture", SegmenterConfig::default());
+        let line = format!("公开前缀 {END_KEY} {FAKE_A} 公开后缀");
+        s.observe(text_obs(0, "fixture.txt", &[&line]));
+        let records = s.flush();
+        assert_eq!(bodies(&records), [format!("公开前缀 {KEY_MARKER} {KEY_MARKER} 公开后缀")]);
+        assert_key_redactions(&records, 2);
     }
 
     #[test]
@@ -1026,7 +969,6 @@ mod tests {
         s.observe(text_obs(0, "fixture.txt", &[BEGIN_KEY, FAKE_A, FAKE_B]));
         s.observe(text_obs(1, "fixture.txt", &[FAKE_B, FAKE_C, END_KEY]));
         s.observe(text_obs(2, "fixture.txt", &[BEGIN_KEY, FAKE_A, FAKE_B, FAKE_C, END_KEY]));
-        s.observe(text_obs(3, "fixture.txt", &[FAKE_A, FAKE_B, FAKE_C]));
         let records = s.flush();
         assert_eq!(bodies(&records), [KEY_MARKER]);
         assert_key_redactions(&records, 1);
@@ -1087,16 +1029,12 @@ mod tests {
     }
 
     #[test]
-    fn private_key_fragments_cover_the_whole_read_including_drafts() {
+    fn static_boundaries_mask_a_key_line_in_an_editable_draft() {
         let mut s = Segmenter::new("win-fixture", SegmenterConfig::default());
         s.observe(with_editable(
-            text_obs(0, "fixture.txt", &["Public notes", BEGIN_KEY]),
-            &[(&[0], &[FAKE_A]), (&[1], &[FAKE_B, END_KEY, "New draft"])]
+            text_obs(0, "fixture.txt", &["Public notes", BEGIN_KEY, END_KEY]),
+            &[(&[0], &[FAKE_A, "New draft"])],
         ));
-        let current = s.current.as_ref().unwrap();
-        assert!(current.editable.values().all(|(lines, _)| {
-            !lines.iter().any(|line| [FAKE_A, FAKE_B, END_KEY].contains(&line.as_str()))
-        }));
         let records = s.flush();
         assert_eq!(bodies(&records), ["Public notes\n[已脱敏:私钥]\nNew draft"]);
         assert_key_redactions(&records, 1);

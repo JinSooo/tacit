@@ -51,6 +51,52 @@ impl WindowText {
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct DumpLine {
+    pub depth: usize,
+    pub kind: Option<i32>,
+    pub name: String,
+    pub rect: ScreenRect,
+    pub offscreen: Option<bool>,
+    pub password: Option<bool>,
+    pub focused: bool,
+    pub live_value: Option<String>,
+    pub text_pattern: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn format_dump(lines: &[DumpLine]) -> Vec<String> {
+    use crate::redaction::{mask_private_key_text, read_has_private_key, redact_string};
+
+    let mask = read_has_private_key(
+        lines
+            .iter()
+            .filter(|line| line.password == Some(false))
+            .flat_map(|line| std::iter::once(line.name.as_str()).chain(line.live_value.as_deref())),
+    );
+    let shorten = |text: &str, limit| {
+        let clean = if mask { mask_private_key_text(text) } else { text.to_owned() };
+        redact_string(&clean).0.chars().take(limit).collect::<String>()
+    };
+    lines.iter().map(|line| {
+        let indent = "  ".repeat(line.depth);
+        let prefix = format!(
+            "{indent}type={:?} rect={:?} off={:?}",
+            line.kind, line.rect, line.offscreen,
+        );
+        if line.password != Some(false) {
+            return format!("{prefix} pw={:?} focus={} [skipped password]", line.password, line.focused);
+        }
+        let name = shorten(&line.name, 40);
+        let live_value = line.live_value.as_deref().map(|value| shorten(value, 30));
+        redact_string(&format!(
+            "{indent}type={:?} name={name:?} rect={:?} off={:?} pw=false focus={} live_value={live_value:?} text_pattern={:?}",
+            line.kind, line.rect, line.offscreen, line.focused, line.text_pattern,
+        )).0
+    }).collect()
+}
+
 fn is_newline(c: char) -> bool {
     matches!(
         c,
@@ -388,6 +434,28 @@ pub fn in_editable_field(editable: &[ScreenRect], x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dump_masks_key_text_across_fields_and_nodes_before_shortening() {
+        let body = "FakeFixtureOnlyFirstLine12345678";
+        let output = format_dump(&[
+            DumpLine {
+                name: body.into(),
+                password: Some(false),
+                live_value: Some("-----END PRIVATE KEY-----".into()),
+                ..DumpLine::default()
+            },
+            DumpLine {
+                name: body.into(),
+                password: Some(false),
+                ..DumpLine::default()
+            },
+        ]);
+        assert_eq!(output.len(), 2);
+        assert!(output.iter().all(|line| !line.contains("FakeFixture")));
+        assert_eq!(output[0].matches("[已脱敏:私钥]").count(), 2);
+        assert_eq!(output[1].matches("[已脱敏:私钥]").count(), 1);
+    }
 
     #[test]
     fn dedicated_apps_never_keep_text() {

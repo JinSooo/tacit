@@ -446,36 +446,28 @@ fn records_follow_windows_contract_and_redact_secrets() {
 }
 
 #[test]
-fn redacts_private_key_fragments_in_partial_visible_bubbles() {
-    let now = at(2026, 11, 10, 18, 0);
-    let mut builder = RecordBuilder::default();
-    for text in [
-        "-----BEGIN EC PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
-        "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----",
-    ] {
-        let view = direct_view("合成联系人", &[text], "17:00");
-        let records = builder.records(view, "win-fixture", &now);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].body, "[已脱敏:私钥]");
-        assert_eq!(records[0].redactions, Some(1));
-    }
-}
+fn masks_wechat_ocr_before_layout_discards_a_short_footer() {
+    use super::poll::Poll;
 
-#[test]
-fn redacts_private_key_split_across_bubbles_before_remembering_the_ocr_read() {
     let now = at(2026, 11, 10, 18, 0);
-    let mut builder = RecordBuilder::default();
-    let first_line = "FakeFixtureOnlyFirstLine12345678";
-    let last_line = "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----";
-    let view = direct_view("合成联系人", &[first_line, last_line, "公开消息"], "17:00");
-    let original_ref = fingerprint("合成联系人", &view.messages[0]);
-    let records = builder.records(view.clone(), "win-fixture", &now);
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].body, "[已脱敏:私钥]");
-    assert_eq!(records[0].redactions, Some(1));
-    assert_eq!(records[0].source_ref.as_deref(), Some(original_ref.as_str()));
-    assert_eq!(records[1].body, "公开消息");
-    assert!(builder.records(view, "win-fixture", &now).is_empty());
+    let mut poll = Poll::default();
+    let key_line = "FakeFixtureOnlyFirstLine12345678";
+    let mut frame = vec![
+        line("合成联系人", 380, 480, 20, 20),
+        line("17:00", 682, 722, 90, 14),
+        line(key_line, 447, 510, 155, 16),
+    ];
+    let first = poll.records(&frame, (W, H, 1.0), "win-fixture", &now);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].body, key_line);
+
+    frame.push(line("-----END PRIVATE KEY-----", 447, 565, 176, 8));
+    let masked = poll.records(&frame, (W, H, 1.0), "win-fixture", &now);
+    assert_eq!(masked.len(), 1);
+    assert_eq!(masked[0].body, "[已脱敏:私钥]");
+    assert_eq!(masked[0].redactions, Some(1));
+    assert_ne!(masked[0].source_ref, first[0].source_ref);
+    assert!(poll.records(&frame, (W, H, 1.0), "win-fixture", &now).is_empty());
 }
 
 #[test]

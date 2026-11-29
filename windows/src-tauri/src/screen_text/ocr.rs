@@ -13,6 +13,7 @@
 use super::logic::{
     choose_ocr_language, clean_ocr_line, in_editable_field, OcrLanguage, ScreenRect,
 };
+use crate::redaction::{mask_private_key_text, read_has_private_key};
 use std::time::Instant;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -199,16 +200,26 @@ impl OcrReader {
                     }
                 }
             }
-            if x0 <= x1 && skip((x0 + x1) / 2.0, (y0 + y1) / 2.0) {
-                continue;
-            }
             if let Some(clean) = clean_ocr_line(&text.to_string()) {
+                let excluded = x0 <= x1 && skip((x0 + x1) / 2.0, (y0 + y1) / 2.0);
                 let bounds = (x0 < x1 && y0 < y1)
                     .then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32));
-                out.push(RecognizedLine { text: clean, bounds });
+                out.push((RecognizedLine { text: clean, bounds }, excluded));
             }
         }
-        Some(out)
+        // A boundary can be in a box excluded from the result; it still applies to this read.
+        let mask = read_has_private_key(out.iter().map(|(line, _)| line.text.as_str()));
+        Some(
+            out.into_iter()
+                .filter(|&(_, excluded)| !excluded)
+                .map(|(mut line, _)| {
+                    if mask {
+                        line.text = mask_private_key_text(&line.text);
+                    }
+                    line
+                })
+                .collect(),
+        )
     }
 
     fn engine_limit(&self) -> i32 {

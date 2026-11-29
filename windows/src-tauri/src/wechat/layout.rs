@@ -1,4 +1,5 @@
 use super::{names, time, ChatView, Message};
+use crate::redaction::{mask_private_key_text, read_has_private_key, PRIVATE_KEY_PLACEHOLDER};
 use crate::screen_text::logic::ScreenRect;
 
 /// The screen OCR text paired with its existing rectangle representation, relative to the OCR
@@ -204,6 +205,22 @@ pub fn parse(
     if height_px <= 0 {
         return None;
     }
+    let masked;
+    let masked_lines;
+    let lines = if read_has_private_key(lines.iter().map(|&(text, _)| text)) {
+        masked = lines
+            .iter()
+            .map(|&(text, _)| mask_private_key_text(text))
+            .collect::<Vec<_>>();
+        masked_lines = lines
+            .iter()
+            .zip(&masked)
+            .map(|(&(_, bounds), text)| (text.as_str(), bounds))
+            .collect::<Vec<_>>();
+        &masked_lines
+    } else {
+        lines
+    };
     let scale = layout.scale;
     let sidebar = layout.sidebar_right(lines);
     let (title, (left, _, _, title_bottom)) = layout.title(lines, sidebar.unwrap_or(0.0))?;
@@ -254,8 +271,12 @@ pub fn parse(
         let kind = layout.classify(&body, index, left, center);
         if let Some((message, last_y, column)) = current.as_mut() {
             if *column == kind && f64::from(y) - f64::from(*last_y) <= BUBBLE_LINE_GAP * scale {
-                message.text.push('\n');
-                message.text.push_str(text);
+                if text != PRIVATE_KEY_PLACEHOLDER
+                    || message.text.rsplit('\n').next() != Some(PRIVATE_KEY_PLACEHOLDER)
+                {
+                    message.text.push('\n');
+                    message.text.push_str(text);
+                }
                 *last_y = y;
                 continue;
             }
