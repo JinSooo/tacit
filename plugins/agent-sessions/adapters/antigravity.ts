@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { cleanUserText } from "../filters.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
 import type { SessionAdapter } from "./types.ts";
 

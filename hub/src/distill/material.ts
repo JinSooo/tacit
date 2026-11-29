@@ -1,6 +1,6 @@
 import { AGENT_SESSION_SOURCES } from "../record-sources.ts";
 import type { RecordV1 } from "../../../packages/record/index.ts";
-import { cleanUserText } from "../../../plugins/agent-sessions/filters.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { redactString } from "../redact.ts";
 
 /** 只清理明确的采集包装，不修改原始记录；引用仍须回原文逐字验证。 */
