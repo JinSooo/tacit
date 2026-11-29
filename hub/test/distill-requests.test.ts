@@ -213,6 +213,8 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
   store.upsertDay({ date: "2026-11-06", brief: "无记录", needs_regen: 0 });
   const snapshot = () => ["records", "frames", "threads", "projects"].map(table => ctx.db.db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
   const before = snapshot(), outside = store.day("2026-11-01"), empty = store.day("2026-11-06");
+  ctx.db.db.exec(`CREATE TRIGGER synthetic_day_error BEFORE INSERT ON distill_state WHEN NEW.k='day_failed:2026-11-03'
+    BEGIN SELECT RAISE(ABORT, '合成异常'); END`);
   let calls = 0;
   const llm: LLM = { async complete(req) {
     expect(req.task).toBe("day");
@@ -222,7 +224,8 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
     return { ok: true, data: { highlight: null, items: [] } as any, ms: 1 };
   } };
   const { request } = requests.create({ kind: "regen_days", from: "2026-11-03", to: "2026-11-07" }, now);
-  await distillTick({ ...deps(now), llm }, { lastRound: now, enabledDefault: now }, now);
+  const logs: string[] = [];
+  await distillTick({ ...deps(now), llm, log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
   expect(calls).toBe(3);
   expect(requests.get(request.id)).toMatchObject({ status: "failed", progress: { done: 3, total: 3 }, error: "unknown" });
   expect(store.day("2026-11-03")!.needs_regen).toBe(1);
@@ -234,6 +237,31 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
   expect(snapshot()).toEqual(before);
   expect(store.getState("cursor_ms")).toBeNull();
   expect(store.getState("last_round_at")).toBeNull();
+  expect(logs.map(line => JSON.parse(line)).filter(line => line.request === request.id)).toEqual([
+    { request: request.id, error: "unknown", step: "day", name: "SqliteError", code: "SQLITE_CONSTRAINT_TRIGGER",
+      frame: expect.stringMatching(/^distill\/store\.ts:\d+$/) },
+    { request: request.id, regen_days: { days: 3, calls: 2, error: "unknown" } },
+  ]);
+  expect(logs.join("\n")).not.toContain("合成异常");
+});
+
+test("regen_days 保存当天进度失败时记为 day，而非 day_polish", async () => {
+  const date = "2026-11-09", now = day(date, 12);
+  updateGeneral(ctx.db, { timeline_overview: "nightly" });
+  ctx.db.ingest([fixture({ source: "codex.session", source_ref: "synthetic-polish", t_start: new Date(now - HOUR).toISOString(),
+    body: "[我] 确认虚构展板尺寸为两米。" })]);
+  const { request } = requests.create({ kind: "regen_days", from: date, to: date }, now);
+  ctx.db.db.exec(`CREATE TRIGGER synthetic_checkpoint_error BEFORE UPDATE OF progress_done ON distill_requests
+    WHEN NEW.progress_done = 1 BEGIN SELECT RAISE(ABORT, 'synthetic checkpoint error'); END`);
+  const tasks: (string | undefined)[] = [], logs: string[] = [];
+  const llm: LLM = { async complete(req) { tasks.push(req.task); return { ok: false, error: "合成失败", ms: 1 }; } };
+  await distillTick({ ...deps(now), llm, log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
+  expect(tasks).toEqual(["day_polish"]);
+  expect(requests.get(request.id)).toMatchObject({ status: "failed", progress: { done: 0, total: 1 } });
+  expect(logs.map(line => JSON.parse(line))).toEqual([
+    { request: request.id, error: "unknown", step: "day", name: "SqliteError", code: "SQLITE_CONSTRAINT_TRIGGER",
+      frame: expect.stringMatching(/^distill\/requests\.ts:\d+$/) },
+  ]);
 });
 
 test("v11 请求队列迁移保留状态、日期和进度", () => {
