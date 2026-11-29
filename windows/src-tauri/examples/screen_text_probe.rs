@@ -235,7 +235,7 @@ fn main() {
                             );
                             if i + 1 == runs {
                                 for line in out.lines.iter().take(show) {
-                                    println!("  | {}", redact(line));
+                                    println!("  | {}", redact(&line.text));
                                 }
                             }
                         }
