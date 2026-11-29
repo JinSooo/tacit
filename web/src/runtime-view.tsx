@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AuditView } from "./audit-view.tsx";
-import type { Api, DistillationApi } from "./distillation.ts";
+import type { DistillationApi } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { callTask, callStatus, elapsed, snapshotMessage, type ModelCall } from "./runtime.ts";
 import { RuntimeSnapshot } from "./runtime-snapshot.tsx";
 

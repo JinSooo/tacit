@@ -4,7 +4,8 @@ import { createApi } from "../src/api.ts";
 import { createAudioApi, knownSpeakers, retentionDays, samplePlayback, sameNamedSpeaker, speakerNames, unknownSpeakers, type Speaker } from "../src/audio.ts";
 import { AudioSettings, VoiceSamples } from "../src/audio-views.tsx";
 import { VoicePendingRow } from "../src/distillation-views.tsx";
-import { createDistillationApi, type Api } from "../src/distillation.ts";
+import { createDistillationApi } from "../src/distillation.ts";
+import type { Api } from "../src/api.ts";
 import { sourceNames } from "../src/history.ts";
 
 test("样本带 token 取回原始二进制，不缓存；HTTP 错误和认证失效不会生成音频", async () => {
