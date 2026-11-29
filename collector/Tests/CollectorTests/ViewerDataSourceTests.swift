@@ -1445,8 +1445,9 @@ private func locateBun() -> String? {
       switch req.op {
       case "projection.pull":
         let dayWithItem = #"{"date":"2026-11-10","detail":{"summary":"整理了航标清单","items":[{"id":"s1","title":"核对航标","description":"完成核对","t_start":"2026-11-10T10:00:00+08:00","t_end":"2026-11-10T10:30:00+08:00","active_seconds":1800,"sources":["manual.note"],"evidence":[],"record_ids":["01JAA000000000000000000010"]}]}}"#
-        let emptyDay = #"{"date":"2026-11-11","detail":{"summary":null,"items":[]}}"#
         let todayDraft = #"{"date":"2026-11-26","detail":null,"drafts":[{"id":"d1","title":"一场对话","excerpt":"刚记下一条","t_start":"2026-11-26T14:00:00+08:00","t_end":"2026-11-26T14:05:00+08:00","active_seconds":300,"sources":["mac.audio"],"apps":[],"record_ids":["01JAA000000000000000000026"]}]}"#
+        let emptyDay = todayDraft.replacingOccurrences(of: "2026-11-26", with: "2026-11-11")
+          .replacingOccurrences(of: #""detail":null"#, with: #""detail":{"summary":null,"items":[]}"#)
         let reply = """
           {"epoch":1,"reset":false,"cursor":3,"more":false,"server_time":"2026-11-26T07:00:00Z","changes":[
             {"seq":1,"rev":1,"op":"upsert","kind":"day","id":"2026-11-10","data":\(dayWithItem)},
@@ -1490,8 +1491,13 @@ private func locateBun() -> String? {
     let sync = ProjectionSync(client: client, cache: cache, eventStream: nil, clock: { now })
     let source = CachedViewerDataSource(sync: sync, includePrivate: true, calendar: cal, clock: { now })
 
-    // 拉取 90 天投影后，cachedActiveDays 同步即刻返回有内容或今日草稿的日期，排除空日。
+    // 拉取 90 天投影后，今天保留草稿，往日缓存里的过期草稿不进入日记和活跃日期。
     _ = try await sync.pullToLatest()
+    let oldDate = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 11)))
+    let pastDiary = try #require(await source.diary(oldDate))
+    #expect(pastDiary.drafts == nil)
+    #expect(pastDiary.detail?.timeline == [])
+    #expect(try await source.diary(now)?.drafts?.map(\.id) == ["d1"])
     #expect(source.cachedActiveDays(inMonth: "2026-11") == ["2026-11-10", "2026-11-26"])
 
     // 在线调用补齐仅有原始记录的 2026-11-02 与 90 天之外的历史月份，且标为 authoritative。
