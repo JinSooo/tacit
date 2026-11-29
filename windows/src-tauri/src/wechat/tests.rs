@@ -457,17 +457,19 @@ fn masks_wechat_ocr_before_layout_discards_a_short_footer() {
         line("17:00", 682, 722, 90, 14),
         line(key_line, 447, 510, 155, 16),
     ];
-    let first = poll.records(&frame, (W, H, 1.0), "win-fixture", &now);
+    let first = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].body, key_line);
 
     frame.push(line("-----END PRIVATE KEY-----", 447, 565, 176, 8));
-    let masked = poll.records(&frame, (W, H, 1.0), "win-fixture", &now);
+    let masked = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
     assert_eq!(masked.len(), 1);
     assert_eq!(masked[0].body, "[已脱敏:私钥]");
     assert_eq!(masked[0].redactions, Some(1));
     assert_ne!(masked[0].source_ref, first[0].source_ref);
-    assert!(poll.records(&frame, (W, H, 1.0), "win-fixture", &now).is_empty());
+    assert!(poll
+        .records(&frame, (W, H, 1.0), None, "win-fixture", &now)
+        .is_empty());
 }
 
 #[test]
@@ -502,7 +504,7 @@ fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
         }
         reads += 1;
         let lines = chat_lines(lines.into_iter(), 560);
-        poll.records(&lines, (W, H, 1.0), "win-synthetic", &now)
+        poll.records(&lines, (W, H, 1.0), None, "win-synthetic", &now)
     };
     let mut direct = sidebar();
     direct.extend([
@@ -546,4 +548,115 @@ fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
     assert_eq!(got[0].title, "微信 · 合成测试群 · 测试成员甲");
     assert_eq!(got[0].body, "测试消息 一");
     assert_eq!(reads, 3);
+}
+
+#[test]
+fn ocr_spaced_timestamps_normalize_and_resolve() {
+    let now = at(2026, 11, 29, 18, 0);
+    for (raw, cleaned, expected) in [
+        ("14 ： 39", "14:39", Some(at(2026, 11, 29, 14, 39))),
+        ("1 6 ： 24", "16:24", Some(at(2026, 11, 29, 16, 24))),
+        ("1 7 ： 45", "17:45", Some(at(2026, 11, 29, 17, 45))),
+        ("昨天 1 5 ： 3 3", "昨天 15:33", Some(at(2026, 11, 28, 15, 33))),
+        (
+            "1 1 / 0 3 0 9 ： 5 7",
+            "11/03 09:57",
+            Some(at(2026, 11, 3, 9, 57)),
+        ),
+        (
+            "2 0 2 5 / 1 2 / 3 1 2 3 ： 0 0",
+            "2025/12/31 23:00",
+            Some(at(2025, 12, 31, 23, 0)),
+        ),
+    ] {
+        assert_eq!(time::clean(raw), cleaned, "{raw}");
+        assert!(time::looks_like_time(raw), "{raw}");
+        assert_eq!(time::resolve(raw, &now), expected, "{raw}");
+    }
+    assert!(!time::looks_like_time("123 456"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spaced_times() {
+    use super::poll::{chat_lines, Poll};
+
+    // Exact pixel geometry captured from Windows WeChat 4.1.15 at 144 DPI (1551x1160,
+    // pixels_per_point = 1.5, input_left = 491, input_top = 946) with all text replaced by
+    // fictional content. Sidebar timestamps are omitted because Windows.Media.Ocr misses them.
+    let raw_lines: Vec<OcrLine<'static>> = vec![
+        ("图", (43, 79, 73, 110)),
+        ("搜索", (131, 75, 197, 93)),
+        ("合成会话甲", (188, 145, 240, 163)),
+        ("十", (409, 71, 435, 97)),
+        ("文件传输助手", (485, 71, 611, 92)),
+        ("合成会话甲的最新一条预览消息", (189, 177, 433, 195)),
+        ("文件传输助手", (188, 241, 314, 262)),
+        ("件", (131, 254, 161, 278)),
+        ("周五 review 一下 PR 的改动", (188, 274, 413, 291)),
+        ("合成会话乙", (188, 339, 272, 359)),
+        ("合成会话乙的预览文字", (188, 371, 430, 388)),
+        ("14 ： 39", (976, 144, 1020, 158)),
+        ("合成短消息 Alpha 123", (1195, 212, 1406, 234)),
+        ("1 6 ： 24", (976, 290, 1020, 304)),
+        (
+            "这是一条合成的长消息第一行用来测试窗口自动折行",
+            (757, 356, 1407, 377),
+        ),
+        ("这是紧接在下面的第二行较短续行", (758, 384, 1183, 406)),
+        ("好的", (1366, 470, 1407, 490)),
+        ("收到", (1366, 554, 1407, 573)),
+        ("1 7 ： 45", (976, 632, 1019, 646)),
+        ("明天下午三点开会", (1241, 699, 1408, 718)),
+        (
+            "The quick brown fox jumps over the lazy dog",
+            (955, 783, 1406, 805),
+        ),
+        ("周五 review 一下 PR 的改动", (1144, 866, 1406, 887)),
+        // Right-side avatar OCR noise must be ignored and must not split bubbles.
+        ("头", (1452, 348, 1492, 388)),
+        ("像", (1452, 460, 1492, 500)),
+        // Unsent draft below input_top = 946 must be filtered out.
+        ("这是一条不发送的草稿", (510, 965, 740, 987)),
+    ];
+    let lines = chat_lines(raw_lines.into_iter(), 946);
+    let view = parse(&lines, 1551, 1160, 1.5).unwrap();
+    assert_eq!(view.chat, "文件传输助手");
+    assert!(!view.is_group);
+    assert_eq!(
+        view.messages,
+        [
+            message(None, "合成短消息 Alpha 123", "14:39"),
+            message(
+                None,
+                "这是一条合成的长消息第一行用来测试窗口自动折行\n这是紧接在下面的第二行较短续行",
+                "16:24"
+            ),
+            message(None, "好的", "16:24"),
+            message(None, "收到", "16:24"),
+            message(None, "明天下午三点开会", "17:45"),
+            message(
+                None,
+                "The quick brown fox jumps over the lazy dog",
+                "17:45"
+            ),
+            message(None, "周五 review 一下 PR 的改动", "17:45"),
+        ]
+    );
+
+    // Also verify composer_left hint resolves the chat title even when sidebar previews are short.
+    let short_sidebar: Vec<OcrLine<'static>> = vec![
+        ("图", (43, 79, 73, 110)),
+        ("搜索", (131, 75, 197, 93)),
+        ("十", (409, 71, 435, 97)),
+        ("文件传输助手", (485, 71, 611, 92)),
+        ("1 7 ： 45", (976, 632, 1019, 646)),
+        ("明天下午三点开会", (1241, 699, 1408, 718)),
+    ];
+    let now = at(2026, 11, 29, 17, 50);
+    let mut poll = Poll::default();
+    let records = poll.records(&short_sidebar, (1551, 1160, 1.5), Some(491), "win-test", &now);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].title, "微信 · 文件传输助手 · 我");
+    assert_eq!(records[0].body, "明天下午三点开会");
 }
