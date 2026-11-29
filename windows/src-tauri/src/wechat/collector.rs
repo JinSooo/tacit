@@ -179,12 +179,18 @@ mod win {
         }
 
         fn tick(&mut self) {
+            if let Some(reader) = self.reader.as_ref() {
+                reader.release_if_idle();
+            }
             #[cfg(debug_assertions)]
             if self.probe.as_ref().is_some_and(|(_, written)| *written) {
                 return;
             }
             if !self.enabled() {
                 return;
+            }
+            if let Some(downloader) = self.shared.ocr_models.as_ref() {
+                downloader.ensure_background();
             }
             let foreground = unsafe { GetForegroundWindow() };
             if foreground.is_invalid() || !on_screen(foreground) {
@@ -238,7 +244,7 @@ mod win {
         ) -> Result<usize, ReadError> {
             let started = Instant::now();
             if self.reader.as_ref().is_none_or(OcrReader::is_stale) {
-                self.reader = OcrReader::new();
+                self.reader = OcrReader::with_data_dir(self.shared.data_dir.clone());
             }
             let reader = self
                 .reader

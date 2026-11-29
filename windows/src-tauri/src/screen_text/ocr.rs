@@ -14,7 +14,12 @@ use super::logic::{
     assemble_ocr_words, choose_english_ocr_language, choose_ocr_language, clean_ocr_line,
     in_editable_field, is_latin_dominant_line, OcrLanguage, OcrWordBox, ScreenRect,
 };
+use super::models::ocr_models_dir;
+use super::rec_logic::{choose_reread_path, LineRereadPath};
+use super::rec_onnx::{FrameRereadStats, OnnxLineRecognizer, OnnxLineResult};
 use crate::redaction::{mask_private_key_text, read_has_private_key};
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Instant;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -46,6 +51,7 @@ pub struct OcrOutcome {
     pub width: i32,
     pub height: i32,
     pub backend: Backend,
+    pub reread: FrameRereadStats,
 }
 
 #[derive(Debug, Clone)]
@@ -102,16 +108,33 @@ fn installed_tags() -> Option<Vec<String>> {
 
 pub struct OcrReader {
     engine: OcrEngine,
-    /// Secondary English recognizer used only on Latin-dominant, Han-free lines when the primary
-    /// recognizer is not English and an English language pack happens to be installed.
+    /// Optional PP-OCRv6_small ONNX line recognizer (preferred when model files are downloaded).
+    onnx: Option<Mutex<OnnxLineRecognizer>>,
+    /// Secondary English recognizer used only on Latin-dominant, Han-free lines when the ONNX
+    /// model is unavailable, the primary recognizer is not English, and an English pack exists.
     english_engine: Option<OcrEngine>,
     pub language: OcrLanguage,
     created: Instant,
 }
 
 impl OcrReader {
-    /// `None` when no recognizer language is installed.
+    /// `None` when no recognizer language is installed. Does not attach an ONNX model directory
+    /// (uses the Windows-only fallback paths).
     pub fn new() -> Option<Self> {
+        Self::with_model_dir(None)
+    }
+
+    /// Creates a reader configured to use the ONNX recognition model under `<data_dir>/models/ocr`
+    /// once downloaded.
+    pub fn with_data_dir(data_dir: PathBuf) -> Option<Self> {
+        Self::with_model_dir(Some(ocr_models_dir(&data_dir)))
+    }
+
+    pub fn with_model_dir(model_dir: Option<PathBuf>) -> Option<Self> {
+        Self::with_onnx_recognizer(model_dir.map(OnnxLineRecognizer::new))
+    }
+
+    pub fn with_onnx_recognizer(onnx: Option<OnnxLineRecognizer>) -> Option<Self> {
         let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
         let all: Vec<Language> = languages.into_iter().collect();
         let tags: Vec<String> = all
@@ -126,6 +149,7 @@ impl OcrReader {
             .and_then(|en_idx| OcrEngine::TryCreateFromLanguage(&all[en_idx]).ok());
         Some(Self {
             engine,
+            onnx: onnx.map(Mutex::new),
             english_engine,
             language,
             created: Instant::now(),
@@ -135,6 +159,32 @@ impl OcrReader {
     /// Whether a secondary English recognizer is installed alongside the primary recognizer.
     pub fn has_english_engine(&self) -> bool {
         self.english_engine.is_some()
+    }
+
+    /// Whether the local ONNX recognition model files are currently available on disk.
+    pub fn has_onnx_model(&self) -> bool {
+        self.onnx.as_ref().is_some_and(|lock| {
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .models_present()
+        })
+    }
+
+    pub fn is_onnx_session_loaded(&self) -> bool {
+        self.onnx.as_ref().is_some_and(|lock| {
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_session_loaded()
+        })
+    }
+
+    /// Releases the ONNX session if it has been idle for its timeout (default 10 minutes).
+    pub fn release_if_idle(&self) -> bool {
+        self.onnx.as_ref().is_some_and(|lock| {
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .release_if_idle()
+        })
     }
 
     /// Whether to look again for a better recognizer: one is only worth looking for while the
@@ -163,19 +213,21 @@ impl OcrReader {
     ) -> Option<OcrOutcome> {
         let scale_x = shot.src_width as f32 / shot.width.max(1) as f32;
         let scale_y = shot.src_height as f32 / shot.height.max(1) as f32;
-        let lines = self.recognize(&shot.bgra, shot.width, shot.height, |x, y| {
-            in_editable_field(
-                skip_rects,
-                shot.left + (x * scale_x) as i32,
-                shot.top + (y * scale_y) as i32,
-            )
-        })?;
+        let (lines, reread) =
+            self.recognize_with_stats(&shot.bgra, shot.width, shot.height, |x, y| {
+                in_editable_field(
+                    skip_rects,
+                    shot.left + (x * scale_x) as i32,
+                    shot.top + (y * scale_y) as i32,
+                )
+            })?;
         Some(OcrOutcome {
             lines,
             ms: started.elapsed().as_millis() as u64,
             width: shot.width,
             height: shot.height,
             backend: shot.backend,
+            reread,
         })
     }
 
@@ -188,11 +240,28 @@ impl OcrReader {
         height: i32,
         skip: impl Fn(f32, f32) -> bool,
     ) -> Option<Vec<RecognizedLine>> {
+        self.recognize_with_stats(bgra, width, height, skip)
+            .map(|(lines, _)| lines)
+    }
+
+    /// Same as [`Self::recognize`], also returning per-frame ONNX re-read statistics.
+    pub fn recognize_with_stats(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        skip: impl Fn(f32, f32) -> bool,
+    ) -> Option<(Vec<RecognizedLine>, FrameRereadStats)> {
         let max = self.engine_limit();
         if width <= 0 || height <= 0 || width > max || height > max {
             return None;
         }
+        if let Some(lock) = self.onnx.as_ref() {
+            lock.lock().unwrap_or_else(|e| e.into_inner()).begin_frame();
+        }
         let result = recognize_bgra(&self.engine, bgra, width, height)?;
+        let model_ready = self.has_onnx_model();
+        let has_en = self.english_engine.is_some();
         let mut out = Vec::new();
         for line in result.Lines().ok()? {
             let Ok(text) = line.Text() else { continue };
@@ -230,32 +299,67 @@ impl OcrReader {
                 let excluded = x0 <= x1 && skip((x0 + x1) / 2.0, (y0 + y1) / 2.0);
                 let bounds = (x0 < x1 && y0 < y1)
                     .then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32));
-                if !excluded && is_latin_dominant_line(&clean) {
-                    if let (Some(en_engine), Some(rect)) = (self.english_engine.as_ref(), bounds) {
-                        if let Some(better) =
-                            re_recognize_english_line(en_engine, bgra, width, height, rect, max)
-                        {
-                            // Keep pass-1 `bounds` in original image coordinates so layout never drifts.
-                            clean = better;
+                if !excluded {
+                    if let Some(rect) = bounds {
+                        // Keep pass-1 `bounds` in original image coordinates so layout never drifts.
+                        match choose_reread_path(&clean, model_ready, has_en) {
+                            LineRereadPath::OnnxModel => {
+                                let reread_res = self.onnx.as_ref().map_or(
+                                    OnnxLineResult::Unavailable,
+                                    |lock| {
+                                        lock.lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .recognize_line(&clean, bgra, width, height, rect)
+                                    },
+                                );
+                                match reread_res {
+                                    OnnxLineResult::Recognized(better) => clean = better,
+                                    OnnxLineResult::Anomalous => {}
+                                    OnnxLineResult::Unavailable => {
+                                        if is_latin_dominant_line(&clean) {
+                                            if let Some(en_engine) = self.english_engine.as_ref() {
+                                                if let Some(better) = re_recognize_english_line(
+                                                    en_engine, bgra, width, height, rect, max,
+                                                ) {
+                                                    clean = better;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            LineRereadPath::WindowsEnglishFallback => {
+                                if let Some(en_engine) = self.english_engine.as_ref() {
+                                    if let Some(better) = re_recognize_english_line(
+                                        en_engine, bgra, width, height, rect, max,
+                                    ) {
+                                        clean = better;
+                                    }
+                                }
+                            }
+                            LineRereadPath::KeepPass1 => {}
                         }
                     }
                 }
                 out.push((RecognizedLine { text: clean, bounds }, excluded));
             }
         }
+        let reread = self.onnx.as_ref().map_or_else(FrameRereadStats::default, |lock| {
+            lock.lock().unwrap_or_else(|e| e.into_inner()).finish_frame()
+        });
         // A boundary can be in a box excluded from the result; it still applies to this read.
         let mask = read_has_private_key(out.iter().map(|(line, _)| line.text.as_str()));
-        Some(
-            out.into_iter()
-                .filter(|&(_, excluded)| !excluded)
-                .map(|(mut line, _)| {
-                    if mask {
-                        line.text = mask_private_key_text(&line.text);
-                    }
-                    line
-                })
-                .collect(),
-        )
+        let lines = out
+            .into_iter()
+            .filter(|&(_, excluded)| !excluded)
+            .map(|(mut line, _)| {
+                if mask {
+                    line.text = mask_private_key_text(&line.text);
+                }
+                line
+            })
+            .collect();
+        Some((lines, reread))
     }
 
     fn engine_limit(&self) -> i32 {
@@ -959,5 +1063,144 @@ mod tests {
                 "The quick brown foxjumps over the lazy dog"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs Windows OCR language pack, onnxruntime.dll (TACIT_SHERPA_DIR), and PP-OCRv6_small model (TACIT_OCR_MODEL_DIR)"]
+    fn win32_hybrid_ocr_rereads_english_and_mixed_lines_with_onnx_model() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::Graphics::Gdi::{
+            CreateFontW, CreateSolidBrush, FillRect, SetBkMode, SetTextColor, TextOutW,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE,
+            FW_NORMAL, OUT_DEFAULT_PRECIS, TRANSPARENT,
+        };
+
+        let model_dir = std::env::var_os("TACIT_OCR_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ocr_models_dir(&crate::config::AppPaths::resolve().data_dir));
+        assert!(
+            super::super::models::models_ready_in_dir(&model_dir),
+            "OCR model files missing in {}",
+            model_dir.display()
+        );
+
+        let expected = [
+            "git checkout -b t3/windows-ocr-v6 origin/main",
+            "step-by-step low-latency cross-platform build",
+            "今天把 PP-OCRv6_small 接进 Windows 截图识字了",
+            "明天上午十点在会议室讨论下周的排期安排",
+        ];
+        let width = 960;
+        let height = 260;
+        let bgra = unsafe {
+            let screen = ScreenDc(GetDC(None));
+            assert!(!screen.0.is_invalid());
+            let dc = CompatDc(CreateCompatibleDC(screen.0));
+            assert!(!dc.0.is_invalid());
+
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = OwnedBitmap(
+                CreateDIBSection(dc.0, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap(),
+            );
+            let _sel_bmp = SelectedObj {
+                dc: dc.0,
+                prev: SelectObject(dc.0, bmp.0),
+            };
+
+            let white = CreateSolidBrush(COLORREF(0x00_FF_FF_FF));
+            let full = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            let _ = FillRect(dc.0, &full, white);
+            let _ = DeleteObject(white);
+
+            let face_w: Vec<u16> = OsStr::new("Microsoft YaHei")
+                .encode_wide()
+                .chain([0])
+                .collect();
+            let hfont = CreateFontW(
+                -24,
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(face_w.as_ptr()),
+            );
+            let _sel_font = SelectedObj {
+                dc: dc.0,
+                prev: SelectObject(dc.0, hfont),
+            };
+            SetBkMode(dc.0, TRANSPARENT);
+            SetTextColor(dc.0, COLORREF(0x00_18_18_18));
+
+            for (i, line) in expected.iter().enumerate() {
+                let text_w: Vec<u16> = OsStr::new(line).encode_wide().collect();
+                let _ = TextOutW(dc.0, 32, 24 + (i as i32) * 56, &text_w);
+            }
+            let _ = GdiFlush();
+
+            let len = (width as usize) * (height as usize) * 4;
+            let mut out = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+            for px in out.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            drop(_sel_font);
+            let _ = DeleteObject(hfont);
+            out
+        };
+
+        let reader = OcrReader::with_model_dir(Some(model_dir))
+            .expect("Windows OCR recognizer must be installed");
+        let (lines, stats1) = reader
+            .recognize_with_stats(&bgra, width, height, |_, _| false)
+            .expect("hybrid recognize");
+        assert_eq!(lines.len(), expected.len(), "got lines: {lines:?}");
+        for (idx, (line, exp)) in lines.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(line.text, *exp, "line {idx} mismatch");
+            let (x0, y0, x1, y1) = line.bounds.expect("bounds preserved");
+            assert!(x0 >= 20 && x1 > x0 && x1 < width);
+            assert!(y0 >= 10 && y1 > y0 && y1 < height);
+        }
+        // Only the 3 lines with ASCII letters should invoke ONNX; the pure Chinese line stays pass-1.
+        assert_eq!(stats1.inferred, 3, "expected 3 ONNX inferences: {stats1:?}");
+        assert_eq!(stats1.cache_hits, 0);
+        assert!(stats1.session_loaded);
+
+        // Second identical frame must reuse the line cache with 0 ONNX inferences.
+        let (lines2, stats2) = reader
+            .recognize_with_stats(&bgra, width, height, |_, _| false)
+            .expect("cached recognize");
+        assert_eq!(
+            lines2.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(stats2.inferred, 0, "expected cache hits: {stats2:?}");
+        assert_eq!(stats2.cache_hits, 3);
     }
 }
