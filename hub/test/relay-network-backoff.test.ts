@@ -41,7 +41,7 @@ test("network retries double per space, stop at five minutes and reset on succes
       f.advance(seconds * 1000 - 1);
       await expect(f.send()).rejects.toMatchObject({ code: "RELAY_NETWORK_PAUSED", status: 503 });
       // Forced maintenance also skips the paused space, including opening its watch.
-      await f.relay.kick(true);
+      if (index === 0) await f.relay.kick(true);
       expect(f.fetcher).toHaveBeenCalledTimes(index + 1);
       f.advance(1);
     }
@@ -141,5 +141,74 @@ test("a watch handshake transport failure starts the same pause and its in-fligh
   } finally {
     await f.cleanup();
     listener.stop(true);
+  }
+});
+
+test("a ten-minute outage probes fresh connections at most hourly and never changes request counts or pauses", async () => {
+  const f = fixture();
+  const keys = ["https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"] as const;
+  const saved = keys.map(key => process.env[key]);
+  const proxy = "http://private.example.invalid:8080";
+  try {
+    process.env.https_proxy = proxy;
+    process.env.no_proxy = "relay.example.invalid";
+    delete process.env.NO_PROXY;
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    delete process.env.no_proxy;
+    for (const delay of [30, 60, 120, 240]) {
+      f.advance(delay * 1000);
+      await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    }
+
+    f.advance(149_999);
+    await f.relay.kick(true);
+    expect(f.logs("relay.probe")).toEqual([]);
+    expect(f.fetcher).toHaveBeenCalledTimes(5);
+
+    f.advance(1);
+    f.fetcher.mockRejectedValueOnce(Object.assign(new Error("proxy details"), { code: "PrivateProxyValue" }));
+    f.fetcher.mockResolvedValueOnce(new Response());
+    await f.relay.kick(true);
+    expect(f.logs("relay.probe")).toEqual([{
+      location: "relay.probe", route: "env", route_changed: true,
+      fresh_ok: false, fresh_code: "UNKNOWN", direct_ok: true,
+    }]);
+    expect(f.fetcher.mock.calls.slice(5)).toEqual([
+      [f.space.url + "/v1/hello", expect.objectContaining({ method: "GET", keepalive: false, proxy: { url: proxy, respectNoProxy: false } })],
+      [f.space.url + "/v1/hello", expect.objectContaining({ method: "GET", keepalive: false, proxy: false })],
+    ]);
+    expect(f.fetcher.mock.calls.slice(5).every(([, init]) => init?.headers === undefined)).toBe(true);
+    expect(f.relay.status().usage).toMatchObject({ requests: 5, by_kind: { space: 5 } });
+    await expect(f.send()).rejects.toMatchObject({ code: "RELAY_NETWORK_PAUSED" });
+    expect(f.logs("relay.recovered")).toEqual([]);
+
+    f.advance(3_599_999);
+    process.env.no_proxy = "relay.example.invalid";
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    await f.relay.kick(true);
+    expect(f.logs("relay.probe")).toHaveLength(1);
+    f.advance(1);
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await f.relay.kick(true);
+    expect(f.logs("relay.probe").at(-1)).toEqual({
+      location: "relay.probe", route: "direct", route_changed: true, fresh_ok: false, fresh_code: "HTTP_503",
+    });
+    expect(f.logs("relay.probe")).toHaveLength(2);
+
+    f.advance(300_000);
+    f.fetcher.mockResolvedValueOnce(new Response());
+    expect((await f.send()).ok).toBe(true);
+    f.advance(1);
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    f.advance(600_000);
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    await f.relay.kick(true);
+    expect(f.logs("relay.probe")).toHaveLength(2);
+  } finally {
+    for (const [index, key] of keys.entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+    await f.cleanup();
   }
 });
