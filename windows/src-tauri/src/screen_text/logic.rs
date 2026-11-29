@@ -351,6 +351,101 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
+fn is_han(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F
+    )
+}
+
+/// Minimum horizontal gap between adjacent OCR words, as a fraction of the line's average word
+/// height, before a space is inserted. Calibrated on Windows `zh-Hans-CN` OCR across white, WeChat
+/// green, and light-gray backgrounds: spurious mid-word splits (`b rown`, `ove r`) sit around
+/// 0.13–0.17 while real Latin word spaces sit around 0.35–0.52.
+pub const OCR_WORD_GAP_RATIO: f32 = 0.28;
+
+/// Geometry and text of one word reported by the OCR recognizer inside a single line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OcrWordBox<'a> {
+    pub text: &'a str,
+    pub left: f32,
+    pub right: f32,
+    pub height: f32,
+}
+
+/// Whether a recognized line is predominantly Latin text with no Han characters. Used both to
+/// normalize fullwidth ASCII punctuation emitted by the Chinese recognizer and to select lines for
+/// a secondary English OCR pass when an English language pack is installed.
+pub fn is_latin_dominant_line(text: &str) -> bool {
+    let mut latin = 0usize;
+    let mut ascii_alnum = 0usize;
+    let mut non_space = 0usize;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if is_han(c) {
+            return false;
+        }
+        non_space += 1;
+        if c.is_ascii_alphabetic() {
+            latin += 1;
+            ascii_alnum += 1;
+        } else if c.is_ascii_digit() {
+            ascii_alnum += 1;
+        }
+    }
+    latin >= 3 && ascii_alnum * 2 >= non_space
+}
+
+/// Convert fullwidth ASCII punctuation and characters (`！`..`～`, U+FF01..=U+FF5E) to halfwidth
+/// ASCII. Only called on Latin-dominant lines with no Han characters so Chinese prose punctuation
+/// is untouched.
+pub fn normalize_latin_fullwidth(text: &str) -> String {
+    text.chars()
+        .map(|c| match c as u32 {
+            0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// Assemble a single OCR line from its word boxes instead of relying on `line.Text()`, which the
+/// Windows Simplified Chinese recognizer often splits mid-word on Latin text (`b rown`, `ove r`).
+/// Spaces between CJK characters are omitted; other adjacent words get a space only when the
+/// horizontal gap reaches [`OCR_WORD_GAP_RATIO`] times the line's mean word height.
+pub fn assemble_ocr_words(words: &[OcrWordBox<'_>]) -> Option<String> {
+    if words.is_empty() {
+        return None;
+    }
+    let mut ordered: Vec<&OcrWordBox<'_>> = words.iter().collect();
+    ordered.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mean_height = (ordered.iter().map(|w| w.height.max(0.0)).sum::<f32>()
+        / ordered.len() as f32)
+        .max(1.0);
+    let mut joined = String::new();
+    for (i, word) in ordered.iter().enumerate() {
+        if i > 0 {
+            let prev = ordered[i - 1];
+            let gap = word.left - prev.right;
+            let prev_cjk = prev.text.chars().last().is_some_and(is_cjk);
+            let next_cjk = word.text.chars().next().is_some_and(is_cjk);
+            if !(prev_cjk && next_cjk) && gap >= mean_height * OCR_WORD_GAP_RATIO {
+                joined.push(' ');
+            }
+        }
+        joined.push_str(word.text);
+    }
+    let cleaned = clean_ocr_line(&joined)?;
+    if is_latin_dominant_line(&cleaned) {
+        let normalized = normalize_latin_fullwidth(&cleaned);
+        let trimmed = normalized.trim().to_string();
+        trimmed.chars().any(char::is_alphanumeric).then_some(trimmed)
+    } else {
+        Some(cleaned)
+    }
+}
+
 /// The Chinese recognizer puts spaces between characters ("你 好 世 界"). Remove spaces between two
 /// Chinese characters; spaces between words stay. Lines with nothing readable in them (a lone
 /// bar or dash from a border) are dropped.
@@ -412,6 +507,16 @@ pub fn choose_ocr_language(tags: &[String]) -> Option<(usize, OcrLanguage)> {
         return Some((i, OcrLanguage::English));
     }
     (!tags.is_empty()).then_some((0, OcrLanguage::Other))
+}
+
+/// Pick an installed English recognizer (preferring `en-US`, then any `en*` tag) to use as a
+/// secondary pass for Latin-only lines when the primary recognizer is Chinese.
+pub fn choose_english_ocr_language(tags: &[String]) -> Option<usize> {
+    let lower: Vec<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    lower
+        .iter()
+        .position(|t| t == "en-us")
+        .or_else(|| lower.iter().position(|t| t == "en" || t.starts_with("en-")))
 }
 
 /// A point in screen coordinates and a rectangle (left, top, right, bottom).
@@ -678,5 +783,115 @@ mod tests {
         assert_eq!(signature(&a), signature(&b));
         a.editable.insert(vec![0, 1], vec!["输入中".into()]);
         assert_ne!(signature(&a), signature(&b));
+    }
+
+    #[test]
+    fn assemble_ocr_words_rejoins_mid_word_splits_and_keeps_word_spaces() {
+        // Real measured gaps from Windows zh-Hans-CN OCR on Microsoft YaHei 14pt@150% (#95EC69):
+        // "b" -> "rown" and "ove" -> "r" have gap/h = 0.13; word spaces sit at 0.38-0.47.
+        let h = 23.5_f32;
+        let words = [
+            OcrWordBox { text: "The", left: 0.0, right: 35.0, height: h },
+            OcrWordBox { text: "quick", left: 45.0, right: 95.0, height: h },
+            OcrWordBox { text: "b", left: 105.0, right: 117.0, height: h },
+            OcrWordBox { text: "rown", left: 120.0, right: 165.0, height: h },
+            OcrWordBox { text: "fox", left: 176.0, right: 205.0, height: h },
+            OcrWordBox { text: "jumps", left: 215.0, right: 270.0, height: h },
+            OcrWordBox { text: "ove", left: 280.0, right: 312.0, height: h },
+            OcrWordBox { text: "r", left: 315.0, right: 322.0, height: h },
+            OcrWordBox { text: "the", left: 331.0, right: 360.0, height: h },
+            OcrWordBox { text: "lazy", left: 371.0, right: 406.0, height: h },
+            OcrWordBox { text: "dog", left: 415.0, right: 450.0, height: h },
+        ];
+        assert_eq!(
+            assemble_ocr_words(&words).as_deref(),
+            Some("The quick brown fox jumps over the lazy dog")
+        );
+    }
+
+    #[test]
+    fn assemble_ocr_words_preserves_chinese_and_mixed_lines() {
+        let h = 20.0_f32;
+        let zh = [
+            OcrWordBox { text: "今", left: 0.0, right: 20.0, height: h },
+            OcrWordBox { text: "天", left: 28.0, right: 48.0, height: h },
+            OcrWordBox { text: "开", left: 56.0, right: 76.0, height: h },
+            OcrWordBox { text: "会", left: 84.0, right: 104.0, height: h },
+            OcrWordBox { text: "。", left: 105.0, right: 118.0, height: h },
+        ];
+        assert_eq!(assemble_ocr_words(&zh).as_deref(), Some("今天开会。"));
+
+        let mixed = [
+            OcrWordBox { text: "周", left: 0.0, right: 20.0, height: h },
+            OcrWordBox { text: "五", left: 21.0, right: 41.0, height: h },
+            OcrWordBox { text: "re", left: 48.0, right: 65.0, height: h },
+            OcrWordBox { text: "view", left: 67.5, right: 105.0, height: h },
+            OcrWordBox { text: "一", left: 112.0, right: 132.0, height: h },
+            OcrWordBox { text: "下", left: 133.0, right: 153.0, height: h },
+            OcrWordBox { text: "PR", left: 160.0, right: 185.0, height: h },
+            OcrWordBox { text: "的", left: 192.0, right: 212.0, height: h },
+            OcrWordBox { text: "改", left: 213.0, right: 233.0, height: h },
+            OcrWordBox { text: "动", left: 234.0, right: 254.0, height: h },
+        ];
+        assert_eq!(
+            assemble_ocr_words(&mixed).as_deref(),
+            Some("周五 review 一下 PR 的改动")
+        );
+    }
+
+    #[test]
+    fn assemble_ocr_words_normalizes_fullwidth_ascii_only_on_latin_lines() {
+        let h = 20.0_f32;
+        let en = [
+            OcrWordBox { text: "Build", left: 0.0, right: 45.0, height: h },
+            OcrWordBox { text: "v2", left: 53.0, right: 72.0, height: h },
+            OcrWordBox { text: "．", left: 73.0, right: 78.0, height: h },
+            OcrWordBox { text: "10", left: 79.0, right: 98.0, height: h },
+            OcrWordBox { text: "at", left: 106.0, right: 122.0, height: h },
+            OcrWordBox { text: "14", left: 130.0, right: 150.0, height: h },
+            OcrWordBox { text: "：", left: 151.0, right: 156.0, height: h },
+            OcrWordBox { text: "30", left: 157.0, right: 177.0, height: h },
+            OcrWordBox { text: "！", left: 178.0, right: 184.0, height: h },
+        ];
+        assert_eq!(
+            assemble_ocr_words(&en).as_deref(),
+            Some("Build v2.10 at 14:30!")
+        );
+
+        let zh = [
+            OcrWordBox { text: "确", left: 0.0, right: 20.0, height: h },
+            OcrWordBox { text: "认", left: 21.0, right: 41.0, height: h },
+            OcrWordBox { text: "吗", left: 42.0, right: 62.0, height: h },
+            OcrWordBox { text: "？", left: 63.0, right: 78.0, height: h },
+        ];
+        assert_eq!(assemble_ocr_words(&zh).as_deref(), Some("确认吗？"));
+        assert_eq!(assemble_ocr_words(&[]), None);
+    }
+
+    #[test]
+    fn latin_dominant_line_excludes_han_and_short_or_numeric_lines() {
+        assert!(is_latin_dominant_line("The quick brown fox jumps over the lazy dog"));
+        assert!(is_latin_dominant_line("The quick brown fox jumps over the 《 azy dog"));
+        assert!(is_latin_dominant_line("Build v2.10.4 passed all 128 unit tests!"));
+        assert!(!is_latin_dominant_line("周五 review 一下 PR 的改动"));
+        assert!(!is_latin_dominant_line("今天下午三点半开会。"));
+        assert!(!is_latin_dominant_line("OK"));
+        assert!(!is_latin_dominant_line("2026-11-29 14:30"));
+        assert!(!is_latin_dominant_line("--- | ==="));
+    }
+
+    #[test]
+    fn english_ocr_language_prefers_en_us_then_any_english() {
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        assert_eq!(choose_english_ocr_language(&tags(&["zh-Hans-CN"])), None);
+        assert_eq!(
+            choose_english_ocr_language(&tags(&["zh-Hans-CN", "en-GB", "en-US"])),
+            Some(2)
+        );
+        assert_eq!(
+            choose_english_ocr_language(&tags(&["zh-Hans-CN", "en-GB"])),
+            Some(1)
+        );
+        assert_eq!(choose_english_ocr_language(&tags(&["en"])), Some(0));
     }
 }
