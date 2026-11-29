@@ -1,24 +1,72 @@
 import { expect, test } from "bun:test";
-import { join, sep } from "node:path";
-import { runtimeImports } from "./runtime-imports.ts";
+import { isBuiltin } from "node:module";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { runtimeImports, runtimeRoot } from "./runtime-imports.ts";
 
 const graph = runtimeImports();
 
 function owner(file: string) {
-  const [area, name] = file.split(sep);
-  return area === "plugins" || area === "packages" ? join(area, name!) : area;
+  const [area, name] = file.split("/");
+  return area === "plugins" || area === "packages" ? area + "/" + name : area;
 }
 
-test("runtime imports stay inside each application or point to shared packages", () => {
-  const violations: string[] = [];
-  for (const [file, dependencies] of graph) {
+function boundaryViolations(imports: Map<string, string[]>) {
+  const violations = new Set<string>();
+  for (const [file, dependencies] of imports) {
     for (const dependency of dependencies) {
-      if (owner(dependency) !== owner(file) && !dependency.startsWith("packages" + sep)) {
-        violations.push(`${file} -> ${dependency}`);
+      if (isBuiltin(dependency)) continue;
+      const target = runtimeRoot(dependency);
+      if (!target || (target !== "packages" && owner(file) !== owner(dependency))) {
+        violations.add(file + " -> " + dependency);
       }
     }
   }
-  expect(violations.sort()).toEqual([]);
+
+  // Follow shared modules too: a browser entry can indirectly load a CLI helper.
+  const visited = new Set<string>();
+  function checkBrowser(file: string) {
+    if (visited.has(file)) return;
+    visited.add(file);
+    for (const dependency of imports.get(file) ?? []) {
+      if (isBuiltin(dependency)) violations.add(file + " -> " + dependency + " (browser)");
+      else checkBrowser(dependency);
+    }
+  }
+  for (const file of imports.keys()) {
+    if (file.startsWith("web/src/") || file.startsWith("site/src/scripts/")) checkBrowser(file);
+  }
+  return [...violations].sort();
+}
+
+test("runtime imports stay within shipped boundaries and browser modules use portable dependencies", () => {
+  expect(boundaryViolations(graph)).toEqual([]);
+});
+
+test("a CommonJS entry cannot load test fixtures or transitively load server code in a browser", () => {
+  const root = mkdtempSync(join(tmpdir(), "tacit-imports-"));
+  try {
+    for (const dir of ["hub/src", "relay/src", "plugins", "site/src/scripts"]) mkdirSync(join(root, dir), { recursive: true });
+    const fixture = {
+      "web/src/main.cts": '#!/usr/bin/env bun\nrequire("../../packages/shared/client.ts"); require("../test/mock.ts");',
+      "web/test/mock.ts": "",
+      "packages/shared/client.ts": 'import "./cli.ts"; import "./internal.test.ts"; import type { T } from "./types.ts";',
+      "packages/shared/cli.ts": 'import "node:fs";',
+      "packages/shared/internal.test.ts": "",
+    };
+    for (const [file, source] of Object.entries(fixture)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), source);
+    }
+    expect(boundaryViolations(runtimeImports(root))).toEqual([
+      "packages/shared/cli.ts -> node:fs (browser)",
+      "packages/shared/client.ts -> packages/shared/internal.test.ts",
+      "web/src/main.cts -> web/test/mock.ts",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("runtime imports form an acyclic graph", () => {

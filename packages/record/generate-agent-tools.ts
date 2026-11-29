@@ -1,3 +1,4 @@
+import process from "node:process";
 import { AGENT_SESSIONS, AGENT_TOOLS } from "./agent-tools.ts";
 
 const command = "bun packages/record/generate-agent-tools.ts";
