@@ -352,6 +352,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     await ensureAudioModels(join(dataDirOf(), "models"), { log: m => console.log(m) });
     return;
   }
+  if (command === "ocr-models") {
+    if (argv.length !== 1) throw new Error(cliText("用法：bun hub/src/cli.ts ocr-models", "Usage: bun hub/src/cli.ts ocr-models"));
+    const [{ ensureOcrModels }, { dataDirOf }] = await Promise.all([import("./audio-models.ts"), import("./hub-json.ts")]);
+    await ensureOcrModels(join(dataDirOf(), "models", "ocr"), { log: m => console.log(m) });
+    return;
+  }
   if (command === "keys") {
     if (name === "export" && argv.length === 2) {
       const { exportKeysForBackend } = await import("./keys.ts");
@@ -534,9 +540,10 @@ if (import.meta.main) main().catch(async error => {
     const code = (error as { code?: string })?.code;
     console.log(JSON.stringify({ failure: error?.name === "SandboxUnavailableError" ? "sandbox" : code === "ENOENT" ? "missing_file" : code === "EACCES" || code === "EPERM" ? "permission" : "process" }));
   }
-  if (process.argv[2] === "audio-models") {
+  if (process.argv[2] === "audio-models" || process.argv[2] === "ocr-models") {
     const { audioModelsErrorCategory } = await import("./audio-models.ts");
-    console.error(`audio_models_error:${audioModelsErrorCategory(error)}`);
+    const prefix = process.argv[2] === "ocr-models" ? "ocr_models_error" : "audio_models_error";
+    console.error(`${prefix}:${audioModelsErrorCategory(error)}`);
   } else {
     console.error(cliText("Hub 执行失败，请检查命令、数据目录、密钥及插件状态。", "The Tacit command failed. Check the command, data directory, keys, and plugin status."));
     console.error(cliErrorDetail(error));
