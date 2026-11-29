@@ -99,9 +99,8 @@ export function createMockSettings(scenario: string, now: string) {
       switch (name) {
         case "settings_local": return { version: "0.1.0", port: 47823, language: preference };
         case "settings_language": preference = args.language as LanguagePreference; return;
-        case "plugin:autostart|is_enabled": return autostart;
-        case "plugin:autostart|enable": autostart = true; return;
-        case "plugin:autostart|disable": autostart = false; return;
+        case "autostart_is_enabled": return autostart;
+        case "autostart_set": autostart = Boolean(args.enabled); return;
         case "check_update": return { configured: scenario === "settings", currentVersion: "0.1.0", available: false, version: null };
         case "settings_test_model": return status.distill.last_error
           ? { ok: false, error: "auth:401", detail: models.last_failure_detail.day } : { ok: true, ms: 932 };

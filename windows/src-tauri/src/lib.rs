@@ -1,4 +1,5 @@
 mod app_icons;
+mod autostart;
 mod hub_api;
 mod settings_cmds;
 pub mod audio;
@@ -34,7 +35,6 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, RwLock};
 
 const TRAY_ID: &str = "tacit-tray";
@@ -377,12 +377,10 @@ pub fn run() {
             open_or_focus_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec!["--autostart"]),
-        ))
         .invoke_handler(tauri::generate_handler![
             app_icons::app_icon,
+            autostart::autostart_is_enabled,
+            autostart::autostart_set,
             hub_api::hub_request,
             hub_api::catch_up_today,
             hub_api::open_logs_folder,
@@ -419,12 +417,11 @@ pub fn run() {
                 .ok()
                 .as_deref()
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            if !settings.autostart_initialized
-                && !skip_autostart
-                && app.autolaunch().enable().is_ok()
-            {
+            if !settings.autostart_initialized && !skip_autostart && autostart::set(true).is_ok() {
                 settings.autostart_initialized = true;
                 let _ = save_collector_settings(&paths.data_dir, &settings);
+            } else if !skip_autostart {
+                autostart::normalize();
             }
 
             let paused = Arc::new(AtomicBool::new(false));
