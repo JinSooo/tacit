@@ -8,7 +8,7 @@ import type { HubDB } from "../db.ts";
 import { unionSeconds } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
@@ -93,7 +93,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
       ORDER BY cc.t_start_ms DESC,cc.id DESC LIMIT 1)
     WHERE r.t_start_ms<? AND r.t_start_ms>=? AND (r.t_start_ms>=? OR (r.t_end IS NOT NULL AND julianday(r.t_end)>julianday(?)))
       AND r.sensitivity<>'private' AND COALESCE(c.sensitivity,'normal')<>'private'
-      AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},'mac.wechat','manual.note')
+      AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
         OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
           AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
     ORDER BY r.t_start_ms,r.id`).iterate(end, queryStart - LONGEST_RECORD, queryStart, new Date(queryStart).toISOString());
@@ -107,7 +107,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
   for (const row of rows) {
     let context = row.context ? JSON.parse(row.context) as Parameters<typeof frameKey>[0]["context"] : undefined;
     let copyKey: string | undefined, readChat: string | undefined;
-    if (row.source === "mac.wechat" && context?.chat) {
+    if (WECHAT_SOURCES.has(row.source) && context?.chat) {
       const read = readChat = context.chat, chat = aliases.name(context.app ?? row.source, read), extra = context.extra;
       const sender = extra?.group === 0 && extra.sender === read ? chat : extra?.sender;
       if (chat !== read) context = { ...context, chat, ...(extra ? { extra: { ...extra, sender } } : {}) };
