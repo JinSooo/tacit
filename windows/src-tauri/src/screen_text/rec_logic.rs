@@ -204,10 +204,23 @@ pub(super) fn validate_ctc_classes(vocab_len: usize, output_shape: &[i64]) -> Re
     let [_, _, classes] = output_shape else {
         return Err(format!("unexpected CTC output shape: {output_shape:?}"));
     };
-    if usize::try_from(*classes).ok() != Some(vocab_len) {
+    // A dynamic class axis (-1) is checked per inference by `ctc_decode` instead.
+    if *classes >= 0 && usize::try_from(*classes).ok() != Some(vocab_len) {
         return Err(format!("CTC output has {classes} classes, expected {vocab_len}"));
     }
     Ok(())
+}
+
+/// `canonicalize` on Windows returns a verbatim `\\?\C:\...` path; `LoadLibraryExW` with
+/// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` is not documented to accept it, so a plain drive path is
+/// passed instead. UNC (`\\?\UNC\...`) and other verbatim forms are left unchanged.
+#[cfg(any(windows, test))]
+pub(super) fn strip_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    let Some(text) = path.to_str() else { return path };
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => std::path::PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 fn leading_ascii_spaces(s: &str) -> usize {
@@ -539,9 +552,21 @@ pub fn ctc_decode(logits: &[f32], steps: usize, classes: usize, vocab: &[String]
 type LineCacheKey = (String, i32, i32, u64);
 
 const SHORT_PASS1_LIMIT: usize = 3;
-const LENGTH_RATIO_FACTOR: usize = 2;
+/// A re-read shorter than half of pass 1 is treated as truncated.
+const MIN_LENGTH_RATIO_FACTOR: usize = 2;
+/// Pass 1 often drops whole words, so a longer re-read is normal. The model only sees pass 1's
+/// line crop, so its output is bounded by the pixels; 4x or more is treated as garbage.
+const MAX_LENGTH_RATIO_FACTOR: usize = 4;
 const MIN_HAN_FOR_COMPARISON: usize = 2;
 const HAN_RETENTION_FACTOR: usize = 2;
+/// Han characters the Chinese recognizer produces for Latin glyphs (`-` → 一, `|`/`l` → 丨, ...).
+/// They are not evidence of real Chinese text, so they are not counted when checking that a
+/// re-read kept the line's Chinese.
+const LATIN_LOOKALIKE_HAN: &[char] = &['一', '丨', '丿', '乙', '二', '十', '口', '工', '人', '八'];
+
+fn counts_as_han(c: char) -> bool {
+    is_han(c) && !LATIN_LOOKALIKE_HAN.contains(&c)
+}
 
 pub fn valid_reread(pass1: &str, reread: &str) -> bool {
     if reread.contains(char::REPLACEMENT_CHARACTER) {
@@ -551,14 +576,14 @@ pub fn valid_reread(pass1: &str, reread: &str) -> bool {
     let original_len = non_space_len(pass1);
     let new_len = non_space_len(reread);
     if original_len > SHORT_PASS1_LIMIT
-        && (new_len * LENGTH_RATIO_FACTOR < original_len
-            || new_len > original_len * LENGTH_RATIO_FACTOR)
+        && (new_len * MIN_LENGTH_RATIO_FACTOR < original_len
+            || new_len >= original_len * MAX_LENGTH_RATIO_FACTOR)
     {
         return false;
     }
-    let original_han = pass1.chars().filter(|&c| is_han(c)).count();
+    let original_han = pass1.chars().filter(|&c| counts_as_han(c)).count();
     original_han < MIN_HAN_FOR_COMPARISON
-        || reread.chars().filter(|&c| is_han(c)).count() * HAN_RETENTION_FACTOR >= original_han
+        || reread.chars().filter(|&c| counts_as_han(c)).count() * HAN_RETENTION_FACTOR >= original_han
 }
 
 /// Bounded LRU cache reusing model recognition results for identical lines within the same frame
@@ -687,17 +712,37 @@ mod tests {
         let vocab = parse_ctc_vocab("PostProcess:\n  character_dict:\n  - a\n  - b\n").unwrap();
         assert!(validate_ctc_classes(vocab.len(), &[1, -1, 4]).is_ok());
         assert!(validate_ctc_classes(vocab.len(), &[1, -1, 2]).is_err());
-        assert!(validate_ctc_classes(vocab.len(), &[1, -1, -1]).is_err());
+        assert!(validate_ctc_classes(vocab.len(), &[1, -1, -1]).is_ok());
         assert!(validate_ctc_classes(vocab.len(), &[1, 4]).is_err());
+    }
+
+    #[test]
+    fn verbatim_drive_paths_lose_their_prefix_and_others_are_kept() {
+        use std::path::PathBuf;
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Program Files\Tacit\onnxruntime.dll")),
+            PathBuf::from(r"C:\Program Files\Tacit\onnxruntime.dll")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\onnxruntime.dll")),
+            PathBuf::from(r"\\?\UNC\server\share\onnxruntime.dll")
+        );
+        assert_eq!(strip_verbatim_prefix(PathBuf::from("/opt/tacit/x.dll")), PathBuf::from("/opt/tacit/x.dll"));
     }
 
     #[test]
     fn reread_rejects_replacement_characters_truncation_expansion_and_han_loss() {
         assert!(!valid_reread("Build AO", "Build A�"));
         assert!(!valid_reread("Build AO", "x y z"));
-        assert!(!valid_reread("A B C D", "123456789"));
+        assert!(!valid_reread("A B C D", "1234567890123456"));
         assert!(valid_reread("A B C D", "1 2"));
-        assert!(valid_reread("A B C D", "12345678"));
+        assert!(valid_reread("A B C D", "123456789012345"));
+        // Pass 1 dropped words in the middle: the longer re-read is the better one.
+        assert!(valid_reread("Build x", "Build failed for target x"));
+        // Latin read as 一 / 丨 by the Chinese recognizer is not Chinese to keep.
+        assert!(valid_reread("git push 一一force", "git push --force"));
+        assert!(valid_reread("cargo test 一一offline", "cargo test --offline"));
+        assert!(valid_reread("ls 一la 丨 grep foo", "ls -la | grep foo"));
         assert!(valid_reread("A B C", "123456789"));
         assert!(!valid_reread("中文 A", "ABC"));
         assert!(valid_reread("中文 A", "中 B"));

@@ -280,7 +280,9 @@ export async function ensureOcrModels(dir: string, options: Options = {}): Promi
     if (!entry.isDirectory() || !entry.name.startsWith(".download-")) continue;
     const path = join(dir, entry.name);
     const info = statSync(path, { throwIfNoEntry: false });
-    if (info && info.mtimeMs < cutoff) removeFile(path, { recursive: true, force: true });
+    if (!info || info.mtimeMs >= cutoff) continue;
+    // 清不掉（比如被杀毒软件占着）不影响校验和下载，下次再清。
+    try { removeFile(path, { recursive: true, force: true }); } catch { /* 留到下次 */ }
   }
   return ensureModels(dir, options, OCR_MODELS, "识字模型校验失败");
 }

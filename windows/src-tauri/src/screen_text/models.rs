@@ -160,6 +160,8 @@ fn run_downloader(
 struct State {
     running: bool,
     verified: bool,
+    /// When the files last passed the hub's sha256 check in this process.
+    verified_at: Option<Instant>,
     stopped: bool,
     child: Option<Child>,
     last_busy_at: Option<Instant>,
@@ -235,7 +237,12 @@ impl OcrModelDownloader {
             if state.running || state.stopped {
                 return false;
             }
-            if repair || !self.ready() {
+            // A failed session load asks for a re-check, but files that passed the check within
+            // the cooldown are not hashed again (each new reader would otherwise ask again).
+            let recently_verified = state
+                .verified_at
+                .is_some_and(|at| now.saturating_duration_since(at) < self.cooldown);
+            if !self.ready() || (repair && !recently_verified) {
                 state.verified = false;
             }
             if state.verified || state.last_busy_at.is_some_and(|at| at.elapsed() < LOCK_RETRY) {
@@ -264,6 +271,7 @@ impl OcrModelDownloader {
                 match outcome {
                     Ok(()) => {
                         guard.verified = true;
+                        guard.verified_at = Some(Instant::now());
                         guard.last_failed_at = None;
                         guard.last_failure = None;
                     }
@@ -373,7 +381,7 @@ mod tests {
         let calls_ref = Arc::clone(&calls);
         let dl = OcrModelDownloader::with_runner(
             dir.path().to_path_buf(),
-            RETRY_COOLDOWN,
+            Duration::from_millis(60),
             Arc::new(move |_| {
                 calls_ref.fetch_add(1, Ordering::SeqCst);
                 Ok(())
@@ -384,9 +392,13 @@ mod tests {
         assert!(!dl.ensure_background());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+        // Files that just passed the check are not hashed again for every failing reader.
+        assert!(!dl.repair_background());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        std::thread::sleep(Duration::from_millis(80));
         assert!(dl.repair_background());
-        wait_until(|| dl.verified());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        wait_until(|| calls.load(Ordering::SeqCst) == 2 && dl.verified());
     }
 
     #[test]
