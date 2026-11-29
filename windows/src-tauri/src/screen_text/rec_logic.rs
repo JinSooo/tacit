@@ -83,15 +83,26 @@ pub fn choose_reread_path(
 /// sequences (`\\`, `\"`, `\t`, `\n`, `\uHHHH`, `\xHH`, etc.).
 pub fn parse_character_dict(yml: &str) -> Result<Vec<String>, String> {
     let mut lines = yml.lines();
-    let mut key_indent: Option<usize> = None;
+    let is_block_key = |text: &str, name: &str| {
+        text.strip_prefix(name)
+            .map(|tail| tail.trim_matches([' ', '\t']))
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('#'))
+    };
+    let is_ignorable = |text: &str| {
+        let text = text.trim_matches([' ', '\t']);
+        text.is_empty() || text.starts_with('#')
+    };
 
-    for raw_line in lines.by_ref() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        let indent = leading_ascii_spaces(line);
-        let rest = &line[indent..];
-        if let Some(after) = rest.strip_prefix("character_dict:") {
-            let tail = after.trim_matches([' ', '\t']);
-            if tail.is_empty() || tail.starts_with('#') {
+    let mut key_indent = None;
+    if lines.by_ref().any(|line| is_block_key(line, "PostProcess:")) {
+        let mut child_indent = None;
+        for line in lines.by_ref().filter(|line| !is_ignorable(line)) {
+            let indent = leading_ascii_spaces(line);
+            if indent == 0 {
+                break;
+            }
+            let child_indent = child_indent.get_or_insert(indent);
+            if indent == *child_indent && is_block_key(&line[indent..], "character_dict:") {
                 key_indent = Some(indent);
                 break;
             }
@@ -99,7 +110,7 @@ pub fn parse_character_dict(yml: &str) -> Result<Vec<String>, String> {
     }
 
     let Some(key_indent) = key_indent else {
-        return Err("missing character_dict in inference.yml".to_string());
+        return Err("missing PostProcess.character_dict in inference.yml".to_string());
     };
 
     let mut chars = Vec::new();
@@ -107,8 +118,7 @@ pub fn parse_character_dict(yml: &str) -> Result<Vec<String>, String> {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let indent = leading_ascii_spaces(line);
         let rest = &line[indent..];
-        let ascii_trimmed = rest.trim_matches([' ', '\t']);
-        if ascii_trimmed.is_empty() || ascii_trimmed.starts_with('#') {
+        if is_ignorable(rest) {
             continue;
         }
         if indent < key_indent {
@@ -125,6 +135,9 @@ pub fn parse_character_dict(yml: &str) -> Result<Vec<String>, String> {
                 "unexpected line inside character_dict (offset {offset}): {rest}"
             ));
         };
+        if is_ignorable(item) {
+            return Err(format!("missing character_dict value at offset {offset}"));
+        }
         let parsed = parse_yaml_scalar(item)
             .map_err(|e| format!("invalid character_dict entry at offset {offset}: {e}"))?;
         chars.push(parsed);
@@ -668,29 +681,30 @@ mod tests {
 
     #[test]
     fn yaml_character_dict_parses_quotes_escapes_and_space_entries() {
-        let yml = "\
-Global:\r\n\
-  model_name: PP-OCRv6_small_rec\r\n\
-PostProcess:\r\n\
-  name: CTCLabelDecode\r\n\
-  character_dict:\r\n\
-  - '!'\r\n\
-  - '\"'\r\n\
-  - '#'\r\n\
-  - ''''\r\n\
-  - ' '\r\n\
-  - \"\\\\\"\r\n\
-  - \"\\\"\"\r\n\
-  - \"\\t\"\r\n\
-  - \"\\u0020\"\r\n\
-  - \"\\x41\"\r\n\
-  - -\r\n\
-  - :\r\n\
-  - \u{3000}\r\n\
-  - 中 # inline comment\r\n\
-  - 🚩\r\n\
-OtherSection:\r\n\
-  key: value\r\n";
+        let yml = concat!(
+            "Global:\r\n",
+            "  model_name: PP-OCRv6_small_rec\r\n",
+            "PostProcess:\r\n",
+            "  name: CTCLabelDecode\r\n",
+            "  character_dict:\r\n",
+            "  - '!'\r\n",
+            "  - '\"'\r\n",
+            "  - '#'\r\n",
+            "  - ''''\r\n",
+            "  - ' '\r\n",
+            "  - \"\\\\\"\r\n",
+            "  - \"\\\"\"\r\n",
+            "  - \"\\t\"\r\n",
+            "  - \"\\u0020\"\r\n",
+            "  - \"\\x41\"\r\n",
+            "  - -\r\n",
+            "  - :\r\n",
+            "  - \u{3000}\r\n",
+            "  - 中 # inline comment\r\n",
+            "  - 🚩\r\n",
+            "OtherSection:\r\n",
+            "  key: value\r\n",
+        );
 
         let dict = parse_character_dict(yml).expect("parse character_dict");
         assert_eq!(
@@ -704,6 +718,14 @@ OtherSection:\r\n\
         assert_eq!(vocab.first().map(String::as_str), Some("blank"));
         assert_eq!(vocab.last().map(String::as_str), Some(" "));
         assert_eq!(vocab.len(), 17);
+    }
+
+    #[test]
+    fn yaml_character_dict_uses_only_the_direct_postprocess_dictionary() {
+        let yml = "Global:\n  character_dict:\n  - decoy\nPostProcess: # CTC\n  nested:\n    character_dict:\n    - decoy\n  character_dict:\n  - '#'\nOther:\n  character_dict:\n  - decoy\n";
+        assert_eq!(parse_character_dict(yml).unwrap(), ["#"]);
+        assert!(parse_character_dict("PostProcess:\n  name: CTC\nOther:\n  character_dict:\n  - decoy\n").is_err());
+        assert!(parse_character_dict("PostProcess:\n  character_dict:\n  - valid\n  - # comment\n").is_err());
     }
 
     #[test]
