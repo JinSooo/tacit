@@ -19,20 +19,104 @@ pub const MIN_INTERVAL: f64 = 600.0;
 pub const CRASH_PAUSE: f64 = 600.0;
 /// After a failed launch nothing is started for this long.
 pub const LAUNCH_PAUSE: f64 = 60.0;
+pub const WORKER_LOCK_FILE: &str = "audio-worker.lock";
 const TICK: Duration = Duration::from_secs(10);
 const SCAN_EVERY: f64 = 60.0;
 /// A run longer than this is a hung one.
 const RUN_LIMIT: Duration = Duration::from_secs(3 * 3600);
 const LOG_LIMIT: u64 = 256 * 1024;
 
+/// Cross-process exclusive lock on a data directory's audio storage. Held by the transcription worker
+/// (and by retention/deletion cleanup) so a collector crash-restart never starts a second worker or
+/// deletes directories out from under an orphaned worker. The OS releases the lock automatically if
+/// the holder exits or crashes.
+pub struct WorkerLock {
+    _file: std::fs::File,
+}
+
+impl WorkerLock {
+    /// Acquires the lock without blocking. Returns `Ok(None)` if another process already holds it.
+    pub fn try_acquire(data_dir: &Path) -> std::io::Result<Option<Self>> {
+        std::fs::create_dir_all(data_dir)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data_dir.join(WORKER_LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(err)) => Err(err),
+        }
+    }
+
+    /// Whether another process currently holds the lock. Does not create the lock file if absent.
+    pub fn is_locked(data_dir: &Path) -> bool {
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(data_dir.join(WORKER_LOCK_FILE))
+        else {
+            return false;
+        };
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
+}
+
+/// Extracts `--data-dir` from an `audio-worker` command line so `main` can take `WorkerLock` before
+/// entering the worker.
+pub fn data_dir_from_worker_args(args: &[String]) -> Option<PathBuf> {
+    if args.get(1).map(String::as_str) != Some(super::SUBCOMMAND) {
+        return None;
+    }
+    let mut iter = args[2..].iter();
+    while let Some(flag) = iter.next() {
+        let value = iter.next()?;
+        if flag == "--data-dir" {
+            return (!value.is_empty()).then(|| PathBuf::from(value));
+        }
+    }
+    None
+}
+
 #[derive(Default)]
 pub struct TranscribeState {
     /// The worker is running: the retention cleanup must not touch the conversations it reads.
     pub running: AtomicBool,
+    cleanup_active: AtomicBool,
     voiceprint: Mutex<Option<String>>,
     voice_changed: AtomicBool,
     samples_requested: AtomicBool,
+    scan_needed: AtomicBool,
+    /// Mutual exclusion between retention/deletion cleanup and spawning/running the transcription worker.
+    activity: Arc<tokio::sync::Mutex<()>>,
     pub wake: Notify,
+}
+
+pub struct CleanupGuard {
+    state: Arc<TranscribeState>,
+    _file_lock: Option<WorkerLock>,
+    _activity: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        // Release the file lock before clearing `cleanup_active` and releasing `_activity`.
+        self._file_lock = None;
+        self.state.cleanup_active.store(false, Ordering::SeqCst);
+    }
+}
+
+pub(crate) struct WorkerRunGuard {
+    state: Arc<TranscribeState>,
+    _activity: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for WorkerRunGuard {
+    fn drop(&mut self) {
+        self.state.running.store(false, Ordering::SeqCst);
+    }
 }
 
 impl TranscribeState {
@@ -59,8 +143,41 @@ impl TranscribeState {
         self.wake.notify_one();
     }
 
+    /// A conversation just transitioned to `closed`: rescan disk and launch now instead of waiting for
+    /// the periodic scan.
+    pub fn conversation_closed(&self) {
+        self.scan_needed.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Non-blocking guard for retention / deletion cleanup. Returns `None` if a worker is running
+    /// (in this process or an orphaned worker holding `WorkerLock` on `lock_dir`) or another cleanup
+    /// is already in progress.
+    pub fn try_acquire_cleanup(self: &Arc<Self>, lock_dir: Option<&Path>) -> Option<CleanupGuard> {
+        let activity = Arc::clone(&self.activity).try_lock_owned().ok()?;
+        if self.is_running() {
+            return None;
+        }
+        let file_lock = match lock_dir {
+            Some(dir) => match WorkerLock::try_acquire(dir) {
+                Ok(Some(lock)) => Some(lock),
+                Ok(None) | Err(_) => return None,
+            },
+            None => None,
+        };
+        self.cleanup_active.store(true, Ordering::SeqCst);
+        Some(CleanupGuard { state: Arc::clone(self), _file_lock: file_lock, _activity: activity })
+    }
+
+    /// Waits for any in-flight cleanup to finish, then marks the worker active until the guard drops.
+    pub(crate) async fn acquire_worker(self: &Arc<Self>) -> WorkerRunGuard {
+        let activity = Arc::clone(&self.activity).lock_owned().await;
+        self.running.store(true, Ordering::SeqCst);
+        WorkerRunGuard { state: Arc::clone(self), _activity: activity }
     }
 }
 
@@ -153,6 +270,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
     let mut cache = MetaCache::default();
     let mut inventory = Inventory::default();
     let mut scanned_at = 0.0;
+    let mut was_external_running = false;
     let mut ready = ctx.ready_port.clone();
     loop {
         if *shutdown.borrow() {
@@ -160,7 +278,16 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
         }
         let port = *ready.borrow();
         if let (Some(port), Some(store)) = (port, open_store(&ctx)) {
-            if now() - scanned_at >= SCAN_EVERY || ctx.state.voice_changed.load(Ordering::SeqCst) {
+            let external_running = !ctx.state.cleanup_active.load(Ordering::SeqCst) && WorkerLock::is_locked(&ctx.data_dir);
+            if was_external_running && !external_running {
+                // An orphaned worker from a previous collector exited: rescan and let cleanup run.
+                scanned_at = 0.0;
+                ctx.sync_wake.notify_one();
+            }
+            was_external_running = external_running;
+
+            let force_scan = ctx.state.scan_needed.swap(false, Ordering::SeqCst);
+            if force_scan || now() - scanned_at >= SCAN_EVERY || ctx.state.voice_changed.load(Ordering::SeqCst) {
                 // The scan decrypts only metadata that changed; it runs off the async threads.
                 let job = Arc::clone(&store);
                 let joined = tokio::task::spawn_blocking(move || {
@@ -181,7 +308,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
             }
             let situation = Situation {
                 paused: ctx.shared.paused.load(Ordering::SeqCst),
-                running: ctx.state.is_running(),
+                running: ctx.state.is_running() || external_running,
                 models_ready: models_ready(&ctx.data_dir),
                 voice_changed: ctx.state.voice_changed.load(Ordering::SeqCst),
                 has_voiceprint: ctx.state.voiceprint.lock().unwrap().is_some(),
@@ -189,19 +316,30 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                 inventory,
             };
             if should_run(&situation, &timing, now()) {
-                ctx.state.voice_changed.store(false, Ordering::SeqCst);
-                ctx.state.running.store(true, Ordering::SeqCst);
-                timing.last_run = Some(now());
-                let outcome = launch(&ctx, port, &mut shutdown).await;
-                ctx.state.running.store(false, Ordering::SeqCst);
-                match outcome {
-                    Outcome::Finished => {}
-                    Outcome::Crashed => timing.crashed_at = Some(now()),
-                    Outcome::NotStarted => timing.failed_launch_at = Some(now()),
+                let run_guard = tokio::select! {
+                    guard = ctx.state.acquire_worker() => guard,
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() { return; }
+                        continue;
+                    }
+                };
+                if WorkerLock::is_locked(&ctx.data_dir) {
+                    drop(run_guard);
+                    was_external_running = true;
+                } else {
+                    ctx.state.voice_changed.store(false, Ordering::SeqCst);
+                    timing.last_run = Some(now());
+                    let outcome = launch(&ctx, port, &mut shutdown).await;
+                    drop(run_guard);
+                    match outcome {
+                        Outcome::Finished => {}
+                        Outcome::Crashed => timing.crashed_at = Some(now()),
+                        Outcome::NotStarted => timing.failed_launch_at = Some(now()),
+                    }
+                    // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
+                    scanned_at = 0.0;
+                    ctx.sync_wake.notify_one();
                 }
-                // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
-                scanned_at = 0.0;
-                ctx.sync_wake.notify_one();
             }
         }
         tokio::select! {
@@ -377,5 +515,130 @@ mod tests {
         append_log(&path, "next");
         assert!(std::fs::read_to_string(&path).unwrap().trim_end().ends_with("next"));
         assert!(std::fs::metadata(&path).unwrap().len() < 1000);
+    }
+
+    #[test]
+    fn worker_lock_prevents_a_second_holder_and_parses_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!WorkerLock::is_locked(dir.path()));
+        assert!(!dir.path().join(WORKER_LOCK_FILE).exists(), "is_locked must not create the lock file");
+
+        let lock = WorkerLock::try_acquire(dir.path()).unwrap().expect("first lock succeeds");
+        assert!(WorkerLock::is_locked(dir.path()));
+        assert!(WorkerLock::try_acquire(dir.path()).unwrap().is_none(), "second holder must be refused");
+        drop(lock);
+
+        assert!(!WorkerLock::is_locked(dir.path()));
+        assert!(WorkerLock::try_acquire(dir.path()).unwrap().is_some(), "lock is free after drop");
+
+        let args: Vec<String> = ["Tacit.exe", "audio-worker", "--data-dir", r"C:\tmp\d", "--device", "win-1"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(data_dir_from_worker_args(&args), Some(PathBuf::from(r"C:\tmp\d")));
+        let other: Vec<String> = ["Tacit.exe", "--autostart"].into_iter().map(str::to_string).collect();
+        assert_eq!(data_dir_from_worker_args(&other), None);
+    }
+
+    /// Subprocess helper for `worker_lock_holds_across_processes_and_releases_on_forced_exit`.
+    /// No-op unless `TACIT_TEST_HOLD_LOCK_DIR` is set.
+    #[test]
+    fn hold_worker_lock_helper() {
+        let Some(dir) = std::env::var_os("TACIT_TEST_HOLD_LOCK_DIR") else { return };
+        let _lock = WorkerLock::try_acquire(Path::new(&dir))
+            .expect("lock io")
+            .expect("child acquires worker lock");
+        println!("LOCKED");
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn worker_lock_holds_across_processes_and_releases_on_forced_exit() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["--exact", "transcribe::launcher::tests::hold_worker_lock_helper", "--nocapture"])
+            .env("TACIT_TEST_HOLD_LOCK_DIR", dir.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn helper");
+
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let mut locked = false;
+        while stdout.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.trim() == "LOCKED" {
+                locked = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(locked, "helper process must acquire the lock");
+        assert!(WorkerLock::is_locked(dir.path()), "parent must see cross-process lock");
+        assert!(WorkerLock::try_acquire(dir.path()).unwrap().is_none(), "parent cannot acquire while child holds it");
+
+        // Simulate abrupt crash (TerminateProcess on Windows / SIGKILL on Unix).
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(!WorkerLock::is_locked(dir.path()), "OS must release lock when holder terminates");
+        assert!(WorkerLock::try_acquire(dir.path()).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn closing_a_conversation_wakes_launcher_and_rescans_immediately() {
+        use crate::audio::logic::{iso, AudioMetadata, AudioSegment, Track};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(AudioStore::with_key(dir.path(), [9; 32]).unwrap());
+        // Create dummy model files so `models_ready` is true; omit `windows-device.json` so `launch`
+        // returns `NotStarted` immediately without spawning a real worker, and notifies `sync_wake`.
+        let models_dir = dir.path().join("models");
+        for file in [
+            crate::transcribe::sherpa::SPEAKER_MODEL,
+            crate::transcribe::sherpa::SENSE_VOICE_MODEL,
+            crate::transcribe::sherpa::SENSE_VOICE_TOKENS,
+        ] {
+            let p = models_dir.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"stub").unwrap();
+        }
+
+        let shared = Shared::new(true, Arc::new(AtomicBool::new(false)), "auto".into());
+        *shared.store.lock().unwrap() = Some(Arc::clone(&store));
+        let state = Arc::new(TranscribeState::default());
+        let sync_wake = Arc::new(Notify::new());
+        let (_port_tx, ready_port) = watch::channel(Some(47823));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let ctx = LauncherContext {
+            data_dir: dir.path().to_path_buf(),
+            ready_port,
+            shared,
+            state: Arc::clone(&state),
+            sync_wake: Arc::clone(&sync_wake),
+        };
+        let handle = tokio::spawn(run(ctx, shutdown_rx));
+
+        // Let the initial scan finish while there are no closed conversations (sets `scanned_at = now`).
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // Now write a closed conversation and notify the launcher, just like `Recorder::close_conversation`.
+        let t = now();
+        let mut meta = AudioMetadata::with_id("01J00000000000000000000009".into(), t - 10.0);
+        meta.segments.push(AudioSegment::new("mic-0001.enc".into(), Track::Mic, t - 9.0, t - 2.0, -20.0));
+        meta.t_end = Some(iso(t - 2.0));
+        meta.transition(AudioStatus::Closed, t, None).unwrap();
+        store.write_metadata(&meta).unwrap();
+
+        state.conversation_closed();
+        // Must wake, rescan, and attempt launch well before SCAN_EVERY (60 s) or TICK (10 s).
+        tokio::time::timeout(Duration::from_secs(2), sync_wake.notified())
+            .await
+            .expect("launcher must rescan and act immediately when a conversation closes");
+
+        let _ = shutdown_tx.send(true);
+        let _ = handle.await;
     }
 }

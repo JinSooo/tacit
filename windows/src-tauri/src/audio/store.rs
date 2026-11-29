@@ -136,6 +136,65 @@ fn reject_link(path: &Path) -> Result<(), StoreError> {
     if is_link(path) { Err(AudioError::InvalidPath.into()) } else { Ok(()) }
 }
 
+#[cfg(windows)]
+fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+
+    let src_wide: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let mut last_err = None;
+    for attempt in 0..5u64 {
+        let res = unsafe { MoveFileExW(PCWSTR(src_wide.as_ptr()), PCWSTR(dst_wide.as_ptr()), flags) };
+        match res {
+            Ok(()) => return Ok(()),
+            Err(_) => {
+                let io_err = std::io::Error::last_os_error();
+                let raw = io_err.raw_os_error().unwrap_or(0);
+                if (raw == 5 || raw == 32) && attempt < 4 {
+                    last_err = Some(io_err);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                    continue;
+                }
+                return Err(io_err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("MoveFileExW failed")))
+}
+
+#[cfg(not(windows))]
+fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, dst)
+}
+
+/// Atomic temp-file + replace that never creates parent directories. If the conversation directory
+/// was removed before or during the write, opening the temp file or replacing the target fails with
+/// `NotFound` without bringing the deleted directory back.
+fn atomic_write_in_existing_dir(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let suffix: u64 = rand::random();
+    let tmp = path.with_file_name(format!(".{file_name}.{suffix:016x}.tmp"));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = replace_existing_atomic(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 impl AudioStore {
     pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
         Self::with_key(data_dir, load_or_create_key(data_dir)?)
@@ -285,7 +344,7 @@ impl AudioStore {
         }
         let mut out = DOC_HEADER.to_vec();
         out.extend(seal(&self.key, data, name.as_bytes())?);
-        atomic_write(&dir.join(name), &out)?;
+        atomic_write_in_existing_dir(&dir.join(name), &out)?;
         Ok(())
     }
 
@@ -308,12 +367,16 @@ impl AudioStore {
     }
 
     /// Rewrites the status of a conversation that is still on disk. A directory that disappeared meanwhile
-    /// is not recreated.
+    /// is never recreated.
     pub fn update_metadata(&self, meta: &AudioMetadata) -> Result<(), StoreError> {
-        if !self.exists(meta) {
+        let dir = self.directory(meta)?;
+        if !dir.join("meta.json").is_file() {
             return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
         }
-        self.write_metadata(meta)
+        let mut out = DOC_HEADER.to_vec();
+        out.extend(seal(&self.key, &meta.encoded()?, b"meta.json")?);
+        atomic_write_in_existing_dir(&dir.join("meta.json"), &out)?;
+        Ok(())
     }
 
     fn validate_file(&self, file: &str) -> Result<(), StoreError> {
@@ -553,6 +616,34 @@ mod tests {
         #[cfg(windows)]
         assert!(!on_disk.windows(32).any(|w| w == first), "key must be DPAPI-sealed");
         assert!(!on_disk.is_empty());
+    }
+
+    #[test]
+    fn update_metadata_and_write_private_never_recreate_a_deleted_directory() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let mut meta = closed_meta(A, NOW - 120.0, NOW - 60.0);
+        write_conversation(&store, &meta, &tone(1600));
+        let conv_dir = store.directory(&meta).unwrap();
+        let day_dir = conv_dir.parent().unwrap().to_path_buf();
+
+        // Remove the conversation (and its empty day directory), simulating manual deletion mid-run.
+        fs::remove_dir_all(&day_dir).unwrap();
+        assert!(!day_dir.exists());
+
+        meta.transition(AudioStatus::Done, NOW, None).unwrap();
+        let err = store.update_metadata(&meta).unwrap_err();
+        assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound), "{err:?}");
+        assert!(!conv_dir.exists() && !day_dir.exists(), "update_metadata must not recreate deleted dirs");
+
+        let err = store.write_private(&meta, "speakers.json", b"{}").unwrap_err();
+        assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound), "{err:?}");
+        assert!(!conv_dir.exists() && !day_dir.exists(), "write_private must not recreate deleted dirs");
+
+        // Even calling the low-level helper directly on a deleted directory must fail without recreating it.
+        let err = atomic_write_in_existing_dir(&conv_dir.join("meta.json"), b"data").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!conv_dir.exists() && !day_dir.exists());
     }
 
     /// Manual (end-to-end preparation): writes a finished conversation holding the speech WAV into the data
