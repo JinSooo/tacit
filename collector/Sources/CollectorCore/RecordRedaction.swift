@@ -76,7 +76,7 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:密码]" + quote
     }
     text = short.0; count += short.1
-    let loginLine = replace(text, pattern: #"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)([^\s]{1,64})([ \t\r\n]+)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
+    let loginLine = replace(text, pattern: #"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
       guard classes(s.substring(with: m.range(at: 4))) >= 3 else { return nil }
       return s.substring(with: m.range(at: 1)) + s.substring(with: m.range(at: 2)) + s.substring(with: m.range(at: 3)) + "[已脱敏:密码]"
     }
