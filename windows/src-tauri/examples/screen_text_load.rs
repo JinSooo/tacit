@@ -118,12 +118,14 @@ fn main() {
     let front = Arc::new(AtomicIsize::new(0));
     let (tx, rx) = mpsc::channel();
     let worker_front = Arc::clone(&front);
-    let worker = TextWorker::start(
+    let worker = TextWorker::start_with_active(
         Arc::clone(&shared),
         Arc::new(move |result| {
             let _ = tx.send(result);
         }),
         Arc::new(move || worker_front.load(Ordering::SeqCst)),
+        // This benchmark runs on a locked/unattended test desktop, so simulate an active user.
+        Arc::new(|| true),
     );
 
     let mut segmenter = Segmenter::new("win-load0001", SegmenterConfig::default());
@@ -136,14 +138,18 @@ fn main() {
     while started.elapsed() < Duration::from_secs(seconds) {
         let (hwnd, title) = &windows[((tick * 2) / hold) as usize % windows.len()];
         front.store(*hwnd, Ordering::SeqCst);
-        let observation = Observation::new(now_ms(), app.clone(), "Fixture".into(), title.clone());
+        let observation =
+            Observation::new(now_ms(), app.clone(), "Fixture".into(), title.clone())
+                .with_hwnd(*hwnd);
         let key = observation.key();
         records.extend(segmenter.observe(observation));
+        let generation = segmenter.current_generation().unwrap_or(0);
         if let Some(allow_ocr) =
             planner.plan(&key, now_ms(), shared.ocr_enabled.load(Ordering::SeqCst))
         {
             worker.submit(ReadRequest {
                 hwnd: *hwnd,
+                generation,
                 app: app.clone(),
                 title: title.clone(),
                 key,
@@ -156,6 +162,8 @@ fn main() {
                 planner.finished(&result.key, result.method == "ocr", &result.text, result.ms);
                 records.extend(segmenter.apply_text(
                     &result.key,
+                    result.hwnd,
+                    result.generation,
                     &result.text.lines,
                     result.text.editable,
                     result.method,
