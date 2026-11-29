@@ -1,18 +1,8 @@
 import { expect, test } from "bun:test";
-import { ulid as sharedUlid, toLocalIso as sharedIso, validateRecord } from "../../packages/record/index.ts";
-import { ulid, toLocalIso } from "../src/record-helpers.ts";
+import { validateRecord } from "../../packages/record/index.ts";
 import { buildNote, buildCorrection, chapterSpans, dateTitle, dayKey, dayRange, duration, groupRecords, laneOf, latestCorrection, recordTitle, safeUrl, speechText, timeRange } from "../src/history.ts";
 
 const note = () => buildNote({ start: "2026-11-06T14:02:00", end: "2026-11-06T14:27:00", title: "合成工作片段", body: "第一行\n第二行" });
-test("浏览器辅助函数与共享包格式一致，包括时区和 ULID 时间前缀", () => {
-  for (const value of [0, Date.parse("2026-11-08T14:02:10+08:00"), Date.parse("2026-07-01T00:01:59Z")]) {
-    expect(toLocalIso(value)).toBe(sharedIso(value));
-    expect(toLocalIso(new Date(value))).toBe(sharedIso(new Date(value)));
-    expect(ulid(value)).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
-    expect(ulid(value).slice(0, 10)).toBe(sharedUlid(value).slice(0, 10));
-  }
-  expect(new Set(Array.from({ length: 100 }, () => ulid())).size).toBe(100);
-});
 test("本地日期分组与排序，不修改输入", () => {
   const a = note();
   const b = buildNote({ start: "2026-11-07T00:01", title: "合成夜间活动", body: "" });

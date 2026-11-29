@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { buildCorrection, buildNote, captureNames, dateTitle, dayKey, duration, groupRecords, historyDeviceGroup, latestCorrection, recordTitle, safeUrl, sourceNames, timeRange, type Detail, type HistoryRow } from "./history.ts";
 import { DayOverview } from "./day-overview.tsx";
-import { toLocalIso } from "./record-helpers.ts";
+import { toLocalIso } from "../../packages/record/identity.ts";
 import { createDistillationApi } from "./distillation.ts";
 import { DistillationWorkspace } from "./distillation-views.tsx";
 import { createApi } from "./api.ts";
