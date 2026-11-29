@@ -1,8 +1,8 @@
 //! Windows ONNX Runtime line recognizer for `PP-OCRv6_small_rec_onnx`.
 //!
 //! Uses `ort` with `load-dynamic` pointed at the same `onnxruntime.dll` bundled by sherpa-onnx
-//! (preloaded via `audio::vad::open_library` so dependencies resolve from the DLL's own directory
-//! and never from `System32`). Runs batch=1 per line with CPU memory arena disabled, memory
+//! (preloaded via `audio::vad::open_library` so packaged dependencies resolve from the DLL's own
+//! directory first). Runs batch=1 per line with CPU memory arena disabled, memory
 //! pattern disabled, and 2 intra-op threads. The session loads lazily on first need and releases
 //! after 10 minutes without inference.
 
@@ -48,39 +48,42 @@ struct OrtRuntime {
 
 static ORT_RUNTIME: OnceLock<Result<Arc<OrtRuntime>, String>> = OnceLock::new();
 
-/// Resolves `onnxruntime.dll` from `TACIT_SHERPA_DIR` or the executable's directory (matching
-/// `audio::vad::library_path`). Never falls back to `System32`.
-pub fn onnxruntime_dll_path() -> PathBuf {
+/// Finds the bundled DLL or an explicit development override.
+fn onnxruntime_dll_path() -> Result<PathBuf, String> {
     let dir = std::env::var_os("TACIT_SHERPA_DIR")
+        .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .filter(|d| !d.as_os_str().is_empty())
         .or_else(|| {
             std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(Path::to_path_buf))
         })
-        .unwrap_or_default();
-    dir.join(ONNXRUNTIME_DLL_NAME)
+        .ok_or_else(|| "onnxruntime.dll directory unavailable".to_string())?;
+    Ok(dir.join(ONNXRUNTIME_DLL_NAME))
 }
 
 fn init_ort_runtime() -> Result<Arc<OrtRuntime>, String> {
     ORT_RUNTIME
-        .get_or_init(|| load_ort_runtime(&onnxruntime_dll_path()))
+        .get_or_init(|| load_ort_runtime(&onnxruntime_dll_path()?))
         .clone()
 }
 
-fn load_ort_runtime(dll_path: &Path) -> Result<Arc<OrtRuntime>, String> {
-    let meta = std::fs::metadata(dll_path)
-        .map_err(|e| format!("onnxruntime.dll unavailable at {}: {e}", dll_path.display()))?;
-    if !meta.is_file() || meta.len() == 0 {
-        return Err(format!(
-            "onnxruntime.dll missing or placeholder at {}",
-            dll_path.display()
-        ));
+fn checked_runtime_path(path: &Path) -> Result<PathBuf, String> {
+    let absolute = path
+        .canonicalize()
+        .map_err(|e| format!("resolve onnxruntime.dll at {}: {e}", path.display()))?;
+    let meta = std::fs::metadata(&absolute)
+        .map_err(|e| format!("read onnxruntime.dll at {}: {e}", absolute.display()))?;
+    if !absolute.is_absolute() || !meta.is_file() || meta.len() == 0 {
+        return Err(format!("onnxruntime.dll unavailable at {}", absolute.display()));
     }
-    let abs_path = std::path::absolute(dll_path).unwrap_or_else(|_| dll_path.to_path_buf());
-    // Preload with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS so side-by-
-    // side dependencies (onnxruntime_providers_shared.dll) load from this directory, never System32.
+    Ok(absolute)
+}
+
+fn load_ort_runtime(dll_path: &Path) -> Result<Arc<OrtRuntime>, String> {
+    let abs_path = checked_runtime_path(dll_path)?;
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR puts bundled dependencies next to this DLL first.
+    // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS still includes System32 for system dependencies.
     let preloaded = crate::audio::vad::open_library(&abs_path)?;
     let env = ort::init_from(&abs_path)
         .map_err(|e| format!("ort::init_from failed: {e}"))?
@@ -348,4 +351,21 @@ fn run_session_once(
     let steps = shape[1] as usize;
     let classes = shape[2] as usize;
     Ok(ctc_decode(data, steps, classes, &loaded.vocab))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_path_has_no_fallback_when_canonicalization_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join(ONNXRUNTIME_DLL_NAME);
+        assert!(checked_runtime_path(&missing).is_err());
+        std::fs::write(&missing, b"").unwrap();
+        assert!(checked_runtime_path(&missing).is_err());
+        std::fs::write(&missing, b"fixture").unwrap();
+        assert_eq!(checked_runtime_path(&missing).unwrap(), missing.canonicalize().unwrap());
+    }
 }
