@@ -1,5 +1,6 @@
 import { chatKey } from "./chat.ts";
 import type { HubDB } from "./db.ts";
+import { WECHAT_SOURCES, sourceList } from "./record-sources.ts";
 
 /**
  * 微信对话靠截图识字读聊天名，同一个聊天常被读错一两个字（“童文科”读成“重文科”），旧记录里就有好几种写法。
@@ -123,7 +124,7 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
   return index.aliases();
 }
 
-const WECHAT = "source='mac.wechat' AND json_type(context,'$.chat')='text'";
+const WECHAT = `source IN (${sourceList(WECHAT_SOURCES)}) AND json_type(context,'$.chat')='text'`;
 const cache = new WeakMap<HubDB, { count: number; last: number; index: AliasIndex; aliases: ChatAliases }>();
 
 /** 按库里全部微信对话记录算。只有新增时只读新增的记录；有记录被删时整个重算。 */

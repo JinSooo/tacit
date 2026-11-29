@@ -61,3 +61,15 @@ test("时间线、事项分组和搜索把同一聊天的几种写法当成一�
     expect(found).toContain(records[6]!.id);
   } finally { ctx.cleanup(); }
 });
+
+test("Windows 读到的微信消息和 Mac 的一起算聊天名写法（windows.wechat 与 mac.wechat 同一口径）", () => {
+  const ctx = setup();
+  try {
+    const win = (minute: number, chat: string, body: string) => ({ ...message(minute, chat, body), source: "windows.wechat", device: "win-abcdefgh" });
+    ctx.db.ingest([
+      message(0, "C合成文科", "展板明天上午送到"), message(1, "C合成文科", "入口那块也换掉"),
+      win(2, "C合戊文科", "展板明天上午送到"),
+    ]);
+    expect(chatAliases(ctx.db).name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合成文科");
+  } finally { ctx.cleanup(); }
+});
