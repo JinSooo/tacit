@@ -377,8 +377,8 @@ final class AudioCoordinator {
   }
   func save(_ samples: [Float], track: AudioTrack, start: Date, end: Date, otherSpeechStart: Date?) throws {
     guard let store else { return }
-    // VAD 还没吐出另一条轨道的人声时，用它的起点判断。留同样的 1 秒给 VAD 确认人声。
-    let earliest = min(start, otherSpeechStart?.addingTimeInterval(-1) ?? start)
+    // 另一条轨道还没吐出的人声也按 VAD 认出的实际起点参与分场。
+    let earliest = min(start, otherSpeechStart ?? start)
     if boundary.shouldClose(at: earliest) { try close() }
     if current == nil { current = AudioMetadata(start: start); try store.writeMetadata(current!) }
     var meta = current!
