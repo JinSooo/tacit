@@ -1,5 +1,6 @@
 use super::ChatView;
 use fancy_regex::Regex;
+use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::OnceLock;
@@ -170,8 +171,8 @@ pub(super) struct ChatNameResolver {
     cluster_of_name: HashMap<String, usize>,
     // Preserve first-seen order to break ties between spellings.
     votes: Vec<Vec<(String, usize)>>,
-    owner: HashMap<String, usize>,
-    owner_order: VecDeque<String>,
+    owner: HashMap<[u8; 32], usize>,
+    owner_order: VecDeque<[u8; 32]>,
     merged_into: HashMap<usize, usize>,
 }
 
@@ -191,7 +192,8 @@ impl ChatNameResolver {
                     u8::from(message.from_me),
                     message.shown_time
                 );
-                (content, strong)
+                // Exact matching only needs an identity, not a copy of the raw OCR text.
+                (<[u8; 32]>::from(Sha256::digest(content.as_bytes())), strong)
             })
             .collect();
         let mut hits: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
@@ -223,7 +225,7 @@ impl ChatNameResolver {
         self.cluster_of_name.insert(chat_key, id);
         self.add_votes(id, view.chat.clone(), 1);
         for (content, _) in contents {
-            if self.owner.insert(content.clone(), id).is_none() {
+            if self.owner.insert(content, id).is_none() {
                 self.owner_order.push_back(content);
             }
         }

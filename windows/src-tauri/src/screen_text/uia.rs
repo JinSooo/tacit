@@ -17,7 +17,7 @@ use super::logic::{
     capture_prefix, capture_suffix, lines, rects_intersect, FieldPath, ScreenRect, WindowText,
     EDITABLE_LIMIT,
 };
-use crate::redaction::{keep_private_key_line, redact_captured_string, redact_string};
+use crate::redaction::{redact_captured_string, redact_string};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, VARIANT};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -443,27 +443,17 @@ impl UiaReader {
         };
         self.visit(&root, 0, &mut Vec::new(), &mut walk);
 
-        // Keep PEM lines intact until segment redaction can compare complete keys.
+        // Preserve the complete read for redaction in the segmenter. Count unique lines
+        // for the OCR fallback threshold without changing the read itself.
         walk.pieces.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut seen = std::collections::HashSet::new();
-        let mut in_private_key = false;
-        let mut out = Vec::new();
-        let mut chars = 0usize;
-        for (_, text) in &walk.pieces {
-            for line in lines(text) {
-                if keep_private_key_line(&line, &mut in_private_key) || seen.insert(line.clone()) {
-                    chars += line.chars().count();
-                    out.push(line);
-                }
-            }
-        }
-        for field in walk.editable.values() {
-            for line in field {
-                if seen.insert(line.clone()) {
-                    chars += line.chars().count();
-                }
-            }
-        }
+        let out: Vec<_> = walk.pieces.iter().flat_map(|(_, text)| lines(text)).collect();
+        let chars = out
+            .iter()
+            .chain(walk.editable.values().flatten())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .map(|line| line.chars().count())
+            .sum();
         snapshot.text = WindowText {
             lines: out,
             editable: walk.editable,
@@ -1087,7 +1077,7 @@ mod tests {
         let line = format_dump_line(
             0,
             Some(kind::EDIT),
-            "-----BEGIN PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
+            "FakeFixtureOnlyFirstLine12345678\n-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\nFakeFixtureOnlySecondLine12345678",
             (0, 0, 100, 30),
             Some(false),
             Some(false),
@@ -1095,7 +1085,7 @@ mod tests {
             Some("FakeFixtureOnlyLastLine98765432=\n-----END PRIVATE KEY-----"),
             Some(false),
         );
-        assert_eq!(line.matches("[已脱敏:私钥]").count(), 2);
+        assert_eq!(line.matches("[已脱敏:私钥]").count(), 3);
         assert!(!line.contains("FakeFixture"));
     }
 
