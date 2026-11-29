@@ -39,6 +39,31 @@ pub(crate) fn mask_ocr_frame<'a>(lines: impl Iterator<Item = &'a mut RecognizedL
     }
 }
 
+/// Bound the second pass independently of Windows OCR. A call already inside an OCR engine
+/// may run past the deadline, but the remaining lines keep their first-pass text.
+#[cfg(windows)]
+pub(super) const REREAD_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(any(windows, test))]
+pub(super) fn reread_lines<'a>(
+    lines: impl Iterator<Item = &'a mut RecognizedLine>,
+    deadline: std::time::Instant,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    mut recognize: impl FnMut(&RecognizedLine) -> Option<String>,
+) {
+    use std::sync::atomic::Ordering;
+    for line in lines {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+            || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        if let Some(text) = recognize(line) {
+            line.text = text;
+        }
+    }
+}
+
 /// Any line containing at least one ASCII letter is routed to the PP-OCRv6_small recognition model
 /// when available. Unlike `is_latin_dominant_line`, this catches mixed Chinese-English lines as
 /// well as English lines where Windows `zh-Hans-CN` OCR misread `-` as `一` or `l` as `丨`.
@@ -597,6 +622,55 @@ impl LineRecCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_reread_returns_first_pass_for_remaining_lines() {
+        use std::time::{Duration, Instant};
+        let first_pass = RecognizedLine {
+            text: "Build AO".into(),
+            pass1_text: "Build AO".into(),
+            bounds: None,
+        };
+        let mut lines = vec![first_pass; 3];
+        let mut calls = 0;
+        reread_lines(
+            lines.iter_mut(),
+            Instant::now() + Duration::from_millis(50),
+            None,
+            |_| {
+                calls += 1;
+                std::thread::sleep(Duration::from_millis(60));
+                Some("Build A0".into())
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(lines[0].text, "Build A0");
+        assert_eq!(lines[1].text, "Build AO");
+        assert_eq!(lines[2].text, "Build AO");
+    }
+
+    #[test]
+    fn cancelling_reread_keeps_the_rest_of_the_frame() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let mut lines = vec![RecognizedLine {
+            text: "Build AO".into(),
+            pass1_text: "Build AO".into(),
+            bounds: None,
+        }; 2];
+        let cancelled = AtomicBool::new(false);
+        reread_lines(
+            lines.iter_mut(),
+            Instant::now() + Duration::from_secs(2),
+            Some(&cancelled),
+            |_| {
+                cancelled.store(true, Ordering::Release);
+                Some("Build A0".into())
+            },
+        );
+        assert_eq!(lines[0].text, "Build A0");
+        assert_eq!(lines[1].text, "Build AO");
+    }
 
     #[test]
     fn ctc_output_classes_must_match_dictionary_plus_blank_and_space() {
