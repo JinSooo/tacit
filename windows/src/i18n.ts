@@ -17,6 +17,7 @@ export interface Strings {
   screen: string;
   screenText: string;
   audio: string;
+  wechat: string;
   syncing: string;
   notRunYet: string;
   disabled: string;
@@ -41,6 +42,7 @@ const zh: Strings = {
   screen: "前台应用与窗口",
   screenText: "截图识字",
   audio: "录音",
+  wechat: "微信对话",
   syncing: "正在同步…",
   notRunYet: "尚未运行",
   disabled: "已关闭",
@@ -66,6 +68,7 @@ const en: Strings = {
   screen: "Active apps and windows",
   screenText: "Screen text",
   audio: "Recording",
+  wechat: "WeChat conversations",
   syncing: "Syncing…",
   notRunYet: "Not run yet",
   disabled: "Off",

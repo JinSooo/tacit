@@ -19,6 +19,7 @@ pub struct CollectorSettings {
     /// Screenshot text: read windows UI Automation cannot read from a screenshot. Needs `screen`.
     pub ocr: bool,
     pub audio: bool,
+    pub wechat: bool,
     pub autostart_initialized: bool,
 }
 
@@ -30,6 +31,7 @@ impl Default for CollectorSettings {
             screen: true,
             ocr: true,
             audio: true,
+            wechat: false,
             autostart_initialized: false,
         }
     }
@@ -271,7 +273,7 @@ pub fn save_setup_state(data_dir: &Path, state: &SetupState) -> std::io::Result<
     atomic_write(&data_dir.join("windows-setup-state.json"), json.as_bytes())
 }
 
-/// Serialize source toggle updates, persist atomically, and roll back in-memory state on error.
+/// Serialize source toggle updates and publish them after an atomic save.
 pub async fn update_source_enabled_serialized(
     data_dir: &Path,
     settings: &RwLock<CollectorSettings>,
@@ -282,32 +284,22 @@ pub async fn update_source_enabled_serialized(
     enabled: bool,
 ) -> Result<CollectorSettings, String> {
     let _serial = write_lock.lock().await;
-    let prev = settings.read().await.clone();
-    let mut updated = prev.clone();
+    let mut updated = settings.read().await.clone();
     match source {
         "agent-sessions" => updated.agent_sessions = enabled,
         "browser" => updated.browser = enabled,
         "screen" => updated.screen = enabled,
         "ocr" => updated.ocr = enabled,
         "audio" => updated.audio = enabled,
+        "wechat" => updated.wechat = enabled,
         _ => return Err("unknown source".to_string()),
     }
-    {
-        let mut guard = settings.write().await;
-        *guard = updated.clone();
-    }
+    // Publish only after the change is saved, so a failed opt-in never starts capture.
+    save_collector_settings(data_dir, &updated)
+        .map_err(|err| format!("failed to save settings: {err}"))?;
+    *settings.write().await = updated.clone();
     screen_enabled.store(updated.screen, Ordering::SeqCst);
     ocr_enabled.store(updated.ocr, Ordering::SeqCst);
-
-    if let Err(err) = save_collector_settings(data_dir, &updated) {
-        {
-            let mut guard = settings.write().await;
-            *guard = prev.clone();
-        }
-        screen_enabled.store(prev.screen, Ordering::SeqCst);
-        ocr_enabled.store(prev.ocr, Ordering::SeqCst);
-        return Err(format!("failed to save settings: {err}"));
-    }
 
     Ok(updated)
 }
@@ -437,6 +429,7 @@ mod tests {
             screen: false,
             ocr: false,
             audio: false,
+            wechat: true,
             autostart_initialized: true,
         };
         save_collector_settings(dir.path(), &updated).unwrap();
@@ -489,6 +482,7 @@ mod tests {
             screen: false,
             ocr: true,
             audio: true,
+            wechat: false,
             autostart_initialized: false,
         };
         assert_eq!(settings.read().await.clone(), expected);
@@ -525,6 +519,7 @@ mod tests {
         .unwrap();
         let loaded = load_collector_settings(dir.path());
         assert!(loaded.ocr && loaded.screen);
+        assert!(!loaded.wechat);
 
         let settings = RwLock::new(loaded);
         let write_lock = AsyncMutex::new(());
@@ -537,6 +532,29 @@ mod tests {
         assert!(screen.load(Ordering::SeqCst));
         let saved = load_collector_settings(dir.path());
         assert!(!saved.ocr && saved.screen);
+    }
+
+    #[tokio::test]
+    async fn wechat_opt_in_is_persisted_by_its_own_toggle() {
+        let dir = tempdir().unwrap();
+        let settings = RwLock::new(CollectorSettings::default());
+        let write_lock = AsyncMutex::new(());
+        let screen = AtomicBool::new(true);
+        let ocr = AtomicBool::new(true);
+        let updated = update_source_enabled_serialized(
+            dir.path(),
+            &settings,
+            &write_lock,
+            &screen,
+            &ocr,
+            "wechat",
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(updated.wechat && updated.screen && updated.ocr);
+        assert_eq!(*settings.read().await, updated);
+        assert_eq!(load_collector_settings(dir.path()), updated);
     }
 
     #[test]

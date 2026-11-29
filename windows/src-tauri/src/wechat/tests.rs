@@ -461,3 +461,64 @@ fn locally_deduplicates_when_canonical_direct_chat_spelling_changes() {
     let records = builder.records(incoming, "win-abcdefgh", &now);
     assert_eq!(records[0].title, "微信 · C合戊文科 · C合戊文科");
 }
+
+#[test]
+fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
+    use super::poll::{chat_lines, Poll};
+    use std::time::{Duration, Instant};
+
+    let now = at(2026, 11, 10, 18, 0);
+    let start = Instant::now();
+    let mut poll = Poll::default();
+    let mut reads = 0;
+    let mut read = |enabled, elapsed, lines: Vec<OcrLine<'_>>| {
+        if !poll.begin(enabled, start + Duration::from_secs(elapsed)) {
+            return Vec::new();
+        }
+        reads += 1;
+        let lines = chat_lines(lines.into_iter(), 560);
+        poll.records(&lines, (W, H, 1.0), "win-synthetic", &now)
+    };
+    let mut direct = sidebar();
+    direct.extend([
+        line("文件传输助手", 304, 502, 19, 18),
+        line("17:00", 652, 686, 210, 14),
+        line("明天下午三点开会", 370, 495, 277, 15),
+        line("The quick brown fox", 810, 966, 341, 17),
+        line("跨过输入框边界的合成草稿", 370, 507, 550, 17),
+        line("对齐气泡的合成草稿", 370, 507, 576, 17),
+        line("对齐气泡的合成草稿续行", 880, 966, 605, 17),
+    ]);
+    assert!(read(false, 0, direct.clone()).is_empty());
+    let got = read(true, 0, direct.clone());
+    assert_eq!(
+        got.iter()
+            .map(|r| (r.title.as_str(), r.body.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("微信 · 文件传输助手 · 文件传输助手", "明天下午三点开会"),
+            ("微信 · 文件传输助手 · 我", "The quick brown fox"),
+        ]
+    );
+    assert_eq!(got[0].source, "windows.wechat");
+    assert_eq!(
+        got[0].context.as_ref().unwrap().app.as_deref(),
+        Some("com.tencent.xinWeChat")
+    );
+    assert_eq!(got[0].capture.method, "ocr");
+    assert!(read(true, 7, direct.clone()).is_empty());
+    assert!(read(true, 8, direct).is_empty());
+
+    let mut group = sidebar();
+    group.extend([
+        line("合成测试群（3）", 304, 502, 19, 18),
+        line("17:10", 652, 686, 210, 14),
+        line("测试成员甲", 358, 440, 246, 14),
+        line("测试消息 一", 370, 495, 277, 15),
+    ]);
+    let got = read(true, 16, group);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title, "微信 · 合成测试群 · 测试成员甲");
+    assert_eq!(got[0].body, "测试消息 一");
+    assert_eq!(reads, 3);
+}
