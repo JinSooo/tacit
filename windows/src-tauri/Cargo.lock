@@ -4090,6 +4090,7 @@ name = "tacit"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "auto-launch",
  "base64 0.22.1",
  "chrono",
  "claxon",
@@ -4104,7 +4105,6 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
- "tauri-plugin-autostart",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
@@ -4308,20 +4308,6 @@ dependencies = [
  "serde_json",
  "tauri-utils",
  "walkdir",
-]
-
-[[package]]
-name = "tauri-plugin-autostart"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bce56ceb0a99b8ab5eebc977ba9ffc62391b862648cb9ab76fc8bc7231b8f7e2"
-dependencies = [
- "auto-launch",
- "serde",
- "serde_json",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.21",
 ]
 
 [[package]]

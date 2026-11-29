@@ -19,6 +19,12 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Login autostart: Tacit writes the current user's Run entry; versions up to 0.1.x could also
+  ; write the machine-wide one. Remove both (HKLM silently fails without admin rights).
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Tacit"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Tacit"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "Tacit"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Tacit"
   ; The runtime is generated content (bun cache, compiled files); remove whatever the file list missed.
   RMDir /r "$INSTDIR\runtime"
   RMDir "$INSTDIR"

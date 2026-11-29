@@ -60,8 +60,8 @@ export const api = {
   logs: () => command<void>("open_logs_folder"),
   localSettings: () => command<LocalSettings>("settings_local"),
   setLanguage: (language: LanguagePreference) => command<void>("settings_language", { language }),
-  autostart: () => command<boolean>("plugin:autostart|is_enabled"),
-  setAutostart: (enabled: boolean) => command<void>(enabled ? "plugin:autostart|enable" : "plugin:autostart|disable"),
+  autostart: () => command<boolean>("autostart_is_enabled"),
+  setAutostart: (enabled: boolean) => command<void>("autostart_set", { enabled }),
   checkUpdate: async (): Promise<UpdateCheck> => {
     // A failed check (offline, update service down) rejects; the settings page reports it as unreachable.
     const result = await command<{ configured: boolean; currentVersion: string; available: boolean; version: string | null }>("check_update");
