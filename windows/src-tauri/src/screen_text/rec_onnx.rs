@@ -7,9 +7,9 @@
 //! after 10 minutes without inference.
 
 use super::logic::ScreenRect;
-use super::models::{dict_path, model_path, models_ready_in_dir};
+use super::models::{dict_path, model_path, models_ready_in_dir, OcrModelDownloader};
 use super::rec_logic::{
-    ctc_decode, line_crop_hash, parse_ctc_vocab, preprocess_line_bgra, valid_reread, LineRecCache, DEFAULT_CACHE_CAPACITY,
+    ctc_decode, line_crop_hash, parse_ctc_vocab, preprocess_line_bgra, valid_reread, validate_ctc_classes, LineRecCache, DEFAULT_CACHE_CAPACITY,
     REC_HEIGHT,
 };
 use ort::session::Session;
@@ -105,6 +105,8 @@ struct LoadedSession {
 
 pub struct OnnxLineRecognizer {
     model_dir: PathBuf,
+    downloader: Option<Arc<OcrModelDownloader>>,
+    repair_requested: bool,
     idle_release: Duration,
     session: Option<LoadedSession>,
     cache: LineRecCache,
@@ -120,6 +122,8 @@ impl OnnxLineRecognizer {
     pub fn with_options(model_dir: PathBuf, idle_release: Duration, cache_capacity: usize) -> Self {
         Self {
             model_dir,
+            downloader: None,
+            repair_requested: false,
             idle_release,
             session: None,
             cache: LineRecCache::new(cache_capacity),
@@ -128,12 +132,18 @@ impl OnnxLineRecognizer {
         }
     }
 
+    pub(super) fn with_downloader(mut self, downloader: Option<Arc<OcrModelDownloader>>) -> Self {
+        self.downloader = downloader;
+        self
+    }
+
     pub fn model_dir(&self) -> &Path {
         &self.model_dir
     }
 
     pub fn models_present(&self) -> bool {
-        models_ready_in_dir(&self.model_dir)
+        self.downloader.as_ref().is_none_or(|dl| dl.verified())
+            && models_ready_in_dir(&self.model_dir)
     }
 
     pub fn is_session_loaded(&self) -> bool {
@@ -268,11 +278,19 @@ impl OnnxLineRecognizer {
         match self.load_session() {
             Ok(loaded) => {
                 self.last_error_at = None;
+                self.repair_requested = false;
                 self.session = Some(loaded);
                 Ok(())
             }
             Err(err) => {
                 self.last_error_at = Some(Instant::now());
+                self.cache.clear();
+                if !self.repair_requested {
+                    if let Some(downloader) = &self.downloader {
+                        downloader.repair_background();
+                        self.repair_requested = true;
+                    }
+                }
                 Err(err)
             }
         }
@@ -304,6 +322,13 @@ impl OnnxLineRecognizer {
             .map_err(|e| format!("inter threads: {e}"))?
             .commit_from_file(&m_path)
             .map_err(|e| format!("commit model {}: {e}", m_path.display()))?;
+
+        let output_shape = session
+            .outputs()
+            .first()
+            .and_then(|output| output.dtype().tensor_shape())
+            .ok_or_else(|| "missing CTC tensor output".to_string())?;
+        validate_ctc_classes(vocab.len(), output_shape)?;
 
         let input_name = session
             .inputs()

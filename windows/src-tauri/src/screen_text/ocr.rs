@@ -14,13 +14,13 @@ use super::logic::{
     assemble_ocr_words, choose_english_ocr_language, choose_ocr_language, clean_ocr_line,
     in_editable_field, is_latin_dominant_line, OcrLanguage, OcrWordBox, ScreenRect,
 };
-use super::models::ocr_models_dir;
+use super::models::{ocr_models_dir, OcrModelDownloader};
 use super::rec_logic::{choose_reread_path, LineRereadPath};
 use super::rec_onnx::{FrameRereadStats, OnnxLineRecognizer, OnnxLineResult};
 use super::rec_logic::{mask_ocr_frame, valid_reread};
 pub use super::rec_logic::RecognizedLine;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -121,6 +121,14 @@ impl OcrReader {
     /// once downloaded.
     pub fn with_data_dir(data_dir: PathBuf) -> Option<Self> {
         Self::with_model_dir(Some(ocr_models_dir(&data_dir)))
+    }
+
+    pub(crate) fn with_downloader(
+        data_dir: &std::path::Path,
+        downloader: Option<Arc<OcrModelDownloader>>,
+    ) -> Option<Self> {
+        let onnx = OnnxLineRecognizer::new(ocr_models_dir(data_dir)).with_downloader(downloader);
+        Self::with_onnx_recognizer(Some(onnx))
     }
 
     pub fn with_model_dir(model_dir: Option<PathBuf>) -> Option<Self> {
