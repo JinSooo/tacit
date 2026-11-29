@@ -56,7 +56,7 @@ To verify widgets on a fresh Mac with System Integrity Protection enabled, gener
 
 ## Build and publish releases
 
-Mac and Android have separate releases and version numbers. Release whichever platform changed. The Mac installer and the Docker image contain the same Background service and share a version. Cross-platform compatibility depends on the device protocol version `v` in section 6 of the [API contracts](contracts.md) (Chinese). If a protocol change breaks compatibility, give the minimum compatible version for the other platform in the release notes.
+Mac, Android, and Windows have separate releases and version numbers. Release whichever platform changed. The Mac installer and the Docker image contain the same Background service and share a version. Compatibility between Mac and Android depends on the device protocol version `v` in section 6 of the [API contracts](contracts.md) (Chinese). If a protocol change breaks compatibility, give the minimum compatible version for the other platform in the release notes.
 
 Update the relevant version source and run `bun site/build.ts` for each release. The build fills in the versions and download links on both languages' homepages and download pages from these sources:
 
@@ -82,6 +82,32 @@ The build fills the download templates in `hero.html` and `download.html` automa
 4. Once the installer is on the release, run `bun scripts/publish-mac-update.ts`. It confirms the installer is downloadable and sets the `mac` entry in `site/src/latest.json` and `site/src/appcast.json` to the new version. Commit, then build and deploy the website. See the [site README](../site/README.md).
    Tacit checks `https://tacit.jinso.top/latest.json` daily and shows Update available on the Timeline if the published version is newer. The version row in Settings › General also checks on demand. The request includes no cookies or device details. Failed checks stay quiet. Update hands off to [Sparkle](https://sparkle-project.org), which reads `appcast.xml`, downloads the installer, checks it against the public key in the app, replaces the app, and relaunches it. Tacit 0.7.4 and earlier lack Sparkle and still open the download.
 
+### Windows release steps
+
+1. Set the same version in `windows/src-tauri/tauri.conf.json`, `windows/package.json`, and the `[package]` section of `windows/src-tauri/Cargo.toml`. Commit and tag `windows-v<version>`.
+2. On a Windows x64 build machine, install Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, the Rust MSVC toolchain, WebView2, and Bun. From the repository root, run the following in PowerShell. Replace the angle-bracket placeholders with the version and the path to a temporary copy of the update signing key.
+
+   ```powershell
+   bun scripts/release-windows.ts <version> "<update-private-key-path>"
+   ```
+
+   If the key is password-protected, set `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the build session and clear it after signing. The script fetches and verifies the sherpa-onnx DLLs, bundles the Background service and pinned x64 Bun runtime, and writes `Tacit-<version>-setup.exe` and `Tacit-<version>-setup.exe.sig` to `dist/windows/`. It prints the installer's SHA-256. Builds with `--e2e` are for testing only.
+3. Push the tag and upload both files to the GitHub Release with their original names. Use the title `Tacit v<version> - Windows`.
+
+   ```sh
+   gh release create windows-v<version> dist/windows/Tacit-<version>-setup.exe dist/windows/Tacit-<version>-setup.exe.sig --prerelease --latest=false --title "Tacit v<version> - Windows" --notes-file <notes-file>
+   ```
+
+4. On the Mac, use a checkout with the same Windows version and copy back the `.sig` file from the build. From the repository root, run the following. You can omit the signature path if the file is in `dist/windows/`.
+
+   ```sh
+   bun scripts/publish-windows-update.ts <version> "<signature-file-path>"
+   ```
+
+   The script checks that the installer is downloadable, updates the `windows` entry in `site/src/latest.json`, and writes `site/src/windows-update.json`. Commit these changes, run `bun site/build.ts`, then deploy the site. Check that the deployed `/latest.json` and `/windows-update.json` report the same Windows version and that the manifest links to the released installer. [Site deployment instructions](../site/README.md#deployment)
+
+Keep the update private key at `~/.config/tacit/tauri-updater.key` on the Mac and back it up with the other signing keys in “Tacit 签名钥匙备份” (Tacit signing key backup). Copy it to Windows only for signing, delete the Windows copy afterward, and keep it out of Git. The key must match the public key already bundled with Tacit for in-app updates to work.
+
 ### Android
 
 1. Update `versionName` in `android/app/build.gradle.kts` and increment `versionCode`. Set the `android` entry in `site/src/latest.json` to the same version and the new release tag page. `scripts/release-version.test.ts` checks both. Commit and tag `android-v<version>`.
@@ -94,6 +120,6 @@ The build fills the download templates in `hero.html` and `download.html` automa
 
    `--latest=false` keeps GitHub from marking Android as the latest release. GitHub's `releases/latest` returns 404 while all releases are prereleases. The README links to the release list. The site links to the individual release tags. Rebuild and deploy it after the APK is available. The phone reads `latest.json` daily and shows Update available at the top of its timeline when a newer build is listed, after any recording problem. The version line at the bottom of Settings also checks on demand. The request includes no cookies or device details.
 
-Use `Tacit v<version> - Mac` or `Tacit v<version> - Android` as the release title. GitHub's Pre-release label indicates preview status.
+Use `Tacit v<version> - Mac`, `Tacit v<version> - Windows`, or `Tacit v<version> - Android` as the release title. GitHub's Pre-release label indicates preview status.
 
 macOS accessibility, screen recording, and microphone permissions are tied to Tacit's self-signed certificate. Android upgrades likewise require the same release signing key. Back up both offline. The release scripts fail if the signing material is missing. Android debug builds fall back to the default debug key when the release key is unavailable.

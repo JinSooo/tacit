@@ -1,0 +1,59 @@
+English | [简体中文](zh/windows.md)
+
+# Tacit for Windows
+
+Tacit records activity on this PC. Open the Timeline to see what you did or use Search to find an original record. You can also let local AI tools look up your records.
+
+## Install and open Tacit
+
+You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime. The installer includes the Background service and its runtime.
+
+1. Download `Tacit-<version>-setup.exe` from the Windows release on [GitHub Releases](https://github.com/JinSooo/tacit/releases). The installer runs for your Windows account without administrator rights.
+2. Run the installer. It has no Windows code signature, so SmartScreen may block it. Check that the file came from the Tacit release, then choose **More info › Run anyway** if prompted.
+3. Open Tacit from Start. The Timeline opens while Tacit creates its data folder, prepares the encrypted database, and starts the local Background service. The **Setup checklist** shows whether you still need to connect a summary model or an AI tool. To configure or test your summary model, open **Settings › AI models**.
+
+Closing the window leaves Tacit running in the notification area. Use the tray icon to reopen Tacit, pause recording, or quit. **Settings › General › Start at sign-in** is on by default and applies to your Windows account only. When Tacit starts at sign-in, it stays in the notification area until you open the window.
+
+## Choose what Tacit records
+
+Open **Settings › Sources** to see the status of each source and turn it on or off.
+
+| Source | Default | What it does |
+| --- | --- | --- |
+| AI sessions | On | Reads local session logs from supported tools such as Claude Code and Codex. See **Supported tools** in the source details. |
+| Browser | On | Reads local browsing history from Chrome, Edge, Brave, and Firefox. |
+| Active apps and windows | On | Records the foreground app, window title, and time spent. It also reads visible text when Windows accessibility can provide it. You can search that text, and Tacit leaves it out of summaries. |
+| Screen text | On | Uses Windows text recognition on a screenshot of the active window when accessibility provides too little text and Tacit can safely take a screenshot. It requires **Active apps and windows**. Turning off **Screen text** still allows accessibility-based reading. |
+| Recording | On | Captures speech from the microphone and system sound. Tacit downloads the speech models on first use. Check the recording source if Windows blocks desktop apps from using the microphone. |
+
+## Screen and recording privacy
+
+Tacit keeps screenshots in memory and discards them after recognition. It skips password fields and avoids screenshot recognition in windows that contain them. Private browsing windows are excluded. For recognized remote desktop and virtual machine windows, Tacit keeps the app name, window title, and time spent.
+
+Tacit transcribes on this PC once you've confirmed your voice. When the Timeline asks **Is this your voice?**, play the sample and confirm if it is yours. After that, Tacit generally transcribes a conversation only if it recognizes your voice. A supported meeting app actively using the microphone is an exception. Outside meetings, system sound helps remove echoes and is left out of the transcript.
+
+Original audio stays encrypted on this PC. The local Background service receives transcripts and voiceprints, plus short listening samples for voice confirmation. You can set how long to keep original audio under **Settings › Sources › Recording**. Clearing original audio keeps existing transcripts.
+
+## Connect an AI tool
+
+1. Open **Settings › AI tools** and select **Connect** next to Claude Code, Codex, or Claude Desktop. If the tool isn't listed as installed, install it and return to Tacit.
+2. Open a new session in the tool. For Claude Desktop, quit it completely and reopen it. Try asking “What did I work on this morning?” The tool can use the `tacit` MCP connection to search your records and look up project progress.
+
+For another MCP-compatible client, copy the **MCP configuration** under **Other AI tools** and add it to that client's settings. Keep Tacit running so the tool can reach the local Background service. This connection is separate from session capture and from the model that writes your summaries.
+
+## Update Tacit
+
+Tacit checks for a new version daily while it runs. You can also use **Settings › General › Check for updates**. When **Update available** appears on the Timeline, choose **Update** or **Skip this version**. If you update, Tacit downloads the installer, verifies its update signature, installs it, and reopens. Your data stays in place.
+
+## Find your data or uninstall
+
+Tacit keeps records, settings, and local audio under `%LOCALAPPDATA%\record-anything`. Paste that path into the File Explorer address bar to open the folder.
+
+To uninstall, find Tacit in the Windows list of installed apps and select **Uninstall**. This removes the program, its bundled runtime, and its sign-in entry. The data folder stays on your PC.
+
+## Known limitations
+
+- Reading conversations from the WeChat window is currently unsupported.
+- Windows runs on its own. It can't sync with a Mac or phone or connect to a remote Tacit Background service yet.
+- To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
+- Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.

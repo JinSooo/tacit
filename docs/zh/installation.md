@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ b51b5287ef3c9b66a81ae86addc7a910bd877d93 -->
+<!-- source: docs/installation.md @ 42ef6389f2961241b1ca34075327ef79be88c5c3 -->
 
 [English](../installation.md) | 简体中文
 
@@ -58,7 +58,7 @@
 
 ## 发布安装包
 
-Mac 和 Android 各自发版、版本号各自递增，哪端有改动就只发哪端。Mac 安装包里带着后台服务（含服务端 Docker 形态），两者算一端。两端靠设备协议（`docs/contracts.md` 第 6 节的 `v`）兼容，应用版本号不必对齐；协议有不兼容的改动时，在 Release 说明里写明需要的对端最低版本。
+Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改动就只发哪端。Mac 安装包里带着后台服务（含服务端 Docker 形态），两者算一端。Mac 和 Android 靠设备协议（`docs/contracts.md` 第 6 节的 `v`）兼容，应用版本号不必对齐；协议有不兼容的改动时，在 Release 说明里写明需要的对端最低版本。
 
 每次发版更新对应版本源，再运行 `bun site/build.ts`。构建会按下表自动生成中英文官网首页和下载页的版本号及下载链接：
 
@@ -79,12 +79,38 @@ Mac：
 4. 安装包上传到 Release 后运行 `bun scripts/publish-mac-update.ts`：它确认安装包已经能下载，再把 `site/src/latest.json` 的 `mac` 条目和 `site/src/appcast.json` 改成新版本。提交后构建并部署官网（步骤见[官网说明](../../site/README.zh-CN.md)）。
    已安装的 Tacit 每天读一次 `https://tacit.jinso.top/latest.json`，比自己新就在时间线顶部提示“可以更新了”；设置“通用”的版本行也能手动检查。请求不带 Cookie 和本机信息，失败时不提示。点“更新”交给 [Sparkle](https://sparkle-project.org)：它读 `appcast.xml`，下载安装包，用应用里的公钥核对签名，替换应用并重新打开。0.7.4 及更早的版本没有 Sparkle，仍然打开下载。
 
+### Windows 发版步骤
+
+1. 把 `windows/src-tauri/tauri.conf.json`、`windows/package.json` 和 `windows/src-tauri/Cargo.toml` 的 `[package]` 段改为同一个版本。提交并打 `windows-v<版本>` tag。
+2. 在 Windows x64 打包机上安装 Visual Studio 2022 生成工具，选中**使用 C++ 的桌面开发**并安装 Windows SDK，再准备 Rust MSVC 工具链、WebView2 和 Bun。从仓库根目录在 PowerShell 里运行下方命令，把尖括号里的占位符替换成版本号和更新私钥临时副本的路径。
+
+   ```powershell
+   bun scripts/release-windows.ts <版本> "<更新私钥路径>"
+   ```
+
+   如果私钥有密码，在打包会话中设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，签名后清除。脚本会下载并校验 sherpa-onnx DLL，把后台服务和固定版本的 x64 Bun 一起打包。产物在 `dist/windows/`，包括 `Tacit-<版本>-setup.exe` 和 `Tacit-<版本>-setup.exe.sig`。脚本会打印安装包的 SHA-256。带 `--e2e` 的构建仅供测试。
+3. 推送 tag，在 GitHub 创建 Release 并上传这两个文件，保留原文件名。标题用 `Tacit v<版本> - Windows`。
+
+   ```sh
+   gh release create windows-v<版本> dist/windows/Tacit-<版本>-setup.exe dist/windows/Tacit-<版本>-setup.exe.sig --prerelease --latest=false --title "Tacit v<版本> - Windows" --notes-file <说明文件>
+   ```
+
+4. 回到 Mac，确认工作区里的 Windows 版本与发布版本一致，从打包机拷回这次构建的 `.sig` 文件。在仓库根目录运行下方命令。如果签名文件放在 `dist/windows/`，可以省略签名文件路径。
+
+   ```sh
+   bun scripts/publish-windows-update.ts <版本> "<签名文件路径>"
+   ```
+
+   脚本会确认安装包能下载，更新 `site/src/latest.json` 的 `windows` 条目，并写入 `site/src/windows-update.json`。提交后运行 `bun site/build.ts`，再部署官网。部署后检查 `/latest.json` 和 `/windows-update.json` 中的 Windows 版本一致，并确认更新清单指向这次发布的安装包。[官网部署说明](../../site/README.zh-CN.md)
+
+更新私钥放在 Mac 的 `~/.config/tacit/tauri-updater.key`，和其他签名钥匙一起备份在“Tacit 签名钥匙备份”。只在签名时临时拷到 Windows，用完删除 Windows 上的副本，私钥不提交到 Git。私钥要和 Tacit 内置的公钥配对，已安装的版本才能通过应用内更新。
+
 Android：
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName`，`versionCode` 加 1，`site/src/latest.json` 的 `android` 条目改成同一版本和新 tag 的 Release 页面（`scripts/release-version.test.ts` 检查）。提交并打 `android-v<版本号>` tag。
 2. 在已配置 Android 正式签名钥匙的环境下运行 `scripts/release-apk.sh`，前提条件同上，输出 `dist/Tacit-<版本号>.apk` 和 `.sha256`，只打 arm64-v8a。
 3. 推送 tag，建 Release 并上传这两个文件：`gh release create android-v<版本号> dist/Tacit-<版本号>.apk dist/Tacit-<版本号>.apk.sha256 --prerelease --latest=false --title "Tacit v<版本号> - Android" --notes-file <说明>`。`--latest=false` 免得 Android 版被标成最新。注意 GitHub 的 `releases/latest` 不认预发布版，两端都是预发布时这个地址是 404，所以 README 的下载链接指向 `releases` 列表页，官网下载按钮指向各端的新 tag 页面。APK 上传完成后重新构建并部署官网：手机每天读一次 `latest.json`，比自己新就在首页顶部提示“可以更新了”（录音有问题时先显示录音问题），设置页底部的版本行也能手动检查；同样不带 Cookie 和本机信息。
 
-Release 标题只用 `Tacit v<版本号> - Mac` 和 `Tacit v<版本号> - Android` 两种，“开发预览”由 GitHub 的 Pre-release 标记表达，不写进标题。
+Release 标题用 `Tacit v<版本号> - Mac`、`Tacit v<版本号> - Windows` 或 `Tacit v<版本号> - Android`，“开发预览”由 GitHub 的 Pre-release 标记表达，不写进标题。
 
 > 签名一致性说明：macOS 用户授予的辅助功能、录屏、麦克风等系统权限绑定在固定的自签名代码签名证书上；Android 覆盖升级同样依赖同一把正式签名钥匙。证书和签名钥匙需妥善离线备份，缺失时发布脚本会直接失败而不会自动新建。未配置正式 Android 钥匙的机器，调试构建会自动退回 Android 默认调试钥匙。
