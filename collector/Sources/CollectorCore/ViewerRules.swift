@@ -102,8 +102,8 @@ public enum ReviewActivity {
 public enum TimelineCatchUp {
   public static let interval: TimeInterval = 30 * 60
 
-  public static func shouldRequest(hasDrafts: Bool, cutoff: Date?, lastRequest: Date?, now: Date) -> Bool {
-    guard hasDrafts else { return false }
+  public static func shouldRequest(selection: TimelineDaySelection, cutoff: Date?, lastRequest: Date?, now: Date) -> Bool {
+    guard !selection.drafts.isEmpty else { return false }
     if let cutoff, now.timeIntervalSince(cutoff) < interval { return false }
     if let lastRequest, now.timeIntervalSince(lastRequest) < interval { return false }
     return true
