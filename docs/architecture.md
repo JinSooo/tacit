@@ -32,7 +32,7 @@ flowchart LR
 | 错误、审计与重试 | 非法输入用 `InputError`，设备协议错误用 `WireError`；`llm/error-category.ts` 归类模型问题；`runtime-log.ts`、`agent-audit.ts`、`security-audit.ts` 各拥有不同的留存、脱敏和清理职责；`db-busy.ts` 管特定 SQLite 争用 | HTTP 状态映射、诊断页、模型冷却与设备退避。对应测试验证重试、删除后撤回和审计持久性 |
 | Mac 界面与本机状态 | AppKit 宿主持有 SwiftUI 窗口，`ViewerDataSource` 提供读取，`CollectorCore` 提供可测试的展示与采集策略；`AudioStore` 管加密素材，worker 负责语音处理。系统授权由采集端发起 | 主窗口、菜单栏、Widget 快照通过各自入口呈现。SwiftPM 目标依赖见 `collector/Package.swift` |
 | Android 界面与本机状态 | Compose 根界面持有导航，`Vault` 管加密记录及本机总结，`AudioRecorderService` 持有录音生命周期；`SyncCoordinator` 协调同步，`TimelineCache` 持有可重建投影 | 本地对话、时间线、WorkManager 后台任务。JVM、Lint 和 APK 验证见 `android/scripts/verify.sh` |
-| Web、官网与资源 | React 客户端从 `web/src/api.ts` 取得请求能力，功能组件管理呈现状态；Web 的静态产物随中枢安装。官网 `site/build.ts` 独立构建英中页面。图标源经 `scripts/export-icons.sh` 生成 | Vite 构建、Web 测试、站点测试、翻译指纹和图标一致性检查 |
+| Web、官网与资源 | React 客户端从 `web/src/api.ts` 取得请求能力，功能组件管理呈现状态；本机生产入口只挂载状态页，旧视图按冻结规则保留；Web 静态产物随应用安装。官网 `site/build.ts` 独立构建英中页面。图标源经 `scripts/export-icons.sh` 生成 | Vite 构建、Web 测试、站点测试、翻译指纹和图标一致性检查 |
 | 工具、发布与实验 | `scripts/stage-runtime.ts` 构造独立本机快照；Hub 与 Relay 有各自 Dockerfile。签名、安装和发布由各平台脚本负责。`examples` 提供外部插件样例，`experiments` 保存研究验证 | 快照测试在临时目录启动数据库和 MCP。部署、签名、设备权限与真实界面各有单独验收入口 |
 
 ## 代码依赖与协作
