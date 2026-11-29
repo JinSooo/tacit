@@ -9,7 +9,7 @@
 use super::logic::ScreenRect;
 use super::models::{dict_path, model_path, models_ready_in_dir};
 use super::rec_logic::{
-    ctc_decode, line_crop_hash, parse_ctc_vocab, preprocess_line_bgra, LineRecCache, DEFAULT_CACHE_CAPACITY,
+    ctc_decode, line_crop_hash, parse_ctc_vocab, preprocess_line_bgra, valid_reread, LineRecCache, DEFAULT_CACHE_CAPACITY,
     REC_HEIGHT,
 };
 use ort::session::Session;
@@ -220,6 +220,7 @@ impl OnnxLineRecognizer {
 
         match decoded {
             Ok(maybe_text) => {
+                let maybe_text = maybe_text.filter(|text| valid_reread(pass1_text, text));
                 self.cache
                     .insert(pass1_text.to_string(), box_w, box_h, crop_hash, maybe_text.clone());
                 maybe_text.map_or(OnnxLineResult::Anomalous, OnnxLineResult::Recognized)

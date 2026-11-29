@@ -17,7 +17,7 @@ use super::logic::{
 use super::models::ocr_models_dir;
 use super::rec_logic::{choose_reread_path, LineRereadPath};
 use super::rec_onnx::{FrameRereadStats, OnnxLineRecognizer, OnnxLineResult};
-use super::rec_logic::mask_ocr_frame;
+use super::rec_logic::{mask_ocr_frame, valid_reread};
 pub use super::rec_logic::RecognizedLine;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -314,7 +314,7 @@ impl OcrReader {
                                             if let Some(en_engine) = self.english_engine.as_ref() {
                                                 if let Some(better) = re_recognize_english_line(
                                                     en_engine, bgra, width, height, rect, max,
-                                                ) {
+                                                ).filter(|text| valid_reread(&pass1_text, text)) {
                                                     clean = better;
                                                 }
                                             }
@@ -326,7 +326,7 @@ impl OcrReader {
                                 if let Some(en_engine) = self.english_engine.as_ref() {
                                     if let Some(better) = re_recognize_english_line(
                                         en_engine, bgra, width, height, rect, max,
-                                    ) {
+                                    ).filter(|text| valid_reread(&pass1_text, text)) {
                                         clean = better;
                                     }
                                 }
