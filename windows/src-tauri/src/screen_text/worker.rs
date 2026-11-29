@@ -306,6 +306,7 @@ enum ExecReply {
 
 fn spawn_os_executor(
     data_dir: std::path::PathBuf,
+    downloader: Option<Arc<super::models::OcrModelDownloader>>,
     rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>,
     guard: AbandonedGuard,
 ) {
@@ -346,7 +347,7 @@ fn spawn_os_executor(
                             && ocr_looked.is_none_or(|t| t.elapsed().as_secs() > 300);
                         if stale || missing_and_due {
                             ocr_looked = Some(Instant::now());
-                            if let Some(reader) = OcrReader::with_data_dir(data_dir.clone()) {
+                            if let Some(reader) = OcrReader::with_downloader(&data_dir, downloader.clone()) {
                                 ocr = Some(reader);
                             }
                         }
@@ -417,9 +418,12 @@ fn run(
     }
     let stats: &ScreenTextStats = &shared.text_stats;
     let exec_data_dir = shared.data_dir.clone();
+    let downloader = shared.ocr_models.clone();
     let mut executor = ReplaceableExecutor::new(
         MAX_ABANDONED_EXECUTORS,
-        Arc::new(move |rx, guard| spawn_os_executor(exec_data_dir.clone(), rx, guard)),
+        Arc::new(move |rx, guard| {
+            spawn_os_executor(exec_data_dir.clone(), downloader.clone(), rx, guard);
+        }),
     );
     let mut hung_until: HashMap<isize, Instant> = HashMap::new();
 

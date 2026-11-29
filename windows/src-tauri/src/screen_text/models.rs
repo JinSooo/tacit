@@ -58,6 +58,7 @@ type Runner = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 #[derive(Default)]
 struct State {
     running: bool,
+    verified: bool,
     last_failed_at: Option<Instant>,
     last_failure: Option<String>,
 }
@@ -119,17 +120,31 @@ impl OcrModelDownloader {
             .clone()
     }
 
-    /// Starts one silent background download if model files are missing, no download is currently
-    /// running, and the 6-hour retry cooldown has elapsed. Returns `true` if a download was
-    /// started.
+    pub fn verified(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).verified
+    }
+
+    /// Check even existing files once per process, then retry missing files or failed checks.
     pub fn ensure_background(&self) -> bool {
-        if self.ready() {
-            return false;
-        }
+        self.start(false)
+    }
+
+    /// A failed session load invalidates the verification, even if both files still exist.
+    pub fn repair_background(&self) -> bool {
+        self.start(true)
+    }
+
+    fn start(&self, repair: bool) -> bool {
         let now = Instant::now();
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.running {
+                return false;
+            }
+            if repair || !self.ready() {
+                state.verified = false;
+            }
+            if state.verified {
                 return false;
             }
             if state
@@ -151,6 +166,7 @@ impl OcrModelDownloader {
                 guard.running = false;
                 match outcome {
                     Ok(()) => {
+                        guard.verified = true;
                         guard.last_failed_at = None;
                         guard.last_failure = None;
                     }
@@ -180,6 +196,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
+    fn wait_until(condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !condition() {
+            assert!(Instant::now() < deadline, "download state did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn failure_category_is_taken_from_the_last_ocr_marker_line() {
         assert_eq!(
@@ -205,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_download_when_models_already_exist() {
+    fn verifies_existing_models_and_rechecks_after_session_failure() {
         let dir = tempfile::tempdir().unwrap();
         let ocr_dir = ocr_models_dir(dir.path());
         std::fs::create_dir_all(&ocr_dir).unwrap();
@@ -222,8 +246,14 @@ mod tests {
                 Ok(())
             }),
         );
+        assert!(dl.ensure_background());
+        wait_until(|| dl.verified());
         assert!(!dl.ensure_background());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        assert!(dl.repair_background());
+        wait_until(|| dl.verified());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -249,8 +279,9 @@ mod tests {
         );
 
         assert!(dl.ensure_background());
-        // Second call while still running must not start another download.
+        // Both entry points share the in-flight gate.
         assert!(!dl.ensure_background());
+        assert!(!dl.repair_background());
         gate_tx.send(()).unwrap();
         assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
         // Wait briefly for the worker thread to record failure state.
@@ -262,8 +293,9 @@ mod tests {
         }
         assert_eq!(dl.last_failure().as_deref(), Some("network"));
 
-        // Immediately after failure, cooldown blocks a retry.
+        // Both entry points share the failure cooldown.
         assert!(!dl.ensure_background());
+        assert!(!dl.repair_background());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Once cooldown elapses, a retry is allowed.

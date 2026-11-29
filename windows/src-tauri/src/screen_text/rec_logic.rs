@@ -163,6 +163,18 @@ pub fn parse_ctc_vocab(yml: &str) -> Result<Vec<String>, String> {
     Ok(build_ctc_vocab(parse_character_dict(yml)?))
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn validate_ctc_classes(vocab_len: usize, output_shape: &[i64]) -> Result<(), String> {
+    // The vocabulary already includes the blank and the appended space.
+    let [_, _, classes] = output_shape else {
+        return Err(format!("unexpected CTC output shape: {output_shape:?}"));
+    };
+    if usize::try_from(*classes).ok() != Some(vocab_len) {
+        return Err(format!("CTC output has {classes} classes, expected {vocab_len}"));
+    }
+    Ok(())
+}
+
 fn leading_ascii_spaces(s: &str) -> usize {
     s.bytes().take_while(|&b| b == b' ').count()
 }
@@ -585,6 +597,15 @@ impl LineRecCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctc_output_classes_must_match_dictionary_plus_blank_and_space() {
+        let vocab = parse_ctc_vocab("PostProcess:\n  character_dict:\n  - a\n  - b\n").unwrap();
+        assert!(validate_ctc_classes(vocab.len(), &[1, -1, 4]).is_ok());
+        assert!(validate_ctc_classes(vocab.len(), &[1, -1, 2]).is_err());
+        assert!(validate_ctc_classes(vocab.len(), &[1, -1, -1]).is_err());
+        assert!(validate_ctc_classes(vocab.len(), &[1, 4]).is_err());
+    }
 
     #[test]
     fn reread_rejects_replacement_characters_truncation_expansion_and_han_loss() {

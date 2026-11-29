@@ -244,7 +244,10 @@ mod win {
         ) -> Result<usize, ReadError> {
             let started = Instant::now();
             if self.reader.as_ref().is_none_or(OcrReader::is_stale) {
-                self.reader = OcrReader::with_data_dir(self.shared.data_dir.clone());
+                self.reader = OcrReader::with_downloader(
+                    &self.shared.data_dir,
+                    self.shared.ocr_models.clone(),
+                );
             }
             let reader = self
                 .reader
