@@ -3,7 +3,6 @@ package top.jinso.tacit.audio
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.Secrets
-import top.jinso.tacit.sync.MacVoiceprint
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset

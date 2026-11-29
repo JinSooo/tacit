@@ -4,7 +4,6 @@ import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.speakerNumber
 import org.json.JSONArray
 import org.json.JSONObject
-import top.jinso.tacit.sync.MacVoiceprint
 import top.jinso.tacit.core.Secrets
 import java.util.UUID
 

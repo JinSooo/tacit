@@ -1,6 +1,5 @@
 package top.jinso.tacit.data
 
-import top.jinso.tacit.sync.RECORD_TOO_LARGE
 import android.content.ContentValues
 import android.content.Context
 import net.zetetic.database.sqlcipher.SQLiteDatabase
@@ -15,10 +14,6 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import top.jinso.tacit.sync.Change
-import top.jinso.tacit.sync.optionalString
-import top.jinso.tacit.sync.sendingCopy
-import top.jinso.tacit.sync.MAX_ENVELOPE
 
 class Vault(context: Context, private val prefs: Preferences, private val onSendableChange: () -> Unit = {}) {
     private val db: SQLiteDatabase
@@ -284,6 +279,8 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
 
+    internal fun macAudioPolicy(): JSONObject? = syncConnection()?.optJSONObject("audio")
+
     @Synchronized internal fun saveSyncConnection(data: JSONObject?) {
         val before = syncConnection()
         transaction {
@@ -316,10 +313,10 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
     }
 
-    @Synchronized internal fun uploadBatch(device: String, excluded: Set<String> = emptySet()): List<Pair<String, JSONObject>> = buildList {
+    @Synchronized internal fun buildUploadBatch(
+        excluded: Set<String>, bodyBudget: Int, encode: (String) -> JSONObject,
+    ): List<Pair<String, JSONObject>> = buildList {
         var bytes = 0
-        // Base64url expansion, timestamp, nonce and JSON framing also count toward the limit.
-        val bodyBudget = (MAX_ENVELOPE - 1024) / 4 * 3
         while (size < 200) {
             val candidates = pendingIds(200, excluded).filter { candidate -> none { it.first == candidate } }
             if (candidates.isEmpty()) break
@@ -329,7 +326,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                     setSyncState(id, "local")
                     continue
                 }
-                val copy = sendingCopy(wire, device)
+                val copy = encode(wire)
                 val length = copy.toString().toByteArray().size + 1
                 if (length > bodyBudget) {
                     setSyncState(id, "rejected", RECORD_TOO_LARGE)
@@ -377,14 +374,14 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         emptyArray<String>(),
     ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
 
-    @Synchronized internal fun applyChanges(page: List<Change>) {
+    @Synchronized internal fun applyChanges(page: List<RecordChange>) {
         transaction {
             for (change in page) when (change) {
-                is Change.Delete -> {
+                is RecordChange.Delete -> {
                     if (change.source != null && change.ref != null) tombstone(change.source + ":" + change.ref)
                     deleteTree(change.id, enqueue = false)
                 }
-                is Change.Correction -> insertRemoteCorrection(change.record)
+                is RecordChange.Correction -> insertRemoteCorrection(change.record)
             }
         }
         if (page.isNotEmpty()) changes.value++
@@ -420,6 +417,14 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
 
     private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }
+
+/** Record mutations stored together as one incoming page. */
+internal sealed interface RecordChange {
+    data class Delete(val id: String, val source: String?, val ref: String?) : RecordChange
+    data class Correction(val record: JSONObject) : RecordChange
+}
+
+internal const val RECORD_TOO_LARGE = "record_too_large"
 
 /** A conversation summary of this phone's records, written by the phone itself or by the Mac. */
 internal data class ConversationSummary(val id: String, val recordIds: List<String>, val start: Long, val end: Long,

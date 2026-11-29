@@ -15,9 +15,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.core.Draft
-import top.jinso.tacit.sync.AudioSync
-import top.jinso.tacit.sync.Change
-import top.jinso.tacit.sync.voiceprint
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
@@ -195,27 +192,35 @@ internal class AudioRuntime private constructor(val context: Context) {
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
     fun retentionDays(): Int = macPolicy()?.getInt("retention_days") ?: app.prefs.retentionDays
-    private fun macPolicy() = app.vault.syncConnection()?.optJSONObject("audio")
+    private fun macPolicy() = app.vault.macAudioPolicy()
     /** Caller holds [lock]. */
     fun macVoiceprint() = macPolicy()?.optJSONObject("voiceprint")?.voiceprint()
 
-    fun applyMacAudio(audio: AudioSync, persist: () -> Unit) {
+    fun applyMacAudio(retentionDays: Int, purgeBefore: Instant?, deleted: Set<String>, persist: () -> Unit) {
         synchronized(lock) {
             invalidatePolicy()
-            store.applyRemoteCleanup(audio.retention, audio.purgeBefore?.let { Instant.parse(it).toEpochMilli() },
-                audio.deleted.toSet(), app.vault::audioSourceRef)
+            store.applyRemoteCleanup(retentionDays, purgeBefore?.toEpochMilli(), deleted, app.vault::audioSourceRef)
             persist()
         }
         changed()
         schedule()
     }
 
-    fun applyRecordChanges(page: List<Change>, deletes: List<Change.Delete>) = synchronized(lock) {
+    fun forgetMacPolicy(persist: () -> Unit) {
+        synchronized(lock) {
+            invalidatePolicy()
+            persist()
+        }
+        schedule()
+    }
+
+    /** Hold the audio lock until History tombstones are saved so backfill cannot recreate the records. */
+    fun applyRecordDeletions(deletes: List<AudioRecordDeletion>, persist: () -> Unit) = synchronized(lock) {
         invalidatePolicy()
         for (deletion in deletes) {
-            store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.ref }
+            store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.sourceRef }
         }
-        app.vault.applyChanges(page)
+        persist()
         changed()
     }
 
