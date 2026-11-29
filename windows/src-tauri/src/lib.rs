@@ -30,6 +30,7 @@ use crate::hub_supervisor::{HubState, HubSupervisor};
 use crate::locale::Lang;
 use crate::plugins::PluginRunner;
 use crate::uploader::{spawn_uploader_loop, Uploader};
+use crate::wechat::{collector::WeChatCollector, WeChatRun};
 use crate::window::{open_or_focus_window, ScreenRun, SourceRun, SourceSettings, WINDOW_LABEL};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +62,7 @@ pub struct StatusSnapshot {
     pub browser: SourceRun,
     pub screen: ScreenRun,
     pub audio: AudioSnapshot,
+    pub wechat: WeChatRun,
 }
 
 pub struct AppState {
@@ -75,6 +77,7 @@ pub struct AppState {
     pub plugins: Arc<PluginRunner>,
     pub uploader: Arc<Uploader>,
     pub audio: Arc<AudioService>,
+    wechat: Arc<WeChatCollector>,
     pub shutdown_tx: watch::Sender<bool>,
     pub quitting: Arc<AtomicBool>,
     pub tray_pause_item: Mutex<Option<MenuItem<tauri::Wry>>>,
@@ -114,6 +117,7 @@ impl AppState {
             browser,
             screen,
             audio: self.audio.snapshot(),
+            wechat: self.wechat.snapshot(),
         }
     }
 }
@@ -202,6 +206,10 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
     }
     // Audio close (3s) + capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
     let total_budget = std::time::Duration::from_secs(15);
+    #[cfg(windows)]
+    if let Some(thread) = state.capture_shared.wechat_thread.get() {
+        thread.unpark();
+    }
     let _ = tokio::time::timeout(total_budget, async {
         // Close the conversation in progress and stop both tracks before anything else goes away.
         let audio = Arc::clone(&state.audio);
@@ -261,6 +269,12 @@ async fn set_source_enabled(
     }
     if source == "audio" {
         state.audio.set_enabled(updated.audio);
+    }
+    #[cfg(windows)]
+    if source == "wechat" && enabled {
+        if let Some(thread) = state.capture_shared.wechat_thread.get() {
+            thread.unpark();
+        }
     }
     emit_status_changed(&app);
     Ok(state.snapshot().await)
@@ -439,6 +453,7 @@ pub fn run() {
             }
 
             let paused = Arc::new(AtomicBool::new(false));
+            let quitting = Arc::new(AtomicBool::new(false));
             let (rec_tx, rec_rx) = mpsc::unbounded_channel();
             let capture_shared = Arc::new(CaptureShared::new(
                 paths.data_dir.clone(),
@@ -446,7 +461,6 @@ pub fn run() {
                 settings.screen,
                 settings.ocr,
             ));
-            let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
 
             let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
@@ -474,6 +488,17 @@ pub fn run() {
                 emit_status_changed(&notify_handle);
             });
 
+            let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
+            #[cfg(windows)]
+            let wechat = WeChatCollector::start(
+                Arc::clone(&capture_shared),
+                Arc::clone(&settings_lock),
+                Arc::clone(&quitting),
+                Arc::clone(&on_change),
+            );
+            #[cfg(not(windows))]
+            let wechat = Arc::new(WeChatCollector::default());
+
             let audio = AudioService::start(
                 &paths,
                 audio_enabled,
@@ -500,8 +525,9 @@ pub fn run() {
                 plugins,
                 uploader,
                 audio,
+                wechat,
                 shutdown_tx,
-                quitting: Arc::new(AtomicBool::new(false)),
+                quitting,
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
                 bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle]),

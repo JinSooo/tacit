@@ -6,7 +6,9 @@
 //! up the current user's entry. Versions up to 0.1.x left such an HKLM entry; `normalize` moves
 //! it to the current user on the next start.
 
+#[cfg(windows)]
 pub const APP_NAME: &str = "Tacit";
+#[cfg(windows)]
 pub const ARG: &str = "--autostart";
 
 #[cfg(windows)]

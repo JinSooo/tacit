@@ -50,6 +50,7 @@ pub struct SourceSettings {
     screen: bool,
     ocr: bool,
     audio: bool,
+    wechat: bool,
 }
 
 impl From<&CollectorSettings> for SourceSettings {
@@ -60,6 +61,7 @@ impl From<&CollectorSettings> for SourceSettings {
             screen: settings.screen,
             ocr: settings.ocr,
             audio: settings.audio,
+            wechat: settings.wechat,
         }
     }
 }

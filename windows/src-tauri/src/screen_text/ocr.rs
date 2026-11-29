@@ -39,11 +39,19 @@ pub enum Backend {
 
 #[derive(Debug, Clone)]
 pub struct OcrOutcome {
-    pub lines: Vec<String>,
+    pub lines: Vec<RecognizedLine>,
     pub ms: u64,
     pub width: i32,
     pub height: i32,
     pub backend: Backend,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecognizedLine {
+    pub text: String,
+    /// Union of the word bounds in OCR image pixels, in left/top/right/bottom order.
+    /// A recognizer result without usable word geometry can still be used as screen text.
+    pub bounds: Option<ScreenRect>,
 }
 
 /// An in-memory capture of one window already sized for the recognizer.
@@ -164,7 +172,7 @@ impl OcrReader {
         width: i32,
         height: i32,
         skip: impl Fn(f32, f32) -> bool,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Vec<RecognizedLine>> {
         let max = self.engine_limit();
         if width <= 0 || height <= 0 || width > max || height > max {
             return None;
@@ -179,7 +187,7 @@ impl OcrReader {
         let mut out = Vec::new();
         for line in result.Lines().ok()? {
             let Ok(text) = line.Text() else { continue };
-            // Centre of the line from its words.
+            // Union of the word rectangles, rounded outwards to preserve full bounds.
             let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
             if let Ok(words) = line.Words() {
                 for word in words {
@@ -195,7 +203,9 @@ impl OcrReader {
                 continue;
             }
             if let Some(clean) = clean_ocr_line(&text.to_string()) {
-                out.push(clean);
+                let bounds = (x0 < x1 && y0 < y1)
+                    .then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32));
+                out.push(RecognizedLine { text: clean, bounds });
             }
         }
         Some(out)

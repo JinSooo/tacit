@@ -15,7 +15,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
   const s = stringsFor(lang);
   const [source, choose] = useState<Source>("agent-sessions");
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
-  const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio };
+  const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio, wechat: s.wechat };
   const ocrLanguageStatus = { chinese: s.recording, english: t.englishOnly, other: t.noChineseRecognition, none: t.noRecognizer };
   const a = audioWords(lang);
   function status(id: Source) {
@@ -27,6 +27,14 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
       const attention = problems.length > 0 && audio.failure !== "model_downloading";
       const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : problems[0] ?? a.summary(audio);
       return { enabled, active: false, summary, result: undefined, error: enabled && !snapshot.paused && attention, time: dateTime(audio.lastSavedAt, lang) };
+    }
+    if (id === "wechat") {
+      const enabled = snapshot.settings.wechat;
+      const { added, error, lastRunAt } = snapshot.wechat;
+      const result = error ? t.wechatErrors[error] : added ? t.wechatReadMessages(added) : undefined;
+      const summary = !enabled ? s.disabled : snapshot.paused ? s.paused
+        : result ?? (lastRunAt ? s.recording : t.wechatWaiting);
+      return { enabled, active: false, summary, result, error: enabled && !snapshot.paused && Boolean(error), time: dateTime(lastRunAt, lang) };
     }
     if (id === "ocr") {
       const enabled = snapshot.settings.ocr;
@@ -50,7 +58,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
   }
   const selected = status(source);
   return <Actions lang={lang}>{(run, busy) => <div className="settings-sources">
-    <div>{([ [t.conversations, ["agent-sessions", "audio"]], [t.desktopEvents, ["browser", "screen", "ocr"]] ] as [string, Source[]][]).map(([title, ids]) =>
+    <div>{([ [t.conversations, ["agent-sessions", "wechat", "audio"]], [t.desktopEvents, ["browser", "screen", "ocr"]] ] as [string, Source[]][]).map(([title, ids]) =>
       <Section title={title} key={title}>{ids.map(id => {
         const current = status(id);
         return <Row key={id} title={<button type="button" className="settings-source-link" aria-pressed={source === id} onClick={() => choose(id)}>
@@ -68,6 +76,9 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
       {snapshot && snapshot.screen.ocrLanguage !== "chinese" && <Row title={snapshot.screen.ocrLanguage === "none" ? t.addRecognizer : t.addChinese}>
         <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openLanguageSettings)}>{t.openLanguageSettings}</button>
       </Row>}
+    </Section> : source === "wechat" ? <Section title={titles[source]}>
+      <Row title={t.wechatLastRead} detail={selected.time || s.notRunYet} />
+      {selected.enabled && selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
     </Section> : <Section title={titles[source]}>
       <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
         <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused || snapshot?.hub.state !== "running"}
