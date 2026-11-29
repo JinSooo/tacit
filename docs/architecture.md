@@ -24,7 +24,7 @@ flowchart LR
 
 | 概念 | 权威来源、写入方与边界 | 直接消费者及验证 |
 | --- | --- | --- |
-| 原始记录、来源身份 | `schema/record.schema.json` 定格式，`packages/record` 提供生产方 API、编号、时间戳及会话正文规则；`agent-tools.ts` 登记 AI 工具。插件输出逐行记录与 checkpoint，由 runner 在接收成功后推进游标 | Hub 入库、Web 补写、Swift 与 Kotlin 生产方。记录样例和生成产物检查 |
+| 原始记录、来源身份 | `schema/record.schema.json` 定格式，`packages/record` 提供生产方 API、编号、时间戳及会话正文规则；`agent-tools.ts` 登记 AI 工具。插件输出逐行记录与 checkpoint，由 runner 在接收成功后推进游标 | Hub 入库、Web 补写、Swift 与 Kotlin 生产方。Ajv 校验、RecordV1 类型与字段契约测试、生成产物检查 |
 | 历史与删除 | `hub/src/db.ts` 的 HubDB 管理 SQLite 打开、迁移、入库、检索、修正和墓碑，派生结果及设备投影的失效参与同一事务 | HTTP、MCP 和设备查询。数据库、隐私、投影和历史导入测试 |
 | 切片、归属与总结 | `distill/frames.ts` 定义活动身份与纯切片；`DistillStore` 持有索引、归属、事实和进度；`run.ts` 调度，`day-review.ts` 组织全天证据；`conversations.ts` 负责分场与对话总结状态 | 时间线、项目页与 MCP。切片、重切、日界、删除与重新整理测试 |
 | 日期、设置与预算 | `hub/src/local-date.ts` 按中枢时区计算自然日/月；`general-settings.ts` 持久化通用设置；`hub-json.ts` 管中枢地址、端口及时区；`llm/config.ts` 管模型文件及验证，`packages/model-settings` 定义线上取值 | CLI、状态页、模型调用及客户端表单。设置、模型用量、DST 与部署测试 |
@@ -39,12 +39,13 @@ flowchart LR
 
 Hub、Web 和内置插件直接引用自己需要的共享包。共享包不反向依赖应用。Relay 的 Bun 和 Cloudflare 适配器都指向 `relay/src/core.ts`。SwiftPM 的目标图由包清单维护。Android 是一个应用模块，目录标明职责，同一 Gradle 模块内仍可相互引用。
 
-`bun test scripts/architecture.test.ts` 用 Bun 的解析器检查 Hub、Web、Relay、共享包、官网浏览器脚本和内置插件的静态可解析 JavaScript / TypeScript 相对运行时导入，发现跨应用依赖或环时打印具体路径。类型声明、运行时拼接路径、原生语言、SQLite 表与进程间协议要分别用类型检查、平台构建、事务或契约测试验证。
+`bun test scripts/architecture.test.ts` 用 Bun 的解析器检查 Hub、Web、Relay、共享包、官网浏览器脚本和内置插件的静态可解析 JavaScript / TypeScript 相对运行时导入，覆盖静态 import、字面量动态 import 与 require。越界导入、依赖测试目录或测试文件、浏览器传递依赖 Node/Bun 内置模块、文件成环时会报告路径。类型声明、运行时拼接路径、原生语言、SQLite 表与进程间协议要分别用类型检查、平台构建、事务或契约测试验证。
 
 运行 `bun scripts/runtime-imports.ts` 可导出当前文件级 Graphviz DOT 图。下列原生端依赖与进程图补足 JS 文件图的范围：
 
 - Swift 的 Collector 和 AudioWorker 都依赖 AudioStore、CollectorCore 与 CSherpa，AudioStore 依赖 CollectorCore。Widget 通过快照接收数据。
-- Kotlin 使用一个 Gradle 应用模块。显式包导入中 UI 使用 audio、core、data、i18n、sources、summary、sync；summary 使用 audio、core、data、i18n、sources；sync 使用 audio、data、i18n。data 与 sync 双向引用，Vault 使用发送副本、大小限制与游标类型，SyncCoordinator 通过应用访问 Vault。audio 与 sync 也相互引用。这里记录的是源码包耦合，一个包可以包含多个独立类型。
+- Kotlin 使用一个 Gradle 应用模块。显式包导入中 UI 使用 audio、core、data、i18n、sources、summary、sync；summary 使用 audio、core、data、i18n、sources；sync 使用 audio、core、data、i18n、sources。同步层决定发送副本、信封预算与回执；Vault 在原事务中写记录、墓碑和发送状态；录音清理持锁直到这些修改写完。架构检查拦截 audio、data 对 sync 的显式包导入。应用启动时仍由 TacitApp 接好录音、本地库和调度回调。
+- 包名层级还有一条闭环：data 用 core 与 sources 的记录定义，这两个包均有代码用 i18n，而 AppLocale 引用 Preferences.FILE。最后一条是编译期内联的设置文件名。语言迁移必须先读取旧设置，再由 Preferences 构造器登记设备。保留现有启动顺序和存储键。
 - 单场总结以 `hub/src/distill/prompts/conversation-summary.json` 为权威。修改后用 `python3 android/scripts/generate-summary-contract.py` 更新 Kotlin；Android 工程可独立编译已提交的常量。
 
 并行改同一概念时，以拥有状态的模块为起点。插件生产方与 Hub 消费方可以针对同一份虚构样例独立开发。改删除联动时由一个工作流完整处理事务和失效；改跨端展示时先明确源数据缺失、空列表和未知来源的各端语义。
