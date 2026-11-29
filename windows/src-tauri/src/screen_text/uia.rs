@@ -17,7 +17,7 @@ use super::logic::{
     capture_prefix, capture_suffix, lines, rects_intersect, FieldPath, ScreenRect, WindowText,
     EDITABLE_LIMIT,
 };
-use crate::redaction::redact_string;
+use crate::redaction::{keep_private_key_line, redact_captured_string, redact_string};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, VARIANT};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -168,9 +168,9 @@ pub(crate) fn format_dump_line(
             "{indent}type={kind:?} rect={rect:?} off={offscreen:?} pw={password:?} focus={focused} [skipped password]"
         );
     }
-    let (safe_name, _) = redact_string(name);
+    let (safe_name, _) = redact_captured_string(name);
     let safe_value = live_value.map(|v| {
-        let (clean, _) = redact_string(v);
+        let (clean, _) = redact_captured_string(v);
         clean.chars().take(30).collect::<String>()
     });
     let line = format!(
@@ -443,14 +443,15 @@ impl UiaReader {
         };
         self.visit(&root, 0, &mut Vec::new(), &mut walk);
 
-        // Document order, no repeated line.
+        // Keep PEM lines intact until segment redaction can compare complete keys.
         walk.pieces.sort_by(|a, b| a.0.cmp(&b.0));
         let mut seen = std::collections::HashSet::new();
+        let mut in_private_key = false;
         let mut out = Vec::new();
         let mut chars = 0usize;
         for (_, text) in &walk.pieces {
             for line in lines(text) {
-                if seen.insert(line.clone()) {
+                if keep_private_key_line(&line, &mut in_private_key) || seen.insert(line.clone()) {
                     chars += line.chars().count();
                     out.push(line);
                 }
@@ -1079,6 +1080,23 @@ mod tests {
         );
         assert!(!secret_line.contains("sk-ant-api03-1234567890abcdef1234567890"));
         assert!(secret_line.contains("[已脱敏:Anthropic]"));
+    }
+
+    #[test]
+    fn dump_redacts_incomplete_private_keys_before_shortening_text() {
+        let line = format_dump_line(
+            0,
+            Some(kind::EDIT),
+            "-----BEGIN PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
+            (0, 0, 100, 30),
+            Some(false),
+            Some(false),
+            false,
+            Some("FakeFixtureOnlyLastLine98765432=\n-----END PRIVATE KEY-----"),
+            Some(false),
+        );
+        assert_eq!(line.matches("[已脱敏:私钥]").count(), 2);
+        assert!(!line.contains("FakeFixture"));
     }
 
     #[test]
