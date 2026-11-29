@@ -73,20 +73,24 @@ pub struct SegmenterConfig {
     pub min_span_ms: i64,
     /// A record's body is cut at this many characters and continues in the next record.
     pub max_body: usize,
+    /// Close a segment when its buffered body exceeds this many characters.
+    pub max_buffered_body: usize,
 }
 
 impl Default for SegmenterConfig {
     fn default() -> Self {
+        let max_body = 100_000;
         Self {
             idle_limit_ms: 120_000,
             max_span_ms: 3_600_000,
             min_span_ms: 15_000,
-            max_body: 100_000,
+            max_body,
+            max_buffered_body: 4 * max_body,
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Current {
     key: String,
     hwnd: isize,
@@ -100,23 +104,43 @@ struct Current {
     lines: Vec<(String, &'static str)>,
     seen: HashSet<String>,
     editable: BTreeMap<FieldPath, (Vec<String>, &'static str)>,
+    // Count the text actually retained, including each draft and one newline per line.
+    buffered_chars: usize,
 }
 
 impl Current {
-    fn push_line(&mut self, line: String, method: &'static str) {
+    fn push_line(&mut self, line: String, method: &'static str) -> bool {
         // Separate PEM blocks can have identical delimiters.
         if line.contains("PRIVATE KEY-----") || self.seen.insert(line.clone()) {
             self.lines.push((line, method));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn continuation(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            hwnd: self.hwnd,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            start_ms: self.last_ms,
+            last_ms: self.last_ms,
+            app: self.app.clone(),
+            app_name: self.app_name.clone(),
+            window: self.window.clone(),
+            url: self.url.clone(),
+            ..Self::default()
         }
     }
 }
 
 /// Merges continuous foreground window observations into `windows.screen` span records.
 ///
-/// Mirrors `collector/Sources/CollectorCore/Segmenter.swift`:
+/// The window-switching and timing rules follow `collector/Sources/CollectorCore/Segmenter.swift`.
 /// - Closes a segment when switching app/window/URL, idle > `idle_limit_ms` (120s),
-///   or duration reaches `max_span_ms` (3600s). At close, redact the whole body before splitting
-///   it at `max_body` characters.
+///   duration reaches `max_span_ms` (3600s), or buffered text exceeds `max_buffered_body`.
+///   At close, redact the whole body before splitting it at `max_body` characters.
 /// - Holds the previous segment on window switch; if the detour lasts < `min_span_ms` (15s)
 ///   and focus returns to the original window, resumes the held segment without splitting.
 /// - Detours shorter than `min_span_ms` are dropped.
@@ -206,7 +230,7 @@ impl Segmenter {
         if let Some(c) = &mut self.current {
             c.last_ms = o.time_ms;
         }
-        self.append(&o.lines, o.editable, o.method);
+        out.extend(self.append(&o.lines, o.editable, o.method));
 
         out
     }
@@ -231,8 +255,7 @@ impl Segmenter {
         if c.key != key || c.hwnd != hwnd || c.generation != generation || !keeps_text(&c.app) {
             return Vec::new();
         }
-        self.append(lines, editable, method);
-        Vec::new()
+        self.append(lines, editable, method)
     }
 
     /// Flush held and current segments (called on idle, lock, pause, blocked window, or exit).
@@ -256,9 +279,7 @@ impl Segmenter {
             app_name: o.app_name.clone(),
             window: o.window.clone(),
             url: o.url.clone(),
-            lines: Vec::new(),
-            seen: HashSet::new(),
-            editable: BTreeMap::new(),
+            ..Current::default()
         }
     }
 
@@ -267,18 +288,43 @@ impl Segmenter {
         lines: &[String],
         editable: BTreeMap<FieldPath, Vec<String>>,
         method: &'static str,
-    ) {
-        let Some(c) = &mut self.current else { return };
+    ) -> Vec<Record> {
+        let Some(c) = &mut self.current else {
+            return Vec::new();
+        };
         for line in lines {
-            c.push_line(line.clone(), method);
-        }
-        for (position, lines) in editable {
-            if lines.is_empty() {
-                c.editable.remove(&position);
-            } else {
-                c.editable.insert(position, (lines, method));
+            if c.push_line(line.clone(), method) {
+                c.buffered_chars += line.chars().count() + 1;
             }
         }
+        for (position, lines) in editable {
+            let previous = if lines.is_empty() {
+                c.editable.remove(&position)
+            } else {
+                c.buffered_chars += lines
+                    .iter()
+                    .map(|line| line.chars().count() + 1)
+                    .sum::<usize>();
+                c.editable.insert(position, (lines, method))
+            };
+            if let Some((lines, _)) = previous {
+                c.buffered_chars -= lines
+                    .iter()
+                    .map(|line| line.chars().count() + 1)
+                    .sum::<usize>();
+            }
+        }
+        // The joined body has no trailing newline.
+        if c.buffered_chars.saturating_sub(1) <= self.config.max_buffered_body {
+            return Vec::new();
+        }
+        // Keep this entire read together for redaction. As with a time split, a private key
+        // that straddles the segment boundary can still be cut in two. The latest drafts
+        // belong to the closing segment; the continuation starts with empty text buffers.
+        let next = c.continuation();
+        let out = self.close(false);
+        self.current = Some(next);
+        out
     }
 
     fn close(&mut self, switching: bool) -> Vec<Record> {
@@ -751,6 +797,127 @@ mod tests {
         let mut split = s.observe(second);
         split.extend(s.flush());
         assert_eq!(bodies(&split), vec!["aaaaaaaaaa", "bbbbbbbbbb\n最终稿"]);
+    }
+
+    #[test]
+    fn buffered_body_limit_redacts_before_splitting_as_new_lines_accumulate() {
+        let config = SegmenterConfig {
+            max_body: 36,
+            max_buffered_body: 102,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        for index in 0..3 {
+            let first = format!("第{index:02}行：{}", "文".repeat(20));
+            let second = format!("第{index:02}行：{}", "字".repeat(20));
+            let time = index * 8;
+            for (offset, line) in [
+                first.as_str(),
+                second.as_str(),
+                "-----BEGIN PRIVATE KEY-----",
+                "SyntheticFixtureOnly42",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(s
+                    .observe(text_obs(time + offset as i64, "logs", &[line]))
+                    .is_empty());
+                let retained_chars = s
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .lines
+                    .iter()
+                    .map(|(line, _)| line.chars().count() + 1)
+                    .sum::<usize>()
+                    .saturating_sub(1);
+                assert!(retained_chars <= config.max_buffered_body);
+            }
+            // The buffer is exactly full. A repeated line consumes no additional space.
+            assert!(s.observe(text_obs(time + 3, "logs", &[&first])).is_empty());
+            let records = s.observe(text_obs(time + 4, "logs", &["-----END PRIVATE KEY-----"]));
+            let redacted = format!("{second}\n[已脱敏:私钥]");
+            assert_eq!(bodies(&records), vec![first.as_str(), redacted.as_str()]);
+            assert!(records
+                .iter()
+                .all(|record| record.body.chars().count() <= config.max_body));
+            assert_eq!(records[1].redactions, Some(1));
+            assert!(s.current.as_ref().unwrap().lines.is_empty());
+        }
+        assert!(s.flush().is_empty());
+    }
+
+    #[test]
+    fn buffered_body_limit_counts_latest_drafts_and_rejects_old_generation() {
+        let config = SegmenterConfig {
+            max_body: 32,
+            max_buffered_body: 45,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        let original = "旧草稿".repeat(8);
+        let erased = "将被清空".repeat(3);
+        let first = with_editable(
+            obs(0, "编辑器").with_hwnd(0x55),
+            &[(&[0], &[&original]), (&[1], &[&erased])],
+        );
+        assert!(s.observe(first).is_empty());
+        let generation = s.current_generation().unwrap();
+        let key = s.current_key().unwrap().to_owned();
+        let replacement = "替换稿".repeat(8);
+        assert!(s
+            .observe(with_editable(
+                obs(1, "编辑器").with_hwnd(0x55),
+                &[(&[0], &[&replacement]), (&[1], &[])],
+            ))
+            .is_empty());
+        assert_eq!(s.current_generation(), Some(generation));
+
+        let draft = "最终稿".repeat(10);
+        let line = "记".repeat(15);
+        let records = s.apply_text(
+            &key,
+            0x55,
+            generation,
+            std::slice::from_ref(&line),
+            BTreeMap::from([(vec![0], vec![draft.clone()])]),
+            METHOD_UIA,
+            T0 + 1_000,
+        );
+        assert_eq!(bodies(&records), vec![line.as_str(), draft.as_str()]);
+        let new_generation = s.current_generation().unwrap();
+        assert!(new_generation > generation);
+        assert_eq!(s.current_key(), Some(key.as_str()));
+        assert_eq!(s.current_hwnd(), Some(0x55));
+        assert!(s.current.as_ref().unwrap().editable.is_empty());
+
+        assert!(s
+            .apply_text(
+                &key,
+                0x55,
+                generation,
+                &["迟到".repeat(30)],
+                BTreeMap::new(),
+                METHOD_UIA,
+                T0 + 2_000,
+            )
+            .is_empty());
+        assert_eq!(s.current_generation(), Some(new_generation));
+        assert!(s
+            .apply_text(
+                &key,
+                0x55,
+                new_generation,
+                &["新段正文".to_string()],
+                BTreeMap::new(),
+                METHOD_UIA,
+                T0 + 2_000,
+            )
+            .is_empty());
+        let next = s.flush();
+        assert_eq!(bodies(&next), vec!["新段正文"]);
+        assert_eq!(records[0].t_end.as_deref(), Some(next[0].t_start.as_str()));
     }
 
     #[test]
