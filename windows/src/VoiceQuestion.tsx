@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PauseIcon, PlayIcon } from "@phosphor-icons/react";
 import { api } from "./api";
-import { audioWords } from "./audioWords";
+import { audioWords, speakerDisplayName } from "./audioWords";
 import type { Pending, Speaker, VoicePayload } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
@@ -142,7 +142,7 @@ export function VoiceQuestion({ item, lang, done }: { item: Pending; lang: Lang;
           <option value="" disabled>{a.matchExisting}</option>
           {candidates.known.map(speaker => <option key={speaker.id} value={speaker.id}>{speaker.name}</option>)}
           {candidates.unconfirmed.length > 0 && <optgroup label={a.unconfirmed}>
-            {candidates.unconfirmed.map(speaker => <option key={speaker.id} value={speaker.id}>{speaker.label}, {a.conversations(speaker.conversations)}</option>)}
+            {candidates.unconfirmed.map(speaker => <option key={speaker.id} value={speaker.id}>{speakerDisplayName(speaker.label, lang)}, {a.conversations(speaker.conversations)}</option>)}
           </optgroup>}
         </select>
       </label>}

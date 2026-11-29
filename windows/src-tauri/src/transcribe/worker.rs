@@ -416,10 +416,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             self.save(meta, &cache)?;
         }
         let voiceprint = sync.voiceprint.as_ref();
-        let next = logic::decision(&cache.speakers, voiceprint.map(|v| v.vector.as_slice()), voiceprint.map_or(1.0, |v| v.threshold), meeting);
-        if next == Decision::Skipped {
-            self.hub.post(&format!("/v1/audio/conversations/{}/skipped", meta.id), json!({})).await?;
-        }
+        let mut next = logic::decision(&cache.speakers, voiceprint.map(|v| v.vector.as_slice()), voiceprint.map_or(1.0, |v| v.threshold), meeting);
         if let (Decision::Done, Some(voiceprint)) = (next, voiceprint) {
             let candidates = self.bleed_segments(meta, &cache.windows)?;
             let nothing = BTreeSet::new();
@@ -432,18 +429,29 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 labels.insert(speaker.local.clone(), if logic::is_self(speaker, &voiceprint.vector, voiceprint.threshold) { "我" } else { "对方" }.to_string());
             }
             let speech = logic::clean_transcript(kept.into_iter().filter(|l| meeting || l.segment.track == Track::Mic).collect());
-            let record = logic::record(meta, &self.device, &speech, &labels, sync.retention_days);
-            if record.body.chars().count() > logic::MAX_BODY_SCALARS {
-                return Err(WorkerError::RecordTooLarge);
+            if !meeting && !speech.iter().any(|line| labels.get(&line.local).is_some_and(|label| label == "我")) {
+                next = Decision::Skipped;
+            } else {
+                let record = logic::record(meta, &self.device, &speech, &labels, sync.retention_days);
+                if record.body.chars().count() > logic::MAX_BODY_SCALARS {
+                    return Err(WorkerError::RecordTooLarge);
+                }
+                // Secrets never leave the machine in a record: the same rules as every other source.
+                let record = redact_record(&record);
+                let body = json!({ "device": self.device, "records": [record] });
+                if !self.store.exists(meta) {
+                    return Err(WorkerError::Gone);
+                }
+                let reply = self.hub.post("/v1/ingest", body).await?;
+                let bytes = serde_json::to_vec(&reply).map_err(|_| WorkerError::Response)?;
+                match DeliveryReceipt::parse(&bytes, 1) {
+                    Some(receipt) if receipt.rejected.is_empty() => {}
+                    _ => return Err(WorkerError::Response),
+                }
             }
-            // Secrets never leave the machine in a record: the same rules as every other source.
-            let record = redact_record(&record);
-            let reply = self.hub.post("/v1/ingest", json!({ "device": self.device, "records": [record] })).await?;
-            let bytes = serde_json::to_vec(&reply).map_err(|_| WorkerError::Response)?;
-            match DeliveryReceipt::parse(&bytes, 1) {
-                Some(receipt) if receipt.rejected.is_empty() => {}
-                _ => return Err(WorkerError::Response),
-            }
+        }
+        if next == Decision::Skipped {
+            self.hub.post(&format!("/v1/audio/conversations/{}/skipped", meta.id), json!({})).await?;
         }
         let mut completed = meta.clone();
         completed.transition(next.status(), now_seconds(), None).map_err(|_| WorkerError::Response)?;
@@ -616,6 +624,7 @@ mod tests {
 
     /// Voice A is a constant +0.3 signal, voice B a constant −0.3; the "text" is chosen by the signal.
     struct FakeInference {
+        remove_after_transcribing: Option<(usize, std::path::PathBuf)>,
         calls: Rc<RefCell<(usize, usize)>>,
     }
 
@@ -633,7 +642,13 @@ mod tests {
 
         fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
             self.calls.borrow_mut().1 += 1;
-            let text = if samples.iter().sum::<f32>() >= 0.0 { "明天下午三点开会" } else { "好的我会准时到" };
+            if let Some((after, path)) = &self.remove_after_transcribing {
+                if self.calls.borrow().1 == *after {
+                    std::fs::remove_dir_all(path).unwrap();
+                }
+            }
+            // The loud negative voice says the same words as the positive voice.
+            let text = if samples.iter().sum::<f32>() >= 0.0 || samples[0] < -0.5 { "明天下午三点开会" } else { "好的我会准时到" };
             Ok(Recognition { text: text.into(), confidence: Some(0.9), language: Some("zh".into()) })
         }
     }
@@ -676,7 +691,7 @@ mod tests {
         let w = Worker {
             store: make_store(dir),
             hub: FakeHub { sync: sync_reply(voiceprint), embeddings_reply: embeddings, log: Rc::clone(&log) },
-            inference: FakeInference { calls: Rc::clone(&calls) },
+            inference: FakeInference { remove_after_transcribing: None, calls: Rc::clone(&calls) },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,
@@ -756,6 +771,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_echoed_self_does_not_authorize_ingest_outside_meetings() {
+        for (system_level, meeting) in [(0.3, false), (-0.6, false), (0.3, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = make_store(dir.path());
+            let start = now() - 600.0;
+            let mut meta = add_conversation(&store, ME, start, 0.3, -0.3);
+            let file = "sys-0001.enc";
+            store.write_segment(&meta, file, &codec::encode(&vec![system_level; 96_000]).unwrap()).unwrap();
+            meta.segments.push(AudioSegment::new(file.into(), Track::Sys, start, start + 6.0, -20.0));
+            if meeting {
+                meta.meeting_apps.push("zoom.exe".into());
+            }
+            store.write_metadata(&meta).unwrap();
+            let (mut w, log, _) = worker(dir.path(), true, json!({}));
+
+            assert_eq!(w.run().await.unwrap(), 0);
+            let expected_path = if meeting { "/v1/ingest".into() } else { format!("/v1/audio/conversations/{ME}/skipped") };
+            let log = log.borrow();
+            assert_eq!(log.len(), 2);
+            assert_eq!(log[1].0, expected_path, "system level {system_level}, meeting {meeting}");
+            let expected_status = if meeting { AudioStatus::Done } else { AudioStatus::Skipped };
+            assert_eq!(store.conversations().unwrap().conversations[0].status, expected_status);
+        }
+    }
+
+    #[tokio::test]
+    async fn review_removal_after_the_final_audio_read_prevents_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = make_store(dir.path());
+        let meta = add_conversation(&store, ME, now() - 600.0, 0.3, -0.3);
+        let path = store.directory(&meta).unwrap();
+        let (mut w, log, calls) = worker(dir.path(), true, json!({}));
+        w.inference.remove_after_transcribing = Some((2, path.clone()));
+
+        assert_eq!(w.run().await.unwrap(), 0);
+        assert_eq!(calls.borrow().1, 2, "the final segment was already read");
+        assert!(!path.exists());
+        assert_eq!(log.borrow().len(), 1, "only sync, with no ingest for a removed conversation");
+    }
+
+    #[tokio::test]
+    async fn review_unlimited_audio_retention_sends_explicit_null_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = make_store(dir.path());
+        add_conversation(&store, ME, now() - 600.0, 0.3, -0.3);
+        let (mut w, log, _) = worker(dir.path(), true, json!({}));
+        w.hub.sync["retention_days"] = json!(0);
+
+        assert_eq!(w.run().await.unwrap(), 0);
+        let log = log.borrow();
+        let (_, body) = log.iter().find(|(path, _)| path == "/v1/ingest").unwrap();
+        assert_eq!(body["records"][0]["media"][0].get("expires"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
     async fn a_failure_is_recorded_as_a_fixed_word_and_retried_at_most_three_times() {
         let dir = tempfile::tempdir().unwrap();
         let store = make_store(dir.path());
@@ -776,7 +846,7 @@ mod tests {
             let mut w = Worker {
                 store: make_store(dir.path()),
                 hub: Refusing(FakeHub { sync: sync_reply(true), embeddings_reply: json!({}), log: Rc::clone(&log) }),
-                inference: FakeInference { calls: Rc::clone(&calls) },
+                inference: FakeInference { remove_after_transcribing: None, calls: Rc::clone(&calls) },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -812,7 +882,7 @@ mod tests {
             let mut w = Worker {
                 store: make_store(dir.path()),
                 hub: Away(status),
-                inference: FakeInference { calls: Rc::default() },
+                inference: FakeInference { remove_after_transcribing: None, calls: Rc::default() },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -826,7 +896,7 @@ mod tests {
         let mut w = Worker {
             store: make_store(dir.path()),
             hub: Away(400),
-            inference: FakeInference { calls: Rc::default() },
+            inference: FakeInference { remove_after_transcribing: None, calls: Rc::default() },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,

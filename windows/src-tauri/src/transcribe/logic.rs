@@ -8,6 +8,7 @@ use crate::record::{clamp_title, Capture, MediaItem, Record, RecordContext};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const SAMPLE_RATE: usize = 16_000;
 /// Window of one voiceprint: 3 s, hop 3 s; windows under 1.5 s are not measured.
@@ -411,7 +412,9 @@ pub fn decision(speakers: &[LocalSpeaker], voiceprint: Option<&[f32]>, threshold
 }
 
 fn letters_and_digits(text: &str) -> String {
-    text.chars().filter(|c| c.is_alphabetic() || c.is_numeric()).collect()
+    text.graphemes(true)
+        .filter(|g| g.chars().next().is_some_and(|c| c.is_alphabetic() || c.is_numeric()))
+        .collect()
 }
 
 /// Drops symbol-only results, and — when one language clearly dominates — very short foreign fragments
@@ -461,16 +464,17 @@ pub fn clean_transcript(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
                 return keep(entry);
             }
             // Only very short foreign fragments go: short answers and real foreign sentences stay.
-            let short_word = (1..=5).contains(&entry.words.chars().count()) && entry.words.chars().all(|c| c.is_ascii_alphabetic());
-            if entry.words.chars().count() <= 2 || short_word { None } else { keep(entry) }
+            let length = entry.words.graphemes(true).count();
+            let short_word = (1..=5).contains(&length) && entry.words.bytes().all(|c| c.is_ascii_alphabetic());
+            if length <= 2 || short_word { None } else { keep(entry) }
         })
         .collect()
 }
 
 /// Edit-distance similarity of two strings, 0–1 (0 when either is empty).
 pub fn similarity(lhs: &str, rhs: &str) -> f64 {
-    let a: Vec<char> = lhs.chars().collect();
-    let b: Vec<char> = rhs.chars().collect();
+    let a: Vec<&str> = lhs.graphemes(true).collect();
+    let b: Vec<&str> = rhs.graphemes(true).collect();
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -492,8 +496,10 @@ pub fn overlaps_mic(segment: &AudioSegment, all: &[AudioSegment]) -> bool {
 
 /// How much of the mic text appears, in order, in the system text (letters and digits only), 0–1.
 pub fn coverage(mic: &str, sys: &str) -> f64 {
-    let a: Vec<char> = letters_and_digits(mic).chars().collect();
-    let b: Vec<char> = letters_and_digits(sys).chars().collect();
+    let mic = letters_and_digits(mic);
+    let sys = letters_and_digits(sys);
+    let a: Vec<&str> = mic.graphemes(true).collect();
+    let b: Vec<&str> = sys.graphemes(true).collect();
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -529,7 +535,7 @@ pub fn remove_echo(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
             if overlapping.iter().any(|sys| similarity(&mic.text, &sys.text) >= 0.6) {
                 return false;
             }
-            let letters = letters_and_digits(&mic.text).chars().count();
+            let letters = letters_and_digits(&mic.text).graphemes(true).count();
             letters < 4 || coverage(&mic.text, &overlapping.iter().map(|s| s.text.as_str()).collect::<String>()) < 0.6
         })
         .collect();
@@ -628,7 +634,7 @@ pub fn record(meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labe
     record.t_end = Some(t_end);
     record.source_ref = Some(meta.id.clone());
     record.people = Some(Vec::new());
-    record.media = Some(vec![MediaItem { path: format!("audio/{}/{}", &meta.t_start[..10], meta.id), kind: "audio".into(), expires }]);
+    record.media = Some(vec![MediaItem { path: format!("audio/{}/{}", &meta.t_start[..10], meta.id), kind: "audio".into(), expires: Some(expires) }]);
     record
 }
 
@@ -670,6 +676,28 @@ mod tests {
 
     fn line(track: Track, offset: f64, length: f64, text: &str) -> TranscriptLine {
         TranscriptLine::new(segment(&format!("{}-{}.enc", track.prefix(), offset as i64), track, 1_794_000_000.0 + offset, 1_794_000_000.0 + offset + length), "S1", text)
+    }
+
+    #[test]
+    fn review_short_foreign_fragments_count_visible_characters() {
+        let lines = clean_transcript(vec![
+            lang_line("明天下午三点开会", "zh", 8.0),
+            lang_line("가나", "ko", 1.0),
+            lang_line("가나다", "ko", 1.0),
+        ]);
+        assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            ["明天下午三点开会", "가나다"]);
+    }
+
+    #[test]
+    fn review_echo_comparison_counts_visible_characters() {
+        assert!((similarity("가나", "가너") - 0.5).abs() < 0.0001);
+        assert!((coverage("가나", "가너") - 0.5).abs() < 0.0001);
+        let kept = remove_echo(vec![
+            line(Track::Mic, 0.0, 2.0, "가나"),
+            line(Track::Sys, 1.0, 2.0, "이제 가나 그만"),
+        ]);
+        assert_eq!(kept.len(), 2, "coverage alone cannot remove a two-character line");
     }
 
     fn lang_line(text: &str, language: &str, seconds: f64) -> TranscriptLine {
@@ -853,7 +881,7 @@ mod tests {
         );
         assert!(split.title.ends_with(" · 我、同事"), "{}", split.title);
         let unlimited = self::record(&meta, "win-test0001", &[TranscriptLine::new(seg, "S1", "合成")], &HashMap::new(), 0);
-        assert!(unlimited.media.unwrap()[0].expires.is_none());
+        assert_eq!(unlimited.media.unwrap()[0].expires, Some(None));
         let data = wav(&[0.0, 1.0, -1.0]);
         assert_eq!(data.len(), 50);
         assert_eq!(&data[..4], b"RIFF");

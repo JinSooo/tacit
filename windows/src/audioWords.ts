@@ -1,6 +1,16 @@
 import type { AudioRun } from "./backendTypes";
 import type { Lang } from "./i18n";
 
+export function speakerDisplayName(label: string, lang: Lang): string {
+  if (lang === "zh") return label;
+  if (label === "我") return "Me";
+  if (label === "对方") return "Speaker";
+  if (label === "其他人") return "Others";
+  const numbered = /^对方\s*([0-9]+)$/.exec(label);
+  if (numbered) return `Speaker ${numbered[1]}`;
+  return label.replace(/^说话人 ([A-Z]+)$/, "Speaker $1");
+}
+
 /** Wording for recording. Mirrors the Mac settings (`L10n+Settings.swift`) where the same thing is said. */
 export function audioWords(lang: Lang) {
   const l = (zh: string, en: string) => lang === "zh" ? zh : en;

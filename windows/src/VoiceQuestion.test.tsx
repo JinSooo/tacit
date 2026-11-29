@@ -6,7 +6,7 @@ const calls: string[] = [];
 const speakers = [
   { id: "me-old", label: "Voice A", name: null, is_me: false, confirmed: false, conversations: 1, seconds: 5 },
   { id: "lin", label: "Voice B", name: "Ms. Lin", is_me: false, confirmed: true, conversations: 4, seconds: 410 },
-  { id: "busy", label: "Voice C", name: null, is_me: false, confirmed: false, conversations: 3, seconds: 90 },
+  { id: "busy", label: "说话人 C", name: null, is_me: false, confirmed: false, conversations: 3, seconds: 90 },
 ];
 // 16-bit PCM WAV, 8 samples: a quiet half and a loud half.
 const wav = (() => {
@@ -61,6 +61,7 @@ test("the question lists what was heard, fetches each sample, and says what was 
   expect(text).toContain("Is this your voice?");
   expect(text).toContain("Spoke for 3 min across 3 conversations");
   expect(text).toContain("said: Let’s review the plan");
+  expect(view.container.querySelector('option[value="busy"]')?.textContent).toBe("Speaker C, 3 conversations");
   expect(calls.filter(call => call.startsWith("sample:"))).toEqual(["sample:s1", "sample:s2"]);
   expect(view.container.querySelectorAll(".play-button").length).toBe(2);
   expect(view.container.querySelectorAll("button.play-button:not([disabled])").length).toBe(2);
@@ -104,6 +105,7 @@ test("an old recording without samples says so; a pending sample says it is comi
   await settle(20);
   expect(none.container.textContent).toContain("录音已经过了保留期，听不到了。");
   expect(none.container.textContent).toContain("3 段对话里说了 3 分钟");
+  expect(none.container.querySelector('option[value="busy"]')?.textContent).toBe("说话人 C, 3 段对话");
   expect(byText(none.container, "button", "是我")).toBeTruthy();
   expect(byText(none.container, "button", "填名字")).toBeTruthy();
   expect(byText(none.container, "button", "忽略")).toBeTruthy();
