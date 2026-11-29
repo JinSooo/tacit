@@ -1,3 +1,4 @@
+import { InputError } from "./input-error.ts";
 import { cliLanguage, cliText } from "./agent-cli/locale.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -177,7 +178,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     }
     applyTimezone(process.env, dataDirOf());
-    const [{ loadConfig }, { HubDB, InputError }, { DeviceService }, { WireError }] = await Promise.all([
+    const [{ loadConfig }, { HubDB }, { DeviceService }, { WireError }] = await Promise.all([
       import("./config.ts"), import("./db.ts"), import("./devices/service.ts"), import("./devices/envelope.ts"),
     ]);
     const config = loadConfig();

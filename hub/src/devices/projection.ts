@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { AgentReads } from "../agent.ts";
 import { conversationDetail } from "../conversations.ts";
-import { InputError, recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
+import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
+import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { localDateString } from "../distill/requests.ts";
 import { DistillStore, type Project, type Thread } from "../distill/store.ts";

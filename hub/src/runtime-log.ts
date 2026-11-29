@@ -1,6 +1,7 @@
 import { constants, openSync, closeSync, fstatSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { InputError, type HubDB } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
 import { classifyModelError, ModelError } from "./llm/error-category.ts";

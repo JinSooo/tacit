@@ -1,6 +1,7 @@
 // 通用设置存在 distill_state 表的 general_settings 键里，中枢和提炼进程共用。
 // 中枢注入时、提炼进程每轮生命周期步骤都现读，改完不需要重启。
-import { InputError, type HubDB } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { parseLang, type Lang } from "./i18n/language.ts";
 
 const TIMINGS = {

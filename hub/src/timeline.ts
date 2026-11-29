@@ -1,6 +1,7 @@
 import { projectionWithdrawal } from "./devices/projection-store.ts";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { HubDB, InputError } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { localDayStart, localMonthBounds } from "./distill/requests.ts";
 import { isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./distill/day-review.ts";
 import { applyTimelineCorrections, DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
