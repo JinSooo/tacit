@@ -42,6 +42,44 @@ pub const BROWSER_APPS: &[&str] = &[
     "zen.exe",
 ];
 
+/// Remote desktop clients and virtual machine viewers: their pixels may show password prompts or
+/// private sessions that local UI Automation cannot inspect, so they are never OCR'd and keep only
+/// app, window title, and duration.
+pub const REMOTE_DISPLAY_APPS: &[&str] = &[
+    // Windows Remote Desktop / Windows App
+    "mstsc.exe",
+    "msrdc.exe",
+    "windowsapp.exe",
+    // VMware
+    "vmware.exe",
+    "vmplayer.exe",
+    "vmware-vmrc.exe",
+    "vmware-view.exe",
+    // VirtualBox
+    "virtualbox.exe",
+    "virtualboxvm.exe",
+    // Hyper-V
+    "vmconnect.exe",
+    // QEMU
+    "qemu-system-x86_64.exe",
+    "qemu-system-aarch64.exe",
+    // Parsec / Moonlight / RustDesk / VNC / Citrix
+    "parsecd.exe",
+    "parsec.exe",
+    "moonlight.exe",
+    "rustdesk.exe",
+    "vncviewer.exe",
+    "tvnviewer.exe",
+    "wfica32.exe",
+    "cdviewer.exe",
+    // AnyDesk / TeamViewer / Sunlogin (向日葵) / ToDesk
+    "anydesk.exe",
+    "teamviewer.exe",
+    "sunloginclient.exe",
+    "orayremote.exe",
+    "todesk.exe",
+];
+
 /// Private/incognito browser window title substrings across major Windows browsers
 /// (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Chromium forks) in English, Simplified
 /// Chinese, and Traditional Chinese.
@@ -90,6 +128,11 @@ const PRIVATE_CMDLINE_FLAGS: &[&str] = &[
 pub fn is_browser_app(app: &str) -> bool {
     let lower = app.trim().to_ascii_lowercase();
     BROWSER_APPS.contains(&lower.as_str())
+}
+
+pub fn is_remote_display_app(app: &str) -> bool {
+    let lower = app.trim().to_ascii_lowercase();
+    REMOTE_DISPLAY_APPS.contains(&lower.as_str())
 }
 
 fn normalize_title(window: &str) -> String {
@@ -322,5 +365,29 @@ mod tests {
             &[]
         ));
         assert!(!should_skip("explorer.exe", "Documents", &[]));
+    }
+
+    #[test]
+    fn identifies_remote_desktop_and_vm_viewer_apps() {
+        for app in [
+            "mstsc.exe",
+            "MSRDC.EXE",
+            "vmware.exe",
+            "vmplayer.exe",
+            "VirtualBoxVM.exe",
+            "VirtualBox.exe",
+            "vmconnect.exe",
+            "parsecd.exe",
+            "AnyDesk.exe",
+            "TeamViewer.exe",
+            "SunloginClient.exe",
+            "ToDesk.exe",
+        ] {
+            assert!(is_remote_display_app(app), "{app}");
+            // Remote desktop clients are still recorded for app/title/duration (not fully skipped).
+            assert!(!should_skip(app, "Remote Host", &[]), "{app}");
+        }
+        assert!(!is_remote_display_app("notepad.exe"));
+        assert!(!is_remote_display_app("msedge.exe"));
     }
 }

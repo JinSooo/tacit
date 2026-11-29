@@ -15,6 +15,9 @@ pub struct CaptureShared {
     pub screen_enabled: AtomicBool,
     /// "Screen text" is on: windows UI Automation cannot read may be read from a screenshot.
     pub ocr_enabled: AtomicBool,
+    /// Session is locked or suspended; mirrored from `SessionState` so the text worker can check
+    /// it before taking a screenshot or returning a result.
+    pub session_inactive: AtomicBool,
     pub data_dir: PathBuf,
     pub on_records: UnboundedSender<Vec<Record>>,
     pub text_stats: ScreenTextStats,
@@ -31,6 +34,7 @@ impl CaptureShared {
             paused: AtomicBool::new(false),
             screen_enabled: AtomicBool::new(screen_enabled),
             ocr_enabled: AtomicBool::new(ocr_enabled),
+            session_inactive: AtomicBool::new(false),
             data_dir,
             on_records,
             text_stats: ScreenTextStats::default(),
@@ -69,16 +73,29 @@ pub struct WindowSample {
     pub pid: u32,
 }
 
-/// A window that was just recorded and whose text may be read: not blocked, and not an app with its
-/// own source.
+/// A window that was just recorded and whose text may be read: not blocked, not a remote desktop
+/// / VM viewer, and not an app with its own source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadTarget {
     pub hwnd: isize,
+    pub generation: u64,
     pub pid: u32,
     pub app: String,
     pub title: String,
     /// The segment key, so a late result only joins the window it was read from.
     pub key: String,
+}
+
+pub(crate) const IDLE_LIMIT_MS: i64 = 120_000;
+
+#[cfg(windows)]
+pub(crate) fn current_idle_ms() -> i64 {
+    win_impl::current_idle_ms()
+}
+
+#[cfg(windows)]
+pub(crate) fn is_session_locked() -> bool {
+    win_impl::is_current_session_locked()
 }
 
 pub struct CaptureHandle {
@@ -168,19 +185,31 @@ pub(crate) fn apply_session_event(
     match event {
         SessionEvent::Locked => {
             session.locked = true;
+            shared
+                .session_inactive
+                .store(session.is_inactive(), Ordering::SeqCst);
             let emitted = segmenter.flush();
             emit_records(emitted, *has_device, shared);
         }
         SessionEvent::Unlocked => {
             session.locked = false;
+            shared
+                .session_inactive
+                .store(session.is_inactive(), Ordering::SeqCst);
         }
         SessionEvent::Suspended => {
             session.suspended = true;
+            shared
+                .session_inactive
+                .store(session.is_inactive(), Ordering::SeqCst);
             let emitted = segmenter.flush();
             emit_records(emitted, *has_device, shared);
         }
         SessionEvent::Resumed => {
             session.suspended = false;
+            shared
+                .session_inactive
+                .store(session.is_inactive(), Ordering::SeqCst);
         }
     }
 }
@@ -236,17 +265,23 @@ where
                 window.app.clone(),
                 window.app_name,
                 window.title.clone(),
-            );
-            if keeps_text(&window.app) {
-                target = Some(ReadTarget {
-                    hwnd: window.hwnd,
-                    pid: window.pid,
-                    app: window.app,
-                    title: window.title,
-                    key: observation.key(),
-                });
+            )
+            .with_hwnd(window.hwnd);
+            let key = observation.key();
+            let emitted = segmenter.observe(observation);
+            if keeps_text(&window.app) && !policy::is_remote_display_app(&window.app) {
+                if let Some(generation) = segmenter.current_generation() {
+                    target = Some(ReadTarget {
+                        hwnd: window.hwnd,
+                        generation,
+                        pid: window.pid,
+                        app: window.app,
+                        title: window.title,
+                        key,
+                    });
+                }
             }
-            segmenter.observe(observation)
+            emitted
         }
     } else {
         segmenter.flush()
@@ -343,7 +378,6 @@ mod win_impl {
     };
 
     const POLL_INTERVAL_MS: u32 = 2000;
-    const IDLE_LIMIT_MS: i64 = 120_000;
     const TIMER_ID: usize = 1;
     const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
     const DEVICE_NOTIFY_WINDOW_HANDLE_FLAG: u32 = 0;
@@ -390,15 +424,17 @@ mod win_impl {
     impl LoopState {
         /// Ask the worker to read the text of the window that was just recorded, when its schedule says so.
         fn request_text(&mut self, target: ReadTarget, now_ms: i64) {
-            if target.pid == std::process::id() {
+            if target.pid == std::process::id() || policy::is_remote_display_app(&target.app) {
                 return;
             }
-            let ocr_enabled = self.shared.ocr_enabled.load(Ordering::SeqCst);
+            let ocr_enabled = self.shared.ocr_enabled.load(Ordering::SeqCst)
+                && !policy::is_remote_display_app(&target.app);
             let Some(allow_ocr) = self.text.planner.plan(&target.key, now_ms, ocr_enabled) else {
                 return;
             };
             self.text.worker.submit(ReadRequest {
                 hwnd: target.hwnd,
+                generation: target.generation,
                 app: target.app,
                 title: target.title,
                 key: target.key,
@@ -407,14 +443,21 @@ mod win_impl {
         }
 
         /// Apply what the worker read to the open segment. Nothing is applied while recording is
-        /// paused, off, locked or asleep, however late the result arrives.
+        /// paused, off, locked, asleep or idle, however late the result arrives.
         fn apply_text_results(&mut self) {
+            self.apply_text_results_with(current_idle_ms(), is_current_session_locked());
+        }
+
+        fn apply_text_results_with(&mut self, idle_ms: i64, locked_now: bool) {
             let results = std::mem::take(&mut *self.text.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             let now_ms = chrono::Utc::now().timestamp_millis();
             for result in results {
                 let recording = !self.shared.paused.load(Ordering::SeqCst)
                     && self.shared.screen_enabled.load(Ordering::SeqCst)
-                    && !self.session.is_inactive();
+                    && !self.session.is_inactive()
+                    && !self.shared.session_inactive.load(Ordering::SeqCst)
+                    && !locked_now
+                    && idle_ms < IDLE_LIMIT_MS;
                 if !recording {
                     continue;
                 }
@@ -423,6 +466,8 @@ mod win_impl {
                     .finished(&result.key, result.method == METHOD_OCR, &result.text, result.ms);
                 let emitted = self.segmenter.apply_text(
                     &result.key,
+                    result.hwnd,
+                    result.generation,
                     &result.text.lines,
                     result.text.editable,
                     result.method,
@@ -684,6 +729,9 @@ mod win_impl {
             locked: is_current_session_locked(),
             suspended: false,
         };
+        shared
+            .session_inactive
+            .store(initial_session.is_inactive(), Ordering::SeqCst);
 
         let inbox: Arc<Mutex<Vec<ReadResult>>> = Arc::new(Mutex::new(Vec::new()));
         let sink_inbox = Arc::clone(&inbox);
@@ -1160,14 +1208,17 @@ mod win_impl {
             }
         }
 
-        fn result(key: &str, line: &str) -> ReadResult {
+        fn result(key: &str, hwnd: isize, generation: u64, line: &str) -> ReadResult {
             ReadResult {
                 key: key.to_string(),
+                hwnd,
+                generation,
                 method: METHOD_UIA,
                 text: WindowText {
                     lines: vec![line.to_string()],
                     editable: Default::default(),
                 },
+                truncated: false,
                 ms: 5,
             }
         }
@@ -1178,32 +1229,45 @@ mod win_impl {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let shared = Arc::new(CaptureShared::new(dir.path().to_path_buf(), tx, true, true));
             let mut state = state(&shared);
-            let first = Observation::new(T0, "notepad.exe".into(), "Notepad".into(), "plan.md".into());
+            let first = Observation::new(T0, "notepad.exe".into(), "Notepad".into(), "plan.md".into())
+                .with_hwnd(0x101);
             let key = first.key();
             state.segmenter.observe(first);
-            state
-                .segmenter
-                .observe(Observation::new(T0 + 20_000, "notepad.exe".into(), "Notepad".into(), "plan.md".into()));
+            let gen = state.segmenter.current_generation().unwrap();
+            state.segmenter.observe(
+                Observation::new(T0 + 20_000, "notepad.exe".into(), "Notepad".into(), "plan.md".into())
+                    .with_hwnd(0x101),
+            );
 
-            // Paused, then locked: a result that arrives is thrown away.
+            // Paused, locked (session state or live lock), idle, or screen off: thrown away.
             shared.paused.store(true, Ordering::SeqCst);
-            state.text.inbox.lock().unwrap().push(result(&key, "暂停时读到的文字"));
-            state.apply_text_results();
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "暂停时读到的文字"));
+            state.apply_text_results_with(0, false);
             shared.paused.store(false, Ordering::SeqCst);
+
             state.session.locked = true;
-            state.text.inbox.lock().unwrap().push(result(&key, "锁屏时读到的文字"));
-            state.apply_text_results();
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "锁屏时读到的文字"));
+            state.apply_text_results_with(0, false);
             state.session.locked = false;
-            // Screen recording turned off in the meantime.
+
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "实时锁屏读到的文字"));
+            state.apply_text_results_with(0, true);
+
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "空闲时读到的文字"));
+            state.apply_text_results_with(IDLE_LIMIT_MS, false);
+
             shared.screen_enabled.store(false, Ordering::SeqCst);
-            state.text.inbox.lock().unwrap().push(result(&key, "关闭记录后读到的文字"));
-            state.apply_text_results();
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "关闭记录后读到的文字"));
+            state.apply_text_results_with(0, false);
             shared.screen_enabled.store(true, Ordering::SeqCst);
 
-            // Recording: applied. A result for a window that is no longer the open one is not.
-            state.text.inbox.lock().unwrap().push(result(&key, "虚构正文"));
-            state.text.inbox.lock().unwrap().push(result("别的窗口", "别的窗口的文字"));
-            state.apply_text_results();
+            // Mismatched hwnd or stale generation: dropped even when key matches.
+            state.text.inbox.lock().unwrap().push(result(&key, 0x202, gen, "不同句柄的文字"));
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen + 99, "旧代次的文字"));
+            state.text.inbox.lock().unwrap().push(result("别的窗口", 0x101, gen, "别的窗口的文字"));
+            // Matching key + hwnd + generation while active: applied.
+            state.text.inbox.lock().unwrap().push(result(&key, 0x101, gen, "虚构正文"));
+            state.apply_text_results_with(0, false);
             let records = state.segmenter.flush();
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].body, "虚构正文");
@@ -1216,18 +1280,30 @@ mod win_impl {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let shared = Arc::new(CaptureShared::new(dir.path().to_path_buf(), tx, true, true));
             let mut state = state(&shared);
-            let target = |pid: u32| ReadTarget {
+            let target = |pid: u32, app: &str, key: &str| ReadTarget {
                 hwnd: 0x10,
+                generation: 1,
                 pid,
-                app: "notepad.exe".into(),
+                app: app.into(),
                 title: "plan.md".into(),
-                key: "plan".into(),
+                key: key.into(),
             };
             // Tacit's own window (its timeline shows the records themselves) is never read.
-            state.request_text(target(std::process::id()), T0);
-            assert_eq!(state.text.planner.plan("plan", T0, true), Some(true), "not used up by the skip");
+            state.request_text(target(std::process::id(), "notepad.exe", "self-plan"), T0);
+            assert_eq!(
+                state.text.planner.plan("self-plan", T0, true),
+                Some(true),
+                "not used up by the skip"
+            );
+            // Remote desktop / VM viewers are never read.
+            state.request_text(target(4321, "mstsc.exe", "remote-plan"), T0 + 50);
+            assert_eq!(
+                state.text.planner.plan("remote-plan", T0 + 50, true),
+                Some(true),
+                "not used up by remote desktop skip"
+            );
             // Another window is requested once, then waits for its schedule.
-            state.request_text(target(4321), T0 + 100);
+            state.request_text(target(4321, "notepad.exe", "plan"), T0 + 100);
             assert_eq!(state.text.planner.plan("plan", T0 + 200, true), None);
         }
     }
@@ -1408,6 +1484,22 @@ mod tests {
         // Claude, ChatGPT / Codex and WeChat have their own source: app, title and time only.
         for app in ["claude.exe", "chatgpt.exe", "codex.exe", "Weixin.exe", "WeChat.exe"] {
             let (target, seg) = target_for(false, 0, window(app, "对话"));
+            assert!(target.is_none(), "{app}");
+            assert!(seg.current_key().is_some(), "{app} still gets its time recorded");
+        }
+        // Remote desktop and VM viewer windows: app, title and time only (never OCR'd).
+        for app in [
+            "mstsc.exe",
+            "msrdc.exe",
+            "vmware.exe",
+            "VirtualBoxVM.exe",
+            "vmconnect.exe",
+            "AnyDesk.exe",
+            "TeamViewer.exe",
+            "SunloginClient.exe",
+            "ToDesk.exe",
+        ] {
+            let (target, seg) = target_for(false, 0, window(app, "Remote Session"));
             assert!(target.is_none(), "{app}");
             assert!(seg.current_key().is_some(), "{app} still gets its time recorded");
         }
