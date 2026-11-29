@@ -120,7 +120,11 @@ impl AppState {
 fn emit_status_changed(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let state = handle.state::<Arc<AppState>>();
+        // Background parts started during setup can report a change before the state is
+        // managed; skip it, the window and tray read a fresh snapshot once they exist.
+        let Some(state) = handle.try_state::<Arc<AppState>>() else {
+            return;
+        };
         let snap = state.snapshot().await;
         update_tray_appearance(&state, &snap);
         if let Some(window) = handle.get_webview_window(WINDOW_LABEL) {
