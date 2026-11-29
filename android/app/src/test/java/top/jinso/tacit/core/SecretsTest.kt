@@ -6,15 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SecretsTest {
-    @Test fun proxyCredentialsMatchSharedFixtures() {
+    // The clipboard group tests mac.clipboard records. Android records audio and has no clipboard source.
+    @Test fun stringsMatchSharedFixtures() = assertSharedFixtures("strings")
+
+    @Test fun proxyCredentialsMatchSharedFixtures() = assertSharedFixtures("proxyCredentials")
+
+    private fun assertSharedFixtures(group: String) {
         val fixture = JSONObject(File("../../schema/fixtures/redaction.json").readText())
-        val examples = fixture.getJSONArray("proxyCredentials")
+        val examples = fixture.getJSONArray(group)
         for (index in 0 until examples.length()) {
             val example = examples.getJSONObject(index)
             val expected = example.getString("text").replace(Regex("\\[已脱敏:[^\\]]+\\]"), "[已脱敏]")
             val result = Secrets.redact(example.getString("input"))
-            assertEquals("text for example $index", expected, result.text)
-            assertEquals("count for example $index", example.getInt("count"), result.count)
+            assertEquals("text for $group[$index]", expected, result.text)
+            assertEquals("count for $group[$index]", example.getInt("count"), result.count)
         }
     }
 

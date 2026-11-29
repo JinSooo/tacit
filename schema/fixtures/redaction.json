@@ -221,6 +221,16 @@
       "count": 1
     },
     {
+      "input": "https://example.invalid/path-1\nhttps://example.invalid/path-2\nhttps://example.invalid/login-3",
+      "text": "https://example.invalid/path-1\nhttps://example.invalid/path-2\nhttps://example.invalid/login-3",
+      "count": 0
+    },
+    {
+      "input": "https://example.invalid/path-1\nhttps://example.invalid/path-2\nhttps://example.invalid/login-3\nfixture-user\nFixture9-Only-Pass",
+      "text": "https://example.invalid/path-1\nhttps://example.invalid/path-2\nhttps://example.invalid/login-3\nfixture-user\n[已脱敏:密码]",
+      "count": 1
+    },
+    {
       "input": "https\n:\n//example.test/login demo.user Synthetic9! 12345678901",
       "text": "https\n:\n//example.test/login demo.user [已脱敏:密码] 12345678901",
       "count": 1

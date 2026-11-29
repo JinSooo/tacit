@@ -19,7 +19,37 @@ object Secrets {
     )
     private val basicHeader = Regex("""(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*""", RegexOption.IGNORE_CASE)
     private val bareBasic = Regex("""(\bBasic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])""")
+    private val mapKey = Regex("""([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])""", RegexOption.IGNORE_CASE)
     private val singleUrlCredential = Regex("""(\b(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+@(?=[^\s/@?#])""", RegexOption.IGNORE_CASE)
+    private val accountPassword = Regex(
+        """((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:-]{1,128})""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val labeledPassword = Regex(
+        """((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*(?:[:：=]|为[:：]?|是[:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})\2""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val loginLine = Regex(
+        """(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val standaloneValue = Regex("""(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)""")
+    private val credentialContext = Regex("""账号|帐号|用户名|密码|口令|\b(?:password|login|sign in)\b""", RegexOption.IGNORE_CASE)
+    private val digits = Regex("[0-9]+")
+    private val characterClasses = listOf(Regex("[a-z]"), Regex("[A-Z]"), Regex("[0-9]"), Regex("[^A-Za-z0-9]"))
+    private val printableAscii = Regex("""[\x21-\x7e]+""")
+    private val standaloneExclusions = listOf(
+        Regex("""^(?:[a-z][a-z0-9+.-]*://|www\.)""", RegexOption.IGNORE_CASE),
+        Regex("""^[^@]+@[^@]+\.[^@]+$"""),
+        Regex("""^(?:[a-z]:[\\/]|[\\/]|~[\\/]|\.\.?[\\/])""", RegexOption.IGNORE_CASE),
+        Regex("""^[^\\/:*?"<>|]+(?:[\\/][^\\/:*?"<>|]+)+$"""),
+        Regex("""^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$""", RegexOption.IGNORE_CASE),
+        Regex("""\.[A-Za-z][A-Za-z0-9]{0,5}$"""),
+        Regex("""^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+$"""),
+        Regex("""^(?:[A-Za-z]+|[0-9]+)$"""),
+    )
+
+    private fun classes(value: String): Int = characterClasses.count { it.containsMatchIn(value) }
 
     private fun isBasicCredential(value: String): Boolean {
         if (value.length % 4 != 0) return false
@@ -40,13 +70,34 @@ object Secrets {
         text = bareBasic.replace(text) {
             if (isBasicCredential(it.groupValues[2])) it.groupValues[1] + token() else it.value
         }
+        text = mapKey.replace(text) { it.groupValues[1] + token() }
         text = Regex("(\\b[a-z][a-z0-9+.-]*://[^\\s/@:]+:)([^\\s/@]+)(@)", RegexOption.IGNORE_CASE).replace(text) { it.groupValues[1] + token() + "@" }
         text = singleUrlCredential.replace(text) { it.groupValues[1] + token() + "@" }
         text = Regex("([\"']?(?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)[\"']?\\s*[:=]\\s*)([\"']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{16,})\\2", RegexOption.IGNORE_CASE).replace(text) {
             val value = it.groupValues[3]
-            val classes = listOf(Regex("[a-z]"), Regex("[A-Z]"), Regex("[0-9]"), Regex("[^A-Za-z0-9]")).count { r -> r.containsMatchIn(value) }
             val entropy = value.groupingBy { c -> c }.eachCount().values.sumOf { n -> val p = n.toDouble() / value.length; -p * ln(p) / ln(2.0) }
-            if (classes >= 2 && entropy >= 3.5) it.groupValues[1] + it.groupValues[2] + token() + it.groupValues[2] else it.value
+            if (classes(value) >= 2 && entropy >= 3.5) it.groupValues[1] + it.groupValues[2] + token() + it.groupValues[2] else it.value
+        }
+        text = accountPassword.replace(text) { it.groupValues[1] + token() }
+        text = labeledPassword.replace(text) {
+            val (_, label, quote, value) = it.groupValues
+            if (classes(value) >= 2 || digits.matches(value)) label + quote + token() + quote else it.value
+        }
+        text = loginLine.replace(text) {
+            val (_, url, user, space, value) = it.groupValues
+            if (classes(value) >= 3) url + user + space + token() else it.value
+        }
+        val context = text
+        text = standaloneValue.replace(context) {
+            val (_, line, indent, value, suffix) = it.groupValues
+            val start = (it.range.first - 300).coerceAtLeast(0)
+            val end = (it.range.last + 101).coerceAtMost(context.length)
+            if (value.length in 8..64 && printableAscii.matches(value) && classes(value) >= 3 &&
+                standaloneExclusions.none { pattern -> pattern.containsMatchIn(value) } &&
+                credentialContext.containsMatchIn(context.substring(start, end))
+            ) {
+                line + indent + token() + suffix
+            } else it.value
         }
         return Result(text, count)
     }
