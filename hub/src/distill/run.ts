@@ -1240,9 +1240,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
         requeue = true;
         log(JSON.stringify({ request: req.id, stopped: cause.kind }));
       } else {
-        const failure = roundFailure(cause, progress.step);
-        error = failure.error;
-        log(JSON.stringify({ request: req.id, ...failure }));
+        error = classifyModelError(cause);
+        log(JSON.stringify({ request: req.id, ...roundFailure(cause, progress.step) }));
       }
     }
     state.unfinished = { id: req.id, error, at: clock(), ...(requeue ? { requeue } : {}) };
