@@ -71,6 +71,7 @@ export const api = {
   microphones: () => command<MicrophoneChoices>("audio_microphones"),
   setMicrophone: (setting: string) => command<void>("audio_set_microphone", { setting }),
   openMicrophoneSettings: () => command<void>("audio_open_microphone_settings"),
+  openLanguageSettings: () => command<void>("screen_text_open_language_settings"),
   audioRetention: async () => (await hubRequest<{ retention_days: number }>("/v1/audio/settings")).retention_days,
   setAudioRetention: (days: number) => hubRequest<{ retention_days: number }>("/v1/audio/settings", { method: "PUT", body: { retention_days: days } }),
   voiceSample: (id: string) => command<{ mime: string; data: string }>("audio_voice_sample", { id }),

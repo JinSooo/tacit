@@ -2,6 +2,8 @@ use crate::config::read_device_id;
 use crate::policy;
 use crate::record::Record;
 use crate::redaction::redact_record;
+use crate::screen_text::logic::keeps_text;
+use crate::screen_text::ScreenTextStats;
 use crate::segmenter::{Observation, Segmenter, SegmenterConfig};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -11,8 +13,29 @@ use tokio::sync::mpsc::UnboundedSender;
 pub struct CaptureShared {
     pub paused: AtomicBool,
     pub screen_enabled: AtomicBool,
+    /// "Screen text" is on: windows UI Automation cannot read may be read from a screenshot.
+    pub ocr_enabled: AtomicBool,
     pub data_dir: PathBuf,
     pub on_records: UnboundedSender<Vec<Record>>,
+    pub text_stats: ScreenTextStats,
+}
+
+impl CaptureShared {
+    pub fn new(
+        data_dir: PathBuf,
+        on_records: UnboundedSender<Vec<Record>>,
+        screen_enabled: bool,
+        ocr_enabled: bool,
+    ) -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            screen_enabled: AtomicBool::new(screen_enabled),
+            ocr_enabled: AtomicBool::new(ocr_enabled),
+            data_dir,
+            on_records,
+            text_stats: ScreenTextStats::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +64,21 @@ pub struct WindowSample {
     pub app_name: String,
     pub title: String,
     pub cmdline: Option<String>,
+    /// The window handle and its process, for reading the window's text (0 when unknown).
+    pub hwnd: isize,
+    pub pid: u32,
+}
+
+/// A window that was just recorded and whose text may be read: not blocked, and not an app with its
+/// own source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadTarget {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub app: String,
+    pub title: String,
+    /// The segment key, so a late result only joins the window it was read from.
+    pub key: String,
 }
 
 pub struct CaptureHandle {
@@ -149,7 +187,7 @@ pub(crate) fn apply_session_event(
 
 /// Sample foreground activity only when recording is active (not paused, screen enabled,
 /// session unlocked/awake, and user not idle). Never invokes `read_window` when paused,
-/// disabled, locked, suspended, or idle.
+/// disabled, locked, suspended, or idle. Returns the window to read text from when there is one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_tick<FI, FW>(
     segmenter: &mut Segmenter,
@@ -160,7 +198,8 @@ pub(crate) fn sample_tick<FI, FW>(
     idle_limit_ms: i64,
     read_idle: FI,
     read_window: FW,
-) where
+) -> Option<ReadTarget>
+where
     FI: FnOnce() -> i64,
     FW: FnOnce() -> Option<WindowSample>,
 {
@@ -172,16 +211,17 @@ pub(crate) fn sample_tick<FI, FW>(
     if paused || !enabled || session.is_inactive() {
         let emitted = segmenter.flush();
         emit_records(emitted, *has_device, shared);
-        return;
+        return None;
     }
 
     let idle_ms = read_idle();
     if idle_ms >= idle_limit_ms {
         let emitted = segmenter.flush();
         emit_records(emitted, *has_device, shared);
-        return;
+        return None;
     }
 
+    let mut target = None;
     let emitted = if let Some(window) = read_window() {
         if policy::should_skip_with_cmdline(
             &window.app,
@@ -191,19 +231,29 @@ pub(crate) fn sample_tick<FI, FW>(
         ) {
             segmenter.flush()
         } else {
-            segmenter.observe(Observation {
-                time_ms: now_ms,
-                app: window.app,
-                app_name: window.app_name,
-                window: window.title,
-                url: None,
-            })
+            let observation = Observation::new(
+                now_ms,
+                window.app.clone(),
+                window.app_name,
+                window.title.clone(),
+            );
+            if keeps_text(&window.app) {
+                target = Some(ReadTarget {
+                    hwnd: window.hwnd,
+                    pid: window.pid,
+                    app: window.app,
+                    title: window.title,
+                    key: observation.key(),
+                });
+            }
+            segmenter.observe(observation)
         }
     } else {
         segmenter.flush()
     };
 
     emit_records(emitted, *has_device, shared);
+    target
 }
 
 #[cfg(test)]
@@ -231,6 +281,8 @@ pub(crate) fn process_sample(
                 app_name,
                 title,
                 cmdline: None,
+                hwnd: 0,
+                pid: 0,
             })
         },
     );
@@ -245,6 +297,10 @@ mod win_impl {
     use std::mem::size_of;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::Path;
+    use std::sync::Mutex;
+    use crate::screen_text::logic::ReadPlanner;
+    use crate::screen_text::worker::{system_foreground, ReadRequest, ReadResult, TextWorker};
+    use crate::segmenter::METHOD_OCR;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
@@ -282,7 +338,7 @@ mod win_impl {
         EVENT_SYSTEM_FOREGROUND, MSG, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC,
         PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, REGISTER_NOTIFICATION_FLAGS, WINDOW_EX_STYLE,
         WINEVENT_OUTOFCONTEXT, WM_POWERBROADCAST, WM_QUIT, WM_TIMER, WM_WTSSESSION_CHANGE,
-        WNDCLASSEXW, WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+        WNDCLASSEXW, WM_APP, WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
         WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
 
@@ -310,6 +366,17 @@ mod win_impl {
         ) -> i32;
     }
 
+    /// Posted to the capture thread by the text worker when results are waiting.
+    const WM_TEXT_READY: u32 = WM_APP + 1;
+
+    /// Reading window text: the worker thread, how often each window is read again, and the results
+    /// waiting for the capture thread to apply them to the segment they belong to.
+    struct TextReader {
+        worker: TextWorker,
+        planner: ReadPlanner,
+        inbox: Arc<Mutex<Vec<ReadResult>>>,
+    }
+
     struct LoopState {
         shared: Arc<CaptureShared>,
         stop: Arc<AtomicBool>,
@@ -317,6 +384,53 @@ mod win_impl {
         segmenter: Segmenter,
         has_device: bool,
         friendly_cache: HashMap<String, String>,
+        text: TextReader,
+    }
+
+    impl LoopState {
+        /// Ask the worker to read the text of the window that was just recorded, when its schedule says so.
+        fn request_text(&mut self, target: ReadTarget, now_ms: i64) {
+            if target.pid == std::process::id() {
+                return;
+            }
+            let ocr_enabled = self.shared.ocr_enabled.load(Ordering::SeqCst);
+            let Some(allow_ocr) = self.text.planner.plan(&target.key, now_ms, ocr_enabled) else {
+                return;
+            };
+            self.text.worker.submit(ReadRequest {
+                hwnd: target.hwnd,
+                app: target.app,
+                title: target.title,
+                key: target.key,
+                allow_ocr,
+            });
+        }
+
+        /// Apply what the worker read to the open segment. Nothing is applied while recording is
+        /// paused, off, locked or asleep, however late the result arrives.
+        fn apply_text_results(&mut self) {
+            let results = std::mem::take(&mut *self.text.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            for result in results {
+                let recording = !self.shared.paused.load(Ordering::SeqCst)
+                    && self.shared.screen_enabled.load(Ordering::SeqCst)
+                    && !self.session.is_inactive();
+                if !recording {
+                    continue;
+                }
+                self.text
+                    .planner
+                    .finished(&result.key, result.method == METHOD_OCR, &result.text, result.ms);
+                let emitted = self.segmenter.apply_text(
+                    &result.key,
+                    &result.text.lines,
+                    result.text.editable,
+                    result.method,
+                    now_ms,
+                );
+                emit_records(emitted, self.has_device, &self.shared);
+            }
+        }
     }
 
     thread_local! {
@@ -571,6 +685,19 @@ mod win_impl {
             suspended: false,
         };
 
+        let inbox: Arc<Mutex<Vec<ReadResult>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink_inbox = Arc::clone(&inbox);
+        let worker = TextWorker::start(
+            Arc::clone(&shared),
+            Arc::new(move |result| {
+                sink_inbox.lock().unwrap_or_else(|e| e.into_inner()).push(result);
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_TEXT_READY, WPARAM(0), LPARAM(0));
+                }
+            }),
+            system_foreground(),
+        );
+
         LOOP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(LoopState {
                 shared: Arc::clone(&shared),
@@ -579,6 +706,11 @@ mod win_impl {
                 segmenter,
                 has_device,
                 friendly_cache: HashMap::new(),
+                text: TextReader {
+                    worker,
+                    planner: ReadPlanner::default(),
+                    inbox,
+                },
             });
         });
 
@@ -620,6 +752,14 @@ mod win_impl {
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if ret.0 <= 0 {
                 break;
+            }
+            if msg.message == WM_TEXT_READY {
+                LOOP_STATE.with(|cell| {
+                    if let Some(state) = cell.borrow_mut().as_mut() {
+                        state.apply_text_results();
+                    }
+                });
+                continue;
             }
             if msg.message == WM_TIMER && timer_hwnd.is_none() {
                 sample_now();
@@ -687,7 +827,7 @@ mod win_impl {
             }
             let now_ms = chrono::Utc::now().timestamp_millis();
             let cache = &mut state.friendly_cache;
-            sample_tick(
+            let target = sample_tick(
                 &mut state.segmenter,
                 &mut state.has_device,
                 &state.shared,
@@ -697,6 +837,9 @@ mod win_impl {
                 current_idle_ms,
                 || foreground_window_info(cache),
             );
+            if let Some(target) = target {
+                state.request_text(target, now_ms);
+            }
         });
     }
 
@@ -761,6 +904,8 @@ mod win_impl {
             app_name,
             title,
             cmdline,
+            hwnd: hwnd.0 as isize,
+            pid,
         })
     }
 
@@ -987,6 +1132,105 @@ mod win_impl {
 
         None
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::segmenter::{Observation, METHOD_UIA};
+        use crate::screen_text::logic::WindowText;
+        use tempfile::tempdir;
+
+        const T0: i64 = 1_794_000_000_000;
+
+        fn state(shared: &Arc<CaptureShared>) -> LoopState {
+            let inbox = Arc::new(Mutex::new(Vec::new()));
+            LoopState {
+                shared: Arc::clone(shared),
+                stop: Arc::new(AtomicBool::new(false)),
+                session: SessionState::default(),
+                segmenter: Segmenter::new("win-text0002", SegmenterConfig::default()),
+                has_device: true,
+                friendly_cache: HashMap::new(),
+                text: TextReader {
+                    // The system foreground is never the test's fixed window, so requests are dropped.
+                    worker: TextWorker::start(Arc::clone(shared), Arc::new(|_| {}), Arc::new(|| 0)),
+                    planner: ReadPlanner::default(),
+                    inbox,
+                },
+            }
+        }
+
+        fn result(key: &str, line: &str) -> ReadResult {
+            ReadResult {
+                key: key.to_string(),
+                method: METHOD_UIA,
+                text: WindowText {
+                    lines: vec![line.to_string()],
+                    editable: Default::default(),
+                },
+                ms: 5,
+            }
+        }
+
+        #[test]
+        fn a_late_result_is_applied_only_while_recording() {
+            let dir = tempdir().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let shared = Arc::new(CaptureShared::new(dir.path().to_path_buf(), tx, true, true));
+            let mut state = state(&shared);
+            let first = Observation::new(T0, "notepad.exe".into(), "Notepad".into(), "plan.md".into());
+            let key = first.key();
+            state.segmenter.observe(first);
+            state
+                .segmenter
+                .observe(Observation::new(T0 + 20_000, "notepad.exe".into(), "Notepad".into(), "plan.md".into()));
+
+            // Paused, then locked: a result that arrives is thrown away.
+            shared.paused.store(true, Ordering::SeqCst);
+            state.text.inbox.lock().unwrap().push(result(&key, "暂停时读到的文字"));
+            state.apply_text_results();
+            shared.paused.store(false, Ordering::SeqCst);
+            state.session.locked = true;
+            state.text.inbox.lock().unwrap().push(result(&key, "锁屏时读到的文字"));
+            state.apply_text_results();
+            state.session.locked = false;
+            // Screen recording turned off in the meantime.
+            shared.screen_enabled.store(false, Ordering::SeqCst);
+            state.text.inbox.lock().unwrap().push(result(&key, "关闭记录后读到的文字"));
+            state.apply_text_results();
+            shared.screen_enabled.store(true, Ordering::SeqCst);
+
+            // Recording: applied. A result for a window that is no longer the open one is not.
+            state.text.inbox.lock().unwrap().push(result(&key, "虚构正文"));
+            state.text.inbox.lock().unwrap().push(result("别的窗口", "别的窗口的文字"));
+            state.apply_text_results();
+            let records = state.segmenter.flush();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].body, "虚构正文");
+            assert_eq!(records[0].capture.method, "ax");
+        }
+
+        #[test]
+        fn reading_is_scheduled_per_window_and_never_for_tacit_itself() {
+            let dir = tempdir().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let shared = Arc::new(CaptureShared::new(dir.path().to_path_buf(), tx, true, true));
+            let mut state = state(&shared);
+            let target = |pid: u32| ReadTarget {
+                hwnd: 0x10,
+                pid,
+                app: "notepad.exe".into(),
+                title: "plan.md".into(),
+                key: "plan".into(),
+            };
+            // Tacit's own window (its timeline shows the records themselves) is never read.
+            state.request_text(target(std::process::id()), T0);
+            assert_eq!(state.text.planner.plan("plan", T0, true), Some(true), "not used up by the skip");
+            // Another window is requested once, then waits for its schedule.
+            state.request_text(target(4321), T0 + 100);
+            assert_eq!(state.text.planner.plan("plan", T0 + 200, true), None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1004,12 +1248,7 @@ mod tests {
         )
         .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let shared = CaptureShared {
-            paused: AtomicBool::new(false),
-            screen_enabled: AtomicBool::new(true),
-            data_dir: dir.path().to_path_buf(),
-            on_records: tx,
-        };
+        let shared = CaptureShared::new(dir.path().to_path_buf(), tx, true, true);
         let mut seg = Segmenter::new("", SegmenterConfig::default());
         let mut has_dev = false;
         let t0 = 1_794_000_000_000i64;
@@ -1076,12 +1315,8 @@ mod tests {
         )
         .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let shared = CaptureShared {
-            paused: AtomicBool::new(true),
-            screen_enabled: AtomicBool::new(true),
-            data_dir: dir.path().to_path_buf(),
-            on_records: tx,
-        };
+        let shared = CaptureShared::new(dir.path().to_path_buf(), tx, true, true);
+        shared.paused.store(true, Ordering::SeqCst);
         let mut seg = Segmenter::new("", SegmenterConfig::default());
         let mut has_dev = false;
         let session = SessionState::default();
@@ -1122,6 +1357,76 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 0);
     }
 
+    fn window(app: &str, title: &str) -> WindowSample {
+        WindowSample {
+            app: app.into(),
+            app_name: "App".into(),
+            title: title.into(),
+            cmdline: None,
+            hwnd: 0x1234,
+            pid: 4321,
+        }
+    }
+
+    fn target_for(
+        paused: bool,
+        idle_ms: i64,
+        sample: WindowSample,
+    ) -> (Option<ReadTarget>, Segmenter) {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("windows-device.json"),
+            r#"{"device":"win-text0001"}"#,
+        )
+        .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let shared = CaptureShared::new(dir.path().to_path_buf(), tx, true, true);
+        shared.paused.store(paused, Ordering::SeqCst);
+        let mut seg = Segmenter::new("", SegmenterConfig::default());
+        let mut has_dev = false;
+        let target = sample_tick(
+            &mut seg,
+            &mut has_dev,
+            &shared,
+            &SessionState::default(),
+            1_794_000_000_000,
+            120_000,
+            || idle_ms,
+            || Some(sample),
+        );
+        (target, seg)
+    }
+
+    #[test]
+    fn only_windows_whose_text_may_be_kept_are_offered_for_reading() {
+        let (target, seg) = target_for(false, 0, window("notepad.exe", "notes.txt"));
+        let target = target.expect("an ordinary window is read");
+        assert_eq!((target.hwnd, target.pid), (0x1234, 4321));
+        assert_eq!(target.app, "notepad.exe");
+        assert_eq!(Some(target.key.as_str()), seg.current_key());
+
+        // Claude, ChatGPT / Codex and WeChat have their own source: app, title and time only.
+        for app in ["claude.exe", "chatgpt.exe", "codex.exe", "Weixin.exe", "WeChat.exe"] {
+            let (target, seg) = target_for(false, 0, window(app, "对话"));
+            assert!(target.is_none(), "{app}");
+            assert!(seg.current_key().is_some(), "{app} still gets its time recorded");
+        }
+        // Blocked apps and private browser windows: nothing is read and nothing is recorded.
+        for (app, title) in [
+            ("1Password.exe", "Vault"),
+            ("keepassxc.exe", "Passwords"),
+            ("msedge.exe", "新标签页 - InPrivate - Microsoft Edge"),
+            ("chrome.exe", "新标签页 - Google Chrome (无痕模式)"),
+        ] {
+            let (target, seg) = target_for(false, 0, window(app, title));
+            assert!(target.is_none(), "{app} {title}");
+            assert!(seg.current_key().is_none(), "{app} {title}");
+        }
+        // Paused, or nobody at the keyboard: nothing is read.
+        assert!(target_for(true, 0, window("notepad.exe", "notes.txt")).0.is_none());
+        assert!(target_for(false, 120_000, window("notepad.exe", "notes.txt")).0.is_none());
+    }
+
     #[test]
     fn lock_and_suspend_events_flush_immediately_and_suppress_activity() {
         let dir = tempdir().unwrap();
@@ -1131,12 +1436,7 @@ mod tests {
         )
         .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let shared = CaptureShared {
-            paused: AtomicBool::new(false),
-            screen_enabled: AtomicBool::new(true),
-            data_dir: dir.path().to_path_buf(),
-            on_records: tx,
-        };
+        let shared = CaptureShared::new(dir.path().to_path_buf(), tx, true, true);
         let mut seg = Segmenter::new("", SegmenterConfig::default());
         let mut has_dev = false;
         let mut session = SessionState::default();
@@ -1148,6 +1448,8 @@ mod tests {
                 app_name: "Notepad".into(),
                 title: "plan.md".into(),
                 cmdline: None,
+                hwnd: 0,
+                pid: 0,
             })
         };
 
@@ -1325,12 +1627,7 @@ mod tests {
             win_impl::resolve_friendly_name(r"C:\Windows\explorer.exe", "explorer.exe");
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let shared = CaptureShared {
-            paused: AtomicBool::new(false),
-            screen_enabled: AtomicBool::new(true),
-            data_dir: dir.path().to_path_buf(),
-            on_records: tx,
-        };
+        let shared = CaptureShared::new(dir.path().to_path_buf(), tx, true, true);
         let mut seg = Segmenter::new("", SegmenterConfig::default());
         let mut has_dev = false;
         let t0 = chrono::Utc::now().timestamp_millis() - 40_000;

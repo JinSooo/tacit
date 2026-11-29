@@ -34,7 +34,7 @@ export function recordDuration(record: RecordSummary) {
   return Math.max(0, (Date.parse(record.t_end ?? "") || Date.parse(record.t_start)) - Date.parse(record.t_start));
 }
 
-function readingText(record: HistoryRecord, lang: Lang) {
+export function readingText(record: Pick<HistoryRecord, "body" | "source">, lang: Lang) {
   let body = record.body;
   if (lang === "en") {
     body = body.replace(/^(\[\d{2}:\d{2}:\d{2}\]\s*)?我([：:])/gm, "$1Me$2")

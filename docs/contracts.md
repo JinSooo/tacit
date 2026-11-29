@@ -19,6 +19,7 @@
 |---|---|
 | `mac.screen` | Mac 采集端（AX / OCR） |
 | `mac.app` | 保留，v1 不用：应用使用记录并入 `mac.screen` 时段（读不到正文时也照样记应用、窗口标题和时长） |
+| `windows.screen` | Windows 采集端：形状同 `mac.screen`，正文来自 UIA（`capture.method = "ax"`）或截图识字（`"ocr"`、置信度 0.7）；Claude、ChatGPT / Codex、微信只留应用、标题、时长，不带正文 |
 | `mac.clipboard`、`mac.file`、`mac.calendar`、`mac.shell`、`mac.git` | 已撤下（2026-11-22），只剩旧记录 |
 | `mac.wechat` | Mac 采集端"微信对话"数据源（默认关闭）：读微信窗口聊天区，一条消息一条记录，格式见下 |
 | `mac.browser` | plugins/browser |
