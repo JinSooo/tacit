@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
 import { fixture, setup } from './helpers.ts';
-import { DistillStore, type Frame } from '../src/distill/store.ts';
+import { DistillStore } from "../src/distill/store.ts";
+import type { Frame } from "../src/distill/frames.ts";
 import { repairFrameBoundaries } from '../src/distill/reframe.ts';
 import { assignStep } from '../src/distill/run.ts';
-import { persistFrames } from '../src/distill/frames.ts';
 const at='2026-11-13T10:00:00+09:00',start=Date.parse(at);
 function legacy(ctx:ReturnType<typeof setup>,store:DistillStore,id='mixed'){
  const records=['mobile','settings'].map((s,i)=>fixture({source:'codex.session',source_ref:id+'-'+s+'#1',t_start:new Date(start+i*60000).toISOString(),context:{repo:'/synthetic/repo'},body:'[我] 合成'+s}));ctx.db.ingest(records);
@@ -23,7 +23,7 @@ test('旧混合片段重切：记录不删、拒绝归属保留，旧摘要及�
  for(const n of s.frames())expect(s.rejectedThreads(n.id)).toEqual(['rejected']);
  expect(ctx.db.db.prepare('SELECT count(*) n FROM assignments').get()).toEqual({n:0});expect(s.thread('old')?.status).toBe('done');expect(s.thread('old')?.brief).toBeNull();expect(s.thread('old')?.title).not.toContain('旧混合');
  expect(s.getState('digest:old')).toBeNull();expect(s.getState('now')).toBeNull();expect(ctx.db.db.prepare("SELECT resolution FROM pending WHERE id='confirmed'").get()).toEqual({resolution:'done'});expect(s.getState<number>('content_revision')).toBeGreaterThan(0);expect(s.facts('thread_id','old')).toHaveLength(0);expect(s.project('p')?.brief).toBeNull();expect(s.day('2026-11-13')?.brief).toBeNull();
- expect(repairFrameBoundaries(s,s.frames().map(f=>f.id)).replaced).toBe(0);expect(persistFrames(ctx.db,0,start+3600000).frames).toHaveLength(0);
+ expect(repairFrameBoundaries(s,s.frames().map(f=>f.id)).replaced).toBe(0);expect(s.persistFrames(0,start+3600000).frames).toHaveLength(0);
  }finally{ctx.cleanup();}
 });
 test('用户手动归属和有效用户事实不被自动重分组覆盖',()=>{
