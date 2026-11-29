@@ -71,6 +71,7 @@ fn init_ort_runtime() -> Result<Arc<OrtRuntime>, String> {
 fn checked_runtime_path(path: &Path) -> Result<PathBuf, String> {
     let absolute = path
         .canonicalize()
+        .map(super::rec_logic::strip_verbatim_prefix)
         .map_err(|e| format!("resolve onnxruntime.dll at {}: {e}", path.display()))?;
     let meta = std::fs::metadata(&absolute)
         .map_err(|e| format!("read onnxruntime.dll at {}: {e}", absolute.display()))?;
@@ -285,7 +286,9 @@ impl OnnxLineRecognizer {
             Err(err) => {
                 self.last_error_at = Some(Instant::now());
                 self.cache.clear();
-                if !self.repair_requested {
+                // Re-downloading cannot fix a runtime (DLL) failure, so only model or dictionary
+                // problems ask the downloader to verify the files again.
+                if !self.repair_requested && init_ort_runtime().is_ok() {
                     if let Some(downloader) = &self.downloader {
                         downloader.repair_background();
                         self.repair_requested = true;
