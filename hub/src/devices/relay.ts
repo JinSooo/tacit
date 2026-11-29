@@ -294,6 +294,8 @@ export class RelayService {
   }
 
   private networkRecovered(space: string) {
+    const route = this.proxyRoutes.get(space);
+    if (route) route.changed = false;
     const previous = this.networkBackoff.get(space);
     if (!previous) return;
     this.networkBackoff.delete(space);
@@ -329,7 +331,8 @@ export class RelayService {
         now - (this.lastProbe.get(id) ?? -Infinity) < probeIntervalMs || this.pausedUntil(id)) return;
     this.lastProbe.set(id, now);
     const url = space.url + "/v1/hello";
-    const { route, changed } = this.observeProxyRoute(id, url);
+    const observed = this.observeProxyRoute(id, url);
+    const { route, changed } = observed;
     // 公开 hello 不使用空间令牌、不占信箱空间配额；不写 relay.usage，也不影响正常请求的退避。
     const fresh = await this.probeConnection(url, route.proxy ?? false);
     if (this.shutdown.signal.aborted) return;
@@ -337,6 +340,7 @@ export class RelayService {
     if (this.shutdown.signal.aborted) return;
     console.error(JSON.stringify({ location: "relay.probe", route: route.kind, route_changed: changed,
       fresh_ok: fresh.ok, fresh_code: fresh.code, direct_ok: direct?.ok, direct_code: direct?.code }));
+    observed.changed = false;
   }
 
   private loadUsage(space: string): RelayUsage {
