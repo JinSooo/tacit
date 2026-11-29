@@ -7,7 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.json.JSONObject
 import top.jinso.tacit.core.Ids
-import top.jinso.tacit.sync.Change
+import top.jinso.tacit.sync.uploadBatch
 import org.junit.Test
 import org.junit.runner.RunWith
 import top.jinso.tacit.core.Draft
@@ -198,11 +198,11 @@ class VaultTest {
                 put("body", "Mac 修正")
                 remove("source_ref")
             }
-            val correction = Change.Correction(fix)
+            val correction = RecordChange.Correction(fix)
             repeat(2) { vault.applyChanges(listOf(correction)) }
             assertEquals("Mac 修正", vault.corrections(original).single().body)
             assertTrue(vault.uploadBatch(pairedId).isEmpty())
-            val removal = Change.Delete(original, Sources.NOTE, originalWire.getString("source_ref"))
+            val removal = RecordChange.Delete(original, Sources.NOTE, originalWire.getString("source_ref"))
             repeat(2) { vault.applyChanges(listOf(removal, correction)) }
             assertNull(vault.get(original))
             assertNull(vault.get(fix.getString("id")))
