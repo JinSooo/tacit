@@ -128,7 +128,9 @@ export function parseModelOutput(text: string, plainTextField?: string): unknown
     plain = (quotes?.slice(1).find(part => part !== undefined) ?? content).trim();
   }
   // 不把残缺的结构化结果或未闭合的包装当成简介。
-  if (!plain || /^(?:\{|\[\s*[{"0-9\]]|`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
+  // 以 [ 开头时，只有像被截断的 JSON 数组才拒绝；[1]、[2026-11-29]、[ ] 这类方括号标签后接正文的照常采用。
+  const truncatedArray = /^\[\s*(?:[{"[]|-?\d|true\b|false\b|null\b)/.test(plain) && !/^\[[^[\]{}"]*\]\s*\S/.test(plain);
+  if (!plain || plain.startsWith("{") || truncatedArray || /^(?:`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
   return { [plainTextField]: plain };
 }
 export function tokens(value: unknown): number | null {

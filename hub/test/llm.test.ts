@@ -41,12 +41,14 @@ test("简略版只剥掉单独包住整句的一对引号", () => {
 
 test("简略版接受 JSON 空字符串和方括号标签", () => {
   expect(parseModelOutput('""', "brief")).toEqual({ brief: "" });
-  const tagged = "[Tacit] 已完成合成展板的试排。";
-  expect(parseModelOutput(tagged, "brief")).toEqual({ brief: tagged });
+  for (const tagged of ["[Tacit] 已完成合成展板的试排。", "[1] 已完成合成展板的试排。",
+    "[2026-11-29] 已完成合成展板的试排。", "[1, 2] 两版合成展板已定稿。", "[ ] 合成展板待试排。"]) {
+    expect(parseModelOutput(tagged, "brief")).toEqual({ brief: tagged });
+  }
 });
 
 test("简略版拒绝没有正文或以残缺 JSON 开头的回复", () => {
-  for (const text of ["", " \n ", '{ "brief":', "[ {", '[ "alpha"', "[ 42", "[ ] 额外文字"]) {
+  for (const text of ["", " \n ", '{ "brief":', "[ {", '[ "alpha"', "[ 42", "[true", "[null, 1", "[-1, 2", "[[1"]) {
     expect(() => parseModelOutput(text, "brief")).toThrow("invalid_json");
   }
 });
