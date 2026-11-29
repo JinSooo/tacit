@@ -2,7 +2,7 @@
 // 中枢注入时、提炼进程每轮生命周期步骤都现读，改完不需要重启。
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
-import { parseLang, type Lang } from "./i18n/language.ts";
+import { parseLang, type Lang } from "../../packages/i18n/language.ts";
 
 const TIMINGS = {
   timeline_polish: ["after_segment", "hourly", "nightly"],
@@ -26,7 +26,7 @@ export const GENERAL_DEFAULTS: GeneralSettings = {
 const KEY = "general_settings";
 const FIELDS = Object.keys(GENERAL_DEFAULTS) as (keyof GeneralSettings)[];
 function invalid(field: keyof GeneralSettings, value: unknown): string | undefined {
-  if (field === "language") return value === "zh" || value === "en" ? undefined : 'language 必须是 "zh" 或 "en"';
+  if (field === "language") return parseLang(value) ? undefined : 'language 必须是 "zh" 或 "en"';
   if (field === "timeline_polish" || field === "timeline_overview") {
     const options = TIMINGS[field];
     return options.some(option => option === value) ? undefined : `${field} 必须是 ${options.join("、")} 之一`;

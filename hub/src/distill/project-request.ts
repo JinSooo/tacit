@@ -1,4 +1,4 @@
-import type { Lang } from "../i18n/language.ts";
+import type { Lang } from "../../../packages/i18n/language.ts";
 import { ulid } from "../../../packages/record/index.ts";
 import { redactString } from "../redact.ts";
 import { DistillStore, type Fact, type Thread } from "./store.ts";

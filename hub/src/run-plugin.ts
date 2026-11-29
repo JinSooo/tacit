@@ -1,4 +1,4 @@
-import { cliLanguage, cliText } from "./agent-cli/locale.ts";
+import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import { sandboxLaunch, type PluginSandbox } from "./plugin-sandbox.ts";
 import { logFailure } from "./diagnostics.ts";
 import { mkdirSync, renameSync, rmSync, writeFileSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";

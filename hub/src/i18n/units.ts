@@ -1,4 +1,4 @@
-import type { Lang } from "./language.ts";
+import type { Lang } from "../../../packages/i18n/language.ts";
 
 const LATIN_RUN = /[A-Za-z0-9]+(?:[._\-/+:][A-Za-z0-9]+)*/gu;
 // Require a letter so shared kana marks such as ー count, but punctuation such as ・ does not.
