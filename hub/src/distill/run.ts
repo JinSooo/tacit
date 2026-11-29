@@ -1027,9 +1027,11 @@ type RoundStep = "round" | "slice" | "config" | "conversations" | "assign" | "cl
   | "digest" | "projects" | "lifecycle" | "now" | "day" | "day_polish" | "today";
 interface RoundProgress { step: RoundStep }
 
+/** 模型错误只记类别；其他异常保留能认出的类别，再附上步骤和代码位置，便于排查。 */
 function roundFailure(error: unknown, step: RoundStep) {
-  if (error instanceof ModelError || error instanceof ModelCooldown) return { error: classifyModelError(error) };
-  return { error: "unknown" as const, step, ...exceptionLocation(error) };
+  const category = classifyModelError(error);
+  if (error instanceof ModelError || error instanceof ModelCooldown) return { error: category };
+  return { error: category, step, ...exceptionLocation(error) };
 }
 
 /** 快步骤每轮都跑；slow=true 时再跑线程、项目和日记。冷却会在下次模型调用前中止这一轮。 */

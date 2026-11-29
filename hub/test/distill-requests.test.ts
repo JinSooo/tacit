@@ -361,5 +361,10 @@ test("整理异常含虚构原文时，落盘错误和运行日志只记录类�
     BEGIN SELECT RAISE(ABORT, '${secret}'); END`);
   await distillTick({ ...deps(now), log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
   expect(requests.get(request.id)).toMatchObject({ status: "failed", error: "unknown" });
-  expect(logs.map(line => JSON.parse(line))).toEqual([{ request: request.id, error: "unknown" }]);
+  const [line, ...rest] = logs.map(line => JSON.parse(line));
+  expect(rest).toEqual([]);
+  expect(line).toMatchObject({ request: request.id, error: "unknown", step: "slice" });
+  expect(Object.keys(line).every(key => ["request", "error", "step", "name", "code", "frame"].includes(key))).toBe(true);
+  expect(logs.join("\n")).not.toContain("合成内部正文");
+  expect(logs.join("\n")).not.toContain("sk-Synthetic");
 });
