@@ -1,6 +1,7 @@
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { ulid } from "../../packages/record/index.ts";
-import { HubDB, InputError } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { saveLines } from "./conversations.ts";
 import { audioEquivalentDevices, audioIdentity } from "./record-sources.ts";
 

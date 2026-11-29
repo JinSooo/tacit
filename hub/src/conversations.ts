@@ -1,5 +1,5 @@
 import type { HubDB } from "./db.ts";
-import { InputError } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, recordDeviceFilter, sourceList } from "./record-sources.ts";
 import { speakerDisplayName, speechUnits, type Lang } from "./i18n/index.ts";
 

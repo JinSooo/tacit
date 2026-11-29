@@ -1,7 +1,8 @@
 // 提炼请求队列（契约：docs/contracts.md 4.8）。客户端只往队列里放请求，由常驻的提炼进程领取执行，
 // 避免两个进程同时调用模型、争同一个库。
 import { ulid } from "../../../packages/record/index.ts";
-import { InputError, type HubDB } from "../db.ts";
+import type { HubDB } from "../db.ts";
+import { InputError } from "../input-error.ts";
 import { classifyModelError, type ModelErrorCode } from "../llm/error-category.ts";
 
 export const requestsSchema = `

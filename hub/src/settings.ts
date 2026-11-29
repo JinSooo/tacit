@@ -3,7 +3,8 @@ import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securit
 // 设置接口：/v1/settings/{hub,models,keys/:provider,models/test,general,agents}。契约见 docs/contracts.md 第 3.1 节。
 // API key 只进钥匙串：不进响应、错误信息、日志和文件。
 import { createServer } from "node:net";
-import { InputError, type HubDB } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { hubModeOf, resolvePort, writeHubPort, PORT_MIN, PORT_MAX, type HubMode } from "./hub-json.ts";
 import { friendlyConfigError, DEFAULT_TIERS, KEY_PROVIDERS, PROVIDERS, TIERS, isCliProvider, loadConfig, saveConfig, validateTier, validateTiers, type KeyProvider } from "./llm/config.ts";
 import { KEY_PATTERN, systemKeychain, type Keychain } from "./llm/keychain.ts";
