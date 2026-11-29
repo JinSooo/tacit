@@ -191,7 +191,10 @@ export interface AgentState {
   connected: boolean;
 }
 
-export type Source = "agent-sessions" | "browser" | "screen" | "audio";
+export type Source = "agent-sessions" | "browser" | "screen" | "ocr" | "audio";
+
+/** Which language the screenshot recognizer reads: Chinese also reads English, "english" cannot read Chinese. */
+export type OcrLanguage = "chinese" | "english" | "other" | "none";
 
 export interface SourceRun {
   running: boolean;
@@ -206,6 +209,7 @@ export interface ScreenRun {
   acceptedTotal: number;
   outboxFiles: number;
   lastError?: string | null;
+  ocrLanguage: OcrLanguage;
 }
 
 // Tauri get_status, windows/src-tauri/src/{lib,window}.rs.
@@ -234,7 +238,7 @@ export interface StatusSnapshot {
   lang: string;
   paused: boolean;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
-  settings: { agentSessions: boolean; browser: boolean; screen: boolean; audio: boolean };
+  settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean };
   agentSessions: SourceRun;
   browser: SourceRun;
   screen: ScreenRun;

@@ -16,6 +16,8 @@ pub struct CollectorSettings {
     pub agent_sessions: bool,
     pub browser: bool,
     pub screen: bool,
+    /// Screenshot text: read windows UI Automation cannot read from a screenshot. Needs `screen`.
+    pub ocr: bool,
     pub audio: bool,
     pub autostart_initialized: bool,
 }
@@ -26,6 +28,7 @@ impl Default for CollectorSettings {
             agent_sessions: true,
             browser: true,
             screen: true,
+            ocr: true,
             audio: true,
             autostart_initialized: false,
         }
@@ -274,6 +277,7 @@ pub async fn update_source_enabled_serialized(
     settings: &RwLock<CollectorSettings>,
     write_lock: &AsyncMutex<()>,
     screen_enabled: &AtomicBool,
+    ocr_enabled: &AtomicBool,
     source: &str,
     enabled: bool,
 ) -> Result<CollectorSettings, String> {
@@ -284,6 +288,7 @@ pub async fn update_source_enabled_serialized(
         "agent-sessions" => updated.agent_sessions = enabled,
         "browser" => updated.browser = enabled,
         "screen" => updated.screen = enabled,
+        "ocr" => updated.ocr = enabled,
         "audio" => updated.audio = enabled,
         _ => return Err("unknown source".to_string()),
     }
@@ -292,6 +297,7 @@ pub async fn update_source_enabled_serialized(
         *guard = updated.clone();
     }
     screen_enabled.store(updated.screen, Ordering::SeqCst);
+    ocr_enabled.store(updated.ocr, Ordering::SeqCst);
 
     if let Err(err) = save_collector_settings(data_dir, &updated) {
         {
@@ -299,6 +305,7 @@ pub async fn update_source_enabled_serialized(
             *guard = prev.clone();
         }
         screen_enabled.store(prev.screen, Ordering::SeqCst);
+        ocr_enabled.store(prev.ocr, Ordering::SeqCst);
         return Err(format!("failed to save settings: {err}"));
     }
 
@@ -428,6 +435,7 @@ mod tests {
             agent_sessions: false,
             browser: true,
             screen: false,
+            ocr: false,
             audio: false,
             autostart_initialized: true,
         };
@@ -441,6 +449,7 @@ mod tests {
         let settings = Arc::new(RwLock::new(CollectorSettings::default()));
         let write_lock = Arc::new(AsyncMutex::new(()));
         let screen_enabled = Arc::new(AtomicBool::new(true));
+        let ocr_enabled = Arc::new(AtomicBool::new(true));
 
         // Run concurrent toggles on distinct sources; all changes must survive on disk.
         let (r1, r2, r3) = tokio::join!(
@@ -449,6 +458,7 @@ mod tests {
                 &settings,
                 &write_lock,
                 &screen_enabled,
+                &ocr_enabled,
                 "agent-sessions",
                 false
             ),
@@ -457,6 +467,7 @@ mod tests {
                 &settings,
                 &write_lock,
                 &screen_enabled,
+                &ocr_enabled,
                 "browser",
                 false
             ),
@@ -465,6 +476,7 @@ mod tests {
                 &settings,
                 &write_lock,
                 &screen_enabled,
+                &ocr_enabled,
                 "screen",
                 false
             ),
@@ -475,6 +487,7 @@ mod tests {
             agent_sessions: false,
             browser: false,
             screen: false,
+            ocr: true,
             audio: true,
             autostart_initialized: false,
         };
@@ -490,6 +503,7 @@ mod tests {
             &settings,
             &write_lock,
             &screen_enabled,
+                &ocr_enabled,
             "screen",
             true,
         )
@@ -498,6 +512,31 @@ mod tests {
         // In-memory settings and screen_enabled must roll back to previous values.
         assert_eq!(settings.read().await.clone(), expected);
         assert!(!screen_enabled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn screen_text_toggle_persists_and_defaults_on_for_existing_settings() {
+        let dir = tempdir().unwrap();
+        // A settings file written before the option existed keeps everything on.
+        fs::write(
+            dir.path().join("windows-collector.json"),
+            r#"{"agent_sessions":true,"browser":true,"screen":true,"audio":true,"autostart_initialized":true}"#,
+        )
+        .unwrap();
+        let loaded = load_collector_settings(dir.path());
+        assert!(loaded.ocr && loaded.screen);
+
+        let settings = RwLock::new(loaded);
+        let write_lock = AsyncMutex::new(());
+        let screen = AtomicBool::new(true);
+        let ocr = AtomicBool::new(true);
+        update_source_enabled_serialized(dir.path(), &settings, &write_lock, &screen, &ocr, "ocr", false)
+            .await
+            .unwrap();
+        assert!(!ocr.load(Ordering::SeqCst));
+        assert!(screen.load(Ordering::SeqCst));
+        let saved = load_collector_settings(dir.path());
+        assert!(!saved.ocr && saved.screen);
     }
 
     #[test]

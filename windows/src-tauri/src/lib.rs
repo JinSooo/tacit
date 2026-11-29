@@ -12,6 +12,7 @@ pub mod plugins;
 pub mod policy;
 pub mod record;
 pub mod redaction;
+pub mod screen_text;
 pub mod segmenter;
 pub mod transcribe;
 pub mod uploader;
@@ -96,7 +97,10 @@ impl AppState {
         }
         let mut agent_sessions: SourceRun = self.plugins.status("agent-sessions").await.into();
         let mut browser: SourceRun = self.plugins.status("browser").await.into();
-        let mut screen: ScreenRun = self.uploader.status().await.into();
+        let ocr_language = tokio::task::spawn_blocking(screen_text::ocr_language)
+            .await
+            .unwrap_or(screen_text::logic::OcrLanguage::None);
+        let mut screen: ScreenRun = ScreenRun::from(self.uploader.status().await).with_ocr_language(ocr_language);
         agent_sessions.localize(lang);
         browser.localize(lang);
         screen.localize(lang);
@@ -242,6 +246,7 @@ async fn set_source_enabled(
         &state.settings,
         &state.settings_write_lock,
         &state.capture_shared.screen_enabled,
+        &state.capture_shared.ocr_enabled,
         &source,
         enabled,
     )
@@ -397,6 +402,7 @@ pub fn run() {
             settings_cmds::settings_diagnostic,
             settings_cmds::settings_export_keys,
             settings_cmds::settings_open_status,
+            screen_text::screen_text_open_language_settings,
             settings_cmds::settings_test_model,
             updater::update_notice,
             updater::skip_update,
@@ -429,12 +435,12 @@ pub fn run() {
 
             let paused = Arc::new(AtomicBool::new(false));
             let (rec_tx, rec_rx) = mpsc::unbounded_channel();
-            let capture_shared = Arc::new(CaptureShared {
-                paused: AtomicBool::new(false),
-                screen_enabled: AtomicBool::new(settings.screen),
-                data_dir: paths.data_dir.clone(),
-                on_records: rec_tx,
-            });
+            let capture_shared = Arc::new(CaptureShared::new(
+                paths.data_dir.clone(),
+                rec_tx,
+                settings.screen,
+                settings.ocr,
+            ));
             let capture_handle = CaptureHandle::start(Arc::clone(&capture_shared));
 
             let audio_enabled = settings.audio;
