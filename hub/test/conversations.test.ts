@@ -263,3 +263,25 @@ test("English conversation detail translates display labels and keeps canonical 
   expect(en.turns.map(turn => [turn.speaker, turn.text])).toEqual([["Me", "I am"], ["Speaker 2", "Go on"], ["Others", "Right."]]);
   expect(en.records[0]!.body).toBe(body);
 });
+
+// Windows 转写进程写的 windows.audio 记录和 Mac 一样走分场、整理过的原文、单场总结，且 private 的不进总结。
+test("windows.audio 对话：整理过的原文用“我 / 对方”，英文界面换成当地说法，结束 10 分钟后写总结，私密的不写", async () => {
+  const win = (start: string, end: string, body: string, extra: Partial<RecordV1> = {}) =>
+    talk(start, end, body, { source: "windows.audio", device: "win-abcdefgh", context: { app: "zoom.exe" }, ...extra });
+  ctx.db.ingest([
+    win("10:00:00", "10:20:00", [long("我", "10:00:05"), long("对方", "10:01:00")].join("\n"), { source_ref: "win-conv-1" }),
+    win("13:00:00", "13:20:00", long("我", "13:00:05"), { sensitivity: "private", source_ref: "win-conv-2" }),
+  ]);
+  const { llm, calls } = fakeLLM();
+  const now = Date.parse(at("15:00:00"));
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
+  expect(calls.some(c => c.prompt.includes("13:00"))).toBe(false);
+  const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
+  const zh = conversationDetail(ctx.db, first.id, now, "zh");
+  expect(zh).toMatchObject({ state: "ready", title: "线上面试复盘", app: "zoom.exe" });
+  expect(zh.turns.map(t => t.speaker)).toEqual(["我", "对方"]);
+  const en = conversationDetail(ctx.db, first.id, now, "en");
+  expect(en.turns.map(t => t.speaker)).toEqual(["Me", "Speaker"]);
+  const priv = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("13:00:00")) as { id: string };
+  expect(conversationDetail(ctx.db, priv.id, now).state).toBe("private");
+});

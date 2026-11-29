@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, MicrophoneChoices, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentState, BackendStatus, ConversationDetail, MicrophoneChoices, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, ServiceStatus, Tier, TimelineSettings, UpdateCheck } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
@@ -73,6 +73,10 @@ export const api = {
   openMicrophoneSettings: () => command<void>("audio_open_microphone_settings"),
   audioRetention: async () => (await hubRequest<{ retention_days: number }>("/v1/audio/settings")).retention_days,
   setAudioRetention: (days: number) => hubRequest<{ retention_days: number }>("/v1/audio/settings", { method: "PUT", body: { retention_days: days } }),
+  voiceSample: (id: string) => command<{ mime: string; data: string }>("audio_voice_sample", { id }),
+  voiceResolved: () => command<void>("audio_voice_resolved"),
+  speakers: async () => (await hubRequest<{ speakers: Speaker[] }>("/v1/speakers")).speakers,
+  conversation: (recordId: string) => hubRequest<ConversationDetail | null>(entry("/v1/conversations", recordId), { missing: null }),
   purgeAudio: () => hubRequest("/v1/audio/purge", { method: "POST" }),
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
