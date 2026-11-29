@@ -70,7 +70,6 @@ function General({ lang, local, preference, setPreference }: {
       {updater && updater.status !== "not_configured" && <button type="button" className="text-button" disabled={checking} onClick={async () => {
         setChecking(true);
         try { setResult(await api.checkUpdate()); }
-        catch { setResult({ status: "unreachable" }); }
         finally { setChecking(false); }
       }}>{checking ? t.working : t.checkUpdate}</button>}
     </Row>
