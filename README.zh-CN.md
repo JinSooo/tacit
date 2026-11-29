@@ -1,4 +1,4 @@
-<!-- source: README.md @ 40ad8abbe86e4ee6fa6f8d765e5bc60192eb1b9c -->
+<!-- source: README.md @ ea6b5d2729fa4355092d0a4bced2a1210caa63d5 -->
 
 <p align="center">
   <picture>
@@ -254,9 +254,7 @@ bun install --frozen-lockfile
 在仓库根目录运行：
 
 ```sh
-bun x vite build --config web/vite.config.ts
-bun test
-bun x tsc --noEmit
+bun run verify
 
 # 需要先准备安装脚本下载的本机音频库
 python3 scripts/guarded-run.py --memory-mb 8192 --seconds 900 -- collector/swift.sh test -j 2
