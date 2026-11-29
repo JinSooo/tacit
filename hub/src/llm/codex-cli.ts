@@ -2,7 +2,7 @@ import { ModelError } from "./error-category.ts";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { cliEnv, parseJSON, run, tokens } from "./process.ts";
+import { cliEnv, parseModelOutput, run, tokens } from "./process.ts";
 import type { BackendContext } from "./types.ts";
 
 // codex exec 默认给每次调用带上编程 Agent 的整套说明和工具（代码执行、多 Agent 协作、协作模式、技能清单），
@@ -193,6 +193,6 @@ export async function codexCLI(ctx: BackendContext): Promise<unknown> {
     try { text = await readFile(output, "utf8"); } catch { throw new ModelError("cli_failed"); }
     ctx.metrics.outputChars = Array.from(text).length;
     try { ctx.observer?.response(text); } catch { throw new ModelError("usage_record_failed"); }
-    return parseJSON(text);
+    return parseModelOutput(text, ctx.req.plainTextField);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

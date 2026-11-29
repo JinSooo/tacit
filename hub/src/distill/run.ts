@@ -436,7 +436,8 @@ function threadFrames(store: DistillStore, threadId: string): Frame[] {
 
 async function makeBrief(d: Deps, task: string, title: string, detail: unknown): Promise<{ text: string; call_id?: string } | null> {
   const lang = readGeneral(d.db).language;
-  const r = await complete<P.BriefOutput>(d, { tier: "minute", task, system: P.getPrompts(lang).BRIEF_SYSTEM, prompt: P.briefPrompt(title, detail, lang), schema: P.briefSchema(lang) });
+  const r = await complete<P.BriefOutput>(d, { tier: "minute", task, system: P.getPrompts(lang).BRIEF_SYSTEM,
+    prompt: P.briefPrompt(title, detail, lang), schema: P.briefSchema(lang), plainTextField: "brief" });
   return r.ok ? { text: r.data.brief.trim(), call_id: r.call_id } : null;
 }
 
