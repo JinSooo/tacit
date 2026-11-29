@@ -275,6 +275,28 @@ private func enqueueCapture(_ records: [Record], session: RemoteDeviceSession) a
   #expect(FileManager.default.fileExists(atPath: f.outbox.appendingPathComponent(big.id + ".enc").path))
 }
 
+@Test func rateLimitRecordsInFlight429AfterSuccessResetsExpiredCooldown() throws {
+  let state = RelayTestState()
+  let space = "fixture"
+  let limit = RelayMailboxRateLimit(clock: { state.now })
+  limit.afterResponse(space, previous: nil, status: 429, retryAfter: nil, publicHello: false)
+  state.advance(60)
+
+  let first = try #require(try limit.beforeRequest(space))
+  let second = try #require(try limit.beforeRequest(space))
+  let third = try #require(try limit.beforeRequest(space))
+  let fourth = try #require(try limit.beforeRequest(space))
+  limit.afterResponse(space, previous: first, status: 200, retryAfter: nil, publicHello: false)
+  limit.afterResponse(space, previous: second, status: 429, retryAfter: nil, publicHello: false)
+
+  state.advance(30)
+  limit.afterResponse(space, previous: third, status: 200, retryAfter: nil, publicHello: false)
+  limit.afterResponse(space, previous: fourth, status: 429, retryAfter: "7200", publicHello: false)
+  #expect(throws: RelayMailboxError.rateLimited(status: 429)) { try limit.beforeRequest(space) }
+  state.advance(30)
+  #expect(try limit.beforeRequest(space)?.delay == 60)
+}
+
 @Test func sharedRelayBackoffUsesContractFixtures() async throws {
   struct Sample: Decodable {
     struct Response: Decodable {
