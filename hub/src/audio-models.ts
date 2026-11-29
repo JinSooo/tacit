@@ -10,12 +10,15 @@ import { proxiedFetch } from "./net/system-proxy.ts";
 const GITHUB = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 // 我们自己 Release 上的原样副本，排在上游前面：上游重传文件（2026-11-19 换了声纹模型）不会再挡住新安装。
 export const MIRROR = "https://github.com/JinSooo/tacit/releases/download/models-v1";
+export const OCR_MIRROR = "https://github.com/JinSooo/tacit/releases/download/models-v2";
 const SENSE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 // ModelScope 上别人传的原样副本，国内直连快；锁在固定提交，内容仍按 sha256 校验，仓库没了就退回其他来源。
 const MODELSCOPE = "https://www.modelscope.cn/models";
 const SENSE_MODELSCOPE = `${MODELSCOPE}/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca476`;
 const VAD_MODELSCOPE = `${MODELSCOPE}/xnnehang/k2-fsa-silero-vad/resolve/e64bab14/silero_vad.onnx`;
 const SPEAKER = "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx";
+const OCR_MODELSCOPE = `${MODELSCOPE}/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/ba215b1cc49d9ed4459d161b96778e8643fe0c1f`;
+const OCR_HUGGINGFACE = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main";
 
 export interface Model {
   file: string;
@@ -41,6 +44,14 @@ export const AUDIO_MODELS: Model[] = [
   { file: "sense-voice/tokens.txt", sha256: ["f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"],
     urls: [`${SENSE_MODELSCOPE}/tokens.txt`, `${MIRROR}/sense-voice-tokens.txt`, `https://huggingface.co/csukuangfj/${SENSE}/resolve/main/tokens.txt`],
     archive: { url: `${GITHUB}/asr-models/${SENSE}.tar.bz2`, member: `${SENSE}/tokens.txt` } },
+];
+
+/** Windows 端混合屏幕识字用的 PP-OCRv6_small ONNX 识别模型与字典文件，落到 <data dir>/models/ocr/。 */
+export const OCR_MODELS: Model[] = [
+  { file: "ppocrv6_small_rec.onnx", sha256: ["5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"],
+    urls: [`${OCR_MIRROR}/ppocrv6_small_rec.onnx`, `${OCR_MODELSCOPE}/inference.onnx`, `${OCR_HUGGINGFACE}/inference.onnx`] },
+  { file: "ppocrv6_small_rec.yml", sha256: ["ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"],
+    urls: [`${OCR_MIRROR}/ppocrv6_small_rec.yml`, `${OCR_MODELSCOPE}/inference.yml`, `${OCR_HUGGINGFACE}/inference.yml`] },
 ];
 
 /** 系统自带的 tar：macOS 的 /usr/bin/tar；Windows 10 起自带的 bsdtar（能解 bzip2），按绝对路径调，不走 PATH。 */
@@ -193,9 +204,8 @@ export interface Options {
   idleTimeoutMs?: number;
 }
 
-/** 缺什么下载什么；已有且校验通过的文件不再下载。 */
-export async function ensureAudioModels(dir: string, options: Options = {}): Promise<void> {
-  const o: Required<Options> = { fetcher: proxiedFetch, log: () => {}, models: AUDIO_MODELS,
+async function ensureModels(dir: string, options: Options, defaultModels: Model[], checksumMessage: string): Promise<void> {
+  const o: Required<Options> = { fetcher: proxiedFetch, log: () => {}, models: defaultModels,
     wait: ms => Bun.sleep(ms), idleTimeoutMs: 30_000, ...options };
   const { log, models } = o;
   mkdirSync(dir, { recursive: true });
@@ -218,7 +228,7 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
         try {
           await download(url, staged, o);
           ok = model.sha256.includes(await sha256(staged));
-          if (!ok) failure = new AudioModelsError("checksum", "语音模型校验失败");
+          if (!ok) failure = new AudioModelsError("checksum", checksumMessage);
         } catch (error) {
           if (audioModelsErrorCategory(error) !== "network") throw error;
           log("下载失败");
@@ -243,7 +253,7 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
         if (!existsSync(from)) throw new AudioModelsError("extract");
         replaceFile(from, staged);
         ok = model.sha256.includes(await sha256(staged));
-        if (!ok) failure = new AudioModelsError("checksum", "语音模型校验失败");
+        if (!ok) failure = new AudioModelsError("checksum", checksumMessage);
       }
       if (!ok) throw failure;
       const target = join(dir, model.file);
@@ -251,4 +261,14 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
       replaceFile(staged, target);
     }
   } finally { removeFile(staging, { recursive: true, force: true }); }
+}
+
+/** 缺什么下载什么；已有且校验通过的文件不再下载。 */
+export async function ensureAudioModels(dir: string, options: Options = {}): Promise<void> {
+  return ensureModels(dir, options, AUDIO_MODELS, "语音模型校验失败");
+}
+
+/** Windows 识字模型：复用同一套测速、校验和原子替换逻辑。 */
+export async function ensureOcrModels(dir: string, options: Options = {}): Promise<void> {
+  return ensureModels(dir, options, OCR_MODELS, "识字模型校验失败");
 }

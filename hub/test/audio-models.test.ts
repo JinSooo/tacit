@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, audioModelsErrorCategory, ensureAudioModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
+import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureOcrModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -294,4 +294,67 @@ test("上游整包兜底按平台找系统自带的 tar（Windows 上没有 /usr
   expect(systemTar("darwin")).toBe("/usr/bin/tar");
   expect(systemTar("win32", "D:\\Windows")).toBe("D:\\Windows\\System32\\tar.exe");
   expect(systemTar("win32", undefined)).toBe("C:\\Windows\\System32\\tar.exe");
+});
+
+test("OCR 模型清单按自有副本、ModelScope 固定提交、Hugging Face 排列", () => {
+  expect(OCR_MODELS.map(m => m.file)).toEqual(["ppocrv6_small_rec.onnx", "ppocrv6_small_rec.yml"]);
+  for (const model of OCR_MODELS) {
+    expect(model.sha256).toHaveLength(1);
+    expect(model.sha256[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(model.urls[0]).toBe(`${OCR_MIRROR}/${model.file}`);
+    expect(model.urls[1]).toMatch(/^https:\/\/www\.modelscope\.cn\/models\/PaddlePaddle\/PP-OCRv6_small_rec_onnx\/resolve\/ba215b1cc49d9ed4459d161b96778e8643fe0c1f\/inference\.(onnx|yml)$/);
+    expect(model.urls[2]).toMatch(/^https:\/\/huggingface\.co\/PaddlePaddle\/PP-OCRv6_small_rec_onnx\/resolve\/main\/inference\.(onnx|yml)$/);
+  }
+});
+
+test("ensureOcrModels 在 models-v2 404 时切到 ModelScope，文件损坏后重跑会识别校验失败并重新下载", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ra-ocr-models-")), dir = join(root, "models", "ocr");
+  try {
+    const onnxBody = "synthetic-onnx-bytes", ymlBody = "PostProcess:\n  character_dict:\n  - a\n";
+    const models: Model[] = [
+      { ...OCR_MODELS[0]!, sha256: [sha(onnxBody)] },
+      { ...OCR_MODELS[1]!, sha256: [sha(ymlBody)] },
+    ];
+    const downloads: string[] = [];
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      const isProbe = new Headers(init?.headers).has("Range");
+      if (url.startsWith(OCR_MIRROR)) return new Response(null, { status: 404 });
+      if (url.includes("huggingface.co")) return new Response(null, { status: 503 });
+      if (!isProbe) downloads.push(url);
+      if (url.endsWith("inference.onnx")) return new Response(onnxBody);
+      if (url.endsWith("inference.yml")) return new Response(ymlBody);
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await ensureOcrModels(dir, { fetcher, models });
+    expect(readFileSync(join(dir, "ppocrv6_small_rec.onnx"), "utf8")).toBe(onnxBody);
+    expect(readFileSync(join(dir, "ppocrv6_small_rec.yml"), "utf8")).toBe(ymlBody);
+    expect(downloads).toEqual([OCR_MODELS[0]!.urls[1]!, OCR_MODELS[1]!.urls[1]!]);
+
+    // 已有且校验通过的文件不再下载。
+    downloads.length = 0;
+    await ensureOcrModels(dir, { fetcher, models });
+    expect(downloads).toEqual([]);
+
+    // 改坏一个字节后重跑，识别校验失败并重新下载修复。
+    writeFileSync(join(dir, "ppocrv6_small_rec.yml"), ymlBody.replace("a", "b"));
+    await ensureOcrModels(dir, { fetcher, models });
+    expect(readFileSync(join(dir, "ppocrv6_small_rec.yml"), "utf8")).toBe(ymlBody);
+    expect(downloads).toEqual([OCR_MODELS[1]!.urls[1]!]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ocr-models 失败时 stderr 最后一行只有 ocr_models_error:<category>", () => {
+  const root = mkdtempSync(join(tmpdir(), "ra-ocr-models-cli-"));
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  const args = [process.execPath, cli, "ocr-models"];
+  try {
+    const file = join(root, "data-as-file");
+    writeFileSync(file, "");
+    for (const [extra, category] of [[[], "disk"], [["unexpected"], "unknown"]] as const) {
+      const child = Bun.spawnSync([...args, ...extra], { env: { ...process.env, HOME: root, RA_DATA_DIR: file } });
+      expect(child.exitCode).toBe(1);
+      expect(child.stderr.toString()).toBe(`ocr_models_error:${category}\n`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
