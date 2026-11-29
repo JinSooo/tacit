@@ -423,11 +423,76 @@ public struct RelayMessageMeta: Codable, Equatable, Sendable {
 
 public enum RelayMailboxError: Error, Equatable, Sendable {
   case unauthorized(status: Int)
-  case rateLimited(status: Int)
+  case rateLimited(status: Int, retryAfter: String? = nil)
   case notFound
   case httpError(status: Int)
   case transportError(String)
   case invalidResponse
+}
+
+/// Shared by all HTTP clients of one remote session, keyed by relay space.
+final class RelayMailboxRateLimit: @unchecked Sendable {
+  final class Cooldown: Sendable {
+    let until: Date
+    let delay: TimeInterval
+
+    init(until: Date, delay: TimeInterval) {
+      self.until = until
+      self.delay = delay
+    }
+  }
+
+  private let clock: @Sendable () -> Date
+  private let lock = NSLock()
+  private var limits: [String: Cooldown] = [:]
+
+  init(clock: @escaping @Sendable () -> Date) { self.clock = clock }
+
+  func isPaused(_ space: String) -> Bool {
+    lock.withLock { limits[space].map { $0.until > clock() } ?? false }
+  }
+
+  func beforeRequest(_ space: String) throws -> Cooldown? {
+    try lock.withLock {
+      let previous = limits[space]
+      if let previous, previous.until > clock() { throw RelayMailboxError.rateLimited(status: 429) }
+      return previous
+    }
+  }
+
+  func afterResponse(_ space: String, previous: Cooldown?, status: Int, retryAfter: String?, publicHello: Bool) {
+    lock.withLock {
+      // A response already in flight cannot reset or extend a newer cooldown.
+      guard limits[space] === previous else { return }
+      if status == 429 {
+        let now = clock()
+        let delay = min((previous?.delay ?? 30) * 2, 3600)
+        let wait = max(delay, Self.retryAfterSeconds(retryAfter, now: now))
+        limits[space] = .init(until: now.addingTimeInterval(wait), delay: delay)
+      } else if !publicHello, (200..<300).contains(status) {
+        limits[space] = nil
+      }
+    }
+  }
+
+  func forget(_ space: String) {
+    lock.withLock { limits[space] = nil }
+  }
+
+  private static func retryAfterSeconds(_ header: String?, now: Date) -> TimeInterval {
+    guard let value = header?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return 0 }
+    let cap: TimeInterval = 6 * 3600
+    if value.utf8.allSatisfy({ (48...57).contains($0) }) {
+      return min(TimeInterval(value) ?? cap, cap)
+    }
+    guard value.utf8.count == 29 else { return 0 }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return 0 }
+    return min(max(0, date.timeIntervalSince(now)), cap)
+  }
 }
 
 /// 可注入的中转信箱客户端协议（6.8.3）。
@@ -443,6 +508,7 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
   public let config: DeviceRelayConfig
   public let requestTimeout: TimeInterval
   private let session: URLSession
+  private let rateLimit: RelayMailboxRateLimit?
 
   private static let sharedSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
@@ -460,9 +526,15 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
   }
 
   public init(config: DeviceRelayConfig, session: URLSession? = nil, requestTimeout: TimeInterval = 20) {
+    self.init(config: config, session: session, requestTimeout: requestTimeout, rateLimit: nil)
+  }
+
+  init(config: DeviceRelayConfig, session: URLSession? = nil, requestTimeout: TimeInterval = 20,
+       rateLimit: RelayMailboxRateLimit?) {
     self.config = config
     self.session = session ?? Self.sharedSession
     self.requestTimeout = requestTimeout
+    self.rateLimit = rateLimit
   }
 
   public func messageByteLimit() async throws -> Int {
@@ -473,8 +545,7 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     }
     guard let url = URL(string: config.url + "/v1/hello") else { throw RelayMailboxError.invalidResponse }
     let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
-    let (data, status) = try await perform(request)
-    guard status == 200 else { throw classify(status) }
+    let data = try await perform(request, publicHello: true)
     guard let hello = try? JSONDecoder().decode(Hello.self, from: data),
           hello.tacit_relay == 1, hello.limits.message_bytes > 0 else { throw RelayMailboxError.invalidResponse }
     return hello.limits.message_bytes
@@ -494,8 +565,7 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
     req.httpMethod = "GET"
     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-    let (data, status) = try await perform(req)
-    guard status == 200 else { throw classify(status) }
+    let data = try await perform(req)
     do {
       let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
       return (decoded.messages, decoded.next)
@@ -511,8 +581,7 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
     req.httpMethod = "GET"
     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-    let (data, status) = try await perform(req)
-    guard status == 200 else { throw classify(status) }
+    let data = try await perform(req)
     guard data.count <= DeviceProtocol.maxEnvelopeBytes else { throw RelayMailboxError.invalidResponse }
     return data
   }
@@ -524,8 +593,7 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
     req.httpMethod = "DELETE"
     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-    let (_, status) = try await perform(req)
-    guard status == 200 || status == 204 || status == 404 else { throw classify(status) }
+    _ = try await perform(req, accepting: [200, 204, 404])
   }
 
   public func putUpMessage(id: String, data: Data) async throws {
@@ -537,11 +605,12 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = data
-    let (_, status) = try await perform(req)
-    guard status == 200 || status == 201 else { throw classify(status) }
+    _ = try await perform(req, accepting: [200, 201])
   }
 
-  private func perform(_ request: URLRequest) async throws -> (Data, Int) {
+  private func perform(_ request: URLRequest, accepting statuses: Set<Int> = [200],
+                       publicHello: Bool = false) async throws -> Data {
+    let previous = try rateLimit?.beforeRequest(config.space)
     let data: Data
     let response: URLResponse
     do {
@@ -556,14 +625,18 @@ public struct HTTPRelayMailboxClient: RelayMailboxClient, Sendable {
     guard let http = response as? HTTPURLResponse else {
       throw RelayMailboxError.invalidResponse
     }
-    return (data, http.statusCode)
+    let status = http.statusCode
+    let retryAfter = status == 429 ? http.value(forHTTPHeaderField: "Retry-After") : nil
+    rateLimit?.afterResponse(config.space, previous: previous, status: status, retryAfter: retryAfter, publicHello: publicHello)
+    guard statuses.contains(status) else { throw classify(status, retryAfter: retryAfter) }
+    return data
   }
 
-  private func classify(_ status: Int) -> RelayMailboxError {
+  private func classify(_ status: Int, retryAfter: String?) -> RelayMailboxError {
     switch status {
     case 401, 403: return .unauthorized(status: status)
     case 404: return .notFound
-    case 429, 507: return .rateLimited(status: status)
+    case 429, 507: return .rateLimited(status: status, retryAfter: retryAfter)
     default: return .httpError(status: status)
     }
   }

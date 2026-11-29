@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Testing
 @testable import CollectorCore
 
@@ -15,7 +16,34 @@ private final class RelayTestState: @unchecked Sendable {
           remove: { key in self.lock.withLock { self.values[key] = nil } })
   }
   var now: Date { lock.withLock { instant } }
+  func setNow(_ date: Date) { lock.withLock { instant = date } }
   func advance(_ seconds: TimeInterval) { lock.withLock { instant.addTimeInterval(seconds) } }
+}
+
+private final class RelayBackoffURLProtocol: URLProtocol, @unchecked Sendable {
+  struct Reply {
+    let status: Int
+    let retryAfter: String?
+  }
+
+  static let state = OSAllocatedUnfairLock(initialState: (reply: Reply(status: 200, retryAfter: nil), calls: 0))
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let reply = Self.state.withLock {
+      $0.calls += 1
+      return $0.reply
+    }
+    let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil,
+                                   headerFields: reply.retryAfter.map { ["Retry-After": $0] })!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(#"{"messages":[]}"#.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
 }
 
 private actor RelayBox: RelayMailboxClient {
@@ -120,7 +148,7 @@ private struct RelayFixture {
               token: DeviceEnvelope.randomNonce() + DeviceEnvelope.randomNonce())
   }
 
-  func session(limit: Int = 1_048_576, direct: @escaping RemoteDeviceAccess.TransportFactory = { _ in
+  func session(limit: Int = 1_048_576, http: URLSession? = nil, direct: @escaping RemoteDeviceAccess.TransportFactory = { _ in
     throw RemoteDeviceSession.Failure.unavailable
   }) throws -> RemoteDeviceSession {
     let firstSpace = first.space
@@ -128,8 +156,10 @@ private struct RelayFixture {
     let secondBox = secondBox
     return try RemoteDeviceSession(access: access, route: route, link: link,
       revision: access.credentialRevision(for: route), transport: direct,
-      mailboxServices: .init(open: { $0.space == firstSpace ? firstBox : secondBox },
-                             limit: { _ in limit }, automatic: false), clock: { [state] in state.now })
+      mailboxServices: .init(open: { config, rateLimit in
+        if let http { return HTTPRelayMailboxClient(config: config, session: http, rateLimit: rateLimit) }
+        return config.space == firstSpace ? firstBox : secondBox
+      }, limit: { _, _ in limit }, automatic: false), clock: { [state] in state.now })
   }
 
   func record(_ body: String = "synthetic relay data") throws -> Record {
@@ -245,18 +275,53 @@ private func enqueueCapture(_ records: [Record], session: RemoteDeviceSession) a
   #expect(FileManager.default.fileExists(atPath: f.outbox.appendingPathComponent(big.id + ".enc").path))
 }
 
-@Test(arguments: [429, 507]) func sharedRelayBacksOffAfterCapacityErrors(status: Int) async throws {
-  let f = try RelayFixture()
-  defer { f.remove() }
-  let session = try f.session()
-  try await enqueueCapture([try f.record()], session: session)
-  await f.firstBox.failNext(.rateLimited(status: status))
-  await session.runPump()
-  await session.runPump()
-  #expect(await f.firstBox.sent.count == 1)
-  f.state.advance(31)
-  await session.runPump()
-  #expect(await f.firstBox.sent.count == 2)
+@Test func sharedRelayBackoffUsesContractFixtures() async throws {
+  struct Sample: Decodable {
+    struct Response: Decodable {
+      let status: Int
+      let retryAfter: String?
+      let pauseSeconds: TimeInterval
+    }
+    let name: String
+    let now: Date
+    let responses: [Response]
+  }
+
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/relay-backoff.json")
+  let decoder = JSONDecoder()
+  decoder.dateDecodingStrategy = .iso8601
+  let samples = try decoder.decode([Sample].self, from: Data(contentsOf: file))
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses = [RelayBackoffURLProtocol.self]
+  let http = URLSession(configuration: config)
+  defer { http.invalidateAndCancel() }
+
+  for sample in samples {
+    let fixture = try RelayFixture()
+    defer { fixture.remove() }
+    fixture.state.setNow(sample.now)
+    let session = try fixture.session(http: http)
+    let server = RelayBackoffURLProtocol.state
+    server.withLock { $0.calls = 0 }
+
+    for (index, response) in sample.responses.enumerated() {
+      server.withLock { $0.reply = .init(status: response.status, retryAfter: response.retryAfter) }
+      await session.runPump()
+      #expect(server.withLock { $0.calls } == index + 1, "\(sample.name) response \(index)")
+
+      if response.pauseSeconds > 0 {
+        let end = fixture.state.now.addingTimeInterval(response.pauseSeconds)
+        fixture.state.setNow(end.addingTimeInterval(-0.001))
+        await session.runPump()
+        #expect(server.withLock { $0.calls } == index + 1, "\(sample.name) cooldown \(index)")
+        fixture.state.setNow(end)
+      }
+    }
+    server.withLock { $0.reply = .init(status: 200, retryAfter: nil) }
+    await session.runPump()
+    #expect(server.withLock { $0.calls } == sample.responses.count + 1, "\(sample.name) final response")
+  }
 }
 
 @Test func sharedRelayNeverReroutesAForbiddenIngestOrUncertainDelete() async throws {
