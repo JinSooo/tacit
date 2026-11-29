@@ -1,6 +1,6 @@
 use super::{names, time, ChatView, Message};
 use crate::record::{Capture, Record, RecordContext};
-use crate::redaction::{redact_private_key_read, redact_record, PrivateKeyChunk};
+use crate::redaction::{redact_record, PRIVATE_KEY_PLACEHOLDER};
 use chrono::{DateTime, TimeZone};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -63,13 +63,6 @@ impl RecordBuilder {
         device: &str,
         now: &DateTime<Tz>,
     ) -> Vec<Record> {
-        let mut scrubbed = view
-            .messages
-            .iter()
-            .any(|message| message.text.contains("PRIVATE KEY-----"))
-            .then(|| redact_private_key_read(view.messages.iter().map(|message| &message.text)))
-            .flatten()
-            .map(|read| read.chunks.into_iter());
         let (chat, cluster) = self.names.resolve(&view);
         let cluster_key = format!("#{cluster}");
         if !view.is_group && chat != view.chat {
@@ -82,10 +75,6 @@ impl RecordBuilder {
 
         let mut records = Vec::new();
         for message in view.messages {
-            let redacted = scrubbed
-                .as_mut()
-                .and_then(Iterator::next)
-                .filter(|chunk| chunk.text != message.text);
             // A direct chat's peer is fixed by its cluster. The winning display spelling may
             // change, so only the outgoing fingerprint should include that spelling.
             let sender = if view.is_group || message.from_me {
@@ -97,22 +86,19 @@ impl RecordBuilder {
             if !self.remember(local) {
                 continue;
             }
-            if let Some(chunk) = &redacted {
-                if chunk.text.trim().is_empty() {
-                    continue;
-                }
-            } else {
-                let group = (cluster, sender.to_owned(), message.shown_time.clone());
-                let recent = self.recent.entry(group).or_default();
-                if recent.iter().any(|text| names::same_text(text, &message.text)) {
-                    continue;
-                }
-                recent.push(message.text.clone());
-                if self.recent.len() > RECENT_GROUP_LIMIT {
-                    self.recent.clear();
-                }
+            let group = (cluster, sender.to_owned(), message.shown_time.clone());
+            let recent = self.recent.entry(group).or_default();
+            if recent
+                .iter()
+                .any(|text| names::same_text(text, &message.text))
+            {
+                continue;
             }
-            records.push(make_record(&chat, view.is_group, message, device, now, redacted));
+            recent.push(message.text.clone());
+            if self.recent.len() > RECENT_GROUP_LIMIT {
+                self.recent.clear();
+            }
+            records.push(make_record(&chat, view.is_group, message, device, now));
         }
         records
     }
@@ -137,7 +123,6 @@ fn make_record<Tz: TimeZone>(
     message: Message,
     device: &str,
     now: &DateTime<Tz>,
-    redacted: Option<PrivateKeyChunk>,
 ) -> Record {
     let sender = if message.from_me {
         "我"
@@ -154,9 +139,8 @@ fn make_record<Tz: TimeZone>(
     }
     let start = time::resolve(&message.shown_time, now)
         .map_or_else(|| now.timestamp_millis(), |at| at.timestamp_millis());
-    // Use the original message identity for compatibility with the Mac source.
     let source_ref = fingerprint(chat, &message);
-    let (body, redactions) = redacted.map_or((message.text, 0), |chunk| (chunk.text, chunk.redactions));
+    let redactions = message.text.matches(PRIVATE_KEY_PLACEHOLDER).count() as u64;
     let mut record = Record::new(
         device.to_owned(),
         SOURCE.to_owned(),
@@ -174,7 +158,7 @@ fn make_record<Tz: TimeZone>(
             extra: Some(extra),
         }),
         format!("微信 · {chat} · {sender}"),
-        body,
+        message.text,
         Capture {
             method: "ocr".to_owned(),
             confidence: Some(0.7),

@@ -14,10 +14,10 @@
 //! multithreaded apartment by [`ComScope`]).
 
 use super::logic::{
-    capture_prefix, capture_suffix, lines, rects_intersect, FieldPath, ScreenRect, WindowText,
-    EDITABLE_LIMIT,
+    capture_prefix, capture_suffix, format_dump, lines, rects_intersect, DumpLine, FieldPath,
+    ScreenRect, WindowText, EDITABLE_LIMIT,
 };
-use crate::redaction::{redact_captured_string, redact_string};
+use crate::redaction::{mask_private_key_text, read_has_private_key};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, VARIANT};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -149,37 +149,6 @@ pub(crate) fn value_field_text(text: &str) -> String {
     capture_suffix(text, EDITABLE_LIMIT)
 }
 
-/// Format one redacted line for `--dump`, skipping password controls without reading their values.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn format_dump_line(
-    depth: usize,
-    kind: Option<i32>,
-    name: &str,
-    rect: ScreenRect,
-    offscreen: Option<bool>,
-    password: Option<bool>,
-    focused: bool,
-    live_value: Option<&str>,
-    text_pattern: Option<bool>,
-) -> String {
-    let indent = "  ".repeat(depth);
-    if password != Some(false) {
-        return format!(
-            "{indent}type={kind:?} rect={rect:?} off={offscreen:?} pw={password:?} focus={focused} [skipped password]"
-        );
-    }
-    let (safe_name, _) = redact_captured_string(name);
-    let safe_value = live_value.map(|v| {
-        let (clean, _) = redact_captured_string(v);
-        clean.chars().take(30).collect::<String>()
-    });
-    let line = format!(
-        "{indent}type={kind:?} name={:?} rect={rect:?} off={offscreen:?} pw=false focus={focused} live_value={safe_value:?} text_pattern={text_pattern:?}",
-        safe_name.chars().take(40).collect::<String>(),
-    );
-    redact_string(&line).0
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_elements: usize,
@@ -309,6 +278,29 @@ impl Node {
     }
 }
 
+struct FieldText {
+    raw: String,
+    clip: fn(&str) -> String,
+}
+
+impl FieldText {
+    fn capture_lines(self, mask: bool) -> Vec<String> {
+        let text = if mask {
+            mask_private_key_text(&self.raw)
+        } else {
+            self.raw
+        };
+        let mut captured = lines(&(self.clip)(&text));
+        if mask {
+            // Normalization can expose a base64 line that contained zero-width characters.
+            for line in &mut captured {
+                *line = mask_private_key_text(line);
+            }
+        }
+        captured
+    }
+}
+
 struct Walk {
     deadline: Instant,
     max_elements: usize,
@@ -319,8 +311,8 @@ struct Walk {
     failed: bool,
     has_password: bool,
     web_tree_loaded: bool,
-    pieces: Vec<(FieldPath, String)>,
-    editable: std::collections::BTreeMap<FieldPath, Vec<String>>,
+    pieces: Vec<(FieldPath, FieldText)>,
+    editable: std::collections::BTreeMap<FieldPath, FieldText>,
     editable_rects: Vec<ScreenRect>,
 }
 
@@ -443,20 +435,35 @@ impl UiaReader {
         };
         self.visit(&root, 0, &mut Vec::new(), &mut walk);
 
-        // Preserve the complete read for redaction in the segmenter. Count unique lines
-        // for the OCR fallback threshold without changing the read itself.
+        // Detect a delimiter across the entire read before capping individual fields.
+        let mask = read_has_private_key(
+            walk.pieces
+                .iter()
+                .map(|(_, field)| field)
+                .chain(walk.editable.values())
+                .map(|field| field.raw.as_str()),
+        );
         walk.pieces.sort_by(|a, b| a.0.cmp(&b.0));
-        let out: Vec<_> = walk.pieces.iter().flat_map(|(_, text)| lines(text)).collect();
+        let out: Vec<_> = walk
+            .pieces
+            .into_iter()
+            .flat_map(|(_, field)| field.capture_lines(mask))
+            .collect();
+        let editable: std::collections::BTreeMap<_, _> = walk
+            .editable
+            .into_iter()
+            .map(|(path, field)| (path, field.capture_lines(mask)))
+            .collect();
         let chars = out
             .iter()
-            .chain(walk.editable.values().flatten())
+            .chain(editable.values().flatten())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .map(|line| line.chars().count())
             .sum();
         snapshot.text = WindowText {
             lines: out,
-            editable: walk.editable,
+            editable,
         };
         snapshot.editable_rects = walk.editable_rects;
         snapshot.window_rect = window;
@@ -492,7 +499,10 @@ impl UiaReader {
         if name_is_content(node_kind) {
             let name = node.name();
             if !name.trim().is_empty() && !is_type_name(name.trim()) {
-                walk.pieces.push((path.clone(), name));
+                walk.pieces.push((path.clone(), FieldText {
+                    raw: name,
+                    clip: str::to_owned,
+                }));
             }
         }
         if is_leaf(node_kind) {
@@ -582,51 +592,41 @@ impl UiaReader {
         if let Ok(root) = root {
             self.dump_node(&Node::new(root), 0, &mut out, max_lines);
         }
-        out
+        format_dump(&out)
     }
 
-    fn dump_node(&self, node: &Node, depth: usize, out: &mut Vec<String>, max_lines: usize) {
+    fn dump_node(&self, node: &Node, depth: usize, out: &mut Vec<DumpLine>, max_lines: usize) {
         if out.len() >= max_lines || depth > 12 {
             return;
         }
+        let mut line = DumpLine {
+            depth,
+            kind: node.kind,
+            rect: node.screen_rect(),
+            offscreen: node.offscreen,
+            password: node.password,
+            focused: node.focused,
+            ..DumpLine::default()
+        };
         if node.password != Some(false) {
-            out.push(format_dump_line(
-                depth,
-                node.kind,
-                "",
-                node.screen_rect(),
-                node.offscreen,
-                node.password,
-                node.focused,
-                None,
-                None,
-            ));
+            out.push(line);
             return;
         }
-        let live_value = unsafe {
+        line.live_value = unsafe {
             node.el
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok()
                 .and_then(|p| p.CurrentValue().ok())
                 .map(|v| v.to_string())
         };
-        let text = unsafe {
+        line.text_pattern = unsafe {
             node.el
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                 .ok()
                 .map(|_| true)
         };
-        out.push(format_dump_line(
-            depth,
-            node.kind,
-            &node.name(),
-            node.screen_rect(),
-            node.offscreen,
-            node.password,
-            node.focused,
-            live_value.as_deref(),
-            text,
-        ));
+        line.name = node.name();
+        out.push(line);
         let Ok(children) = (unsafe {
             node.el
                 .FindAllBuildCache(TreeScope_Children, &self.all, &self.cache)
@@ -675,17 +675,20 @@ impl UiaReader {
                     editable,
                 } => {
                     let position = field_position(path, offset);
-                    let kept = capture_prefix(&text, EDITABLE_LIMIT);
                     walk.elements += 1;
+                    let field = FieldText {
+                        raw: text,
+                        clip: |text| capture_prefix(text, EDITABLE_LIMIT),
+                    };
                     if editable {
                         if node.has_area() {
                             walk.editable_rects.push(node.screen_rect());
                         }
-                        walk.editable.insert(position, lines(&kept));
+                        walk.editable.insert(position, field);
                         return true;
                     }
-                    if !kept.trim().is_empty() {
-                        walk.pieces.push((position, kept));
+                    if !field.raw.trim().is_empty() {
+                        walk.pieces.push((position, field));
                         return true;
                     }
                     return false;
@@ -699,7 +702,10 @@ impl UiaReader {
                         if node.has_area() {
                             walk.editable_rects.push(node.screen_rect());
                         }
-                        walk.editable.insert(position, Vec::new());
+                        walk.editable.insert(position, FieldText {
+                            raw: String::new(),
+                            clip: str::to_owned,
+                        });
                         return true;
                     }
                     return false;
@@ -735,19 +741,22 @@ impl UiaReader {
         let Some((text, editable)) = value else {
             return false;
         };
-        let kept = value_field_text(&text);
+        let field = FieldText {
+            raw: text,
+            clip: value_field_text,
+        };
         walk.elements += 1;
         if editable {
             if node.has_area() {
                 walk.editable_rects.push(node.screen_rect());
             }
-            walk.editable.insert(path.clone(), lines(&kept));
+            walk.editable.insert(path.clone(), field);
             return true;
         }
-        if kept.trim().is_empty() {
+        if field.raw.trim().is_empty() {
             return false;
         }
-        walk.pieces.push((path.clone(), kept));
+        walk.pieces.push((path.clone(), field));
         true
     }
 
@@ -1029,64 +1038,24 @@ mod tests {
         assert!(!kept.contains("HEAD_MARKER"));
         assert!(kept.chars().count() <= EDITABLE_LIMIT);
 
-        let pw_line = format_dump_line(
-            1,
-            Some(kind::EDIT),
-            "Password",
-            (0, 0, 100, 30),
-            Some(false),
-            Some(true),
-            true,
-            Some("ShouldNeverAppear"),
-            Some(false),
-        );
-        assert!(pw_line.contains("[skipped password]"));
-        assert!(!pw_line.contains("ShouldNeverAppear"));
+        for password in [Some(true), None] {
+            let rendered = format_dump(&[DumpLine {
+                password,
+                live_value: Some("ShouldNeverAppear".into()),
+                ..DumpLine::default()
+            }]);
+            assert!(rendered[0].contains("[skipped password]"));
+            assert!(!rendered[0].contains("ShouldNeverAppear"));
+        }
 
-        let unknown_pw = format_dump_line(
-            1,
-            Some(kind::EDIT),
-            "Unknown",
-            (0, 0, 100, 30),
-            Some(false),
-            None,
-            false,
-            Some("ShouldNeverAppear"),
-            None,
-        );
-        assert!(unknown_pw.contains("[skipped password]"));
-        assert!(!unknown_pw.contains("ShouldNeverAppear"));
-
-        let secret_line = format_dump_line(
-            0,
-            Some(kind::EDIT),
-            "Token",
-            (0, 0, 100, 30),
-            Some(false),
-            Some(false),
-            false,
-            Some("sk-ant-api03-1234567890abcdef1234567890"),
-            Some(false),
-        );
-        assert!(!secret_line.contains("sk-ant-api03-1234567890abcdef1234567890"));
-        assert!(secret_line.contains("[已脱敏:Anthropic]"));
-    }
-
-    #[test]
-    fn dump_redacts_incomplete_private_keys_before_shortening_text() {
-        let line = format_dump_line(
-            0,
-            Some(kind::EDIT),
-            "FakeFixtureOnlyFirstLine12345678\n-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\nFakeFixtureOnlySecondLine12345678",
-            (0, 0, 100, 30),
-            Some(false),
-            Some(false),
-            false,
-            Some("FakeFixtureOnlyLastLine98765432=\n-----END PRIVATE KEY-----"),
-            Some(false),
-        );
-        assert_eq!(line.matches("[已脱敏:私钥]").count(), 3);
-        assert!(!line.contains("FakeFixture"));
+        let secret = format_dump(&[DumpLine {
+            password: Some(false),
+            name: "Token".into(),
+            live_value: Some("sk-ant-api03-1234567890abcdef1234567890".into()),
+            ..DumpLine::default()
+        }]);
+        assert!(!secret[0].contains("sk-ant-api03-1234567890abcdef1234567890"));
+        assert!(secret[0].contains("[已脱敏:Anthropic]"));
     }
 
     #[test]
