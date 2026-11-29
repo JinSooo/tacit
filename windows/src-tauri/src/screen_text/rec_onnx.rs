@@ -9,7 +9,7 @@
 use super::logic::ScreenRect;
 use super::models::{dict_path, model_path, models_ready_in_dir};
 use super::rec_logic::{
-    ctc_decode, parse_ctc_vocab, preprocess_line_bgra, LineRecCache, DEFAULT_CACHE_CAPACITY,
+    ctc_decode, line_crop_hash, parse_ctc_vocab, preprocess_line_bgra, LineRecCache, DEFAULT_CACHE_CAPACITY,
     REC_HEIGHT,
 };
 use ort::session::Session;
@@ -186,7 +186,10 @@ impl OnnxLineRecognizer {
 
         let box_w = rect.2 - rect.0;
         let box_h = rect.3 - rect.1;
-        if let Some(cached) = self.cache.get(pass1_text, box_w, box_h) {
+        let Some(crop_hash) = line_crop_hash(src_bgra, src_w, src_h, rect) else {
+            return OnnxLineResult::Anomalous;
+        };
+        if let Some(cached) = self.cache.get(pass1_text, box_w, box_h, crop_hash) {
             self.frame_stats.cache_hits += 1;
             return cached.map_or(OnnxLineResult::Anomalous, OnnxLineResult::Recognized);
         }
@@ -218,7 +221,7 @@ impl OnnxLineRecognizer {
         match decoded {
             Ok(maybe_text) => {
                 self.cache
-                    .insert(pass1_text.to_string(), box_w, box_h, maybe_text.clone());
+                    .insert(pass1_text.to_string(), box_w, box_h, crop_hash, maybe_text.clone());
                 maybe_text.map_or(OnnxLineResult::Anomalous, OnnxLineResult::Recognized)
             }
             Err(err) => {
