@@ -394,7 +394,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   static func diaryHasContent(_ diary: DayDiary, todayKey: String) -> Bool {
     if let items = diary.detail?.items, !items.isEmpty { return true }
     if let summary = diary.detail?.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty { return true }
-    if diary.date == todayKey, let drafts = diary.drafts, !drafts.isEmpty { return true }
+    if let drafts = diary.timelineDrafts(isToday: diary.date == todayKey), !drafts.isEmpty { return true }
     return false
   }
 
@@ -419,7 +419,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   private func normalizeDayDiary(_ raw: DayDiary) -> DayDiary {
     let todayKey = TimelineDay.key(clock(), calendar: calendar)
-    let normalizedDrafts = raw.date == todayKey ? raw.drafts : nil
+    let normalizedDrafts = raw.timelineDrafts(isToday: raw.date == todayKey)
     let normalizedFailed: FlexBool? = raw.failed?.value == true ? FlexBool(true) : nil
     guard let body = raw.detail else {
       return DayDiary(date: raw.date, detail: nil, drafts: normalizedDrafts, needsRegen: raw.needsRegen, failed: normalizedFailed)
@@ -427,7 +427,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     let chapters: [DayDiary.Chapter]?
     if let existing = body.timeline {
       chapters = existing
-    } else if let items = body.items, items.allSatisfy({ $0.recordIds != nil }) {
+    } else if let items = body.reviewedItems {
       chapters = Self.synthesizeChapters(items: items, date: raw.date)
     } else {
       chapters = nil
