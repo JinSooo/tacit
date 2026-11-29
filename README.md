@@ -257,9 +257,9 @@ bun install --frozen-lockfile
 Run these commands from the repository root.
 
 ```sh
+bun x vite build --config web/vite.config.ts
 bun test
 bun x tsc --noEmit
-bun x vite build --config web/vite.config.ts
 bun scripts/check-i18n-docs.ts --strict
 
 # The Swift tests require the local audio library prepared by the installer.
