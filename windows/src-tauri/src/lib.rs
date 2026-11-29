@@ -13,6 +13,7 @@ pub mod policy;
 pub mod record;
 pub mod redaction;
 pub mod segmenter;
+pub mod transcribe;
 pub mod uploader;
 mod updater;
 mod window;
@@ -404,6 +405,8 @@ pub fn run() {
             audio::audio_microphones,
             audio::audio_set_microphone,
             audio::audio_open_microphone_settings,
+            transcribe::audio_voice_sample,
+            transcribe::audio_voice_resolved,
         ])
         .setup(|app| {
             let paths = AppPaths::resolve();
@@ -467,6 +470,7 @@ pub fn run() {
                 Arc::clone(&on_change),
             );
             let audio_handle = audio.spawn_sync(uploader.ready_port_rx(), shutdown_rx.clone());
+            let transcribe_handle = audio.spawn_transcriber(uploader.ready_port_rx(), shutdown_rx.clone());
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
             let hub_handle =
@@ -489,7 +493,7 @@ pub fn run() {
                 quitting: Arc::new(AtomicBool::new(false)),
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
-                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle]),
+                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle]),
             });
 
             setup_tray(app, &state)?;

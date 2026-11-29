@@ -27,8 +27,48 @@ export function audioWords(lang: Lang) {
     stream: l("系统声音中断，正在重新连接。", "System sound was interrupted. Reconnecting."),
     format: l("系统声音的音频格式不受支持。", "The system sound format isn’t supported."),
   };
+  const stamp = (iso: string) => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
+    const locale = lang === "zh" ? "zh-CN" : navigator.language.startsWith("en") ? navigator.language : "en";
+    return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: lang === "zh" ? false : undefined }).format(date);
+  };
+  const speech = (seconds: number) => {
+    const total = Math.max(1, Math.round(seconds));
+    if (total < 60) return lang === "zh" ? `${total} 秒` : `${total} sec`;
+    const minutes = Math.floor(total / 60);
+    return lang === "zh" ? `${minutes} 分钟` : `${minutes} min`;
+  };
+  /** The one-time "is this your voice?" question. Mirrors the Mac pending card (`L10n+Timeline.swift`). */
+  const voice = {
+    newVoice: l("新的声音", "New voice"),
+    spoke: (n: number, seconds: number) => lang === "zh"
+      ? `${n} 段对话里说了 ${speech(seconds)}`
+      : `Spoke for ${speech(seconds)} ${n === 1 ? "in 1 conversation" : `across ${n} conversations`}`,
+    play: l("试听", "Play sample"),
+    pause: l("暂停", "Pause"),
+    samplePending: l("试听片段还在准备，稍后就能听。", "The sample will be ready shortly."),
+    sampleExpired: l("录音已经过了保留期，听不到了。", "The recording expired and can no longer be played."),
+    sampleFailed: l("试听片段没能加载。", "Couldn’t load the sample."),
+    note: (at: string | undefined, said: string | undefined) => {
+      const when = at ? stamp(at) : "";
+      const quote = said?.trim();
+      if (!when) return "";
+      return quote ? l(`${when}，当时说：${quote}`, `${when}, said: ${quote}`) : l(`${when} 录到的`, `Recorded at ${when}`);
+    },
+    enterName: l("填名字", "Enter a name"),
+    enterNameHelp: l("这是别人，填上他的名字", "Enter this person’s name"),
+    whoIsThis: l("这是谁？", "Who is this?"),
+    name: l("名字", "Name"),
+    matchExisting: l("是已有的人", "Match an existing person"),
+    matchHelp: l("这个声音和已有的某个人是同一个人", "Match this voice to someone already listed"),
+    unconfirmed: l("还没确认的声音", "Unconfirmed voices"),
+    ignoreHelp: l("以后不再问这个声音", "Stop asking about this voice"),
+    conversations: (n: number) => lang === "zh" ? `${n} 段对话` : n === 1 ? "1 conversation" : `${n} conversations`,
+  };
   return {
     l,
+    voice,
     title: l("录音", "Recording"),
     note: l("有你说话的对话在本机转成文字，原始音频加密留在这台电脑上。", "Transcribes conversations you took part in locally and keeps the encrypted audio on this PC."),
     inputDevice: l("输入设备", "Input device"),

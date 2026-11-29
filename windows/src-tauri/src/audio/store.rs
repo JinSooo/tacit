@@ -39,6 +39,13 @@ pub enum StoreError {
 
 pub type Key32 = [u8; 32];
 
+/// Private per-conversation files besides `meta.json`.
+pub const PRIVATE_FILES: [&str; 1] = ["speakers.json"];
+
+fn check_private_name(name: &str) -> Result<(), StoreError> {
+    if PRIVATE_FILES.contains(&name) { Ok(()) } else { Err(AudioError::InvalidPath.into()) }
+}
+
 /// Loads the audio key, creating it on first use. The key file is DPAPI-sealed for the current user.
 pub fn load_or_create_key(data_dir: &Path) -> Result<Key32, StoreError> {
     let path = data_dir.join(KEY_FILE);
@@ -265,6 +272,48 @@ impl AudioStore {
         let path = self.directory(meta)?.join(file);
         reject_link(&path)?;
         decode_segment(&path, &self.key)
+    }
+
+    /// Small private files next to the segments (the transcriber's speaker cache), sealed like `meta.json`:
+    /// `RAAE1 ‖ nonce ‖ ciphertext ‖ tag`, AAD = the file name. Only names in `PRIVATE_FILES` are accepted.
+    pub fn write_private(&self, meta: &AudioMetadata, name: &str, data: &[u8]) -> Result<(), StoreError> {
+        check_private_name(name)?;
+        let dir = self.directory(meta)?;
+        // Never bring back a conversation the retention cleanup (or a deletion) just removed.
+        if !dir.is_dir() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
+        let mut out = DOC_HEADER.to_vec();
+        out.extend(seal(&self.key, data, name.as_bytes())?);
+        atomic_write(&dir.join(name), &out)?;
+        Ok(())
+    }
+
+    pub fn read_private(&self, meta: &AudioMetadata, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        check_private_name(name)?;
+        let path = self.directory(meta)?.join(name);
+        reject_link(&path)?;
+        let data = match fs::read(&path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let rest = data.strip_prefix(DOC_HEADER).ok_or(StoreError::Crypto)?;
+        Ok(Some(open(&self.key, rest, name.as_bytes())?))
+    }
+
+    /// Whether the conversation's directory is still there (retention cleanup may remove it at any time).
+    pub fn exists(&self, meta: &AudioMetadata) -> bool {
+        self.directory(meta).is_ok_and(|dir| dir.join("meta.json").is_file())
+    }
+
+    /// Rewrites the status of a conversation that is still on disk. A directory that disappeared meanwhile
+    /// is not recreated.
+    pub fn update_metadata(&self, meta: &AudioMetadata) -> Result<(), StoreError> {
+        if !self.exists(meta) {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
+        self.write_metadata(meta)
     }
 
     fn validate_file(&self, file: &str) -> Result<(), StoreError> {

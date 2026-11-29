@@ -511,6 +511,20 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - 采集端启动转写进程的时机：有 `closed` 对话且距上次运行 ≥ 10 分钟，或收到新的 voiceprint，或 hub 有未完成的样本请求（同样间隔 ≥ 10 分钟）；同一时刻只跑一个；低优先级（`taskpolicy -b` 或 `setpriority`）。
 - 提炼切片：`mac.audio` 的分组键是 `audio:<source_ref>`，每段对话一个片段。
 
+### 5.7 Windows 转写进程（2026-11-29）
+
+规则同 5.6，参数和纯逻辑从 Mac 的 `AudioWorkerLogic` 逐条移植（`windows/src-tauri/src/transcribe/logic.rs`，共用 `schema/fixtures/speaker-consolidation.json`）。和 Mac 不同的几处：
+
+- 转写进程是 `Tacit.exe audio-worker --data-dir … --device … --hub http://127.0.0.1:<端口>`，不另出可执行文件（安装、更新、签名保持一个文件，sherpa-onnx 的 DLL 已在 Tacit.exe 旁边）。`main` 在启动 Tauri 之前按第一个参数分流。参数只认这三个；`--hub` 只接受本机地址；管理令牌由进程自己从数据目录读。启动时用 `BELOW_NORMAL_PRIORITY_CLASS`、无窗口，标准输出丢弃，标准错误按行写进 `logs/audio-worker.log`（对话 ID、状态、段数、耗时、峰值内存和固定的错误类别，不含文字）。
+- 启动时机见 `transcribe/launcher.rs`：有 `closed` 对话马上启动（转写进程崩溃后 10 分钟内不再因此启动）；新的“我”的声纹马上启动；失败重试、未完成的样本请求、有声纹时仍 `waiting_me` 的对话，距上次运行满 10 分钟才启动；暂停记录、模型没下完、已有一个在跑时都不启动；转写进程以 1 退出或启动失败后 60 秒内不再启动。同一时刻只跑一个。
+- 本机保留期清理和后台下发的删除在转写进程运行期间等待（它读 `closed` 对话），退出后立刻再同步一次并 ack；转写读到一半目录消失（人工删除）不算失败，也不会把目录写回来。服务暂时不可用（连不上或 5xx）时对话保持原状态、不扣重试次数，进程退出，之后再启动；4xx 才算这场对话自己的失败。
+- 说话人缓存 `speakers.json`（窗口位置、声纹、hub 说话人 ID，无文字无音频）放在对话目录里，格式和 `meta.json` 相同（`RAAE1 ‖ nonce ‖ 密文 ‖ tag`，AAD 为文件名）；首次上传前落盘，重跑和样本请求沿用同一套 `S<n>` 编号；版本号 4（Mac 同一套规则版本），规则变了就重建。
+- 音频是 FLAC，没有 AAC 的编码填充，不需要裁掉开头的 2112 个采样。
+- 记录的 `id` 就是对话 ID（同时是 `source_ref`）：响应丢失后重发是重复而不是第二条记录。`context.app` 写第一个会议软件的小写程序名（如 `zoom.exe`）；说话人标签仍是 `我`、`对方`。写入前按外壳的 `redaction.rs` 脱敏，回执按“Mac 待发送记录”一节的规则校验（接受 + 重复 + 拒收等于批大小）。
+- 第一次上传声纹之后，同一次运行再取一次 `/v1/audio/sync` 处理刚排出的试听样本请求，让“这是你的声音吗”出现时就带着可听的样本（Mac 要等下一轮）。
+- 不做 Mac 的旧记录重认（`/v1/audio/lines`）：Windows 没有按旧规则写下的记录。
+- 查看窗口取样本用受限命令 `audio_voice_sample(id)`：只请求 `/v1/audio/samples/<id>`，只放行 `audio/*`，最多 2 MiB，字节以 base64 交给页面；用户回答后 `audio_voice_resolved()` 让同步任务立刻再跑一轮。
+
 ### 2026-11-13 维护契约补充
 
 - 候选活动 `frames.status=candidate`，过期后 `candidate_expired`；模型明确忽略仍为 `ignored`，不改变候选成熟、过期、日记规则。旧库尚在候选列表中的帧按列表恢复状态；早已过期且被旧实现丢失分类依据的 `ignored` 不猜测、不重分类。
