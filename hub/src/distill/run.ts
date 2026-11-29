@@ -16,7 +16,8 @@ import type { LLMRequest, LLMResult } from "../llm/index.ts";
 import { applyTimelineCorrections, DistillStore, timelineCorrectionKey, type Thread, type TimelineCorrections } from "./store.ts";
 import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
-import { DistillRequests, localDayStart, localDateString } from "./requests.ts";
+import { DistillRequests } from "./requests.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
 import { digestPieces, digestFrameSize } from "./digest-input.ts";
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
@@ -80,8 +81,6 @@ export const LIMITS = {
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (ms: number) => { const d = new Date(ms); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const hhmm = (ms: number) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-export const localDate = (ms: number) => toLocalIso(ms).slice(0, 10);
-export const startOfDay = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
 /** 按条件读片段（避免整表读出后在内存里过滤）。 */
 export function loadFrames(store: DistillStore, where: string, ...args: unknown[]): Frame[] {
@@ -93,18 +92,15 @@ interface Candidate { id: string; title: string; frame_ids: string[]; minutes: n
 
 function markFrameReviewDays(store: DistillStore, frames: Frame[], before: number) {
   if (!frames.length) return;
-  const dates = new Set(frames.map(f => localDate(f.t_start_ms)));
+  const dates = new Set(frames.map(f => localDateString(f.t_start_ms)));
   const audio = store.hub.db.prepare(`SELECT DISTINCT r.t_start_ms,r.t_end FROM frame_records fr JOIN records r ON r.id=fr.record_id
     WHERE fr.frame_id IN (SELECT value FROM json_each(?)) AND r.source IN (${sourceList(AUDIO_SOURCES)}) AND r.sensitivity<>'private' AND r.t_end IS NOT NULL`)
     .all(JSON.stringify(frames.map(f => f.id))) as { t_start_ms: number; t_end: string }[];
   for (const record of audio) {
-    const day = new Date(startOfDay(record.t_start_ms));
     // 转写的钟点至多从录音开始向后滚动 24 小时。补整理仍以请求的日期范围为准。
     const last = Math.min(Date.parse(record.t_end), record.t_start_ms + DAY, before - 1);
-    day.setDate(day.getDate() + 1);
-    while (day.getTime() <= last) {
-      dates.add(localDate(day.getTime()));
-      day.setDate(day.getDate() + 1);
+    for (let day = localDayStartAt(record.t_start_ms, 1); day <= last; day = localDayStartAt(day, 1)) {
+      dates.add(localDateString(day));
     }
   }
   for (const date of dates) store.upsertDay({ date, needs_regen: 1 });
@@ -132,22 +128,21 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
     const touched: Frame[] = [];
     if (backfill && !store.getState<boolean>("backfill_done")) {
       const rows = db.db.prepare("SELECT t_start_ms FROM records WHERE t_start_ms<? ORDER BY t_start_ms").all(enabled) as { t_start_ms: number }[];
-      for (const start of new Set(rows.map(r => startOfDay(r.t_start_ms)))) {
-        const end = new Date(start); end.setDate(end.getDate() + 1);
-        const r = store.persistFrames(start - 1, Number.MAX_SAFE_INTEGER, Math.min(end.getTime(), enabled));
+      for (const start of new Set(rows.map(r => localDayStartAt(r.t_start_ms)))) {
+        const end = localDayStartAt(start, 1);
+        const r = store.persistFrames(start - 1, Number.MAX_SAFE_INTEGER, Math.min(end, enabled));
         created += r.frames.length; touched.push(...r.frames);
       }
       store.setState("backfill_done", true);
     }
     // 导入的日期可能远早于增量启用点。按中枢本地日处理，今日未闭合的片段下一轮再看。
-    const imported = db.db.prepare<[string], { date: string }>("SELECT date FROM history_import_days WHERE date<=? ORDER BY date").all(localDate(now));
+    const imported = db.db.prepare<[string], { date: string }>("SELECT date FROM history_import_days WHERE date<=? ORDER BY date").all(localDateString(now));
     const dequeue = db.db.prepare("DELETE FROM history_import_days WHERE date=?");
     const queued: { date: string; start: number; next: number }[] = [];
     for (const { date } of imported) {
-      const start = /^\d{4}-\d{2}-\d{2}$/.test(date) ? localDayStart(date) : null;
+      const start = localDayStart(date);
       if (start === null) { dequeue.run(date); continue; }
-      const next = new Date(start); next.setDate(next.getDate() + 1);
-      queued.push({ date, start, next: next.getTime() });
+      queued.push({ date, start, next: localDayStartAt(start, 1) });
     }
     if (queued.length) {
       // 从最早的导入日一直切到现在，一个窗口处理：跨午夜的录音和实时会话不会在日界被拆开，
@@ -797,12 +792,6 @@ export function nowStep(store: DistillStore, now: number) {
 
 // ---------------- 6. 线程生命周期 ----------------
 
-function localDayBoundary(ms: number): number {
-  const date = new Date(ms);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
 /** 用记录时间索引跳过同一天的其余记录。最后活动所在日不计入等待天数。 */
 function usageDayCutoff(store: DistillStore, now: number, days: number): number | null {
   const latest = store.hub.db.prepare("SELECT MAX(t_start_ms) AS last FROM records WHERE t_start_ms<?");
@@ -810,7 +799,7 @@ function usageDayCutoff(store: DistillStore, now: number, days: number): number 
   for (let day = 0; day < days; day++) {
     const { last } = latest.get(before) as { last: number | null };
     if (last === null) return null;
-    before = localDayBoundary(last);
+    before = localDayStartAt(last);
   }
   return before;
 }
@@ -836,9 +825,8 @@ type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode };
 export async function dayStep(d: Deps, store: DistillStore, date: string, now: number): Promise<DayStepResult> {
   const start = localDayStart(date);
   if (start === null || start > now) return { calls: 0, ok: false, error: "bad_request" };
-  const next = new Date(start);
-  next.setDate(next.getDate() + 1);
-  const end = Math.min(next.getTime(), now + 1), cutoff = toLocalIso(Math.min(next.getTime(), now));
+  const next = localDayStartAt(start, 1);
+  const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
   const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
   const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(d.db, start, end, undefined, lang), material = reviewMaterial(segments);
@@ -862,7 +850,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   if (result?.ok === false) return result.discarded ? failed(calls, true) : failed(calls, false, classifyModelError(result.error));
   const warnings: string[] = [];
   const detail = composeReview(segments, result?.data ?? { highlight: null, items: [] },
-    next.getTime(), cutoff, omittedRecordIds, dependencyRecordIds, activity => warnings.push(activity), lang);
+    next, cutoff, omittedRecordIds, dependencyRecordIds, activity => warnings.push(activity), lang);
   if (!detail) {
     discardedCall(d.db, result?.call_id);
     return failed(calls, false, "schema_mismatch");
@@ -888,7 +876,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
 /** 今天的文本逐段发布。独立保存概述，保证概述失败时段落仍可读。 */
 async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress): Promise<DayStepResult> {
   progress.step = "today";
-  const date = localDate(now), start = startOfDay(now);
+  const date = localDateString(now), start = localDayStartAt(now);
   const { polish, overview } = readTimelineSettings(d.db);
   const lang = readGeneral(d.db).language;
   const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
@@ -1102,7 +1090,7 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
   store.setState("last_round_at", toLocalIso(now));
   if (!out.stopped && opts.slow && opts.days !== "none") {
     progress.step = "day";
-    const today = localDate(now);
+    const today = localDateString(now);
     const days = (d.db.db.prepare("SELECT date FROM days WHERE needs_regen=1 ORDER BY date").all() as { date: string }[])
       .map(r => r.date).filter(date => date < today);
     let calls = 0, done = 0;
@@ -1121,17 +1109,17 @@ export function backfillRange(db: HubDB, from: string, to: string, opts: { enabl
   const start = localDayStart(from), last = localDayStart(to);
   if (start === null || last === null || start > last) throw new Error("日期范围无效");
   const store = new DistillStore(db);
-  const enabled = store.getState<number>("enabled_ms") ?? opts.enabledDefault ?? startOfDay(Date.now());
+  const enabled = store.getState<number>("enabled_ms") ?? opts.enabledDefault ?? localDayStartAt(Date.now());
   store.setState("enabled_ms", enabled);
-  const end = new Date(last); end.setDate(end.getDate() + 1);
-  const stop = Math.min(end.getTime(), enabled);
+  const end = localDayStartAt(last, 1);
+  const stop = Math.min(end, enabled);
   const rows = db.db.prepare("SELECT t_start_ms FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms").all(start, stop) as { t_start_ms: number }[];
-  const days = [...new Set(rows.map(r => startOfDay(r.t_start_ms)))];
+  const days = [...new Set(rows.map(r => localDayStartAt(r.t_start_ms)))];
   let frames = 0;
   opts.onProgress?.(0, days.length);
   days.forEach((day, i) => {
-    const next = new Date(day); next.setDate(next.getDate() + 1);
-    const r = store.persistFrames(Math.max(day, start) - 1, Number.MAX_SAFE_INTEGER, Math.min(next.getTime(), stop));
+    const next = localDayStartAt(day, 1);
+    const r = store.persistFrames(Math.max(day, start) - 1, Number.MAX_SAFE_INTEGER, Math.min(next, stop));
     markFrameReviewDays(store, r.frames, stop);
     frames += r.frames.length;
     opts.onProgress?.(i + 1, days.length);
@@ -1187,7 +1175,7 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
     let error: ModelErrorCode | undefined, requeue = false;
     try {
       // 打开时间线排的当天补整理：排队后常规轮次已经写过今天，就不再重写一遍。
-      const today = localDate(now);
+      const today = localDateString(now);
       if (req.kind === "regen_days" && req.from === today && req.to === today && !requests.regenProgress(req.id)
           && (Date.parse(store.day(today)?.updated_at ?? "") || 0) >= Date.parse(req.created_at)) {
         log(JSON.stringify({ request: req.id, regen_days: { days: 0, calls: 0, skipped: "fresh" } }));
@@ -1196,8 +1184,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
         if (!checkpoint) {
           const start = localDayStart(req.from!), last = localDayStart(req.to!);
           if (start === null || last === null || start > last) throw new Error("日期范围无效");
-          const end = new Date(last); end.setDate(end.getDate() + 1);
-          const rows = d.db.db.prepare("SELECT t_start_ms FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms").all(start, end.getTime()) as { t_start_ms: number }[];
+          const end = localDayStartAt(last, 1);
+          const rows = d.db.db.prepare("SELECT t_start_ms FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms").all(start, end) as { t_start_ms: number }[];
           const dates = [...new Set(rows.map(r => localDateString(r.t_start_ms)))];
           checkpoint = { dates };
           d.db.db.transaction(() => {
@@ -1212,7 +1200,7 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
           const date = dates[i]!;
           try {
             const at = clock();
-            const result = date === localDate(at)
+            const result = date === localDateString(at)
               ? await todayStep(work, store, at, "manual", progress)
               : await dayStep(work, store, date, at);
             calls += result.calls;
@@ -1290,7 +1278,7 @@ export async function runDistill({ db, llm, once, backfill, range, log = console
     return inspected.ok ? null : inspected.error;
   } : undefined;
   const d: Deps = { db, llm, log, checkModelConfig };
-  const enabledDefault = startOfDay(Date.now());
+  const enabledDefault = localDayStartAt(Date.now());
   if (range) log(JSON.stringify(backfillRange(db, range.from, range.to, { enabledDefault })));
   if (once || backfill) { log(JSON.stringify(await distillRound(d, { backfill: backfill && !range, slow: true, days: "all", enabledDefault }))); if (once) return; }
   new DistillRequests(db).recoverInterrupted();

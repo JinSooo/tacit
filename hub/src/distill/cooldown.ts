@@ -2,7 +2,8 @@ import { toLocalIso } from "../../../packages/record/index.ts";
 import { readGeneral } from "../general-settings.ts";
 import { classifyModelError, modelErrorCategory } from "../llm/error-category.ts";
 import type { LLMRequest, LLMResult } from "../llm/types.ts";
-import { modelUsageDayStart, modelUsageRows, usageTokens } from "../model-usage.ts";
+import { localDayStartAt } from "../local-date.ts";
+import { modelUsageRows, usageTokens } from "../model-usage.ts";
 import type { LLM } from "./run.ts";
 import type { DistillStore } from "./store.ts";
 
@@ -15,7 +16,7 @@ type Cooldown = { until: string; kind: CooldownKind };
 
 /** 用量冷却随今天的用量和当前上限现算，与提供商冷却独立。 */
 export function budgetCooldown(now: number, limit: number | null, used: number): Cooldown | null {
-  return limit !== null && used >= limit ? { kind: "budget", until: toLocalIso(modelUsageDayStart(now, 1)) } : null;
+  return limit !== null && used >= limit ? { kind: "budget", until: toLocalIso(localDayStartAt(now, 1)) } : null;
 }
 
 export function providerCooldown(value: unknown, now: number): Cooldown | null {
@@ -28,7 +29,7 @@ export function providerCooldown(value: unknown, now: number): Cooldown | null {
 export function activeCooldown(store: DistillStore, now: number): Cooldown | null {
   const limit = readGeneral(store.hub).daily_token_limit;
   if (limit !== null) {
-    const used = modelUsageRows(store.hub, modelUsageDayStart(now), now).reduce((sum, row) => sum + usageTokens(row), 0);
+    const used = modelUsageRows(store.hub, localDayStartAt(now), now).reduce((sum, row) => sum + usageTokens(row), 0);
     const budget = budgetCooldown(now, limit, used);
     if (budget) return budget;
   }

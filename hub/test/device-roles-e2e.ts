@@ -9,7 +9,7 @@ import { decodePairing, DeviceClient } from "../src/devices/client.ts";
 import { HubDB } from "../src/db.ts";
 import { loadConfig } from "../src/config.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { localDateString } from "../src/distill/requests.ts";
+import { localDateString } from "../src/local-date.ts";
 import { identityFromRaw, suite } from "../src/devices/envelope.ts";
 import type { ProjectionPage } from "../src/devices/projection.ts";
 import { fixture } from "./helpers.ts";

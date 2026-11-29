@@ -4,7 +4,8 @@ import { withModelCooldown } from "../src/distill/cooldown.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import type { LLMRequest } from "../src/llm/types.ts";
-import { modelUsageDayStart, readModelUsage } from "../src/model-usage.ts";
+import { localDayStartAt } from "../src/local-date.ts";
+import { readModelUsage } from "../src/model-usage.ts";
 import { hubStatus } from "../src/status.ts";
 import { setup } from "./helpers.ts";
 
@@ -17,7 +18,7 @@ function writeUsage(at: string, task: string | null, input: number | undefined, 
   store.writeUsage({ at, task, tier: "day", provider: "claude-cli", model: "synthetic-model",
     input_tokens: input, output_tokens: output, ms: 1, ok: 1 });
 }
-const start = (offset: number) => modelUsageDayStart(midday, offset);
+const start = (offset: number) => localDayStartAt(midday, offset);
 const status = (now: number) => hubStatus(ctx.db, { port: 47823, now });
 
 test("最近七个本地自然日按有 token 数据的天数平均，排除连接测试与窗口外的调用", () => {

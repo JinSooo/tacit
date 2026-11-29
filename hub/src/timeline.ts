@@ -1,8 +1,7 @@
 import { projectionWithdrawal } from "./devices/projection-store.ts";
-import { toLocalIso } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
-import { localDayStart, localMonthBounds } from "./distill/requests.ts";
+import { localDateString, localDayStart, localDayStartAt, localMonthBounds } from "./local-date.ts";
 import { isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./distill/day-review.ts";
 import { applyTimelineCorrections, DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
 import { redactString } from "./redact.ts";
@@ -58,14 +57,11 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
   const hasRecordOnDay = hub.db.prepare<[number, number], { found: number }>(
     `SELECT 1 AS found FROM records r WHERE r.t_start_ms >= ? AND r.t_start_ms < ?${filter} LIMIT 1`,
   );
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const prefix = `${month}-`;
-  for (let dayNum = 1; dayNum <= bounds.daysInMonth; dayNum++) {
-    const date = `${prefix}${pad(dayNum)}`;
-    if (active.has(date)) continue;
-    const dayStart = new Date(bounds.year, bounds.month - 1, dayNum).getTime();
-    const dayEnd = new Date(bounds.year, bounds.month - 1, dayNum + 1).getTime();
-    if (hasRecordOnDay.get(dayStart, dayEnd)) active.add(date);
+  for (let dayStart = bounds.start; dayStart < bounds.end;) {
+    const date = localDateString(dayStart);
+    const dayEnd = localDayStartAt(dayStart, 1);
+    if (!active.has(date) && hasRecordOnDay.get(dayStart, dayEnd)) active.add(date);
+    dayStart = dayEnd;
   }
 
   return { month, dates: [...active].sort() };
@@ -116,9 +112,9 @@ export function timelineRecord(hub: HubDB, id: string, visible = (_date: string,
       CASE WHEN original.id IS NULL THEN r.t_end ELSE original.t_end END t_end
     FROM records r LEFT JOIN records original ON r.source='manual.correction' AND r.corrects=original.id WHERE r.id=?`).get(id);
   if (!record) return null;
-  const from = toLocalIso(record.t_start_ms).slice(0,10);
+  const from = localDateString(record.t_start_ms);
   const end = Date.parse(record.t_end ?? "");
-  const to = Number.isFinite(end) ? toLocalIso(Math.max(record.t_start_ms,end)).slice(0,10) : from;
+  const to = Number.isFinite(end) ? localDateString(Math.max(record.t_start_ms,end)) : from;
   const days = hub.db.prepare<[string,string,string], { date: string }>(`
     SELECT DISTINCT d.date
     FROM days d JOIN json_each(d.detail,'$.items') i
