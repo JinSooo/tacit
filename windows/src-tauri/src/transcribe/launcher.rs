@@ -60,7 +60,24 @@ impl WorkerLock {
         else {
             return false;
         };
-        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        match file.try_lock() {
+            Ok(()) => {
+                #[cfg(target_os = "macos")]
+                let _ = file.unlock();
+                false
+            }
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(_)) => false,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for WorkerLock {
+    fn drop(&mut self) {
+        // flock is shared by descriptors inherited across fork, until exec closes them.
+        // Unlock the description explicitly so a parallel spawn cannot delay release.
+        let _ = self._file.unlock();
     }
 }
 
@@ -538,6 +555,19 @@ mod tests {
         assert_eq!(data_dir_from_worker_args(&args), Some(PathBuf::from(r"C:\tmp\d")));
         let other: Vec<String> = ["Tacit.exe", "--autostart"].into_iter().map(str::to_string).collect();
         assert_eq!(data_dir_from_worker_args(&other), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn worker_lock_releases_even_if_another_descriptor_still_refers_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = WorkerLock::try_acquire(dir.path()).unwrap().unwrap();
+        // Like a child between fork and exec, this descriptor shares the locked file description.
+        let inherited = lock._file.try_clone().unwrap();
+        assert!(WorkerLock::is_locked(dir.path()));
+        drop(lock);
+        assert!(WorkerLock::try_acquire(dir.path()).unwrap().is_some());
+        drop(inherited);
     }
 
     /// Subprocess helper for `worker_lock_holds_across_processes_and_releases_on_forced_exit`.
