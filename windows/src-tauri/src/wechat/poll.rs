@@ -1,14 +1,14 @@
-use super::{layout::parse_with_sidebar_hint, OcrLine, RecordBuilder};
+use super::{layout::{parse_with_sidebar_hint, ReadLine}, RecordBuilder};
 use crate::record::Record;
 use chrono::{DateTime, TimeZone};
 use std::time::{Duration, Instant};
 
 pub(super) fn chat_lines<'a>(
-    lines: impl Iterator<Item = OcrLine<'a>>,
+    lines: impl Iterator<Item = ReadLine<'a>>,
     composer_top: i32,
-) -> Vec<OcrLine<'a>> {
+) -> Vec<ReadLine<'a>> {
     lines
-        .filter(|(_, bounds)| bounds.3 <= composer_top)
+        .filter(|(_, bounds, _)| bounds.3 <= composer_top)
         .collect()
 }
 
@@ -36,7 +36,7 @@ impl Poll {
 
     pub(super) fn records<Tz: TimeZone>(
         &mut self,
-        lines: &[OcrLine<'_>],
+        lines: &[ReadLine<'_>],
         frame: (i32, i32, f64),
         composer_left: Option<i32>,
         device: &str,

@@ -185,7 +185,7 @@ impl ChatNameResolver {
             .iter()
             .filter(|message| !message.shown_time.is_empty())
             .map(|message| {
-                let text = normalized(&message.text);
+                let text = normalized(&message.pass1_text);
                 let strong = grapheme_count(&text) >= 4;
                 let content = format!(
                     "{}\0{text}\0{}",

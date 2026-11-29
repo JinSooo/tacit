@@ -1,10 +1,17 @@
 use super::{names, time, ChatView, Message};
-use crate::redaction::{mask_private_key_text, read_has_private_key, PRIVATE_KEY_PLACEHOLDER};
-use crate::screen_text::logic::ScreenRect;
+use crate::redaction::{read_has_private_key, PRIVATE_KEY_PLACEHOLDER};
+use crate::screen_text::{logic::ScreenRect, rec_logic::mask_ocr_versions};
 
 /// The screen OCR text paired with its existing rectangle representation, relative to the OCR
 /// image's top-left corner. Build the bounds from the union of the recognized word rectangles.
 pub type OcrLine<'a> = (&'a str, ScreenRect);
+
+/// First-pass text for layout and message identity, original bounds, and best text for the body.
+pub(super) type ReadLine<'a> = (&'a str, ScreenRect, &'a str);
+
+pub(super) fn with_pass1<'a>(lines: &[OcrLine<'a>]) -> Vec<ReadLine<'a>> {
+    lines.iter().map(|&(text, bounds)| (text, bounds, text)).collect()
+}
 
 // Windows WeChat 4.1.15 logical points, measured at 144 DPI (150%, 1551x1160 window).
 #[cfg(windows)]
@@ -107,10 +114,10 @@ impl Layout {
         })
     }
 
-    fn sidebar_right(&self, lines: &[OcrLine<'_>], column_fallback: bool) -> Option<f64> {
+    fn sidebar_right(&self, lines: &[ReadLine<'_>], column_fallback: bool) -> Option<f64> {
         let times: Vec<f64> = lines
             .iter()
-            .filter_map(|&(text, (_, y, right, _))| {
+            .filter_map(|&(text, (_, y, right, _), _)| {
                 let right = f64::from(right);
                 (right < self.width * SIDEBAR_MAX_WIDTH_RATIO
                     && f64::from(y) > TITLE_MAX_Y * self.scale
@@ -140,7 +147,7 @@ impl Layout {
         // left half and confirm a chat header still appears to its right.
         let left_half: Vec<(f64, f64)> = lines
             .iter()
-            .filter_map(|&(_, (left, y, right, _))| {
+            .filter_map(|&(_, (left, y, right, _), _)| {
                 let right = f64::from(right);
                 (right < self.width * SIDEBAR_MAX_WIDTH_RATIO
                     && f64::from(y) > TITLE_MAX_Y * self.scale)
@@ -168,26 +175,26 @@ impl Layout {
             .filter(|&right| self.title(lines, right).is_some())
     }
 
-    fn title<'a>(&self, lines: &[OcrLine<'a>], sidebar_right: f64) -> Option<OcrLine<'a>> {
+    fn title<'a>(&self, lines: &[ReadLine<'a>], sidebar_right: f64) -> Option<ReadLine<'a>> {
         lines
             .iter()
             .copied()
-            .filter(|&(text, (left, top, right, bottom))| {
+            .filter(|&(text, (left, top, right, bottom), _)| {
                 f64::from(left) > sidebar_right
                     && f64::from(top) < TITLE_MAX_Y * self.scale
                     && f64::from(bottom) - f64::from(top) >= TITLE_MIN_HEIGHT * self.scale
                     && f64::from(right) < self.width - TITLE_RIGHT_INSET * self.scale
                     && !time::looks_like_time(text)
             })
-            .min_by_key(|&(_, (left, _, _, _))| left)
+            .min_by_key(|&(_, (left, _, _, _), _)| left)
     }
 
     fn column(&self, offset: f64, range: (f64, f64)) -> bool {
         (range.0 * self.scale..=range.1 * self.scale).contains(&offset)
     }
 
-    fn classify(&self, body: &[OcrLine<'_>], index: usize, chat_left: f64, center: f64) -> Kind {
-        let (text, (left, top, right, _)) = body[index];
+    fn classify(&self, body: &[ReadLine<'_>], index: usize, chat_left: f64, center: f64) -> Kind {
+        let (text, (left, top, right, _), _) = body[index];
         let (left, right) = (f64::from(left), f64::from(right));
         let offset = left - chat_left;
         if ((left + right) / 2.0 - center).abs() < TIME_CENTER_TOLERANCE * self.scale
@@ -204,7 +211,7 @@ impl Layout {
         } else if self.column(offset, NICKNAME_OFFSET)
             && body
                 .get(index + 1)
-                .is_some_and(|&(_, (next_left, next_top, _, _))| {
+                .is_some_and(|&(_, (next_left, next_top, _, _), _)| {
                     self.column(f64::from(next_left) - chat_left, TEXT_OFFSET)
                         && f64::from(next_top) - f64::from(top) < NICKNAME_TO_TEXT_GAP * self.scale
                 })
@@ -227,17 +234,19 @@ pub fn chat_area_lines<'a>(
     let Some(layout) = Layout::new(width_px, pixels_per_point) else {
         return lines.to_vec();
     };
-    let right = layout.sidebar_right(lines, false).or_else(|| {
+    let lines = with_pass1(lines);
+    let right = layout.sidebar_right(&lines, false).or_else(|| {
         layout
-            .title(lines, 0.0)
-            .map(|(_, (left, _, _, _))| f64::from(left) - TITLE_TO_CHAT_EDGE * layout.scale)
+            .title(&lines, 0.0)
+            .map(|(_, (left, _, _, _), _)| f64::from(left) - TITLE_TO_CHAT_EDGE * layout.scale)
     });
     lines
         .iter()
         .copied()
-        .filter(|&(_, (left, _, _, _))| {
+        .filter(|&(_, (left, _, _, _), _)| {
             right.is_none_or(|right| f64::from(left) > right + CHAT_AREA_INSET * layout.scale)
         })
+        .map(|(text, bounds, _)| (text, bounds))
         .collect()
 }
 
@@ -259,12 +268,11 @@ pub fn parse(
     height_px: i32,
     pixels_per_point: f64,
 ) -> Option<ChatView> {
-    parse_with_sidebar_hint(lines, width_px, height_px, pixels_per_point, None)
+    parse_with_sidebar_hint(&with_pass1(lines), width_px, height_px, pixels_per_point, None)
 }
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(super) fn parse_with_sidebar_hint(
-    lines: &[OcrLine<'_>],
+    lines: &[ReadLine<'_>],
     width_px: i32,
     height_px: i32,
     pixels_per_point: f64,
@@ -276,15 +284,15 @@ pub(super) fn parse_with_sidebar_hint(
     }
     let masked;
     let masked_lines;
-    let lines = if read_has_private_key(lines.iter().map(|&(text, _)| text)) {
+    let lines = if read_has_private_key(lines.iter().flat_map(|&(pass1, _, text)| [pass1, text])) {
         masked = lines
             .iter()
-            .map(|&(text, _)| mask_private_key_text(text))
+            .map(|&(pass1, _, text)| mask_ocr_versions(pass1, text))
             .collect::<Vec<_>>();
         masked_lines = lines
             .iter()
             .zip(&masked)
-            .map(|(&(_, bounds), text)| (text.as_str(), bounds))
+            .map(|(&(_, bounds, _), (pass1, text))| (pass1.as_str(), bounds, text.as_str()))
             .collect::<Vec<_>>();
         &masked_lines
     } else {
@@ -302,12 +310,12 @@ pub(super) fn parse_with_sidebar_hint(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
-    let (title, (left, _, _, title_bottom)) = layout.title(lines, sidebar.unwrap_or(0.0))?;
+    let (title, (left, _, _, title_bottom), _) = layout.title(lines, sidebar.unwrap_or(0.0))?;
     let (chat, is_group) = names::chat_title(title)?;
     let key = names::key(&chat);
     if names::grapheme_count(&key) == 1
         && !sidebar.is_some_and(|right| {
-            lines.iter().any(|&(text, (_, top, end, _))| {
+            lines.iter().any(|&(text, (_, top, end, _), _)| {
                 f64::from(end) <= right + SIDEBAR_TIME_RIGHT_TOLERANCE * scale
                     && f64::from(top) > TITLE_MAX_Y * scale
                     && names::key(text) == key
@@ -321,16 +329,16 @@ pub(super) fn parse_with_sidebar_hint(
     let center = (left - TITLE_TO_CHAT_EDGE * scale + layout.width) / 2.0;
     let send_row = lines
         .iter()
-        .filter(|&&(_, (x, y, _, _))| {
+        .filter(|&&(_, (x, y, _, _), _)| {
             f64::from(x) > layout.width - SEND_ROW_RIGHT_INSET * scale
                 && f64::from(y) > f64::from(height_px) * SEND_ROW_MIN_Y_RATIO
         })
-        .map(|&(_, (_, y, _, _))| y)
+        .map(|&(_, (_, y, _, _), _)| y)
         .min();
     let mut body: Vec<_> = lines
         .iter()
         .copied()
-        .filter(|&(_, (x, y, _, bottom))| {
+        .filter(|&(_, (x, y, _, bottom), _)| {
             let top = f64::from(y);
             top > f64::from(title_bottom) + TITLE_TO_BODY_GAP * scale
                 && f64::from(bottom) - top >= MIN_TEXT_HEIGHT * scale
@@ -341,14 +349,15 @@ pub(super) fn parse_with_sidebar_hint(
                 && send_row.is_none_or(|row| top < f64::from(row) - SEND_ROW_BODY_GAP * scale)
         })
         .collect();
-    body.sort_by_key(|&(_, (_, y, _, _))| y);
+    body.sort_by_key(|&(_, (_, y, _, _), _)| y);
 
     let mut messages = Vec::new();
     let mut shown_time = String::new();
     let mut nickname = None;
     let mut current: Option<(Message, i32, i32, Kind)> = None;
-    for (index, &(text, (x, y, _, _))) in body.iter().enumerate() {
+    for (index, &(pass1, (x, y, _, _), text)) in body.iter().enumerate() {
         let text = text.trim_matches(names::foundation_horizontal_whitespace);
+        let pass1 = pass1.trim_matches(names::foundation_horizontal_whitespace);
         let kind = layout.classify(&body, index, left, center);
         if let Some((message, last_y, last_left, column)) = current.as_mut() {
             let close_vertically = f64::from(y) - f64::from(*last_y) <= BUBBLE_LINE_GAP * scale;
@@ -359,12 +368,8 @@ pub(super) fn parse_with_sidebar_hint(
                 && (f64::from(x) - f64::from(*last_left)).abs()
                     <= OWN_CONTINUATION_LEFT_TOLERANCE * scale;
             if close_vertically && (*column == kind || own_continuation) {
-                if text != PRIVATE_KEY_PLACEHOLDER
-                    || message.text.rsplit('\n').next() != Some(PRIVATE_KEY_PLACEHOLDER)
-                {
-                    message.text.push('\n');
-                    message.text.push_str(text);
-                }
+                append_message_line(&mut message.text, text);
+                append_message_line(&mut message.pass1_text, pass1);
                 *last_y = y;
                 continue;
             }
@@ -374,10 +379,10 @@ pub(super) fn parse_with_sidebar_hint(
         }
         match kind {
             Kind::Time => {
-                shown_time = time::clean(text);
+                shown_time = time::clean(pass1);
                 nickname = None;
             }
-            Kind::Nickname => nickname = Some(text),
+            Kind::Nickname => nickname = Some(pass1),
             Kind::Other | Kind::Mine => {
                 let sender = match kind {
                     Kind::Mine => None,
@@ -389,6 +394,7 @@ pub(super) fn parse_with_sidebar_hint(
                         sender: sender.map(str::to_owned),
                         from_me: kind == Kind::Mine,
                         text: text.to_owned(),
+                        pass1_text: pass1.to_owned(),
                         shown_time: shown_time.clone(),
                     },
                     y,
@@ -412,6 +418,13 @@ pub(super) fn parse_with_sidebar_hint(
         is_group,
         messages,
     })
+}
+
+fn append_message_line(message: &mut String, line: &str) {
+    if line != PRIVATE_KEY_PLACEHOLDER || message.rsplit('\n').next() != Some(PRIVATE_KEY_PLACEHOLDER) {
+        message.push('\n');
+        message.push_str(line);
+    }
 }
 
 fn has_message_text(text: &str) -> bool {
