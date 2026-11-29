@@ -1,0 +1,463 @@
+use super::{names, time, *};
+use chrono::{DateTime, FixedOffset, TimeZone};
+use serde_json::json;
+
+// Mac fixtures use 1053 × 770 logical points. At 100% DPI these are also OCR pixels.
+const W: i32 = 1053;
+const H: i32 = 770;
+
+fn line(text: &str, left: i32, right: i32, top: i32, height: i32) -> OcrLine<'_> {
+    (text, (left, top, right, top + height))
+}
+
+fn sidebar() -> Vec<OcrLine<'static>> {
+    vec![
+        line("Search", 98, 139, 23, 11),
+        line("合成会话甲", 118, 202, 69, 15),
+        line("12:38", 251, 279, 70, 10),
+        line("交开投合成预览", 118, 272, 89, 15),
+        line("合成会话乙", 117, 172, 133, 15),
+        line("12:18", 249, 279, 135, 11),
+        line("合成会话丙", 118, 196, 219, 15),
+        line("Yesterday 19:22", 202, 279, 265, 11),
+        line("合成会话丁", 118, 176, 349, 15),
+        line("11/03", 249, 279, 395, 11),
+    ]
+}
+
+fn message(sender: Option<&str>, text: &str, shown_time: &str) -> Message {
+    Message {
+        sender: sender.map(str::to_owned),
+        from_me: sender.is_none(),
+        text: text.to_owned(),
+        shown_time: shown_time.to_owned(),
+    }
+}
+
+#[test]
+fn group_chat_splits_messages_and_skips_sidebar_quote_draft_and_image_text() {
+    let mut lines = sidebar();
+    lines.extend([
+        line("合成项目群（19）", 304, 502, 19, 18),
+        line("合成甲", 360, 409, 52, 14),
+        line("上面这条在第一个时间分隔之前", 370, 523, 78, 15),
+        line("17:00", 652, 686, 210, 14),
+        line("合成乙", 358, 384, 246, 14),
+        line("第一行", 370, 473, 277, 15),
+        line("第二行", 370, 470, 296, 15),
+        line("合成甲", 357, 395, 404, 16),
+        line("工具栏收起后和菜单栏融合", 370, 450, 435, 15),
+        line("合成乙：被引用的内容", 361, 537, 466, 20),
+        line("我发的消息", 880, 966, 493, 17),
+        line("图里的小字", 753, 923, 520, 8),
+        line("输入框草稿", 306, 504, 592, 18),
+        line("Send", 987, 1018, 731, 13),
+    ]);
+    let view = parse(&lines, W, H, 1.0).unwrap();
+    assert_eq!(view.chat, "合成项目群");
+    assert!(view.is_group);
+    assert_eq!(
+        view.messages,
+        [
+            message(Some("合成乙"), "第一行\n第二行", "17:00"),
+            message(Some("合成甲"), "工具栏收起后和菜单栏融合", "17:00"),
+            message(None, "我发的消息", "17:00"),
+        ]
+    );
+    let area = chat_area_lines(&lines, W, 1.0);
+    assert!(!area.iter().any(|(text, _)| text.contains("交开投")));
+    assert!(area
+        .iter()
+        .any(|&(text, _)| text == "工具栏收起后和菜单栏融合"));
+}
+
+#[test]
+fn direct_chat_uses_chat_name_and_wide_window_keeps_offsets() {
+    let lines = [
+        line("合成同事", 305, 363, 18, 18),
+        line("Yesterday 15:33", 957, 1060, 115, 15),
+        line("对方说的话", 372, 618, 241, 20),
+        line("我回的很长一段话", 1027, 1640, 339, 18),
+    ];
+    let view = parse(&lines, 1728, 1084, 1.0).unwrap();
+    assert_eq!(view.chat, "合成同事");
+    assert!(!view.is_group);
+    assert_eq!(
+        view.messages,
+        [
+            message(Some("合成同事"), "对方说的话", "Yesterday 15:33"),
+            message(None, "我回的很长一段话", "Yesterday 15:33"),
+        ]
+    );
+}
+
+#[test]
+fn not_a_chat_view_and_fingerprint_stability() {
+    assert_eq!(parse(&sidebar(), W, H, 1.0), None);
+    let received = message(Some("合成乙"), "好的", "17:00");
+    let mine = message(None, "好的", "17:00");
+    assert_eq!(fingerprint("群", &received), fingerprint("群", &received));
+    assert_ne!(
+        fingerprint("群", &received),
+        fingerprint("别的群", &received)
+    );
+    assert_ne!(fingerprint("群", &received), fingerprint("群", &mine));
+}
+
+fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<FixedOffset> {
+    FixedOffset::east_opt(8 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .unwrap()
+}
+
+#[test]
+fn shown_time_resolves_to_dates() {
+    let now = at(2026, 11, 10, 16, 0); // Tuesday
+    let november = |day, hour, minute| at(2026, 11, day, hour, minute);
+    for (shown, expected) in [
+        ("15:33", Some(november(10, 15, 33))),
+        ("昨天 15:33", Some(november(9, 15, 33))),
+        ("Yesterday 12:17", Some(november(9, 12, 17))),
+        ("星期日 10:00", Some(november(8, 10, 0))),
+        ("11/03 09:57", Some(november(3, 9, 57))),
+        ("2025/12/31 23:00", Some(at(2025, 12, 31, 23, 0))),
+        ("17:30", None),
+        ("11/03", None),
+    ] {
+        assert_eq!(time::resolve(shown, &now), expected, "{shown}");
+    }
+}
+
+#[test]
+fn ocr_jitter_is_treated_as_the_same_message() {
+    let a = message(
+        Some("合成乙"),
+        "合成的一段长消息，内容大约一百字。第二行 v3.6.beta",
+        "11:11",
+    );
+    let b = message(
+        Some("合成乙"),
+        "合成的一段长消息，内容大约一百字第二行 v3.6.beta",
+        "11:11",
+    );
+    assert_eq!(fingerprint("群", &a), fingerprint("群", &b));
+    let long = "合成文字".repeat(25);
+    assert!(names::same_text(&format!("{long}字"), &format!("{long}子")));
+    assert!(names::same_text(&long, &format!("{long}多")));
+    assert!(!names::same_text("好的", "不行"));
+    assert!(!names::same_text(&long, &"别的内容".repeat(25)));
+}
+
+#[test]
+fn chat_name_normalization_and_comparison() {
+    for (raw, expected) in [
+        (" C 合成小甲 \n", "C合成小甲"),
+        ("C 合成小乙", "C合成小乙"),
+        ("合 成 工程 样例", "合成工程样例"),
+        ("群 123 A", "群123 A"),
+        (" File   Transfer ", "File Transfer"),
+        ("C合成小甲", "C合成小甲"),
+    ] {
+        assert_eq!(names::normalize(raw), expected);
+    }
+    assert_eq!(names::key("C 合成小甲"), names::key("C合成小甲"));
+    assert_eq!(names::key("File Transfer"), names::key("FileTransfer"));
+}
+
+#[test]
+fn rejects_noise_without_falling_back_to_another_title() {
+    for name in [
+        "←品",
+        "←→品",
+        "●••",
+        "●",
+        "→群",
+        "‹群",
+        "›群",
+        "<群",
+        ">群",
+        "",
+        "  ",
+    ] {
+        assert!(!names::is_valid(name));
+        let lines = [
+            line(name, 304, 400, 19, 18),
+            line("合成会话", 500, 600, 19, 18),
+            line("正文", 370, 470, 100, 15),
+        ];
+        assert_eq!(parse(&lines, W, H, 1.0), None);
+    }
+    let chat_lines = |name| {
+        [
+            line(name, 304, 500, 19, 18),
+            line("正文", 370, 470, 100, 15),
+        ]
+    };
+    for name in ["File Transfer", "合成工程样例", "C合成小甲"] {
+        assert!(names::is_valid(name));
+        let view = parse(&chat_lines(name), W, H, 1.0).unwrap();
+        assert_eq!(view.chat, name);
+        assert_eq!(view.messages.len(), 1);
+    }
+    for name in ["図", "群"] {
+        assert!(names::is_valid(name));
+        assert_eq!(parse(&chat_lines(name), W, H, 1.0), None);
+        let mut listed = sidebar();
+        listed.extend(chat_lines(name));
+        assert_eq!(parse(&listed, W, H, 1.0), None);
+        listed.extend([
+            line(name, 118, 140, 433, 15),
+            line("12:01", 251, 279, 434, 10),
+        ]);
+        assert_eq!(parse(&listed, W, H, 1.0).unwrap().chat, name);
+    }
+    let view = parse(&[line("C 合成小甲（19）", 304, 600, 19, 18)], W, H, 1.0).unwrap();
+    assert_eq!(view.chat, "C合成小甲");
+    assert!(view.is_group);
+}
+
+#[test]
+fn file_previews_are_not_chats() {
+    for name in [
+        "2026111116361055124.pdf",
+        "合成小甲-简历-定稿V2-20261026（1）.pdf",
+        "报告.PDF",
+        "表格.xlsx",
+        "归档.ZIP",
+        "照片.JPEG",
+        "视频.MOV",
+        "文档.docx",
+        "演示.pptx",
+        "说明.txt",
+        "归档.rar",
+        "照片.png",
+        "照片.jpg",
+        "视频.mp4",
+        "旧文档.doc",
+        "旧表格.xls",
+        "旧演示.ppt",
+    ] {
+        assert!(names::is_file_preview(name), "{name}");
+        assert!(!names::is_valid(name), "{name}");
+        let lines = [
+            line(name, 304, 800, 19, 18),
+            line("文件内容", 370, 470, 100, 15),
+        ];
+        assert_eq!(parse(&lines, W, H, 1.0), None, "{name}");
+    }
+    for name in [
+        "File Transfer",
+        "合成工程样例",
+        "C合成小甲",
+        "pdf讨论群",
+        "文档.pdf讨论",
+    ] {
+        assert!(!names::is_file_preview(name), "{name}");
+    }
+}
+
+#[test]
+fn reads_main_window_and_skips_viewers() {
+    for title in ["Weixin", "微信", " WeChat "] {
+        assert_eq!(window_rank(title), Some(0), "{title}");
+    }
+    for title in [
+        "Photos and Videos",
+        "图片和视频",
+        "图片与视频",
+        "图片",
+        "视频",
+        "报告.pdf",
+    ] {
+        assert_eq!(window_rank(title), None, "{title}");
+    }
+    assert_eq!(window_rank("合成会话甲"), Some(1));
+    let windows = ["照片.png", "合成会话甲", "Weixin"];
+    let selected = |candidates: &[&'static str]| {
+        candidates
+            .iter()
+            .copied()
+            .filter_map(|title| Some((window_rank(title)?, title)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, title)| title)
+    };
+    assert_eq!(selected(&windows), Some("Weixin"));
+    assert_eq!(selected(&windows[..2]), Some("合成会话甲"));
+}
+
+fn direct_view(chat: &str, texts: &[&str], shown_time: &str) -> ChatView {
+    ChatView {
+        chat: chat.to_owned(),
+        is_group: false,
+        messages: texts
+            .iter()
+            .map(|text| message(Some(chat), text, shown_time))
+            .collect(),
+    }
+}
+
+#[test]
+fn misread_chat_names_sharing_a_message_become_one_chat() {
+    let mut names = names::ChatNameResolver::default();
+    let first = names.resolve(&direct_view(
+        "C合成文科",
+        &["展板明天上午送到", "好的"],
+        "17:00",
+    ));
+    assert_eq!(first.0, "C合成文科");
+    let misread = names.resolve(&direct_view(
+        "C合戊文科",
+        &["展板明天上午送到", "好的"],
+        "17:00",
+    ));
+    assert_eq!(misread, first);
+    names.resolve(&direct_view("C合成文科", &["展板明天上午送到"], "17:00"));
+    assert_eq!(
+        names.resolve(&direct_view("C合戊文料", &["展板明天上午送到"], "17:00")),
+        first
+    );
+    for _ in 0..5 {
+        names.resolve(&direct_view("C合戊文科", &["展板明天上午送到"], "17:00"));
+    }
+    assert_eq!(
+        names.resolve(&direct_view("C合成文科", &["展板明天上午送到"], "17:00")),
+        ("C合戊文科".to_owned(), first.1)
+    );
+}
+
+#[test]
+fn different_chats_are_not_merged_on_names_or_short_messages_alone() {
+    let mut names = names::ChatNameResolver::default();
+    let a = names.resolve(&direct_view("合成张伟群", &["收到"], "17:00"));
+    let b = names.resolve(&direct_view("合成张玮群", &["收到"], "17:00"));
+    assert_ne!(a.1, b.1);
+    let c = names.resolve(&direct_view("合成项目甲", &["展板明天上午送到"], "17:00"));
+    let d = names.resolve(&direct_view("另一个讨论组", &["展板明天上午送到"], "17:00"));
+    assert_ne!(c.1, d.1);
+    assert!(!names::near("図", "国"));
+    assert!(!names::near("合成项目1群", "合成项目10群"));
+    let e = names.resolve(&direct_view("合成甲组", &["展板明天上午送到"], ""));
+    let f = names.resolve(&direct_view("合成乙组", &["展板明天上午送到"], ""));
+    assert_ne!(e.1, f.1);
+    assert!(names::near("AlTeam", "AITeam"));
+    assert!(names::near(
+        "定制开发—桥梁健康检测系统",
+        "定制开发一桥梁健康检测系统"
+    ));
+}
+
+#[test]
+fn fingerprint_matches_swift_byte_for_byte() {
+    // Generated by the original Swift implementation. The first two are the Mac test inputs.
+    assert_eq!(
+        fingerprint("群", &message(Some("合成乙"), "好的", "17:00")),
+        "fp:1860cf24c211a33a4fd78407"
+    );
+    assert_eq!(
+        fingerprint("群", &message(None, "好的", "17:00")),
+        "fp:9ccc369922fb3b690c8fe1e1"
+    );
+    let unicode = message(Some("合成甲"), "e\u{301} Ⅳ! 次", "昨天 15:33");
+    assert_eq!(
+        fingerprint("C 合成\u{200b}组", &unicode),
+        "fp:e17b45c6a10c10651728f9a3"
+    );
+}
+
+#[test]
+fn top_left_ocr_pixels_scale_with_the_image_for_dpi_and_resize() {
+    let lines = [
+        line("合成同事", 304, 500, 18, 18),
+        line("17:00", 650, 680, 100, 14),
+        line("合成正文", 370, 470, 160, 16),
+        line("发出消息", 880, 966, 230, 16),
+        line("［图片］", 370, 470, 340, 16),
+        line("[语音]", 880, 966, 420, 16),
+        line("底部草稿", 370, 470, 725, 16),
+        line("发送", 987, 1018, 731, 13),
+    ];
+    let view = parse(&lines, W, H, 1.0).unwrap();
+    assert_eq!(
+        view.messages,
+        [
+            message(Some("合成同事"), "合成正文", "17:00"),
+            message(None, "发出消息", "17:00")
+        ]
+    );
+    for scale in [0.5_f64, 1.25, 2.0] {
+        let px = |point| (f64::from(point) * scale).round() as i32;
+        let scaled: Vec<_> = lines
+            .iter()
+            .map(|&(text, (left, y, right, bottom))| {
+                (text, (px(left), px(y), px(right), px(bottom)))
+            })
+            .collect();
+        assert_eq!(parse(&scaled, px(W), px(H), scale), Some(view.clone()));
+    }
+}
+
+#[test]
+fn records_follow_windows_contract_and_redact_secrets() {
+    let now = at(2026, 11, 10, 18, 0);
+    let mut builder = RecordBuilder::default();
+    let records = builder.records(
+        ChatView {
+            chat: "合成项目群".into(),
+            is_group: true,
+            messages: vec![
+                message(None, "我发的消息", "17:00"),
+                message(Some("合成甲"), "密码: Abc123!xyz", "11/03"),
+            ],
+        },
+        "win-abcdefgh",
+        &now,
+    );
+    assert_eq!(records.len(), 2);
+    let mine = serde_json::to_value(&records[0]).unwrap();
+    assert_eq!(mine["schema"], 1);
+    assert_eq!(mine["source"], "windows.wechat");
+    assert_eq!(mine["kind"], "event");
+    assert_eq!(mine["device"], "win-abcdefgh");
+    assert_eq!(mine["title"], "微信 · 合成项目群 · 我");
+    assert_eq!(mine["body"], "我发的消息");
+    assert_eq!(mine["capture"], json!({"method": "ocr", "confidence": 0.7}));
+    assert_eq!(
+        mine["context"],
+        json!({"app": "com.tencent.xinWeChat", "chat": "合成项目群", "extra":
+            {"sender": "我", "from_me": 1, "group": 1, "shown_time": "17:00"}})
+    );
+    assert_eq!(
+        records[0].source_ref.as_deref(),
+        Some(fingerprint("合成项目群", &message(None, "我发的消息", "17:00")).as_str())
+    );
+    let start =
+        |record: &crate::record::Record| DateTime::parse_from_rfc3339(&record.t_start).unwrap();
+    assert_eq!(start(&records[0]), at(2026, 11, 10, 17, 0));
+    assert_eq!(start(&records[1]), now);
+    assert_eq!(records[1].sensitivity, "redacted");
+    assert_eq!(records[1].redactions, Some(1));
+    assert_eq!(records[1].body, "密码: [已脱敏:密码]");
+    let other = serde_json::to_value(&records[1]).unwrap();
+    assert_eq!(
+        other["context"]["extra"],
+        json!({"sender": "合成甲", "from_me": 0, "group": 1, "shown_time": "11/03"})
+    );
+}
+
+#[test]
+fn locally_deduplicates_when_canonical_direct_chat_spelling_changes() {
+    let now = at(2026, 11, 10, 18, 0);
+    let mut builder = RecordBuilder::default();
+    let first = direct_view("C合成文科", &["展板明天上午送到"], "17:00");
+    assert_eq!(builder.records(first, "win-abcdefgh", &now).len(), 1);
+    let misread = direct_view("C合戊文科", &["展板明天上午送到"], "17:00");
+    for _ in 0..3 {
+        assert!(builder
+            .records(misread.clone(), "win-abcdefgh", &now)
+            .is_empty());
+    }
+    let incoming = direct_view("C合成文科", &["资料明天也送到"], "17:00");
+    let records = builder.records(incoming, "win-abcdefgh", &now);
+    assert_eq!(records[0].title, "微信 · C合戊文科 · C合戊文科");
+}

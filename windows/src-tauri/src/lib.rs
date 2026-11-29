@@ -17,6 +17,7 @@ pub mod segmenter;
 pub mod transcribe;
 pub mod uploader;
 mod updater;
+pub mod wechat;
 mod window;
 
 use crate::audio::{AudioService, AudioSnapshot};
