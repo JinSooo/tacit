@@ -23,7 +23,8 @@ public struct Observation {
 }
 
 /// 把连续的观察合并成活动片段（mac.screen 时段记录）。
-/// 规则：换应用/窗口/URL、空闲超过 idleLimit、时长达到 maxSpan、正文超过 maxBody 时结束当前段。
+/// 规则：换应用/窗口/URL、空闲超过 idleLimit、时长达到 maxSpan、缓冲正文超过 maxBody 的 4 倍时结束当前段。
+/// 段结束时先脱敏，再按 maxBody 切成记录。
 /// 切走后先把原段留住：切去的窗口不足 minSpan 就回来，算原段继续（插段本来就不写）；切去的窗口满 minSpan 才写出原段。
 /// 否则短暂瞄一眼别的窗口会把同一个窗口拆成两条记录（2026-11-17 一天 105 对，2026-11-18 决定）。
 public final class Segmenter {
@@ -37,6 +38,7 @@ public final class Segmenter {
   }
 
   struct Current {
+    var id = UUID()
     var key: String
     var start: Date
     var last: Date
@@ -47,8 +49,25 @@ public final class Segmenter {
     var lines: [String] = []
     var seen: Set<String> = []
     var editable: [[Int]: [String]] = [:]
-    var chars = 0
+    var bufferedChars = 0
     var methods: Set<String> = []
+
+    mutating func append(lines newLines: [String], editable newDrafts: [[Int]: [String]], method: String) {
+      for line in newLines where RecordRedaction.isPrivateKeyDelimiter(line) || seen.insert(line).inserted {
+        self.lines.append(line)
+        bufferedChars += line.unicodeScalars.count + 1
+        methods.insert(method)
+      }
+      for (position, lines) in newDrafts {
+        if let previous = editable.removeValue(forKey: position) {
+          bufferedChars -= previous.reduce(0) { $0 + $1.unicodeScalars.count + 1 }
+        }
+        if !lines.isEmpty {
+          editable[position] = lines
+          bufferedChars += lines.reduce(0) { $0 + $1.unicodeScalars.count + 1 }
+        }
+      }
+    }
   }
 
   public let device: String
@@ -62,6 +81,7 @@ public final class Segmenter {
   }
 
   public var currentKey: String? { current?.key }
+  public var currentID: UUID? { current?.id }
 
   public func observe(_ observation: Observation) -> [Record] {
     var o = observation
@@ -88,19 +108,15 @@ public final class Segmenter {
     }
     if current == nil { current = begin(o) }
     current!.last = o.time
-    out += append(o.lines, method: o.method, from: o)
-    for (position, lines) in o.editable {
-      current!.editable[position] = lines.isEmpty ? nil : lines
-    }
+    out += append(lines: o.lines, editable: o.editable, method: o.method)
     return out
   }
 
-  /// OCR 是异步的：结果回来时如果已经换了窗口，就丢弃，避免把旧窗口的文字记到新段里。
-  public func appendIfCurrent(key: String, lines: [String], method: String, time: Date) -> [Record] {
-    guard let c = current, c.key == key, ScreenTextPolicy.keepsText(bundleID: c.bundleID) else { return [] }
-    let o = Observation(time: time, bundleID: c.bundleID, appName: c.appName, window: c.window,
-                        url: c.url, lines: lines, method: method)
-    return append(lines, method: method, from: o)
+  /// OCR 是异步的，结果只能写入发起识字的那一段。
+  public func appendIfCurrent(key: String, segmentID: UUID, lines: [String], method: String) -> [Record] {
+    guard let c = current, c.key == key, c.id == segmentID,
+          ScreenTextPolicy.keepsText(bundleID: c.bundleID) else { return [] }
+    return append(lines: lines, editable: [:], method: method)
   }
 
   /// 空闲、锁屏、暂停、退出时调用。
@@ -115,25 +131,14 @@ public final class Segmenter {
             window: o.window, url: o.url)
   }
 
-  func append(_ lines: [String], method: String, from o: Observation) -> [Record] {
-    var out: [Record] = []
-    var added = false
-    for line in lines where !current!.seen.contains(line) {
-      if current!.chars + line.count + 1 > config.maxBody && !current!.lines.isEmpty {
-        // 正文容量切片时继续等待编辑完成，避免在上一片写出旧稿。
-        let editable = current!.editable
-        current!.editable.removeAll()
-        out += close()
-        current = begin(o)
-        current!.editable = editable
-      }
-      current!.seen.insert(line)
-      current!.lines.append(line)
-      current!.chars += line.count + 1
-      added = true
-    }
-    if added { current!.methods.insert(method) }
-    return out
+  private func append(lines: [String], editable: [[Int]: [String]], method: String) -> [Record] {
+    current?.append(lines: lines, editable: editable, method: method)
+    // 正文末尾没有换行。保留这一整次读取，结束后再脱敏。
+    let cap = min(max(1, config.maxBody), Int.max / 4) * 4
+    guard let c = current, c.bufferedChars - 1 > cap else { return [] }
+    current = Current(key: c.key, start: c.last, last: c.last, bundleID: c.bundleID,
+                      appName: c.appName, window: c.window, url: c.url)
+    return emit(c)
   }
 
   func close(switching: Bool = false) -> [Record] {
@@ -145,31 +150,46 @@ public final class Segmenter {
   func emit(_ c: Current, switching: Bool = false) -> [Record] {
     let duration = c.last.timeIntervalSince(c.start)
     if duration < config.minSpan && (switching || (c.lines.isEmpty && c.editable.isEmpty)) { return [] }
-    var bodies: [String] = []
-    var lines = c.lines, seen = c.seen, chars = c.chars
+    var lines = c.lines, seen = c.seen
     for position in c.editable.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
-      for line in c.editable[position] ?? [] where seen.insert(line).inserted {
-        if chars + line.count + 1 > config.maxBody && !lines.isEmpty {
-          bodies.append(lines.joined(separator: "\n"))
-          lines.removeAll(keepingCapacity: true)
-          chars = 0
-        }
+      for line in c.editable[position] ?? [] where RecordRedaction.isPrivateKeyDelimiter(line) || seen.insert(line).inserted {
         lines.append(line)
-        chars += line.count + 1
       }
     }
-    bodies.append(lines.joined(separator: "\n"))
+    let (body, replacements) = RecordRedaction.screenBody(lines.joined(separator: "\n"))
     // 只要有 OCR 参与就标 ocr：这段文字可能有识别错误，下游要知道。
     let usedOCR = c.methods.contains("ocr")
     let windowName = c.window.isEmpty ? "无标题" : c.window
-    return bodies.map { body in
-      Record(
+
+    let scalars = body.unicodeScalars
+    var start = scalars.startIndex, remaining = replacements[...]
+    var records: [Record] = []
+    repeat {
+      var end = scalars.index(start, offsetBy: max(1, config.maxBody), limitedBy: scalars.endIndex) ?? scalars.endIndex
+      if end < scalars.endIndex, scalars[end] != "\n",
+         let newline = scalars[start..<end].lastIndex(of: "\n"), newline > start {
+        end = newline
+      }
+      var redactions = 0
+      while let replacement = remaining.first, replacement.lowerBound < end {
+        if end < replacement.upperBound {
+          if replacement.lowerBound > start { end = replacement.lowerBound; break }
+          end = replacement.upperBound
+        }
+        redactions += 1
+        remaining.removeFirst()
+      }
+      var record = Record(
         device: device, source: "mac.screen", kind: "span", start: c.start, end: c.last,
         context: RecordContext(app: c.bundleID, window: c.window.isEmpty ? nil : c.window, url: c.url),
         // 时长由起止时间表达，网页单独显示，不重复写进标题。
-        title: "\(c.appName) · \(windowName)", body: body,
+        title: "\(c.appName) · \(windowName)", body: String(body[start..<end]),
         capture: Capture(method: usedOCR ? "ocr" : "ax", confidence: usedOCR ? 0.7 : nil)
       )
-    }
+      if redactions > 0 { record.redactions = redactions; record.sensitivity = "redacted" }
+      records.append(record)
+      start = end < scalars.endIndex && scalars[end] == "\n" ? scalars.index(after: end) : end
+    } while start < scalars.endIndex
+    return records
   }
 }

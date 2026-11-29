@@ -601,7 +601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
       // 辅助功能几乎读不到正文时用 OCR 兜底，节奏见 OCRSchedule：画面文字没变就逐步放慢。
       let key = o.key
-      if ocrOn, keepText, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
+      if ocrOn, keepText, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
         ocrSchedule.started(key, now: now)
         ocr.recognizeLines(pid: pid, frame: snap?.frame) { [self] found, size, ms in
           let lines = found.filter { line in
@@ -615,7 +615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stats["ocrMsMax"] = max(stats["ocrMsMax"] ?? 0, ms)
             stats["ocrLines", default: 0] += lines.count
             ocrSchedule.finished(key, lines: lines)
-            emit(segmenter.appendIfCurrent(key: key, lines: lines, method: "ocr", time: Date()))
+            emit(segmenter.appendIfCurrent(key: key, segmentID: segmentID, lines: lines, method: "ocr"))
           }
         }
       }
