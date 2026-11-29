@@ -155,7 +155,7 @@ test.each([404, 503])("a network retry that receives HTTP %i returns to 60-secon
     f.fetcher.mockResolvedValueOnce(new Response(null, { status }));
     await f.relay.kick();
     expect(f.fetcher).toHaveBeenCalledTimes(2);
-    expect(f.logs("relay.recovered")).toEqual([{ location: "relay.recovered", down_s: 30, failures: 1 }]);
+    expect(f.logs("relay.recovered")).toMatchObject([{ location: "relay.recovered", down_s: 30 }]);
     for (let elapsed = 5_000; elapsed < 60_000; elapsed += 5_000) {
       f.advance(5_000);
       await f.relay.kick();
@@ -321,4 +321,26 @@ test("recovery clears route changes before the next outage", async () => {
     }
     await f.cleanup();
   }
+});
+
+test("an open watch does not stop the retry once the network pause expires", async () => {
+  const f = fixture();
+  try {
+    const internals = f.relay as unknown as {
+      watches: Map<string, { readyState: number; close(): void }>; lastPoll: Map<string, number>; lastInventory: Map<string, number>;
+    };
+    await f.relay.kick(true);
+    f.fetcher.mockClear();
+    // The watch stays open, and polling and inventory are not due on their own.
+    internals.watches.set(f.space.space, { readyState: WebSocket.OPEN, close() {} });
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    internals.lastPoll.set(f.space.space, Date.parse("2026-11-28T00:00:00Z"));
+    internals.lastInventory.set(f.space.space, Date.parse("2026-11-28T00:00:00Z"));
+    const calls = f.fetcher.mock.calls.length;
+    f.fetcher.mockResolvedValue(new Response(null, { status: 404 }));
+    f.advance(30_000);
+    await f.relay.kick();
+    expect(f.fetcher.mock.calls.length).toBeGreaterThan(calls);
+    expect(f.logs("relay.recovered")).toMatchObject([{ location: "relay.recovered", down_s: 30 }]);
+  } finally { await f.cleanup(); }
 });

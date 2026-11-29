@@ -693,7 +693,8 @@ export class RelayService {
         }
         const watched = this.watches.get(id)?.readyState === WebSocket.OPEN;
         if (due || full) this.openWatch(space, token);
-        const scan = full || notify?.has("") || due && !watched || inventory;
+        // 退避到期后即使监听开着也要真发一次请求，确认网络是否恢复。
+        const scan = full || notify?.has("") || retryDue || due && !watched || inventory;
         if (scan || due || notify) {
           const selected = !scan && !due ? notify : undefined;
           const read = await this.pull(space, token, scan, inventory || full, selected);
