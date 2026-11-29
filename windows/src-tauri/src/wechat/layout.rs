@@ -107,7 +107,7 @@ impl Layout {
         })
     }
 
-    fn sidebar_right(&self, lines: &[OcrLine<'_>]) -> Option<f64> {
+    fn sidebar_right(&self, lines: &[OcrLine<'_>], column_fallback: bool) -> Option<f64> {
         let times: Vec<f64> = lines
             .iter()
             .filter_map(|&(text, (_, y, right, _))| {
@@ -132,7 +132,7 @@ impl Layout {
                 best_count = count;
             }
         }
-        if best.is_some() {
+        if best.is_some() || !column_fallback {
             return best;
         }
         // Fallback when OCR misses faint gray sidebar timestamps (observed on Windows WeChat
@@ -227,7 +227,7 @@ pub fn chat_area_lines<'a>(
     let Some(layout) = Layout::new(width_px, pixels_per_point) else {
         return lines.to_vec();
     };
-    let right = layout.sidebar_right(lines).or_else(|| {
+    let right = layout.sidebar_right(lines, false).or_else(|| {
         layout
             .title(lines, 0.0)
             .map(|(_, (left, _, _, _))| f64::from(left) - TITLE_TO_CHAT_EDGE * layout.scale)
@@ -295,7 +295,9 @@ pub(super) fn parse_with_sidebar_hint(
         let right = f64::from(x) - COMPOSER_TO_SIDEBAR_SLACK * scale;
         (right > 0.0).then_some(right)
     });
-    let detected_sidebar = layout.sidebar_right(lines);
+    // Short incoming bubbles also form a left-aligned column, so the alignment fallback only runs
+    // when UIA did not report the composer's left edge.
+    let detected_sidebar = layout.sidebar_right(lines, hint_right.is_none());
     let sidebar = match (detected_sidebar, hint_right) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),

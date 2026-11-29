@@ -659,4 +659,17 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].title, "微信 · 文件传输助手 · 我");
     assert_eq!(records[0].body, "明天下午三点开会");
+
+    // Short incoming bubbles form a left-aligned column too. With the composer hint present they
+    // must not be mistaken for the sidebar, which would hide the chat title.
+    let mut incoming = short_sidebar.clone();
+    incoming.extend([
+        ("合成对方一", (580, 700, 680, 718)),
+        ("合成对方二", (580, 780, 690, 798)),
+        ("合成对方三", (580, 860, 700, 878)),
+    ]);
+    let mut poll = Poll::default();
+    let records = poll.records(&incoming, (1551, 1160, 1.5), Some(491), "win-test", &now);
+    let bodies: Vec<&str> = records.iter().map(|r| r.body.as_str()).collect();
+    assert_eq!(bodies, ["明天下午三点开会", "合成对方一", "合成对方二", "合成对方三"]);
 }
