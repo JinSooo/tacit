@@ -1,3 +1,4 @@
+import process from "node:process";
 import { languageFromLocale, type Lang } from "./language.ts";
 
 export function cliLanguage(env: NodeJS.ProcessEnv = process.env): Lang {

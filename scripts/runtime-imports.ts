@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 const repo = resolve(import.meta.dir, "..");
 // Tests can exercise several applications together. The website is independently
@@ -12,16 +13,29 @@ const loaders = {
   tsx: new Bun.Transpiler({ loader: "tsx" }),
 };
 
-export function runtimeImports() {
+const excluded = /(?:^|[/\\])(?:test|tests|__tests__|__fixtures__)(?:[/\\]|$)|\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/;
+
+export function runtimeRoot(file: string) {
+  return excluded.test(file) ? undefined : roots.find(root => file.startsWith(root + "/"));
+}
+
+export function runtimeImports(baseDir = repo) {
+  baseDir = realpathSync(baseDir);
   const graph = new Map<string, string[]>();
   for (const root of roots) {
-    for (const name of new Bun.Glob("**/*.{ts,tsx,js,jsx,cjs,cts,mjs,mts}").scanSync(join(repo, root))) {
-      if (/\.(test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/.test(name)) continue;
-      const file = join(root, name);
+    for (const name of new Bun.Glob("**/*.{ts,tsx,js,jsx,cjs,cts,mjs,mts}").scanSync(join(baseDir, root))) {
+      const file = join(root, name).split(sep).join("/");
+      if (!runtimeRoot(file)) continue;
       const ext = name.slice(name.lastIndexOf(".") + 1).replace(/^[cm]/, "") as keyof typeof loaders;
-      const edges = loaders[ext].scan(readFileSync(join(repo, file), "utf8")).imports
-        .filter(entry => entry.path.startsWith("."))
-        .map(entry => relative(repo, Bun.resolveSync(entry.path, dirname(join(repo, file)))));
+      // scanImports includes literal require() calls and ignores explicit type imports.
+      const source = readFileSync(join(baseDir, file), "utf8").replace(/^#![^\n]*/, "");
+      const edges = loaders[ext].scanImports(source)
+        .flatMap(({ path }) => {
+          if (isBuiltin(path)) return [path];
+          if (!path.startsWith(".")) return [];
+          const resolved = Bun.resolveSync(path, dirname(join(baseDir, file)));
+          return [relative(baseDir, resolved).split(sep).join("/")];
+        });
       graph.set(file, edges);
     }
   }
@@ -33,7 +47,7 @@ if (import.meta.main) {
   console.log("digraph Tacit {");
   for (const [file, deps] of [...runtimeImports()].sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`  ${JSON.stringify(file)};`);
-    for (const dep of [...new Set(deps)].sort()) console.log(`  ${JSON.stringify(file)} -> ${JSON.stringify(dep)};`);
+    for (const dep of [...new Set(deps.filter(path => !isBuiltin(path)))].sort()) console.log(`  ${JSON.stringify(file)} -> ${JSON.stringify(dep)};`);
   }
   console.log("}");
 }
