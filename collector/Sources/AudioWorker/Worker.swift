@@ -93,6 +93,15 @@ final class Worker {
     let decoded = try decode(store.readSegment(segment.file, meta: meta))
     return WorkerLogic.trimPadding(decoded)
   }
+  private func conversationExists(_ meta: AudioMetadata) throws -> Bool {
+    let path = try store.directory(for: meta).path
+    do {
+      return try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType == .typeDirectory
+    } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
+        [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code) {
+      return false
+    }
+  }
   func cacheURL(_ meta: AudioMetadata) throws -> URL {
     let url = try store.directory(for: meta).appendingPathComponent("speakers.json")
     guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { throw WorkerError.cache }
@@ -176,6 +185,7 @@ final class Worker {
     let meeting = !meta.meeting_apps.isEmpty
     let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
     if !uploaded.isEmpty {
+      guard try conversationExists(meta) else { return }
       let response = try await post("/v1/audio/embeddings", ["device": device, "conversation_ref": meta.id, "t_start": meta.t_start,
         "t_end": meta.t_end!, "speakers": uploaded.map { ["local": $0.local, "track": $0.track.rawValue, "seconds": $0.seconds, "centroid": $0.centroid] as [String: Any] }])
       cache.hub = try JSONDecoder().decode(EmbeddingsResponse.self, from: response).speakers
@@ -189,6 +199,7 @@ final class Worker {
       let local = WorkerLogic.majority(cache.windows.filter { $0.segment == i })
       return ["at": WorkerLogic.clock(segment.t_start, seconds: true), "speaker_id": ids[local] as Any? ?? NSNull(), "hidden": bleed.contains(i)]
     }
+    guard try conversationExists(meta) else { return }
     _ = try await post("/v1/audio/lines", ["device": device, "conversation_ref": meta.id, "lines": lines])
     try save(cache, meta)
   }
@@ -214,6 +225,7 @@ final class Worker {
           let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
           // 极短片段没有声纹可上传。
           if uploaded.isEmpty { cache.hub = [] } else {
+            guard try conversationExists(meta) else { continue }
             let response = try await post("/v1/audio/embeddings", ["device": device, "conversation_ref": meta.id, "t_start": meta.t_start,
               "t_end": meta.t_end!, "speakers": uploaded.map { ["local": $0.local, "track": $0.track.rawValue, "seconds": $0.seconds, "centroid": $0.centroid] as [String: Any] }])
             cache.hub = try JSONDecoder().decode(EmbeddingsResponse.self, from: response).speakers
@@ -221,8 +233,7 @@ final class Worker {
           guard Set(cache.hub.map(\.local)) == Set(uploaded.map(\.local)), Set(cache.hub.map(\.local)).count == cache.hub.count else { throw WorkerError.response }
           try save(cache, meta)
         }
-        let next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meta.meeting_apps)
-        if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:]) }
+        var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meta.meeting_apps)
         if next == .done, let voiceprint = sync.voiceprint {
           let candidates = try bleedSegments(meta, windows: cache.windows)
           let lines = try transcribe(meta, windows: cache.windows, skipping: meeting ? [] : candidates)
@@ -234,14 +245,23 @@ final class Worker {
             labels[speaker.local] = WorkerLogic.isSelf(speaker, voiceprint: voiceprint.vector, threshold: voiceprint.threshold) ? "我" : "对方"
           }
           let speech = WorkerLogic.cleanTranscript(kept.filter { meeting || $0.segment.track == .mic })
-          var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)
-          if remoteDelivery { record["id"] = meta.id }
-          guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
-          let response = try await post("/v1/ingest", ["device": device, "records": [record]])
-          guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
+          // 非会议时，只有消除回声后实际保留下来的本人发言才算在场。
+          if !meeting && !speech.contains(where: { labels[$0.local] == "我" }) {
+            next = .skipped
+          } else {
+            var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)
+            if remoteDelivery { record["id"] = meta.id }
+            guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
+            let payload = try JSONSerialization.data(withJSONObject: ["device": device, "records": [record]])
+            guard try conversationExists(meta) else { continue }
+            let response = try await hub.request("/v1/ingest", body: payload)
+            guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
+          }
         }
+        guard try conversationExists(meta) else { continue }
+        if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:]) }
         var completed = meta
-        try completed.transition(to: next, at: Date()); try store.writeMetadata(completed); meta = completed
+        try completed.transition(to: next, at: Date()); try store.updateMetadata(completed); meta = completed
       } catch WorkerError.deliveryPaused {
         return failures
       } catch WorkerError.pendingDelivery {
@@ -249,12 +269,16 @@ final class Worker {
         // Retain the audio and its retry budget for the next run.
         continue
       } catch {
-        failures += 1
+        if (try? conversationExists(meta)) == false { continue }
         // 不序列化底层异常；HTTP 错误可能携带请求内容或服务端转写文字。
         do {
           try meta.transition(to: .failed, at: Date(), error: "音频处理失败")
-          try store.writeMetadata(meta)
-        } catch { fputs("\(meta.id) metadata_failed\n", stderr) }
+          try store.updateMetadata(meta)
+        } catch {
+          if (try? conversationExists(meta)) == false { continue }
+          fputs("\(meta.id) metadata_failed\n", stderr)
+        }
+        failures += 1
       }
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
@@ -271,7 +295,10 @@ final class Worker {
       sorted.segments.sort { AudioPolicy.date($0.t_start)! == AudioPolicy.date($1.t_start)! ? $0.file < $1.file : AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
       do { try await relabel(sorted) }
       catch WorkerError.deliveryPaused { return failures }
-      catch { relabelLeft = true; failures += 1; fputs("\(meta.id) relabel_failed\n", stderr) }
+      catch {
+        if (try? conversationExists(meta)) == false { continue }
+        relabelLeft = true; failures += 1; fputs("\(meta.id) relabel_failed\n", stderr)
+      }
     }
     let marker = store.root.appendingPathComponent(WorkerLogic.relabelMarker)
     if !relabelLeft, !FileManager.default.fileExists(atPath: marker.path) { FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
@@ -300,10 +327,14 @@ final class Worker {
           let end = min(best.range.upperBound, best.range.lowerBound + 160000)
           guard end <= samples.count else { throw WorkerError.cache }
           let clip = ["mime": "audio/wav", "data": WorkerLogic.wav(WorkerLogic.normalize(Array(samples[best.range.lowerBound..<end]))).base64EncodedString()]
+          guard try conversationExists(meta) else { continue }
           _ = try await post("/v1/audio/samples", ["request_id": request.id, "clips": [clip]])
         }
       } catch WorkerError.deliveryPaused { return failures }
-      catch { failures += 1; fputs("\(meta.id) sample_failed\n", stderr) }
+      catch {
+        if (try? conversationExists(meta)) == false { continue }
+        failures += 1; fputs("\(meta.id) sample_failed\n", stderr)
+      }
     }
     return failures
   }
