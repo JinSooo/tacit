@@ -37,6 +37,43 @@ export interface Pending {
   payload: Record<string, unknown>;
 }
 
+/** The payload of a `voice` pending item (`hub/src/audio.ts` pendingPayload). */
+export interface VoicePayload {
+  speaker_id: string;
+  label?: string;
+  conversations?: number;
+  seconds?: number;
+  samples?: { id: string; mime: string; at?: string; said?: string }[];
+  samples_pending?: boolean;
+}
+
+/** `GET /v1/speakers` (the part the question needs). */
+export interface Speaker {
+  id: string;
+  label: string;
+  name: string | null;
+  is_me: boolean;
+  confirmed: boolean;
+  conversations: number;
+  seconds: number;
+}
+
+/** `GET /v1/conversations/<record id>` (`hub/src/conversations.ts` conversationDetail). */
+export interface ConversationDetail {
+  id: string;
+  record_ids: string[];
+  start: string;
+  end: string;
+  app: string | null;
+  /** `ready`: a summary was written; `short`, `waiting`, `private`: none (yet). */
+  state: "ready" | "waiting" | "short" | "private";
+  title: string | null;
+  summary: string | null;
+  points: string[];
+  turns: { at: string; speaker: string; text: string }[];
+  records: { id: string; t_start: string; t_end: string | null; body: string }[];
+}
+
 export interface SourceApp {
   source: string;
   app?: string | null;
