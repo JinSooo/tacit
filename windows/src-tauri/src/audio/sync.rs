@@ -6,6 +6,7 @@
 use super::logic::{self, valid_id};
 use super::recorder::Shared;
 use super::store::AudioStore;
+use crate::transcribe::launcher::TranscribeState;
 use crate::config::{atomic_write, read_device_id, read_token};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -75,6 +76,8 @@ pub struct SyncContext {
     pub ready_port: watch::Receiver<Option<u16>>,
     pub shared: Arc<Shared>,
     pub wake: Arc<Notify>,
+    /// The transcription process reads the closed conversations: nothing is deleted while it runs.
+    pub transcribe: Arc<TranscribeState>,
 }
 
 impl SyncContext {
@@ -130,6 +133,9 @@ pub async fn run(ctx: SyncContext, mut shutdown: watch::Receiver<bool>) {
 async fn local_cleanup(ctx: &SyncContext) -> bool {
     let days = ctx.shared.retention_days.load(Ordering::SeqCst);
     let Some(store) = ctx.store() else { return false };
+    if ctx.transcribe.is_running() {
+        return false;
+    }
     if days <= 0 {
         return true; // unknown, or keep forever
     }
@@ -154,9 +160,16 @@ pub async fn run_once(ctx: &SyncContext, client: &reqwest::Client, port: u16) ->
     if !response.status().is_success() {
         return false;
     }
-    let Some(reply) = response.json::<Value>().await.ok().as_ref().and_then(parse_reply) else { return false };
+    let Some(raw) = response.json::<Value>().await.ok() else { return false };
+    let Some(reply) = parse_reply(&raw) else { return false };
     ctx.shared.retention_days.store(i64::from(reply.retention_days), Ordering::SeqCst);
     save_retention(&ctx.data_dir, reply.retention_days);
+    ctx.transcribe.observe_sync(&raw);
+    // The transcription process is reading closed conversations: the deletion waits for the next round
+    // (the launcher wakes this task when the process exits), and nothing is acknowledged meanwhile.
+    if ctx.transcribe.is_running() {
+        return true;
+    }
 
     // Nothing recorded on this machine: there is nothing to delete, but the requests can still be acknowledged.
     let deleted = match ctx.store() {
@@ -289,7 +302,7 @@ mod tests {
         let (_tx, ready) = watch::channel(Some(port));
         let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
         *shared.store.lock().unwrap() = Some(Arc::clone(&store));
-        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared: Arc::clone(&shared), wake: Arc::new(Notify::new()) };
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared: Arc::clone(&shared), wake: Arc::new(Notify::new()), transcribe: Arc::default() };
         let client = reqwest::Client::new();
 
         assert!(run_once(&ctx, &client, port).await);
@@ -307,6 +320,38 @@ mod tests {
         assert_eq!(ack["purged_at"], json!(purge_at));
     }
 
+    /// The record of a conversation was deleted: the service queues it, the next round removes the local audio and
+    /// acknowledges it, and while the transcription process is running (it reads closed conversations) the round
+    /// waits instead.
+    #[tokio::test]
+    async fn a_deletion_waits_for_the_transcription_process_and_is_acknowledged_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("windows-device.json"), r#"{"device":"win-test0001"}"#).unwrap();
+        std::fs::write(dir.path().join("token"), "secret-token\n").unwrap();
+        let store = Arc::new(AudioStore::with_key(dir.path(), [3; 32]).unwrap());
+        conversation(&store, B, now() - 60.0);
+        let reply = json!({ "retention_days": 7, "purge_before": null, "delete_conversations": [B], "voiceprint": null, "sample_requests": [] });
+        let (port, seen) = fake_hub(reply).await;
+        let (_tx, ready) = watch::channel(Some(port));
+        let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
+        *shared.store.lock().unwrap() = Some(Arc::clone(&store));
+        let transcribe = Arc::new(TranscribeState::default());
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared, wake: Arc::new(Notify::new()), transcribe: Arc::clone(&transcribe) };
+        let client = reqwest::Client::new();
+
+        transcribe.running.store(true, Ordering::SeqCst);
+        assert!(run_once(&ctx, &client, port).await);
+        assert_eq!(store.conversations().unwrap().conversations.len(), 1, "still there while the worker reads");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no acknowledgement yet: only the sync call");
+
+        transcribe.running.store(false, Ordering::SeqCst);
+        assert!(run_once(&ctx, &client, port).await);
+        assert!(store.conversations().unwrap().conversations.is_empty());
+        let seen = seen.lock().unwrap();
+        let ack: Value = serde_json::from_str(&seen.last().unwrap().1).unwrap();
+        assert_eq!((ack["device"].as_str(), &ack["deleted"]), (Some("win-test0001"), &json!([B])));
+    }
+
     #[tokio::test]
     async fn without_identity_or_with_a_bad_reply_nothing_is_touched() {
         let dir = tempfile::tempdir().unwrap();
@@ -316,7 +361,7 @@ mod tests {
         let (_tx, ready) = watch::channel(Some(port));
         let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
         *shared.store.lock().unwrap() = Some(Arc::clone(&store));
-        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared, wake: Arc::new(Notify::new()) };
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared, wake: Arc::new(Notify::new()), transcribe: Arc::default() };
         let client = reqwest::Client::new();
         assert!(!run_once(&ctx, &client, port).await, "no device id / token yet");
         std::fs::write(dir.path().join("windows-device.json"), r#"{"device":"win-test0001"}"#).unwrap();
@@ -334,7 +379,7 @@ mod tests {
         let (_tx, ready) = watch::channel(None);
         let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
         *shared.store.lock().unwrap() = Some(Arc::clone(&store));
-        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared: Arc::clone(&shared), wake: Arc::new(Notify::new()) };
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared: Arc::clone(&shared), wake: Arc::new(Notify::new()), transcribe: Arc::default() };
         assert!(local_cleanup(&ctx).await);
         assert_eq!(store.conversations().unwrap().conversations.len(), 2, "unknown retention deletes nothing");
         shared.retention_days.store(7, Ordering::SeqCst);

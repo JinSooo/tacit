@@ -108,22 +108,28 @@ pub struct SherpaApi {
     _library: libloading::Library,
 }
 
+/// Opens the sherpa-onnx DLL. On Windows the dependencies (onnxruntime.dll) are resolved from the DLL's own
+/// directory, never from System32, which ships an older copy.
+pub fn open_library(path: &Path) -> Result<libloading::Library, String> {
+    #[cfg(windows)]
+    {
+        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+        const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+        unsafe {
+            libloading::os::windows::Library::load_with_flags(path, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)
+                .map(Into::into)
+        }
+        .map_err(|e| format!("load: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { libloading::Library::new(path) }.map_err(|e| format!("load: {e}"))
+    }
+}
+
 impl SherpaApi {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
-        #[cfg(windows)]
-        let library: libloading::Library = unsafe {
-            // Resolve onnxruntime.dll from the same directory, never from System32 (Windows ships an older copy).
-            const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
-            const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
-            libloading::os::windows::Library::load_with_flags(
-                path,
-                LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-            )
-            .map(Into::into)
-        }
-        .map_err(|e| format!("load: {e}"))?;
-        #[cfg(not(windows))]
-        let library = unsafe { libloading::Library::new(path) }.map_err(|e| format!("load: {e}"))?;
+        let library = open_library(path)?;
 
         macro_rules! sym {
             ($name:literal, $ty:ty) => {
