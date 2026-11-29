@@ -34,7 +34,10 @@ pub(crate) fn open_or_focus_window(app: &AppHandle) {
     });
 }
 
-use crate::{config::CollectorSettings, plugins::PluginRunStatus, uploader::ScreenUploadStatus};
+use crate::{
+    config::CollectorSettings, plugins::PluginRunStatus, screen_text::logic::OcrLanguage,
+    uploader::ScreenUploadStatus,
+};
 use serde::Serialize;
 
 // These projections preserve the collector and plugin wire formats while giving
@@ -45,6 +48,7 @@ pub struct SourceSettings {
     agent_sessions: bool,
     browser: bool,
     screen: bool,
+    ocr: bool,
     audio: bool,
 }
 
@@ -54,6 +58,7 @@ impl From<&CollectorSettings> for SourceSettings {
             agent_sessions: settings.agent_sessions,
             browser: settings.browser,
             screen: settings.screen,
+            ocr: settings.ocr,
             audio: settings.audio,
         }
     }
@@ -113,6 +118,15 @@ pub struct ScreenRun {
     outbox_files: usize,
     outbox_quarantined: u64,
     last_error: Option<String>,
+    /// Which language the screenshot recognizer reads (the settings page says how to add Chinese).
+    ocr_language: OcrLanguage,
+}
+
+impl ScreenRun {
+    pub(crate) fn with_ocr_language(mut self, language: OcrLanguage) -> Self {
+        self.ocr_language = language;
+        self
+    }
 }
 
 impl From<ScreenUploadStatus> for ScreenRun {
@@ -123,6 +137,7 @@ impl From<ScreenUploadStatus> for ScreenRun {
             outbox_files: status.outbox_files,
             outbox_quarantined: status.outbox_quarantined,
             last_error: status.last_error,
+            ocr_language: OcrLanguage::Chinese,
         }
     }
 }

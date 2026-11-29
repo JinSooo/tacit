@@ -1,4 +1,10 @@
 use crate::record::{Capture, Record, RecordContext};
+use crate::screen_text::logic::{keeps_text, FieldPath};
+use std::collections::{BTreeMap, HashSet};
+
+/// How the text of an observation was read.
+pub const METHOD_UIA: &str = "uia";
+pub const METHOD_OCR: &str = "ocr";
 
 /// A single observation of the foreground window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,9 +16,29 @@ pub struct Observation {
     pub app_name: String,
     pub window: String,
     pub url: Option<String>,
+    /// Text read from the window with this observation (usually empty: reads finish later and arrive
+    /// through [`Segmenter::apply_text`]).
+    pub lines: Vec<String>,
+    /// Editable fields by position in the window; a later read of the same field replaces the earlier one.
+    pub editable: BTreeMap<FieldPath, Vec<String>>,
+    pub method: &'static str,
 }
 
 impl Observation {
+    /// A skeleton observation: app, title and time only.
+    pub fn new(time_ms: i64, app: String, app_name: String, window: String) -> Self {
+        Self {
+            time_ms,
+            app,
+            app_name,
+            window,
+            url: None,
+            lines: Vec::new(),
+            editable: BTreeMap::new(),
+            method: METHOD_UIA,
+        }
+    }
+
     pub fn key(&self) -> String {
         format!(
             "{}\x1F{}\x1F{}",
@@ -29,6 +55,8 @@ pub struct SegmenterConfig {
     pub idle_limit_ms: i64,
     pub max_span_ms: i64,
     pub min_span_ms: i64,
+    /// A record's body is cut at this many characters and continues in the next record.
+    pub max_body: usize,
 }
 
 impl Default for SegmenterConfig {
@@ -37,6 +65,7 @@ impl Default for SegmenterConfig {
             idle_limit_ms: 120_000,
             max_span_ms: 3_600_000,
             min_span_ms: 15_000,
+            max_body: 100_000,
         }
     }
 }
@@ -50,16 +79,24 @@ struct Current {
     app_name: String,
     window: String,
     url: Option<String>,
+    lines: Vec<String>,
+    seen: HashSet<String>,
+    editable: BTreeMap<FieldPath, Vec<String>>,
+    chars: usize,
+    methods: HashSet<&'static str>,
 }
 
 /// Merges continuous foreground window observations into `windows.screen` span records.
 ///
 /// Mirrors `collector/Sources/CollectorCore/Segmenter.swift`:
 /// - Closes a segment when switching app/window/URL, idle > `idle_limit_ms` (120s),
-///   or duration reaches `max_span_ms` (3600s).
+///   duration reaches `max_span_ms` (3600s) or the text reaches `max_body` characters.
 /// - Holds the previous segment on window switch; if the detour lasts < `min_span_ms` (15s)
 ///   and focus returns to the original window, resumes the held segment without splitting.
 /// - Detours shorter than `min_span_ms` are dropped.
+/// - Text arrives with the observation or later ([`Segmenter::apply_text`]); only new lines are
+///   kept, and an editable field keeps its latest value only.
+/// - Apps with their own source never keep text, whatever is fed in.
 pub struct Segmenter {
     device: String,
     config: SegmenterConfig,
@@ -85,7 +122,12 @@ impl Segmenter {
         self.current.as_ref().map(|c| c.key.as_str())
     }
 
-    pub fn observe(&mut self, o: Observation) -> Vec<Record> {
+    pub fn observe(&mut self, mut o: Observation) -> Vec<Record> {
+        if !keeps_text(&o.app) {
+            o.url = None;
+            o.lines.clear();
+            o.editable.clear();
+        }
         let o_key = o.key();
         let mut out = Vec::new();
 
@@ -98,19 +140,19 @@ impl Segmenter {
                     end - c.start_ms
                 })
                 .unwrap_or(0);
-            if detour >= self.config.min_span_ms || o.time_ms - h.last_ms > self.config.idle_limit_ms
+            if detour >= self.config.min_span_ms
+                || o.time_ms - h.last_ms > self.config.idle_limit_ms
             {
                 if let Some(held) = self.held.take() {
-                    if let Some(rec) = self.emit(held) {
-                        out.push(rec);
-                    }
+                    out.extend(self.emit(held, false));
                 }
             }
         }
 
         if let Some(c) = &self.current {
             let stale = o.time_ms - c.last_ms > self.config.idle_limit_ms;
-            if c.key != o_key && !stale {
+            let switching = c.key != o_key;
+            if switching && !stale {
                 let c = self.current.take().unwrap();
                 if self.held.as_ref().is_some_and(|h| h.key == o_key) {
                     self.current = self.held.take();
@@ -119,26 +161,68 @@ impl Segmenter {
                 }
                 // Detour < min_span_ms is dropped; any existing `held` keeps waiting.
             } else if stale || o.time_ms - c.start_ms >= self.config.max_span_ms {
-                out.extend(self.close());
+                out.extend(self.close(switching));
             }
         }
 
         if self.current.is_none() {
-            self.current = Some(Current {
-                key: o_key,
-                start_ms: o.time_ms,
-                last_ms: o.time_ms,
-                app: o.app,
-                app_name: o.app_name,
-                window: o.window,
-                url: o.url,
-            });
+            self.current = Some(Self::begin(&o, &o_key));
         }
 
         if let Some(c) = &mut self.current {
             c.last_ms = o.time_ms;
         }
+        out.extend(self.append(&o.lines, o.method, &o));
+        if let Some(c) = &mut self.current {
+            for (position, lines) in o.editable {
+                if lines.is_empty() {
+                    c.editable.remove(&position);
+                } else {
+                    c.editable.insert(position, lines);
+                }
+            }
+        }
 
+        out
+    }
+
+    /// Text read after the observation (the read runs on its own thread). If the window has changed in
+    /// the meantime the result is dropped, so one window's text never lands in another's segment.
+    pub fn apply_text(
+        &mut self,
+        key: &str,
+        lines: &[String],
+        editable: BTreeMap<FieldPath, Vec<String>>,
+        method: &'static str,
+        time_ms: i64,
+    ) -> Vec<Record> {
+        let Some(c) = &self.current else {
+            return Vec::new();
+        };
+        if c.key != key || !keeps_text(&c.app) {
+            return Vec::new();
+        }
+        let o = Observation {
+            time_ms,
+            app: c.app.clone(),
+            app_name: c.app_name.clone(),
+            window: c.window.clone(),
+            url: c.url.clone(),
+            lines: Vec::new(),
+            editable: BTreeMap::new(),
+            method,
+        };
+        let out = self.append(lines, method, &o);
+        if let Some(c) = &mut self.current {
+            // Text is the field's own read; a field that was split off into a new segment starts empty.
+            for (position, lines) in editable {
+                if lines.is_empty() {
+                    c.editable.remove(&position);
+                } else {
+                    c.editable.insert(position, lines);
+                }
+            }
+        }
         out
     }
 
@@ -146,27 +230,100 @@ impl Segmenter {
     pub fn flush(&mut self) -> Vec<Record> {
         let mut out = Vec::new();
         if let Some(h) = self.held.take() {
-            if let Some(rec) = self.emit(h) {
-                out.push(rec);
-            }
+            out.extend(self.emit(h, false));
         }
-        out.extend(self.close());
+        out.extend(self.close(false));
         out
     }
 
-    fn close(&mut self) -> Vec<Record> {
+    fn begin(o: &Observation, key: &str) -> Current {
+        Current {
+            key: key.to_string(),
+            start_ms: o.time_ms,
+            last_ms: o.time_ms,
+            app: o.app.clone(),
+            app_name: o.app_name.clone(),
+            window: o.window.clone(),
+            url: o.url.clone(),
+            lines: Vec::new(),
+            seen: HashSet::new(),
+            editable: BTreeMap::new(),
+            chars: 0,
+            methods: HashSet::new(),
+        }
+    }
+
+    fn append(&mut self, lines: &[String], method: &'static str, o: &Observation) -> Vec<Record> {
+        let mut out = Vec::new();
+        let mut added = false;
+        for line in lines {
+            let Some(c) = &self.current else { break };
+            if c.seen.contains(line) {
+                continue;
+            }
+            let width = line.chars().count() + 1;
+            if c.chars + width > self.config.max_body && !c.lines.is_empty() {
+                // Waiting for the edit to finish avoids writing a stale draft in the earlier piece.
+                let editable = std::mem::take(&mut self.current.as_mut().unwrap().editable);
+                out.extend(self.close(false));
+                let key = o.key();
+                let mut next = Self::begin(o, &key);
+                next.editable = editable;
+                self.current = Some(next);
+            }
+            let c = self.current.as_mut().unwrap();
+            c.seen.insert(line.clone());
+            c.lines.push(line.clone());
+            c.chars += width;
+            added = true;
+        }
+        if added {
+            if let Some(c) = &mut self.current {
+                c.methods.insert(method);
+            }
+        }
+        out
+    }
+
+    fn close(&mut self, switching: bool) -> Vec<Record> {
         match self.current.take() {
-            Some(c) => self.emit(c).into_iter().collect(),
+            Some(c) => self.emit(c, switching),
             None => Vec::new(),
         }
     }
 
-    fn emit(&self, c: Current) -> Option<Record> {
+    fn emit(&self, c: Current, switching: bool) -> Vec<Record> {
         let duration = c.last_ms - c.start_ms;
-        // Skeleton records have empty body, so segments shorter than min_span_ms are dropped.
-        if duration < self.config.min_span_ms {
-            return None;
+        // A short segment is kept only when it has text and was not left for another window:
+        // flushing on lock or pause keeps what was read, a quick glance at a window does not.
+        if duration < self.config.min_span_ms
+            && (switching || (c.lines.is_empty() && c.editable.values().all(Vec::is_empty)))
+        {
+            return Vec::new();
         }
+        let mut bodies: Vec<String> = Vec::new();
+        let mut lines = c.lines.clone();
+        let mut seen = c.seen.clone();
+        let mut chars = c.chars;
+        for field in c.editable.values() {
+            for line in field {
+                if !seen.insert(line.clone()) {
+                    continue;
+                }
+                let width = line.chars().count() + 1;
+                if chars + width > self.config.max_body && !lines.is_empty() {
+                    bodies.push(lines.join("\n"));
+                    lines.clear();
+                    chars = 0;
+                }
+                lines.push(line.clone());
+                chars += width;
+            }
+        }
+        bodies.push(lines.join("\n"));
+        // Any screenshot text in the segment marks it ocr: it may contain recognition mistakes.
+        let used_ocr = c.methods.contains(METHOD_OCR);
+        let has_text = !c.methods.is_empty() || c.editable.values().any(|field| !field.is_empty());
         let window_name = if c.window.is_empty() {
             "无标题"
         } else {
@@ -178,34 +335,46 @@ impl Segmenter {
             c.app_name.as_str()
         };
         let title = format!("{display_app} · {window_name}");
-        let context = RecordContext {
-            app: Some(c.app),
-            window: if c.window.is_empty() {
-                None
-            } else {
-                Some(c.window)
-            },
-            url: c.url,
-            repo: None,
-            cwd: None,
-            chat: None,
-            place: None,
-            extra: None,
+        let (method, confidence) = if used_ocr {
+            ("ocr", Some(0.7))
+        } else if has_text {
+            ("ax", None)
+        } else {
+            ("api", None)
         };
-        Some(Record::new(
-            self.device.clone(),
-            "windows.screen".to_string(),
-            "span".to_string(),
-            c.start_ms,
-            Some(c.last_ms),
-            Some(context),
-            title,
-            String::new(),
-            Capture {
-                method: "api".to_string(),
-                confidence: None,
-            },
-        ))
+        bodies
+            .into_iter()
+            .map(|body| {
+                let context = RecordContext {
+                    app: Some(c.app.clone()),
+                    window: if c.window.is_empty() {
+                        None
+                    } else {
+                        Some(c.window.clone())
+                    },
+                    url: c.url.clone(),
+                    repo: None,
+                    cwd: None,
+                    chat: None,
+                    place: None,
+                    extra: None,
+                };
+                Record::new(
+                    self.device.clone(),
+                    "windows.screen".to_string(),
+                    "span".to_string(),
+                    c.start_ms,
+                    Some(c.last_ms),
+                    Some(context),
+                    title.clone(),
+                    body,
+                    Capture {
+                        method: method.to_string(),
+                        confidence,
+                    },
+                )
+            })
+            .collect()
     }
 }
 
@@ -221,13 +390,29 @@ mod tests {
     }
 
     fn obs_app(dt_secs: i64, app: &str, app_name: &str, window: &str) -> Observation {
-        Observation {
-            time_ms: T0 + dt_secs * 1000,
-            app: app.to_string(),
-            app_name: app_name.to_string(),
-            window: window.to_string(),
-            url: None,
+        Observation::new(
+            T0 + dt_secs * 1000,
+            app.to_string(),
+            app_name.to_string(),
+            window.to_string(),
+        )
+    }
+
+    fn with_lines(mut o: Observation, lines: &[&str]) -> Observation {
+        o.lines = lines.iter().map(|l| l.to_string()).collect();
+        o
+    }
+
+    fn with_editable(mut o: Observation, fields: &[(&[i32], &[&str])]) -> Observation {
+        for (path, lines) in fields {
+            o.editable
+                .insert(path.to_vec(), lines.iter().map(|l| l.to_string()).collect());
         }
+        o
+    }
+
+    fn bodies(records: &[Record]) -> Vec<&str> {
+        records.iter().map(|r| r.body.as_str()).collect()
     }
 
     #[test]
@@ -246,10 +431,19 @@ mod tests {
         assert_eq!(r.body, "");
         assert_eq!(r.title, "Notepad · doc.md");
         assert_eq!(r.capture.method, "api");
-        assert_eq!(r.context.as_ref().unwrap().app.as_deref(), Some("notepad.exe"));
-        assert_eq!(r.context.as_ref().unwrap().window.as_deref(), Some("doc.md"));
+        assert_eq!(
+            r.context.as_ref().unwrap().app.as_deref(),
+            Some("notepad.exe")
+        );
+        assert_eq!(
+            r.context.as_ref().unwrap().window.as_deref(),
+            Some("doc.md")
+        );
         assert_eq!(r.t_start, format_local_iso(T0));
-        assert_eq!(r.t_end.as_deref(), Some(format_local_iso(T0 + 16_000).as_str()));
+        assert_eq!(
+            r.t_end.as_deref(),
+            Some(format_local_iso(T0 + 16_000).as_str())
+        );
     }
 
     #[test]
@@ -308,7 +502,10 @@ mod tests {
         assert!(s.observe(obs(20, "a.md")).is_empty());
         let out = s.observe(obs(200, "a.md"));
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].context.as_ref().unwrap().window.as_deref(), Some("a.md"));
+        assert_eq!(
+            out[0].context.as_ref().unwrap().window.as_deref(),
+            Some("a.md")
+        );
     }
 
     #[test]
@@ -319,7 +516,10 @@ mod tests {
         assert!(s.observe(obs(18, "x")).is_empty());
         let out = s.flush();
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].context.as_ref().unwrap().window.as_deref(), Some("x"));
+        assert_eq!(
+            out[0].context.as_ref().unwrap().window.as_deref(),
+            Some("x")
+        );
         assert!(out[0].body.is_empty());
     }
 
@@ -331,7 +531,10 @@ mod tests {
         assert!(s.observe(obs(21, "插段")).is_empty());
         let flushed = s.flush();
         assert_eq!(flushed.len(), 1);
-        assert_eq!(flushed[0].context.as_ref().unwrap().window.as_deref(), Some("原窗口"));
+        assert_eq!(
+            flushed[0].context.as_ref().unwrap().window.as_deref(),
+            Some("原窗口")
+        );
 
         assert!(s.observe(obs(300, "原窗口")).is_empty());
         assert!(s.observe(obs(320, "原窗口")).is_empty());
@@ -379,5 +582,268 @@ mod tests {
         assert_eq!(ctx["app"], "chrome.exe");
         assert_eq!(ctx["window"], "Example");
         assert!(!ctx.contains_key("url"));
+    }
+
+    fn text_obs(dt_secs: i64, window: &str, lines: &[&str]) -> Observation {
+        with_lines(obs(dt_secs, window), lines)
+    }
+
+    #[test]
+    fn switching_window_closes_segment_and_dedupes_lines() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        assert!(s
+            .observe(text_obs(0, "doc.md", &["第一行", "第二行"]))
+            .is_empty());
+        assert!(s
+            .observe(text_obs(16, "doc.md", &["第二行", "第三行"]))
+            .is_empty());
+        assert!(s.observe(text_obs(17, "other.md", &["新窗口"])).is_empty());
+        // The window left for is only confirmed after 15 s, then the earlier segment is written.
+        let out = s.observe(obs(32, "other.md"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body, "第一行\n第二行\n第三行");
+        assert_eq!(out[0].title, "Notepad · doc.md");
+        assert_eq!(out[0].capture.method, "ax");
+        assert_eq!(out[0].capture.confidence, None);
+    }
+
+    #[test]
+    fn editing_one_field_keeps_only_its_latest_value_and_drops_erased_drafts() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        let first = with_editable(
+            text_obs(0, "doc.md", &["第一处可搜索正文"]),
+            &[(&[0], &["输入中"]), (&[1], &["稍后清空"])],
+        );
+        let second = with_editable(
+            text_obs(3, "doc.md", &["第二处可搜索正文"]),
+            &[(&[0], &["输入中的扩写"]), (&[2], &["另外的编辑区"])],
+        );
+        let third = with_editable(
+            obs(6, "doc.md"),
+            &[(&[0], &["重新写的最终稿"]), (&[1], &[])],
+        );
+        for o in [first, second, third] {
+            s.observe(o);
+        }
+        assert_eq!(
+            bodies(&s.flush()),
+            vec!["第一处可搜索正文\n第二处可搜索正文\n重新写的最终稿\n另外的编辑区"]
+        );
+    }
+
+    #[test]
+    fn quick_window_switches_drop_even_when_text_was_read() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        let events = [
+            text_obs(0, "初始文档", &["可用文字"]),
+            obs(16, "初始文档"),
+            text_obs(17, "闪过的窗口", &["一次快照"]),
+            text_obs(18, "三秒的窗口", &["三秒的文字"]),
+            obs(21, "三秒的窗口"),
+            text_obs(22, "四秒的窗口", &["四秒的文字"]),
+            obs(26, "四秒的窗口"),
+            text_obs(27, "确认后的文档", &["继续工作"]),
+            obs(43, "确认后的文档"),
+        ];
+        let mut results: Vec<Record> = events.into_iter().flat_map(|e| s.observe(e)).collect();
+        results.extend(s.flush());
+        assert_eq!(bodies(&results), vec!["可用文字", "继续工作"]);
+    }
+
+    #[test]
+    fn a_short_window_switch_does_not_write_a_separate_screen_record() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        let events = [
+            text_obs(0, "短切换", &["这次切换有正文"]),
+            obs(12, "短切换"),
+            text_obs(13, "已达到时长", &["这段继续保留"]),
+            obs(28, "已达到时长"),
+            obs(29, "下一个窗口"),
+        ];
+        let mut results: Vec<Record> = events.into_iter().flat_map(|e| s.observe(e)).collect();
+        results.extend(s.flush());
+        assert_eq!(bodies(&results), vec!["这段继续保留"]);
+    }
+
+    #[test]
+    fn dedicated_app_segments_keep_only_window_metadata() {
+        for app in [
+            "claude.exe",
+            "codex.exe",
+            "chatgpt.exe",
+            "weixin.exe",
+            "wechat.exe",
+        ] {
+            let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+            let mut first = with_editable(
+                with_lines(obs_app(0, app, "Dedicated", "合成窗口"), &["窗口正文"]),
+                &[(&[0], &["输入框"])],
+            );
+            first.url = Some("https://synthetic.example".into());
+            s.observe(first);
+            let key = s.current_key().unwrap().to_string();
+            s.apply_text(
+                &key,
+                &["延迟的识字结果".to_string()],
+                Default::default(),
+                METHOD_OCR,
+                T0 + 3_000,
+            );
+            s.observe(with_lines(
+                obs_app(18, app, "Dedicated", "合成窗口"),
+                &["后续正文"],
+            ));
+            let records = s.flush();
+            assert_eq!(records.len(), 1, "{app}");
+            assert_eq!(records[0].body, "", "{app}");
+            assert_eq!(records[0].capture.method, "api", "{app}");
+            let ctx = records[0].context.as_ref().unwrap();
+            assert_eq!(ctx.app.as_deref(), Some(app));
+            assert_eq!(ctx.window.as_deref(), Some("合成窗口"));
+            assert_eq!(ctx.url, None);
+            assert!(records[0].t_end.is_some());
+        }
+    }
+
+    #[test]
+    fn capacity_split_does_not_emit_an_intermediate_edit() {
+        let config = SegmenterConfig {
+            max_body: 18,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        let first = with_editable(
+            text_obs(0, "doc.md", &["aaaaaaaaaa"]),
+            &[(&[0], &["旧草稿"])],
+        );
+        assert!(s.observe(first).is_empty());
+        let second = with_editable(
+            text_obs(6, "doc.md", &["bbbbbbbbbb"]),
+            &[(&[0], &["最终稿"])],
+        );
+        let split = s.observe(second);
+        assert_eq!(bodies(&split), vec!["aaaaaaaaaa"]);
+        assert_eq!(bodies(&s.flush()), vec!["bbbbbbbbbb\n最终稿"]);
+    }
+
+    #[test]
+    fn oversized_body_splits() {
+        let config = SegmenterConfig {
+            max_body: 25,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        // Each line counts 11 characters with its newline: two fit, three do not.
+        let out = s.observe(text_obs(
+            0,
+            "doc.md",
+            &["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"],
+        ));
+        assert_eq!(bodies(&out), vec!["aaaaaaaaaa\nbbbbbbbbbb"]);
+        assert_eq!(bodies(&s.flush()), vec!["cccccccccc"]);
+    }
+
+    #[test]
+    fn idle_gap_closes_segment_with_its_text() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(text_obs(0, "a.md", &["a"]));
+        let out = s.observe(text_obs(200, "a.md", &["b"]));
+        assert_eq!(bodies(&out), vec!["a"]);
+    }
+
+    #[test]
+    fn a_short_segment_with_text_is_kept_on_flush_but_not_when_switched_away() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(text_obs(0, "a.md", &["写了点东西"]));
+        s.observe(obs(5, "a.md"));
+        // Lock, pause or idle flush: what was read is kept even though it is under 15 s.
+        assert_eq!(bodies(&s.flush()), vec!["写了点东西"]);
+        // The same window left for another after a long idle gap: switching drops the short one.
+        s.observe(text_obs(1000, "b.md", &["短"]));
+        s.observe(obs(1005, "b.md"));
+        let out = s.observe(obs(1300, "c.md"));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn text_that_arrives_later_joins_only_the_window_it_was_read_from() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(obs(0, "文档"));
+        let key = s.current_key().unwrap().to_string();
+        assert!(s
+            .apply_text(
+                &key,
+                &["你好".to_string()],
+                Default::default(),
+                METHOD_OCR,
+                T0
+            )
+            .is_empty());
+        assert!(s
+            .apply_text(
+                "别的窗口",
+                &["丢弃".to_string()],
+                Default::default(),
+                METHOD_OCR,
+                T0
+            )
+            .is_empty());
+        s.observe(obs(8, "文档"));
+        let r = &s.flush()[0];
+        assert_eq!(r.body, "你好");
+        assert_eq!(r.capture.method, "ocr");
+        assert_eq!(r.capture.confidence, Some(0.7));
+    }
+
+    #[test]
+    fn mixed_uia_and_ocr_segment_is_marked_ocr() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(text_obs(0, "文档", &["文档"]));
+        let key = s.current_key().unwrap().to_string();
+        s.apply_text(
+            &key,
+            &["识别出的文档内容".to_string()],
+            Default::default(),
+            METHOD_OCR,
+            T0,
+        );
+        let r = &s.flush()[0];
+        assert_eq!(r.body, "文档\n识别出的文档内容");
+        assert_eq!(r.capture.method, "ocr");
+        assert_eq!(r.capture.confidence, Some(0.7));
+    }
+
+    #[test]
+    fn a_window_read_later_by_uia_alone_is_marked_ax() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(obs(0, "文档"));
+        let key = s.current_key().unwrap().to_string();
+        let mut field = BTreeMap::new();
+        field.insert(vec![0, 2], vec!["只在输入框里".to_string()]);
+        s.apply_text(&key, &["正文".to_string()], field, METHOD_UIA, T0);
+        s.observe(obs(20, "文档"));
+        let r = &s.flush()[0];
+        assert_eq!(r.body, "正文\n只在输入框里");
+        assert_eq!(r.capture.method, "ax");
+        assert_eq!(r.capture.confidence, None);
+    }
+
+    #[test]
+    fn brief_detour_returns_to_the_same_screen_record_with_all_its_text() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        let events = [
+            text_obs(0, "长文档", &["第一段正文"]),
+            obs(40, "长文档"),
+            text_obs(41, "瞄一眼", &["插段文字"]),
+            obs(48, "瞄一眼"),
+            text_obs(49, "长文档", &["第二段正文"]),
+            obs(90, "长文档"),
+            text_obs(91, "下一个窗口", &["新的正文"]),
+            obs(110, "下一个窗口"),
+        ];
+        let mut results: Vec<Record> = events.into_iter().flat_map(|e| s.observe(e)).collect();
+        results.extend(s.flush());
+        assert_eq!(results[0].body, "第一段正文\n第二段正文");
+        assert_eq!(results[1].body, "新的正文");
     }
 }
