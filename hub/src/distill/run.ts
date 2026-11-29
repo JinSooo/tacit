@@ -33,6 +33,7 @@ import { nowSummary } from "../now-status.ts";
 import { composePolish, composeReview, incrementalReview, reviewPlan, reviewMaterial, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
+import conversationSummary from "./prompts/conversation-summary.json";
 
 export interface LLM { complete<T>(req: LLMRequest): Promise<LLMResult<T>> }
 export interface Deps { db: HubDB; llm: LLM; now?: () => number; log?: (line: string) => void; checkModelConfig?: () => string | null }
@@ -71,8 +72,6 @@ export const LIMITS = {
   assignDoneThreads: 10, assignDoneWindow: 14 * DAY,
   // 门槛（AGENTS.md）：累计 15 分钟或跨两段活动才建线程，不够的只进日记。
   threadMinutes: 15, threadFrames: 2,
-  // 对话总结：只看录音保留期内的，每轮最多写几场，单场原文太长时留头尾。
-  conversationDays: 7, conversationsPerRound: 4, conversationChars: 24_000,
   // 合并重复线程：每天看一次最近的线程，模型把握不低于 0.8 才并。
   dedupThreads: 60, dedupConfidence: 0.8, dedupEvery: DAY,
 };
@@ -467,7 +466,7 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
 // ---------------- 对话总结（minute 档） ----------------
 
 /** 整理过的原文给模型；太长时留开头三分之二、结尾三分之一。 */
-export function conversationTranscript(turns: { at: string; speaker: string; text: string }[], budget = LIMITS.conversationChars): string {
+export function conversationTranscript(turns: { at: string; speaker: string; text: string }[], budget = conversationSummary.rules.transcriptChars): string {
   const text = turns.map(t => `${hhmm(Date.parse(t.at))} ${t.speaker}：${t.text}`).join("\n");
   const cps = Array.from(text);
   if (cps.length <= budget) return text;
@@ -478,7 +477,8 @@ export function conversationTranscript(turns: { at: string; speaker: string; tex
 /** 结束超过 10 分钟（不会再接上新的一段）、还没有总结或组成变了的对话，各写一段总结。私密的不发给模型；自己写总结的设备跳过。 */
 export async function conversationStep(d: Deps, now: number) {
   const lang = readGeneral(d.db).language;
-  const groups = conversationsIn(d.db, now - LIMITS.conversationDays * DAY, now);
+  const schema = P.conversationSchema(lang);
+  const groups = conversationsIn(d.db, now - conversationSummary.rules.windowMs, now);
   const namer = speakerNamer(d.db);
   // 自己写总结的设备由它写、跟着记录传上来（见 devices/service.ts 的 conversations.put），这里不重复花一次钱。
   const selfWritten = selfSummarizingDevices(d.db);
@@ -489,13 +489,13 @@ export async function conversationStep(d: Deps, now: number) {
   // 新的先写：刚结束的对话最可能马上被打开看。
   todo.sort((a, b) => b.g.start_ms - a.g.start_ms);
   let calls = 0, done = 0;
-  for (const { g, turns } of todo.slice(0, LIMITS.conversationsPerRound)) {
+  for (const { g, turns } of todo.slice(0, conversationSummary.rules.perRound)) {
     calls++;
     const r = await complete<P.ConversationOutput>(d, { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
-      prompt: P.conversationPrompt({ start: clock(g.start_ms), end: clock(g.end_ms), app: g.app }, conversationTranscript(turns), lang), schema: P.conversationSchema(lang) },
+      prompt: P.conversationPrompt({ start: clock(g.start_ms), end: clock(g.end_ms), app: g.app }, conversationTranscript(turns), lang), schema },
       lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined);
     if (!r.ok) continue;
-    const out = { title: r.data.title.trim(), summary: r.data.summary.trim(), points: r.data.points.map(p => p.trim()).filter(Boolean).slice(0, 5) };
+    const out = { title: r.data.title.trim(), summary: r.data.summary.trim(), points: r.data.points.map(p => p.trim()).filter(Boolean).slice(0, schema.properties.points.maxItems) };
     if (!out.title || !out.summary) { discardedCall(d.db,r.call_id); continue; }
     // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
     const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
