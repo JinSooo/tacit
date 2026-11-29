@@ -543,6 +543,8 @@ mod tests {
             let (text, count) = redact_string(&ex.input);
             assert_eq!(text, ex.text, "text mismatch for input: {:?}", ex.input);
             assert_eq!(count, ex.count, "count mismatch for input: {:?}", ex.input);
+            // One source span covering the whole input, not the list of its byte offsets.
+            #[allow(clippy::single_range_in_vec_init)]
             let (screen_text, bytes) = redact_screen_text(&ex.input, vec![0..ex.input.len()]);
             assert_eq!(screen_text, ex.text);
             assert_eq!(bytes.len(), screen_text.len());
