@@ -1,7 +1,7 @@
 import { toLocalIso } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { DistillStore, type Thread } from "./distill/store.ts";
-import type { Lang } from "./i18n/language.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
 
 const day = 24 * 3600_000;
 export const emptyNowBrief = "最近 24 小时还没有整理出的活动。";

@@ -1,4 +1,4 @@
-import type { Lang } from "./i18n.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
 export type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type FactKind = "decision" | "rejected" | "open" | "next" | "inference";
 export interface Fact {
