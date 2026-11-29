@@ -240,6 +240,7 @@ export class RelayService {
       if (space === undefined) throw error;
       throw new RelayNetworkError(networkCode(error));
     });
+    if (space !== undefined) this.networkRecovered(space);
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
       const retryAfter = response.status === 429 ? relayRetryAfterMs(response.headers.get("retry-after"), this.clock()) : undefined;
@@ -324,7 +325,7 @@ export class RelayService {
 
   private async probeIfDue(space: Space) {
     const id = space.space, outage = this.networkBackoff.get(id), now = this.clock();
-    if (!outage || now - outage.since < minProbeOutageMs ||
+    if (!outage || outage.until <= now || now - outage.since < minProbeOutageMs ||
         now - (this.lastProbe.get(id) ?? -Infinity) < probeIntervalMs || this.pausedUntil(id)) return;
     this.lastProbe.set(id, now);
     const url = space.url + "/v1/hello";
@@ -388,7 +389,6 @@ export class RelayService {
       const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout, space.space);
       this.connected.set(space.space, true);
       this.backoff.delete(space.space);
-      this.networkRecovered(space.space);
       return response;
     } catch (error) {
       this.connected.set(space.space, error instanceof RelayHTTPError && ![401, 403].includes(error.status));
@@ -669,11 +669,11 @@ export class RelayService {
     for (const space of spaces) {
       if (this.shutdown.signal.aborted) return;
       const id = space.space;
-      await this.probeIfDue(space);
-      if (this.shutdown.signal.aborted) return;
       if (this.requestPaused(id)) continue;
       const notify = hints.get(id);
-      const due = this.networkBackoff.has(id) || now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
+      const networkRetryAt = this.networkBackoff.get(id)?.until;
+      const retryDue = networkRetryAt !== undefined && networkRetryAt <= this.clock();
+      const due = retryDue || now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
       const inventory = now - (this.lastInventory.get(id) ?? -Infinity) >= inventoryMs;
       const haveProjection = this.sql.prepare(`SELECT 1 FROM relay_mailboxes b JOIN devices d ON d.id=b.device
         WHERE b.space=? AND b.state='active' AND (d.role IN ('view','admin') OR (d.projection_reset=1 AND (b.role_revision<>d.role_revision OR b.push_kind IS NOT 'projection.reset'))) LIMIT 1`).get(id);
@@ -701,7 +701,8 @@ export class RelayService {
       } catch (error) {
         if (this.shutdown.signal.aborted) return;
         this.connected.set(id, false);
-        if (!(error instanceof RelayNetworkError)) logFailure("relay.space", error);
+        if (error instanceof RelayNetworkError) await this.probeIfDue(space);
+        else logFailure("relay.space", error);
       }
     }
   }

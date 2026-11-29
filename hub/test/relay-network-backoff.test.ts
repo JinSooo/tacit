@@ -16,6 +16,9 @@ function fixture(url = "https://relay.example.invalid") {
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(
     Object.assign(new TypeError("private URL and token"), { code: "ECONNRESET" }),
   );
+  // HTTP timing cases isolate the polling fallback from asynchronous WebSocket events.
+  const watch = url.startsWith("http://127.0.0.1") ? undefined :
+    spyOn(relay as unknown as { openWatch(): void }, "openWatch").mockImplementation(() => {});
   const errorLog = spyOn(console, "error").mockImplementation(() => {});
   const logs = (location: string) => errorLog.mock.calls.map(([line]) => JSON.parse(line)).filter(log => log.location === location);
   return {
@@ -24,6 +27,7 @@ function fixture(url = "https://relay.example.invalid") {
     advance(ms: number) { now += ms; },
     async cleanup() {
       await relay.stop();
+      watch?.mockRestore();
       fetcher.mockRestore();
       errorLog.mockRestore();
       ctx.cleanup();
@@ -88,9 +92,9 @@ test("network and HTTP 429 pauses overlap without sharing their delay sequences"
     fail(new DOMException("private timeout info", "TimeoutError"));
     await expect(offline).rejects.toMatchObject({ code: "ETIMEDOUT" });
 
-    expect(f.logs("relay.space").map(entry => entry.retry_s)).toEqual([30, 60, 120]);
-    f.advance(119_999);
-    await expect(f.send()).rejects.toMatchObject({ status: 503, code: "RELAY_NETWORK_PAUSED" });
+    expect(f.logs("relay.space").map(entry => entry.retry_s)).toEqual([30, 60, 30]);
+    f.advance(109_999);
+    await expect(f.send()).rejects.toMatchObject({ status: 429 });
     expect(f.fetcher).toHaveBeenCalledTimes(6);
     f.advance(1);
 
@@ -107,7 +111,59 @@ test("network and HTTP 429 pauses overlap without sharing their delay sequences"
 
     f.fetcher.mockResolvedValueOnce(new Response());
     expect((await f.send()).ok).toBe(true);
-    expect(f.logs("relay.recovered")).toEqual([{ location: "relay.recovered", down_s: 490, failures: 3 }]);
+    expect(f.logs("relay.recovered")).toEqual([
+      { location: "relay.recovered", down_s: 30, failures: 2 },
+      { location: "relay.recovered", down_s: 110, failures: 1 },
+    ]);
+  } finally { await f.cleanup(); }
+});
+
+test.each([404, 503])("a network retry that receives HTTP %i returns to 60-second polling", async status => {
+  const f = fixture();
+  try {
+    await f.relay.kick();
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    f.advance(29_999);
+    await f.relay.kick();
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    f.advance(1);
+
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status }));
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status }));
+    await f.relay.kick();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(f.logs("relay.recovered")).toEqual([{ location: "relay.recovered", down_s: 30, failures: 1 }]);
+    for (let elapsed = 5_000; elapsed < 60_000; elapsed += 5_000) {
+      f.advance(5_000);
+      await f.relay.kick();
+      expect(f.fetcher).toHaveBeenCalledTimes(2);
+    }
+    f.advance(5_000);
+    await f.relay.kick();
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+  } finally { await f.cleanup(); }
+});
+
+test.each([200, 429])("HTTP %i after waking from a long pause cancels the old outage probe", async status => {
+  const f = fixture();
+  try {
+    await f.relay.kick();
+    expect(f.logs("relay.space")).toEqual([{ location: "relay.space", code: "ECONNRESET", retry_s: 30 }]);
+    f.advance(10 * 60_000);
+    f.fetcher.mockResolvedValueOnce(Response.json({}, { status }));
+    await f.relay.kick(true);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(f.logs("relay.recovered")).toEqual([{ location: "relay.recovered", down_s: 600, failures: 1 }]);
+    expect(f.logs("relay.probe")).toEqual([]);
+
+    if (status === 429) {
+      expect(f.relay.status()).toMatchObject({ paused_until: expect.any(String) });
+      f.advance(60_000);
+      f.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await f.relay.kick();
+      expect(f.fetcher).toHaveBeenCalledTimes(3);
+      expect(f.logs("relay.probe")).toEqual([]);
+    }
   } finally { await f.cleanup(); }
 });
 
@@ -153,19 +209,19 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
     process.env.https_proxy = proxy;
     process.env.no_proxy = "relay.example.invalid";
     delete process.env.NO_PROXY;
-    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    await f.relay.kick();
     delete process.env.no_proxy;
     for (const delay of [30, 60, 120, 240]) {
       f.advance(delay * 1000);
-      await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+      await f.relay.kick();
     }
-
     f.advance(149_999);
     await f.relay.kick(true);
     expect(f.logs("relay.probe")).toEqual([]);
     expect(f.fetcher).toHaveBeenCalledTimes(5);
 
-    f.advance(1);
+    f.advance(150_001);
+    f.fetcher.mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "ECONNRESET" }));
     f.fetcher.mockRejectedValueOnce(Object.assign(new Error("proxy details"), { code: "PrivateProxyValue" }));
     f.fetcher.mockResolvedValueOnce(new Response());
     await f.relay.kick(true);
@@ -173,21 +229,22 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
       location: "relay.probe", route: "env", route_changed: true,
       fresh_ok: false, fresh_code: "UNKNOWN", direct_ok: true,
     }]);
-    expect(f.fetcher.mock.calls.slice(5)).toEqual([
+    expect(f.fetcher.mock.calls.slice(6)).toEqual([
       [f.space.url + "/v1/hello", expect.objectContaining({ method: "GET", keepalive: false, proxy: { url: proxy, respectNoProxy: false } })],
       [f.space.url + "/v1/hello", expect.objectContaining({ method: "GET", keepalive: false, proxy: false })],
     ]);
-    expect(f.fetcher.mock.calls.slice(5).every(([, init]) => init?.headers === undefined)).toBe(true);
-    expect(f.relay.status().usage).toMatchObject({ requests: 5, by_kind: { space: 5 } });
-    await expect(f.send()).rejects.toMatchObject({ code: "RELAY_NETWORK_PAUSED" });
+    expect(f.fetcher.mock.calls.slice(6).every(([, init]) => init?.headers === undefined)).toBe(true);
+    expect(f.relay.status().usage).toMatchObject({ requests: 6, by_kind: { poll: 6 } });
+    await f.relay.kick(true);
+    expect(f.fetcher).toHaveBeenCalledTimes(8);
     expect(f.logs("relay.recovered")).toEqual([]);
 
     f.advance(3_599_999);
-    process.env.no_proxy = "relay.example.invalid";
-    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
     await f.relay.kick(true);
     expect(f.logs("relay.probe")).toHaveLength(1);
-    f.advance(1);
+    f.advance(300_000);
+    process.env.no_proxy = "relay.example.invalid";
+    f.fetcher.mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "ECONNRESET" }));
     f.fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await f.relay.kick(true);
     expect(f.logs("relay.probe").at(-1)).toEqual({
@@ -199,9 +256,8 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
     f.fetcher.mockResolvedValueOnce(new Response());
     expect((await f.send()).ok).toBe(true);
     f.advance(1);
-    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    await f.relay.kick(true);
     f.advance(600_000);
-    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
     await f.relay.kick(true);
     expect(f.logs("relay.probe")).toHaveLength(2);
   } finally {
