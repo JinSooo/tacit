@@ -280,9 +280,10 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   let records = early + late + s.flush()
   let text = records.map(\.body).joined(separator: "\n")
   #expect(records.count > 1)
-  let keyCount = twoKeys ? 2 : 1
-  #expect(text == ([first] + Array(repeating: "[已脱敏:私钥]", count: keyCount) + [last]).joined(separator: "\n"))
-  #expect(records.compactMap(\.redactions).reduce(0, +) == keyCount)
+  #expect(!text.contains("SyntheticFixtureOnly42"))
+  #expect(!text.contains("AnotherSyntheticFixture57"))
+  #expect(text == [first, "[已脱敏:私钥]", last].joined(separator: "\n"))
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
   #expect(records.first { $0.body.contains("[已脱敏:私钥]") }?.sensitivity == "redacted")
 }
 
@@ -310,8 +311,11 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   let s = Segmenter(device: "mac", config: config)
   let first = "起始正文", last = "结束正文"
   let chunk = String(repeating: "FakeContent0000+/", count: 8)
-  let overflow = s.observe(obs(0, lines: [first, "-----BEGIN PRIVATE KEY-----", chunk]))
-  #expect(overflow.map(\.body) == ["起始正文\n[已脱敏:私钥]"])
+  let filler = String(repeating: "文", count: 120)
+  let overflow = s.observe(obs(0, lines: [first, filler, "-----BEGIN PRIVATE KEY-----", chunk]))
+  #expect(!overflow.isEmpty)
+  #expect(!overflow.map(\.body).joined().contains(chunk))
+  #expect(overflow.last?.body.hasSuffix("[已脱敏:私钥]") == true)
   #expect(overflow.compactMap(\.redactions).reduce(0, +) == 1)
 
   _ = s.observe(obs(1, lines: ["普通正文", "shortBase64", "MoreFictionalContent42+/", "AnotherFictionalChunk57==",
@@ -323,13 +327,14 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   // A later pair doesn't close an earlier opening, even if both keys use the same delimiters.
   let repeatedBegin = [first, "-----BEGIN PRIVATE KEY-----", "FictionalOuterChunk43",
                        "-----BEGIN PRIVATE KEY-----", "FictionalInnerChunk56", "-----END PRIVATE KEY-----",
-                       "FictionalOuterContinuation77"].joined(separator: "\n")
-  let nested = RecordRedaction.screenBody(repeatedBegin)
-  #expect(nested.text == "起始正文\n[已脱敏:私钥]")
-  #expect(nested.replacements.count == 1)
+                       "FictionalOuterContinuation77"]
+  _ = s.observe(obs(2, lines: repeatedBegin))
+  let nested = s.flush()
+  #expect(nested.map(\.body) == ["起始正文\n[已脱敏:私钥]"])
+  #expect(nested.compactMap(\.redactions).reduce(0, +) == 1)
 }
 
-@Test func screenCountsEachDistinctPrivateKeyOnceAcrossReads() {
+@Test func screenDeduplicatesPrivateKeyMarkerLinesAcrossReads() {
   let s = Segmenter(device: "mac")
   let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
   let shared = "FictionalSharedChunk17+/"
@@ -339,6 +344,45 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   _ = s.observe(obs(1, lines: first))
   _ = s.observe(obs(2, editable: [[0]: second + first]))
   let records = s.flush()
-  #expect(records.map(\.body) == ["[已脱敏:私钥]\n夹在两次读取之间的正文\n[已脱敏:私钥]"])
+  #expect(records.map(\.body) == ["[已脱敏:私钥]\n夹在两次读取之间的正文"])
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRedactsAdjacentPrivateKeyFooterAndOpening() {
+  let s = Segmenter(device: "mac")
+  let first = "FictionalPreviousChunk42+/", next = "FictionalNextChunk57+/"
+  let unrelated = "FictionalStandaloneToken81+/"
+  _ = s.observe(obs(0, lines: [unrelated, "普通正文", first, "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----", next]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(first))
+  #expect(!body.contains(next))
+  #expect(body.contains("普通正文"))
+  #expect(body.contains(unrelated))
   #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
+}
+
+@Test func screenReadRemovesPrivateKeyBodySeenBeforeItsFooter() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalRepeatedChunk57+/"
+  _ = s.observe(obs(0, lines: [payload, "夹在两次读取之间的正文"]))
+  _ = s.observe(obs(1, editable: [[0]: [payload, "-----END PRIVATE KEY-----"]]))
+  _ = s.observe(obs(2, lines: [payload]))
+  let body = s.flush().map(\.body).joined(separator: "\n")
+  #expect(!body.contains(payload))
+  #expect(body == "夹在两次读取之间的正文\n[已脱敏:私钥]")
+}
+
+@Test func screenReadRedactsScrollingPrivateKeyReadsBeforeMerging() {
+  let s = Segmenter(device: "mac")
+  let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
+  let a = "FictionalFirstChunk42+/", b = "FictionalMiddleChunk57+/", c = "FictionalLastChunk81+/"
+  _ = s.observe(obs(0, lines: ["普通正文", begin, a, b]))
+  _ = s.appendIfCurrent(key: obs(0).key, segmentID: s.currentID!, lines: [b, c, end], method: "ocr")
+  _ = s.observe(obs(2, lines: [begin, a, b, c, end, "最后正文"]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  for payload in [a, b, c] { #expect(!body.contains(payload)) }
+  #expect(body == "普通正文\n[已脱敏:私钥]\n最后正文")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
 }

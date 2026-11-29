@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// 与 hub/src/redact.ts 的入库规则一致；加密待发送文件也只保存脱敏后的文字。
 /// schema/fixtures/redaction.json 保存共用的兼容性样例。
@@ -16,42 +17,41 @@ public enum RecordRedaction {
     ("HuggingFace", #"\bhf_[A-Za-z0-9]{30,}\b"#),
     ("JWT", #"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b"#),
   ]
-  private static func replace(_ input: String, pattern: String, track: ((NSRange, String) -> Void)?,
+  private static func replace(_ input: String, pattern: String,
                               transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
     let re = try! NSRegularExpression(pattern: pattern)
     var output = input, count = 0
     let original = input as NSString
     for match in re.matches(in: input, range: NSRange(location: 0, length: original.length)).reversed() {
       if let replacement = transform(match, original), let range = Range(match.range, in: output) {
-        track?(match.range, replacement)
         output.replaceSubrange(range, with: replacement); count += 1
       }
     }
     return (output, count)
   }
-  public static func string(_ input: String) -> (text: String, count: Int) { redact(input) }
-
   private static let privateKeyBoundary = try! NSRegularExpression(
     pattern: #"-----(BEGIN|END) ((?:[A-Z0-9]+ )*PRIVATE KEY)-----"#
   )
   private static let privateKeyBodyLine = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9+/=]{16,}\z"#)
   private static let privateKeyMarker = "[已脱敏:私钥]"
 
-  static func screenPrivateKeyBoundary(in line: String) -> Bool? {
-    guard line.contains("PRIVATE KEY-----"),
-          let last = privateKeyBoundary.matches(in: line, range: NSRange(line.startIndex..., in: line)).last
-    else { return nil }
-    return (line as NSString).substring(with: last.range(at: 1)) == "BEGIN"
+  private static let redactionMarker = try! NSRegularExpression(pattern: #"\[已脱敏:[^\]\r\n]+\]"#)
+
+  static func screenPrivateLineDigest(_ line: String) -> SHA256.Digest? {
+    let bytes = line.utf8
+    guard bytes.count >= 16, bytes.allSatisfy({ byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) ||
+        byte == 43 || byte == 47 || byte == 61  // + / =
+    }) else { return nil }
+    return SHA256.hash(data: Data(bytes))
   }
 
-  /// Complete PEMs have an identity. Partial PEMs are covered without assuming which key they belong to.
-  private static func screenPrivateKeyEdits(_ input: String) -> [(NSRange, String)] {
-    guard input.contains("PRIVATE KEY-----") else { return [] }
+  /// Scan only this read. An orphan footer stops before any later PEM boundary on its line.
+  private static func screenPrivateKeyEdits(_ input: String) -> [(range: NSRange, markerAt: Int)] {
     let source = input as NSString
     let markers = privateKeyBoundary.matches(in: input, range: NSRange(location: 0, length: source.length))
-    var edits: [(NSRange, String)] = []
-    var seen = Set<String>()
-    var openings: [(kind: String, range: NSRange)] = []
+    var edits: [(NSRange, Int)] = []
+    var openings: [(kind: String, offset: Int)] = []
     var cursor = 0
 
     func line(at offset: Int) -> (start: Int, end: Int) {
@@ -60,104 +60,74 @@ public enum RecordRedaction {
       return (max(cursor, start), end)
     }
 
-    for marker in markers where marker.range.location >= cursor {
+    for (index, marker) in markers.enumerated() {
+      let offset = marker.range.location
       let kind = source.substring(with: marker.range(at: 2))
       if source.substring(with: marker.range(at: 1)) == "BEGIN" {
-        openings.append((kind, marker.range))
+        openings.append((kind, offset))
         continue
       }
 
       let markerEnd = NSMaxRange(marker.range)
-      var end = markerEnd
-      let start: Int
-      let replacement: String
       if let opening = openings.last {
         guard opening.kind == kind else { continue }
         openings.removeLast()
         guard openings.isEmpty else { continue }
-
-        let payloadStart = NSMaxRange(opening.range)
-        let payload = source.substring(with: NSRange(location: payloadStart, length: marker.range.location - payloadStart))
-        let unique = seen.insert(kind + "\n" + payload.filter { !$0.isWhitespace }).inserted
-        replacement = unique ? privateKeyMarker : ""
-        let firstLine = line(at: opening.range.location).start
-        let lastLine = line(at: markerEnd - 1).end
-        let prefix = source.substring(with: NSRange(location: firstLine, length: opening.range.location - firstLine))
-        let suffix = source.substring(with: NSRange(location: markerEnd, length: lastLine - markerEnd))
-        if !unique && prefix.allSatisfy(\.isWhitespace) && suffix.allSatisfy(\.isWhitespace) {
-          // Drop the duplicate's own lines without leaving an empty line between records.
-          start = firstLine > cursor ? line(at: firstLine - 1).end : firstLine
-          end = lastLine
-        } else {
-          start = opening.range.location
-        }
+        edits.append((NSRange(location: opening.offset, length: markerEnd - opening.offset), opening.offset))
+        cursor = markerEnd
       } else {
-        end = line(at: markerEnd - 1).end
-        var firstLine = line(at: marker.range.location).start
-        while firstLine > cursor {
-          let previous = line(at: firstLine - 1)
+        let next = index + 1 < markers.count ? markers[index + 1].range.location : source.length
+        let end = min(line(at: markerEnd - 1).end, next)
+        var start = line(at: offset).start
+        while start > cursor {
+          let previous = line(at: start - 1)
           let body = NSRange(location: previous.start, length: previous.end - previous.start)
           guard privateKeyBodyLine.firstMatch(in: input, range: body) != nil else { break }
-          firstLine = previous.start
+          start = previous.start
         }
-        start = firstLine
-        replacement = privateKeyMarker
+        edits.append((NSRange(location: start, length: end - start), offset))
+        cursor = end
       }
-      edits.append((NSRange(location: start, length: end - start), replacement))
-      cursor = end
     }
     if let opening = openings.first {
-      let start = line(at: opening.range.location).start
-      edits.append((NSRange(location: start, length: source.length - start), privateKeyMarker))
+      edits.append((NSRange(location: opening.offset, length: source.length - opening.offset), opening.offset))
     }
     return edits
   }
 
-  /// Keep track of the actual replacements so split records can count them and keep each marker whole.
-  static func screenBody(_ input: String) -> (text: String, replacements: [Range<String.Index>]) {
-    let attribute = NSAttributedString.Key("Redaction")
-    var marked: NSMutableAttributedString?
-    var serial = 0
-    func track(_ range: NSRange, _ replacement: String) {
-      if marked == nil { marked = NSMutableAttributedString(string: input) }
-      guard let marked else { return }
-      let piece = NSMutableAttributedString(string: replacement)
-      let ns = replacement as NSString
-      let start = ns.range(of: "[已脱敏:", options: .backwards)
-      if start.location != NSNotFound {
-        let tail = NSRange(location: NSMaxRange(start), length: ns.length - NSMaxRange(start))
-        let end = ns.range(of: "]", options: [], range: tail)
-        if end.location != NSNotFound {
-          serial += 1
-          piece.addAttribute(attribute, value: serial, range: NSRange(location: start.location, length: NSMaxRange(end) - start.location))
-        }
-      }
-      marked.replaceCharacters(in: range, with: piece)
-    }
+  /// Preserve row positions so regular text and editable fields can keep their own merge behavior.
+  static func screenRead(_ rows: [String]) -> (rows: [String], privateLines: Set<SHA256.Digest>) {
+    guard rows.contains(where: { $0.contains("PRIVATE KEY-----") }) else { return (rows, []) }
+    let input = rows.joined(separator: "\n")
     let edits = screenPrivateKeyEdits(input)
-    var safe = input
-    if !edits.isEmpty {
-      let buffer = NSMutableString(string: input)
-      for (range, replacement) in edits.reversed() {
-        track(range, replacement)
-        buffer.replaceCharacters(in: range, with: replacement)
+    guard !edits.isEmpty else { return (rows, []) }
+    let source = input as NSString
+    let buffer = NSMutableString(string: input)
+    var privateLines = Set<SHA256.Digest>()
+    for (range, markerAt) in edits.reversed() {
+      let covered = source.substring(with: range)
+      for line in covered.components(separatedBy: "\n") {
+        if let digest = screenPrivateLineDigest(line) { privateLines.insert(digest) }
       }
-      safe = buffer as String
+      let before = source.substring(with: NSRange(location: range.location, length: markerAt - range.location))
+      let after = source.substring(with: NSRange(location: markerAt, length: NSMaxRange(range) - markerAt))
+      let prefix = String(repeating: "\n", count: before.utf8.filter { $0 == 10 }.count)
+      let suffix = String(repeating: "\n", count: after.utf8.filter { $0 == 10 }.count)
+      buffer.replaceCharacters(in: range, with: prefix + privateKeyMarker + suffix)
     }
-    let (text, _) = redact(safe, track: track)
-    var replacements: [Range<String.Index>] = []
-    if let marked {
-      marked.enumerateAttribute(attribute, in: NSRange(location: 0, length: marked.length)) { value, range, _ in
-        if value != nil, let span = Range(range, in: text) { replacements.append(span) }
-      }
+    return ((buffer as String).components(separatedBy: "\n"), privateLines)
+  }
+
+  /// Count the markers in the final text and keep them whole when splitting records.
+  static func screenBody(_ input: String) -> (text: String, replacements: [Range<String.Index>]) {
+    let (text, _) = string(input)
+    let replacements = redactionMarker.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+      String.Index(utf16Offset: match.range.location, in: text)..<String.Index(utf16Offset: NSMaxRange(match.range), in: text)
     }
     return (text, replacements)
   }
 
-  private static func redact(_ input: String, track: ((NSRange, String) -> Void)? = nil) -> (text: String, count: Int) {
-    func replace(_ input: String, pattern: String, transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
-      Self.replace(input, pattern: pattern, track: track, transform: transform)
-    }
+  public static func string(_ input: String) -> (text: String, count: Int) {
     // ICU 不支持 JS 的无限长 lookbehind，匹配时捕获前缀并原样保留。
     var (text, count) = replace(input, pattern: #"(?i)(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
