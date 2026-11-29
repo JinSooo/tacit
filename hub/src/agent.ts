@@ -16,7 +16,8 @@ import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit,
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { SKELETON_SOURCES } from "./record-sources.ts";
 import { framing } from "../../packages/record/context-framing.ts";
-import { summaryLength, type Lang } from "./i18n/index.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { summaryLength } from "./i18n/units.ts";
 
 const QUERY_AUDIT_CHARS = 200;
 const PAUSED_CONTEXT_MS = 3 * 86_400_000;

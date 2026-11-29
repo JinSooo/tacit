@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { relativeTime, type Api } from "./distillation.ts";
 import { sourceNames } from "./history.ts";
-import { statusLanguage, type Lang } from "./i18n.ts";
+import { formatCount } from "../../packages/i18n/format.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { statusLanguage } from "./i18n.ts";
 import { cooldownNames, countList, errorName, errorNeedsAttention, englishStatusNames, fetchStatus, formatBytes, formatClock, formatDateTime, formatMs, formatNumber, formatUptime, frameNames, pendingNames, requestNames, speakerNames, STATUS_REFRESH_MS, threadNames, tierNames, type HubStatus } from "./status.ts";
 
 function Since({ at, lang = "zh" }: { at: string | null; lang?: Lang }) {
@@ -15,7 +17,7 @@ function Counts({ items, unit = "", lang = "zh" }: { items: { key: string; label
   return <>{items.filter(item => item.count > 0).map(item => `${item.label} ${formatNumber(item.count)}${lang === "zh" ? unit : ""}`).join(lang === "zh" ? "，" : ", ")}</>;
 }
 const countText = (count: number, zhUnit: string, enUnit: string, lang: Lang, plural = enUnit + "s") =>
-  `${formatNumber(count)} ${lang === "zh" ? zhUnit : count === 1 ? enUnit : plural}`;
+  formatCount(lang, count, { zh: zhUnit, en: [enUnit, plural] });
 const nonZero = (items: { count: number }[]) => items.some(item => item.count > 0);
 
 function CollectorAge({ update, now, lang }: { update: { updated_at: string; stale: boolean }; now: string; lang: Lang }) {

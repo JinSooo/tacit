@@ -1,4 +1,4 @@
-import type { Lang } from "../i18n/language.ts";
+import type { Lang } from "../../../packages/i18n/language.ts";
 import { threadPrompt, THREAD_SCHEMA, type FactView, type FrameView, type ProjectHint, type ThreadOutput } from "./prompts.ts";
 import { groundedQuote, knownUserTexts, withUserStatements } from "./quotes.ts";
 

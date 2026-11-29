@@ -1,5 +1,5 @@
-import type { Lang } from "./i18n/language.ts";
-import { cliText } from "./agent-cli/locale.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { cliText } from "../../packages/i18n/cli.ts";
 import { readHubBinding } from "./hub-binding.ts";
 // 应用自己完成安装后的准备：数据目录与密钥、AI 工具连接路径、后台服务的启动配置。
 // 安装包首次打开、升级后打开，以及源码安装的 install.sh 都走这里；重复运行只改有变化的部分。

@@ -1,7 +1,9 @@
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, recordDeviceFilter, sourceList } from "./record-sources.ts";
-import { speakerDisplayName, speechUnits, type Lang } from "./i18n/index.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { speakerDisplayName } from "./i18n/speakers.ts";
+import { speechUnits } from "./i18n/units.ts";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；

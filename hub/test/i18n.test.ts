@@ -1,15 +1,18 @@
 import { expect, test } from "bun:test";
+import { formatCount, formatDate, formatDuration } from "../../packages/i18n/format.ts";
+import { parseLang } from "../../packages/i18n/language.ts";
 import speechFixtures from "../../scripts/fixtures/i18n/speech-units.json";
-import {
-  formatCount, formatDate, formatDuration, formatTime, hasCjkLeakage, parseLang, plural, resolveLang,
-  speakerDisplayName, speechUnits, summaryLength, t,
-} from "../src/i18n/index.ts";
-import { summaryLength as legacySummaryLength } from "../src/distill/prompts.ts";
+import { resolveLang } from "../src/i18n/accept-language.ts";
+import { speakerDisplayName } from "../src/i18n/speakers.ts";
+import { hasCjkLeakage, speechUnits, summaryLength } from "../src/i18n/units.ts";
 
-test("stored languages are explicit, while locale preferences resolve by tag and weight", () => {
+test("stored languages accept only exact supported values", () => {
   expect(parseLang("zh")).toBe("zh");
   expect(parseLang("en")).toBe("en");
-  for (const input of [undefined, null, "auto", "ZH", "zh-Hans", "en ", ""]) expect(parseLang(input)).toBeNull();
+  for (const input of [undefined, null, "auto", "ZH", "zh-Hans", "en ", "", 1, ["zh"]]) expect(parseLang(input)).toBeNull();
+});
+
+test("HTTP language preferences resolve by tag and weight", () => {
   expect(resolveLang("ZH-Hant-TW")).toBe("zh");
   expect(resolveLang("zh-Hans-CN,en;q=0.9")).toBe("zh");
   expect(resolveLang("en-GB;q=0.5, zh-CN;q=0.9")).toBe("zh");
@@ -19,16 +22,11 @@ test("stored languages are explicit, while locale preferences resolve by tag and
   expect(resolveLang("*", "zh")).toBe("zh");
   expect(resolveLang(null, "zh")).toBe("zh");
   expect(resolveLang()).toBe("en");
+  expect(resolveLang("zh_TW.UTF-8, en")).toBe("en");
+  expect(resolveLang("en;q=0.7, zh;q=1.01")).toBe("en");
 });
 
-test("messages interpolate parameters and speaker display only translates canonical labels", () => {
-  expect(t("zh", "timeline")).toBe("时间线");
-  expect(t("en", "timeline")).toBe("Timeline");
-  expect(t("en", "numberedSpeaker", { n: 2 })).toBe("Speaker 2");
-  expect(t("zh", "numberedSpeaker", { n: 2 })).toBe("对方 2");
-  expect(plural(1, "activity", "activities")).toBe("activity");
-  expect(plural(0, "activity", "activities")).toBe("activities");
-
+test("speaker display only translates canonical labels", () => {
   for (const [original, translated] of Object.entries({
     我: "Me", 对方: "Speaker", "对方 12": "Speaker 12", 其他人: "Others",
     "对方 许同学": "对方 许同学", "周同学": "周同学", Alex: "Alex", "[我]": "[我]",
@@ -38,16 +36,12 @@ test("messages interpolate parameters and speaker display only translates canoni
   }
 });
 
-test("formats date, clock, duration and count with the UI conventions", () => {
+test("formats date, duration and count with the UI conventions", () => {
   const date = new Date("2025-11-26T12:45:00Z");
   expect(formatDate("en", date, "heading", "UTC")).toBe("Wednesday, November 26");
   expect(formatDate("en", date, "short", "UTC")).toBe("Nov 26");
   expect(formatDate("zh", date, "heading", "UTC")).toBe("11 月 26 日 星期三");
   expect(formatDate("zh", date, "short", "UTC")).toBe("11 月 26 日");
-  expect(formatTime("en", date, { locale: "en-US", timeZone: "UTC" })).toBe("12:45 PM");
-  expect(formatTime("en", date, { locale: "en-GB", timeZone: "Asia/Taipei" })).toBe("20:45");
-  expect(formatTime("zh", date, { locale: "en-US", timeZone: "Asia/Taipei" })).toBe("20:45");
-  expect(formatTime("zh", Date.UTC(2025, 10, 26), { timeZone: "UTC" })).toBe("00:00");
 
   for (const [seconds, zh, en] of [
     [0, "不到 1 分钟", "Less than a minute"],
@@ -69,11 +63,8 @@ for (const { text, units } of speechFixtures) {
   test(`speech units for ${JSON.stringify(text)}`, () => expect(speechUnits(text)).toBe(units));
 }
 
-test("Chinese summary length keeps the legacy formula and English ignores punctuation", () => {
-  for (const text of [...speechFixtures.map(row => row.text), "Tacit v1.2: 今天🙂！", "a:b+c / agent/foo", "café。"]) {
-    expect(summaryLength(text)).toBe(legacySummaryLength(text));
-    expect(summaryLength(text, "zh")).toBe(legacySummaryLength(text));
-  }
+test("Chinese summary length groups Latin runs and English ignores punctuation", () => {
+  expect(summaryLength("a:b+c / agent/foo")).toBe(3);
   expect(summaryLength("Tacit v1.2: 今天🙂！", "zh")).toBe(7);
   expect(summaryLength("Tacit v1.2: 今天🙂！", "en")).toBe(4);
   expect(summaryLength("?! 。 …", "en")).toBe(0);

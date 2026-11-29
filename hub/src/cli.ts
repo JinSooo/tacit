@@ -1,5 +1,5 @@
 import { InputError } from "./input-error.ts";
-import { cliLanguage, cliText } from "./agent-cli/locale.ts";
+import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
