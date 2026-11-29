@@ -5,6 +5,7 @@ import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { assignStep, type LLM } from "../src/distill/run.ts";
 import { withModelCooldown } from "../src/distill/cooldown.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { fixture, setup } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -122,10 +123,7 @@ test("真实 HTTP 删除立即清理摘要、日记、待确认和自动带入�
   store.upsertProject({ id: "p", name: "项目", keys: { repos: [ctx.dir], hosts: [], chats: [] }, brief: "应删除的内容", detail: { goal: "应删除的内容" } });
   store.upsertThread({ id: "t", title: "应删除的内容", project_id: "p", domain: "work", status: "active", first_ms: now, last_ms: now, brief: "应删除的内容", detail: { progress: "应删除的内容" }, needs_regen: 0 });
   store.createFrame({ id: "f", key: "app:test", record_ids: [a.id, b.id], t_start_ms: now, t_end_ms: now, chars: 20, private: 0, status: "new" }); store.assign("f", "t", "user", 1);
-  // 未设 TZ 时 Bun 测试进程的 JS 日期按 UTC，原生 SQLite 仍按系统时区。
-  const { date, previous } = ctx.db.db.prepare(
-    "SELECT date(?,'localtime') AS date, date(?,'localtime','-1 day') AS previous",
-  ).get(at, at) as { date: string; previous: string };
+  const date = localDateString(now), previous = localDateString(localDayStartAt(now, -1));
   store.upsertDay({ date, brief: "应删除的内容", detail: { summary: "应删除的内容" }, needs_regen: 0 });
   store.upsertDay({ date: previous, brief: "相邻日记仍可查看", needs_regen: 0 });
   store.createPending({ id: "pending", kind: "thread_done", payload: { thread_id: "t", title: "应删除的内容" }, created_at: at }); nowStep(store, now);

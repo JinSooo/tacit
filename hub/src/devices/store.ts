@@ -4,7 +4,7 @@ import { auditSecurity } from "../security-audit.ts";
 import { base32, base64url, deviceID, WireError } from "./envelope.ts";
 import { devicePermissionDenied, isPairingRole, projectionRoles, type DeviceRole } from "./permissions.ts";
 import { touchProjectionDay } from "./projection-store.ts";
-import { localDateString } from "../distill/requests.ts";
+import { localDateString } from "../local-date.ts";
 
 type SQL = HubDB["db"];
 type Actor = { actor?: string; force?: boolean; now?: number };

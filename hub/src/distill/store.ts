@@ -9,10 +9,10 @@ import { removeSummariesOf } from "../conversations.ts";
 import { frameRecordsSchema, frameRejectionsSchema } from "./schema.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
-import { ulid, toLocalIso } from "../../../packages/record/index.ts";
+import { ulid } from "../../../packages/record/index.ts";
 import { recordSpans, unionSeconds } from "../durations.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
-import { localDateString, localDayStart } from "./requests.ts";
+import { localDateString, localDayStart } from "../local-date.ts";
 
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
@@ -242,7 +242,7 @@ export class DistillStore {
     this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(threadId), threadId);
     this.sql.prepare("UPDATE frames SET status='new' WHERE id=?").run(f.id);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) VALUES(?,?,?)").run(f.id, threadId, at);
-    this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(toLocalIso(f.t_start_ms).slice(0,10));
+    this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(localDateString(f.t_start_ms));
   }
   /**
    * 一条记录所在的片段不属于它现在的线程（没有事实可以挂"不属于这里"时用）：同 detachFact 的移出规则，
@@ -480,7 +480,7 @@ export class DistillStore {
       const t = this.thread(id);
       if (t?.project_id) projects.add(t.project_id);
       // 删除原文或改归属时，清理事项覆盖日期，而不只清理被删记录当天。
-      if (clearThreadDays && t?.first_ms != null && t?.last_ms != null) this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date BETWEEN date(? / 1000.0,'unixepoch','localtime') AND date(? / 1000.0,'unixepoch','localtime')" + keepIncremental).run(t.first_ms,t.last_ms);
+      if (clearThreadDays && t?.first_ms != null && t?.last_ms != null) this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date BETWEEN ? AND ?" + keepIncremental).run(localDateString(t.first_ms), localDateString(t.last_ms));
       this.sql.prepare("UPDATE threads SET title='正在重新整理',brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(id);
       this.setState(`digest:${id}`, null);
     }
@@ -488,7 +488,9 @@ export class DistillStore {
       this.sql.prepare("UPDATE projects SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(id);
       this.setState(`project_brief:${id}`, null);
     }
-    for (const time of new Set(times)) this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date=date(?,'localtime')" + keepIncremental).run(time);
+    for (const date of new Set(times.map(time => localDateString(Date.parse(time))))) {
+      this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date=?" + keepIncremental).run(date);
+    }
     this.setState("now", null);
     const affected = new Set([...threads, ...pendingProjects]);
     const references = (v: unknown): boolean => typeof v === "string" ? affected.has(v)
@@ -582,8 +584,9 @@ export class DistillStore {
     if (original.sensitivity === "private" || original.corrections.at(-1)?.sensitivity === "private") this.clearTimelineCorrections(ids);
     this.clearDerived(new Set(affected.map(r => r.thread_id)), new Set(projects.map(r => r.id)), [original.t_start], { preserveIncrementalDays: true });
     removeSummariesOf(this.hub, id);
-    this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=date(?, 'localtime')").run(original.t_start);
-    touchProjectionDay(this.sql, localDateString(Date.parse(original.t_start)));
+    const date = localDateString(Date.parse(original.t_start));
+    this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
+    touchProjectionDay(this.sql, date);
     for (const recordId of ids) withdrawProjectionRecord(this.sql, recordId);
   }
 

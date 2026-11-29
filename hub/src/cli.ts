@@ -367,8 +367,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const { loadConfig } = await import("./config.ts");
   const { HubDB } = await import("./db.ts");
   const { runPlugin } = await import("./run-plugin.ts");
-  const { runDistill, sliceStep, backfillRange, startOfDay } = await import("./distill/run.ts");
-  const { localDayStart } = await import("./distill/requests.ts");
   const { DistillStore } = await import("./distill/store.ts");
   const { createLLM } = await import("./llm/index.ts");
   const { RuntimeLog } = await import("./runtime-log.ts");
@@ -396,6 +394,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if (command === "distill") {
+    applyTimezone(process.env, dataDirOf());
+    const { localDayStart, localDayStartAt } = await import("./local-date.ts");
     const flags: string[] = [];
     let range: { from: string; to: string } | undefined;
     for (let i = 1; i < argv.length; i++) {
@@ -410,7 +410,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     // --from/--to 只配合 --backfill：按范围重复整理，不看 backfill_done。
     if (range && (!range.from || !range.to || range.from > range.to || !flags.includes("--backfill"))) throw new Error(cliText("--from/--to 需要同时给出、from 不晚于 to，并配合 --backfill", "Use --from and --to together with --backfill, with --from on or before --to"));
-    applyTimezone(process.env, dataDirOf());
+    const { runDistill, sliceStep, backfillRange } = await import("./distill/run.ts");
     const config = loadConfig();
     const db = new HubDB(join(config.dataDir, "history.db"), config.dbKey);
     // 回滚日志模式下 hub 连续写入时，等锁 5 秒常常轮不上；提炼是后台进程，等久一点无妨。
@@ -419,7 +419,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     if (flags.includes("--slice-only")) {
       try {
         const out: Record<string, unknown> = {};
-        if (range) out.backfill = backfillRange(db, range.from, range.to, { enabledDefault: startOfDay(Date.now()) });
+        if (range) out.backfill = backfillRange(db, range.from, range.to, { enabledDefault: localDayStartAt(Date.now()) });
         Object.assign(out, sliceStep(db, !range && flags.includes("--backfill")));
         console.log(JSON.stringify(out));
       } finally { db.close(); }
