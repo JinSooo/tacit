@@ -81,10 +81,13 @@ final class WeChatCollector {
       var extra: [String: ContextValue] = ["sender": .string(who), "from_me": .integer(m.fromMe ? 1 : 0), "group": .integer(view.isGroup ? 1 : 0)]
       if !m.shownTime.isEmpty { extra["shown_time"] = .string(m.shownTime) }
       let at = WeChatLayout.resolve(m.shownTime, now: now) ?? now
-      out.append(Record(device: device, source: Self.source, kind: "event", start: at,
-                        context: RecordContext(app: Self.bundleID, chat: view.chat, extra: extra),
-                        title: Text.clamp("微信 · \(view.chat) · \(who)", 200), body: m.text,
-                        capture: Capture(method: "ocr", confidence: 0.7), sourceRef: "fp:" + fp))
+      var record = Record(device: device, source: Self.source, kind: "event", start: at,
+                          context: RecordContext(app: Self.bundleID, chat: view.chat, extra: extra),
+                          title: Text.clamp("微信 · \(view.chat) · \(who)", 200), body: m.text,
+                          capture: Capture(method: "ocr", confidence: 0.7), sourceRef: "fp:" + fp)
+      let count = RecordRedaction.screenMarkerCount(m.text)
+      if count > 0 { record.redactions = count; record.sensitivity = "redacted" }
+      out.append(record)
     }
     return out
   }

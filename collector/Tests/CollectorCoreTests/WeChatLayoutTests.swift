@@ -186,3 +186,18 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   #expect(ChatNameResolver.near("AlTeam", "AITeam"))
   #expect(ChatNameResolver.near("定制开发—桥梁健康检测系统", "定制开发一桥梁健康检测系统"))
 }
+
+@Test func weChatRedactsWholeOCRFrameBeforeDroppingSmallPrivateKeyFooter() throws {
+  let payload = "FictionalChatChunk75+/"
+  let continued = "FictionalChatChunk84+/"
+  let lines = [
+    line("合成同事", 305, 363, 18, h: 18),
+    line("-----END PRIVATE KEY-----", 372, 520, 162, h: 8),
+    line(payload, 372, 618, 241, h: 20),
+    line(continued, 372, 598, 264, h: 20),
+    line("另一条普通消息", 372, 528, 330, h: 20),
+  ]
+  let view = try #require(WeChatLayout.parse(lines, width: W, height: H))
+  #expect(!view.messages.contains { $0.text.contains(payload) || $0.text.contains(continued) })
+  #expect(view.messages.map(\.text) == ["[已脱敏:私钥]", "另一条普通消息"])
+}

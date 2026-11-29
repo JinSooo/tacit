@@ -324,7 +324,7 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   #expect(flushed.map(\.body).joined(separator: "\n") == "普通正文\nshortBase64\n[已脱敏:私钥]\n结束正文")
   #expect(flushed.compactMap(\.redactions).reduce(0, +) == 1)
 
-  // A later pair doesn't close an earlier opening, even if both keys use the same delimiters.
+  // Multiple private key boundaries in the same read cover all base64 rows.
   let repeatedBegin = [first, "-----BEGIN PRIVATE KEY-----", "FictionalOuterChunk43",
                        "-----BEGIN PRIVATE KEY-----", "FictionalInnerChunk56", "-----END PRIVATE KEY-----",
                        "FictionalOuterContinuation77"]
@@ -351,26 +351,25 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
 @Test func screenReadRedactsAdjacentPrivateKeyFooterAndOpening() {
   let s = Segmenter(device: "mac")
   let first = "FictionalPreviousChunk42+/", next = "FictionalNextChunk57+/"
-  let unrelated = "FictionalStandaloneToken81+/"
+  let unrelated = "FictionalStandalone-Token81+/"
   _ = s.observe(obs(0, lines: [unrelated, "普通正文", first, "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----", next]))
   let records = s.flush()
   let body = records.map(\.body).joined(separator: "\n")
   #expect(!body.contains(first))
   #expect(!body.contains(next))
-  #expect(body.contains("普通正文"))
-  #expect(body.contains(unrelated))
-  #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
+  #expect(body == [unrelated, "普通正文", "[已脱敏:私钥]"].joined(separator: "\n"))
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
 }
 
-@Test func screenReadRemovesPrivateKeyBodySeenBeforeItsFooter() {
+@Test func screenReadKeepsIndependentRowsWithoutPrivateKeyBoundaries() {
   let s = Segmenter(device: "mac")
   let payload = "FictionalRepeatedChunk57+/"
-  _ = s.observe(obs(0, lines: [payload, "夹在两次读取之间的正文"]))
-  _ = s.observe(obs(1, editable: [[0]: [payload, "-----END PRIVATE KEY-----"]]))
-  _ = s.observe(obs(2, lines: [payload]))
+  _ = s.observe(obs(0, editable: [[0]: [payload, "独立草稿"]]))
+  _ = s.observe(obs(1, lines: [payload, "-----END PRIVATE KEY-----"]))
+  let later = "FictionalLaterChunk85+/"
+  _ = s.observe(obs(2, lines: [later]))
   let body = s.flush().map(\.body).joined(separator: "\n")
-  #expect(!body.contains(payload))
-  #expect(body == "夹在两次读取之间的正文\n[已脱敏:私钥]")
+  #expect(body == ["[已脱敏:私钥]", later, payload, "独立草稿"].joined(separator: "\n"))
 }
 
 @Test func screenReadRedactsScrollingPrivateKeyReadsBeforeMerging() {
@@ -385,4 +384,38 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   for payload in [a, b, c] { #expect(!body.contains(payload)) }
   #expect(body == "普通正文\n[已脱敏:私钥]\n最后正文")
   #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRedactsDraftBetweenStaticPrivateKeyBoundaries() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalEditableChunk42+/"
+  _ = s.observe(obs(0, lines: ["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"],
+                    editable: [[3, 1]: [payload, "草稿保留"]]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(payload))
+  #expect(body == "[已脱敏:私钥]\n草稿保留")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRetainsEarlierOrdinaryLineWhenLaterReadContainsPrivateKey() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalExampleNumber57+/"
+  _ = s.observe(obs(0, lines: ["示例编号", payload, "说明完毕"]))
+  _ = s.observe(obs(1, lines: ["-----BEGIN PRIVATE KEY-----", payload, "-----END PRIVATE KEY-----"]))
+  let records = s.flush()
+  #expect(records.map(\.body) == [["示例编号", payload, "说明完毕", "[已脱敏:私钥]"].joined(separator: "\n")])
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test(arguments: ["", "FICTIONALBLOCKTYPE "])
+func screenReadKeepsPublicTextAlongsidePrivateKeyFooter(keyType: String) {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalInlineChunk68+/"
+  _ = s.observe(obs(0, lines: ["公开前缀 \(payload) -----END \(keyType)PRIVATE KEY----- 公开后缀"]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(payload))
+  #expect(body == "公开前缀 [已脱敏:私钥] [已脱敏:私钥] 公开后缀")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
 }
