@@ -132,6 +132,11 @@ impl AudioService {
         let shared = Shared::new(enabled, paused, load_microphone_setting(&paths.data_dir));
         let (tx, rx) = channel();
         let queued = Arc::new(AtomicUsize::new(0));
+        let transcribe: Arc<crate::transcribe::launcher::TranscribeState> = Arc::default();
+        let on_closed: Arc<dyn Fn() + Send + Sync> = {
+            let state = Arc::clone(&transcribe);
+            Arc::new(move || state.conversation_closed())
+        };
         let config = Config {
             data_dir: paths.data_dir.clone(),
             host: Arc::clone(&host),
@@ -140,11 +145,12 @@ impl AudioService {
             probe: Arc::new(WindowsProbe),
             clock: recorder::system_clock(),
             on_change,
+            on_closed,
         };
-        let recorder = Recorder::new(config, Arc::clone(&shared), tx.clone(), queued);
+        let recorder = Recorder::new(config, Arc::clone(&shared), tx.clone(), rx, queued);
         let thread = std::thread::Builder::new()
             .name("tacit-audio".into())
-            .spawn(move || recorder.run(rx))
+            .spawn(move || recorder.run())
             .ok();
         Arc::new(Self {
             shared,
@@ -152,7 +158,7 @@ impl AudioService {
             data_dir: paths.data_dir.clone(),
             tx,
             sync_wake: Arc::new(Notify::new()),
-            transcribe: Arc::default(),
+            transcribe,
             thread: Mutex::new(thread),
         })
     }
@@ -287,5 +293,19 @@ mod tests {
         assert_eq!(load_microphone_setting(dir.path()), "auto");
         assert!(!valid_setting("a\nb"));
         assert!(!valid_setting(&"x".repeat(300)));
+    }
+
+    #[test]
+    fn tauri_csp_allows_blob_media_for_voice_samples() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().expect("app.security.csp must be set");
+        let media = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src "))
+            .expect("CSP must include a media-src directive");
+        let tokens: Vec<&str> = media.split_whitespace().collect();
+        assert!(tokens.contains(&"'self'"), "media-src must allow 'self': {media}");
+        assert!(tokens.contains(&"blob:"), "media-src must allow blob: for voice sample playback: {media}");
     }
 }
