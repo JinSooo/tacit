@@ -6,7 +6,7 @@
 //! - CTC greedy decoding and anomaly filtering
 //! - bounded LRU line cache keyed by `(pass1_text, bounds_width, bounds_height, crop_hash)`
 
-use super::logic::{is_latin_dominant_line, ScreenRect};
+use super::logic::{is_han, is_latin_dominant_line, ScreenRect};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -478,6 +478,29 @@ pub fn ctc_decode(logits: &[f32], steps: usize, classes: usize, vocab: &[String]
 
 type LineCacheKey = (String, i32, i32, u64);
 
+const SHORT_PASS1_LIMIT: usize = 3;
+const LENGTH_RATIO_FACTOR: usize = 2;
+const MIN_HAN_FOR_COMPARISON: usize = 2;
+const HAN_RETENTION_FACTOR: usize = 2;
+
+pub fn valid_reread(pass1: &str, reread: &str) -> bool {
+    if reread.contains(char::REPLACEMENT_CHARACTER) {
+        return false;
+    }
+    let non_space_len = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+    let original_len = non_space_len(pass1);
+    let new_len = non_space_len(reread);
+    if original_len > SHORT_PASS1_LIMIT
+        && (new_len * LENGTH_RATIO_FACTOR < original_len
+            || new_len > original_len * LENGTH_RATIO_FACTOR)
+    {
+        return false;
+    }
+    let original_han = pass1.chars().filter(|&c| is_han(c)).count();
+    original_han < MIN_HAN_FOR_COMPARISON
+        || reread.chars().filter(|&c| is_han(c)).count() * HAN_RETENTION_FACTOR >= original_han
+}
+
 /// Bounded LRU cache reusing model recognition results for identical lines within the same frame
 /// or across unchanged frames. Keyed by `(pass1_text, bounds_width, bounds_height, crop_hash)`.
 #[derive(Debug, Clone)]
@@ -549,6 +572,19 @@ impl LineRecCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reread_rejects_replacement_characters_truncation_expansion_and_han_loss() {
+        assert!(!valid_reread("Build AO", "Build A�"));
+        assert!(!valid_reread("Build AO", "x y z"));
+        assert!(!valid_reread("A B C D", "123456789"));
+        assert!(valid_reread("A B C D", "1 2"));
+        assert!(valid_reread("A B C D", "12345678"));
+        assert!(valid_reread("A B C", "123456789"));
+        assert!(!valid_reread("中文 A", "ABC"));
+        assert!(valid_reread("中文 A", "中 B"));
+        assert!(!valid_reread("𠀀中文 A", "中 ABC"));
+    }
 
     #[test]
     fn same_text_and_bounds_with_different_cropped_pixels_miss_cache() {
