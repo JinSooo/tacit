@@ -7,7 +7,7 @@ import org.junit.Test
 import java.util.UUID
 
 class UntranscribedConversationTest {
-    private class FakeAudioStore : AudioStore {
+    internal class FakeAudioStore : AudioStore {
         private var headJson: String = JSONObject().toString()
         private val clipMeta = LinkedHashMap<String, String>()
         private val speakerMeta = LinkedHashMap<String, String>()

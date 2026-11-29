@@ -1,0 +1,38 @@
+package top.jinso.tacit.audio
+
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class SpeakerContractTest {
+    @Test fun participantLabelsMatchSharedFixtures() {
+        val fixtures = JSONArray(File("../../schema/fixtures/speaker-consolidation.json").readText())
+        for (fixture in fixtures.objects()) {
+            val speakers = fixture.getJSONArray("speakers").objects()
+            val store = UntranscribedConversationTest.FakeAudioStore()
+            for (speaker in speakers) {
+                store.index.getJSONArray("speakers").put(
+                    JSONObject()
+                        .put("id", speaker.getString("local"))
+                        .put("seconds", speaker.getDouble("seconds"))
+                        .put("vector", speaker.getJSONArray("centroid")),
+                )
+            }
+
+            val conversation = JSONObject().put("id", "fixture").put("labels", JSONObject())
+            store.index.put("conversations", JSONArray().put(conversation))
+            val clip = JSONObject().put("conversation", "fixture")
+            val ledger = AudioLedger(store)
+            val actual = speakers.map { it.getString("local") }.groupBy { ledger.label(clip, it) }
+                .values.map { it.toSet() }.toSet()
+            val groups = fixture.getJSONArray("groups")
+            val expected = (0 until groups.length()).map { index ->
+                val group = groups.getJSONArray(index)
+                (0 until group.length()).map { group.getString(it) }.toSet()
+            }.toSet()
+            assertEquals(fixture.getString("name"), expected, actual)
+        }
+    }
+}
