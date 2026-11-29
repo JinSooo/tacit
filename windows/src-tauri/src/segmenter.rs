@@ -1,5 +1,5 @@
 use crate::record::{Capture, Record, RecordContext};
-use crate::redaction::{redact_screen_text, ScreenTextByte};
+use crate::redaction::{keep_private_key_line, redact_screen_text, ScreenTextByte};
 use crate::screen_text::logic::{keeps_text, FieldPath};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,6 +103,7 @@ struct Current {
     url: Option<String>,
     lines: Vec<(String, &'static str)>,
     seen: HashSet<String>,
+    in_private_key: bool,
     editable: BTreeMap<FieldPath, (Vec<String>, &'static str)>,
     // Count the text actually retained, including each draft and one newline per line.
     buffered_chars: usize,
@@ -110,8 +111,7 @@ struct Current {
 
 impl Current {
     fn push_line(&mut self, line: String, method: &'static str) -> bool {
-        // Separate PEM blocks can have identical delimiters.
-        if line.contains("PRIVATE KEY-----") || self.seen.insert(line.clone()) {
+        if keep_private_key_line(&line, &mut self.in_private_key) || self.seen.insert(line.clone()) {
             self.lines.push((line, method));
             true
         } else {
@@ -318,9 +318,8 @@ impl Segmenter {
         if c.buffered_chars.saturating_sub(1) <= self.config.max_buffered_body {
             return Vec::new();
         }
-        // Keep this entire read together for redaction. As with a time split, a private key
-        // that straddles the segment boundary can still be cut in two. The latest drafts
-        // belong to the closing segment; the continuation starts with empty text buffers.
+        // Keep this read and the latest drafts together for redaction. A PEM block that straddles
+        // the boundary is redacted as a fragment in each segment that contains a delimiter.
         let next = c.continuation();
         let out = self.close(false);
         self.current = Some(next);
@@ -918,6 +917,74 @@ mod tests {
         let next = s.flush();
         assert_eq!(bodies(&next), vec!["新段正文"]);
         assert_eq!(records[0].t_end.as_deref(), Some(next[0].t_start.as_str()));
+    }
+
+    #[test]
+    fn redacts_unfinished_private_key_when_buffer_closes() {
+        let config = SegmenterConfig {
+            max_body: 20,
+            max_buffered_body: 80,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-fixture", config);
+        let records = s.observe(text_obs(
+            0,
+            "fixture.txt",
+            &[
+                "Public notes",
+                "-----BEGIN RSA PRIVATE KEY-----",
+                "FakeFixtureNotARealPrivateKey1234567890",
+                "last piece of the unfinished block",
+            ],
+        ));
+        assert_eq!(bodies(&records), ["Public notes", "[已脱敏:私钥]"]);
+        assert_eq!(records[1].redactions, Some(1));
+    }
+
+    #[test]
+    fn redacts_private_key_tail_in_the_next_segment() {
+        let mut s = Segmenter::new("win-fixture", SegmenterConfig::default());
+        s.observe(text_obs(
+            0,
+            "fixture.txt",
+            &[
+                "Public notes",
+                "ShortLine",
+                "FakeFixtureOnlyFirstLine12345678",
+                "FakeFixtureOnlyLastLine98765432=",
+                "-----END RSA PRIVATE KEY-----",
+                "More public notes",
+            ],
+        ));
+        let records = s.flush();
+        assert_eq!(
+            bodies(&records),
+            ["Public notes\nShortLine\n[已脱敏:私钥]\nMore public notes"]
+        );
+        assert_eq!(records[0].redactions, Some(1));
+    }
+
+    #[test]
+    fn repeated_private_key_is_counted_once_and_distinct_keys_are_counted_separately() {
+        let first = [
+            "-----BEGIN PRIVATE KEY-----",
+            "FakeFixtureOnlyFirstLine12345678",
+            "FakeFixtureOnlyLastLine98765432=",
+            "-----END PRIVATE KEY-----",
+        ];
+        let second = [first[0], first[2], first[1], first[3]];
+        for (keys, body, count) in [
+            ([first, first], "[已脱敏:私钥]", 1),
+            ([first, second], "[已脱敏:私钥]\n[已脱敏:私钥]", 2),
+        ] {
+            let mut s = Segmenter::new("win-fixture", SegmenterConfig::default());
+            for (i, key) in keys.iter().enumerate() {
+                s.observe(text_obs(i as i64, "fixture.txt", key));
+            }
+            let records = s.flush();
+            assert_eq!(bodies(&records), [body]);
+            assert_eq!(records[0].redactions, Some(count));
+        }
     }
 
     #[test]
