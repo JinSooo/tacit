@@ -249,18 +249,34 @@ pub struct Pipeline<V: VoiceDetector> {
     vad: V,
     pending: Vec<f32>,
     origin: Option<UnixSeconds>,
+    processed_samples: u64,
     next_time: Option<UnixSeconds>,
     speech_active: bool,
+    active_speech_start: Option<UnixSeconds>,
     skipped_silence: bool,
 }
 
 impl<V: VoiceDetector> Pipeline<V> {
     pub fn new(vad: V) -> Self {
-        Self { vad, pending: Vec::new(), origin: None, next_time: None, speech_active: false, skipped_silence: false }
+        Self {
+            vad,
+            pending: Vec::new(),
+            origin: None,
+            processed_samples: 0,
+            next_time: None,
+            speech_active: false,
+            active_speech_start: None,
+            skipped_silence: false,
+        }
     }
 
     pub fn speech_active(&self) -> bool {
         self.speech_active
+    }
+
+    /// Approximate wall-clock start of speech currently buffered inside the VAD (before it emits).
+    pub fn active_speech_start(&self) -> Option<UnixSeconds> {
+        self.active_speech_start
     }
 
     /// A gap larger than this between consecutive buffers restarts the stream (dropped frames,
@@ -284,19 +300,33 @@ impl<V: VoiceDetector> Pipeline<V> {
             out.extend(self.flush());
             self.vad.reset();
             self.origin = None;
+            self.processed_samples = 0;
+            self.active_speech_start = None;
             self.pending.clear();
         }
         self.next_time = Some(end);
-        self.origin.get_or_insert(start);
+        let origin = *self.origin.get_or_insert(start);
         self.pending.extend_from_slice(samples);
         let mut offset = 0;
         while self.pending.len() - offset >= WINDOW {
+            let window_start = origin + self.processed_samples as f64 / SAMPLE_RATE;
             self.vad.accept(&self.pending[offset..offset + WINDOW]);
             offset += WINDOW;
+            self.processed_samples += WINDOW as u64;
+            let before = out.len();
             self.drain(&mut out);
+            let detected = self.vad.detected();
+            if !detected {
+                self.active_speech_start = None;
+            } else if out.len() > before || self.active_speech_start.is_none() {
+                self.active_speech_start = Some(window_start);
+            }
         }
         self.pending.drain(..offset);
         self.speech_active = self.vad.detected();
+        if !self.speech_active {
+            self.active_speech_start = None;
+        }
         out
     }
 
@@ -305,11 +335,13 @@ impl<V: VoiceDetector> Pipeline<V> {
         let mut out = Vec::new();
         if !self.pending.is_empty() {
             self.vad.accept(&self.pending);
+            self.processed_samples += self.pending.len() as u64;
             self.pending.clear();
         }
         self.vad.flush();
         self.drain(&mut out);
         self.speech_active = false;
+        self.active_speech_start = None;
         out
     }
 
@@ -330,8 +362,10 @@ impl<V: VoiceDetector> Pipeline<V> {
         self.vad.reset();
         self.pending.clear();
         self.origin = None;
+        self.processed_samples = 0;
         self.next_time = None;
         self.speech_active = false;
+        self.active_speech_start = None;
         self.skipped_silence = true;
     }
 }
