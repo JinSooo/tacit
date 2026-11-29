@@ -4,10 +4,11 @@
 //! - line cropping, BGR separable bilinear resize (height 48, right-padded to width <= 3200), and
 //!   `[-1, 1]` CHW normalization
 //! - CTC greedy decoding and anomaly filtering
-//! - bounded LRU line cache keyed by `(pass1_text, bounds_width, bounds_height)`
+//! - bounded LRU line cache keyed by `(pass1_text, bounds_width, bounds_height, crop_hash)`
 
 use super::logic::{is_latin_dominant_line, ScreenRect};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub const REC_HEIGHT: usize = 48;
 pub const REC_BASE_WIDTH: usize = 320;
@@ -342,6 +343,19 @@ fn triangle_coeffs(src_len: usize, dst_len: usize) -> Vec<ResampleCoeffs> {
     out
 }
 
+/// Hash the same padded crop used by preprocessing, excluding pixels outside the crop.
+pub fn line_crop_hash(bgra: &[u8], width: i32, height: i32, rect: ScreenRect) -> Option<u64> {
+    let (x0, y0, x1, y1) = line_crop_bounds(width, height, rect)?;
+    let stride = (width as usize).checked_mul(4)?;
+    let mut hasher = DefaultHasher::new();
+    (x1 - x0, y1 - y0).hash(&mut hasher);
+    for y in y0..y1 {
+        let row = y.checked_mul(stride)?;
+        hasher.write(bgra.get(row + x0 * 4..row + x1 * 4)?);
+    }
+    Some(hasher.finish())
+}
+
 /// Crop a single line from a top-down BGRA image and produce a `[1, 3, 48, target_w]` CHW `f32`
 /// tensor in **BGR** channel order, normalized to `[-1.0, 1.0]` and right-padded with `0.0`.
 ///
@@ -462,13 +476,15 @@ pub fn ctc_decode(logits: &[f32], steps: usize, classes: usize, vocab: &[String]
     Some(cleaned)
 }
 
+type LineCacheKey = (String, i32, i32, u64);
+
 /// Bounded LRU cache reusing model recognition results for identical lines within the same frame
-/// or across unchanged frames. Keyed by `(pass1_text, bounds_width, bounds_height)`.
+/// or across unchanged frames. Keyed by `(pass1_text, bounds_width, bounds_height, crop_hash)`.
 #[derive(Debug, Clone)]
 pub struct LineRecCache {
     capacity: usize,
     tick: u64,
-    entries: HashMap<(String, i32, i32), (Option<String>, u64)>,
+    entries: HashMap<LineCacheKey, (Option<String>, u64)>,
 }
 
 impl Default for LineRecCache {
@@ -499,22 +515,22 @@ impl LineRecCache {
         self.tick = 0;
     }
 
-    pub fn get(&mut self, pass1_text: &str, width: i32, height: i32) -> Option<Option<String>> {
+    pub fn get(&mut self, pass1_text: &str, width: i32, height: i32, crop_hash: u64) -> Option<Option<String>> {
         if self.capacity == 0 {
             return None;
         }
-        let key = (pass1_text.to_string(), width, height);
+        let key = (pass1_text.to_string(), width, height, crop_hash);
         let entry = self.entries.get_mut(&key)?;
         self.tick = self.tick.saturating_add(1);
         entry.1 = self.tick;
         Some(entry.0.clone())
     }
 
-    pub fn insert(&mut self, pass1_text: String, width: i32, height: i32, value: Option<String>) {
+    pub fn insert(&mut self, pass1_text: String, width: i32, height: i32, crop_hash: u64, value: Option<String>) {
         if self.capacity == 0 {
             return;
         }
-        let key = (pass1_text, width, height);
+        let key = (pass1_text, width, height, crop_hash);
         if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
             if let Some(oldest_key) = self
                 .entries
@@ -533,6 +549,21 @@ impl LineRecCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_text_and_bounds_with_different_cropped_pixels_miss_cache() {
+        let pixels = vec![255; 32 * 32 * 4];
+        let mut changed = pixels.clone();
+        changed[(10 * 32 + 10) * 4] = 0;
+        let rect = (5, 5, 25, 25);
+        let a = line_crop_hash(&pixels, 32, 32, rect).unwrap();
+        let b = line_crop_hash(&changed, 32, 32, rect).unwrap();
+
+        let mut cache = LineRecCache::default();
+        cache.insert("Build AO".into(), 20, 20, a, Some("Build A0".into()));
+        assert_eq!(cache.get("Build AO", 20, 20, b), None);
+        assert_eq!(cache.get("Build AO", 20, 20, a), Some(Some("Build A0".into())));
+    }
 
     #[test]
     fn masks_whole_frame_when_reread_damages_first_pass_pem_boundary() {
@@ -722,20 +753,20 @@ OtherSection:\r\n\
     #[test]
     fn line_cache_reuses_identical_lines_and_evicts_lru_at_capacity() {
         let mut cache = LineRecCache::new(2);
-        cache.insert("a".into(), 100, 20, Some("A".into()));
-        cache.insert("b".into(), 120, 20, Some("B".into()));
+        cache.insert("a".into(), 100, 20, 0, Some("A".into()));
+        cache.insert("b".into(), 120, 20, 0, Some("B".into()));
         assert_eq!(cache.len(), 2);
 
         // Different width misses cache.
-        assert_eq!(cache.get("a", 101, 20), None);
+        assert_eq!(cache.get("a", 101, 20, 0), None);
         // Same text + dims hits and refreshes "a" as most-recently-used.
-        assert_eq!(cache.get("a", 100, 20), Some(Some("A".into())));
+        assert_eq!(cache.get("a", 100, 20, 0), Some(Some("A".into())));
 
         // Inserting "c" evicts "b" (least recently used), keeping "a" and "c".
-        cache.insert("c".into(), 140, 20, None);
+        cache.insert("c".into(), 140, 20, 0, None);
         assert_eq!(cache.len(), 2);
-        assert_eq!(cache.get("b", 120, 20), None);
-        assert_eq!(cache.get("a", 100, 20), Some(Some("A".into())));
-        assert_eq!(cache.get("c", 140, 20), Some(None));
+        assert_eq!(cache.get("b", 120, 20, 0), None);
+        assert_eq!(cache.get("a", 100, 20, 0), Some(Some("A".into())));
+        assert_eq!(cache.get("c", 140, 20, 0), Some(None));
     }
 }
