@@ -37,7 +37,7 @@ export function recordDuration(record: RecordSummary) {
 
 export function readingText(record: Pick<HistoryRecord, "body" | "source">, lang: Lang) {
   let body = record.body;
-  if (lang === "en") {
+  if (lang === "en" && (isConversation(record) || record.source.endsWith(".session"))) {
     body = body.replace(/^(\[\d{2}:\d{2}:\d{2}\]\s*)?(我|对方(?:\s*\d+)?|其他人)([：:])/gm,
       (_match, at: string | undefined, label: string, colon: string) => `${at ?? ""}${speakerDisplayName(label, lang)}${colon}`)
       .replace(/^\[我\]/gm, "[Me]");

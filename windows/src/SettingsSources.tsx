@@ -16,6 +16,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
   const [source, choose] = useState<Source>("agent-sessions");
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
   const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio };
+  const ocrLanguageStatus = { chinese: s.recording, english: t.englishOnly, other: t.noChineseRecognition, none: t.noRecognizer };
   const a = audioWords(lang);
   function status(id: Source) {
     if (!snapshot) return {};
@@ -32,7 +33,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
       const language = snapshot.screen.ocrLanguage;
       const limited = enabled && snapshot.settings.screen && language !== "chinese";
       const summary = !enabled ? s.disabled : !snapshot.settings.screen ? t.screenFirst : snapshot.paused ? s.paused
-        : limited ? (language === "none" ? t.noRecognizer : t.englishOnly) : s.recording;
+        : ocrLanguageStatus[language];
       return { enabled, active: false, summary, result: undefined, error: limited, time: undefined };
     }
     const key = sourceKeys[id];

@@ -1,4 +1,5 @@
 use crate::record::{Capture, Record, RecordContext};
+use crate::redaction::{redact_screen_text, ScreenTextByte};
 use crate::screen_text::logic::{keeps_text, FieldPath};
 use std::collections::{BTreeMap, HashSet};
 
@@ -79,18 +80,26 @@ struct Current {
     app_name: String,
     window: String,
     url: Option<String>,
-    lines: Vec<String>,
+    lines: Vec<(String, &'static str)>,
     seen: HashSet<String>,
-    editable: BTreeMap<FieldPath, Vec<String>>,
-    chars: usize,
-    methods: HashSet<&'static str>,
+    editable: BTreeMap<FieldPath, (Vec<String>, &'static str)>,
+}
+
+impl Current {
+    fn push_line(&mut self, line: String, method: &'static str) {
+        // Separate PEM blocks can have identical delimiters.
+        if line.contains("PRIVATE KEY-----") || self.seen.insert(line.clone()) {
+            self.lines.push((line, method));
+        }
+    }
 }
 
 /// Merges continuous foreground window observations into `windows.screen` span records.
 ///
 /// Mirrors `collector/Sources/CollectorCore/Segmenter.swift`:
 /// - Closes a segment when switching app/window/URL, idle > `idle_limit_ms` (120s),
-///   duration reaches `max_span_ms` (3600s) or the text reaches `max_body` characters.
+///   or duration reaches `max_span_ms` (3600s). At close, redact the whole body before splitting
+///   it at `max_body` characters.
 /// - Holds the previous segment on window switch; if the detour lasts < `min_span_ms` (15s)
 ///   and focus returns to the original window, resumes the held segment without splitting.
 /// - Detours shorter than `min_span_ms` are dropped.
@@ -172,16 +181,7 @@ impl Segmenter {
         if let Some(c) = &mut self.current {
             c.last_ms = o.time_ms;
         }
-        out.extend(self.append(&o.lines, o.method, &o));
-        if let Some(c) = &mut self.current {
-            for (position, lines) in o.editable {
-                if lines.is_empty() {
-                    c.editable.remove(&position);
-                } else {
-                    c.editable.insert(position, lines);
-                }
-            }
-        }
+        self.append(&o.lines, o.editable, o.method);
 
         out
     }
@@ -194,7 +194,7 @@ impl Segmenter {
         lines: &[String],
         editable: BTreeMap<FieldPath, Vec<String>>,
         method: &'static str,
-        time_ms: i64,
+        _time_ms: i64,
     ) -> Vec<Record> {
         let Some(c) = &self.current else {
             return Vec::new();
@@ -202,28 +202,8 @@ impl Segmenter {
         if c.key != key || !keeps_text(&c.app) {
             return Vec::new();
         }
-        let o = Observation {
-            time_ms,
-            app: c.app.clone(),
-            app_name: c.app_name.clone(),
-            window: c.window.clone(),
-            url: c.url.clone(),
-            lines: Vec::new(),
-            editable: BTreeMap::new(),
-            method,
-        };
-        let out = self.append(lines, method, &o);
-        if let Some(c) = &mut self.current {
-            // Text is the field's own read; a field that was split off into a new segment starts empty.
-            for (position, lines) in editable {
-                if lines.is_empty() {
-                    c.editable.remove(&position);
-                } else {
-                    c.editable.insert(position, lines);
-                }
-            }
-        }
-        out
+        self.append(lines, editable, method);
+        Vec::new()
     }
 
     /// Flush held and current segments (called on idle, lock, pause, blocked window, or exit).
@@ -248,41 +228,26 @@ impl Segmenter {
             lines: Vec::new(),
             seen: HashSet::new(),
             editable: BTreeMap::new(),
-            chars: 0,
-            methods: HashSet::new(),
         }
     }
 
-    fn append(&mut self, lines: &[String], method: &'static str, o: &Observation) -> Vec<Record> {
-        let mut out = Vec::new();
-        let mut added = false;
+    fn append(
+        &mut self,
+        lines: &[String],
+        editable: BTreeMap<FieldPath, Vec<String>>,
+        method: &'static str,
+    ) {
+        let Some(c) = &mut self.current else { return };
         for line in lines {
-            let Some(c) = &self.current else { break };
-            if c.seen.contains(line) {
-                continue;
-            }
-            let width = line.chars().count() + 1;
-            if c.chars + width > self.config.max_body && !c.lines.is_empty() {
-                // Waiting for the edit to finish avoids writing a stale draft in the earlier piece.
-                let editable = std::mem::take(&mut self.current.as_mut().unwrap().editable);
-                out.extend(self.close(false));
-                let key = o.key();
-                let mut next = Self::begin(o, &key);
-                next.editable = editable;
-                self.current = Some(next);
-            }
-            let c = self.current.as_mut().unwrap();
-            c.seen.insert(line.clone());
-            c.lines.push(line.clone());
-            c.chars += width;
-            added = true;
+            c.push_line(line.clone(), method);
         }
-        if added {
-            if let Some(c) = &mut self.current {
-                c.methods.insert(method);
+        for (position, lines) in editable {
+            if lines.is_empty() {
+                c.editable.remove(&position);
+            } else {
+                c.editable.insert(position, (lines, method));
             }
         }
-        out
     }
 
     fn close(&mut self, switching: bool) -> Vec<Record> {
@@ -292,38 +257,33 @@ impl Segmenter {
         }
     }
 
-    fn emit(&self, c: Current, switching: bool) -> Vec<Record> {
+    fn emit(&self, mut c: Current, switching: bool) -> Vec<Record> {
         let duration = c.last_ms - c.start_ms;
         // A short segment is kept only when it has text and was not left for another window:
         // flushing on lock or pause keeps what was read, a quick glance at a window does not.
         if duration < self.config.min_span_ms
-            && (switching || (c.lines.is_empty() && c.editable.values().all(Vec::is_empty)))
+            && (switching || (c.lines.is_empty() && c.editable.is_empty()))
         {
             return Vec::new();
         }
-        let mut bodies: Vec<String> = Vec::new();
-        let mut lines = c.lines.clone();
-        let mut seen = c.seen.clone();
-        let mut chars = c.chars;
-        for field in c.editable.values() {
+        for (field, method) in std::mem::take(&mut c.editable).into_values() {
             for line in field {
-                if !seen.insert(line.clone()) {
-                    continue;
-                }
-                let width = line.chars().count() + 1;
-                if chars + width > self.config.max_body && !lines.is_empty() {
-                    bodies.push(lines.join("\n"));
-                    lines.clear();
-                    chars = 0;
-                }
-                lines.push(line.clone());
-                chars += width;
+                c.push_line(line, method);
             }
         }
-        bodies.push(lines.join("\n"));
-        // Any screenshot text in the segment marks it ocr: it may contain recognition mistakes.
-        let used_ocr = c.methods.contains(METHOD_OCR);
-        let has_text = !c.methods.is_empty() || c.editable.values().any(|field| !field.is_empty());
+        let mut body = String::new();
+        let mut ocr_ranges = Vec::new();
+        for (index, (line, method)) in c.lines.into_iter().enumerate() {
+            if index > 0 {
+                body.push('\n');
+            }
+            let start = body.len();
+            body.push_str(&line);
+            if method == METHOD_OCR {
+                ocr_ranges.push(start..body.len());
+            }
+        }
+        let (body, bytes) = redact_screen_text(&body, ocr_ranges);
         let window_name = if c.window.is_empty() {
             "无标题"
         } else {
@@ -335,47 +295,80 @@ impl Segmenter {
             c.app_name.as_str()
         };
         let title = format!("{display_app} · {window_name}");
-        let (method, confidence) = if used_ocr {
-            ("ocr", Some(0.7))
-        } else if has_text {
-            ("ax", None)
-        } else {
-            ("api", None)
+        let context = RecordContext {
+            app: Some(c.app),
+            window: (!c.window.is_empty()).then_some(c.window),
+            url: c.url,
+            repo: None,
+            cwd: None,
+            chat: None,
+            place: None,
+            extra: None,
         };
-        bodies
-            .into_iter()
-            .map(|body| {
-                let context = RecordContext {
-                    app: Some(c.app.clone()),
-                    window: if c.window.is_empty() {
-                        None
-                    } else {
-                        Some(c.window.clone())
-                    },
-                    url: c.url.clone(),
-                    repo: None,
-                    cwd: None,
-                    chat: None,
-                    place: None,
-                    extra: None,
-                };
-                Record::new(
-                    self.device.clone(),
-                    "windows.screen".to_string(),
-                    "span".to_string(),
-                    c.start_ms,
-                    Some(c.last_ms),
-                    Some(context),
-                    title.clone(),
-                    body,
-                    Capture {
-                        method: method.to_string(),
-                        confidence,
-                    },
-                )
-            })
-            .collect()
+        let mut records = Vec::new();
+        let mut start = 0;
+        loop {
+            let end = start + body_piece_end(&body[start..], &bytes[start..], self.config.max_body);
+            let piece = &body[start..end];
+            let metadata = &bytes[start..end];
+            let (method, confidence) = if metadata.iter().any(|byte| byte.ocr) {
+                ("ocr", Some(0.7))
+            } else if !piece.is_empty() {
+                ("ax", None)
+            } else {
+                ("api", None)
+            };
+            let mut record = Record::new(
+                self.device.clone(),
+                "windows.screen".to_string(),
+                "span".to_string(),
+                c.start_ms,
+                Some(c.last_ms),
+                Some(context.clone()),
+                title.clone(),
+                piece.to_owned(),
+                Capture {
+                    method: method.to_string(),
+                    confidence,
+                },
+            );
+            let redactions = metadata.iter().filter(|byte| byte.redaction_start).count();
+            if redactions > 0 {
+                record.redactions = Some(redactions as u64);
+                record.sensitivity = "redacted".to_string();
+            }
+            records.push(record);
+            if end == body.len() {
+                break;
+            }
+            start = end + usize::from(body.as_bytes()[end] == b'\n');
+            if start == body.len() {
+                break;
+            }
+        }
+        records
     }
+}
+
+/// Prefer cutting between lines. A single long line may be split, but a redaction placeholder
+/// is always kept whole, even if the caller sets a smaller limit than the placeholder itself.
+fn body_piece_end(body: &str, bytes: &[ScreenTextByte], max_body: usize) -> usize {
+    let Some((end, next)) = body.char_indices().nth(max_body.max(1)) else {
+        return body.len();
+    };
+    if next == '\n' {
+        return end;
+    }
+    if let Some(newline) = body[..end].rfind('\n').filter(|&at| at > 0) {
+        return newline;
+    }
+    if let Some(open) = bytes[..end].iter().rposition(|byte| byte.redaction_start) {
+        let close = open + body[open..].find(']').expect("redaction placeholder end");
+        if end <= close {
+            return if open > 0 { open } else { close + 1 };
+        }
+    }
+    end
 }
 
 #[cfg(test)]
@@ -721,9 +714,93 @@ mod tests {
             text_obs(6, "doc.md", &["bbbbbbbbbb"]),
             &[(&[0], &["最终稿"])],
         );
-        let split = s.observe(second);
-        assert_eq!(bodies(&split), vec!["aaaaaaaaaa"]);
-        assert_eq!(bodies(&s.flush()), vec!["bbbbbbbbbb\n最终稿"]);
+        let mut split = s.observe(second);
+        split.extend(s.flush());
+        assert_eq!(bodies(&split), vec!["aaaaaaaaaa", "bbbbbbbbbb\n最终稿"]);
+    }
+
+    #[test]
+    fn redacts_a_private_key_across_the_default_capacity_boundary() {
+        let config = SegmenterConfig::default();
+        let mut s = Segmenter::new("win-abc12345", config);
+        let prefix = "文".repeat(config.max_body - 30);
+        let mut records = s.observe(text_obs(
+            0,
+            "fixture.txt",
+            &[
+                &prefix,
+                "-----BEGIN PRIVATE KEY-----",
+                "SyntheticFixtureOnly42",
+            ],
+        ));
+        records.extend(s.observe(text_obs(
+            2,
+            "fixture.txt",
+            &["-----END PRIVATE KEY-----", "Virtual garden schedule"],
+        )));
+        records.extend(s.flush());
+        assert_eq!(
+            bodies(&records),
+            vec![
+                format!("{prefix}\n[已脱敏:私钥]"),
+                "Virtual garden schedule".into()
+            ]
+        );
+        assert_eq!(records[0].sensitivity, "redacted");
+        assert_eq!(records[0].redactions, Some(1));
+        assert_eq!(records[1].redactions, None);
+        let scrubbed = crate::redaction::redact_record(&records[0]);
+        assert_eq!(scrubbed.body, records[0].body);
+        assert_eq!(scrubbed.redactions, records[0].redactions);
+    }
+
+    #[test]
+    fn capacity_split_keeps_a_redaction_placeholder_whole() {
+        let config = SegmenterConfig {
+            max_body: 16,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        s.observe(text_obs(0, "fixture.txt", &["说明 password=1234 结尾"]));
+        let records = s.flush();
+        assert_eq!(
+            bodies(&records),
+            vec!["说明 password=", "[已脱敏:密码] 结尾"]
+        );
+        assert_eq!(records[0].redactions, None);
+        assert_eq!(records[1].redactions, Some(1));
+    }
+
+    #[test]
+    fn capacity_split_marks_only_bodies_containing_ocr() {
+        let config = SegmenterConfig {
+            max_body: 18,
+            ..SegmenterConfig::default()
+        };
+        let mut s = Segmenter::new("win-abc12345", config);
+        s.observe(text_obs(0, "doc.md", &["界面正文"]));
+        let key = s.current_key().unwrap().to_owned();
+        let mut records = s.apply_text(
+            &key,
+            &["aaa".to_string(), "bbbbbbbbbb".to_string()],
+            Default::default(),
+            METHOD_OCR,
+            T0,
+        );
+        records.extend(s.observe(text_obs(2, "doc.md", &["仅来自界面的最终一行内容"])));
+        records.extend(s.flush());
+        assert_eq!(
+            bodies(&records),
+            vec!["界面正文\naaa", "bbbbbbbbbb", "仅来自界面的最终一行内容"]
+        );
+        let captures: Vec<_> = records
+            .iter()
+            .map(|record| (record.capture.method.as_str(), record.capture.confidence))
+            .collect();
+        assert_eq!(
+            captures,
+            vec![("ocr", Some(0.7)), ("ocr", Some(0.7)), ("ax", None)]
+        );
     }
 
     #[test]
@@ -733,14 +810,13 @@ mod tests {
             ..SegmenterConfig::default()
         };
         let mut s = Segmenter::new("win-abc12345", config);
-        // Each line counts 11 characters with its newline: two fit, three do not.
-        let out = s.observe(text_obs(
+        let mut out = s.observe(text_obs(
             0,
             "doc.md",
             &["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"],
         ));
-        assert_eq!(bodies(&out), vec!["aaaaaaaaaa\nbbbbbbbbbb"]);
-        assert_eq!(bodies(&s.flush()), vec!["cccccccccc"]);
+        out.extend(s.flush());
+        assert_eq!(bodies(&out), vec!["aaaaaaaaaa\nbbbbbbbbbb", "cccccccccc"]);
     }
 
     #[test]
