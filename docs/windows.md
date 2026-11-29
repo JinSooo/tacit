@@ -34,6 +34,12 @@ Tacit transcribes on this PC once you've confirmed your voice. When the Timeline
 
 Original audio stays encrypted on this PC. The local Background service receives transcripts and voiceprints, plus short listening samples for voice confirmation. You can set how long to keep original audio under **Settings › Sources › Recording**. Clearing original audio keeps existing transcripts.
 
+## Record WeChat conversations
+
+In **Settings › Sources › Conversations**, turn on **WeChat conversations**, then open a chat in the foreground WeChat window. Tacit records visible messages from the open chat. Each message becomes a separate record. You can scroll back to bring earlier messages into view.
+
+Chats you haven’t opened, the conversation list and its previews, unsent text, and media or file preview windows are excluded. Tacit uses Windows text recognition and discards the screenshot after use. If Windows cannot tell Tacit where the input box starts, Tacit skips that read. The WeChat source shows the last read and any read error.
+
 ## Connect an AI tool
 
 1. Open **Settings › AI tools** and select **Connect** next to Claude Code, Codex, or Claude Desktop. If the tool isn't listed as installed, install it and return to Tacit.
@@ -53,7 +59,6 @@ To uninstall, find Tacit in the Windows list of installed apps and select **Unin
 
 ## Known limitations
 
-- Reading conversations from the WeChat window is currently unsupported.
 - Windows runs on its own. It can't sync with a Mac or phone or connect to a remote Tacit Background service yet.
 - To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
 - Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.

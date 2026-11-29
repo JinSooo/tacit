@@ -269,7 +269,8 @@ function removeRecord(id: string) {
 let snapshot: StatusSnapshot = {
   lang, paused: false,
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
-  settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true },
+  settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true, wechat: false },
+  wechat: { added: 0 },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
   screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0, ocrLanguage: scenario === "ocr-english" ? "english" : "chinese" },
@@ -437,7 +438,7 @@ function sampleWav(id: string): string {
   return btoa(binary);
 }
 
-const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", ocr: "ocr", audio: "audio" };
+const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", ocr: "ocr", audio: "audio", wechat: "wechat" };
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
   switch (name) {
@@ -448,6 +449,10 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "set_source_enabled": {
       const key = sourceKeys[args.source as Source];
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };
+      if (key === "wechat" && args.enabled) snapshot.wechat = {
+        lastRunAt: at(today, "10:48"),
+        added: 2,
+      };
       if (key === "audio") snapshot.audio = { ...snapshot.audio, state: args.enabled ? "recording" : "off" };
       return structuredClone(snapshot);
     }
@@ -460,7 +465,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       const key = sourceKeys[args.source as Source];
       const time = new Date().toISOString();
       if (key === "screen") snapshot.screen.lastRunAt = time;
-      else if (key !== "audio" && key !== "ocr") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
+      else if (key === "agentSessions" || key === "browser") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
       return structuredClone(snapshot);
     }
     case "settings_sync_all": return structuredClone(snapshot);

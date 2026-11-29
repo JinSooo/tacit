@@ -1,13 +1,18 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { useState } from "react";
 import type { StatusSnapshot } from "./backendTypes";
 import { byText, click, installDom, removeDom, render, settle } from "./testing";
 
+let applyMockSource = false;
 const calls = { sources: [] as [string, boolean][], language: 0 };
 mock.module("./api", () => ({
   native: false,
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
-    source: async (source: string, enabled: boolean) => { calls.sources.push([source, enabled]); return snapshot(); },
+    source: async (source: string, enabled: boolean) => { calls.sources.push([source, enabled]); return applyMockSource
+      ? (await import("./mock")).mockCommand("set_source_enabled", { source, enabled })
+      : snapshot();
+    },
     openLanguageSettings: async () => { calls.language += 1; },
   },
 }));
@@ -17,7 +22,8 @@ type Overrides = { screen?: boolean; ocr?: boolean; language?: StatusSnapshot["s
 let overrides: Overrides = {};
 const snapshot = (): StatusSnapshot => ({
   lang: "en", paused: overrides.paused ?? false, hub: { state: "running" },
-  settings: { agentSessions: true, browser: true, screen: overrides.screen ?? true, ocr: overrides.ocr ?? true, audio: true },
+  settings: { agentSessions: true, browser: true, screen: overrides.screen ?? true, ocr: overrides.ocr ?? true, audio: true, wechat: false },
+  wechat: { added: 0 },
   agentSessions: { running: false }, browser: { running: false },
   screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: overrides.language ?? "chinese" },
   audio: { state: "recording", today: 0, pending: 0, unreadable: 0 },
@@ -89,4 +95,38 @@ test("Screen text with another recognizer reports missing Chinese and opens lang
   await click(byText(view.container, "button", "Open language settings"));
   expect(calls.language).toBe(1);
   await view.unmount();
+});
+
+
+test("WeChat conversations is off by default and displays the mock read status after enabling", async () => {
+  const { mockCommand } = await import("./mock");
+  const initial = mockCommand("get_status") as StatusSnapshot;
+  applyMockSource = true;
+  function MockSources() {
+    const [current, update] = useState(initial);
+    return <Sources lang="en" snapshot={current} update={update} />;
+  }
+
+  const view = await render(<MockSources />);
+  try {
+    const title = "WeChat conversations";
+    const wechatRow = row(view.container, title);
+    expect(wechatRow.closest("section")?.querySelector("h2")?.textContent).toBe("Conversations");
+    const toggle = wechatRow.querySelector("[role=switch]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(wechatRow.textContent).toContain("Off");
+
+    await click(toggle);
+    await settle();
+    expect(calls.sources).toEqual([["wechat", true]]);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(wechatRow.textContent).toContain("2 new messages read");
+    await click(byText(view.container, "button", title));
+    expect(view.container.textContent).toContain("Last read");
+    expect(view.container.querySelector("[role=status]")?.textContent).toBe("2 new messages read");
+  } finally {
+    mockCommand("set_source_enabled", { source: "wechat", enabled: false });
+    applyMockSource = false;
+    await view.unmount();
+  }
 });

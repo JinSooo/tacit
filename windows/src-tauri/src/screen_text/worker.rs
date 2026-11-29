@@ -353,7 +353,7 @@ fn spawn_os_executor(rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>, guard: Aba
         });
 }
 
-fn window_title(hwnd: HWND) -> String {
+pub(crate) fn window_title(hwnd: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
@@ -571,7 +571,7 @@ fn run(
                     generation: request.generation,
                     method: METHOD_OCR,
                     text: WindowText {
-                        lines: outcome.lines,
+                        lines: outcome.lines.into_iter().map(|line| line.text).collect(),
                         editable: Default::default(),
                     },
                     truncated: false,

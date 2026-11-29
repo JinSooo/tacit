@@ -1,12 +1,21 @@
+#[cfg(any(windows, test))]
 use crate::config::read_device_id;
+#[cfg(any(windows, test))]
 use crate::policy;
 use crate::record::Record;
+#[cfg(any(windows, test))]
 use crate::redaction::redact_record;
+#[cfg(any(windows, test))]
 use crate::screen_text::logic::keeps_text;
 use crate::screen_text::ScreenTextStats;
-use crate::segmenter::{Observation, Segmenter, SegmenterConfig};
+#[cfg(any(windows, test))]
+use crate::segmenter::{Observation, Segmenter};
+#[cfg(any(windows, test))]
+use crate::segmenter::SegmenterConfig;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -21,6 +30,8 @@ pub struct CaptureShared {
     pub data_dir: PathBuf,
     pub on_records: UnboundedSender<Vec<Record>>,
     pub text_stats: ScreenTextStats,
+    #[cfg(windows)]
+    pub(crate) wechat_thread: std::sync::OnceLock<std::thread::Thread>,
 }
 
 impl CaptureShared {
@@ -38,6 +49,8 @@ impl CaptureShared {
             data_dir,
             on_records,
             text_stats: ScreenTextStats::default(),
+            #[cfg(windows)]
+            wechat_thread: std::sync::OnceLock::new(),
         }
     }
 }
@@ -86,6 +99,7 @@ pub struct ReadTarget {
     pub key: String,
 }
 
+#[cfg(windows)]
 pub(crate) const IDLE_LIMIT_MS: i64 = 120_000;
 
 #[cfg(windows)]
@@ -96,6 +110,11 @@ pub(crate) fn current_idle_ms() -> i64 {
 #[cfg(windows)]
 pub(crate) fn is_session_locked() -> bool {
     win_impl::is_current_session_locked()
+}
+
+#[cfg(windows)]
+pub(crate) fn process_exe(pid: u32) -> Option<String> {
+    win_impl::query_process_exe(pid)
 }
 
 pub struct CaptureHandle {
@@ -156,6 +175,7 @@ impl Drop for CaptureHandle {
     }
 }
 
+#[cfg(any(windows, test))]
 fn emit_records(emitted: Vec<Record>, has_device: bool, shared: &CaptureShared) {
     if !emitted.is_empty() && has_device {
         let redacted: Vec<Record> = emitted.iter().map(redact_record).collect();
@@ -163,6 +183,7 @@ fn emit_records(emitted: Vec<Record>, has_device: bool, shared: &CaptureShared) 
     }
 }
 
+#[cfg(any(windows, test))]
 fn ensure_device(segmenter: &mut Segmenter, has_device: &mut bool, shared: &CaptureShared) {
     if !*has_device {
         if let Some(dev) = read_device_id(&shared.data_dir) {
@@ -174,6 +195,7 @@ fn ensure_device(segmenter: &mut Segmenter, has_device: &mut bool, shared: &Capt
 
 /// Handle Windows lock/unlock and sleep/resume notifications, immediately flushing
 /// any open foreground segment on lock or suspend.
+#[cfg(any(windows, test))]
 pub(crate) fn apply_session_event(
     session: &mut SessionState,
     segmenter: &mut Segmenter,
@@ -217,6 +239,7 @@ pub(crate) fn apply_session_event(
 /// Sample foreground activity only when recording is active (not paused, screen enabled,
 /// session unlocked/awake, and user not idle). Never invokes `read_window` when paused,
 /// disabled, locked, suspended, or idle. Returns the window to read text from when there is one.
+#[cfg(any(windows, test))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_tick<FI, FW>(
     segmenter: &mut Segmenter,
@@ -853,6 +876,17 @@ mod win_impl {
         _event_thread: u32,
         _event_time: u32,
     ) {
+        if event == EVENT_SYSTEM_FOREGROUND {
+            LOOP_STATE.with(|cell| {
+                if let Some(thread) = cell
+                    .borrow()
+                    .as_ref()
+                    .and_then(|state| state.shared.wechat_thread.get())
+                {
+                    thread.unpark();
+                }
+            });
+        }
         if event == EVENT_SYSTEM_FOREGROUND
             || (event == EVENT_OBJECT_NAMECHANGE
                 && id_object == OBJID_WINDOW.0

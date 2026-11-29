@@ -1,6 +1,13 @@
 //! Pure window layout and record production for WeChat 4.x, ported from the Mac collector.
 //! See docs/contracts.md §1.1 for the shared record format.
 
+pub(crate) mod collector;
+#[cfg(windows)]
+mod input_bounds;
+#[cfg(any(windows, test))]
+mod poll;
+pub use collector::WeChatRun;
+
 mod layout;
 mod names;
 mod records;

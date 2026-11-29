@@ -5,29 +5,59 @@ use crate::screen_text::logic::ScreenRect;
 /// image's top-left corner. Build the bounds from the union of the recognized word rectangles.
 pub type OcrLine<'a> = (&'a str, ScreenRect);
 
-// Mac WeChat 4.x measurements in logical points. Calibrate these on Windows using the actual OCR
-// image, including any caption or border captured around the chat.
-const TITLE_MAX_Y: f64 = 45.0;
-const TITLE_MIN_HEIGHT: f64 = 12.0;
-const TITLE_RIGHT_INSET: f64 = 60.0;
-const SIDEBAR_MAX_WIDTH_RATIO: f64 = 0.5;
-const SIDEBAR_TIME_RIGHT_TOLERANCE: f64 = 4.0;
-const SIDEBAR_MIN_ALIGNED_TIMES: usize = 3;
-const TITLE_TO_CHAT_EDGE: f64 = 15.0;
-const CHAT_AREA_INSET: f64 = 5.0;
-const TITLE_TO_BODY_GAP: f64 = 4.0;
-const MIN_TEXT_HEIGHT: f64 = 10.0;
-const DRAFT_LEFT_EXCLUSION: f64 = 30.0;
-const SEND_ROW_MIN_Y_RATIO: f64 = 0.7;
-const SEND_ROW_RIGHT_INSET: f64 = 100.0;
-const SEND_ROW_BODY_GAP: f64 = 12.0;
-const NICKNAME_OFFSET: (f64, f64) = (40.0, 60.0);
-const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
-const OWN_RIGHT_MARGIN: (f64, f64) = (70.0, 100.0);
-const OWN_LEFT_OF_CENTER: f64 = 40.0;
-const TIME_CENTER_TOLERANCE: f64 = 30.0;
-const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
-const BUBBLE_LINE_GAP: f64 = 32.0;
+// Windows logical points. Initially copied from Mac; tune against the Windows OCR probe.
+#[cfg(windows)]
+mod platform {
+    pub(super) const TITLE_MAX_Y: f64 = 45.0;
+    pub(super) const TITLE_MIN_HEIGHT: f64 = 12.0;
+    pub(super) const TITLE_RIGHT_INSET: f64 = 60.0;
+    pub(super) const SIDEBAR_MAX_WIDTH_RATIO: f64 = 0.5;
+    pub(super) const SIDEBAR_TIME_RIGHT_TOLERANCE: f64 = 4.0;
+    pub(super) const SIDEBAR_MIN_ALIGNED_TIMES: usize = 3;
+    pub(super) const TITLE_TO_CHAT_EDGE: f64 = 15.0;
+    pub(super) const CHAT_AREA_INSET: f64 = 5.0;
+    pub(super) const TITLE_TO_BODY_GAP: f64 = 4.0;
+    pub(super) const MIN_TEXT_HEIGHT: f64 = 10.0;
+    pub(super) const DRAFT_LEFT_EXCLUSION: f64 = 30.0;
+    pub(super) const SEND_ROW_MIN_Y_RATIO: f64 = 0.7;
+    pub(super) const SEND_ROW_RIGHT_INSET: f64 = 100.0;
+    pub(super) const SEND_ROW_BODY_GAP: f64 = 12.0;
+    pub(super) const NICKNAME_OFFSET: (f64, f64) = (40.0, 60.0);
+    pub(super) const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
+    pub(super) const OWN_RIGHT_MARGIN: (f64, f64) = (70.0, 100.0);
+    pub(super) const OWN_LEFT_OF_CENTER: f64 = 40.0;
+    pub(super) const TIME_CENTER_TOLERANCE: f64 = 30.0;
+    pub(super) const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
+    pub(super) const BUBBLE_LINE_GAP: f64 = 32.0;
+}
+
+// Mac WeChat 4.x measurements in logical points.
+#[cfg(not(windows))]
+mod platform {
+    pub(super) const TITLE_MAX_Y: f64 = 45.0;
+    pub(super) const TITLE_MIN_HEIGHT: f64 = 12.0;
+    pub(super) const TITLE_RIGHT_INSET: f64 = 60.0;
+    pub(super) const SIDEBAR_MAX_WIDTH_RATIO: f64 = 0.5;
+    pub(super) const SIDEBAR_TIME_RIGHT_TOLERANCE: f64 = 4.0;
+    pub(super) const SIDEBAR_MIN_ALIGNED_TIMES: usize = 3;
+    pub(super) const TITLE_TO_CHAT_EDGE: f64 = 15.0;
+    pub(super) const CHAT_AREA_INSET: f64 = 5.0;
+    pub(super) const TITLE_TO_BODY_GAP: f64 = 4.0;
+    pub(super) const MIN_TEXT_HEIGHT: f64 = 10.0;
+    pub(super) const DRAFT_LEFT_EXCLUSION: f64 = 30.0;
+    pub(super) const SEND_ROW_MIN_Y_RATIO: f64 = 0.7;
+    pub(super) const SEND_ROW_RIGHT_INSET: f64 = 100.0;
+    pub(super) const SEND_ROW_BODY_GAP: f64 = 12.0;
+    pub(super) const NICKNAME_OFFSET: (f64, f64) = (40.0, 60.0);
+    pub(super) const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
+    pub(super) const OWN_RIGHT_MARGIN: (f64, f64) = (70.0, 100.0);
+    pub(super) const OWN_LEFT_OF_CENTER: f64 = 40.0;
+    pub(super) const TIME_CENTER_TOLERANCE: f64 = 30.0;
+    pub(super) const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
+    pub(super) const BUBBLE_LINE_GAP: f64 = 32.0;
+}
+
+use platform::*;
 
 /// Lower ranks win. Drop image viewers and file previews before picking the best window.
 pub fn window_rank(title: &str) -> Option<u8> {
