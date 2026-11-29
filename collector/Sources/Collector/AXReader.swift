@@ -68,13 +68,14 @@ final class AXReader {
     var w = Walk(deadline: started.addingTimeInterval(budget))
     w.calls = 4
     if let root = info(win, &w) { visitFast(root, visible: frame, depth: 0, path: [], &w) }
-    // 按文档顺序输出并去重。
+    // 按文档顺序输出。Segmenter 去重，保留识别每块私钥所需的原始行。
     var seen = Set<String>(), lines: [String] = [], chars = 0
     for p in w.pieces.sorted(by: { $0.path.lexicographicallyPrecedes($1.path) }) {
       for line in p.text.split(whereSeparator: \.isNewline) {
         let t = line.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, RecordRedaction.isPrivateKeyDelimiter(t) || seen.insert(t).inserted else { continue }
-        lines.append(t); chars += t.count
+        guard !t.isEmpty else { continue }
+        lines.append(t)
+        if seen.insert(t).inserted { chars += t.count }
       }
     }
     for line in w.editable.values.joined() where seen.insert(line).inserted { chars += line.count }

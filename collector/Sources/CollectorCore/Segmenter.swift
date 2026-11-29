@@ -37,6 +37,22 @@ public final class Segmenter {
     public init() {}
   }
 
+  struct ScreenLines {
+    var lines: [String] = []
+    private var seen = Set<String>()
+    private var insidePrivateKey = false
+
+    mutating func append(_ line: String) -> Bool {
+      let boundary = RecordRedaction.screenPrivateKeyBoundary(in: line)
+      // Keep the full payload so repeated and distinct keys can be distinguished at close.
+      let preserve = insidePrivateKey || boundary != nil
+      if let boundary { insidePrivateKey = boundary }
+      guard preserve || seen.insert(line).inserted else { return false }
+      lines.append(line)
+      return true
+    }
+  }
+
   struct Current {
     var id = UUID()
     var key: String
@@ -46,15 +62,13 @@ public final class Segmenter {
     var appName: String
     var window: String
     var url: String?
-    var lines: [String] = []
-    var seen: Set<String> = []
+    var text = ScreenLines()
     var editable: [[Int]: [String]] = [:]
     var bufferedChars = 0
     var methods: Set<String> = []
 
     mutating func append(lines newLines: [String], editable newDrafts: [[Int]: [String]], method: String) {
-      for line in newLines where RecordRedaction.isPrivateKeyDelimiter(line) || seen.insert(line).inserted {
-        self.lines.append(line)
+      for line in newLines where text.append(line) {
         bufferedChars += line.unicodeScalars.count + 1
         methods.insert(method)
       }
@@ -149,14 +163,12 @@ public final class Segmenter {
 
   func emit(_ c: Current, switching: Bool = false) -> [Record] {
     let duration = c.last.timeIntervalSince(c.start)
-    if duration < config.minSpan && (switching || (c.lines.isEmpty && c.editable.isEmpty)) { return [] }
-    var lines = c.lines, seen = c.seen
+    if duration < config.minSpan && (switching || (c.text.lines.isEmpty && c.editable.isEmpty)) { return [] }
+    var text = c.text
     for position in c.editable.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
-      for line in c.editable[position] ?? [] where RecordRedaction.isPrivateKeyDelimiter(line) || seen.insert(line).inserted {
-        lines.append(line)
-      }
+      for line in c.editable[position] ?? [] { _ = text.append(line) }
     }
-    let (body, replacements) = RecordRedaction.screenBody(lines.joined(separator: "\n"))
+    let (body, replacements) = RecordRedaction.screenBody(text.lines.joined(separator: "\n"))
     // 只要有 OCR 参与就标 ocr：这段文字可能有识别错误，下游要知道。
     let usedOCR = c.methods.contains("ocr")
     let windowName = c.window.isEmpty ? "无标题" : c.window

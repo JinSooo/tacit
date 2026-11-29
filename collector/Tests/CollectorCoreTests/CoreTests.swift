@@ -303,3 +303,42 @@ func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
   #expect(s.observe(obs(3, lines: ["新片段"])).isEmpty)
   #expect(s.flush().map(\.body) == ["新片段"])
 }
+
+@Test func screenRedactsPrivateKeyFragmentsAtCapacityAndFlush() {
+  var config = Segmenter.Config()
+  config.maxBody = 32
+  let s = Segmenter(device: "mac", config: config)
+  let first = "起始正文", last = "结束正文"
+  let chunk = String(repeating: "FakeContent0000+/", count: 8)
+  let overflow = s.observe(obs(0, lines: [first, "-----BEGIN PRIVATE KEY-----", chunk]))
+  #expect(overflow.map(\.body) == ["起始正文\n[已脱敏:私钥]"])
+  #expect(overflow.compactMap(\.redactions).reduce(0, +) == 1)
+
+  _ = s.observe(obs(1, lines: ["普通正文", "shortBase64", "MoreFictionalContent42+/", "AnotherFictionalChunk57==",
+                              "-----END PRIVATE KEY-----", last]))
+  let flushed = s.flush()
+  #expect(flushed.map(\.body).joined(separator: "\n") == "普通正文\nshortBase64\n[已脱敏:私钥]\n结束正文")
+  #expect(flushed.compactMap(\.redactions).reduce(0, +) == 1)
+
+  // A later pair doesn't close an earlier opening, even if both keys use the same delimiters.
+  let repeatedBegin = [first, "-----BEGIN PRIVATE KEY-----", "FictionalOuterChunk43",
+                       "-----BEGIN PRIVATE KEY-----", "FictionalInnerChunk56", "-----END PRIVATE KEY-----",
+                       "FictionalOuterContinuation77"].joined(separator: "\n")
+  let nested = RecordRedaction.screenBody(repeatedBegin)
+  #expect(nested.text == "起始正文\n[已脱敏:私钥]")
+  #expect(nested.replacements.count == 1)
+}
+
+@Test func screenCountsEachDistinctPrivateKeyOnceAcrossReads() {
+  let s = Segmenter(device: "mac")
+  let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
+  let shared = "FictionalSharedChunk17+/"
+  let first = [begin, shared, "FictionalKeyOne42+/", end]
+  let second = [begin, shared, "FictionalKeyTwo57+/", end]
+  _ = s.observe(obs(0, lines: first + ["夹在两次读取之间的正文"]))
+  _ = s.observe(obs(1, lines: first))
+  _ = s.observe(obs(2, editable: [[0]: second + first]))
+  let records = s.flush()
+  #expect(records.map(\.body) == ["[已脱敏:私钥]\n夹在两次读取之间的正文\n[已脱敏:私钥]"])
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
+}
