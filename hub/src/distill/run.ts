@@ -1209,7 +1209,6 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
         let calls = 0;
         for (let i = req.progress?.done ?? 0; i < dates.length; i++) {
           const date = dates[i]!;
-          progress.step = "day";
           try {
             const at = clock();
             const result = date === localDate(at)
@@ -1219,9 +1218,11 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
             if (!result.ok) checkpoint.error ??= result.error ?? "unknown";
           } catch (cause) {
             if (cause instanceof ModelCooldown) throw cause;
+            if (!(cause instanceof ModelError)) log(JSON.stringify({ request: req.id, ...roundFailure(cause, progress.step) }));
             store.upsertDay({ date, needs_regen: 1 });
             checkpoint.error ??= classifyModelError(cause);
           }
+          progress.step = "day";
           requests.saveRegenProgress(req.id, i + 1, checkpoint);
         }
         error = checkpoint.error;
