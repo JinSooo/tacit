@@ -2,7 +2,6 @@ package top.jinso.tacit.audio
 
 import org.junit.Assert.*
 import org.junit.Test
-import top.jinso.tacit.sync.MacVoiceprint
 
 class AudioPolicyTest {
     @Test fun songsAreDroppedEvenWhenSingingLooksLikeSpeech() {

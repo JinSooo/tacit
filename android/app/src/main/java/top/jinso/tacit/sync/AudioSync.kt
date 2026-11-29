@@ -1,10 +1,10 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.audio.voiceprint
+import top.jinso.tacit.core.optionalString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
-
-internal data class MacVoiceprint(val vector: FloatArray, val threshold: Double)
 
 internal data class AudioSync(
     val retention: Int, val purgeBefore: String?, val deleted: List<String>,
@@ -27,13 +27,4 @@ internal data class AudioSync(
     }
 
     fun ack(): JSONObject = JSONObject().put("purged_at", purgeBefore).put("deleted", JSONArray(deleted))
-}
-
-internal fun JSONObject.voiceprint(): MacVoiceprint {
-    val vector = getJSONArray("vector")
-    require(vector.length() == 512)
-    val values = FloatArray(vector.length()) { (vector.get(it) as Number).toFloat() }
-    val threshold = (get("threshold") as Number).toDouble()
-    require(values.all { it.isFinite() } && values.any { it != 0f } && threshold in 0.0..1.0)
-    return MacVoiceprint(values, threshold)
 }
