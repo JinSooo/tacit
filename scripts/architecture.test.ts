@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { isBuiltin } from "node:module";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { runtimeImports, runtimeRoot } from "./runtime-imports.ts";
 
@@ -82,4 +83,14 @@ test("runtime imports form an acyclic graph", () => {
     checked.add(file);
   }
   for (const file of graph.keys()) visit(file);
+});
+
+test("Android storage and recording do not import the sync coordinator or wire protocol", async () => {
+  const root = new URL("../android/app/src/main/java/top/jinso/tacit/", import.meta.url);
+  const violations: string[] = [];
+  for (const file of new Bun.Glob("{audio,data}/**/*.kt").scanSync(fileURLToPath(root))) {
+    const source = await Bun.file(new URL(file, root)).text();
+    if (/^\s*import\s+top\.jinso\.tacit\.sync\./m.test(source)) violations.push(file);
+  }
+  expect(violations.sort()).toEqual([]);
 });
