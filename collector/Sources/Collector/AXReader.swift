@@ -68,7 +68,7 @@ final class AXReader {
     var w = Walk(deadline: started.addingTimeInterval(budget))
     w.calls = 4
     if let root = info(win, &w) { visitFast(root, visible: frame, depth: 0, path: [], &w) }
-    // 按文档顺序输出。Segmenter 去重，保留识别每块私钥所需的原始行。
+    // 按文档顺序输出。Segmenter 先遮私钥，再去重。
     var seen = Set<String>(), lines: [String] = [], chars = 0
     for p in w.pieces.sorted(by: { $0.path.lexicographicallyPrecedes($1.path) }) {
       for line in p.text.split(whereSeparator: \.isNewline) {
