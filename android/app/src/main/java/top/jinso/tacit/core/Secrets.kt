@@ -9,7 +9,8 @@ object Secrets {
         Regex("-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\\s\\S]*?(?:-----END \\1-----|\\z)"),
         Regex("\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b"),
         Regex("\\b(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"),
-        Regex("\\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}"),
+        Regex("\\bsk-ant-[A-Za-z0-9_-]{16,}"),
+        Regex("\\bsk-(?!ant-)[A-Za-z0-9_-]{16,}"),
         Regex("\\bxox[a-z]-[A-Za-z0-9-]{10,}"),
         Regex("\\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
         Regex("\\bAIza[0-9A-Za-z_-]{35}"),
@@ -26,11 +27,11 @@ object Secrets {
         RegexOption.IGNORE_CASE,
     )
     private val labeledPassword = Regex(
-        """((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*(?:[:：=]|为[:：]?|是[:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})\2""",
+        """((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})(?=([㐀-鿿]?))\3""",
         RegexOption.IGNORE_CASE,
     )
     private val loginLine = Regex(
-        """(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})""",
+        """(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})""",
         RegexOption.IGNORE_CASE,
     )
     private val standaloneValue = Regex("""(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)""")
@@ -66,7 +67,7 @@ object Secrets {
         fun token(): String { count++; return "[已脱敏]" }
         text = basicHeader.replace(text) { it.groupValues[1] + token() }
         for (pattern in patterns) text = pattern.replace(text) { token() }
-        text = Regex("(\\b(?:Bearer|Token)\\s+)[A-Za-z0-9._~+/=-]{16,}", RegexOption.IGNORE_CASE).replace(text) { it.groupValues[1] + token() }
+        text = Regex("(\\b(?:Bearer|Token)\\s+)[A-Za-z0-9._~+/-]{16,}=*", RegexOption.IGNORE_CASE).replace(text) { it.groupValues[1] + token() }
         text = bareBasic.replace(text) {
             if (isBasicCredential(it.groupValues[2])) it.groupValues[1] + token() else it.value
         }
@@ -80,7 +81,8 @@ object Secrets {
         }
         text = accountPassword.replace(text) { it.groupValues[1] + token() }
         text = labeledPassword.replace(text) {
-            val (_, label, quote, value) = it.groupValues
+            val (_, label, separator, quote, value) = it.groupValues
+            if (it.groupValues[5].isNotEmpty() && (separator == "是" || separator == "为")) return@replace it.value
             if (classes(value) >= 2 || digits.matches(value)) label + quote + token() + quote else it.value
         }
         text = loginLine.replace(text) {
