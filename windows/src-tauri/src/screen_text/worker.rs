@@ -313,7 +313,6 @@ fn spawn_os_executor(
     let _ = std::thread::Builder::new()
         .name("tacit-screen-exec".to_string())
         .spawn(move || {
-            let _guard = guard;
             unsafe {
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
@@ -362,8 +361,14 @@ fn spawn_os_executor(
                     } => {
                         let started = Instant::now();
                         ExecReply::Recognize(
-                            ocr.as_ref()
-                                .and_then(|reader| reader.recognize_shot(&shot, &editable_rects, started)),
+                            ocr.as_ref().and_then(|reader| {
+                                reader.recognize_shot_cancelable(
+                                    &shot,
+                                    &editable_rects,
+                                    started,
+                                    Some(&guard.abandoned),
+                                )
+                            }),
                         )
                     }
                 };

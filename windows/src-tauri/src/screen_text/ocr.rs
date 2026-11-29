@@ -15,12 +15,11 @@ use super::logic::{
     in_editable_field, is_latin_dominant_line, OcrLanguage, OcrWordBox, ScreenRect,
 };
 use super::models::{ocr_models_dir, OcrModelDownloader};
-use super::rec_logic::{choose_reread_path, LineRereadPath};
+use super::rec_logic::{choose_reread_path, mask_ocr_frame, reread_lines, valid_reread, LineRereadPath, REREAD_BUDGET};
 use super::rec_onnx::{FrameRereadStats, OnnxLineRecognizer, OnnxLineResult};
-use super::rec_logic::{mask_ocr_frame, valid_reread};
 pub use super::rec_logic::RecognizedLine;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Instant;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -212,10 +211,20 @@ impl OcrReader {
         skip_rects: &[ScreenRect],
         started: Instant,
     ) -> Option<OcrOutcome> {
+        self.recognize_shot_cancelable(shot, skip_rects, started, None)
+    }
+
+    pub(crate) fn recognize_shot_cancelable(
+        &self,
+        shot: &Shot,
+        skip_rects: &[ScreenRect],
+        started: Instant,
+        cancelled: Option<&AtomicBool>,
+    ) -> Option<OcrOutcome> {
         let scale_x = shot.src_width as f32 / shot.width.max(1) as f32;
         let scale_y = shot.src_height as f32 / shot.height.max(1) as f32;
         let (lines, reread) =
-            self.recognize_with_stats(&shot.bgra, shot.width, shot.height, |x, y| {
+            self.recognize_with_control(&shot.bgra, shot.width, shot.height, cancelled, |x, y| {
                 in_editable_field(
                     skip_rects,
                     shot.left + (x * scale_x) as i32,
@@ -253,6 +262,17 @@ impl OcrReader {
         height: i32,
         skip: impl Fn(f32, f32) -> bool,
     ) -> Option<(Vec<RecognizedLine>, FrameRereadStats)> {
+        self.recognize_with_control(bgra, width, height, None, skip)
+    }
+
+    fn recognize_with_control(
+        &self,
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        cancelled: Option<&AtomicBool>,
+        skip: impl Fn(f32, f32) -> bool,
+    ) -> Option<(Vec<RecognizedLine>, FrameRereadStats)> {
         let max = self.engine_limit();
         if width <= 0 || height <= 0 || width > max || height > max {
             return None;
@@ -261,8 +281,6 @@ impl OcrReader {
             lock.lock().unwrap_or_else(|e| e.into_inner()).begin_frame();
         }
         let result = recognize_bgra(&self.engine, bgra, width, height)?;
-        let model_ready = self.has_onnx_model();
-        let has_en = self.english_engine.is_some();
         let mut out = Vec::new();
         for line in result.Lines().ok()? {
             let Ok(text) = line.Text() else { continue };
@@ -297,55 +315,44 @@ impl OcrReader {
                 assemble_ocr_words(&boxes)
             };
             if let Some(pass1_text) = assembled {
-                let mut clean = pass1_text.clone();
                 let excluded = x0 <= x1 && skip((x0 + x1) / 2.0, (y0 + y1) / 2.0);
                 let bounds = (x0 < x1 && y0 < y1)
                     .then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32));
-                if !excluded {
-                    if let Some(rect) = bounds {
-                        // Keep pass-1 `bounds` in original image coordinates so layout never drifts.
-                        match choose_reread_path(&clean, model_ready, has_en) {
-                            LineRereadPath::OnnxModel => {
-                                let reread_res = self.onnx.as_ref().map_or(
-                                    OnnxLineResult::Unavailable,
-                                    |lock| {
-                                        lock.lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .recognize_line(&clean, bgra, width, height, rect)
-                                    },
-                                );
-                                match reread_res {
-                                    OnnxLineResult::Recognized(better) => clean = better,
-                                    OnnxLineResult::Anomalous => {}
-                                    OnnxLineResult::Unavailable => {
-                                        if is_latin_dominant_line(&clean) {
-                                            if let Some(en_engine) = self.english_engine.as_ref() {
-                                                if let Some(better) = re_recognize_english_line(
-                                                    en_engine, bgra, width, height, rect, max,
-                                                ).filter(|text| valid_reread(&pass1_text, text)) {
-                                                    clean = better;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            LineRereadPath::WindowsEnglishFallback => {
-                                if let Some(en_engine) = self.english_engine.as_ref() {
-                                    if let Some(better) = re_recognize_english_line(
-                                        en_engine, bgra, width, height, rect, max,
-                                    ).filter(|text| valid_reread(&pass1_text, text)) {
-                                        clean = better;
-                                    }
-                                }
-                            }
-                            LineRereadPath::KeepPass1 => {}
-                        }
-                    }
-                }
-                out.push((RecognizedLine { text: clean, pass1_text, bounds }, excluded));
+                out.push((RecognizedLine { text: pass1_text.clone(), pass1_text, bounds }, excluded));
             }
         }
+        let deadline = Instant::now() + REREAD_BUDGET;
+        let model_ready = self.has_onnx_model();
+        let has_en = self.english_engine.is_some();
+        reread_lines(
+            out.iter_mut().filter_map(|(line, excluded)| (!*excluded).then_some(line)),
+            deadline,
+            cancelled,
+            |line| {
+                let rect = line.bounds?;
+                let text = &line.pass1_text;
+                let reread_english = || {
+                    re_recognize_english_line(self.english_engine.as_ref()?, bgra, width, height, rect, max)
+                        .filter(|better| valid_reread(text, better))
+                };
+                match choose_reread_path(text, model_ready, has_en) {
+                    LineRereadPath::OnnxModel => {
+                        let reread = self.onnx.as_ref()?.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .recognize_line(text, bgra, width, height, rect);
+                        match reread {
+                            OnnxLineResult::Recognized(better) => Some(better),
+                            OnnxLineResult::Unavailable if is_latin_dominant_line(text) => {
+                                reread_english()
+                            }
+                            OnnxLineResult::Anomalous | OnnxLineResult::Unavailable => None,
+                        }
+                    }
+                    LineRereadPath::WindowsEnglishFallback => reread_english(),
+                    LineRereadPath::KeepPass1 => None,
+                }
+            },
+        );
         let reread = self.onnx.as_ref().map_or_else(FrameRereadStats::default, |lock| {
             lock.lock().unwrap_or_else(|e| e.into_inner()).finish_frame()
         });
