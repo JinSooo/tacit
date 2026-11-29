@@ -10,7 +10,7 @@ import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
 import { classifyModelError } from "../src/llm/error-category.ts";
 import type { BackendContext } from "../src/llm/types.ts";
 import { httpComplete } from "../src/llm/http.ts";
-import { cliEnv } from "../src/llm/process.ts";
+import { cliEnv, parseModelOutput } from "../src/llm/process.ts";
 import { systemProxyEnv } from "../src/net/system-proxy.ts";
 import { BRIEF_SCHEMA, DAY_SCHEMA, DAY_SYSTEM, normalizeDayOutput } from "../src/distill/prompts.ts";
 
@@ -28,6 +28,16 @@ const request: LLMRequest = { tier: "minute", system: "只返回合成结果", p
 const briefRequest: LLMRequest = { ...request, schema: BRIEF_SCHEMA, plainTextField: "brief" };
 const briefSentence = "已完成合成展板的试排。";
 const wrappedBrief = `<think>合成思考</think>\n\`\`\`text\n“${briefSentence}”\n\`\`\``;
+
+test("简略版只剥掉单独包住整句的一对引号", () => {
+  for (const text of ['"alpha" replaced "beta"', "'alpha' replaced 'beta'",
+    "“合成登录检查”已改为“缓存直读”", "‘合成展板’改为‘合成海报’"]) {
+    expect(parseModelOutput(text, "brief")).toEqual({ brief: text });
+  }
+  for (const text of ['"alpha"', "'alpha'", "“alpha”", "‘alpha’"]) {
+    expect(parseModelOutput(text, "brief")).toEqual({ brief: "alpha" });
+  }
+});
 
 async function directory() { const dir = await realpath(await mkdtemp(join(tmpdir(), "llm-test-"))); dirs.push(dir); return dir; }
 async function configure(dir: string, provider: string, extra = {}) {

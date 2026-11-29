@@ -123,7 +123,7 @@ export function parseModelOutput(text: string, plainTextField?: string): unknown
     if (typeof parsed !== "string") return parsed;
     plain = parsed.trim();
   } catch {
-    const quotes = /^(?:"([\s\S]*)"|'([\s\S]*)'|“([\s\S]*)”|‘([\s\S]*)’)$/.exec(content);
+    const quotes = /^(?:"([^"]*)"|'([^']*)'|“([^“”]*)”|‘([^‘’]*)’)$/.exec(content);
     plain = (quotes?.slice(1).find(part => part !== undefined) ?? content).trim();
   }
   // 不把残缺的结构化结果或未闭合的包装当成简介。
