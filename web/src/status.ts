@@ -1,8 +1,9 @@
 import { AGENT_SESSION_NAMES } from "../../packages/record/agent-tools.ts";
 import type { Api } from "./distillation.ts";
-import { englishLocale, type Lang } from "./i18n.ts";
+import { formatDate, formatDuration } from "../../packages/i18n/format.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { englishLocale } from "./i18n.ts";
 import { durationText } from "./history.ts";
-import { formatDate, formatDuration } from "../../hub/src/i18n/index.ts";
 
 type Counts = Record<string, number>;
 export interface TierUsage {

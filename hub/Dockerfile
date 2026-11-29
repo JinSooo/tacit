@@ -10,6 +10,7 @@ RUN bun install --frozen-lockfile --production
 
 COPY hub/src ./hub/src
 COPY packages/record ./packages/record
+COPY packages/i18n ./packages/i18n
 COPY schema/record.schema.json ./schema/record.schema.json
 COPY plugins/agent-sessions/filters.ts ./plugins/agent-sessions/filters.ts
 

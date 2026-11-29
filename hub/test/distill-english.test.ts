@@ -1,9 +1,10 @@
+import { summaryLength } from "../src/i18n/units.ts";
 import { expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020.js";
 import { dayDrafts } from "../src/distill/day-review.ts";
 import {
   CONVERSATION_SYSTEM_EN, briefSchema, conversationSchema, dayOverviewSchema, daySchema,
-  fitSummary, getPrompts, summaryLength, summaryProblem, summarySentences,
+  fitSummary, getPrompts, summaryProblem, summarySentences,
 } from "../src/distill/prompts.ts";
 import { localDayStart } from "../src/distill/requests.ts";
 import { conversationStep, dayStep } from "../src/distill/run.ts";

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { HubDB, InputError } from "./db.ts";
 import { historySegments } from "./history.ts";
 import { conversationDetail } from "./conversations.ts";
-import { resolveLang } from "./i18n/index.ts";
+import { resolveLang } from "./i18n/accept-language.ts";
 import { hubStatus } from "./status.ts";
 import { DEFAULT_LAN_PORT, DEFAULT_PORT, dataDirOf, hubModeOf, resolveLanPort, type HubMode } from "./hub-json.ts";
 import { createSettings, type SettingsDeps } from "./settings.ts";
