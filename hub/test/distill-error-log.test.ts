@@ -65,3 +65,17 @@ test("排队请求中断时 ModelError 仍只记录错误类别", async () => {
   expect(await distillTick(deps, state)).toBe("request");
   expect(lines.map(line => JSON.parse(line))).toEqual([{ request: request.id, error: "auth" }]);
 });
+
+test("非模型异常能认出类别时保留类别，并附上步骤与位置", async () => {
+  addConversation();
+  deps.llm = {
+    async complete<T>() {
+      const data = { get title() { throw new DOMException("合成超时说明", "TimeoutError"); } };
+      return { ok: true, data: data as T, ms: 1 };
+    },
+  };
+  expect(await distillTick(deps, state)).toBe("round");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toMatchObject({ error: "timeout", step: "conversations" });
+  expect(lines[0]).not.toContain("合成超时说明");
+});
