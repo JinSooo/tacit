@@ -87,18 +87,9 @@ private struct ReviewDayContent: View {
   private var review: DayDiary? { diary.value ?? nil }
   private var failed: Bool { review?.failed?.value == true }
   private var isToday: Bool { day == today }
-  private var hasSegments: Bool { review?.detail?.items?.allSatisfy { $0.recordIds != nil } == true }
+  private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday) }
+  private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
-  private var drafts: [DayDiary.Item] {
-    guard isToday else { return [] }
-    // 润色后编号不变；两边同时出现时以整理好的为准，列表和页脚都按去重后的算。
-    let polished = Set(items.map(\.id))
-    return (review?.drafts ?? []).reversed().map(\.item).filter { !polished.contains($0.id) }
-  }
-  private var items: [DayDiary.Item] {
-    guard hasSegments else { return [] }
-    return (review?.detail?.items ?? []).sorted { ($0.tStart, $0.id) > ($1.tStart, $1.id) }
-  }
 
   var body: some View {
     Group {
@@ -155,11 +146,11 @@ private struct ReviewDayContent: View {
         dayHeader().padding(.horizontal, TimelineReadingLayout.edge)
         // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
         LazyVStack(spacing: 0) {
-          let drafts = self.drafts
-          let items = self.items
+          let selection = self.selection
+          let drafts = selection.drafts
+          let items = selection.reviewedItems ?? []
           let showsProjects = TimelineProjectLabels.showsNames(in: drafts + items)
           // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-          // drafts 已去掉和整理好的段同编号的那些。
           let rows = (drafts.map { (item: $0, isDraft: true) } + items.map { (item: $0, isDraft: false) })
             .sorted { ($0.item.tStart, $0.item.id) > ($1.item.tStart, $1.item.id) }
           ForEach(rows, id: \.item.id) { row in
@@ -167,7 +158,7 @@ private struct ReviewDayContent: View {
             TimelineSegmentRow(day: day, item: item, records: records.value,
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: row.isDraft && item.id == drafts.first?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
+                               isOrganizing: row.isDraft && item.id == drafts.last?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
                                expanded: expanded == item.id) {
               expanded = expanded == item.id ? nil : item.id
             }
@@ -331,18 +322,20 @@ private struct ReviewDayContent: View {
   }
 
   @ViewBuilder private var compactStatus: some View {
-    let hasContent = hasSegments || !drafts.isEmpty
+    let selection = self.selection
+    let hasSegments = selection.reviewedItems != nil
+    let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
       Placeholder(kind: .error(error) { Task { await load() } })
     } else if failed && !hasSegments {
       status(L10n.lastSummaryFailed, color: Palette.attention)
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
-    } else if !drafts.isEmpty {
+    } else if !selection.drafts.isEmpty {
       EmptyView()
     } else if records.value?.isEmpty == true && review?.detail == nil {
       status(L10n.noRecordsForThisDay)
-    } else if hasSegments && !items.isEmpty {
+    } else if let items = selection.reviewedItems, !items.isEmpty {
       status(L10n.activitiesForThisDay)
     } else if hasSegments {
       status(L10n.noDaySummary)
@@ -356,13 +349,14 @@ private struct ReviewDayContent: View {
   }
 
   private var footer: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 16) {
-      if hasSegments, cutoff != nil, items.isEmpty, drafts.isEmpty {
+    let selection = self.selection
+    return HStack(alignment: .firstTextBaseline, spacing: 16) {
+      if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
         // 一段都还没有时截止时间没有意义：新装好时显示“内容截至 00:00”像是出了错（2026-11-25 虚拟机实测）。
         if failed { Text(L10n.lastSummaryFailed).foregroundStyle(Palette.attention) }
-      } else if hasSegments, let at = cutoff {
+      } else if selection.reviewedItems != nil, let at = cutoff {
         // 有草稿时截止时间只代表润色到哪，草稿本身已经更新到最新。
-        Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: !drafts.isEmpty, failed: failed))
+        Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: !selection.drafts.isEmpty, failed: failed))
           .foregroundStyle(failed ? Palette.attention : Palette.muted)
           .rollingNumber(at)
       }
@@ -435,10 +429,9 @@ private struct ReviewDayContent: View {
     } catch {
       diaryError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
-    let hasDiaryItems = nextDiary?.detail?.items?.allSatisfy { $0.recordIds != nil } == true
-    let hasDiaryDrafts = target == today && !(nextDiary?.drafts ?? []).isEmpty
+    let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
-    let needsRecords = density == .detailed || (!hasDiaryItems && !hasDiaryDrafts)
+    let needsRecords = density == .detailed || !selection.hasContent
     var nextRecords: [HistoryRecord]?
     var recordsError: String?
     if needsRecords {

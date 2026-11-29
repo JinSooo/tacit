@@ -1,5 +1,35 @@
 import Foundation
 
+extension DayDiary.Body {
+  /// An empty review is still a completed review. Older lists without provenance
+  /// are kept for compatibility but cannot supply segments to the timeline.
+  public var reviewedItems: [DayDiary.Item]? {
+    guard let items, items.allSatisfy({ $0.recordIds != nil }) else { return nil }
+    return items
+  }
+}
+
+extension DayDiary {
+  public func timelineDrafts(isToday: Bool) -> [Draft]? {
+    isToday ? drafts : nil
+  }
+}
+
+public struct TimelineDaySelection {
+  public let reviewedItems: [DayDiary.Item]?
+  public let drafts: [DayDiary.Item]
+
+  public var hasContent: Bool { reviewedItems != nil || !drafts.isEmpty }
+
+  public init(diary: DayDiary?, isToday: Bool) {
+    reviewedItems = diary?.detail?.reviewedItems
+    let reviewedIDs = Set((reviewedItems ?? []).map(\.id))
+    // Polishing keeps the segment ID, so an overlapping draft must yield to the review.
+    drafts = (diary?.timelineDrafts(isToday: isToday) ?? [])
+      .filter { !reviewedIDs.contains($0.id) }.map(\.item)
+  }
+}
+
 /// Count the whole day's distinct project identities, before brush/search filtering.
 public enum TimelineProjectLabels {
   public static func showsNames(in items: [DayDiary.Item], projectFiltered: Bool = false) -> Bool {

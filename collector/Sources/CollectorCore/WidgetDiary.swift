@@ -10,9 +10,8 @@ extension WidgetSnapshot {
       self.init(day: day, language: language)
       return
     }
-    let stored = diary.detail?.items
-    let reviewed = stored?.allSatisfy { $0.recordIds != nil } == true ? stored : nil
-    let items = (reviewed ?? []) + (diary.drafts ?? []).map(\.item)
+    let selection = TimelineDaySelection(diary: diary, isToday: true)
+    let items = (selection.reviewedItems ?? []) + selection.drafts
     let segments = items.compactMap { item -> (id: String, segment: Segment)? in
       let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
       guard let start = item.start, TimelineDay.key(start, calendar: calendar) == day, !title.isEmpty else { return nil }
@@ -23,6 +22,7 @@ extension WidgetSnapshot {
         title: title, description: item.description, source: first?.source, icon: first.flatMap(iconFor)
       ))
     }.sorted { ($0.segment.start, $0.id) > ($1.segment.start, $1.id) }
-    self.init(day: day, summary: reviewed == nil ? nil : diary.summary, segments: segments.map(\.segment), language: language)
+    self.init(day: day, summary: selection.reviewedItems == nil ? nil : diary.summary,
+              segments: segments.map(\.segment), language: language)
   }
 }
