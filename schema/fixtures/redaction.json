@@ -156,6 +156,61 @@
       "count": 1
     },
     {
+      "input": "上次改密码是2024年改的",
+      "text": "上次改密码是2024年改的",
+      "count": 0
+    },
+    {
+      "input": "这个口令是3000元",
+      "text": "这个口令是3000元",
+      "count": 0
+    },
+    {
+      "input": "密码是UTF-8编码",
+      "text": "密码是UTF-8编码",
+      "count": 0
+    },
+    {
+      "input": "密码是SHA256加密的",
+      "text": "密码是SHA256加密的",
+      "count": 0
+    },
+    {
+      "input": "密码是2026-11-29更新的",
+      "text": "密码是2026-11-29更新的",
+      "count": 0
+    },
+    {
+      "input": "密码是12:30过期",
+      "text": "密码是12:30过期",
+      "count": 0
+    },
+    {
+      "input": "密码是Abc12345",
+      "text": "密码是[已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "input": "密码是Abc12345。",
+      "text": "密码是[已脱敏:密码]。",
+      "count": 1
+    },
+    {
+      "input": "密码是\"Abc12345\"请确认",
+      "text": "密码是\"[已脱敏:密码]\"请确认",
+      "count": 1
+    },
+    {
+      "input": "密码是：Abc12345确认",
+      "text": "密码是：[已脱敏:密码]确认",
+      "count": 1
+    },
+    {
+      "input": "密码\nAbc12345确认",
+      "text": "密码\n[已脱敏:密码]确认",
+      "count": 1
+    },
+    {
       "input": "password=\"Demo9!\";",
       "text": "password=\"[已脱敏:密码]\";",
       "count": 1
@@ -243,6 +298,31 @@
     {
       "input": "https://example.test/docs user information",
       "text": "https://example.test/docs user information",
+      "count": 0
+    },
+    {
+      "input": "打开 https://github.com/org/repo 看 v2.3.4-beta",
+      "text": "打开 https://github.com/org/repo 看 v2.3.4-beta",
+      "count": 0
+    },
+    {
+      "input": "看 https://example.com/pr 里的 src/App.tsx",
+      "text": "看 https://example.com/pr 里的 src/App.tsx",
+      "count": 0
+    },
+    {
+      "input": "https://example.com/page 日志 2026-11-29T10:00:00Z",
+      "text": "https://example.com/page 日志 2026-11-29T10:00:00Z",
+      "count": 0
+    },
+    {
+      "input": "sk-ant-12345678901234",
+      "text": "sk-ant-12345678901234",
+      "count": 0
+    },
+    {
+      "input": "Token key=value1234567890",
+      "text": "Token key=value1234567890",
       "count": 0
     },
     {
