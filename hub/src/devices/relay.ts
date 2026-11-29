@@ -9,7 +9,7 @@ import { deviceAccess } from "./store.ts";
 import { Projection } from "./projection.ts";
 import { projectionHead, pruneProjection, relayProjectionBytes, type ChangeRow } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
-import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
+import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 
 const tickMs = 5_000;
 // 单条消息最大 1 MiB，经代理或慢网络时一次存取可能要十几秒（2026-11-23 线上实测 14–17 秒）。
@@ -17,6 +17,8 @@ const messageTimeoutMs = 60_000;
 const pollMs = 60_000;
 const inventoryMs = 5 * pollMs;
 const maxNetworkDelayMs = 5 * pollMs;
+const minProbeOutageMs = 10 * pollMs;
+const probeIntervalMs = 60 * pollMs;
 const RelayWebSocket = WebSocket as typeof WebSocket & {
   new (url: URL, options: Bun.WebSocketOptions): WebSocket;
 };
@@ -107,6 +109,8 @@ export class RelayService {
   /** 信箱回 429（请求次数用完）后，这个空间暂停到 until，期间不发任何请求。 */
   private readonly backoff = new Map<string, { until: number; delay: number }>();
   private readonly networkBackoff = new Map<string, NetworkBackoff>();
+  private readonly proxyRoutes = new Map<string, { route: ProxyRoute; changed: boolean }>();
+  private readonly lastProbe = new Map<string, number>();
   /** 当前空间今天（按信箱的 UTC 计数日）由这台后台发出的请求次数，按用途分；每轮维护后存一次。 */
   private usage?: RelayUsage;
   private usageDirty = false;
@@ -231,7 +235,8 @@ export class RelayService {
       },
       body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
     };
-    const response = await proxiedFetch(url, init).catch(error => {
+    const proxy = space === undefined ? undefined : this.observeProxyRoute(space, url).route.proxy ?? false;
+    const response = await proxiedFetch(url, init, proxy).catch(error => {
       if (space === undefined) throw error;
       throw new RelayNetworkError(networkCode(error));
     });
@@ -293,6 +298,44 @@ export class RelayService {
     this.networkBackoff.delete(space);
     console.error(JSON.stringify({ location: "relay.recovered",
       down_s: Math.floor((this.clock() - previous.since) / 1000), failures: previous.failures }));
+  }
+
+  private observeProxyRoute(space: string, url: string | URL) {
+    const route = proxyRouteFor(url), previous = this.proxyRoutes.get(space);
+    const changed = previous !== undefined &&
+      (previous.changed || previous.route.kind !== route.kind || previous.route.proxy !== route.proxy);
+    const observed = { route, changed };
+    this.proxyRoutes.set(space, observed);
+    return observed;
+  }
+
+  private async probeConnection(url: string, proxy: string | false) {
+    try {
+      const response = await proxiedFetch(url, {
+        method: "GET", redirect: "error", keepalive: false,
+        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(tickMs)]),
+      }, proxy);
+      void response.body?.cancel().catch(() => {});
+      return { ok: response.ok, code: response.ok ? undefined : `HTTP_${response.status}` };
+    } catch (error) {
+      return { ok: false, code: networkCode(error) };
+    }
+  }
+
+  private async probeIfDue(space: Space) {
+    const id = space.space, outage = this.networkBackoff.get(id), now = this.clock();
+    if (!outage || now - outage.since < minProbeOutageMs ||
+        now - (this.lastProbe.get(id) ?? -Infinity) < probeIntervalMs || this.pausedUntil(id)) return;
+    this.lastProbe.set(id, now);
+    const url = space.url + "/v1/hello";
+    const { route, changed } = this.observeProxyRoute(id, url);
+    // 公开 hello 不使用空间令牌、不占信箱空间配额；不写 relay.usage，也不影响正常请求的退避。
+    const fresh = await this.probeConnection(url, route.proxy ?? false);
+    if (this.shutdown.signal.aborted) return;
+    const direct = route.proxy ? await this.probeConnection(url, false) : undefined;
+    if (this.shutdown.signal.aborted) return;
+    console.error(JSON.stringify({ location: "relay.probe", route: route.kind, route_changed: changed,
+      fresh_ok: fresh.ok, fresh_code: fresh.code, direct_ok: direct?.ok, direct_code: direct?.code }));
   }
 
   private loadUsage(space: string): RelayUsage {
@@ -534,7 +577,8 @@ export class RelayService {
     const url = new URL(`${space.url}/v1/spaces/${space.space}/watch`);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     if (space.state === "current") this.countRequest(space.space, "watch");
-    const socket = new RelayWebSocket(url, { proxy: proxyFor(url), headers: { Authorization: `Bearer ${token}` } });
+    const { route } = this.observeProxyRoute(space.space, url);
+    const socket = new RelayWebSocket(url, { proxy: route.proxy, headers: { Authorization: `Bearer ${token}` } });
     this.watches.set(space.space, socket);
     let opened = false;
     socket.onopen = () => {
@@ -625,6 +669,8 @@ export class RelayService {
     for (const space of spaces) {
       if (this.shutdown.signal.aborted) return;
       const id = space.space;
+      await this.probeIfDue(space);
+      if (this.shutdown.signal.aborted) return;
       if (this.requestPaused(id)) continue;
       const notify = hints.get(id);
       const due = this.networkBackoff.has(id) || now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
@@ -775,6 +821,8 @@ export class RelayService {
     this.lastPoll.delete(id);
     this.lastInventory.delete(id);
     this.networkBackoff.delete(id);
+    this.proxyRoutes.delete(id);
+    this.lastProbe.delete(id);
   }
 
   private async deleteBoxes(space: Space, token: string, box: Mailbox) {
