@@ -12,12 +12,20 @@ import org.junit.Test
 import top.jinso.tacit.core.HistoryRecord
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 
 class PhoneSummariesTest {
     private val chinese = TestStrings(AppLang.ZH)
     private val minute = 60_000L
     private fun record(id: String, start: Long, end: Long?, sensitivity: String = "normal") =
         HistoryRecord(id, "android.audio", "对话记录", "", start * minute, end?.let { it * minute }, null, sensitivity, null, 0)
+
+    private fun systemBytesHash(request: String): String {
+        val messages = JSONObject(request).getJSONArray("messages")
+        val system = messages.getJSONObject(0).getString("content")
+        return MessageDigest.getInstance("SHA-256").digest(system.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
 
     @Test fun firstValidSaveEnablesSummariesButEditsRespectTheUsersSwitch() {
         val first = SummaryModel("https://api.example.com/v1", "first", "")
@@ -44,6 +52,10 @@ class PhoneSummariesTest {
         val text = summaryTranscript(turns, budget = 300)
         assertTrue(text.contains("（中间省略）"))
         assertTrue(text.contains("第0句") && text.contains("第399句"))
+        val full = summaryTranscript(listOf(SummaryTurn(0, "我", "开头" + "展".repeat(24_000) + "结尾")))
+        assertTrue(full.contains("我：开头"))
+        assertTrue(full.endsWith("结尾"))
+        assertEquals(24_000, full.replace("\n（中间省略）\n", "").length)
     }
 
     @Test fun repliesAreCheckedWithTheMacsLimits() {
@@ -86,7 +98,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
         assertEquals("Budget", client.summarize(0, minute, "10:00 我：We set the budget.").title)
-        assertTrue(sent.first().contains("Summarize one recorded conversation"))
+        assertEquals("5eaccca5ea5456f0a4ea9f80a45b0612526e143aa461e4b88807a85bc7afd5ce", systemBytesHash(sent.first()))
         assertTrue(sent.first().contains("我：We set the budget."))
         assertTrue(sent.last().contains("The previous reply did not match the schema"))
         assertEquals("Check your API key.", SummaryError.AUTH.reason(TestStrings(AppLang.EN)))
@@ -102,6 +114,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${org.json.JSONObject.quote(replies.removeFirst())}}}]}"""
         }
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
+        assertEquals("11a2b313657008afc6295d26bb06b3977d81535378d9809fe7a67438196d2b84", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
     }
 

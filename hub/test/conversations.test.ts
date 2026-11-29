@@ -152,6 +152,21 @@ test("对话一满 10 分钟就在两轮之间写总结，不等下一个常规�
   expect(lines.some(line => line.includes('"conversations"'))).toBe(true);
 });
 
+test("单场总结只处理最近七天，每轮先写最新四场", async () => {
+  ctx.db.ingest([3, 4, 5, 6, 7, 8].map(day => {
+    const date = `2026-11-0${day}`;
+    const body = `[14:58:05] 我：${"展柜安装后先检查灯具，再确认展品摆放位置。".repeat(12)}展柜第${day}组。`;
+    return talk("14:58:00", "15:00:00", body, {
+      source_ref: `display-case-${day}`, t_start: `${date}T14:58:00+09:00`, t_end: `${date}T15:00:00+09:00`,
+    });
+  }));
+  const { llm, calls } = fakeLLM();
+  const now = Date.parse(at("15:00:00"));
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 4, done: 4, pending: 1 });
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
+  expect(calls.map(c => c.prompt.match(/展柜第(\d)组。/)?.[1])).toEqual(["8", "7", "6", "5", "4"]);
+});
+
 test("删掉其中一条记录时总结一起删，下一轮按剩下的重写；模型失败不写", async () => {
   ctx.db.ingest([talk("10:00:00", "10:20:00", long("我", "10:00:05")), talk("10:25:00", "10:40:00", long("我", "10:25:05"))]);
   const now = Date.parse(at("15:00:00"));
@@ -169,6 +184,10 @@ test("原文超出预算时留头尾", () => {
   const text = conversationTranscript(turns, 600);
   expect(text).toContain("第0句"); expect(text).toContain("第99句"); expect(text).toContain("（中间省略）");
   expect(Array.from(text).length).toBeLessThan(620);
+  const full = conversationTranscript([{ ...turns[0]!, text: `开头${"展".repeat(24_000)}结尾` }]);
+  expect(full).toContain("我：开头");
+  expect(full).toEndWith("结尾");
+  expect(Array.from(full.replace("\n（中间省略）\n", ""))).toHaveLength(24_000);
 });
 
 // 2026-11-11 实测：和李家辰的面试复盘先被移出面试事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。
