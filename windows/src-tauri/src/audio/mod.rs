@@ -75,6 +75,7 @@ pub struct AudioService {
     data_dir: std::path::PathBuf,
     tx: Sender<Msg>,
     sync_wake: Arc<Notify>,
+    transcribe: Arc<crate::transcribe::launcher::TranscribeState>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -151,6 +152,7 @@ impl AudioService {
             data_dir: paths.data_dir.clone(),
             tx,
             sync_wake: Arc::new(Notify::new()),
+            transcribe: Arc::default(),
             thread: Mutex::new(thread),
         })
     }
@@ -166,8 +168,25 @@ impl AudioService {
             ready_port,
             shared: Arc::clone(&self.shared),
             wake: Arc::clone(&self.sync_wake),
+            transcribe: Arc::clone(&self.transcribe),
         };
         tauri::async_runtime::spawn(sync::run(ctx, shutdown))
+    }
+
+    /// Spawns the scheduler of the transcription process (`crate::transcribe`).
+    pub fn spawn_transcriber(
+        &self,
+        ready_port: watch::Receiver<Option<u16>>,
+        shutdown: watch::Receiver<bool>,
+    ) -> tauri::async_runtime::JoinHandle<()> {
+        let ctx = crate::transcribe::launcher::LauncherContext {
+            data_dir: self.data_dir.clone(),
+            ready_port,
+            shared: Arc::clone(&self.shared),
+            state: Arc::clone(&self.transcribe),
+            sync_wake: Arc::clone(&self.sync_wake),
+        };
+        tauri::async_runtime::spawn(crate::transcribe::launcher::run(ctx, shutdown))
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {
