@@ -1,4 +1,4 @@
-use super::{parse, OcrLine, RecordBuilder};
+use super::{layout::parse_with_sidebar_hint, OcrLine, RecordBuilder};
 use crate::record::Record;
 use chrono::{DateTime, TimeZone};
 use std::time::{Duration, Instant};
@@ -38,11 +38,12 @@ impl Poll {
         &mut self,
         lines: &[OcrLine<'_>],
         frame: (i32, i32, f64),
+        composer_left: Option<i32>,
         device: &str,
         now: &DateTime<Tz>,
     ) -> Vec<Record> {
         let (width, height, pixels_per_point) = frame;
-        parse(lines, width, height, pixels_per_point)
+        parse_with_sidebar_hint(lines, width, height, pixels_per_point, composer_left)
             .map_or_else(Vec::new, |view| self.records.records(view, device, now))
     }
 }

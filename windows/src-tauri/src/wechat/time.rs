@@ -3,6 +3,35 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, TimeDelta, TimeZone, Weekday};
 use fancy_regex::Regex;
 use std::sync::OnceLock;
 
+/// Collapse spaces that Windows OCR inserts inside timestamps (e.g. `"1 7 ： 45"` -> `"17:45"`,
+/// `"1 1 / 0 3 0 9 ： 5 7"` -> `"11/03 09:57"`) while leaving non-time text untouched.
+pub(super) fn clean(text: &str) -> String {
+    static SEP_SPACE: OnceLock<Regex> = OnceLock::new();
+    static YEAR_BEFORE_SEP: OnceLock<Regex> = OnceLock::new();
+    static BEFORE_SEP: OnceLock<Regex> = OnceLock::new();
+    static AFTER_SEP: OnceLock<Regex> = OnceLock::new();
+    static FULLWIDTH_COLON: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = text.trim_matches(foundation_horizontal_whitespace);
+    if !trimmed.contains([':', '：', '/', '-', '年', '月', '日']) {
+        return trimmed.to_owned();
+    }
+    let sep_space = SEP_SPACE.get_or_init(|| Regex::new(r"\s*([:：/\-年月日])\s*").unwrap());
+    let year_before_sep = YEAR_BEFORE_SEP
+        .get_or_init(|| Regex::new(r"(?<!\d)(\d)\s*(\d)\s*(\d)\s*(\d)(?=[/\-年])").unwrap());
+    let before_sep =
+        BEFORE_SEP.get_or_init(|| Regex::new(r"(?<!\d)(\d)\s+(\d)(?=[:：/\-年月日])").unwrap());
+    let after_sep =
+        AFTER_SEP.get_or_init(|| Regex::new(r"(?<=[:：/\-年月日])(\d)\s+(\d)(?!\d)").unwrap());
+    let colon = FULLWIDTH_COLON.get_or_init(|| Regex::new(r"(\d)：(\d)").unwrap());
+
+    let out = sep_space.replace_all(trimmed, "$1");
+    let out = year_before_sep.replace_all(&out, "$1$2$3$4");
+    let out = before_sep.replace_all(&out, "$1$2");
+    let out = after_sep.replace_all(&out, "$1$2");
+    colon.replace_all(&out, "$1:$2").into_owned()
+}
+
 pub(super) fn looks_like_time(text: &str) -> bool {
     static TIME: OnceLock<Regex> = OnceLock::new();
     let time = TIME.get_or_init(|| {
@@ -14,15 +43,15 @@ pub(super) fn looks_like_time(text: &str) -> bool {
         ))
         .unwrap()
     });
-    time.is_match(text.trim_matches(foundation_horizontal_whitespace))
-        .unwrap_or(false)
+    let cleaned = clean(text);
+    time.is_match(&cleaned).unwrap_or(false)
 }
 
 pub(super) fn resolve<Tz: TimeZone>(shown: &str, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
     static CLOCK: OnceLock<Regex> = OnceLock::new();
     let clock = CLOCK.get_or_init(|| Regex::new(r"(\d{1,2})[:：](\d{2})$").unwrap());
-    let shown = shown.trim_matches(foundation_horizontal_whitespace);
-    let parts = clock.captures(shown).ok()??;
+    let shown = clean(shown);
+    let parts = clock.captures(&shown).ok()??;
     let hour = parts[1].parse().ok()?;
     let minute = parts[2].parse().ok()?;
     let prefix = shown[..parts.get(0)?.start()].trim_matches(foundation_horizontal_whitespace);

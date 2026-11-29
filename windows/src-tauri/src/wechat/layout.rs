@@ -6,30 +6,52 @@ use crate::screen_text::logic::ScreenRect;
 /// image's top-left corner. Build the bounds from the union of the recognized word rectangles.
 pub type OcrLine<'a> = (&'a str, ScreenRect);
 
-// Windows logical points. Initially copied from Mac; tune against the Windows OCR probe.
+// Windows WeChat 4.1.15 logical points, measured at 144 DPI (150%, 1551x1160 window).
 #[cfg(windows)]
 mod platform {
-    pub(super) const TITLE_MAX_Y: f64 = 45.0;
+    // Measured: Windows 4.1.15 at 144 DPI has a top title bar strip; chat header top is 47.33 pt
+    // (71 px, bottom 61.33 pt), while first sidebar row / body time starts at 96.0 pt.
+    pub(super) const TITLE_MAX_Y: f64 = 65.0;
+    // Measured: Windows 4.1.15 at 144 DPI chat header height is 14.0 pt (21 px).
     pub(super) const TITLE_MIN_HEIGHT: f64 = 12.0;
     pub(super) const TITLE_RIGHT_INSET: f64 = 60.0;
     pub(super) const SIDEBAR_MAX_WIDTH_RATIO: f64 = 0.5;
+    // Note: Windows.Media.Ocr at 144 DPI does not reliably detect faint gray sidebar timestamps;
+    // keep 4.0 pt tolerance for frames where sidebar times appear and fall back to left-aligned
+    // sidebar rows (measured L=125.33-126.0 pt, max R=288.67 pt) / UIA composer left edge.
     pub(super) const SIDEBAR_TIME_RIGHT_TOLERANCE: f64 = 4.0;
     pub(super) const SIDEBAR_MIN_ALIGNED_TIMES: usize = 3;
     pub(super) const TITLE_TO_CHAT_EDGE: f64 = 15.0;
     pub(super) const CHAT_AREA_INSET: f64 = 5.0;
     pub(super) const TITLE_TO_BODY_GAP: f64 = 4.0;
-    pub(super) const MIN_TEXT_HEIGHT: f64 = 10.0;
+    // Measured: Windows 4.1.15 at 144 DPI time separators are 9.33 pt (14 px) tall; message lines
+    // are 12.67-14.67 pt, while small in-image noise stays <= 8 pt.
+    pub(super) const MIN_TEXT_HEIGHT: f64 = 8.5;
     pub(super) const DRAFT_LEFT_EXCLUSION: f64 = 30.0;
     pub(super) const SEND_ROW_MIN_Y_RATIO: f64 = 0.7;
     pub(super) const SEND_ROW_RIGHT_INSET: f64 = 100.0;
     pub(super) const SEND_ROW_BODY_GAP: f64 = 12.0;
+    // Estimated from Mac WeChat 4.x (group chats not tested on Windows 4.1.15).
     pub(super) const NICKNAME_OFFSET: (f64, f64) = (40.0, 60.0);
+    // Estimated from Mac WeChat 4.x (peer bubbles not tested on Windows 4.1.15).
     pub(super) const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
-    pub(super) const OWN_RIGHT_MARGIN: (f64, f64) = (70.0, 100.0);
-    pub(super) const OWN_LEFT_OF_CENTER: f64 = 40.0;
+    // Measured: Windows 4.1.15 at 144 DPI own-bubble right margin is 95.33-96.67 pt (7 bubbles);
+    // right avatar icon sits at 39.33 pt.
+    pub(super) const OWN_RIGHT_MARGIN: (f64, f64) = (75.0, 115.0);
+    // Measured: Windows 4.1.15 at 144 DPI a full-width wrapped own bubble starts at L=504.67 pt
+    // (166.5 pt left of chat center 671.17 pt, 181.33 pt right of title left).
+    pub(super) const OWN_LEFT_OF_CENTER: f64 = 200.0;
+    // Measured: Windows 4.1.15 at 144 DPI wrapped own-bubble lines left-align within 0.67 pt.
+    pub(super) const OWN_CONTINUATION_LEFT_TOLERANCE: f64 = 8.0;
+    // Measured: Windows 4.1.15 at 144 DPI time separators sit 5.83-6.17 pt from chat center.
     pub(super) const TIME_CENTER_TOLERANCE: f64 = 30.0;
     pub(super) const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
-    pub(super) const BUBBLE_LINE_GAP: f64 = 32.0;
+    // Measured: Windows 4.1.15 at 144 DPI intra-bubble wrapped line step is 18.67 pt (28 px);
+    // consecutive separate bubbles are 55.33-56.0 pt (83-84 px) apart.
+    pub(super) const BUBBLE_LINE_GAP: f64 = 30.0;
+    // Measured: Windows 4.1.15 at 144 DPI UIA ChatInputField left (327.33 pt) is 4.0 pt right of
+    // the chat title (323.33 pt), while sidebar right edge / '+' icon ends at 290.0 pt.
+    pub(super) const COMPOSER_TO_SIDEBAR_SLACK: f64 = 20.0;
 }
 
 // Mac WeChat 4.x measurements in logical points.
@@ -53,9 +75,11 @@ mod platform {
     pub(super) const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
     pub(super) const OWN_RIGHT_MARGIN: (f64, f64) = (70.0, 100.0);
     pub(super) const OWN_LEFT_OF_CENTER: f64 = 40.0;
+    pub(super) const OWN_CONTINUATION_LEFT_TOLERANCE: f64 = 8.0;
     pub(super) const TIME_CENTER_TOLERANCE: f64 = 30.0;
     pub(super) const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
     pub(super) const BUBBLE_LINE_GAP: f64 = 32.0;
+    pub(super) const COMPOSER_TO_SIDEBAR_SLACK: f64 = 20.0;
 }
 
 use platform::*;
@@ -108,7 +132,40 @@ impl Layout {
                 best_count = count;
             }
         }
-        best
+        if best.is_some() {
+            return best;
+        }
+        // Fallback when OCR misses faint gray sidebar timestamps (observed on Windows WeChat
+        // 4.1.15 at 144 DPI): locate a left-aligned column of sidebar chat names/previews in the
+        // left half and confirm a chat header still appears to its right.
+        let left_half: Vec<(f64, f64)> = lines
+            .iter()
+            .filter_map(|&(_, (left, y, right, _))| {
+                let right = f64::from(right);
+                (right < self.width * SIDEBAR_MAX_WIDTH_RATIO
+                    && f64::from(y) > TITLE_MAX_Y * self.scale)
+                    .then_some((f64::from(left), right))
+            })
+            .collect();
+        let mut best_col: Option<(usize, f64)> = None;
+        for &(left, _) in &left_half {
+            let mut count = 0usize;
+            let mut max_right = 0.0_f64;
+            for &(other_left, other_right) in &left_half {
+                if (other_left - left).abs() <= SIDEBAR_TIME_RIGHT_TOLERANCE * self.scale {
+                    count += 1;
+                    max_right = max_right.max(other_right);
+                }
+            }
+            if count >= SIDEBAR_MIN_ALIGNED_TIMES
+                && best_col.is_none_or(|(best_n, _)| count > best_n)
+            {
+                best_col = Some((count, max_right));
+            }
+        }
+        best_col
+            .map(|(_, max_right)| max_right)
+            .filter(|&right| self.title(lines, right).is_some())
     }
 
     fn title<'a>(&self, lines: &[OcrLine<'a>], sidebar_right: f64) -> Option<OcrLine<'a>> {
@@ -138,6 +195,7 @@ impl Layout {
         {
             Kind::Time
         } else if self.column(self.width - right, OWN_RIGHT_MARGIN)
+            && offset > TEXT_OFFSET.1 * self.scale
             && left > center - OWN_LEFT_OF_CENTER * self.scale
         {
             Kind::Mine
@@ -193,13 +251,24 @@ enum Kind {
 }
 
 /// Parse lines in OCR image pixels. `pixels_per_point` is the Windows DPI scale times the resize
-/// from capture pixels to OCR pixels (1.0 at 100% DPI with no resize). Scale the Mac point
+/// from capture pixels to OCR pixels (1.0 at 100% DPI with no resize). Scale the logical-point
 /// thresholds into the image's coordinate space so line bounds and viewport size stay in pixels.
 pub fn parse(
     lines: &[OcrLine<'_>],
     width_px: i32,
     height_px: i32,
     pixels_per_point: f64,
+) -> Option<ChatView> {
+    parse_with_sidebar_hint(lines, width_px, height_px, pixels_per_point, None)
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn parse_with_sidebar_hint(
+    lines: &[OcrLine<'_>],
+    width_px: i32,
+    height_px: i32,
+    pixels_per_point: f64,
+    composer_left_px: Option<i32>,
 ) -> Option<ChatView> {
     let layout = Layout::new(width_px, pixels_per_point)?;
     if height_px <= 0 {
@@ -222,7 +291,15 @@ pub fn parse(
         lines
     };
     let scale = layout.scale;
-    let sidebar = layout.sidebar_right(lines);
+    let hint_right = composer_left_px.and_then(|x| {
+        let right = f64::from(x) - COMPOSER_TO_SIDEBAR_SLACK * scale;
+        (right > 0.0).then_some(right)
+    });
+    let detected_sidebar = layout.sidebar_right(lines);
+    let sidebar = match (detected_sidebar, hint_right) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
     let (title, (left, _, _, title_bottom)) = layout.title(lines, sidebar.unwrap_or(0.0))?;
     let (chat, is_group) = names::chat_title(title)?;
     let key = names::key(&chat);
@@ -255,22 +332,31 @@ pub fn parse(
             let top = f64::from(y);
             top > f64::from(title_bottom) + TITLE_TO_BODY_GAP * scale
                 && f64::from(bottom) - top >= MIN_TEXT_HEIGHT * scale
-                // Draft text starts around the left edge of the header.
+                // Draft text starts around the left edge of the header; own avatars sit to the
+                // right of own-message bubbles.
                 && f64::from(x) > left + DRAFT_LEFT_EXCLUSION * scale
+                && f64::from(x) < layout.width - OWN_RIGHT_MARGIN.0 * scale
                 && send_row.is_none_or(|row| top < f64::from(row) - SEND_ROW_BODY_GAP * scale)
         })
         .collect();
     body.sort_by_key(|&(_, (_, y, _, _))| y);
 
     let mut messages = Vec::new();
-    let mut shown_time = "";
+    let mut shown_time = String::new();
     let mut nickname = None;
-    let mut current: Option<(Message, i32, Kind)> = None;
-    for (index, &(text, (_, y, _, _))) in body.iter().enumerate() {
+    let mut current: Option<(Message, i32, i32, Kind)> = None;
+    for (index, &(text, (x, y, _, _))) in body.iter().enumerate() {
         let text = text.trim_matches(names::foundation_horizontal_whitespace);
         let kind = layout.classify(&body, index, left, center);
-        if let Some((message, last_y, column)) = current.as_mut() {
-            if *column == kind && f64::from(y) - f64::from(*last_y) <= BUBBLE_LINE_GAP * scale {
+        if let Some((message, last_y, last_left, column)) = current.as_mut() {
+            let close_vertically = f64::from(y) - f64::from(*last_y) <= BUBBLE_LINE_GAP * scale;
+            // Wrapped continuation lines inside an own bubble are left-aligned with the first
+            // line and shorter, so their right edge falls left of OWN_RIGHT_MARGIN.
+            let own_continuation = *column == Kind::Mine
+                && kind == Kind::Unknown
+                && (f64::from(x) - f64::from(*last_left)).abs()
+                    <= OWN_CONTINUATION_LEFT_TOLERANCE * scale;
+            if close_vertically && (*column == kind || own_continuation) {
                 if text != PRIVATE_KEY_PLACEHOLDER
                     || message.text.rsplit('\n').next() != Some(PRIVATE_KEY_PLACEHOLDER)
                 {
@@ -281,12 +367,12 @@ pub fn parse(
                 continue;
             }
         }
-        if let Some((message, _, _)) = current.take() {
+        if let Some((message, _, _, _)) = current.take() {
             messages.push(message);
         }
         match kind {
             Kind::Time => {
-                shown_time = text;
+                shown_time = time::clean(text);
                 nickname = None;
             }
             Kind::Nickname => nickname = Some(text),
@@ -301,16 +387,17 @@ pub fn parse(
                         sender: sender.map(str::to_owned),
                         from_me: kind == Kind::Mine,
                         text: text.to_owned(),
-                        shown_time: shown_time.to_owned(),
+                        shown_time: shown_time.clone(),
                     },
                     y,
+                    x,
                     kind,
                 ));
             }
             Kind::Unknown => {}
         }
     }
-    if let Some((message, _, _)) = current {
+    if let Some((message, _, _, _)) = current {
         messages.push(message);
     }
     messages.retain(|message| {

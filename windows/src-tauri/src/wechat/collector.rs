@@ -252,7 +252,7 @@ mod win {
                 .as_ref()
                 .ok_or(ReadError::InputBoundsUnavailable)?;
             let composer = input
-                .composer_top(target.hwnd, target.rect)
+                .composer_bounds(target.hwnd, target.rect)
                 .ok_or(ReadError::InputBoundsUnavailable)?;
             if !self.current(foreground, target) {
                 return Ok(0);
@@ -270,7 +270,7 @@ mod win {
                 return Ok(0);
             }
             if target.rect != bounds
-                || input.composer_top(target.hwnd, bounds) != Some(composer)
+                || input.composer_bounds(target.hwnd, bounds) != Some(composer)
                 || dpi != unsafe { GetDpiForWindow(target.hwnd) }
             {
                 return Err(ReadError::InputBoundsUnavailable);
@@ -278,7 +278,8 @@ mod win {
             let resize_scale = f64::from(shot.width.max(shot.height))
                 / f64::from(shot.src_width.max(shot.src_height));
             let pixels_per_point = f64::from(dpi) / 96.0 * resize_scale;
-            let input_top = mask_composer(&mut shot, composer);
+            let input_left = (composer.left - shot.left) * shot.width / shot.src_width;
+            let input_top = mask_composer(&mut shot, composer.top);
             if !self.current(foreground, target) {
                 return Ok(0);
             }
@@ -315,7 +316,9 @@ mod win {
                 let frame = serde_json::json!({
                     "window_width": window_width, "window_height": window_height,
                     "width": outcome.width, "height": outcome.height,
-                    "dpi": dpi, "pixels_per_point": pixels_per_point, "input_top": input_top,
+                    "dpi": dpi, "pixels_per_point": pixels_per_point,
+                    "input_left": input_left, "input_top": input_top,
+                    "read_ms": outcome.ms,
                     "lines": lines.iter().zip(&redacted)
                         .map(|(&(_, bounds), text)| serde_json::json!({
                             "text": if text_safe { text.as_str() } else { "" },
@@ -334,6 +337,7 @@ mod win {
             let records = self.poll.records(
                 &lines,
                 (outcome.width, outcome.height, pixels_per_point),
+                Some(input_left),
                 device,
                 &Local::now(),
             );
