@@ -1,3 +1,4 @@
+import { KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
 import { logFailure } from "./diagnostics.ts";
 import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securityAudit, securityEventID } from "./security-audit.ts";
 // 设置接口：/v1/settings/{hub,models,keys/:provider,models/test,general,agents}。契约见 docs/contracts.md 第 3.1 节。
@@ -6,14 +7,14 @@ import { createServer } from "node:net";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { hubModeOf, resolvePort, writeHubPort, PORT_MIN, PORT_MAX, type HubMode } from "./hub-json.ts";
-import { friendlyConfigError, DEFAULT_TIERS, KEY_PROVIDERS, PROVIDERS, TIERS, isCliProvider, loadConfig, saveConfig, validateTier, validateTiers, type KeyProvider } from "./llm/config.ts";
+import { friendlyConfigError, DEFAULT_TIERS, isCliProvider, loadConfig, saveConfig, validateTier, validateTiers } from "./llm/config.ts";
 import { KEY_PATTERN, systemKeychain, type Keychain } from "./llm/keychain.ts";
-import { createLLM, type ModelConfig, type ReadKey, type Spawn, type Tier } from "./llm/index.ts";
+import { createLLM, type ReadKey, type Spawn } from "./llm/index.ts";
 import * as codexCli from "./llm/codex-cli.ts";
 import { GENERAL_DEFAULTS, GENERAL_RANGES, readGeneral, updateGeneral } from "./general-settings.ts";
 import { readModelUsage } from "./model-usage.ts";
 import { RuntimeLog, appliedCall } from "./runtime-log.ts";
-import { isLoopback, localModels } from "./llm/local.ts";
+import { localModels } from "./llm/local.ts";
 import { AGENT_TOOLS, AgentCommandError, AgentConfigError, agentStatus, connectAgent, otherMcpConfig, type AgentTool, type InstallEnvironment } from "./agents-install.ts";
 
 export interface SettingsDeps {
