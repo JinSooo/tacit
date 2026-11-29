@@ -39,6 +39,12 @@ flowchart LR
 
 Hub、Web 和内置插件直接引用自己需要的共享包。共享包不反向依赖应用。Relay 的 Bun 和 Cloudflare 适配器都指向 `relay/src/core.ts`。SwiftPM 的目标图由包清单维护。Android 是一个应用模块，目录标明职责，同一 Gradle 模块内仍可相互引用。
 
-`bun test scripts/architecture.test.ts` 用 Bun 的解析器检查 Hub、Web、Relay、共享包和内置插件的静态可解析 TypeScript 运行时导入，发现跨应用依赖或环时打印具体路径。类型声明、运行时拼接路径、原生语言、SQLite 表与进程间协议要分别用类型检查、平台构建、事务或契约测试验证。
+`bun test scripts/architecture.test.ts` 用 Bun 的解析器检查 Hub、Web、Relay、共享包、官网浏览器脚本和内置插件的静态可解析 JavaScript / TypeScript 相对运行时导入，发现跨应用依赖或环时打印具体路径。类型声明、运行时拼接路径、原生语言、SQLite 表与进程间协议要分别用类型检查、平台构建、事务或契约测试验证。
+
+运行 `bun scripts/runtime-imports.ts` 可导出当前文件级 Graphviz DOT 图。下列原生端依赖与进程图补足 JS 文件图的范围：
+
+- Swift 的 Collector 和 AudioWorker 都依赖 AudioStore、CollectorCore 与 CSherpa，AudioStore 依赖 CollectorCore。Widget 通过快照接收数据。
+- Kotlin 使用一个 Gradle 应用模块。显式包导入中 UI 使用 audio、core、data、i18n、sources、summary、sync；summary 使用 audio、core、data、i18n、sources；sync 使用 audio、data、i18n。data 与 sync 双向引用，Vault 使用发送副本、大小限制与游标类型，SyncCoordinator 通过应用访问 Vault。audio 与 sync 也相互引用。这里记录的是源码包耦合，一个包可以包含多个独立类型。
+- 单场总结以 `hub/src/distill/prompts/conversation-summary.json` 为权威。修改后用 `python3 android/scripts/generate-summary-contract.py` 更新 Kotlin；Android 工程可独立编译已提交的常量。
 
 并行改同一概念时，以拥有状态的模块为起点。插件生产方与 Hub 消费方可以针对同一份虚构样例独立开发。改删除联动时由一个工作流完整处理事务和失效；改跨端展示时先明确源数据缺失、空列表和未知来源的各端语义。
