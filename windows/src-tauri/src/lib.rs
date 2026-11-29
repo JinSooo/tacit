@@ -205,6 +205,7 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
     if state.quitting.swap(true, Ordering::SeqCst) {
         return false;
     }
+    state.ocr_models.shutdown();
     // Audio close (3s) + capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
     let total_budget = std::time::Duration::from_secs(15);
     #[cfg(windows)]
@@ -567,6 +568,11 @@ pub fn run() {
         .expect("error while building Tacit");
 
     app.run(|app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                state.ocr_models.shutdown();
+            }
+        }
         if let RunEvent::ExitRequested { api, .. } = event {
             let quitting = app_handle
                 .try_state::<Arc<AppState>>()

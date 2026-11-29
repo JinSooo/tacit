@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -341,6 +341,32 @@ test("ensureOcrModels 在 models-v2 404 时切到 ModelScope，文件损坏后�
     await ensureOcrModels(dir, { fetcher, models });
     expect(readFileSync(join(dir, "ppocrv6_small_rec.yml"), "utf8")).toBe(ymlBody);
     expect(downloads).toEqual([OCR_MODELS[1]!.urls[1]!]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("OCR 启动时只清理本目录超过一小时的暂存目录", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ra-ocr-staging-"));
+  try {
+    const dir = join(root, "ocr");
+    const stale = join(dir, ".download-stale");
+    const fresh = join(dir, ".download-fresh");
+    const audio = join(root, ".download-audio");
+    const unrelated = join(dir, "unrelated");
+    for (const path of [stale, fresh, audio, unrelated]) mkdirSync(path, { recursive: true });
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const path of [stale, audio, unrelated]) utimesSync(path, old, old);
+    const similarFile = join(dir, ".download-file");
+    writeFileSync(similarFile, "leave alone");
+    utimesSync(similarFile, old, old);
+
+    // Ensure the stale staging directory is gone before a new transfer starts.
+    const fetcher = (async () => {
+      expect(existsSync(stale)).toBe(false);
+      return new Response("test");
+    }) as unknown as typeof fetch;
+    await ensureOcrModels(dir, { fetcher, models: [{ file: "m.bin", sha256: [sha("test")], urls: ["https://example.test/model"] }] });
+    expect(existsSync(stale)).toBe(false);
+    for (const path of [fresh, audio, unrelated, similarFile]) expect(existsSync(path)).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

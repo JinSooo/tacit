@@ -1,6 +1,6 @@
 // 录音用的本机语音模型：第一次开启录音时下载到数据目录，逐个校验 sha256 后原子替换。
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { open } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
@@ -268,7 +268,19 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
   return ensureModels(dir, options, AUDIO_MODELS, "语音模型校验失败");
 }
 
+const STALE_OCR_STAGING_MS = 60 * 60 * 1000;
+
 /** Windows 识字模型：复用同一套测速、校验和原子替换逻辑。 */
 export async function ensureOcrModels(dir: string, options: Options = {}): Promise<void> {
+  mkdirSync(dir, { recursive: true });
+  const cutoff = Date.now() - STALE_OCR_STAGING_MS;
+  // Range resumes within one invocation's freshly created staging dir. A later invocation
+  // never reuses it. Keep this cleanup scoped to OCR so it does not touch audio downloads.
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(".download-")) continue;
+    const path = join(dir, entry.name);
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (info && info.mtimeMs < cutoff) removeFile(path, { recursive: true, force: true });
+  }
   return ensureModels(dir, options, OCR_MODELS, "识字模型校验失败");
 }
