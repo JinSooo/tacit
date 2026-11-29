@@ -1,3 +1,4 @@
+import { TIERS } from "../../packages/model-settings/index.ts";
 import type { RelayService } from "./devices/relay.ts";
 import { deviceList } from "./devices/store.ts";
 import { BusyResponses } from "./db-busy.ts";
@@ -127,8 +128,7 @@ function collectorSnapshot(sql: HubDB["db"], databaseFile: string, now: number):
   }
 }
 
-const tierOrder = ["minute", "hour", "day"];
-const tierRank = (tier: string) => { const i = tierOrder.indexOf(tier); return i < 0 ? tierOrder.length : i; };
+const tierRank = (tier: string) => { const i = TIERS.findIndex(value => value === tier); return i < 0 ? TIERS.length : i; };
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDate = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 

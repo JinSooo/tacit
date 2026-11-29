@@ -1,7 +1,8 @@
+import { isLoopback } from "../../packages/model-settings/index.ts";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createApi } from "../src/api.ts";
-import { createSettingsApi, hubPort, integerIn, isLocalURL, needsKey, providerChoice, tierConfig, tierPayload, type ProviderInfo } from "../src/settings.ts";
+import { createSettingsApi, hubPort, integerIn, needsKey, providerChoice, tierConfig, tierPayload, type ProviderInfo } from "../src/settings.ts";
 import { GeneralSettings, HubSettingsBlock, ModelSettings } from "../src/settings-views.tsx";
 
 const providers: ProviderInfo[] = [
@@ -67,7 +68,7 @@ test("本机预设免 key，思考参数跟随配置传递，切换后端不带�
   expect(providerChoice({ ...local, base_url: "http://127.0.0.1:1234/v1" })).toBe("lmstudio");
   expect(needsKey(local, list)).toBe(false);
   expect(needsKey({ ...local, base_url: "https://relay.invalid/v1" }, list)).toBe(true);
-  expect(isLocalURL("http://127.attacker.invalid/v1")).toBe(false);
+  expect(isLoopback("http://127.attacker.invalid/v1")).toBe(false);
   expect(tierConfig(local, list)).toEqual({ ...local, model: "qwen" });
   expect(tierConfig({ ...local, reasoning_effort: "" }, list)).not.toHaveProperty("reasoning_effort");
   expect(tierConfig({ ...local, provider: "anthropic" }, list)).not.toHaveProperty("reasoning_effort");

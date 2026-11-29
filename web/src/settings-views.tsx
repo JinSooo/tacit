@@ -1,8 +1,9 @@
+import { KEY_PROVIDERS, TIERS, isLoopback, type KeyProvider, type Provider, type ReasoningEffort, type Tier } from "../../packages/model-settings/index.ts";
 import React, { useEffect, useRef, useState } from "react";
-import { fallbackRanges, generalKeys, generalLabels, hubPort, integerIn, isLocalURL, localPresets, needsKey, providerChoice, reasoningOptions, keyProviders, tierConfig, tierPayload, tiers, type ReasoningEffort, type AgentToolState, type GeneralKey, type KeyProvider, type ModelSettingsData, type Provider, type SettingsApi, type TestResult, type Tier } from "./settings.ts";
+import { fallbackRanges, generalKeys, generalLabels, hubPort, integerIn, localPresets, needsKey, providerChoice, reasoningOptions, tierConfig, tierPayload, type AgentToolState, type GeneralKey, type ModelSettingsData, type SettingsApi, type TestResult, type TierFormEntry } from "./settings.ts";
 const message = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
-type TierForm = Record<Tier, { provider: Provider; model: string; base_url: string; reasoning_effort: ReasoningEffort | "" }>;
-const formOf = (data: ModelSettingsData): TierForm => Object.fromEntries(tiers.map(t => [t, { provider: data.tiers[t].provider, model: data.tiers[t].model, base_url: data.tiers[t].base_url ?? "", reasoning_effort: data.tiers[t].reasoning_effort ?? "" }])) as TierForm;
+type TierForm = Record<Tier, TierFormEntry>;
+const formOf = (data: ModelSettingsData): TierForm => Object.fromEntries(TIERS.map(t => [t, { provider: data.tiers[t].provider, model: data.tiers[t].model, base_url: data.tiers[t].base_url ?? "", reasoning_effort: data.tiers[t].reasoning_effort ?? "" }])) as TierForm;
 const keyLabel = (state: boolean | null | undefined) => state === null || state === undefined ? "读不到钥匙串" : state ? "已设置" : "未设置";
 const number = (value: number) => value.toLocaleString("zh-CN");
 
@@ -86,10 +87,10 @@ export function ModelSettings({ api }: { api: SettingsApi }) {
   function selectProvider(tier: Tier, id: string) {
     const preset = localPresets.find(p => p.id === id);
     if (preset) update(tier, { provider: "openai-compatible", base_url: preset.url, model: "", reasoning_effort: "" });
-    else update(tier, { provider: id as Provider, model: form?.[tier].provider === id ? form[tier].model : "", base_url: providers.find(p => p.id === id)?.base_url && !isLocalURL(form?.[tier].base_url) ? form?.[tier].base_url ?? "" : "", reasoning_effort: id === "openai-compatible" ? form?.[tier].reasoning_effort ?? "" : "" });
+    else update(tier, { provider: id as Provider, model: form?.[tier].provider === id ? form[tier].model : "", base_url: providers.find(p => p.id === id)?.base_url && !isLoopback(form?.[tier].base_url) ? form?.[tier].base_url ?? "" : "", reasoning_effort: id === "openai-compatible" ? form?.[tier].reasoning_effort ?? "" : "" });
   }
-  const valid = form && tiers.every(t => form[t].model.trim());
-  const shownKeyProviders = keyProviders.filter(p => data?.keys[p] === true || form && tiers.some(t => form[t].provider === p && needsKey(form[t], providers)));
+  const valid = form && TIERS.every(t => form[t].model.trim());
+  const shownKeyProviders = KEY_PROVIDERS.filter(p => data?.keys[p] === true || form && TIERS.some(t => form[t].provider === p && needsKey(form[t], providers)));
 
   async function save(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault(); if (!form) return;
@@ -130,9 +131,9 @@ export function ModelSettings({ api }: { api: SettingsApi }) {
     <LoadState loaded={loaded} />
     {data?.config_error && <p className="error" role="alert">模型配置文件 <code>models.json</code> 有误，整理会失败：{data.config_error}。下面显示的是默认设置，保存后会覆盖这个文件。</p>}
     {form && data && <form className="tiers" onSubmit={save}>
-      {tiers.map(tier => {
+      {TIERS.map(tier => {
         const info = providers.find(p => p.id === form[tier].provider);
-        const local = isLocalURL(form[tier].base_url);
+        const local = isLoopback(form[tier].base_url);
         return <fieldset key={tier} className="tier-row group" disabled={busy}>
           <legend>{data.tier_info[tier].label}</legend><p>{data.tier_info[tier].description}</p>
           <div className="tier-fields">

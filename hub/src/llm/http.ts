@@ -1,9 +1,8 @@
+import { isLoopback } from "../../../packages/model-settings/index.ts";
 import { observeRequest, parseModelOutput, stripLeadingThinking, tokens } from "./process.ts";
 import { httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
 import type { BackendContext, ReadKey } from "./types.ts";
-import { isLoopback } from "./local.ts";
 import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
-export { isLoopback } from "./local.ts";
 
 // 思考型模型（如经 Anthropic 兼容接口接入的 MiniMax）的思考 token 也算在输出里，8192 对当天整理偏紧（2026-11-18）。
 const ANTHROPIC_MAX_TOKENS = 16384;

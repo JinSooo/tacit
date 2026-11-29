@@ -1,7 +1,7 @@
+import { KEY_PROVIDERS } from "../../../packages/model-settings/index.ts";
 import { InputError } from "../input-error.ts";
 import { localDayStart } from "../distill/requests.ts";
 import { GENERAL_DEFAULTS } from "../general-settings.ts";
-import { KEY_PROVIDERS } from "../llm/config.ts";
 import { securityEventID } from "../security-audit.ts";
 import { deviceID } from "./envelope.ts";
 

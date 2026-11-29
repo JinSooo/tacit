@@ -1,7 +1,7 @@
+import { type KeyProvider } from "../../../packages/model-settings/index.ts";
 // 模型提供方 API key 的钥匙串读写。和 readKey 同一位置：service record-anything、account provider:<名字>。
 // 只经 /usr/bin/security（AGENTS.md）；key 不进命令行参数、日志、错误信息或文件。
 import { spawn } from "node:child_process";
-import type { KeyProvider } from "./config.ts";
 import { PROVIDER_KEY_PATTERN, defaultSecretStore, providerAccount, secretBackendOf, type SecretStore } from "../secrets/index.ts";
 
 export interface Keychain {
