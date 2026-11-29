@@ -22,7 +22,7 @@ function fixture(url = "https://relay.example.invalid") {
   const errorLog = spyOn(console, "error").mockImplementation(() => {});
   const logs = (location: string) => errorLog.mock.calls.map(([line]) => JSON.parse(line)).filter(log => log.location === location);
   return {
-    relay, space, fetcher, errorLog, logs,
+    relay, space, fetcher, watch, errorLog, logs, sql: ctx.db.db,
     send: (target = space) => relay.spaceRequest(target, "fixture-token", "GET", ""),
     advance(ms: number) { now += ms; },
     async cleanup() {
@@ -43,10 +43,10 @@ test("network retries double per space, stop at five minutes and reset on succes
       await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
       expect(f.fetcher).toHaveBeenCalledTimes(index + 1);
       f.advance(seconds * 1000 - 1);
-      await expect(f.send()).rejects.toMatchObject({ code: "RELAY_NETWORK_PAUSED", status: 503 });
       // Forced maintenance also skips the paused space, including opening its watch.
-      if (index === 0) await f.relay.kick(true);
+      await f.relay.kick(true);
       expect(f.fetcher).toHaveBeenCalledTimes(index + 1);
+      expect(f.watch).not.toHaveBeenCalled();
       f.advance(1);
     }
     expect(f.logs("relay.space")).toEqual(delays.map(seconds => ({
@@ -115,6 +115,29 @@ test("network and HTTP 429 pauses overlap without sharing their delay sequences"
       { location: "relay.recovered", down_s: 30, failures: 2 },
       { location: "relay.recovered", down_s: 110, failures: 1 },
     ]);
+  } finally { await f.cleanup(); }
+});
+
+test("an invitation reaches the relay during a network pause and clears the pause on response", async () => {
+  const f = fixture();
+  try {
+    await expect(f.send()).rejects.toMatchObject({ code: "ECONNRESET" });
+    f.advance(5_000);
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status: 201 }));
+    const token = Buffer.alloc(32, 1).toString("base64url");
+    f.fetcher.mockResolvedValueOnce(Response.json({ id: "0123456789abcdef", token }));
+    f.fetcher.mockResolvedValueOnce(Response.json({ messages: [], next: null }));
+    f.fetcher.mockResolvedValueOnce(Response.json({ messages: [], next: null }));
+
+    const invite = await f.relay.run(() => f.relay.provisionInvite(Date.parse("2026-11-28T00:15:00Z")));
+    await f.relay.kick();
+    expect(invite).toMatchObject({ space: f.space.space, token });
+    expect(f.fetcher.mock.calls.slice(1, 3)).toEqual([
+      [`${f.space.url}/v1/spaces/${f.space.space}/boxes`, expect.objectContaining({ method: "POST" })],
+      [`${f.space.url}/v1/spaces/${f.space.space}/tokens`, expect.objectContaining({ method: "POST" })],
+    ]);
+    expect(f.sql.prepare("SELECT state FROM relay_mailboxes").all()).toEqual([{ state: "invite" }]);
+    expect(f.logs("relay.recovered")).toEqual([{ location: "relay.recovered", down_s: 5, failures: 1 }]);
   } finally { await f.cleanup(); }
 });
 

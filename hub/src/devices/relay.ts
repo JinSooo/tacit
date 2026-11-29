@@ -378,11 +378,8 @@ export class RelayService {
   }
 
   async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
-    // 暂停期间不碰网络：被限流后每轮重试只会继续耗请求次数（2026-11-24 发现每 5 秒一次、每分钟约 26 条 429）。
-    const limitedUntil = this.pausedUntil(space.space);
-    const networkUntil = this.networkBackoff.get(space.space)?.until ?? 0;
-    if (networkUntil > this.clock() && networkUntil > limitedUntil) throw new RelayNetworkError("RELAY_NETWORK_PAUSED");
-    if (limitedUntil) throw new RelayHTTPError(429);
+    // 限流约束所有请求。网络退避由后台轮询和监听入口处理，用户主动操作仍可尝试。
+    if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
     try {
       const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : tickMs;
