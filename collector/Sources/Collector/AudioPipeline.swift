@@ -13,7 +13,9 @@ final class AudioPipeline {
   var origin: Date?
   var nextTime: Date?
   var pending: [Float] = []
-  var speechActive = false
+  private var processedSamples = 0
+  private(set) var activeSpeechStart: Date?
+  var speechActive: Bool { activeSpeechStart != nil }
   var skippedSilence = false
   let emit: ([Float], Date, Date) throws -> Void
   let level: (Double, Date, Date) -> Void
@@ -56,34 +58,41 @@ final class AudioPipeline {
     // 丢帧或设备格式变化时重建流，避免错误的时间戳持续累积。
     if self.rate != rate || skippedSilence || nextTime.map({ abs(start.timeIntervalSince($0)) > 0.2 }) == true {
       skippedSilence = false
-      try flush(); SherpaOnnxVoiceActivityDetectorReset(vad); origin = nil; pending = []
+      try flush(); SherpaOnnxVoiceActivityDetectorReset(vad); origin = nil; pending = []; processedSamples = 0
       self.rate = rate
       converter = try PCMResampler(rate: rate)
     }
     nextTime = end
     if origin == nil { origin = start }
-    guard let converter else { throw AudioCaptureError("音频重采样器未初始化") }
+    guard let converter, let origin else { throw AudioCaptureError("音频重采样器未初始化") }
     pending.append(contentsOf: try converter.convert(samples))
     var offset = 0
     while pending.count - offset >= 512 {
       pending.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress! + offset, 512) }
-      offset += 512; try drain()
+      if SherpaOnnxVoiceActivityDetectorDetected(vad) == 0 {
+        activeSpeechStart = nil
+      } else if activeSpeechStart == nil || SherpaOnnxVoiceActivityDetectorEmpty(vad) == 0 {
+        activeSpeechStart = origin.addingTimeInterval(Double(processedSamples) / 16000)
+      }
+      processedSamples += 512
+      offset += 512
+      try drain()
     }
     pending.removeFirst(offset)
-    speechActive = SherpaOnnxVoiceActivityDetectorDetected(vad) != 0
   }
   func flush() throws {
     if !pending.isEmpty {
       pending.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress, Int32($0.count)) }
       pending = []
     }
-    SherpaOnnxVoiceActivityDetectorFlush(vad); try drain(); speechActive = false
+    SherpaOnnxVoiceActivityDetectorFlush(vad); activeSpeechStart = nil; try drain()
   }
   func finishForHubSwitch() throws {
     try flush()
     SherpaOnnxVoiceActivityDetectorReset(vad)
     origin = nil
     nextTime = nil
+    processedSamples = 0
     skippedSilence = true // Recreate the resampler on the first frame on the new target.
   }
   private func drain() throws {
