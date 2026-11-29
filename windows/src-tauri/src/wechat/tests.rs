@@ -1,4 +1,4 @@
-use super::{names, time, *};
+use super::{layout::with_pass1, names, time, *};
 use chrono::{DateTime, FixedOffset, TimeZone};
 use serde_json::json;
 
@@ -30,6 +30,7 @@ fn message(sender: Option<&str>, text: &str, shown_time: &str) -> Message {
         sender: sender.map(str::to_owned),
         from_me: sender.is_none(),
         text: text.to_owned(),
+        pass1_text: text.to_owned(),
         shown_time: shown_time.to_owned(),
     }
 }
@@ -452,16 +453,17 @@ fn masks_wechat_ocr_before_layout_discards_a_short_footer() {
     let now = at(2026, 11, 10, 18, 0);
     let mut poll = Poll::default();
     let key_line = "FakeFixtureOnlyFirstLine12345678";
-    let mut frame = vec![
+    let frame = vec![
         line("合成联系人", 380, 480, 20, 20),
         line("17:00", 682, 722, 90, 14),
         line(key_line, 447, 510, 155, 16),
     ];
-    let first = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    let first = poll.records(&with_pass1(&frame), (W, H, 1.0), None, "win-fixture", &now);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].body, key_line);
 
-    frame.push(line("-----END PRIVATE KEY-----", 447, 565, 176, 8));
+    let mut frame = with_pass1(&frame);
+    frame.push(("-----END PRIVATE KEY-----", (447, 176, 565, 184), "-----END PRIVATE KEY----"));
     let masked = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
     assert_eq!(masked.len(), 1);
     assert_eq!(masked[0].body, "[已脱敏:私钥]");
@@ -470,6 +472,30 @@ fn masks_wechat_ocr_before_layout_discards_a_short_footer() {
     assert!(poll
         .records(&frame, (W, H, 1.0), None, "win-fixture", &now)
         .is_empty());
+}
+
+#[test]
+fn wechat_keeps_message_identity_when_model_improves_body_text() {
+    use super::poll::Poll;
+
+    let now = at(2026, 11, 10, 18, 0);
+    let mut frame = [
+        ("合成联系人", (380, 20, 480, 40), "合成联系人"),
+        ("17:00", (682, 90, 722, 104), "17:00"),
+        ("Build AO", (447, 155, 510, 171), "Build AO"),
+    ];
+    let mut poll = Poll::default();
+    let first = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].body, "Build AO");
+
+    frame[2].2 = "Build A0";
+    assert!(poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now).is_empty());
+
+    let reread = Poll::default().records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    assert_eq!(reread.len(), 1);
+    assert_eq!(reread[0].body, "Build A0");
+    assert_eq!(first[0].source_ref, reread[0].source_ref);
 }
 
 #[test]
@@ -503,7 +529,7 @@ fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
             return Vec::new();
         }
         reads += 1;
-        let lines = chat_lines(lines.into_iter(), 560);
+        let lines = chat_lines(with_pass1(&lines).into_iter(), 560);
         poll.records(&lines, (W, H, 1.0), None, "win-synthetic", &now)
     };
     let mut direct = sidebar();
@@ -619,8 +645,8 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
         // Unsent draft below input_top = 946 must be filtered out.
         ("这是一条不发送的草稿", (510, 965, 740, 987)),
     ];
-    let lines = chat_lines(raw_lines.into_iter(), 946);
-    let view = parse(&lines, 1551, 1160, 1.5).unwrap();
+    let lines = chat_lines(with_pass1(&raw_lines).into_iter(), 946);
+    let view = super::layout::parse_with_sidebar_hint(&lines, 1551, 1160, 1.5, None).unwrap();
     assert_eq!(view.chat, "文件传输助手");
     assert!(!view.is_group);
     assert_eq!(
@@ -655,7 +681,7 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
     ];
     let now = at(2026, 11, 29, 17, 50);
     let mut poll = Poll::default();
-    let records = poll.records(&short_sidebar, (1551, 1160, 1.5), Some(491), "win-test", &now);
+    let records = poll.records(&with_pass1(&short_sidebar), (1551, 1160, 1.5), Some(491), "win-test", &now);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].title, "微信 · 文件传输助手 · 我");
     assert_eq!(records[0].body, "明天下午三点开会");
@@ -669,7 +695,7 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
         ("合成对方三", (580, 860, 700, 878)),
     ]);
     let mut poll = Poll::default();
-    let records = poll.records(&incoming, (1551, 1160, 1.5), Some(491), "win-test", &now);
+    let records = poll.records(&with_pass1(&incoming), (1551, 1160, 1.5), Some(491), "win-test", &now);
     let bodies: Vec<&str> = records.iter().map(|r| r.body.as_str()).collect();
     assert_eq!(bodies, ["明天下午三点开会", "合成对方一", "合成对方二", "合成对方三"]);
 }

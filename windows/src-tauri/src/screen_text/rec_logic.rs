@@ -27,16 +27,26 @@ pub struct RecognizedLine {
 /// Redact both versions before either can be passed to layout or record production.
 #[cfg(any(windows, test))]
 pub(crate) fn mask_ocr_frame<'a>(lines: impl Iterator<Item = &'a mut RecognizedLine>) {
-    use crate::redaction::{mask_private_key_text, read_has_private_key};
+    use crate::redaction::read_has_private_key;
     let lines: Vec<_> = lines.collect();
     if read_has_private_key(lines.iter().flat_map(|line| {
         [line.pass1_text.as_str(), line.text.as_str()]
     })) {
         for line in lines {
-            line.text = mask_private_key_text(&line.text);
-            line.pass1_text = mask_private_key_text(&line.pass1_text);
+            (line.pass1_text, line.text) = mask_ocr_versions(&line.pass1_text, &line.text);
         }
     }
+}
+
+pub(crate) fn mask_ocr_versions(pass1: &str, best: &str) -> (String, String) {
+    use crate::redaction::{mask_private_key_text, PRIVATE_KEY_PLACEHOLDER};
+    let pass1 = mask_private_key_text(pass1);
+    let best = if pass1 == PRIVATE_KEY_PLACEHOLDER {
+        pass1.clone()
+    } else {
+        mask_private_key_text(best)
+    };
+    (pass1, best)
 }
 
 /// Bound the second pass independently of Windows OCR. A call already inside an OCR engine
@@ -727,6 +737,7 @@ mod tests {
         ];
         mask_ocr_frame(lines.iter_mut());
         assert_eq!(lines[0].pass1_text, PRIVATE_KEY_PLACEHOLDER);
+        assert_eq!(lines[0].text, PRIVATE_KEY_PLACEHOLDER);
         assert_eq!(lines[1].text, PRIVATE_KEY_PLACEHOLDER);
         assert_eq!(lines[1].pass1_text, PRIVATE_KEY_PLACEHOLDER);
     }

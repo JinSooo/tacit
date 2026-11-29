@@ -302,7 +302,7 @@ mod win {
                 outcome
                     .lines
                     .iter()
-                    .filter_map(|line| line.bounds.map(|bounds| (line.text.as_str(), bounds))),
+                    .filter_map(|line| line.bounds.map(|bounds| (line.pass1_text.as_str(), bounds, line.text.as_str()))),
                 input_top,
             );
             if !self.current(foreground, target) {
@@ -313,12 +313,12 @@ mod win {
                 use crate::redaction::redact_string;
                 let raw = lines
                     .iter()
-                    .map(|&(text, _)| text)
+                    .map(|&(_, _, text)| text)
                     .collect::<Vec<_>>()
                     .join("\n");
                 let redacted = lines
                     .iter()
-                    .map(|&(text, _)| redact_string(text).0)
+                    .map(|&(_, _, text)| redact_string(text).0)
                     .collect::<Vec<_>>();
                 // When a credential spans OCR lines, retain the geometry but omit the frame text.
                 let text_safe = redact_string(&raw).0 == redacted.join("\n");
@@ -329,7 +329,7 @@ mod win {
                     "input_left": input_left, "input_top": input_top,
                     "read_ms": outcome.ms,
                     "lines": lines.iter().zip(&redacted)
-                        .map(|(&(_, bounds), text)| serde_json::json!({
+                        .map(|(&(_, bounds, _), text)| serde_json::json!({
                             "text": if text_safe { text.as_str() } else { "" },
                             "bounds": bounds,
                         }))

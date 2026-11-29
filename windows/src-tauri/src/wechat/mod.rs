@@ -22,6 +22,7 @@ pub struct Message {
     pub sender: Option<String>,
     pub from_me: bool,
     pub text: String,
+    pub pass1_text: String,
     pub shown_time: String,
 }
 

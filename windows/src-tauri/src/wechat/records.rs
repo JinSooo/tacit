@@ -33,7 +33,7 @@ pub fn fingerprint(chat: &str, message: &Message) -> String {
     let hash = digest(
         &names::key(chat),
         sender_key(message),
-        &message.text,
+        &message.pass1_text,
         &message.shown_time,
     );
     let mut result = String::from("fp:");
@@ -82,7 +82,7 @@ impl RecordBuilder {
             } else {
                 ""
             };
-            let local = digest(&cluster_key, sender, &message.text, &message.shown_time);
+            let local = digest(&cluster_key, sender, &message.pass1_text, &message.shown_time);
             if !self.remember(local) {
                 continue;
             }
@@ -90,11 +90,11 @@ impl RecordBuilder {
             let recent = self.recent.entry(group).or_default();
             if recent
                 .iter()
-                .any(|text| names::same_text(text, &message.text))
+                .any(|text| names::same_text(text, &message.pass1_text))
             {
                 continue;
             }
-            recent.push(message.text.clone());
+            recent.push(message.pass1_text.clone());
             if self.recent.len() > RECENT_GROUP_LIMIT {
                 self.recent.clear();
             }
