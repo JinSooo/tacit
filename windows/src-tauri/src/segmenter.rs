@@ -2,6 +2,11 @@ use crate::record::{Capture, Record, RecordContext};
 use crate::redaction::{redact_screen_text, ScreenTextByte};
 use crate::screen_text::logic::{keeps_text, FieldPath};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Monotonic segment generation assigned whenever a new segment starts, so stale async text reads
+/// for an earlier segment (even with the same app, title, URL and HWND) are discarded.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// How the text of an observation was read.
 pub const METHOD_UIA: &str = "uia";
@@ -17,6 +22,9 @@ pub struct Observation {
     pub app_name: String,
     pub window: String,
     pub url: Option<String>,
+    /// Native window handle (0 when unknown, e.g. synthetic tests). Distinguishes two windows that
+    /// share the same app and title.
+    pub hwnd: isize,
     /// Text read from the window with this observation (usually empty: reads finish later and arrive
     /// through [`Segmenter::apply_text`]).
     pub lines: Vec<String>,
@@ -34,18 +42,25 @@ impl Observation {
             app_name,
             window,
             url: None,
+            hwnd: 0,
             lines: Vec::new(),
             editable: BTreeMap::new(),
             method: METHOD_UIA,
         }
     }
 
+    pub fn with_hwnd(mut self, hwnd: isize) -> Self {
+        self.hwnd = hwnd;
+        self
+    }
+
     pub fn key(&self) -> String {
         format!(
-            "{}\x1F{}\x1F{}",
+            "{}\x1F{}\x1F{}\x1F{}",
             self.app,
             self.window,
-            self.url.as_deref().unwrap_or("")
+            self.url.as_deref().unwrap_or(""),
+            self.hwnd
         )
     }
 }
@@ -74,6 +89,8 @@ impl Default for SegmenterConfig {
 #[derive(Debug, Clone)]
 struct Current {
     key: String,
+    hwnd: isize,
+    generation: u64,
     start_ms: i64,
     last_ms: i64,
     app: String,
@@ -131,6 +148,14 @@ impl Segmenter {
         self.current.as_ref().map(|c| c.key.as_str())
     }
 
+    pub fn current_hwnd(&self) -> Option<isize> {
+        self.current.as_ref().map(|c| c.hwnd)
+    }
+
+    pub fn current_generation(&self) -> Option<u64> {
+        self.current.as_ref().map(|c| c.generation)
+    }
+
     pub fn observe(&mut self, mut o: Observation) -> Vec<Record> {
         if !keeps_text(&o.app) {
             o.url = None;
@@ -186,11 +211,15 @@ impl Segmenter {
         out
     }
 
-    /// Text read after the observation (the read runs on its own thread). If the window has changed in
-    /// the meantime the result is dropped, so one window's text never lands in another's segment.
+    /// Text read after the observation (the read runs on its own thread). If the window, handle, or
+    /// segment generation has changed in the meantime the result is dropped, so one window's or
+    /// earlier segment's text never lands in another's segment.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_text(
         &mut self,
         key: &str,
+        hwnd: isize,
+        generation: u64,
         lines: &[String],
         editable: BTreeMap<FieldPath, Vec<String>>,
         method: &'static str,
@@ -199,7 +228,7 @@ impl Segmenter {
         let Some(c) = &self.current else {
             return Vec::new();
         };
-        if c.key != key || !keeps_text(&c.app) {
+        if c.key != key || c.hwnd != hwnd || c.generation != generation || !keeps_text(&c.app) {
             return Vec::new();
         }
         self.append(lines, editable, method);
@@ -219,6 +248,8 @@ impl Segmenter {
     fn begin(o: &Observation, key: &str) -> Current {
         Current {
             key: key.to_string(),
+            hwnd: o.hwnd,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             start_ms: o.time_ms,
             last_ms: o.time_ms,
             app: o.app.clone(),
@@ -675,8 +706,11 @@ mod tests {
             first.url = Some("https://synthetic.example".into());
             s.observe(first);
             let key = s.current_key().unwrap().to_string();
+            let gen = s.current_generation().unwrap();
             s.apply_text(
                 &key,
+                0,
+                gen,
                 &["延迟的识字结果".to_string()],
                 Default::default(),
                 METHOD_OCR,
@@ -780,8 +814,11 @@ mod tests {
         let mut s = Segmenter::new("win-abc12345", config);
         s.observe(text_obs(0, "doc.md", &["界面正文"]));
         let key = s.current_key().unwrap().to_owned();
+        let generation = s.current_generation().unwrap();
         let mut records = s.apply_text(
             &key,
+            0,
+            generation,
             &["aaa".to_string(), "bbbbbbbbbb".to_string()],
             Default::default(),
             METHOD_OCR,
@@ -844,11 +881,14 @@ mod tests {
     #[test]
     fn text_that_arrives_later_joins_only_the_window_it_was_read_from() {
         let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
-        s.observe(obs(0, "文档"));
+        s.observe(obs(0, "文档").with_hwnd(0x11));
         let key = s.current_key().unwrap().to_string();
+        let gen = s.current_generation().unwrap();
         assert!(s
             .apply_text(
                 &key,
+                0x11,
+                gen,
                 &["你好".to_string()],
                 Default::default(),
                 METHOD_OCR,
@@ -858,13 +898,15 @@ mod tests {
         assert!(s
             .apply_text(
                 "别的窗口",
+                0x11,
+                gen,
                 &["丢弃".to_string()],
                 Default::default(),
                 METHOD_OCR,
                 T0
             )
             .is_empty());
-        s.observe(obs(8, "文档"));
+        s.observe(obs(8, "文档").with_hwnd(0x11));
         let r = &s.flush()[0];
         assert_eq!(r.body, "你好");
         assert_eq!(r.capture.method, "ocr");
@@ -872,12 +914,94 @@ mod tests {
     }
 
     #[test]
+    fn same_title_different_hwnd_or_new_segment_generation_drops_stale_results() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        // Window A (hwnd=0x100) and Window B (hwnd=0x200) share the exact same app and title.
+        s.observe(obs(0, "无标题").with_hwnd(0x100));
+        let key_a = s.current_key().unwrap().to_string();
+        let gen_a = s.current_generation().unwrap();
+        s.observe(obs(20, "无标题").with_hwnd(0x100));
+
+        // Switch to Window B with identical app + title but different hwnd.
+        s.observe(obs(21, "无标题").with_hwnd(0x200));
+        let key_b = s.current_key().unwrap().to_string();
+        let gen_b = s.current_generation().unwrap();
+        assert_ne!(key_a, key_b);
+        assert_ne!(gen_a, gen_b);
+
+        // Stale read from Window A must be rejected by Window B.
+        s.apply_text(
+            &key_a,
+            0x100,
+            gen_a,
+            &["窗口A的旧内容".to_string()],
+            Default::default(),
+            METHOD_UIA,
+            T0 + 22_000,
+        );
+        // Even with Window B's key, wrong hwnd or wrong generation must be rejected.
+        s.apply_text(
+            &key_b,
+            0x100,
+            gen_b,
+            &["句柄不匹配".to_string()],
+            Default::default(),
+            METHOD_UIA,
+            T0 + 22_000,
+        );
+        s.apply_text(
+            &key_b,
+            0x200,
+            gen_a,
+            &["代次不匹配".to_string()],
+            Default::default(),
+            METHOD_UIA,
+            T0 + 22_000,
+        );
+        s.apply_text(
+            &key_b,
+            0x200,
+            gen_b,
+            &["窗口B的新内容".to_string()],
+            Default::default(),
+            METHOD_UIA,
+            T0 + 22_000,
+        );
+        let mut records = s.observe(obs(40, "无标题").with_hwnd(0x200));
+        records.extend(s.flush());
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].body, "");
+        assert_eq!(records[1].body, "窗口B的新内容");
+
+        // Re-opening the same hwnd + title after flush creates a fresh generation; old generation is dropped.
+        s.observe(obs(60, "无标题").with_hwnd(0x200));
+        let gen_b2 = s.current_generation().unwrap();
+        assert_ne!(gen_b, gen_b2);
+        s.apply_text(
+            &key_b,
+            0x200,
+            gen_b,
+            &["上一段的迟到结果".to_string()],
+            Default::default(),
+            METHOD_UIA,
+            T0 + 61_000,
+        );
+        s.observe(obs(80, "无标题").with_hwnd(0x200));
+        let second_batch = s.flush();
+        assert_eq!(second_batch.len(), 1);
+        assert_eq!(second_batch[0].body, "");
+    }
+
+    #[test]
     fn mixed_uia_and_ocr_segment_is_marked_ocr() {
         let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
         s.observe(text_obs(0, "文档", &["文档"]));
         let key = s.current_key().unwrap().to_string();
+        let gen = s.current_generation().unwrap();
         s.apply_text(
             &key,
+            0,
+            gen,
             &["识别出的文档内容".to_string()],
             Default::default(),
             METHOD_OCR,
@@ -894,14 +1018,38 @@ mod tests {
         let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
         s.observe(obs(0, "文档"));
         let key = s.current_key().unwrap().to_string();
+        let gen = s.current_generation().unwrap();
         let mut field = BTreeMap::new();
         field.insert(vec![0, 2], vec!["只在输入框里".to_string()]);
-        s.apply_text(&key, &["正文".to_string()], field, METHOD_UIA, T0);
+        s.apply_text(&key, 0, gen, &["正文".to_string()], field, METHOD_UIA, T0);
         s.observe(obs(20, "文档"));
         let r = &s.flush()[0];
         assert_eq!(r.body, "正文\n只在输入框里");
         assert_eq!(r.capture.method, "ax");
         assert_eq!(r.capture.confidence, None);
+    }
+
+    #[test]
+    fn apply_text_clears_erased_editable_draft_and_separates_scrolled_regions() {
+        let mut s = Segmenter::new("win-abc12345", SegmenterConfig::default());
+        s.observe(obs(0, "编辑器").with_hwnd(0x55));
+        let key = s.current_key().unwrap().to_string();
+        let gen = s.current_generation().unwrap();
+
+        let mut first = BTreeMap::new();
+        first.insert(vec![0, 1], vec!["临时草稿".to_string()]);
+        first.insert(vec![0, 1, -1, 500], vec!["滚动位置正文".to_string()]);
+        s.apply_text(&key, 0x55, gen, &[], first, METHOD_UIA, T0 + 1_000);
+
+        // User clears the top editable region: empty Vec removes only that entry, keeping scrolled text.
+        let mut cleared = BTreeMap::new();
+        cleared.insert(vec![0, 1], Vec::new());
+        s.apply_text(&key, 0x55, gen, &[], cleared, METHOD_UIA, T0 + 5_000);
+        s.observe(obs(20, "编辑器").with_hwnd(0x55));
+
+        let records = s.flush();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].body, "滚动位置正文");
     }
 
     #[test]

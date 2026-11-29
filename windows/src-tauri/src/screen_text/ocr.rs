@@ -3,14 +3,12 @@
 //! (`Windows.Media.Ocr`). Nothing is written to disk and the picture is dropped as soon as it has
 //! been read. The counterpart of `collector/Sources/Collector/OCRReader.swift`.
 //!
-//! **Capture method.** `PrintWindow` with `PW_RENDERFULLCONTENT` asks the window manager for the
-//! window's own composed content: it works while other windows overlap, needs no permission and
-//! shows no capture border, and it covers Win32, WPF, Chromium and Electron windows. When a window
-//! comes back uniformly blank (some UWP and GPU-drawn windows do), the same rectangle is copied from
-//! the screen instead; that one shows whatever is on top of the window, which for the foreground
-//! window is the window itself. `Windows.Graphics.Capture` was not used: it draws a yellow frame
-//! around the window on every capture (Windows 10 and early 11), needs a Direct3D device and a
-//! frame pool, and costs more per capture than the two copies above.
+//! **Capture method.** ONLY `PrintWindow` with `PW_RENDERFULLCONTENT` is used, so the capture
+//! contains solely the target window's own composed content and never reads layered or overlapping
+//! windows from the desktop. If `PrintWindow` fails or returns a blank frame, the frame is
+//! abandoned (never falling back to desktop `BitBlt` / `CAPTUREBLT`). Oversized windows are
+//! scaled down in GDI directly into a target-sized DIB before reading pixels into Rust memory, and
+//! `GdiFlush` is called before reading the DIB buffer.
 
 use super::logic::{
     choose_ocr_language, clean_ocr_line, in_editable_field, OcrLanguage, ScreenRect,
@@ -22,22 +20,21 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, ROP_CODE,
-    SRCCOPY,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
+    GetDC, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible};
 
-/// Cap on the long side of the picture handed to the recognizer (a 4K window is read at half size).
-const MAX_SIDE: i32 = 3200;
+/// Cap on the long side of the picture handed to the recognizer (a 4K window is scaled down in GDI).
+pub const MAX_SIDE: i32 = 3200;
 /// `PW_RENDERFULLCONTENT`.
 const PW_RENDERFULLCONTENT: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     PrintWindow,
-    Screen,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +44,32 @@ pub struct OcrOutcome {
     pub width: i32,
     pub height: i32,
     pub backend: Backend,
+}
+
+/// An in-memory capture of one window already sized for the recognizer.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    pub bgra: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+    pub src_width: i32,
+    pub src_height: i32,
+    pub left: i32,
+    pub top: i32,
+    pub backend: Backend,
+}
+
+/// Compute the target capture dimensions preserving aspect ratio so the long side is at most
+/// `max_side`.
+pub fn target_size(width: i32, height: i32, max_side: i32) -> (i32, i32) {
+    let longest = width.max(height);
+    if longest <= max_side || max_side <= 0 {
+        return (width, height);
+    }
+    let scale = max_side as f64 / longest as f64;
+    let w = ((width as f64) * scale).round().max(1.0) as i32;
+    let h = ((height as f64) * scale).round().max(1.0) as i32;
+    (w, h)
 }
 
 /// The installed recognizers, preferring Simplified Chinese. Cheap enough to ask now and then.
@@ -97,23 +120,38 @@ impl OcrReader {
         !self.language.reads_chinese() && self.created.elapsed().as_secs() > 300
     }
 
+    pub fn max_side(&self) -> i32 {
+        MAX_SIDE.min(self.engine_limit())
+    }
+
     /// Recognize the text of one window. Lines inside `skip_rects` (screen coordinates) are left out.
     pub fn read(&self, hwnd: isize, skip_rects: &[ScreenRect]) -> Option<OcrOutcome> {
         let started = Instant::now();
-        let shot = capture_window(HWND(hwnd as *mut _))?;
-        let (bgra, width, height, scale) = fit(shot.bgra, shot.width, shot.height);
-        let lines = self.recognize(&bgra, width, height, |x, y| {
+        let shot = capture_window(hwnd, self.max_side())?;
+        self.recognize_shot(&shot, skip_rects, started)
+    }
+
+    /// Recognize an already captured [`Shot`].
+    pub fn recognize_shot(
+        &self,
+        shot: &Shot,
+        skip_rects: &[ScreenRect],
+        started: Instant,
+    ) -> Option<OcrOutcome> {
+        let scale_x = shot.src_width as f32 / shot.width.max(1) as f32;
+        let scale_y = shot.src_height as f32 / shot.height.max(1) as f32;
+        let lines = self.recognize(&shot.bgra, shot.width, shot.height, |x, y| {
             in_editable_field(
                 skip_rects,
-                shot.left + (x * scale as f32) as i32,
-                shot.top + (y * scale as f32) as i32,
+                shot.left + (x * scale_x) as i32,
+                shot.top + (y * scale_y) as i32,
             )
         })?;
         Some(OcrOutcome {
             lines,
             ms: started.elapsed().as_millis() as u64,
-            width,
-            height,
+            width: shot.width,
+            height: shot.height,
             backend: shot.backend,
         })
     }
@@ -170,15 +208,6 @@ impl OcrReader {
     }
 }
 
-struct Shot {
-    bgra: Vec<u8>,
-    width: i32,
-    height: i32,
-    left: i32,
-    top: i32,
-    backend: Backend,
-}
-
 /// Whether the picture is one flat colour (a window that did not draw into the copy).
 fn is_blank(bgra: &[u8], width: i32, height: i32) -> bool {
     let pixels = (width as usize) * (height as usize);
@@ -192,7 +221,58 @@ fn is_blank(bgra: &[u8], width: i32, height: i32) -> bool {
         .all(|i| &bgra[i * 4..i * 4 + 3] == first)
 }
 
-fn capture_window(hwnd: HWND) -> Option<Shot> {
+struct ScreenDc(HDC);
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                ReleaseDC(None, self.0);
+            }
+        }
+    }
+}
+
+struct CompatDc(HDC);
+impl Drop for CompatDc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedBitmap(HBITMAP);
+impl Drop for OwnedBitmap {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DeleteObject(self.0);
+            }
+        }
+    }
+}
+
+struct SelectedObj {
+    dc: HDC,
+    prev: HGDIOBJ,
+}
+impl Drop for SelectedObj {
+    fn drop(&mut self) {
+        if !self.dc.is_invalid() && !self.prev.is_invalid() {
+            unsafe {
+                SelectObject(self.dc, self.prev);
+            }
+        }
+    }
+}
+
+/// Capture ONLY the target window via `PrintWindow(PW_RENDERFULLCONTENT)`, sized to fit `max_side`.
+/// Never falls back to copying from the desktop DC; returns `None` if `PrintWindow` fails or yields
+/// a blank frame. Always flushes GDI before reading DIB pixels.
+pub fn capture_window(hwnd: isize, max_side: i32) -> Option<Shot> {
+    let hwnd = HWND(hwnd as *mut _);
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return None;
@@ -203,13 +283,25 @@ fn capture_window(hwnd: HWND) -> Option<Shot> {
         if width < 64 || height < 64 || width > 16_000 || height > 16_000 {
             return None;
         }
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(screen);
+        let (target_w, target_h) = target_size(width, height, max_side);
+        if target_w <= 0 || target_h <= 0 {
+            return None;
+        }
+
+        let screen = ScreenDc(GetDC(None));
+        if screen.0.is_invalid() {
+            return None;
+        }
+        let dst_dc = CompatDc(CreateCompatibleDC(screen.0));
+        if dst_dc.0.is_invalid() {
+            return None;
+        }
+
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // top-down
+                biWidth: target_w,
+                biHeight: -target_h, // top-down
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -218,84 +310,92 @@ fn capture_window(hwnd: HWND) -> Option<Shot> {
             ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let section = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, None, 0);
-        let result = match section {
-            Ok(bitmap) if !bits.is_null() => {
-                let previous = SelectObject(memory, bitmap);
-                let len = (width as usize) * (height as usize) * 4;
-                let view = std::slice::from_raw_parts(bits as *const u8, len);
-                let mut backend = Backend::PrintWindow;
-                let printed =
-                    PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
-                if !printed || is_blank(view, width, height) {
-                    backend = Backend::Screen;
-                    let _ = BitBlt(
-                        memory,
-                        0,
-                        0,
-                        width,
-                        height,
-                        screen,
-                        rect.left,
-                        rect.top,
-                        ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
-                    );
-                }
-                let copy = (!is_blank(view, width, height)).then(|| view.to_vec());
-                SelectObject(memory, previous);
-                let _ = DeleteObject(bitmap);
-                copy.map(|bgra| Shot {
-                    bgra,
-                    width,
-                    height,
-                    left: rect.left,
-                    top: rect.top,
-                    backend,
-                })
-            }
-            Ok(bitmap) => {
-                let _ = DeleteObject(bitmap);
-                None
-            }
-            Err(_) => None,
+        let dst_bmp = OwnedBitmap(
+            CreateDIBSection(dst_dc.0, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?,
+        );
+        if bits.is_null() {
+            return None;
+        }
+        let prev_dst = SelectObject(dst_dc.0, dst_bmp.0);
+        if prev_dst.is_invalid() {
+            return None;
+        }
+        let _dst_sel = SelectedObj {
+            dc: dst_dc.0,
+            prev: prev_dst,
         };
-        let _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
-        result
-    }
-}
 
-/// Make the picture opaque (the copy leaves the alpha bytes at zero) and, when it is large, halve
-/// (or quarter) it so recognition stays quick. Returns the picture and the factor it was reduced by.
-fn fit(mut bgra: Vec<u8>, width: i32, height: i32) -> (Vec<u8>, i32, i32, i32) {
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-    let factor = ((width.max(height) as u32).div_ceil(MAX_SIDE as u32) as i32).max(1);
-    if factor == 1 {
-        return (bgra, width, height, 1);
-    }
-    let (w, h) = (width / factor, height / factor);
-    let mut out = vec![255u8; (w as usize) * (h as usize) * 4];
-    let area = (factor * factor) as u32;
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = [0u32; 3];
-            for dy in 0..factor {
-                for dx in 0..factor {
-                    let i = (((y * factor + dy) * width + x * factor + dx) as usize) * 4;
-                    for (c, total) in sum.iter_mut().enumerate() {
-                        *total += bgra[i + c] as u32;
-                    }
-                }
+        if target_w == width && target_h == height {
+            if !PrintWindow(hwnd, dst_dc.0, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool() {
+                return None;
             }
-            let o = ((y * w + x) as usize) * 4;
-            for (c, total) in sum.iter().enumerate() {
-                out[o + c] = (total / area) as u8;
+        } else {
+            // PrintWindow draws at the window's native size; draw into a compatible bitmap in GDI
+            // and downscale directly into the target-sized DIB with HALFTONE, avoiding a full-size
+            // copy and pixel loop in Rust memory.
+            let src_dc = CompatDc(CreateCompatibleDC(screen.0));
+            if src_dc.0.is_invalid() {
+                return None;
+            }
+            let src_bmp = OwnedBitmap(CreateCompatibleBitmap(screen.0, width, height));
+            if src_bmp.0.is_invalid() {
+                return None;
+            }
+            let prev_src = SelectObject(src_dc.0, src_bmp.0);
+            if prev_src.is_invalid() {
+                return None;
+            }
+            let _src_sel = SelectedObj {
+                dc: src_dc.0,
+                prev: prev_src,
+            };
+            if !PrintWindow(hwnd, src_dc.0, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool() {
+                return None;
+            }
+            let _ = SetStretchBltMode(dst_dc.0, HALFTONE);
+            let _ = SetBrushOrgEx(dst_dc.0, 0, 0, None);
+            if !StretchBlt(
+                dst_dc.0,
+                0,
+                0,
+                target_w,
+                target_h,
+                src_dc.0,
+                0,
+                0,
+                width,
+                height,
+                SRCCOPY,
+            )
+            .as_bool()
+            {
+                return None;
             }
         }
+
+        // Flush batched GDI writes before reading the DIB section's pixel memory.
+        let _ = GdiFlush();
+
+        let len = (target_w as usize) * (target_h as usize) * 4;
+        let view = std::slice::from_raw_parts(bits as *const u8, len);
+        if is_blank(view, target_w, target_h) {
+            return None;
+        }
+        let mut bgra = view.to_vec();
+        for pixel in bgra.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        Some(Shot {
+            bgra,
+            width: target_w,
+            height: target_h,
+            src_width: width,
+            src_height: height,
+            left: rect.left,
+            top: rect.top,
+            backend: Backend::PrintWindow,
+        })
     }
-    (out, w, h, factor)
 }
 
 /// Tag list shown in diagnostics and the probe.
@@ -319,14 +419,194 @@ mod tests {
     }
 
     #[test]
-    fn large_pictures_are_reduced_and_made_opaque() {
-        let (small, w, h, factor) = fit(vec![0u8; 4 * 4 * 4], 4, 4);
-        assert_eq!((w, h, factor), (4, 4, 1));
-        assert!(small.chunks_exact(4).all(|p| p[3] == 255));
-        let big = vec![10u8; 6400 * 100 * 4];
-        let (out, w, h, factor) = fit(big, 6400, 100);
-        assert_eq!((w, h, factor), (3200, 50, 2));
-        assert_eq!(out.len(), 3200 * 50 * 4);
-        assert_eq!(out[0], 10);
+    fn target_size_keeps_small_windows_and_scales_large_ones_proportionally() {
+        assert_eq!(target_size(1280, 720, MAX_SIDE), (1280, 720));
+        assert_eq!(target_size(3200, 1800, MAX_SIDE), (3200, 1800));
+        assert_eq!(target_size(6400, 3200, MAX_SIDE), (3200, 1600));
+        assert_eq!(target_size(3840, 2160, 1920), (1920, 1080));
+        assert_eq!(target_size(100, 6400, MAX_SIDE), (50, 3200));
+    }
+
+    #[test]
+    fn invalid_window_handle_returns_none_without_desktop_fallback() {
+        assert!(capture_window(0, MAX_SIDE).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs interactive desktop session with DWM (Session 1)"]
+    fn win32_capture_window_scales_to_target_size_and_rejects_flat_without_desktop_copy() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::{
+            BeginPaint, CreateSolidBrush, EndPaint, FillRect, PAINTSTRUCT,
+        };
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+            PostMessageW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage,
+            UnregisterClassW, MSG, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+            WM_PAINT, WNDCLASSEXW, WS_POPUP, WS_VISIBLE,
+        };
+
+        fn wide(s: &str) -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain([0]).collect()
+        }
+
+        unsafe extern "system" fn striped_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            match msg {
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &mut ps);
+                    let mut r1 = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 160,
+                        bottom: 200,
+                    };
+                    let mut r2 = RECT {
+                        left: 160,
+                        top: 0,
+                        right: 320,
+                        bottom: 200,
+                    };
+                    let b1 = CreateSolidBrush(COLORREF(0x00_20_40_E0));
+                    let b2 = CreateSolidBrush(COLORREF(0x00_E0_E0_20));
+                    let _ = FillRect(hdc, &r1, b1);
+                    let _ = FillRect(hdc, &r2, b2);
+                    let _ = DeleteObject(b1);
+                    let _ = DeleteObject(b2);
+                    let _ = EndPaint(hwnd, &ps);
+                    let _ = (&mut r1, &mut r2);
+                    LRESULT(0)
+                }
+                WM_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        unsafe extern "system" fn flat_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            match msg {
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &mut ps);
+                    let r = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 320,
+                        bottom: 200,
+                    };
+                    let b = CreateSolidBrush(COLORREF(0x00_11_11_11));
+                    let _ = FillRect(hdc, &r, b);
+                    let _ = DeleteObject(b);
+                    let _ = EndPaint(hwnd, &ps);
+                    LRESULT(0)
+                }
+                WM_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        let spawn = |suffix: &str,
+                     proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT| {
+            let class_name = format!("TacitOcrTest_{suffix}_{}", std::process::id());
+            let (tx, rx) = mpsc::channel::<isize>();
+            let join = std::thread::spawn(move || unsafe {
+                let hinst = GetModuleHandleW(None).unwrap();
+                let cls_w = wide(&class_name);
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(proc),
+                    hInstance: hinst.into(),
+                    lpszClassName: PCWSTR(cls_w.as_ptr()),
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+                let title_w = wide(&class_name);
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    PCWSTR(cls_w.as_ptr()),
+                    PCWSTR(title_w.as_ptr()),
+                    WS_POPUP | WS_VISIBLE,
+                    60,
+                    60,
+                    320,
+                    200,
+                    None,
+                    None,
+                    hinst,
+                    None,
+                )
+                .unwrap();
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = tx.send(hwnd.0 as isize);
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let _ = UnregisterClassW(PCWSTR(cls_w.as_ptr()), hinst);
+            });
+            let hwnd = rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            (hwnd, join)
+        };
+
+        // 1. Flat (single-colour) window positioned at (60, 60) with a striped window overlaid at
+        // the exact same rectangle: PrintWindow returns a flat frame and MUST return None (never
+        // fall back to desktop BitBlt which would read the striped window on top).
+        let (flat_hwnd, flat_join) = spawn("flat", flat_proc);
+        let (striped_hwnd, striped_join) = spawn("striped", striped_proc);
+
+        assert!(
+            capture_window(flat_hwnd, MAX_SIDE).is_none(),
+            "flat window must be abandoned rather than copying overlaid windows from desktop"
+        );
+
+        // 2. Striped window captured at native size and scaled directly to target max_side=160.
+        let native = capture_window(striped_hwnd, MAX_SIDE).expect("native PrintWindow capture");
+        assert_eq!(native.backend, Backend::PrintWindow);
+        assert_eq!((native.width, native.height), (320, 200));
+        assert!(native.bgra.chunks_exact(4).all(|p| p[3] == 255));
+
+        let scaled = capture_window(striped_hwnd, 160).expect("scaled PrintWindow capture");
+        assert_eq!(scaled.backend, Backend::PrintWindow);
+        assert_eq!((scaled.width, scaled.height), (160, 100));
+        assert_eq!((scaled.src_width, scaled.src_height), (320, 200));
+        assert_eq!(scaled.bgra.len(), (160 * 100 * 4) as usize);
+
+        unsafe {
+            let _ = PostMessageW(HWND(striped_hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(HWND(flat_hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        let _ = striped_join.join();
+        let _ = flat_join.join();
     }
 }
