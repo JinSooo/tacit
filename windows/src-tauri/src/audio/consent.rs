@@ -25,16 +25,23 @@ impl ConsentEntry {
 }
 
 /// Meeting apps (canonical names) that are using the microphone, according to `entries`.
-/// `is_running` guards against stale entries left behind by an app that crashed mid-call.
-pub fn active_meeting_apps(entries: &[ConsentEntry], is_running: impl Fn(&str) -> bool) -> Vec<String> {
+/// `is_program_running` and `is_package_running` guard against stale entries left behind by an app
+/// that crashed mid-call (desktop executables by filename, packaged apps by package family name).
+pub fn active_meeting_apps(
+    entries: &[ConsentEntry],
+    is_program_running: impl Fn(&str) -> bool,
+    is_package_running: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let mut apps: Vec<String> = entries
         .iter()
         .filter(|e| e.in_use())
         .filter_map(|e| {
             let app = meeting_app_for_key(&e.leaf, e.packaged)?;
-            let alive = e.packaged || {
+            let alive = if e.packaged {
+                is_package_running(&e.leaf.to_ascii_lowercase())
+            } else {
                 let exe = e.leaf.to_ascii_lowercase();
-                is_running(exe.rsplit(['#', '\\', '/']).next().unwrap_or(&exe))
+                is_program_running(exe.rsplit(['#', '\\', '/']).next().unwrap_or(&exe))
             };
             alive.then(|| app.to_string())
         })
@@ -50,14 +57,15 @@ pub fn blocked_by(values: &[Option<String>], policy: Option<u32>) -> bool {
 }
 
 #[cfg(windows)]
-pub use platform::{microphone_blocked, microphone_entries, running_programs};
+pub use platform::{microphone_blocked, microphone_entries, running_package_families, running_programs};
 
 #[cfg(windows)]
 mod platform {
     use super::ConsentEntry;
+    use std::collections::HashSet;
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
@@ -65,6 +73,12 @@ mod platform {
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
         KEY_READ, REG_DWORD, REG_QWORD, REG_SZ,
     };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetPackageFamilyName(hprocess: HANDLE, package_family_name_length: *mut u32, package_family_name: *mut u16) -> u32;
+    }
 
     const CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
@@ -191,6 +205,61 @@ mod platform {
         }
         out
     }
+
+    pub(super) fn package_family_name_of_pid(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let result = package_family_name_of_handle(handle);
+            CloseHandle(handle);
+            result
+        }
+    }
+
+    unsafe fn package_family_name_of_handle(handle: HANDLE) -> Option<String> {
+        let mut buf = vec![0u16; 128];
+        let mut len = buf.len() as u32;
+        let mut status = GetPackageFamilyName(handle, &mut len, buf.as_mut_ptr());
+        if status == ERROR_INSUFFICIENT_BUFFER && len > 0 {
+            buf.resize(len as usize, 0);
+            status = GetPackageFamilyName(handle, &mut len, buf.as_mut_ptr());
+        }
+        if status != ERROR_SUCCESS || len == 0 {
+            return None;
+        }
+        let end = (len as usize).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..end]).trim_end_matches('\0').to_ascii_lowercase();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Lower-case package family names of running packaged (MSIX / Store) processes.
+    pub fn running_package_families() -> Vec<String> {
+        let mut seen = HashSet::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Vec::new();
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+            while ok {
+                if let Some(family) = package_family_name_of_pid(entry.th32ProcessID) {
+                    seen.insert(family);
+                }
+                ok = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        let mut out: Vec<String> = seen.into_iter().collect();
+        out.sort();
+        out
+    }
 }
 
 #[cfg(test)]
@@ -211,15 +280,27 @@ mod tests {
             entry("MSTeams_8wekyb3d8bbwe", true, 100, 0),                          // packaged, in use
             entry("Microsoft.WindowsCamera_8wekyb3d8bbwe", true, 100, 0),          // not a meeting app
         ];
-        let apps = active_meeting_apps(&entries, |_| true);
+        let apps = active_meeting_apps(&entries, |_| true, |_| true);
         assert_eq!(apps, vec!["ms-teams.exe".to_string(), "zoom.exe".to_string()]);
     }
 
     #[test]
     fn a_stale_entry_of_a_program_that_is_not_running_is_ignored() {
         let entries = vec![entry("C:#Program Files#Zoom#bin#Zoom.exe", false, 100, 0)];
-        assert!(active_meeting_apps(&entries, |exe| exe == "other.exe").is_empty());
-        assert_eq!(active_meeting_apps(&entries, |exe| exe == "zoom.exe"), vec!["zoom.exe".to_string()]);
+        assert!(active_meeting_apps(&entries, |exe| exe == "other.exe", |_| false).is_empty());
+        assert_eq!(active_meeting_apps(&entries, |exe| exe == "zoom.exe", |_| false), vec!["zoom.exe".to_string()]);
+    }
+
+    #[test]
+    fn a_stale_packaged_entry_without_a_running_package_process_is_ignored() {
+        let entries = vec![entry("MSTeams_8wekyb3d8bbwe", true, 100, 0)];
+        // Even if a desktop app is running, a crashed packaged app with no matching package process does not count.
+        assert!(active_meeting_apps(&entries, |_| true, |_| false).is_empty());
+        assert!(active_meeting_apps(&entries, |_| true, |pkg| pkg == "other_8wekyb3d8bbwe").is_empty());
+        assert_eq!(
+            active_meeting_apps(&entries, |_| false, |pkg| pkg == "msteams_8wekyb3d8bbwe"),
+            vec!["ms-teams.exe".to_string()]
+        );
     }
 
     #[test]
@@ -242,7 +323,16 @@ mod tests {
         }
         eprintln!("microphone blocked by privacy settings: {}", microphone_blocked());
         let running = running_programs();
+        let packages = running_package_families();
         assert!(running.iter().any(|p| p.ends_with(".exe")), "process list must not be empty");
-        let _ = active_meeting_apps(&entries, |exe| running.iter().any(|r| r == exe));
+        assert!(
+            platform::package_family_name_of_pid(std::process::id()).is_none(),
+            "unpackaged test binary must not report a package family name"
+        );
+        let _ = active_meeting_apps(
+            &entries,
+            |exe| running.iter().any(|r| r == exe),
+            |pkg| packages.iter().any(|r| r == pkg),
+        );
     }
 }

@@ -13,7 +13,7 @@ use super::models::Models;
 use super::store::{AudioStore, MetaCache};
 use super::vad::{Pipeline, VoiceDetector};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -66,11 +66,28 @@ impl SystemProbe for WindowsProbe {
     #[cfg(windows)]
     fn meeting_apps(&self) -> Vec<String> {
         let entries = super::consent::microphone_entries();
-        if !entries.iter().any(|e| e.in_use()) {
+        let active: Vec<&super::consent::ConsentEntry> = entries
+            .iter()
+            .filter(|e| e.in_use() && logic::meeting_app_for_key(&e.leaf, e.packaged).is_some())
+            .collect();
+        if active.is_empty() {
             return Vec::new();
         }
-        let running = super::consent::running_programs();
-        super::consent::active_meeting_apps(&entries, |exe| running.iter().any(|r| r == exe))
+        let running = if active.iter().any(|e| !e.packaged) {
+            super::consent::running_programs()
+        } else {
+            Vec::new()
+        };
+        let packages = if active.iter().any(|e| e.packaged) {
+            super::consent::running_package_families()
+        } else {
+            Vec::new()
+        };
+        super::consent::active_meeting_apps(
+            &entries,
+            |exe| running.iter().any(|r| r == exe),
+            |pkg| packages.iter().any(|r| r == pkg),
+        )
     }
     #[cfg(not(windows))]
     fn meeting_apps(&self) -> Vec<String> {
@@ -95,6 +112,8 @@ pub struct Config {
     pub clock: Clock,
     /// Called (from the recorder thread) whenever the published snapshot changed.
     pub on_change: Arc<dyn Fn() + Send + Sync>,
+    /// Called (from the recorder thread) when a conversation is closed on disk.
+    pub on_closed: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// State shared with the rest of the app. Everything the UI or the sync task needs lives here.
@@ -191,6 +210,8 @@ pub struct Recorder {
     cfg: Config,
     shared: Arc<Shared>,
     tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    deferred: VecDeque<Msg>,
     queued: Arc<AtomicUsize>,
     store: Option<Arc<AudioStore>>,
     cache: MetaCache,
@@ -229,13 +250,15 @@ pub struct Recorder {
 const RESTART_AFTER_FAILURE: f64 = 60.0;
 
 impl Recorder {
-    pub fn new(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>, queued: Arc<AtomicUsize>) -> Self {
+    pub fn new(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>, rx: Receiver<Msg>, queued: Arc<AtomicUsize>) -> Self {
         let guard = StartGuard::new(&cfg.data_dir);
         let applied_setting = shared.microphone.lock().unwrap().clone();
         Self {
             cfg,
             shared,
             tx,
+            rx,
+            deferred: VecDeque::new(),
             queued,
             store: None,
             cache: MetaCache::default(),
@@ -272,9 +295,14 @@ impl Recorder {
         }
     }
 
-    pub fn run(mut self, rx: Receiver<Msg>) {
+    pub fn run(mut self) {
         loop {
-            match rx.recv_timeout(Duration::from_millis(500)) {
+            let msg = if let Some(m) = self.deferred.pop_front() {
+                Ok(m)
+            } else {
+                self.rx.recv_timeout(Duration::from_millis(500))
+            };
+            match msg {
                 Ok(Msg::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok(msg) => self.handle(msg),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -324,6 +352,11 @@ impl Recorder {
             self.publish(now);
             return;
         }
+        // Check Windows microphone privacy even when both tracks fail to start (e.g. mic blocked and no output device).
+        if now - self.last_privacy_check >= 30.0 {
+            self.last_privacy_check = now;
+            self.privacy_blocked = self.cfg.probe.microphone_blocked();
+        }
         if self.guard.blocked {
             self.failure = Some("start_blocked");
             self.publish(now);
@@ -366,10 +399,6 @@ impl Recorder {
                 self.health.observe(-160.0, last, now, true);
             }
         }
-        if now - self.last_privacy_check >= 30.0 {
-            self.last_privacy_check = now;
-            self.privacy_blocked = self.cfg.probe.microphone_blocked();
-        }
         if now - self.last_inventory >= 600.0 {
             self.refresh_inventory(now);
         }
@@ -385,10 +414,13 @@ impl Recorder {
             Ok(store) => {
                 let store = Arc::new(store);
                 // Left over from a crash or forced exit: close what was open.
-                let _ = store.recover_interrupted((self.cfg.clock)());
+                let recovered = store.recover_interrupted((self.cfg.clock)()).is_ok();
                 *self.shared.store.lock().unwrap() = Some(Arc::clone(&store));
                 self.store = Some(store);
                 self.failure = None;
+                if recovered {
+                    (self.cfg.on_closed)();
+                }
                 true
             }
             Err(_) => {
@@ -522,6 +554,8 @@ impl Recorder {
             Err(_) => {
                 self.pipelines.remove(&Track::Mic);
                 self.mic_failure = Some("start_failed");
+                self.last_privacy_check = now;
+                self.privacy_blocked = self.cfg.probe.microphone_blocked();
                 self.schedule_retry(Track::Mic, now);
             }
         }
@@ -579,9 +613,13 @@ impl Recorder {
 
     fn on_frames(&mut self, track: Track, generation: u64, start: UnixSeconds, samples: Vec<f32>) {
         let run = if track == Track::Mic { &self.mic } else { &self.sys };
-        if run.as_ref().is_none_or(|r| r.generation != generation) || !self.want_recording() {
+        if run.as_ref().is_none_or(|r| r.generation != generation) {
             return; // from a capture that has been replaced or stopped
         }
+        self.process_frames(track, start, samples);
+    }
+
+    fn process_frames(&mut self, track: Track, start: UnixSeconds, samples: Vec<f32>) {
         let end = start + samples.len() as f64 / 16_000.0;
         self.last_frame_end.insert(track, end);
         if track == Track::Mic {
@@ -590,6 +628,29 @@ impl Recorder {
         let Some(pipeline) = self.pipelines.get_mut(&track) else { return };
         let segments = pipeline.accept(&samples, start);
         self.save_all(track, segments);
+    }
+
+    /// Processes any frames already queued for capture runs that just stopped (including the final
+    /// batch flushed by the capture thread during `handle.stop()`), keeping unrelated messages in order.
+    fn drain_stopped_frames(&mut self, stopped: &[(Track, u64)]) {
+        if stopped.is_empty() {
+            return;
+        }
+        let mut pending: Vec<Msg> = self.deferred.drain(..).collect();
+        while let Ok(msg) = self.rx.try_recv() {
+            pending.push(msg);
+        }
+        for msg in pending {
+            match msg {
+                Msg::Frames { track, generation, start, samples }
+                    if stopped.contains(&(track, generation)) =>
+                {
+                    self.queued.fetch_sub(1, Ordering::AcqRel);
+                    self.process_frames(track, start, samples);
+                }
+                other => self.deferred.push_back(other),
+            }
+        }
     }
 
     fn on_capture_failed(&mut self, track: Track, generation: u64, reason: CaptureFailure) {
@@ -629,7 +690,26 @@ impl Recorder {
             return Ok(()); // a blip, not speech
         }
         let (start, end) = (segment.start, segment.end);
-        if self.boundary.should_close(start) {
+        // Do not close the open conversation if another track still has unflushed speech that bridges the gap.
+        let should_close = {
+            let mut active_start: Option<Option<f64>> = None;
+            for (other_track, pipeline) in &self.pipelines {
+                if *other_track != track && pipeline.speech_active() {
+                    let start_with_grace = pipeline.active_speech_start().map(|t| t - 1.0);
+                    active_start = match (active_start, start_with_grace) {
+                        (Some(None), _) | (_, None) => Some(None),
+                        (None, Some(t)) => Some(Some(t)),
+                        (Some(Some(a)), Some(b)) => Some(Some(a.min(b))),
+                    };
+                }
+            }
+            match active_start {
+                None => self.boundary.should_close(start),
+                Some(None) => false,
+                Some(Some(other_start)) => self.boundary.should_close(start.min(other_start)),
+            }
+        };
+        if should_close {
             self.close_conversation();
         }
         if self.current.is_none() {
@@ -686,6 +766,8 @@ impl Recorder {
         self.boundary.reset();
         if result.is_err() {
             self.failure = Some("storage");
+        } else {
+            (self.cfg.on_closed)();
         }
         self.last_inventory = f64::NEG_INFINITY; // recount soon
     }
@@ -695,7 +777,9 @@ impl Recorder {
     fn stop_track(&mut self, track: Track) {
         let run = if track == Track::Mic { self.mic.take() } else { self.sys.take() };
         if let Some(run) = run {
+            let generation = run.generation;
             run.handle.stop();
+            self.drain_stopped_frames(&[(track, generation)]);
         }
         self.generation += 1;
         if let Some(mut pipeline) = self.pipelines.remove(&track) {
@@ -711,8 +795,34 @@ impl Recorder {
     }
 
     fn stop_all(&mut self) {
-        self.stop_track(Track::Mic);
-        self.stop_track(Track::Sys);
+        let mut stopped = Vec::new();
+        if let Some(run) = self.mic.take() {
+            let generation = run.generation;
+            run.handle.stop();
+            stopped.push((Track::Mic, generation));
+        }
+        if let Some(run) = self.sys.take() {
+            let generation = run.generation;
+            run.handle.stop();
+            stopped.push((Track::Sys, generation));
+        }
+        self.drain_stopped_frames(&stopped);
+        self.generation += 1;
+        let mut flushed = Vec::new();
+        for track in [Track::Mic, Track::Sys] {
+            if let Some(mut pipeline) = self.pipelines.remove(&track) {
+                for segment in pipeline.flush() {
+                    flushed.push((track, segment));
+                }
+            }
+            self.last_frame_end.remove(&track);
+        }
+        flushed.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
+        for (track, segment) in flushed {
+            if self.save(track, &segment).is_err() {
+                self.failure = Some("storage");
+            }
+        }
         self.health.reset();
         self.close_conversation();
         self.mic_failure = None;
@@ -775,11 +885,11 @@ impl Recorder {
             MicNotice::Disconnected => "disconnected".to_string(),
             MicNotice::NoDevice => "no_device".to_string(),
         });
-        let mic_issue = if !live {
+        let mic_issue = if !enabled || paused {
             None
         } else if self.privacy_blocked {
             Some("blocked".to_string())
-        } else if self.health.warning {
+        } else if live && self.health.warning {
             Some("silent".to_string())
         } else {
             None
@@ -817,6 +927,13 @@ impl Recorder {
     #[cfg(test)]
     pub fn current(&self) -> Option<&AudioMetadata> {
         self.current.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn pump(&mut self) {
+        while let Some(msg) = self.deferred.pop_front().or_else(|| self.rx.try_recv().ok()) {
+            self.handle(msg);
+        }
     }
 }
 
@@ -865,16 +982,22 @@ mod tests {
     struct FakeHandle {
         name: String,
         stopped: Arc<AtomicUsize>,
+        on_stop: Option<Box<dyn FnOnce() + Send>>,
     }
 
     impl CaptureHandle for FakeHandle {
         fn device_name(&self) -> String {
             self.name.clone()
         }
-        fn stop(self: Box<Self>) {
+        fn stop(mut self: Box<Self>) {
             self.stopped.fetch_add(1, Ordering::SeqCst);
+            if let Some(cb) = self.on_stop.take() {
+                cb();
+            }
         }
     }
+
+    type OnStopFactory = Mutex<Option<Box<dyn Fn(&Source, FrameSink) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>>>;
 
     #[derive(Default)]
     struct FakeHost {
@@ -883,6 +1006,8 @@ mod tests {
         sinks: Mutex<Vec<(Source, FrameSink)>>,
         stopped: Arc<AtomicUsize>,
         fail_loopback: AtomicBool,
+        fail_mic: AtomicBool,
+        on_stop: OnStopFactory,
     }
 
     impl FakeHost {
@@ -912,12 +1037,21 @@ mod tests {
             if source == Source::Loopback && self.fail_loopback.load(Ordering::SeqCst) {
                 return Err("no output".into());
             }
+            if matches!(source, Source::Microphone(_)) && self.fail_mic.load(Ordering::SeqCst) {
+                return Err("mic denied".into());
+            }
+            let on_stop = self
+                .on_stop
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|f| f(&source, sink.clone()));
             self.sinks.lock().unwrap().push((source.clone(), sink));
             let name = match source {
                 Source::Microphone(id) => format!("mic:{id}"),
                 Source::Loopback => "loopback".into(),
             };
-            Ok(Box::new(FakeHandle { name, stopped: Arc::clone(&self.stopped) }))
+            Ok(Box::new(FakeHandle { name, stopped: Arc::clone(&self.stopped), on_stop }))
         }
         fn watch_devices(&self, _: Sender<Msg>) -> Result<Box<dyn Send>, String> {
             Ok(Box::new(()))
@@ -955,7 +1089,7 @@ mod tests {
 
     struct Rig {
         rec: Recorder,
-        rx: Receiver<Msg>,
+        tx: Sender<Msg>,
         host: Arc<FakeHost>,
         probe: Arc<FakeProbe>,
         clock: Clock0,
@@ -964,6 +1098,7 @@ mod tests {
         dir: tempfile::TempDir,
         paused: Arc<AtomicBool>,
         changes: Arc<AtomicUsize>,
+        closed_count: Arc<AtomicUsize>,
     }
 
     fn mic(id: &str, name: &str, bluetooth: bool) -> MicDevice {
@@ -983,6 +1118,8 @@ mod tests {
         let (tx, rx) = channel();
         let changes = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&changes);
+        let closed_count = Arc::new(AtomicUsize::new(0));
+        let closed_counter = Arc::clone(&closed_count);
         let cfg = Config {
             data_dir: dir.path().into(),
             host: Arc::clone(&host) as Arc<dyn CaptureHost>,
@@ -993,16 +1130,17 @@ mod tests {
             on_change: Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
+            on_closed: Arc::new(move || {
+                closed_counter.fetch_add(1, Ordering::SeqCst);
+            }),
         };
-        let rec = Recorder::new(cfg, Arc::clone(&shared), tx, Arc::new(AtomicUsize::new(0)));
-        Rig { rec, rx, host, probe, clock, shared, models, dir, paused, changes }
+        let rec = Recorder::new(cfg, Arc::clone(&shared), tx.clone(), rx, Arc::new(AtomicUsize::new(0)));
+        Rig { rec, tx, host, probe, clock, shared, models, dir, paused, changes, closed_count }
     }
 
     impl Rig {
         fn pump(&mut self) {
-            while let Ok(msg) = self.rx.try_recv() {
-                self.rec.handle(msg);
-            }
+            self.rec.pump();
         }
         fn tick_at(&mut self, t: f64) {
             self.clock.set(t);
@@ -1404,7 +1542,7 @@ mod tests {
     fn a_crash_marker_keeps_recording_off_until_the_user_switches_it_on_again() {
         let mut r = rig();
         std::fs::write(r.dir.path().join("audio-recording-starting"), b"starting\n").unwrap();
-        let (tx, _rx) = channel();
+        let (tx, rx) = channel();
         let cfg = Config {
             data_dir: r.dir.path().into(),
             host: Arc::clone(&r.host) as Arc<dyn CaptureHost>,
@@ -1413,8 +1551,9 @@ mod tests {
             probe: Arc::clone(&r.probe) as Arc<dyn SystemProbe>,
             clock: r.clock.clock(),
             on_change: Arc::new(|| {}),
+            on_closed: Arc::new(|| {}),
         };
-        r.rec = Recorder::new(cfg, Arc::clone(&r.shared), tx, Arc::new(AtomicUsize::new(0)));
+        r.rec = Recorder::new(cfg, Arc::clone(&r.shared), tx, rx, Arc::new(AtomicUsize::new(0)));
         r.rec.tick();
         let snap = r.rec.snapshot();
         assert_eq!((snap.state.as_str(), snap.failure.as_deref()), ("failed", Some("start_blocked")));
@@ -1472,6 +1611,208 @@ mod tests {
         r.paused.store(true, Ordering::SeqCst);
         r.tick_at(t0 + 3.0);
         assert!(r.changes.load(Ordering::SeqCst) > after_start);
+    }
+
+    fn loud_batch(seed: usize, len: usize) -> Vec<f32> {
+        (0..len).map(|k| 0.3 * ((k + seed * len) as f32 * 0.2).sin()).collect()
+    }
+
+    #[test]
+    fn tail_frames_queued_before_and_during_stop_are_saved_on_pause() {
+        let mut r = rig();
+        let t0 = r.clock.now();
+        *r.host.on_stop.lock().unwrap() = Some(Box::new(move |source, sink| {
+            if matches!(source, Source::Microphone(_)) {
+                Some(Box::new(move || {
+                    // Simulates wasapi.rs flushing its final batch inside Handle::stop().
+                    for i in 0..10 {
+                        let _ = sink.frames(t0 + 1.0 + i as f64 * 0.1, loud_batch(10 + i, 1600));
+                    }
+                }))
+            } else {
+                None
+            }
+        }));
+        r.start();
+        let sink = r.host.sink(true);
+        // Queue 1.0 s of speech without pumping yet, then pause before the recorder reads it.
+        for i in 0..10 {
+            assert!(sink.frames(t0 + i as f64 * 0.1, loud_batch(i, 1600)));
+        }
+        r.paused.store(true, Ordering::SeqCst);
+        r.clock.set(t0 + 2.0);
+        r.rec.tick();
+
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, AudioStatus::Closed);
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        let samples = store.read_segment(&all[0], "mic-0001.enc").unwrap();
+        let seconds = samples.len() as f64 / 16_000.0;
+        assert!(seconds >= 1.9, "expected ~2.0 s of tail speech (queued + stop flush), got {seconds:.2} s");
+    }
+
+    #[test]
+    fn tail_frames_queued_before_and_during_stop_are_saved_on_shutdown() {
+        let r = rig();
+        let t0 = r.clock.now();
+        *r.host.on_stop.lock().unwrap() = Some(Box::new(move |source, sink| {
+            if matches!(source, Source::Microphone(_)) {
+                Some(Box::new(move || {
+                    for i in 0..10 {
+                        let _ = sink.frames(t0 + 1.0 + i as f64 * 0.1, loud_batch(10 + i, 1600));
+                    }
+                }))
+            } else {
+                None
+            }
+        }));
+        let tx = r.tx.clone();
+        let host = Arc::clone(&r.host);
+        let dir_path = r.dir.path().to_path_buf();
+        let mut rec = r.rec;
+        rec.tick(); // start both tracks
+        let sink = host.sink(true);
+        // Queue 1.0 s of speech, then immediately send Shutdown before the thread runs.
+        for i in 0..10 {
+            assert!(sink.frames(t0 + i as f64 * 0.1, loud_batch(i, 1600)));
+        }
+        tx.send(Msg::Shutdown).unwrap();
+        rec.run();
+
+        let store = AudioStore::open(&dir_path).unwrap();
+        let all = store.conversations().unwrap().conversations;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, AudioStatus::Closed);
+        let samples = store.read_segment(&all[0], "mic-0001.enc").unwrap();
+        let seconds = samples.len() as f64 / 16_000.0;
+        assert!(seconds >= 1.9, "expected ~2.0 s of tail speech on shutdown, got {seconds:.2} s");
+    }
+
+    #[test]
+    fn tail_frames_are_saved_when_switching_microphones() {
+        let mut r = rig();
+        *r.host.devices.lock().unwrap() =
+            (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+        let t0 = r.clock.now();
+        *r.host.on_stop.lock().unwrap() = Some(Box::new(move |source, sink| {
+            if matches!(source, Source::Microphone(id) if id == "m1") {
+                Some(Box::new(move || {
+                    for i in 0..10 {
+                        let _ = sink.frames(t0 + 1.0 + i as f64 * 0.1, loud_batch(10 + i, 1600));
+                    }
+                }))
+            } else {
+                None
+            }
+        }));
+        r.start();
+        let old_sink = r.host.sink(true);
+        // Queue 1.0 s of speech on m1 without pumping, then switch microphone to usb.
+        for i in 0..10 {
+            assert!(old_sink.frames(t0 + i as f64 * 0.1, loud_batch(i, 1600)));
+        }
+        *r.shared.microphone.lock().unwrap() = "usb".into();
+        r.clock.set(t0 + 2.0);
+        r.rec.tick();
+
+        let open = r.rec.current().expect("m1 tail speech must be saved before switching to usb");
+        assert_eq!(open.segments.len(), 1);
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        let samples = store.read_segment(open, "mic-0001.enc").unwrap();
+        let seconds = samples.len() as f64 / 16_000.0;
+        assert!(seconds >= 1.9, "expected ~2.0 s of tail speech before mic switch, got {seconds:.2} s");
+    }
+
+    #[test]
+    fn interleaved_tracks_do_not_split_conversation_when_other_track_bridges_the_gap() {
+        let mut r = rig();
+        let t0 = r.start();
+        // Segment 1 ends around t0 + 3.0 (say reference t = 0).
+        let t = r.play(false, t0, 2.0, true);
+        let end1 = r.play(false, t, 1.0, false);
+        let first_end = logic::parse_time(&r.rec.current().unwrap().segments[0].t_end).unwrap();
+
+        // System sound starts 55 s after segment 1 ended and keeps talking through +70 s.
+        let sys_start = first_end + 55.0;
+        let _ = r.play(false, sys_start, 8.0, true); // 55..63 (still active, not emitted yet)
+        assert!(r.rec.pipelines.get(&Track::Sys).unwrap().speech_active());
+
+        // Microphone speaks a short phrase at +61..+62 and finishes at +62.5 (BEFORE system finishes).
+        let mic_end = r.play(true, first_end + 61.0, 1.0, true);
+        let _ = r.play(true, mic_end, 1.0, false);
+        assert_eq!(r.conversations().len(), 1, "active system speech at +55 s bridges the gap");
+        assert_eq!(r.rec.current().unwrap().segments.len(), 2);
+
+        // System continues until +70 s and finishes.
+        let sys_end = r.play(false, sys_start + 8.0, 7.0, true);
+        let _ = r.play(false, sys_end, 1.0, false);
+        let all = r.conversations();
+        assert_eq!(all.len(), 1, "must stay one conversation, not split into two: {all:?}");
+        assert_eq!(all[0].segments.len(), 3);
+        let _ = end1;
+    }
+
+    #[test]
+    fn interleaved_tracks_still_split_when_real_silence_exceeds_sixty_seconds() {
+        let mut r = rig();
+        let t0 = r.start();
+        let t = r.play(false, t0, 2.0, true);
+        let _ = r.play(false, t, 1.0, false);
+        let first_end = logic::parse_time(&r.rec.current().unwrap().segments[0].t_end).unwrap();
+
+        // Real silence is 70 s (> 60 s): system starts at +70 s (unflushed), mic speaks +72..+73 s.
+        let sys_start = first_end + 70.0;
+        let _ = r.play(false, sys_start, 5.0, true);
+        let mic_end = r.play(true, first_end + 72.0, 1.0, true);
+        let _ = r.play(true, mic_end, 1.0, false);
+        let sys_end = r.play(false, sys_start + 5.0, 3.0, true);
+        let _ = r.play(false, sys_end, 1.0, false);
+
+        let all = r.conversations();
+        assert_eq!(all.len(), 2, "real 70 s silence must split into two conversations: {all:?}");
+        assert_eq!(all[0].status, AudioStatus::Closed);
+        assert_eq!(all[1].status, AudioStatus::Open);
+        assert_eq!(all[1].segments.len(), 2);
+    }
+
+    #[test]
+    fn privacy_block_is_reported_even_when_both_tracks_fail_to_start() {
+        let mut r = rig();
+        r.host.fail_loopback.store(true, Ordering::SeqCst);
+        r.host.fail_mic.store(true, Ordering::SeqCst);
+        r.probe.blocked.store(true, Ordering::SeqCst);
+        let t0 = r.start();
+        let snap = r.rec.snapshot();
+        assert_eq!(snap.state, "failed");
+        assert_eq!(snap.mic_issue.as_deref(), Some("blocked"), "privacy prompt must still appear when both tracks fail");
+
+        // Pausing hides the issue; resuming brings it back.
+        r.paused.store(true, Ordering::SeqCst);
+        r.tick_at(t0 + 1.0);
+        assert_eq!(r.rec.snapshot().state, "paused");
+        assert!(r.rec.snapshot().mic_issue.is_none());
+
+        r.paused.store(false, Ordering::SeqCst);
+        r.tick_at(t0 + 2.0);
+        assert_eq!(r.rec.snapshot().mic_issue.as_deref(), Some("blocked"));
+
+        // Turning privacy back on clears it at the next check.
+        r.probe.blocked.store(false, Ordering::SeqCst);
+        r.tick_at(t0 + 35.0);
+        assert!(r.rec.snapshot().mic_issue.is_none());
+    }
+
+    #[test]
+    fn closing_a_conversation_notifies_the_transcriber() {
+        let mut r = rig();
+        let t0 = r.start();
+        let before = r.closed_count.load(Ordering::SeqCst);
+        let mut t = r.play(false, t0, 2.0, true);
+        t = r.play(false, t, 1.0, false);
+        assert_eq!(r.closed_count.load(Ordering::SeqCst), before);
+        r.tick_at(t + 62.0);
+        assert_eq!(r.closed_count.load(Ordering::SeqCst), before + 1);
     }
 
     /// The microphone path without a microphone: a speech WAV goes through the whole recorder

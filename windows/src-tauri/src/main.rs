@@ -3,8 +3,26 @@
 fn main() {
     // The transcription process is this executable with a sub-command; it must not start the collector.
     let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = tacit_lib::transcribe::worker_main(&args) {
-        std::process::exit(code);
+    if args.get(1).map(String::as_str) == Some(tacit_lib::transcribe::SUBCOMMAND) {
+        let lock = if let Some(dir) = tacit_lib::transcribe::launcher::data_dir_from_worker_args(&args) {
+            match tacit_lib::transcribe::launcher::WorkerLock::try_acquire(&dir) {
+                Ok(Some(lock)) => Some(lock),
+                Ok(None) => {
+                    eprintln!("transcription worker already running");
+                    std::process::exit(1);
+                }
+                Err(_) => {
+                    eprintln!("transcription worker lock unavailable");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(code) = tacit_lib::transcribe::worker_main(&args) {
+            drop(lock);
+            std::process::exit(code);
+        }
     }
     tacit_lib::run();
 }

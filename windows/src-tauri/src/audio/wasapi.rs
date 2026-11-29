@@ -163,39 +163,56 @@ impl CaptureHost for WasapiHost {
     }
 
     fn watch_devices(&self, tx: Sender<Msg>) -> Result<Box<dyn Send>, String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
-        let thread_stop = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
-            .name("tacit-audio-devices".into())
-            .spawn(move || {
-                let _com = Com::new();
-                let registered = (|| -> WinResult<(IMMDeviceEnumerator, IMMNotificationClient)> {
-                    let enumerator = enumerator()?;
-                    let client: IMMNotificationClient = Notifier { tx }.into();
-                    unsafe { enumerator.RegisterEndpointNotificationCallback(&client)? };
-                    Ok((enumerator, client))
-                })();
-                match registered {
-                    Ok((enumerator, client)) => {
-                        let _ = ready_tx.send(Ok(()));
-                        while !thread_stop.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        unsafe {
-                            let _ = enumerator.UnregisterEndpointNotificationCallback(&client);
-                        }
-                    }
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(format!("register: {e}")));
+        start_device_watch(Duration::from_secs(5), move || {
+            let _com = Com::new();
+            let enumerator = enumerator().map_err(|e| format!("register: {e}"))?;
+            let client: IMMNotificationClient = Notifier { tx }.into();
+            unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }
+                .map_err(|e| format!("register: {e}"))?;
+            Ok(Box::new(move || {
+                let _com = _com;
+                unsafe {
+                    let _ = enumerator.UnregisterEndpointNotificationCallback(&client);
+                }
+            }) as Box<dyn FnOnce()>)
+        })
+        .map(|guard| Box::new(guard) as Box<dyn Send>)
+    }
+}
+
+fn start_device_watch<F>(timeout: Duration, register: F) -> Result<WatchGuard, String>
+where
+    F: FnOnce() -> Result<Box<dyn FnOnce()>, String> + Send + 'static,
+{
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let thread_stop = Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
+        .name("tacit-audio-devices".into())
+        .spawn(move || match register() {
+            Ok(unregister) => {
+                // If the caller already timed out (receiver dropped or stop set), clean up and exit at once.
+                if !thread_stop.load(Ordering::SeqCst) && ready_tx.send(Ok(())).is_ok() {
+                    while !thread_stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(100));
                     }
                 }
-            })
-            .map_err(|e| format!("spawn: {e}"))?;
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Ok(Box::new(WatchGuard { stop, thread: Some(thread) })),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("device watch timed out".into()),
+                unregister();
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+            }
+        })
+        .map_err(|e| format!("spawn: {e}"))?;
+    match ready_rx.recv_timeout(timeout) {
+        Ok(Ok(())) => Ok(WatchGuard { stop, thread: Some(thread) }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            Err("device watch timed out".into())
         }
     }
 }
@@ -369,10 +386,32 @@ fn open_device(enumerator: &IMMDeviceEnumerator, source: &Source) -> Result<IMMD
     }
 }
 
+struct EventHandle(HANDLE);
+
+impl EventHandle {
+    fn new() -> Result<Self, String> {
+        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .map(Self)
+            .map_err(|e| format!("event: {e}"))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
-    event: Option<HANDLE>,
+    event: Option<EventHandle>,
     format: Format,
 }
 
@@ -380,15 +419,14 @@ impl Drop for Stream {
     fn drop(&mut self) {
         unsafe {
             let _ = self.client.Stop();
-            if let Some(event) = self.event.take() {
-                let _ = CloseHandle(event);
-            }
         }
     }
 }
 
 fn open_stream(device: &IMMDevice, loopback: bool, event_driven: bool) -> Result<Stream, String> {
     unsafe {
+        // Declared before `client` so on any error path `IAudioClient` releases before `CloseHandle`.
+        let mut event: Option<EventHandle> = None;
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| format!("activate: {e}"))?;
         let mix = client.GetMixFormat().map_err(|e| format!("mix format: {e}"))?;
         let format = read_format(mix);
@@ -404,16 +442,11 @@ fn open_stream(device: &IMMDevice, loopback: bool, event_driven: bool) -> Result
         CoTaskMemFree(Some(mix as *const _));
         let format = format.ok_or_else(|| "unsupported sample format".to_string())?;
         init.map_err(|e| format!("initialize: {e}"))?;
-        let event = if event_driven {
-            let handle = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| format!("event: {e}"))?;
-            if let Err(e) = client.SetEventHandle(handle) {
-                let _ = CloseHandle(handle);
-                return Err(format!("set event: {e}"));
-            }
-            Some(handle)
-        } else {
-            None
-        };
+        if event_driven {
+            let handle = EventHandle::new()?;
+            client.SetEventHandle(handle.raw()).map_err(|e| format!("set event: {e}"))?;
+            event = Some(handle);
+        }
         let capture: IAudioCaptureClient = client.GetService().map_err(|e| format!("capture service: {e}"))?;
         client.Start().map_err(|e| format!("start: {e}"))?;
         Ok(Stream { client, capture, event, format })
@@ -469,10 +502,10 @@ fn run(stream: &Stream, sink: &FrameSink, stop: &AtomicBool) -> Result<(), Captu
     }
 
     while !stop.load(Ordering::Relaxed) {
-        match stream.event {
+        match &stream.event {
             Some(event) => unsafe {
                 // Loopback streams send no events while nothing plays: wake up regularly anyway.
-                if WaitForSingleObject(event, 50) != WAIT_OBJECT_0 {
+                if WaitForSingleObject(event.raw(), 50) != WAIT_OBJECT_0 {
                     // timeout: fall through and look for packets (there usually are none)
                 }
             },
@@ -564,6 +597,64 @@ mod tests {
         assert_eq!(decode(&(-16384i16).to_le_bytes(), SampleKind::Int16), vec![-0.5]);
         assert_eq!(decode(&[0x00, 0x00, 0x40], SampleKind::Int24), vec![0.5]);
         assert_eq!(decode(&(0x4000_0000i32).to_le_bytes(), SampleKind::Int32), vec![0.5]);
+    }
+
+    #[test]
+    fn watch_devices_timeout_stops_late_registration_and_cleans_up() {
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let unregistered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&unregistered);
+        let result = start_device_watch(Duration::from_millis(50), move || {
+            // Finishes registration after the caller has already timed out.
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(Box::new(move || {
+                flag.store(true, Ordering::SeqCst);
+                let _ = done_tx.send(());
+            }) as Box<dyn FnOnce()>)
+        });
+        assert!(result.is_err(), "watch must time out");
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("late-registering watch thread must unregister and exit instead of hanging");
+        assert!(unregistered.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_handle_is_closed_when_stream_setup_fails() {
+        use windows::Win32::Foundation::GetHandleInformation;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+        fn fail_after_creating_event() -> Result<HANDLE, String> {
+            let handle = EventHandle::new()?;
+            let raw = handle.raw();
+            // Simulate GetService or Start failing after CreateEventW succeeded.
+            let step: Result<(), &str> = Err("simulated failure");
+            if step.is_err() {
+                drop(handle);
+                return Ok(raw);
+            }
+            unreachable!()
+        }
+
+        let leaked_candidate = fail_after_creating_event().unwrap();
+        let mut flags = 0u32;
+        let still_valid = unsafe { GetHandleInformation(leaked_candidate, &mut flags) }.is_ok();
+        assert!(!still_valid, "event handle must be closed when setup fails");
+
+        let mut before = 0u32;
+        let mut after = 0u32;
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut before) }.unwrap();
+        for _ in 0..64 {
+            let _ = (|| -> Result<(), String> {
+                let _handle = EventHandle::new()?;
+                Err("start failed".into())
+            })();
+        }
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut after) }.unwrap();
+        assert!(
+            after <= before + 8,
+            "repeated failed event creations must not leak handles (before={before}, after={after})"
+        );
     }
 
     struct Stopper {
