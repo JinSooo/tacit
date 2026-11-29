@@ -106,6 +106,30 @@ export function observeRequest(ctx: BackendContext, transport: "api" | "cli", pa
 export function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { throw new ModelError("invalid_json"); }
 }
+
+export function stripLeadingThinking(text: string): string {
+  return text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/, "");
+}
+
+export function parseModelOutput(text: string, plainTextField?: string): unknown {
+  if (!plainTextField) return parseJSON(text);
+
+  const unfenced = stripLeadingThinking(text).trim();
+  const fence = /^(`{3,}|~{3,})[ \t]*[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n\1$/.exec(unfenced);
+  const content = stripLeadingThinking(fence?.[2] ?? unfenced).trim();
+  let plain: string;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (typeof parsed !== "string") return parsed;
+    plain = parsed.trim();
+  } catch {
+    const quotes = /^(?:"([\s\S]*)"|'([\s\S]*)'|“([\s\S]*)”|‘([\s\S]*)’)$/.exec(content);
+    plain = (quotes?.slice(1).find(part => part !== undefined) ?? content).trim();
+  }
+  // 不把残缺的结构化结果或未闭合的包装当成简介。
+  if (!plain || /^(?:\{|\[|`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
+  return { [plainTextField]: plain };
+}
 export function tokens(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }

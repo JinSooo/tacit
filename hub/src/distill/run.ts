@@ -7,7 +7,8 @@ import type { HubDB, StoredRecord } from "../db.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { ulid, toLocalIso } from "../../../packages/record/index.ts";
-import { classifyModelError, type ModelErrorCode } from "../llm/error-category.ts";
+import { classifyModelError, ModelError, type ModelErrorCode } from "../llm/error-category.ts";
+import { exceptionLocation } from "../diagnostics.ts";
 import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
 import { activeCooldown, ModelCooldown, withModelCooldown } from "./cooldown.ts";
@@ -435,7 +436,8 @@ function threadFrames(store: DistillStore, threadId: string): Frame[] {
 
 async function makeBrief(d: Deps, task: string, title: string, detail: unknown): Promise<{ text: string; call_id?: string } | null> {
   const lang = readGeneral(d.db).language;
-  const r = await complete<P.BriefOutput>(d, { tier: "minute", task, system: P.getPrompts(lang).BRIEF_SYSTEM, prompt: P.briefPrompt(title, detail, lang), schema: P.briefSchema(lang) });
+  const r = await complete<P.BriefOutput>(d, { tier: "minute", task, system: P.getPrompts(lang).BRIEF_SYSTEM,
+    prompt: P.briefPrompt(title, detail, lang), schema: P.briefSchema(lang), plainTextField: "brief" });
   return r.ok ? { text: r.data.brief.trim(), call_id: r.call_id } : null;
 }
 
@@ -883,7 +885,8 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
 }
 
 /** 今天的文本逐段发布。独立保存概述，保证概述失败时段落仍可读。 */
-async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual"): Promise<DayStepResult> {
+async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress): Promise<DayStepResult> {
+  progress.step = "today";
   const date = localDate(now), start = startOfDay(now);
   const { polish, overview } = readTimelineSettings(d.db);
   const lang = readGeneral(d.db).language;
@@ -899,6 +902,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const segments = mayPolish ? plan.segments() : [];
   const recentItems = applyTimelineCorrections(plan.items.slice(-5), store.getState<TimelineCorrections>(timelineCorrectionKey(date)));
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
+  if (segments.length) progress.step = "day_polish";
   const result = segments.length ? await complete<P.DayOutput>(d, {
     tier: "day", task: "day_polish", system: P.getPrompts(lang).DAY_POLISH_SYSTEM, timeoutMs: 300_000,
     prompt: P.dayPolishPrompt(date, reviewMaterial(segments), recent, lang),
@@ -961,6 +965,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const overviewDue = overview !== "nightly" && timing !== "fast" &&
     (timing === "manual" || overview === "hourly" || now - (detail.overview_checked_ms ?? 0) >= 3 * HOUR);
   if (overviewDue) {
+    progress.step = "today";
     const headline = await overviewStep(d, store, date, now, detail, () => stillCurrent(detail), lang);
     calls += headline.calls;
     error ??= headline.error;
@@ -1018,13 +1023,26 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
 
 export interface RoundOptions { backfill?: boolean; slow?: boolean; days?: "all" | "past" | "none"; enabledDefault?: number; wantedDigestsOnFast?: boolean }
 
+type RoundStep = "round" | "slice" | "config" | "conversations" | "assign" | "classify" | "dedup"
+  | "digest" | "projects" | "lifecycle" | "now" | "day" | "day_polish" | "today";
+interface RoundProgress { step: RoundStep }
+
+function roundFailure(error: unknown, step: RoundStep) {
+  if (error instanceof ModelError || error instanceof ModelCooldown) return { error: classifyModelError(error) };
+  return { error: "unknown" as const, step, ...exceptionLocation(error) };
+}
+
 /** 快步骤每轮都跑；slow=true 时再跑线程、项目和日记。冷却会在下次模型调用前中止这一轮。 */
-export async function distillRound(deps: Deps, opts: RoundOptions = {}) {
+export function distillRound(deps: Deps, opts: RoundOptions = {}) {
+  return runRound(deps, opts, { step: "round" });
+}
+
+async function runRound(deps: Deps, opts: RoundOptions, progress: RoundProgress) {
   const clock = deps.now ?? Date.now, now = clock();
   const store = new DistillStore(deps.db);
   const out: Record<string, unknown> = { at: toLocalIso(now) };
   const d: Deps = { ...deps, llm: withModelCooldown(deps.llm, store, clock) };
-  try { await distillRoundInner(d, opts, out, store, now); }
+  try { await distillRoundInner(d, opts, out, store, now, progress); }
   catch (error) {
     if (!(error instanceof ModelCooldown)) throw error;
     out.stopped = error.kind;
@@ -1032,8 +1050,10 @@ export async function distillRound(deps: Deps, opts: RoundOptions = {}) {
   return out;
 }
 
-async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string, unknown>, store: DistillStore, now: number) {
+async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string, unknown>, store: DistillStore, now: number, progress: RoundProgress) {
+  progress.step = "slice";
   out.slice = sliceStep(d.db, opts.backfill ?? false, now, opts.enabledDefault ?? now);
+  progress.step = "config";
   const configError = d.checkModelConfig?.() ?? null;
   if (configError) {
     store.setState("llm_config_error", { code: "config_error", reason: configError, at: toLocalIso(now) });
@@ -1046,18 +1066,25 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
     else {
       try {
         // 先写对话总结，归线程时给模型看总结而不是转写开头。
+        progress.step = "conversations";
         out.conversations = await conversationStep(d, now);
+        progress.step = "assign";
         out.assign = await assignStep(d, store, now);
+        progress.step = "classify";
         out.classify = await classifyStep(d, store);
         if (opts.slow) {
+          progress.step = "dedup";
           if (now - (store.getState<number>("dedup_ms") ?? 0) >= LIMITS.dedupEvery) {
             out.dedup = await dedupStep(d, store, now);
             if (!(out.dedup as { failed: number }).failed) store.setState("dedup_ms", now);
           }
+          progress.step = "digest";
           out.digest = await digestStep(d, store, now, "all");
+          progress.step = "projects";
           out.projects = await projectStep(d, store, now);
-        } else if (opts.wantedDigestsOnFast && store.wantedDigests().size) {
-          out.digest = await digestStep(d, store, now, "wanted");
+        } else if (opts.wantedDigestsOnFast) {
+          progress.step = "digest";
+          if (store.wantedDigests().size) out.digest = await digestStep(d, store, now, "wanted");
         }
       } catch (error) {
         if (!(error instanceof ModelCooldown)) throw error;
@@ -1065,10 +1092,13 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
       }
     }
   }
+  progress.step = "lifecycle";
   out.lifecycle = lifecycleStep(store, now);
+  progress.step = "now";
   out.now = nowStep(store, now);
   store.setState("last_round_at", toLocalIso(now));
   if (!out.stopped && opts.slow && opts.days !== "none") {
+    progress.step = "day";
     const today = localDate(now);
     const days = (d.db.db.prepare("SELECT date FROM days WHERE needs_regen=1 ORDER BY date").all() as { date: string }[])
       .map(r => r.date).filter(date => date < today);
@@ -1077,7 +1107,7 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
     out.days = { calls, done, pending: days.length - done };
   }
   if (!out.stopped && opts.days === "all") {
-    const result = await todayStep(d, store, now, opts.slow ? "hourly" : "fast");
+    const result = await todayStep(d, store, now, opts.slow ? "hourly" : "fast", progress);
     out.today = { ...result, failed: Number(!result.ok) };
   }
 }
@@ -1149,6 +1179,7 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   if (configError) store.setState("llm_config_error", { code: "config_error", reason: configError, at: toLocalIso(now) });
   else if (store.getState("llm_config_error") !== null) store.setState("llm_config_error", null);
   const req = configError || activeCooldown(store, now) ? null : requests.claim(now);
+  const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : "round" };
   if (req) {
     let error: ModelErrorCode | undefined, requeue = false;
     try {
@@ -1176,10 +1207,11 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
         let calls = 0;
         for (let i = req.progress?.done ?? 0; i < dates.length; i++) {
           const date = dates[i]!;
+          progress.step = "day";
           try {
             const at = clock();
             const result = date === localDate(at)
-              ? await todayStep(work, store, at, "manual")
+              ? await todayStep(work, store, at, "manual", progress)
               : await dayStep(work, store, date, at);
             calls += result.calls;
             if (!result.ok) checkpoint.error ??= result.error ?? "unknown";
@@ -1193,22 +1225,23 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
         error = checkpoint.error;
         log(JSON.stringify({ request: req.id, regen_days: { days: dates.length, calls, ...(error ? { error } : {}) } }));
       } else if (req.kind === "backfill") {
+        progress.step = "slice";
         if (!req.progress || req.progress.done < req.progress.total) {
           const r = backfillRange(d.db, req.from!, req.to!, { enabledDefault: state.enabledDefault, onProgress: (done, total) => requests.progress(req.id, done, total) });
           log(JSON.stringify({ request: req.id, backfill: r }));
         }
         // 切好的片段接着归线程、写线程和日记；一轮处理不完的由后续常规轮次继续。
-        const result = await distillRound(d, { slow: true, days: "all", enabledDefault: state.enabledDefault });
+        const result = await runRound(d, { slow: true, days: "all", enabledDefault: state.enabledDefault }, progress);
         log(JSON.stringify(result));
         requeue = Boolean(result.stopped);
-      } else requeue = await regularRound(d, state);
+      } else requeue = await regularRound(d, state, progress);
     } catch (cause) {
       if (cause instanceof ModelCooldown) {
         requeue = true;
         log(JSON.stringify({ request: req.id, stopped: cause.kind }));
       } else {
         error = classifyModelError(cause);
-        log(JSON.stringify({ request: req.id, error }));
+        log(JSON.stringify({ request: req.id, ...roundFailure(cause, progress.step) }));
       }
     }
     state.unfinished = { id: req.id, error, at: clock(), ...(requeue ? { requeue } : {}) };
@@ -1219,22 +1252,23 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
     // 两轮之间只补写刚满 10 分钟的对话总结；其余整理仍等常规轮次。
     if (configError || activeCooldown(store, now) || !conversationsDue(d.db, state, now)) return "idle";
     try { log(JSON.stringify({ at: toLocalIso(now), conversations: await conversationStep({ ...d, llm: withModelCooldown(d.llm, store, clock) }, now) })); }
-    catch (error) { if (!(error instanceof ModelCooldown)) log(JSON.stringify({ error: classifyModelError(error) })); }
+    catch (error) { if (!(error instanceof ModelCooldown)) log(JSON.stringify(roundFailure(error, "conversations"))); }
     return "round";
   }
-  try { await regularRound(d, state); }
-  catch (error) { log(JSON.stringify({ error: classifyModelError(error) })); }
+  try { await regularRound(d, state, progress); }
+  catch (error) { log(JSON.stringify(roundFailure(error, progress.step))); }
   return "round";
 }
 
-async function regularRound(d: Deps, state: LoopState) {
+async function regularRound(d: Deps, state: LoopState, progress: RoundProgress) {
   const store = new DistillStore(d.db), log = d.log ?? console.log;
   const now = d.now?.() ?? Date.now();
   // 失败也算跑过一轮，避免出错时每 5 秒重试一次。
   state.lastRound = now;
   // 只有一个整点钟：快步骤每 15 分钟；到点后按顺序写事项、项目、当天概述与过往日期的日记。
   const slowDue = now - (store.getState<number>("slow_ms") ?? 0) >= HOUR;
-  const result = await distillRound(d, { slow: slowDue, days: "all", enabledDefault: state.enabledDefault, wantedDigestsOnFast: true });
+  const result = await runRound(d, { slow: slowDue, days: "all", enabledDefault: state.enabledDefault, wantedDigestsOnFast: true }, progress);
+  progress.step = "round";
   log(JSON.stringify(result));
   if (result.stopped) return true;
   const failed = Object.values(result).some(v => v && typeof v === "object" && "failed" in v && Number(v.failed) > 0)
