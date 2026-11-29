@@ -1,5 +1,6 @@
 import { AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
-import type { Api, Project, Thread } from "./distillation.ts";
+import type { Project, Thread } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { recordTitle } from "./history.ts";
 export interface AuditRead { id: string; at: string; tool: string; kind: string; args: Record<string, string | number>; result_ids: string[]; bytes: number; ok: number | boolean }

@@ -8,7 +8,7 @@ import { DayOverview } from "./day-overview.tsx";
 import { toLocalIso } from "../../packages/record/identity.ts";
 import { createDistillationApi } from "./distillation.ts";
 import { DistillationWorkspace } from "./distillation-views.tsx";
-import { createApi } from "./api.ts";
+import { createApi, type Api } from "./api.ts";
 import { createAudioApi } from "./audio.ts";
 import { clockMs, conversationDetail, type ConversationDetail } from "./segments.ts";
 import { AudioSettings } from "./audio-views.tsx";
@@ -36,7 +36,6 @@ function readToken(page: Page): string {
   if (supplied !== null) storeToken(supplied);
   try { return supplied ?? sessionStorage.getItem(tokenKey) ?? ""; } catch { return supplied ?? ""; }
 }
-type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 const message = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
 
 function Body({ text }: { text: string }) {

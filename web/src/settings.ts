@@ -1,6 +1,6 @@
 import { REASONING_EFFORTS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../packages/model-settings/index.ts";
 // 设置页的接口和校验，契约见 docs/contracts.md 第 3.1 节。
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 
 export const localPresets = [
   { id: "ollama", label: "本机 Ollama", url: "http://127.0.0.1:11434/v1" },

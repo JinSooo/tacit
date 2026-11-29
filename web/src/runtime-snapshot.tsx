@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { snapshotMessage, type CallSnapshot } from "./runtime.ts";
 
 export function RuntimeSnapshot({ api, id }: { api: Api; id: string }) {

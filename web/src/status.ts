@@ -1,5 +1,5 @@
 import { AGENT_SESSION_NAMES } from "../../packages/record/agent-tools.ts";
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { formatDate, formatDuration } from "../../packages/i18n/format.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { englishLocale } from "./i18n.ts";

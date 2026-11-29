@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { relativeTime, type Api } from "./distillation.ts";
+import { relativeTime } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { sourceNames } from "./history.ts";
 import { formatCount } from "../../packages/i18n/format.ts";
 import type { Lang } from "../../packages/i18n/language.ts";

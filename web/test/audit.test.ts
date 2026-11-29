@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { auditAction, auditPath, auditResults, auditSummary, auditToolName, auditTargets, auditVisible, toolNames, type AuditTarget, type AuditTargetCache } from "../src/audit.ts";
-import type { Api } from "../src/distillation.ts";
+import type { Api } from "../src/api.ts";
 test("审计筛选和不透明游标正确编码；摘要写成人话，只显示已有参数", () => {
   const url = new URL(auditPath("claude-code", "opaque+/="), "http://localhost");
   expect(url.searchParams.get("tool")).toBe("claude-code");
