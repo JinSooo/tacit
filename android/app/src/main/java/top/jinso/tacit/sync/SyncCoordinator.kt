@@ -1,5 +1,6 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.R
@@ -19,9 +20,13 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.data.Keys
+import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.sources.Sources
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class MacStatus(
@@ -100,7 +105,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         mutex.withLock {
             timeline.clear()
-            forgetAudioPolicy { vault.saveSyncConnection(null) }
+            AudioRuntime.get(app).forgetMacPolicy { vault.saveSyncConnection(null) }
             app.prefs.hubLanguage = null
             SyncWorker.cancel(app)
             timelineWorkerScheduled = false
@@ -459,7 +464,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         for (key in listOf("private", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "audio", "error")) {
             data.remove(key)
         }
-        forgetAudioPolicy { vault.saveSyncConnection(data) }
+        AudioRuntime.get(app).forgetMacPolicy { vault.saveSyncConnection(data) }
         app.prefs.hubLanguage = null
         SyncWorker.cancel(app)
     }
@@ -483,14 +488,16 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private suspend fun pullFromMac(data: JSONObject, send: suspend (String, JSONObject) -> JSONObject) {
         val runtime by lazy { AudioRuntime.get(app) }
         pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }) { page ->
-            val audioDeletes = page.filterIsInstance<Change.Delete>().filter { it.source == "android.audio" }
+            val audioDeletes = page.filterIsInstance<RecordChange.Delete>()
+                .filter { it.source == Sources.AUDIO }
+                .map { AudioRecordDeletion(it.id, it.ref) }
             if (audioDeletes.isEmpty()) vault.applyChanges(page)
-            else runtime.applyRecordChanges(page, audioDeletes)
+            else runtime.applyRecordDeletions(audioDeletes) { vault.applyChanges(page) }
         }
         // Fetch policy before audio backfill.
         val audio = AudioSync.parse(send("audio.sync", JSONObject()))
         if (audio.purgeBefore != null || audio.deleted.isNotEmpty() || data.optJSONObject("audio")?.toString() != audio.policy.toString()) {
-            runtime.applyMacAudio(audio) {
+            runtime.applyMacAudio(audio.retention, audio.purgeBefore?.let(Instant::parse), audio.deleted.toSet()) {
                 data.put("audio", audio.policy)
                 vault.saveSyncConnection(data)
             }
@@ -586,15 +593,6 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
         if (error is CancellationException || error is DeviceRemoved) return false
         return !relay || (error is DeviceStatus && error.status in setOf(400, 404))
-    }
-
-    private fun forgetAudioPolicy(persist: () -> Unit) {
-        val runtime = AudioRuntime.get(app)
-        synchronized(runtime.lock) {
-            runtime.invalidatePolicy()
-            persist()
-        }
-        runtime.schedule()
     }
 
     private fun parseAddress(value: String): String? = value.trim().takeIf(String::isNotEmpty)?.let {

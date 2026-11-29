@@ -1,5 +1,6 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.data.RecordChange
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,14 +68,14 @@ class HubE2eTest {
         assertEquals(1, phone.send("delete", JSONObject().put("ids", JSONArray(listOf(phoneDeleted.getString("id")))))
             .getInt("deleted"))
 
-        val changes = mutableListOf<Change>()
+        val changes = mutableListOf<RecordChange>()
         pullChanges({ op, payload ->
             if (op == "sync.ack") assertEquals(3, changes.size)
             phone.send(op, payload)
         }) { page -> changes += page }
-        assertEquals(correction.getString("id"), (changes.first() as Change.Correction).record.getString("id"))
+        assertEquals(correction.getString("id"), (changes.first() as RecordChange.Correction).record.getString("id"))
         assertEquals(listOf(deleted, phoneDeleted).map { it.getString("id") },
-            changes.filterIsInstance<Change.Delete>().map { it.id })
+            changes.filterIsInstance<RecordChange.Delete>().map { it.id })
         assertEquals(0, phone.send("sync", JSONObject().put("cursor", 0)).getJSONArray("changes").length())
         request("/v1/audio/settings", "PUT", JSONObject().put("retention_days", 0))
         val purge = request("/v1/audio/purge", "POST").getString("purge_before")
