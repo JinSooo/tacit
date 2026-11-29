@@ -18,13 +18,15 @@ internal class RelayRateLimit(
     }
 
     @Synchronized fun afterResponse(space: String, previous: Cooldown?, status: Int, retryAfter: String?) {
-        // An in-flight response must not clear or double a cooldown established by another request.
-        if (limits[space] !== previous) return
-        if (status in 200..299) limits.remove(space)
+        val current = limits[space]
         if (status == 429) {
-            val delay = ((previous?.delay ?: 30_000) * 2).coerceAtMost(3_600_000)
+            // A concurrent success may have reset the delay while this request was in flight.
+            if (current != null && current !== previous) return
+            val delay = ((current?.delay ?: 30_000) * 2).coerceAtMost(3_600_000)
             val wait = maxOf(delay, retryAfterMillis(retryAfter))
             limits[space] = Cooldown(elapsed() + wait, delay)
+        } else if (status in 200..299 && current === previous) {
+            limits.remove(space)
         }
     }
 

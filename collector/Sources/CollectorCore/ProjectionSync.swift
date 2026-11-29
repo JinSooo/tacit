@@ -462,14 +462,15 @@ final class RelayMailboxRateLimit: @unchecked Sendable {
 
   func afterResponse(_ space: String, previous: Cooldown?, status: Int, retryAfter: String?, publicHello: Bool) {
     lock.withLock {
-      // A response already in flight cannot reset or extend a newer cooldown.
-      guard limits[space] === previous else { return }
+      let current = limits[space]
       if status == 429 {
+        // A concurrent success may have reset the delay while this request was in flight.
+        guard current == nil || current === previous else { return }
         let now = clock()
-        let delay = min((previous?.delay ?? 30) * 2, 3600)
+        let delay = min((current?.delay ?? 30) * 2, 3600)
         let wait = max(delay, Self.retryAfterSeconds(retryAfter, now: now))
         limits[space] = .init(until: now.addingTimeInterval(wait), delay: delay)
-      } else if !publicHello, (200..<300).contains(status) {
+      } else if !publicHello, (200..<300).contains(status), current === previous {
         limits[space] = nil
       }
     }

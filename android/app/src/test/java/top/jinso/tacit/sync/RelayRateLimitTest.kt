@@ -20,6 +20,26 @@ class RelayRateLimitTest {
         DeviceHttpReply(status, """{"messages":[]}""".toByteArray(), retryAfter)
     }
 
+    @Test fun inFlight429StillPausesAfterSuccessResetsTheExpiredCooldown() {
+        val space = first.space
+        rateLimit.afterResponse(space, null, 429, null)
+        elapsed += 60_000
+
+        val firstRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val secondRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val thirdRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val fourthRequest = checkNotNull(rateLimit.beforeRequest(space))
+        rateLimit.afterResponse(space, firstRequest, 200, null)
+        rateLimit.afterResponse(space, secondRequest, 429, null)
+
+        elapsed += 30_000
+        rateLimit.afterResponse(space, thirdRequest, 200, null)
+        rateLimit.afterResponse(space, fourthRequest, 429, "7200")
+        assertStatus(429) { rateLimit.beforeRequest(space) }
+        elapsed += 30_000
+        assertEquals(60_000L, checkNotNull(rateLimit.beforeRequest(space)).delay)
+    }
+
     @Test fun rateLimitMatchesSharedFixtures() {
         val fixtures = JSONArray(File("../../schema/fixtures/relay-backoff.json").readText())
         for (caseIndex in 0 until fixtures.length()) {
