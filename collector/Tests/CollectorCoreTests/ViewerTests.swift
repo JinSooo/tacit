@@ -82,17 +82,6 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
   #expect(cards[2].cardSummary == nil && cards[2].needsRegen == nil)
 }
 
-// 用户报告：12 点多简约时间线还停在 11:27，看不出后面有内容没整理。
-@Test func timelineCatchUpOnlyAsksForDraftsOncePerHalfHour() {
-  let cutoff = ViewerTime.parse("2026-11-20T11:54:00+09:00")!
-  let now = cutoff.addingTimeInterval(40 * 60)
-  #expect(TimelineCatchUp.shouldRequest(hasDrafts: true, cutoff: cutoff, lastRequest: nil, now: now))
-  #expect(!TimelineCatchUp.shouldRequest(hasDrafts: true, cutoff: cutoff, lastRequest: now.addingTimeInterval(-10 * 60), now: now))
-  #expect(!TimelineCatchUp.shouldRequest(hasDrafts: true, cutoff: cutoff, lastRequest: nil, now: cutoff.addingTimeInterval(20 * 60)))
-  #expect(!TimelineCatchUp.shouldRequest(hasDrafts: false, cutoff: cutoff, lastRequest: nil, now: now))
-  #expect(TimelineCatchUp.shouldRequest(hasDrafts: true, cutoff: nil, lastRequest: nil, now: now))
-}
-
 @Test func reviewActivityFollowsCaptureSwitchesEvenWithOldRecordsFromFrozenSources() throws {
   let rows = try ["mac.browser", "mac.shell", "mac.git", "mac.file", "mac.clipboard", "mac.wechat", "mac.audio",
                   "claude_code.session", "codex.session", "manual.note", "plugin.ext_text_file"].enumerated().map { index, source in

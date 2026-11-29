@@ -21,6 +21,19 @@ final class TimelineDaySelectionTests: XCTestCase {
     XCTAssertFalse(TimelineDaySelection(diary: draftOnly, isToday: false).hasContent)
   }
 
+  func testCatchUpRequiresAnUnpolishedDraftAndRespectsTheHalfHourInterval() throws {
+    let cutoff = Date(timeIntervalSince1970: 1_700_000_000)
+    let now = cutoff.addingTimeInterval(40 * 60)
+    let completed = TimelineDaySelection(diary: try fixture(review: [reviewed], drafts: [draft()]), isToday: true)
+    XCTAssertFalse(TimelineCatchUp.shouldRequest(selection: completed, cutoff: cutoff, lastRequest: nil, now: now))
+
+    let pending = TimelineDaySelection(diary: try fixture(review: [reviewed], drafts: [draft(), draft(id: "next")]), isToday: true)
+    XCTAssertTrue(TimelineCatchUp.shouldRequest(selection: pending, cutoff: cutoff, lastRequest: nil, now: now))
+    XCTAssertFalse(TimelineCatchUp.shouldRequest(selection: pending, cutoff: cutoff, lastRequest: now.addingTimeInterval(-600), now: now))
+    XCTAssertFalse(TimelineCatchUp.shouldRequest(selection: pending, cutoff: cutoff, lastRequest: nil, now: cutoff.addingTimeInterval(1200)))
+    XCTAssertTrue(TimelineCatchUp.shouldRequest(selection: pending, cutoff: nil, lastRequest: nil, now: now))
+  }
+
   func testMissingProvenanceRejectsWholeReviewAndDoesNotSuppressDraft() throws {
     var legacy = reviewed
     legacy["id"] = "legacy"

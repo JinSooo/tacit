@@ -398,7 +398,7 @@ private struct ReviewDayContent: View {
       return true
     }
     let now = Date()
-    guard TimelineCatchUp.shouldRequest(hasDrafts: !(review?.drafts ?? []).isEmpty, cutoff: cutoff,
+    guard TimelineCatchUp.shouldRequest(selection: selection, cutoff: cutoff,
                                         lastRequest: store.catchUpRequestedAt, now: now) else { return false }
     store.catchUpRequestedAt = now
     let date = TimelineDay.key(day)
