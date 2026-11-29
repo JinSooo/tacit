@@ -1,39 +1,24 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { join, sep } from "node:path";
+import { runtimeImports } from "./runtime-imports.ts";
 
-// The directories below ship as separate programs. Tools and integration tests
-// can exercise several of them together. Shared packages may not load a program.
-const repo = resolve(import.meta.dir, "..");
-const roots = ["hub/src", "web/src", "plugins", "packages", "relay/src"];
-const graph = new Map<string, string[]>();
-const boundaries: string[] = [];
-const parsers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) };
+const graph = runtimeImports();
 
 function owner(file: string) {
   const [area, name] = file.split(sep);
   return area === "plugins" || area === "packages" ? join(area, name!) : area;
 }
 
-for (const root of roots) {
-  for (const name of new Bun.Glob("**/*.{ts,tsx}").scanSync(join(repo, root))) {
-    if (/\.(?:test|spec)\.tsx?$/.test(name)) continue;
-    const file = join(root, name);
-    const parser = name.endsWith(".tsx") ? parsers.tsx : parsers.ts;
-    const dependencies = parser.scan(readFileSync(join(repo, file), "utf8")).imports
-      .filter(entry => entry.path.startsWith("."))
-      .map(entry => relative(repo, Bun.resolveSync(entry.path, dirname(join(repo, file)))));
-    graph.set(file, dependencies);
+test("runtime imports stay inside each application or point to shared packages", () => {
+  const violations: string[] = [];
+  for (const [file, dependencies] of graph) {
     for (const dependency of dependencies) {
       if (owner(dependency) !== owner(file) && !dependency.startsWith("packages" + sep)) {
-        boundaries.push(`${file} -> ${dependency}`);
+        violations.push(`${file} -> ${dependency}`);
       }
     }
   }
-}
-
-test("runtime imports stay inside each application or point to shared packages", () => {
-  expect(boundaries.sort()).toEqual([]);
+  expect(violations.sort()).toEqual([]);
 });
 
 test("runtime imports form an acyclic graph", () => {
