@@ -4,7 +4,7 @@ import { HubDB, openHistoryReadOnly } from "../src/db.ts";
 import { historyImport } from "../src/devices/history-import.ts";
 import { exportHistory, previewHistoryExport, runHistoryExport } from "../src/history-export.ts";
 import { distillRound } from "../src/distill/run.ts";
-import { localDateString } from "../src/distill/requests.ts";
+import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { fixture, setup } from "./helpers.ts";
