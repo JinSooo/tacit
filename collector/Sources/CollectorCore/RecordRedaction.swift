@@ -16,18 +16,59 @@ public enum RecordRedaction {
     ("HuggingFace", #"\bhf_[A-Za-z0-9]{30,}\b"#),
     ("JWT", #"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b"#),
   ]
-  private static func replace(_ input: String, pattern: String, transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
+  private static func replace(_ input: String, pattern: String, track: ((NSRange, String) -> Void)?,
+                              transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
     let re = try! NSRegularExpression(pattern: pattern)
     var output = input, count = 0
     let original = input as NSString
     for match in re.matches(in: input, range: NSRange(location: 0, length: original.length)).reversed() {
       if let replacement = transform(match, original), let range = Range(match.range, in: output) {
+        track?(match.range, replacement)
         output.replaceSubrange(range, with: replacement); count += 1
       }
     }
     return (output, count)
   }
-  public static func string(_ input: String) -> (text: String, count: Int) {
+  public static func string(_ input: String) -> (text: String, count: Int) { redact(input) }
+
+  public static func isPrivateKeyDelimiter(_ line: String) -> Bool {
+    line.contains("PRIVATE KEY-----") && (line.contains("-----BEGIN ") || line.contains("-----END "))
+  }
+
+  /// Keep track of the actual replacements so split records can count them and keep each marker whole.
+  static func screenBody(_ input: String) -> (text: String, replacements: [Range<String.Index>]) {
+    let attribute = NSAttributedString.Key("Redaction")
+    var marked: NSMutableAttributedString?
+    var serial = 0
+    let (text, _) = redact(input) { range, replacement in
+      if marked == nil { marked = NSMutableAttributedString(string: input) }
+      guard let marked else { return }
+      let piece = NSMutableAttributedString(string: replacement)
+      let ns = replacement as NSString
+      let start = ns.range(of: "[已脱敏:", options: .backwards)
+      if start.location != NSNotFound {
+        let tail = NSRange(location: NSMaxRange(start), length: ns.length - NSMaxRange(start))
+        let end = ns.range(of: "]", options: [], range: tail)
+        if end.location != NSNotFound {
+          serial += 1
+          piece.addAttribute(attribute, value: serial, range: NSRange(location: start.location, length: NSMaxRange(end) - start.location))
+        }
+      }
+      marked.replaceCharacters(in: range, with: piece)
+    }
+    var replacements: [Range<String.Index>] = []
+    if let marked {
+      marked.enumerateAttribute(attribute, in: NSRange(location: 0, length: marked.length)) { value, range, _ in
+        if value != nil, let span = Range(range, in: text) { replacements.append(span) }
+      }
+    }
+    return (text, replacements)
+  }
+
+  private static func redact(_ input: String, track: ((NSRange, String) -> Void)? = nil) -> (text: String, count: Int) {
+    func replace(_ input: String, pattern: String, transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
+      Self.replace(input, pattern: pattern, track: track, transform: transform)
+    }
     // ICU 不支持 JS 的无限长 lookbehind，匹配时捕获前缀并原样保留。
     var (text, count) = replace(input, pattern: #"(?i)(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"

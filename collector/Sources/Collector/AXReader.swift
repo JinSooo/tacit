@@ -73,8 +73,8 @@ final class AXReader {
     for p in w.pieces.sorted(by: { $0.path.lexicographicallyPrecedes($1.path) }) {
       for line in p.text.split(whereSeparator: \.isNewline) {
         let t = line.trimmingCharacters(in: .whitespaces)
-        if t.isEmpty || seen.contains(t) { continue }
-        seen.insert(t); lines.append(t); chars += t.count
+        guard !t.isEmpty, RecordRedaction.isPrivateKeyDelimiter(t) || seen.insert(t).inserted else { continue }
+        lines.append(t); chars += t.count
       }
     }
     for line in w.editable.values.joined() where seen.insert(line).inserted { chars += line.count }
