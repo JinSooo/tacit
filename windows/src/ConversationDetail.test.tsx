@@ -44,7 +44,9 @@ test("a conversation opens as its summary and cleaned-up transcript, with the st
   const { byText } = await import("./testing");
   await click(byText(view.container, "button", "Original text"));
   expect(view.container.querySelector(".raw-body")?.textContent).toContain("Me：Let’s review");
-  expect(view.container.querySelector(".raw-body")?.textContent).toContain("Others：I will bring");
+  expect(view.container.querySelector(".raw-body")?.textContent).toContain("Speaker：I will bring");
+  await click(byText(view.container, "button", "Copy"));
+  expect(await navigator.clipboard.readText()).toBe(stored);
   expect(requested).toEqual(["r1"]);
   await view.unmount();
 });

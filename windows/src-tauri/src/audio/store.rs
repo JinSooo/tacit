@@ -18,6 +18,7 @@ use crate::outbox::{default_cipher, OutboxCipher};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const KEY_FILE: &str = "audio-key.dpapi";
@@ -337,21 +338,75 @@ impl AudioStore {
         if retention_days > 365 || !deleting.iter().all(|id| logic::valid_id(id)) {
             return Err(AudioError::InvalidMetadata.into());
         }
-        let scan = self.conversations()?;
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(AudioError::InvalidPath.into()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(deleting.to_vec()),
+            Err(e) => return Err(e.into()),
+        }
+
+        // The directory names, not readable metadata, determine whether requested audio is present.
         let mut deleted = Vec::new();
-        for meta in scan.conversations.iter().filter(|m| m.status != AudioStatus::Open) {
-            if deleting.contains(&meta.id) || logic::should_delete(meta, now, retention_days, purge_before) {
-                let dir = self.directory(meta)?;
-                fs::remove_dir_all(&dir)?;
-                if let Some(parent) = dir.parent() {
-                    let _ = fs::remove_dir(parent); // only succeeds when the day directory is empty
+        let mut still_open = std::collections::HashSet::new();
+        let mut purge_error = None;
+        for day in fs::read_dir(&self.root)? {
+            let day = day?;
+            let kind = day.file_type()?;
+            if kind.is_symlink() {
+                return Err(AudioError::InvalidPath.into());
+            }
+            if !kind.is_dir() {
+                continue;
+            }
+            let mut removed = false;
+            for dir in fs::read_dir(day.path())? {
+                let dir = dir?;
+                let name = dir.file_name();
+                let requested = deleting.iter().find(|id| name == id.as_str());
+                if !dir.file_type()?.is_dir() {
+                    if requested.is_some() {
+                        return Err(AudioError::InvalidPath.into());
+                    }
+                    continue;
                 }
-                deleted.push(meta.id.clone());
+                let path = dir.path();
+                let id = match (requested, self.read_metadata(&path)) {
+                    (_, Ok(meta)) if meta.status == AudioStatus::Open => {
+                        still_open.insert(meta.id);
+                        continue;
+                    }
+                    (Some(_), Ok(meta)) => meta.id,
+                    (None, Ok(meta)) if logic::should_delete(&meta, now, retention_days, purge_before) => meta.id,
+                    (Some(_), Err(StoreError::Io(e))) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                    // The requested id identifies the directory even if metadata is missing or corrupt.
+                    (Some(id), Err(_)) => id.clone(),
+                    // A date-based purge still needs a readable end time before it can be acknowledged.
+                    (None, Err(e)) if purge_before.is_some() => {
+                        purge_error.get_or_insert(e);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if let Err(error) = fs::remove_dir_all(&path) {
+                    if error.kind() != ErrorKind::NotFound
+                        || !fs::symlink_metadata(&path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                    {
+                        return Err(error.into());
+                    }
+                }
+                deleted.push(id);
+                removed = true;
+            }
+            if removed {
+                let _ = fs::remove_dir(day.path()); // succeeds only when the day directory is empty
             }
         }
+        if let Some(error) = purge_error {
+            return Err(error);
+        }
+        deleted.retain(|id| !still_open.contains(id));
         for id in deleting {
-            let still_open = scan.conversations.iter().any(|m| &m.id == id && m.status == AudioStatus::Open);
-            if !still_open && !deleted.contains(id) {
+            if !still_open.contains(id) && !deleted.contains(id) {
                 deleted.push(id.clone());
             }
         }
@@ -515,6 +570,22 @@ mod tests {
         let day = store.directory(&m).unwrap().parent().unwrap().to_path_buf();
         assert_eq!(store.cleanup(NOW, 0, None, &[A.into()]).unwrap(), vec![A.to_string()]);
         assert!(!day.exists());
+    }
+
+    #[test]
+    fn review_delete_removes_a_conversation_with_corrupt_metadata() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let meta = closed_meta(A, NOW - 120.0, NOW - 60.0);
+        write_conversation(&store, &meta, &tone(1600));
+        let path = store.directory(&meta).unwrap();
+        fs::write(path.join("meta.json"), "corrupt").unwrap();
+        assert_eq!(store.conversations().unwrap().unreadable, 1);
+        assert!(store.cleanup(NOW, 0, Some(NOW), &[]).is_err(), "purge cannot verify the end time");
+        assert!(path.is_dir());
+
+        assert_eq!(store.cleanup(NOW, 0, Some(NOW), &[A.into()]).unwrap(), vec![A.to_string()]);
+        assert!(!path.exists(), "an acknowledged deletion must remove the audio");
     }
 
     #[test]

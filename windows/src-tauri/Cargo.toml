@@ -21,6 +21,7 @@ test-update-base = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+unicode-segmentation = "=1.13.3"
 aes-gcm = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }

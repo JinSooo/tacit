@@ -46,10 +46,10 @@ pub fn parse_reply(value: &Value) -> Option<SyncReply> {
 
 /// What to acknowledge after `cleanup` ran, or `None` when there was nothing to acknowledge.
 pub fn ack_body(device: &str, reply: &SyncReply, deleted: &[String]) -> Option<Value> {
-    if reply.purge_before.is_none() && reply.delete_conversations.is_empty() {
+    let acked: Vec<&String> = reply.delete_conversations.iter().filter(|id| deleted.contains(id)).collect();
+    if reply.purge_before.is_none() && acked.is_empty() {
         return None;
     }
-    let acked: Vec<&String> = reply.delete_conversations.iter().filter(|id| deleted.contains(id)).collect();
     let mut body = json!({ "device": device, "deleted": acked });
     if let Some((text, _)) = &reply.purge_before {
         body["purged_at"] = json!(text);
@@ -171,9 +171,11 @@ pub async fn run_once(ctx: &SyncContext, client: &reqwest::Client, port: u16) ->
         return true;
     }
 
-    // Nothing recorded on this machine: there is nothing to delete, but the requests can still be acknowledged.
     let deleted = match ctx.store() {
-        None => reply.delete_conversations.clone(),
+        None if std::fs::symlink_metadata(ctx.data_dir.join("audio"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => reply.delete_conversations.clone(),
+        // A missing key or an unreadable store is not evidence that the audio is gone.
+        None => return false,
         Some(store) => {
             let job = reply.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -350,6 +352,51 @@ mod tests {
         let seen = seen.lock().unwrap();
         let ack: Value = serde_json::from_str(&seen.last().unwrap().1).unwrap();
         assert_eq!((ack["device"].as_str(), &ack["deleted"]), (Some("win-test0001"), &json!([B])));
+    }
+
+    #[tokio::test]
+    async fn review_sync_defers_ack_until_the_audio_store_can_be_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("windows-device.json"), r#"{"device":"win-test0001"}"#).unwrap();
+        std::fs::write(dir.path().join("token"), "secret-token").unwrap();
+        let store = AudioStore::with_key(dir.path(), [3; 32]).unwrap();
+        conversation(&store, B, now() - 60.0);
+        let meta = store.conversations().unwrap().conversations.remove(0);
+        let path = store.directory(&meta).unwrap();
+        let key_path = dir.path().join(super::super::store::KEY_FILE);
+        std::fs::write(&key_path, b"invalid key").unwrap();
+        let (port, seen) = fake_hub(json!({
+            "retention_days": 7, "purge_before": iso(now()), "delete_conversations": [B],
+        })).await;
+        let (_tx, ready) = watch::channel(Some(port));
+        let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared: Arc::clone(&shared), wake: Arc::new(Notify::new()), transcribe: Arc::default() };
+        let client = reqwest::Client::new();
+
+        run_once(&ctx, &client, port).await;
+        assert!(path.is_dir());
+        assert_eq!(seen.lock().unwrap().len(), 1, "an inaccessible store cannot be acknowledged");
+
+        std::fs::remove_file(key_path).unwrap();
+        run_once(&ctx, &client, port).await;
+        assert!(path.is_dir());
+        assert_eq!(seen.lock().unwrap().len(), 2, "audio still exists without the key");
+
+        *shared.store.lock().unwrap() = Some(Arc::new(store));
+        assert!(run_once(&ctx, &client, port).await);
+        assert!(!path.exists());
+        let assert_ack = || {
+            let seen = seen.lock().unwrap();
+            let (request, body) = seen.last().unwrap();
+            assert!(request.starts_with("POST /v1/audio/sync/ack"));
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap()["deleted"], json!([B]));
+        };
+        assert_ack();
+
+        *shared.store.lock().unwrap() = None;
+        std::fs::remove_dir(dir.path().join("audio")).unwrap();
+        assert!(run_once(&ctx, &client, port).await);
+        assert_ack();
     }
 
     #[tokio::test]

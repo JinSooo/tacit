@@ -28,8 +28,9 @@ pub struct RecordContext {
 pub struct MediaItem {
     pub path: String,
     pub kind: String,
+    /// Absent for media without an expiry field, or explicitly null when audio is kept indefinitely.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires: Option<String>,
+    pub expires: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -252,6 +253,17 @@ pub fn clamp_title(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_media_without_an_expiry_still_omits_it() {
+        let expected = serde_json::json!({ "path": "manual/picture.png", "kind": "image" });
+        let mut with_null = expected.clone();
+        with_null["expires"] = serde_json::Value::Null;
+        for input in [expected.clone(), with_null] {
+            let item: MediaItem = serde_json::from_value(input).unwrap();
+            assert_eq!(serde_json::to_value(item).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn ulid_format_and_monotonic_order() {

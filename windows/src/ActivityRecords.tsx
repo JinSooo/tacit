@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon, CopyIcon } from "@phosphor-icons/react";
 import { api } from "./api";
+import { speakerDisplayName } from "./audioWords";
 import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ConversationBlocks, isConversation } from "./ConversationDetail";
@@ -37,10 +38,9 @@ export function recordDuration(record: RecordSummary) {
 function readingText(record: HistoryRecord, lang: Lang) {
   let body = record.body;
   if (lang === "en") {
-    body = body.replace(/^(\[\d{2}:\d{2}:\d{2}\]\s*)?我([：:])/gm, "$1Me$2")
-      .replace(/^\[我\]/gm, "[Me]")
-      .replace(/^(\[\d{2}:\d{2}:\d{2}\]\s*)?对方(?:\s*(\d+))?([：:])/gm,
-        (_match, at: string | undefined, n: string | undefined, colon: string) => `${at ?? ""}${n ? "Speaker " + n : "Others"}${colon}`);
+    body = body.replace(/^(\[\d{2}:\d{2}:\d{2}\]\s*)?(我|对方(?:\s*\d+)?|其他人)([：:])/gm,
+      (_match, at: string | undefined, label: string, colon: string) => `${at ?? ""}${speakerDisplayName(label, lang)}${colon}`)
+      .replace(/^\[我\]/gm, "[Me]");
   }
   return isSkeleton(record.source)
     ? body.split("\n").reduce((lines, sourceLine) => {
