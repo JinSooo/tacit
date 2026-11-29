@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
-import { parseScutilProxy, proxiedFetch, proxyFor, systemProxyEnv } from "../src/net/system-proxy.ts";
+import { parseScutilProxy, proxiedFetch, proxyFor, proxyRouteFor, systemProxyEnv } from "../src/net/system-proxy.ts";
 import { cliEnv } from "../src/llm/process.ts";
 
 const SYSTEM = parseScutilProxy(`<dictionary> {
@@ -174,4 +174,36 @@ test("short macOS IPv4 CIDR rules and unspecified local addresses bypass the pro
   for (const host of ["100.128.0.0", "198.20.0.0", "203.0.114.4", "12.0.0.0", "44.1.0.1", "192.0.1.2", "[::2]"]) {
     expect(proxyFor(`http://${host}`, env, system), host).toBe(env.HTTP_PROXY);
   }
+});
+
+test("the reported route identifies the selected proxy layer and bypass", () => {
+  const url = "https://external.example";
+  const shell = "http://shell.example:8080";
+  const captured = { TACIT_CLI_ENV: JSON.stringify({ HTTPS_PROXY: shell }) };
+  const env = { ...captured, https_proxy: "http://explicit.example:8080" };
+  expect(proxyRouteFor(url, env, SYSTEM)).toEqual({ kind: "env", proxy: env.https_proxy });
+  expect(proxyRouteFor(url, captured, SYSTEM)).toEqual({ kind: "login_shell", proxy: shell });
+  expect(proxyRouteFor(url, {}, SYSTEM)).toEqual({ kind: "system", proxy: SYSTEM.https! });
+  expect(proxyRouteFor("https://exact.example", env, SYSTEM)).toEqual({ kind: "direct" });
+});
+
+test("Bun keepalive false opens a fresh socket even when the selected HTTP proxy already has a pooled one", async () => {
+  const sourcePorts: number[] = [];
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req, server) {
+      sourcePorts.push(server.requestIP(req)!.port);
+      return new Response("relay");
+    },
+  });
+  try {
+    for (const keepalive of [undefined, undefined, false, false]) {
+      const response = await proxiedFetch("http://relay-probe.example.invalid/v1/hello",
+        { keepalive, signal: AbortSignal.timeout(1000) }, proxy.url.href);
+      expect(await response.text()).toBe("relay");
+    }
+    expect(sourcePorts[1]).toBe(sourcePorts[0]!);
+    expect(sourcePorts[2]).not.toBe(sourcePorts[1]!);
+    expect(sourcePorts[3]).not.toBe(sourcePorts[2]!);
+  } finally { await proxy.stop(true); }
 });

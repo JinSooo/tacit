@@ -157,10 +157,13 @@ function matches(host: string, port: string, rule: string): boolean {
   return new RegExp("^" + wildcard + "$").test(host);
 }
 
-export function proxyFor(url: string | URL, source = process.env, system = readSystemProxy()): string | undefined {
+export type ProxyRoute = { kind: "direct"; proxy?: undefined } |
+  { kind: "env" | "login_shell" | "system"; proxy: string };
+
+export function proxyRouteFor(url: string | URL, source = process.env, system = readSystemProxy()): ProxyRoute {
   const target = new URL(url);
   const secure = target.protocol === "https:" || target.protocol === "wss:";
-  if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return;
+  if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return { kind: "direct" };
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
   const port = target.port || (secure ? "443" : "80");
   const ipv6 = isIP(host) === 6 ? ipNumber(host, 6) : 0n;
@@ -170,11 +173,20 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
   const defaults = systemProxyEnv(system);
   const layers = [source, capturedCLIEnv(source), defaults];
   if (bypassList(...layers.flatMap(layer => aliases.no.map(key => layer[key])))
-    .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return;
+    .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return { kind: "direct" };
 
   // Bun 的 HTTP 和 WebSocket 代理只接受 HTTP(S) 地址。
-  return proxySetting(layers, [...aliases[secure ? "https" : "http"], ...aliases.all],
-    value => /^https?:\/\//i.test(value) && URL.canParse(value))?.[1];
+  const kinds = ["env", "login_shell", "system"] as const;
+  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
+  for (const [index, layer] of layers.entries()) {
+    const setting = proxySetting([layer], keys, value => /^https?:\/\//i.test(value) && URL.canParse(value));
+    if (setting) return { kind: kinds[index]!, proxy: setting[1] };
+  }
+  return { kind: "direct" };
+}
+
+export function proxyFor(url: string | URL, source = process.env, system = readSystemProxy()): string | undefined {
+  return proxyRouteFor(url, source, system).proxy;
 }
 
 export function proxiedFetch(input: string | URL | Request, init?: RequestInit,
