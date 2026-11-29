@@ -446,6 +446,26 @@ fn records_follow_windows_contract_and_redact_secrets() {
 }
 
 #[test]
+fn redacts_private_key_fragments_in_partial_visible_bubbles() {
+    let now = at(2026, 11, 10, 18, 0);
+    let mut builder = RecordBuilder::default();
+    let view = direct_view(
+        "合成联系人",
+        &[
+            "-----BEGIN EC PRIVATE KEY-----\nFakeFixtureOnlyFirstLine12345678",
+            "FakeFixtureOnlyLastLine98765432=\n-----END EC PRIVATE KEY-----",
+        ],
+        "17:00",
+    );
+    let records = builder.records(view, "win-fixture", &now);
+    assert_eq!(records.len(), 2);
+    for record in records {
+        assert_eq!(record.body, "[已脱敏:私钥]");
+        assert_eq!(record.redactions, Some(1));
+    }
+}
+
+#[test]
 fn locally_deduplicates_when_canonical_direct_chat_spelling_changes() {
     let now = at(2026, 11, 10, 18, 0);
     let mut builder = RecordBuilder::default();

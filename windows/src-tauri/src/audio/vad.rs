@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 pub const SAMPLE_RATE: f64 = 16_000.0;
 const WINDOW: usize = 512;
+const MIN_SPEECH_DURATION: f32 = 0.25;
+const MIN_SPEECH_SAMPLES: u64 = (MIN_SPEECH_DURATION as f64 * SAMPLE_RATE) as u64;
 
 /// A speech segment: samples at 16 kHz, `start`/`end` in wall-clock seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,7 +181,7 @@ impl SherpaVad {
                 model: model.as_ptr(),
                 threshold: 0.5,
                 min_silence_duration: 0.5,
-                min_speech_duration: 0.25,
+                min_speech_duration: MIN_SPEECH_DURATION,
                 window_size: WINDOW as i32,
                 max_speech_duration: 20.0,
             },
@@ -250,6 +252,7 @@ pub struct Pipeline<V: VoiceDetector> {
     pending: Vec<f32>,
     origin: Option<UnixSeconds>,
     processed_samples: u64,
+    buffer_head: u64,
     next_time: Option<UnixSeconds>,
     speech_active: bool,
     active_speech_start: Option<UnixSeconds>,
@@ -263,6 +266,7 @@ impl<V: VoiceDetector> Pipeline<V> {
             pending: Vec::new(),
             origin: None,
             processed_samples: 0,
+            buffer_head: 0,
             next_time: None,
             speech_active: false,
             active_speech_start: None,
@@ -274,7 +278,7 @@ impl<V: VoiceDetector> Pipeline<V> {
         self.speech_active
     }
 
-    /// Approximate wall-clock start of speech currently buffered inside the VAD (before it emits).
+    /// Wall-clock start of speech currently buffered inside the VAD (before it emits).
     pub fn active_speech_start(&self) -> Option<UnixSeconds> {
         self.active_speech_start
     }
@@ -301,6 +305,7 @@ impl<V: VoiceDetector> Pipeline<V> {
             self.vad.reset();
             self.origin = None;
             self.processed_samples = 0;
+            self.buffer_head = 0;
             self.active_speech_start = None;
             self.pending.clear();
         }
@@ -309,17 +314,21 @@ impl<V: VoiceDetector> Pipeline<V> {
         self.pending.extend_from_slice(samples);
         let mut offset = 0;
         while self.pending.len() - offset >= WINDOW {
-            let window_start = origin + self.processed_samples as f64 / SAMPLE_RATE;
             self.vad.accept(&self.pending[offset..offset + WINDOW]);
             offset += WINDOW;
             self.processed_samples += WINDOW as u64;
-            let before = out.len();
             self.drain(&mut out);
             let detected = self.vad.detected();
             if !detected {
                 self.active_speech_start = None;
-            } else if out.len() > before || self.active_speech_start.is_none() {
-                self.active_speech_start = Some(window_start);
+            } else if self.active_speech_start.is_none() {
+                // sherpa-onnx v2.0.1 sets start_ from the buffer tail *after* this window.
+                // Its lookback cannot reach before the last emitted segment or stream reset.
+                let start = self
+                    .processed_samples
+                    .saturating_sub(2 * WINDOW as u64 + MIN_SPEECH_SAMPLES)
+                    .max(self.buffer_head);
+                self.active_speech_start = Some(origin + start as f64 / SAMPLE_RATE);
             }
         }
         self.pending.drain(..offset);
@@ -351,7 +360,9 @@ impl<V: VoiceDetector> Pipeline<V> {
             return;
         };
         for (index, samples) in self.vad.take_segments() {
-            let start = origin + index.max(0) as f64 / SAMPLE_RATE;
+            let index = index.max(0) as u64;
+            self.buffer_head = self.buffer_head.max(index + samples.len() as u64);
+            let start = origin + index as f64 / SAMPLE_RATE;
             let end = start + samples.len() as f64 / SAMPLE_RATE;
             out.push(SpeechSegment { samples, start, end });
         }
@@ -363,6 +374,7 @@ impl<V: VoiceDetector> Pipeline<V> {
         self.pending.clear();
         self.origin = None;
         self.processed_samples = 0;
+        self.buffer_head = 0;
         self.next_time = None;
         self.speech_active = false;
         self.active_speech_start = None;
@@ -456,6 +468,37 @@ pub mod tests {
             t += chunk.len() as f64 / SAMPLE_RATE;
         }
         (out, t)
+    }
+
+    #[test]
+    fn active_speech_start_uses_sherpa_lookback_and_buffer_head() {
+        let mut p = Pipeline::new(FakeVad::new());
+        let origin = 100.0;
+        let window_seconds = 512.0 / SAMPLE_RATE;
+        let quiet = [0.001; WINDOW];
+        let speech = [0.3; WINDOW];
+
+        for i in 0..20 {
+            p.accept(&quiet, origin + i as f64 * window_seconds);
+        }
+        p.accept(&speech, origin + 20.0 * window_seconds);
+        // Tail = 21 windows, lookback = 2 windows + 4000 samples.
+        let expected = origin + 5728.0 / SAMPLE_RATE;
+        assert_eq!(p.active_speech_start(), Some(expected));
+
+        let mut completed = Vec::new();
+        for i in 21..36 {
+            completed.extend(p.accept(&quiet, origin + i as f64 * window_seconds));
+        }
+        assert_eq!(p.active_speech_start(), None);
+        let [previous] = completed.as_slice() else { panic!("expected one segment") };
+        p.accept(&speech, origin + 36.0 * window_seconds);
+        assert_eq!(p.active_speech_start(), Some(previous.end));
+
+        p.restart();
+        p.accept(&quiet, 200.0);
+        p.accept(&speech, 200.0 + window_seconds);
+        assert_eq!(p.active_speech_start(), Some(200.0));
     }
 
     #[test]
@@ -583,7 +626,16 @@ pub mod tests {
     fn feed_real(p: &mut Pipeline<SherpaVad>, audio: &[f32], mut t: f64) -> (Vec<SpeechSegment>, f64) {
         let mut out = Vec::new();
         for chunk in audio.chunks(1600) {
-            out.extend(p.accept(chunk, t));
+            let active_start = p.active_speech_start();
+            let segments = p.accept(chunk, t);
+            if let (Some(active_start), Some(segment)) = (active_start, segments.first()) {
+                assert!(
+                    (active_start - segment.start).abs() < 0.5 / SAMPLE_RATE,
+                    "active start {active_start} differs from emitted start {}",
+                    segment.start
+                );
+            }
+            out.extend(segments);
             t += chunk.len() as f64 / SAMPLE_RATE;
         }
         (out, t)
