@@ -30,7 +30,8 @@
     "now": "2026-11-24T00:00:00Z",
     "responses": [
       { "status": 429, "retryAfter": "86400", "pauseSeconds": 21600 },
-      { "status": 429, "retryAfter": "Tue, 24 Nov 2026 18:00:00 GMT", "pauseSeconds": 21600 }
+      { "status": 429, "retryAfter": "Tue, 24 Nov 2026 18:00:00 GMT", "pauseSeconds": 21600 },
+      { "status": 429, "retryAfter": "99999999999999999999", "pauseSeconds": 21600 }
     ]
   },
   {
@@ -42,7 +43,17 @@
       { "status": 429, "retryAfter": "", "pauseSeconds": 240 },
       { "status": 429, "retryAfter": "2026-11-25T00:00:00Z", "pauseSeconds": 480 },
       { "status": 429, "retryAfter": "Invalid Date", "pauseSeconds": 960 },
-      { "status": 429, "retryAfter": "Mon, 23 Nov 2026 23:00:00 GMT", "pauseSeconds": 1920 }
+      { "status": 429, "retryAfter": "Mon, 23 Nov 2026 23:00:00 GMT", "pauseSeconds": 1920 },
+      { "status": 429, "retryAfter": "+7200", "pauseSeconds": 3600 }
+    ]
+  },
+  {
+    "name": "only the fixed-width GMT HTTP date extends the delay",
+    "now": "2026-11-24T00:00:00Z",
+    "responses": [
+      { "status": 429, "retryAfter": "Tue, 24 Nov 2026 04:00:00 +0200", "pauseSeconds": 60 },
+      { "status": 429, "retryAfter": "24 Nov 2026 04:00:00 GMT", "pauseSeconds": 120 },
+      { "status": 429, "retryAfter": "Tue, 1 Dec 2026 04:00:00 GMT", "pauseSeconds": 240 }
     ]
   },
   {
