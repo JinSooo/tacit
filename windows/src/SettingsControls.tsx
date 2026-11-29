@@ -39,6 +39,21 @@ export function CopyButton({ value, lang, label }: { value: string; lang: Lang; 
     {state === "failed" && <span role="alert" className="attention">{failed}</span>}</>;
 }
 
+export type Run = (operation: () => Promise<void>) => Promise<void>;
+
+export function Actions({ lang, children }: { lang: Lang; children: (run: Run, busy: boolean) => ReactNode }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  async function run(operation: () => Promise<void>) {
+    setBusy(true);
+    setError(false);
+    try { await operation(); }
+    catch { setError(true); }
+    finally { setBusy(false); }
+  }
+  return <>{children(run, busy)}{error && <SettingsError lang={lang} />}</>;
+}
+
 export function SettingsError({ lang }: { lang: Lang }) {
   return <p className="settings-message attention" role="alert">{settingsWords(lang).failed}</p>;
 }

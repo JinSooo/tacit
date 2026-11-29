@@ -1,0 +1,80 @@
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import type { StatusSnapshot } from "./backendTypes";
+import { byText, click, installDom, removeDom, render, settle } from "./testing";
+
+const calls = { sources: [] as [string, boolean][], language: 0 };
+mock.module("./api", () => ({
+  native: false,
+  RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
+  api: {
+    source: async (source: string, enabled: boolean) => { calls.sources.push([source, enabled]); return snapshot(); },
+    openLanguageSettings: async () => { calls.language += 1; },
+  },
+}));
+const { Sources } = await import("./SettingsSources");
+
+type Overrides = { screen?: boolean; ocr?: boolean; language?: StatusSnapshot["screen"]["ocrLanguage"]; paused?: boolean };
+let overrides: Overrides = {};
+const snapshot = (): StatusSnapshot => ({
+  lang: "en", paused: overrides.paused ?? false, hub: { state: "running" },
+  settings: { agentSessions: true, browser: true, screen: overrides.screen ?? true, ocr: overrides.ocr ?? true, audio: true },
+  agentSessions: { running: false }, browser: { running: false },
+  screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: overrides.language ?? "chinese" },
+  audio: { state: "recording", today: 0, pending: 0, unreadable: 0 },
+});
+const mount = () => render(<Sources lang="en" snapshot={snapshot()} update={() => {}} />);
+const row = (container: HTMLElement, title: string) => [...container.querySelectorAll(".row")].find(item => item.textContent?.includes(title)) as HTMLElement;
+
+beforeAll(installDom);
+afterAll(removeDom);
+beforeEach(() => { calls.sources = []; calls.language = 0; overrides = {}; });
+
+test("Screen text sits under Active apps and windows, is on by default and switches off by itself", async () => {
+  const view = await mount();
+  const group = [...view.container.querySelectorAll("section")].find(item => item.textContent?.includes("Active apps and windows"))!;
+  const titles = [...group.querySelectorAll(".row .settings-source-link")].map(item => item.textContent);
+  expect(titles).toEqual(["Browser", "Active apps and windows", "Screen text"]);
+  const toggle = row(view.container, "Screen text").querySelector("[role=switch]")!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(row(view.container, "Screen text").textContent).toContain("Recording");
+  await click(toggle);
+  expect(calls.sources).toEqual([["ocr", false]]);
+  await view.unmount();
+});
+
+test("Screen text says what it needs: Active apps and windows first, or a Chinese language pack", async () => {
+  overrides = { screen: false };
+  let view = await mount();
+  expect(row(view.container, "Screen text").textContent).toContain("Turn on Active apps and windows first");
+  await view.unmount();
+
+  overrides = { ocr: false };
+  view = await mount();
+  expect(row(view.container, "Screen text").textContent).toContain("Off");
+  await view.unmount();
+
+  overrides = { language: "english" };
+  view = await mount();
+  expect(row(view.container, "Screen text").textContent).toContain("English only");
+  await click(byText(view.container, "button", "Screen text"));
+  await settle();
+  expect(view.container.textContent).toContain("Recognizes on-screen text locally and discards each screenshot after use.");
+  expect(view.container.textContent).toContain("To recognize Chinese, add Simplified Chinese in the system language settings.");
+  await click(byText(view.container, "button", "Open language settings"));
+  expect(calls.language).toBe(1);
+  await view.unmount();
+
+  overrides = { language: "none" };
+  view = await mount();
+  await click(byText(view.container, "button", "Screen text"));
+  expect(view.container.textContent).toContain("No text-recognition language is installed.");
+  await view.unmount();
+
+  // With Chinese available there is nothing to add: no hint and no button.
+  overrides = {};
+  view = await mount();
+  await click(byText(view.container, "button", "Screen text"));
+  expect(byText(view.container, "button", "Open language settings")).toBeUndefined();
+  expect(row(view.container, "Screen text").textContent).not.toContain("English only");
+  await view.unmount();
+});

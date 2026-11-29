@@ -269,10 +269,10 @@ function removeRecord(id: string) {
 let snapshot: StatusSnapshot = {
   lang, paused: false,
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
-  settings: { agentSessions: true, browser: true, screen: true, audio: true },
+  settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
-  screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0 },
+  screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0, ocrLanguage: scenario === "ocr-english" ? "english" : "chinese" },
   audio: {
     state: "recording", today: 2, pending: 1, micDevice: "Array Microphone", lastSavedAt: at(today, "10:40"), unreadable: 0,
     micIssue: scenario === "mic-blocked" ? "blocked" : scenario === "mic-silent" ? "silent" : null,
@@ -437,7 +437,7 @@ function sampleWav(id: string): string {
   return btoa(binary);
 }
 
-const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", audio: "audio" };
+const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", ocr: "ocr", audio: "audio" };
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
   switch (name) {
@@ -460,7 +460,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       const key = sourceKeys[args.source as Source];
       const time = new Date().toISOString();
       if (key === "screen") snapshot.screen.lastRunAt = time;
-      else if (key !== "audio") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
+      else if (key !== "audio" && key !== "ocr") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
       return structuredClone(snapshot);
     }
     case "settings_sync_all": return structuredClone(snapshot);
@@ -472,7 +472,8 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       devices: [{ id: "mic-array", name: "Array Microphone", bluetooth: false }, { id: "headset", name: "Headset (Hands-Free)", bluetooth: true }],
     };
     case "audio_set_microphone": microphone = String(args.setting); return undefined;
-    case "audio_open_microphone_settings": return undefined;
+    case "audio_open_microphone_settings":
+    case "screen_text_open_language_settings": return undefined;
     case "audio_voice_sample": return { mime: "audio/wav", data: sampleWav(String(args.id)) };
     case "audio_voice_resolved": return undefined;
     case "hub_request": return structuredClone(request(args));
