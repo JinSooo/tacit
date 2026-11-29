@@ -133,9 +133,9 @@ pub async fn run(ctx: SyncContext, mut shutdown: watch::Receiver<bool>) {
 async fn local_cleanup(ctx: &SyncContext) -> bool {
     let days = ctx.shared.retention_days.load(Ordering::SeqCst);
     let Some(store) = ctx.store() else { return false };
-    if ctx.transcribe.is_running() {
+    let Some(_cleanup_guard) = ctx.transcribe.try_acquire_cleanup(Some(&ctx.data_dir)) else {
         return false;
-    }
+    };
     if days <= 0 {
         return true; // unknown, or keep forever
     }
@@ -165,14 +165,16 @@ pub async fn run_once(ctx: &SyncContext, client: &reqwest::Client, port: u16) ->
     ctx.shared.retention_days.store(i64::from(reply.retention_days), Ordering::SeqCst);
     save_retention(&ctx.data_dir, reply.retention_days);
     ctx.transcribe.observe_sync(&raw);
-    // The transcription process is reading closed conversations: the deletion waits for the next round
-    // (the launcher wakes this task when the process exits), and nothing is acknowledged meanwhile.
-    if ctx.transcribe.is_running() {
+    // The transcription process is reading closed conversations: hold the cleanup guard across the
+    // disk cleanup so no worker can start meanwhile (and wait for the next round if one is running).
+    let store = ctx.store();
+    let lock_dir = store.as_ref().map(|_| ctx.data_dir.as_path());
+    let Some(_cleanup_guard) = ctx.transcribe.try_acquire_cleanup(lock_dir) else {
         return true;
-    }
+    };
 
     // Nothing recorded on this machine: there is nothing to delete, but the requests can still be acknowledged.
-    let deleted = match ctx.store() {
+    let deleted = match store {
         None => reply.delete_conversations.clone(),
         Some(store) => {
             let job = reply.clone();
@@ -389,5 +391,50 @@ mod tests {
         shared.retention_days.store(0, Ordering::SeqCst); // keep forever
         assert!(local_cleanup(&ctx).await);
         assert_eq!(store.conversations().unwrap().conversations.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cleanup_and_worker_are_mutually_exclusive_in_and_across_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("windows-device.json"), r#"{"device":"win-test0001"}"#).unwrap();
+        std::fs::write(dir.path().join("token"), "secret-token\n").unwrap();
+        let store = Arc::new(AudioStore::with_key(dir.path(), [3; 32]).unwrap());
+        conversation(&store, B, now() - 60.0);
+        let reply = json!({ "retention_days": 7, "purge_before": null, "delete_conversations": [B], "voiceprint": null, "sample_requests": [] });
+        let (port, seen) = fake_hub(reply).await;
+        let (_tx, ready) = watch::channel(Some(port));
+        let shared = Shared::new(true, Arc::new(Default::default()), "auto".into());
+        *shared.store.lock().unwrap() = Some(Arc::clone(&store));
+        let transcribe = Arc::new(TranscribeState::default());
+        let ctx = SyncContext { data_dir: dir.path().into(), ready_port: ready, shared, wake: Arc::new(Notify::new()), transcribe: Arc::clone(&transcribe) };
+        let client = reqwest::Client::new();
+
+        // 1) In-process: while cleanup holds the guard, the launcher's worker acquisition waits.
+        let cleanup_guard = transcribe.try_acquire_cleanup(Some(dir.path())).expect("cleanup acquires guard");
+        let t_clone = Arc::clone(&transcribe);
+        let worker_task = tokio::spawn(async move { t_clone.acquire_worker().await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!worker_task.is_finished(), "worker must wait while cleanup holds the guard");
+        drop(cleanup_guard);
+        let worker_guard = tokio::time::timeout(Duration::from_secs(1), worker_task).await.unwrap().unwrap();
+        assert!(transcribe.is_running());
+        assert!(transcribe.try_acquire_cleanup(Some(dir.path())).is_none(), "cleanup must not start while worker runs");
+        drop(worker_guard);
+        assert!(!transcribe.is_running());
+
+        // 2) Cross-process: while an external worker holds WorkerLock, cleanup waits and does not ack.
+        let external = crate::transcribe::launcher::WorkerLock::try_acquire(dir.path()).unwrap().expect("external lock");
+        assert!(run_once(&ctx, &client, port).await);
+        assert_eq!(store.conversations().unwrap().conversations.len(), 1, "not deleted while external worker holds lock");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no ack while external worker holds lock");
+        assert!(!local_cleanup(&ctx).await, "local cleanup also yields to external worker lock");
+        drop(external);
+
+        // Once the external worker releases its lock, cleanup deletes and acknowledges.
+        assert!(run_once(&ctx, &client, port).await);
+        assert!(store.conversations().unwrap().conversations.is_empty());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "first sync + second sync + ack");
+        assert!(seen[2].0.starts_with("POST /v1/audio/sync/ack"), "{:?}", seen[2]);
     }
 }
