@@ -3,9 +3,13 @@
 //! (they are the Mac collector's) and `capture.rs` for how reads are scheduled and applied.
 
 pub mod logic;
+pub mod models;
+pub mod rec_logic;
 
 #[cfg(windows)]
 pub mod ocr;
+#[cfg(windows)]
+pub mod rec_onnx;
 #[cfg(windows)]
 pub mod uia;
 #[cfg(windows)]

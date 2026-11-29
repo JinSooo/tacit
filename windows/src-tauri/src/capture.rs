@@ -7,6 +7,7 @@ use crate::record::Record;
 use crate::redaction::redact_record;
 #[cfg(any(windows, test))]
 use crate::screen_text::logic::keeps_text;
+use crate::screen_text::models::OcrModelDownloader;
 use crate::screen_text::ScreenTextStats;
 #[cfg(any(windows, test))]
 use crate::segmenter::{Observation, Segmenter};
@@ -30,6 +31,7 @@ pub struct CaptureShared {
     pub data_dir: PathBuf,
     pub on_records: UnboundedSender<Vec<Record>>,
     pub text_stats: ScreenTextStats,
+    pub ocr_models: Option<Arc<OcrModelDownloader>>,
     #[cfg(windows)]
     pub(crate) wechat_thread: std::sync::OnceLock<std::thread::Thread>,
 }
@@ -49,9 +51,15 @@ impl CaptureShared {
             data_dir,
             on_records,
             text_stats: ScreenTextStats::default(),
+            ocr_models: None,
             #[cfg(windows)]
             wechat_thread: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn with_ocr_models(mut self, downloader: Arc<OcrModelDownloader>) -> Self {
+        self.ocr_models = Some(downloader);
+        self
     }
 }
 

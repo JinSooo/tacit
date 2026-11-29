@@ -1,0 +1,347 @@
+//! Windows ONNX Runtime line recognizer for `PP-OCRv6_small_rec_onnx`.
+//!
+//! Uses `ort` with `load-dynamic` pointed at the same `onnxruntime.dll` bundled by sherpa-onnx
+//! (preloaded via `audio::vad::open_library` so dependencies resolve from the DLL's own directory
+//! and never from `System32`). Runs batch=1 per line with CPU memory arena disabled, memory
+//! pattern disabled, and 2 intra-op threads. The session loads lazily on first need and releases
+//! after 10 minutes without inference.
+
+use super::logic::ScreenRect;
+use super::models::{dict_path, model_path, models_ready_in_dir};
+use super::rec_logic::{
+    ctc_decode, parse_ctc_vocab, preprocess_line_bgra, LineRecCache, DEFAULT_CACHE_CAPACITY,
+    REC_HEIGHT,
+};
+use ort::session::Session;
+use ort::value::Tensor;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+pub const ONNXRUNTIME_DLL_NAME: &str = "onnxruntime.dll";
+pub const DEFAULT_IDLE_RELEASE: Duration = Duration::from_secs(600);
+
+/// Result of attempting to re-read a line with the ONNX recognition model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnnxLineResult {
+    /// Model ran (or hit cache) and returned valid cleaned text.
+    Recognized(String),
+    /// Model ran (or hit cache) and returned empty/blank/anomalous output: keep pass-1 text.
+    Anomalous,
+    /// Model files are missing or ORT runtime/session could not initialize: caller may fall back
+    /// to the installed Windows en-US recognizer.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameRereadStats {
+    pub inferred: usize,
+    pub cache_hits: usize,
+    pub infer_ms: u64,
+    pub session_loaded: bool,
+}
+
+struct OrtRuntime {
+    _preloaded: libloading::Library,
+    env: ort::environment::Environment,
+}
+
+static ORT_RUNTIME: OnceLock<Result<Arc<OrtRuntime>, String>> = OnceLock::new();
+
+/// Resolves `onnxruntime.dll` from `TACIT_SHERPA_DIR` or the executable's directory (matching
+/// `audio::vad::library_path`). Never falls back to `System32`.
+pub fn onnxruntime_dll_path() -> PathBuf {
+    let dir = std::env::var_os("TACIT_SHERPA_DIR")
+        .map(PathBuf::from)
+        .filter(|d| !d.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_default();
+    dir.join(ONNXRUNTIME_DLL_NAME)
+}
+
+fn init_ort_runtime() -> Result<Arc<OrtRuntime>, String> {
+    ORT_RUNTIME
+        .get_or_init(|| load_ort_runtime(&onnxruntime_dll_path()))
+        .clone()
+}
+
+fn load_ort_runtime(dll_path: &Path) -> Result<Arc<OrtRuntime>, String> {
+    let meta = std::fs::metadata(dll_path)
+        .map_err(|e| format!("onnxruntime.dll unavailable at {}: {e}", dll_path.display()))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(format!(
+            "onnxruntime.dll missing or placeholder at {}",
+            dll_path.display()
+        ));
+    }
+    let abs_path = std::path::absolute(dll_path).unwrap_or_else(|_| dll_path.to_path_buf());
+    // Preload with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS so side-by-
+    // side dependencies (onnxruntime_providers_shared.dll) load from this directory, never System32.
+    let preloaded = crate::audio::vad::open_library(&abs_path)?;
+    let env = ort::init_from(&abs_path)
+        .map_err(|e| format!("ort::init_from failed: {e}"))?
+        .with_name("tacit-ocr")
+        .build()
+        .map_err(|e| format!("ort environment build failed: {e}"))?;
+    Ok(Arc::new(OrtRuntime {
+        _preloaded: preloaded,
+        env,
+    }))
+}
+
+struct LoadedSession {
+    session: Session,
+    vocab: Vec<String>,
+    input_name: String,
+    last_used: Instant,
+}
+
+pub struct OnnxLineRecognizer {
+    model_dir: PathBuf,
+    idle_release: Duration,
+    session: Option<LoadedSession>,
+    cache: LineRecCache,
+    last_error_at: Option<Instant>,
+    frame_stats: FrameRereadStats,
+}
+
+impl OnnxLineRecognizer {
+    pub fn new(model_dir: PathBuf) -> Self {
+        Self::with_options(model_dir, DEFAULT_IDLE_RELEASE, DEFAULT_CACHE_CAPACITY)
+    }
+
+    pub fn with_options(model_dir: PathBuf, idle_release: Duration, cache_capacity: usize) -> Self {
+        Self {
+            model_dir,
+            idle_release,
+            session: None,
+            cache: LineRecCache::new(cache_capacity),
+            last_error_at: None,
+            frame_stats: FrameRereadStats::default(),
+        }
+    }
+
+    pub fn model_dir(&self) -> &Path {
+        &self.model_dir
+    }
+
+    pub fn models_present(&self) -> bool {
+        models_ready_in_dir(&self.model_dir)
+    }
+
+    pub fn is_session_loaded(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.release_if_idle();
+        self.frame_stats = FrameRereadStats {
+            inferred: 0,
+            cache_hits: 0,
+            infer_ms: 0,
+            session_loaded: self.session.is_some(),
+        };
+    }
+
+    pub fn finish_frame(&mut self) -> FrameRereadStats {
+        self.frame_stats.session_loaded = self.session.is_some();
+        self.frame_stats
+    }
+
+    /// Drops the ONNX session if it has not executed inference for at least `idle_release`
+    /// (default 10 minutes). Keeps the small bounded line cache so unchanged screens do not
+    /// immediately reload the session.
+    pub fn release_if_idle(&mut self) -> bool {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.last_used.elapsed() >= self.idle_release)
+        {
+            self.session = None;
+            if std::env::var_os("TACIT_SCREEN_TEXT_TRACE").is_some() {
+                eprintln!("[screen-text] onnx ocr session released after idle");
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Re-read a single cropped line (batch=1) from a top-down BGRA image.
+    pub fn recognize_line(
+        &mut self,
+        pass1_text: &str,
+        src_bgra: &[u8],
+        src_w: i32,
+        src_h: i32,
+        rect: ScreenRect,
+    ) -> OnnxLineResult {
+        if self.session.is_none() && !self.models_present() {
+            return OnnxLineResult::Unavailable;
+        }
+        self.release_if_idle();
+
+        let box_w = rect.2 - rect.0;
+        let box_h = rect.3 - rect.1;
+        if let Some(cached) = self.cache.get(pass1_text, box_w, box_h) {
+            self.frame_stats.cache_hits += 1;
+            return cached.map_or(OnnxLineResult::Anomalous, OnnxLineResult::Recognized);
+        }
+
+        if let Err(err) = self.ensure_session() {
+            if std::env::var_os("TACIT_SCREEN_TEXT_TRACE").is_some() {
+                eprintln!("[screen-text] onnx ocr unavailable: {err}");
+            }
+            return OnnxLineResult::Unavailable;
+        }
+
+        let Some((tensor_data, target_w, _resized_w)) =
+            preprocess_line_bgra(src_bgra, src_w, src_h, rect)
+        else {
+            return OnnxLineResult::Anomalous;
+        };
+
+        let started = Instant::now();
+        let decoded = {
+            let loaded = self.session.as_mut().expect("session just ensured");
+            let result = run_session_once(loaded, tensor_data, target_w);
+            loaded.last_used = Instant::now();
+            result
+        };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        self.frame_stats.inferred += 1;
+        self.frame_stats.infer_ms = self.frame_stats.infer_ms.saturating_add(elapsed_ms);
+
+        match decoded {
+            Ok(maybe_text) => {
+                self.cache
+                    .insert(pass1_text.to_string(), box_w, box_h, maybe_text.clone());
+                maybe_text.map_or(OnnxLineResult::Anomalous, OnnxLineResult::Recognized)
+            }
+            Err(err) => {
+                if std::env::var_os("TACIT_SCREEN_TEXT_TRACE").is_some() {
+                    eprintln!("[screen-text] onnx ocr inference error: {err}");
+                }
+                OnnxLineResult::Anomalous
+            }
+        }
+    }
+
+    /// Direct inference helper (bypassing the pass-1 cache), primarily for benchmarks and tests.
+    pub fn recognize_crop_uncached(
+        &mut self,
+        src_bgra: &[u8],
+        src_w: i32,
+        src_h: i32,
+        rect: ScreenRect,
+    ) -> Result<Option<String>, String> {
+        self.ensure_session()?;
+        let (tensor_data, target_w, _) = preprocess_line_bgra(src_bgra, src_w, src_h, rect)
+            .ok_or_else(|| "invalid crop bounds".to_string())?;
+        let loaded = self.session.as_mut().expect("session just ensured");
+        let out = run_session_once(loaded, tensor_data, target_w);
+        loaded.last_used = Instant::now();
+        out
+    }
+
+    fn ensure_session(&mut self) -> Result<(), String> {
+        if self.session.is_some() {
+            return Ok(());
+        }
+        // Throttle retries briefly if loading failed (e.g. broken model or missing DLL).
+        if self
+            .last_error_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+        {
+            return Err("in load failure backoff".to_string());
+        }
+        match self.load_session() {
+            Ok(loaded) => {
+                self.last_error_at = None;
+                self.session = Some(loaded);
+                Ok(())
+            }
+            Err(err) => {
+                self.last_error_at = Some(Instant::now());
+                Err(err)
+            }
+        }
+    }
+
+    fn load_session(&self) -> Result<LoadedSession, String> {
+        let m_path = model_path(&self.model_dir);
+        let d_path = dict_path(&self.model_dir);
+        if !m_path.is_file() || !d_path.is_file() {
+            return Err("ocr model files missing".to_string());
+        }
+        let yml = std::fs::read_to_string(&d_path)
+            .map_err(|e| format!("read {}: {e}", d_path.display()))?;
+        let vocab = parse_ctc_vocab(&yml)?;
+        let runtime = init_ort_runtime()?;
+
+        let started = Instant::now();
+        let session = Session::builder(&runtime.env)
+            .map_err(|e| format!("session builder: {e}"))?
+            .with_execution_providers([
+                ort::ep::CPU::default().with_arena_allocator(false).build()
+            ])
+            .map_err(|e| format!("cpu ep: {e}"))?
+            .with_memory_pattern(false)
+            .map_err(|e| format!("memory pattern: {e}"))?
+            .with_intra_threads(2)
+            .map_err(|e| format!("intra threads: {e}"))?
+            .with_inter_threads(1)
+            .map_err(|e| format!("inter threads: {e}"))?
+            .commit_from_file(&m_path)
+            .map_err(|e| format!("commit model {}: {e}", m_path.display()))?;
+
+        let input_name = session
+            .inputs()
+            .first()
+            .map(|o| o.name().to_string())
+            .unwrap_or_else(|| "x".to_string());
+
+        if std::env::var_os("TACIT_SCREEN_TEXT_TRACE").is_some() {
+            eprintln!(
+                "[screen-text] onnx ocr session loaded in {} ms (vocab={})",
+                started.elapsed().as_millis(),
+                vocab.len()
+            );
+        }
+
+        Ok(LoadedSession {
+            session,
+            vocab,
+            input_name,
+            last_used: Instant::now(),
+        })
+    }
+}
+
+fn run_session_once(
+    loaded: &mut LoadedSession,
+    tensor_data: Vec<f32>,
+    target_w: usize,
+) -> Result<Option<String>, String> {
+    let input = Tensor::from_array(([1usize, 3, REC_HEIGHT, target_w], tensor_data))
+        .map_err(|e| format!("create input tensor: {e}"))?;
+    let outputs = loaded
+        .session
+        .run(ort::inputs![loaded.input_name.as_str() => input])
+        .map_err(|e| format!("session run: {e}"))?;
+    if outputs.len() == 0 {
+        return Ok(None);
+    }
+    let (shape, data) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("extract output tensor: {e}"))?;
+    if shape.len() != 3 || shape[0] != 1 || shape[1] <= 0 || shape[2] <= 0 {
+        return Err(format!("unexpected output shape: {shape:?}"));
+    }
+    let steps = shape[1] as usize;
+    let classes = shape[2] as usize;
+    Ok(ctc_decode(data, steps, classes, &loaded.vocab))
+}

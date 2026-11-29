@@ -44,6 +44,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 [target.'cfg(windows)'.dependencies]
 # Current-user login autostart; see src/autostart.rs for why not tauri-plugin-autostart.
 auto-launch = "=0.6.0"
+# Reuses sherpa-onnx v2.0.1's bundled onnxruntime.dll (1.28.2, max C API 28) via load-dynamic.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-28"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Graphics_Gdi",
   "Win32_System_Diagnostics_ToolHelp",

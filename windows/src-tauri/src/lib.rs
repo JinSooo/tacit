@@ -72,6 +72,7 @@ pub struct AppState {
     pub settings: Arc<RwLock<CollectorSettings>>,
     pub settings_write_lock: Arc<AsyncMutex<()>>,
     pub capture_shared: Arc<CaptureShared>,
+    pub ocr_models: Arc<screen_text::models::OcrModelDownloader>,
     pub capture_handle: Mutex<Option<CaptureHandle>>,
     pub hub: Arc<HubSupervisor>,
     pub plugins: Arc<PluginRunner>,
@@ -271,6 +272,10 @@ async fn set_source_enabled(
         state.audio.set_enabled(updated.audio);
     }
     #[cfg(windows)]
+    if (updated.screen && updated.ocr) || updated.wechat {
+        state.ocr_models.ensure_background();
+    }
+    #[cfg(windows)]
     if source == "wechat" && enabled {
         if let Some(thread) = state.capture_shared.wechat_thread.get() {
             thread.unpark();
@@ -455,12 +460,24 @@ pub fn run() {
             let paused = Arc::new(AtomicBool::new(false));
             let quitting = Arc::new(AtomicBool::new(false));
             let (rec_tx, rec_rx) = mpsc::unbounded_channel();
-            let capture_shared = Arc::new(CaptureShared::new(
+            let ocr_models = Arc::new(screen_text::models::OcrModelDownloader::new(
                 paths.data_dir.clone(),
-                rec_tx,
-                settings.screen,
-                settings.ocr,
+                paths.bun_exe.clone(),
+                paths.hub_cli(),
             ));
+            #[cfg(windows)]
+            if (settings.screen && settings.ocr) || settings.wechat {
+                ocr_models.ensure_background();
+            }
+            let capture_shared = Arc::new(
+                CaptureShared::new(
+                    paths.data_dir.clone(),
+                    rec_tx,
+                    settings.screen,
+                    settings.ocr,
+                )
+                .with_ocr_models(Arc::clone(&ocr_models)),
+            );
 
             let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
@@ -520,6 +537,7 @@ pub fn run() {
                 settings: settings_lock,
                 settings_write_lock,
                 capture_shared,
+                ocr_models,
                 capture_handle: Mutex::new(Some(capture_handle)),
                 hub,
                 plugins,

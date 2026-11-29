@@ -32,7 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const UIA_HARD_TIMEOUT: Duration = Duration::from_millis(1000);
 const OCR_INIT_TIMEOUT: Duration = Duration::from_millis(3000);
 const PRINT_WINDOW_TIMEOUT: Duration = Duration::from_millis(1200);
-const OCR_RECOGNIZE_TIMEOUT: Duration = Duration::from_millis(5000);
+const OCR_RECOGNIZE_TIMEOUT: Duration = Duration::from_millis(10_000);
+const EXECUTOR_IDLE_POLL: Duration = Duration::from_secs(30);
 const HUNG_WINDOW_COOLDOWN: Duration = Duration::from_secs(60);
 const MAX_ABANDONED_EXECUTORS: usize = 4;
 
@@ -303,7 +304,11 @@ enum ExecReply {
     Recognize(Option<OcrOutcome>),
 }
 
-fn spawn_os_executor(rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>, guard: AbandonedGuard) {
+fn spawn_os_executor(
+    data_dir: std::path::PathBuf,
+    rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>,
+    guard: AbandonedGuard,
+) {
     let _ = std::thread::Builder::new()
         .name("tacit-screen-exec".to_string())
         .spawn(move || {
@@ -316,9 +321,22 @@ fn spawn_os_executor(rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>, guard: Aba
             let mut ocr: Option<OcrReader> = None;
             let mut ocr_looked: Option<Instant> = None;
 
-            while let Ok((job, reply)) = rx.recv() {
+            loop {
+                let (job, reply) = match rx.recv_timeout(EXECUTOR_IDLE_POLL) {
+                    Ok(item) => item,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(reader) = ocr.as_ref() {
+                            reader.release_if_idle();
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 let out = match job {
                     ExecJob::Uia { hwnd, app } => {
+                        if let Some(reader) = ocr.as_ref() {
+                            reader.release_if_idle();
+                        }
                         let blocked = |title: &str| policy::should_skip(&app, title, &[]);
                         ExecReply::Uia(uia.as_ref().map(|reader| reader.read(hwnd, &blocked)))
                     }
@@ -328,7 +346,7 @@ fn spawn_os_executor(rx: mpsc::Receiver<JobItem<ExecJob, ExecReply>>, guard: Aba
                             && ocr_looked.is_none_or(|t| t.elapsed().as_secs() > 300);
                         if stale || missing_and_due {
                             ocr_looked = Some(Instant::now());
-                            if let Some(reader) = OcrReader::new() {
+                            if let Some(reader) = OcrReader::with_data_dir(data_dir.clone()) {
                                 ocr = Some(reader);
                             }
                         }
@@ -398,8 +416,11 @@ fn run(
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
     let stats: &ScreenTextStats = &shared.text_stats;
-    let mut executor =
-        ReplaceableExecutor::new(MAX_ABANDONED_EXECUTORS, Arc::new(spawn_os_executor));
+    let exec_data_dir = shared.data_dir.clone();
+    let mut executor = ReplaceableExecutor::new(
+        MAX_ABANDONED_EXECUTORS,
+        Arc::new(move |rx, guard| spawn_os_executor(exec_data_dir.clone(), rx, guard)),
+    );
     let mut hung_until: HashMap<isize, Instant> = HashMap::new();
 
     while let Some(request) = mailbox.take() {
@@ -494,6 +515,9 @@ fn run(
         if !wanted {
             continue;
         }
+        if let Some(downloader) = shared.ocr_models.as_ref() {
+            downloader.ensure_background();
+        }
 
         let max_side = match executor.call(ExecJob::EnsureOcr, OCR_INIT_TIMEOUT) {
             Ok(ExecReply::OcrMaxSide(Some(max_side))) => max_side,
@@ -551,12 +575,17 @@ fn run(
             Ok(ExecReply::Recognize(Some(outcome))) => {
                 stats.record_ocr(outcome.ms);
                 trace(&format!(
-                    "ocr {} ms, {}x{} via {:?}, {} lines ({})",
+                    "ocr {} ms, {}x{} via {:?}, {} lines, reread={} (infer={}, cache={}, onnx_ms={}, session={}) ({})",
                     outcome.ms,
                     outcome.width,
                     outcome.height,
                     outcome.backend,
                     outcome.lines.len(),
+                    outcome.reread.inferred + outcome.reread.cache_hits,
+                    outcome.reread.inferred,
+                    outcome.reread.cache_hits,
+                    outcome.reread.infer_ms,
+                    if outcome.reread.session_loaded { "loaded" } else { "idle" },
                     request.app
                 ));
                 if !recording(&shared, &active)
