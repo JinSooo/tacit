@@ -266,12 +266,12 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
     await f.relay.kick(true);
     expect(f.logs("relay.probe")).toHaveLength(1);
     f.advance(300_000);
-    process.env.no_proxy = "relay.example.invalid";
     f.fetcher.mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "ECONNRESET" }));
     f.fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    f.fetcher.mockResolvedValueOnce(new Response());
     await f.relay.kick(true);
     expect(f.logs("relay.probe").at(-1)).toEqual({
-      location: "relay.probe", route: "direct", route_changed: true, fresh_ok: false, fresh_code: "HTTP_503",
+      location: "relay.probe", route: "env", route_changed: false, fresh_ok: false, fresh_code: "HTTP_503", direct_ok: true,
     });
     expect(f.logs("relay.probe")).toHaveLength(2);
 
@@ -283,6 +283,37 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
     f.advance(600_000);
     await f.relay.kick(true);
     expect(f.logs("relay.probe")).toHaveLength(2);
+  } finally {
+    for (const [index, key] of keys.entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+    await f.cleanup();
+  }
+});
+
+test("recovery clears route changes before the next outage", async () => {
+  const f = fixture();
+  const keys = ["https_proxy", "no_proxy", "NO_PROXY"] as const;
+  const saved = keys.map(key => process.env[key]);
+  try {
+    process.env.https_proxy = "http://private.example.invalid:8080";
+    process.env.no_proxy = "relay.example.invalid";
+    delete process.env.NO_PROXY;
+    await f.relay.kick();
+    delete process.env.no_proxy;
+    f.advance(30_000);
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await f.relay.kick();
+    expect(f.logs("relay.recovered")).toHaveLength(1);
+
+    f.advance(60_000);
+    await f.relay.kick();
+    f.advance(600_000);
+    await f.relay.kick();
+    expect(f.logs("relay.probe")).toEqual([
+      expect.objectContaining({ route: "env", route_changed: false }),
+    ]);
   } finally {
     for (const [index, key] of keys.entries()) {
       if (saved[index] === undefined) delete process.env[key];
