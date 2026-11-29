@@ -12,6 +12,16 @@ public struct OCRLine: Equatable, Sendable {
     self.text = text; self.minX = minX; self.maxX = maxX; self.y = y; self.height = height
   }
   public var midX: Double { (minX + maxX) / 2 }
+
+  public static func redactingPrivateKeys(in lines: [OCRLine]) -> [OCRLine] {
+    // Keep one field per box so a marker in a tiny box can't suppress text in another bubble.
+    let sanitized = RecordRedaction.screenRead(lines.map { [$0.text] })
+    return zip(lines, sanitized).map { line, rows in
+      var clean = line
+      clean.text = rows.joined(separator: "\n")
+      return clean
+    }
+  }
 }
 
 public struct WeChatMessage: Equatable, Sendable {
@@ -90,7 +100,8 @@ public enum WeChatLayout {
   /// 把一屏聊天拆成消息。认不出聊天区标题时返回 nil（不是聊天界面，例如通讯录、朋友圈）。
   /// 第一个时间分隔之上的消息不返回：它们的时间看不到，算不出稳定的指纹，等往上翻到能看见分隔时再记。
   /// 一屏里没有任何时间分隔时全部返回，时间留空。
-  public static func parse(_ lines: [OCRLine], width: Double, height: Double) -> WeChatView? {
+  public static func parse(_ frame: [OCRLine], width: Double, height: Double) -> WeChatView? {
+    let lines = OCRLine.redactingPrivateKeys(in: frame)
     guard let title = title(lines, width: width) else { return nil }
     let left = title.minX
     var chat = title.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,7 +142,11 @@ public enum WeChatLayout {
     var shown: String?, sawTime = false, nickname: String?
     var current: (msg: WeChatMessage, lastY: Double, column: Kind)?
     func flush() {
-      if let c = current { messages.append(c.msg) }
+      if var message = current?.msg {
+        let rows = message.text.components(separatedBy: "\n")
+        message.text = RecordRedaction.collapsePrivateKeyMarkerLines(rows).joined(separator: "\n")
+        messages.append(message)
+      }
       current = nil
     }
     for i in body.indices {

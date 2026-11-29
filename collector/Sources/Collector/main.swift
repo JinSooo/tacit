@@ -604,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if ocrOn, keepText, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
         ocrSchedule.started(key, now: now)
         ocr.recognizeLines(pid: pid, frame: snap?.frame) { [self] found, size, ms in
-          let lines = found.filter { line in
+          let lines = OCRLine.redactingPrivateKeys(in: found).filter { line in
             !ScreenTextPolicy.isEditableOCRPoint(CGPoint(x: line.midX, y: line.y + line.height / 2),
                                                  window: size, frame: snap?.frame, editableFrames: snap?.editableFrames ?? [])
           }.map(\.text)

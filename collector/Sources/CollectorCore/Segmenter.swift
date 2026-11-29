@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 /// 一次对前台窗口的观察。
 public struct Observation {
@@ -25,7 +24,7 @@ public struct Observation {
 
 /// 把连续的观察合并成活动片段（mac.screen 时段记录）。
 /// 规则：换应用/窗口/URL、空闲超过 idleLimit、时长达到 maxSpan、缓冲正文超过 maxBody 的 4 倍时结束当前段。
-/// 段结束时先脱敏，再按 maxBody 切成记录。
+/// 每次读取先遮私钥。段结束时再整段脱敏，按 maxBody 切成记录。
 /// 切走后先把原段留住：切去的窗口不足 minSpan 就回来，算原段继续（插段本来就不写）；切去的窗口满 minSpan 才写出原段。
 /// 否则短暂瞄一眼别的窗口会把同一个窗口拆成两条记录（2026-11-17 一天 105 对，2026-11-18 决定）。
 public final class Segmenter {
@@ -36,37 +35,6 @@ public final class Segmenter {
     /// 快速切换时短于这个时长的前窗不写入。手动结束时仍可保留有内容的短段。
     public var minSpan: TimeInterval = 15
     public init() {}
-  }
-
-  fileprivate struct ScreenRead {
-    let lines: [String]
-    let editable: [[Int]: [String]]
-    let privateLines: Set<SHA256.Digest>
-
-    init(lines: [String], editable: [[Int]: [String]]) {
-      func needsScan(_ rows: [String]) -> Bool {
-        rows.contains { $0.contains("PRIVATE KEY-----") || $0.contains("\n") }
-      }
-      guard needsScan(lines) || editable.values.contains(where: needsScan) else {
-        self.lines = lines
-        self.editable = editable
-        self.privateLines = []
-        return
-      }
-      let positions = editable.keys.sorted { $0.lexicographicallyPrecedes($1) }
-      let fields = [lines] + positions.map { editable[$0]! }
-      let flattened = fields.map { $0.flatMap { $0.components(separatedBy: "\n") } }
-      let (safeRows, privateLines) = RecordRedaction.screenRead(flattened.flatMap { $0 })
-      var remaining = safeRows[...]
-      let sanitized = flattened.map { rows in
-        let field = remaining.prefix(rows.count).filter { !$0.isEmpty }
-        remaining.removeFirst(rows.count)
-        return field
-      }
-      self.lines = sanitized[0]
-      self.editable = Dictionary(uniqueKeysWithValues: zip(positions, sanitized.dropFirst()))
-      self.privateLines = privateLines
-    }
   }
 
   struct Current {
@@ -80,7 +48,6 @@ public final class Segmenter {
     var url: String?
     var lines: [String] = []
     var seen = Set<String>()
-    var privateLines = Set<SHA256.Digest>()
     var editable: [[Int]: [String]] = [:]
     var bufferedChars = 0
     var methods: Set<String> = []
@@ -89,37 +56,18 @@ public final class Segmenter {
       lines.reduce(0) { $0 + $1.unicodeScalars.count + 1 }
     }
 
-    mutating func hidePrivateLines(_ digests: Set<SHA256.Digest>) {
-      let new = digests.subtracting(privateLines)
-      guard !new.isEmpty else { return }
-      privateLines.formUnion(new)
-      // A footer can identify a line that an earlier read saw by itself.
-      func hides(_ line: String) -> Bool {
-        RecordRedaction.screenPrivateLineDigest(line).map(new.contains) ?? false
-      }
-      lines.removeAll(where: hides)
-      seen = Set(lines)
-      editable = editable.mapValues { $0.filter { !hides($0) } }.filter { !$0.value.isEmpty }
-      bufferedChars = Self.size(lines) + editable.values.reduce(0) { $0 + Self.size($1) }
-    }
-
-    fileprivate mutating func append(_ read: ScreenRead, method: String) {
-      hidePrivateLines(read.privateLines)
-      let hidden = privateLines
-      func keeps(_ line: String) -> Bool {
-        guard !hidden.isEmpty, let digest = RecordRedaction.screenPrivateLineDigest(line) else { return true }
-        return !hidden.contains(digest)
-      }
-      for line in read.lines where keeps(line) && seen.insert(line).inserted {
+    mutating func append(lines newLines: [String], editable drafts: [[Int]: [String]], method: String) {
+      let fields = Array(drafts)
+      let sanitized = RecordRedaction.screenRead([newLines] + fields.map(\.value))
+      for line in sanitized[0] where seen.insert(line).inserted {
         lines.append(line)
         bufferedChars += line.unicodeScalars.count + 1
         methods.insert(method)
       }
-      for (position, rows) in read.editable {
-        if let previous = editable.removeValue(forKey: position) { bufferedChars -= Self.size(previous) }
-        let latest = rows.filter(keeps)
+      for (field, latest) in zip(fields, sanitized.dropFirst()) {
+        if let previous = editable.removeValue(forKey: field.key) { bufferedChars -= Self.size(previous) }
         if !latest.isEmpty {
-          editable[position] = latest
+          editable[field.key] = latest
           bufferedChars += Self.size(latest)
         }
       }
@@ -146,9 +94,6 @@ public final class Segmenter {
       o.lines = []
       o.editable = [:]
     }
-    let read = ScreenRead(lines: o.lines, editable: o.editable)
-    if current?.key == o.key { current?.hidePrivateLines(read.privateLines) }
-    if held?.key == o.key { held?.hidePrivateLines(read.privateLines) }
     var out: [Record] = []
     if let h = held {
       let detour = current.map { ($0.key == o.key ? o.time : $0.last).timeIntervalSince($0.start) } ?? 0
@@ -167,7 +112,7 @@ public final class Segmenter {
     }
     if current == nil { current = begin(o) }
     current!.last = o.time
-    out += append(read, method: o.method)
+    out += append(lines: o.lines, editable: o.editable, method: o.method)
     return out
   }
 
@@ -175,7 +120,7 @@ public final class Segmenter {
   public func appendIfCurrent(key: String, segmentID: UUID, lines: [String], method: String) -> [Record] {
     guard let c = current, c.key == key, c.id == segmentID,
           ScreenTextPolicy.keepsText(bundleID: c.bundleID) else { return [] }
-    return append(ScreenRead(lines: lines, editable: [:]), method: method)
+    return append(lines: lines, editable: [:], method: method)
   }
 
   /// 空闲、锁屏、暂停、退出时调用。
@@ -190,11 +135,11 @@ public final class Segmenter {
             window: o.window, url: o.url)
   }
 
-  private func append(_ read: ScreenRead, method: String) -> [Record] {
-    current?.append(read, method: method)
-    // 正文末尾没有换行。正文和私钥正文的指纹均有缓冲上限。
+  private func append(lines: [String], editable: [[Int]: [String]], method: String) -> [Record] {
+    current?.append(lines: lines, editable: editable, method: method)
+    // 正文末尾没有换行。
     let cap = min(max(1, config.maxBody), Int.max / 4) * 4
-    guard let c = current, c.bufferedChars - 1 > cap || c.privateLines.count > cap / SHA256.Digest.byteCount else { return [] }
+    guard let c = current, c.bufferedChars - 1 > cap else { return [] }
     current = Current(key: c.key, start: c.last, last: c.last, bundleID: c.bundleID,
                       appName: c.appName, window: c.window, url: c.url)
     return emit(c)

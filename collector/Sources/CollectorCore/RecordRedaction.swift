@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 /// 与 hub/src/redact.ts 的入库规则一致；加密待发送文件也只保存脱敏后的文字。
 /// schema/fixtures/redaction.json 保存共用的兼容性样例。
@@ -30,92 +29,46 @@ public enum RecordRedaction {
     return (output, count)
   }
   private static let privateKeyBoundary = try! NSRegularExpression(
-    pattern: #"-----(BEGIN|END) ((?:[A-Z0-9]+ )*PRIVATE KEY)-----"#
+    pattern: #"-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----"#
   )
   private static let privateKeyBodyLine = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9+/=]{16,}\z"#)
+  private static let privateKeyInline = try! NSRegularExpression(
+    pattern: privateKeyBoundary.pattern + #"|(?<!\S)[A-Za-z0-9+/=]{16,}(?!\S)"#
+  )
   private static let privateKeyMarker = "[已脱敏:私钥]"
-
   private static let redactionMarker = try! NSRegularExpression(pattern: #"\[已脱敏:[^\]\r\n]+\]"#)
 
-  static func screenPrivateLineDigest(_ line: String) -> SHA256.Digest? {
-    let bytes = line.utf8
-    guard bytes.count >= 16, bytes.allSatisfy({ byte in
-      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) ||
-        byte == 43 || byte == 47 || byte == 61  // + / =
-    }) else { return nil }
-    return SHA256.hash(data: Data(bytes))
+  /// One AX or OCR read. Field order doesn't matter, and fields keep their own rows.
+  static func screenRead(_ fields: [[String]]) -> [[String]] {
+    func hasBoundary(_ line: String) -> Bool {
+      line.contains("PRIVATE KEY-----") &&
+        privateKeyBoundary.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+    }
+    guard fields.contains(where: { $0.contains(where: hasBoundary) }) else { return fields }
+    return fields.map { rows in
+      let clean = rows.flatMap { $0.components(separatedBy: "\n") }.map { line in
+        let range = NSRange(line.startIndex..., in: line)
+        if privateKeyBodyLine.firstMatch(in: line, range: range) != nil { return privateKeyMarker }
+        guard hasBoundary(line) else { return line }
+        return privateKeyInline.stringByReplacingMatches(in: line, range: range, withTemplate: privateKeyMarker)
+      }
+      return collapsePrivateKeyMarkerLines(clean)
+    }
   }
 
-  /// Scan only this read. An orphan footer stops before any later PEM boundary on its line.
-  private static func screenPrivateKeyEdits(_ input: String) -> [(range: NSRange, markerAt: Int)] {
-    let source = input as NSString
-    let markers = privateKeyBoundary.matches(in: input, range: NSRange(location: 0, length: source.length))
-    var edits: [(NSRange, Int)] = []
-    var openings: [(kind: String, offset: Int)] = []
-    var cursor = 0
-
-    func line(at offset: Int) -> (start: Int, end: Int) {
-      var start = 0, end = 0
-      source.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: offset, length: 0))
-      return (max(cursor, start), end)
+  static func collapsePrivateKeyMarkerLines(_ rows: [String]) -> [String] {
+    var collapsed: [String] = []
+    for row in rows {
+      let onlyMarkers = row.contains(privateKeyMarker) &&
+        row.replacingOccurrences(of: privateKeyMarker, with: "").allSatisfy(\.isWhitespace)
+      if !onlyMarkers { collapsed.append(row) }
+      else if collapsed.last != privateKeyMarker { collapsed.append(privateKeyMarker) }
     }
-
-    for (index, marker) in markers.enumerated() {
-      let offset = marker.range.location
-      let kind = source.substring(with: marker.range(at: 2))
-      if source.substring(with: marker.range(at: 1)) == "BEGIN" {
-        openings.append((kind, offset))
-        continue
-      }
-
-      let markerEnd = NSMaxRange(marker.range)
-      if let opening = openings.last {
-        guard opening.kind == kind else { continue }
-        openings.removeLast()
-        guard openings.isEmpty else { continue }
-        edits.append((NSRange(location: opening.offset, length: markerEnd - opening.offset), opening.offset))
-        cursor = markerEnd
-      } else {
-        let next = index + 1 < markers.count ? markers[index + 1].range.location : source.length
-        let end = min(line(at: markerEnd - 1).end, next)
-        var start = line(at: offset).start
-        while start > cursor {
-          let previous = line(at: start - 1)
-          let body = NSRange(location: previous.start, length: previous.end - previous.start)
-          guard privateKeyBodyLine.firstMatch(in: input, range: body) != nil else { break }
-          start = previous.start
-        }
-        edits.append((NSRange(location: start, length: end - start), offset))
-        cursor = end
-      }
-    }
-    if let opening = openings.first {
-      edits.append((NSRange(location: opening.offset, length: source.length - opening.offset), opening.offset))
-    }
-    return edits
+    return collapsed
   }
 
-  /// Preserve row positions so regular text and editable fields can keep their own merge behavior.
-  static func screenRead(_ rows: [String]) -> (rows: [String], privateLines: Set<SHA256.Digest>) {
-    guard rows.contains(where: { $0.contains("PRIVATE KEY-----") }) else { return (rows, []) }
-    let input = rows.joined(separator: "\n")
-    let edits = screenPrivateKeyEdits(input)
-    guard !edits.isEmpty else { return (rows, []) }
-    let source = input as NSString
-    let buffer = NSMutableString(string: input)
-    var privateLines = Set<SHA256.Digest>()
-    for (range, markerAt) in edits.reversed() {
-      let covered = source.substring(with: range)
-      for line in covered.components(separatedBy: "\n") {
-        if let digest = screenPrivateLineDigest(line) { privateLines.insert(digest) }
-      }
-      let before = source.substring(with: NSRange(location: range.location, length: markerAt - range.location))
-      let after = source.substring(with: NSRange(location: markerAt, length: NSMaxRange(range) - markerAt))
-      let prefix = String(repeating: "\n", count: before.utf8.filter { $0 == 10 }.count)
-      let suffix = String(repeating: "\n", count: after.utf8.filter { $0 == 10 }.count)
-      buffer.replaceCharacters(in: range, with: prefix + privateKeyMarker + suffix)
-    }
-    return ((buffer as String).components(separatedBy: "\n"), privateLines)
+  public static func screenMarkerCount(_ text: String) -> Int {
+    redactionMarker.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
   }
 
   /// Count the markers in the final text and keep them whole when splitting records.
