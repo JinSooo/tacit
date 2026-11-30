@@ -298,7 +298,8 @@ public extension L10n {
     public static var awaitingRetrieval: String { L10n.text(zh: "待取", en: "Awaiting retrieval") }
     public static var loadingRelaySettings: String { L10n.text(zh: "正在读取信箱设置…", en: "Loading relay mailbox settings…") }
     public static var relayTestPassed: String { L10n.text(zh: "连接测试通过。", en: "Connection test passed.") }
-    public static var relayNote: String { L10n.text(zh: "信箱只经手加密内容，能看到传输的时间和大小。", en: "The relay mailbox handles encrypted content and can see transfer times and sizes.") }
+    public static var relayNote: String { L10n.text(zh: "配好后会自动同步给已连接的设备，无需在手机单独设置。信箱只经手加密内容，能看到传输的时间和大小。", en: "Synced automatically to connected devices—no separate setup is needed on your phone. The relay mailbox handles encrypted content and can see transfer times and sizes.") }
+    public static var relayCustomHint: String { L10n.text(zh: "填写你自部署的中转信箱地址（见项目 relay/ 目录）。", en: "Enter the address of your self-hosted relay mailbox (see relay/ in the repo).") }
     public static var disableRelayQuestion: String { L10n.text(zh: "关闭中转信箱？", en: "Turn off the relay mailbox?") }
     public static var disableRelay: String { L10n.text(zh: "关闭信箱", en: "Turn off mailbox") }
     public static var disableRelayNote: String { L10n.text(zh: "关闭后，不在同一个局域网的设备无法同步，旧信箱里的内容 7 天后清掉。", en: "Devices will only sync on the same local network, and the old mailbox clears its contents after 7 days.") }
@@ -320,15 +321,27 @@ public extension L10n {
     // MARK: - Devices and invitations
 
     public static var devices: String { L10n.text(zh: "设备", en: "Devices") }
+    public static var devicesNote: String {
+      L10n.text(
+        zh: "采集：只上传本机记录，看不到时间线。\n查看：上传记录并查看时间线与非私密原文（手机默认）。\n管理：完整访问，含私密原文、设备管理和后台设置（仅 Mac）。",
+        en: "Collect: Upload this device’s records only; cannot view the timeline.\nView: Upload records and view the timeline and non-private originals (default for phones).\nManage: Full access to private originals, devices, and backend settings (Mac only)."
+      )
+    }
+    public static func deviceRelayPending(_ count: Int) -> String {
+      L10n.count(count, one: "%@ item waiting in mailbox", other: "%@ items waiting in mailbox", zh: "信箱待取 %@ 条")
+    }
     public static var updateBackendForDevices: String { L10n.text(zh: "需要更新后台服务才能管理设备。", en: "Update the background service to manage devices.") }
     public static var addDevice: String { L10n.text(zh: "添加设备", en: "Add device") }
+    public static var addDeviceNote: String { L10n.text(zh: "手机可同步录音并查看时间线；另一台 Mac 可连接并共用这个后台的记录。", en: "Add a phone to sync recordings and view your timeline, or another Mac to share this background service.") }
+    public static var inviteRelayEnabledNote: String { L10n.text(zh: "已启用中转信箱，不在同一网络也能配对。", en: "The relay mailbox is on, so you can pair across networks.") }
+    public static var inviteLanOnlyNote: String { L10n.text(zh: "未启用中转信箱，请让设备和这台 Mac 连在同一局域网。", en: "The relay mailbox is off. Connect the device to the same local network as this Mac.") }
     public static var loadingDevices: String { L10n.text(zh: "正在读取设备…", en: "Loading devices…") }
     public static var demoteDeviceNote: String { L10n.text(zh: "改完不能在这里改回管理，要用新的管理邀请重新配对。", en: "Restoring management access requires pairing again with a new management invite.") }
     public static var remove: String { L10n.text(zh: "移除", en: "Remove") }
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
     public static var macInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 的“设置 → 后台与连接 → 连接远端后台”里粘贴。", en: "Copy the invite link, then paste it under Settings → Background service and connection → Connect to a remote service on the other Mac.") }
-    public static var scanQRCode: String { L10n.text(zh: "用手机扫描二维码", en: "Scan the QR code with your phone") }
+    public static var scanQRCode: String { L10n.text(zh: "在手机 Tacit 的“设置 → 连接 Mac”里扫描二维码，或复制下方邀请链接。", en: "Scan this QR code in Tacit on your phone under Settings → Connect to Mac, or copy the invite link below.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
     public static var copyInviteLink: String { L10n.text(zh: "复制邀请链接", en: "Copy invite link") }
@@ -350,6 +363,9 @@ public extension L10n {
     public static var collectRole: String { L10n.text(zh: "采集", en: "Collect") }
     public static var viewRole: String { L10n.text(zh: "查看", en: "View") }
     public static var adminRole: String { L10n.text(zh: "管理", en: "Manage") }
+    public static var collectRoleSummary: String { L10n.text(zh: "只上传本机记录，看不到时间线", en: "Upload this device’s records only; no timeline access") }
+    public static var viewRoleSummary: String { L10n.text(zh: "上传记录，并查看时间线与非私密原文", en: "Upload records and view the timeline and non-private originals") }
+    public static var adminRoleSummary: String { L10n.text(zh: "完整访问，含私密原文、设备管理和后台设置", en: "Full access to private originals, devices, and backend settings") }
 
     // MARK: - Remote background service
 

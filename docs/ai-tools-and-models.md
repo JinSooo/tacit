@@ -1,0 +1,93 @@
+English | [简体中文](zh/ai-tools-and-models.md)
+
+# AI tools & models
+
+Tacit uses AI in two independent places:
+
+1. **Summary models**: The model Tacit calls in the background to organize your Timeline, Day overview, tasks, and project summaries.
+2. **AI tools (MCP)**: Your coding assistants and chat apps that read context from Tacit while you work.
+
+You can mix and match them freely—for example, summarizing with an API key while connecting Claude Code, Codex, and Cursor to read from Tacit.
+
+## Connecting AI tools (MCP)
+
+Tacit exposes a local Model Context Protocol (MCP) server so AI tools can query your work history and project progress.
+
+### One-click connection
+
+Open **Settings › AI tools** on Mac to connect or disconnect these tested tools with one click:
+
+- **Claude Code**
+- **Codex**
+- **Claude Desktop**
+- **Antigravity**
+
+Connecting registers Tacit's MCP server only (and removes any legacy session-start hooks left by older Tacit versions without touching your other hooks). Every config edit keeps one rollback backup.
+
+### Other MCP-compatible AI tools
+
+Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients—can connect using the configuration shown under **Settings › AI tools › Other AI tools**. Copy the snippet into that tool's MCP config; Tacit logs reads under the client name reported by the tool.
+
+### Available MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| `project` | Returns the current project's progress for a working directory: active tasks, tasks paused within 3 days, and up to two open questions per task (within an 800-token budget; excludes personal life content). AI tools are prompted to call this once when starting work in a repository. |
+| `now` | Returns your recent activity status. |
+| `search` | Searches tasks, projects, and raw records by whitespace-separated keywords (all terms must match). Tasks and projects rank first, followed by primary records (AI sessions, chats, recordings) before screen and browser records. Query in the language the records were written in. |
+| `timeline` | Lists recent activity from newest to oldest, with optional time range and device filters. |
+| `get` | Reads a specific task, project, day, or raw record by ID at `brief`, `detail`, or `evidence` level, with cursor pagination for long records. |
+| `history_append` | Appends a new record to History **only when you explicitly ask** (for example, "save this discussion to my history"). Deduplicates repeated imports, attaches corrections when content changes, and blocks detected secrets before writing. |
+
+Once connected, try asking your AI tool:
+
+```text
+Check this project's current progress and open questions.
+What was I working on yesterday afternoon?
+Find the decision we made about authentication and show the original conversation.
+Save the key conclusions from this discussion to my Tacit history.
+```
+
+### Permissions and audit trail
+
+AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Maintenance › Run log**, including the client name and project context.
+
+> [!NOTE]
+> When your Mac is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
+
+## Configuring Summary models
+
+Open **Settings › AI models** to choose which model Tacit uses to summarize your day.
+
+### Supported providers
+
+- **Claude Code CLI (`claude -p`)**: Uses the Claude Code account already signed in on your Mac. Tacit never reads or copies its login token.
+- **Codex CLI (`codex exec`)**: Uses the Codex account already signed in on your Mac.
+- **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain; never echoed back in the UI).
+- **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
+
+On first launch, if no model is configured yet, Tacit automatically checks your Mac and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
+
+### Unified vs. per-task model setup
+
+Tacit runs three summary tasks: **Live** (polishing individual activities and conversation summaries), **Hourly roundup** (updating tasks and project overviews), and **Daily timeline** (Day overview and daily wrap-up).
+
+- When all three tasks use the same provider and model, Settings combines them into a single **Summary model** card so edits apply to all three at once.
+- Click **Configure per task** at the bottom of the card if you want different models—for example, a faster model for Live and a stronger model for Daily timeline. You can collapse back anytime with **Use this setup for all tasks**.
+- After editing any model setting, click **Test connection** and then **Save**. Changes take effect only after saving.
+
+### Frequency, daily token limit, and cooldowns
+
+Under **Settings › AI models › Timeline summarization**, you control how often Tacit calls your model:
+
+- **Timeline polish**: After each activity (30 min quiet), Hourly, or Evening only.
+- **Day overview**: Hourly, Every 3 hours, or Evening only.
+- **Daily token limit**: Unlimited by default, or set a daily token cap. When the cap is reached, all background summary calls pause until the next day while draft activities continue normally and **Test connection** remains usable.
+
+Next to these controls, Tacit shows your **7-day average daily token usage** and how much of it goes to the Timeline.
+
+If a provider returns rate-limit or quota errors, Tacit automatically enters a cooldown (30 minutes for rate limits, 2 hours for exhausted quota, or longer if `Retry-After` specifies, up to 6 hours; 15 minutes after repeated timeouts or network failures). Errors requiring your action (invalid key, out of quota, missing CLI login) appear immediately in plain language; transient network or format errors retry automatically and only surface if a task fails for a full hour. Click **View reason** under an error row to inspect the redacted failure detail locally on your Mac.
+
+### System proxy support
+
+Background network calls—including summary models, CLI invocations, speech model downloads, and relay sync—automatically follow macOS HTTP/HTTPS system proxy settings (updating within 30 seconds of changes), while local and LAN addresses stay direct. PAC auto-proxy is not supported yet; switch your proxy app to System Proxy / Global or TUN mode if needed.

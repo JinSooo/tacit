@@ -1,0 +1,96 @@
+English | [简体中文](zh/sources-and-recording.md)
+
+# Sources & recording
+
+Tacit collects from multiple built-in sources on Mac and Android. Each source can be enabled or disabled independently under **Settings › Sources**—when a source is off, Tacit does not read it or request its permissions.
+
+## Source roles
+
+Tacit weighs sources by how closely they reflect your own intent:
+
+| Group | Sources | Role in Tacit |
+| --- | --- | --- |
+| **Conversations** (primary) | AI sessions, WeChat conversations, Recording, Phone recording, Manual notes | Drive your Timeline, Day overview, tasks, and project progress. |
+| **Computer activity** (time skeleton) | Screen (active app & window title), Screen text, Browser | Provide time context and searchable text. They can attach to an existing task, but never start a new task or fill the Simple timeline on their own. |
+
+For apps that already have dedicated sources (Claude Code, Codex, WeChat), screen capture records only the app name, window title, and duration—never duplicate screen text.
+
+## AI coding sessions
+
+Tacit includes read-only session readers for ten AI coding tools:
+
+| Tool | Source ID | Notes |
+| --- | --- | --- |
+| **Claude Code** | `claude_code.session` | Local session logs |
+| **Codex** | `codex.session` | Local session logs |
+| **Antigravity** | `antigravity.session` | Standalone local sessions (externally managed directories such as T3-managed Antigravity are skipped) |
+| **OpenCode** | `opencode.session` | Local session logs |
+| **CodeBuddy** | `codebuddy.session` | Local session logs |
+| **WorkBuddy** | `workbuddy.session` | Local session logs |
+| **Copilot CLI** | `copilot_cli.session` | Local session logs |
+| **Droid** | `droid.session` | Local session logs |
+| **Qwen Code** | `qwen_code.session` | Local session logs |
+| **Gemini CLI** | `gemini_cli.session` | Local session logs |
+
+> [!NOTE]
+> Tools without per-message timestamps or clear speaker separation (such as Cursor and Kimi CLI) are not read into the Timeline automatically, though they can still connect via MCP to query your history. See [AI tools & models](ai-tools-and-models.md).
+
+How session capture works:
+
+- Sessions upload once quiet for 3 minutes, or at most 15 minutes after the earliest pending message, so drafts appear on your Timeline quickly.
+- Presence duration counts active turns with real user input (capped at 30 minutes per input). Automated continuation runs, scheduled tasks, compaction summaries, and evaluation sessions are counted as 0 duration and excluded from the Simple timeline while remaining searchable.
+- If an upstream tool changes its local log format, Tacit shows a status notice in **Settings › Sources** instead of silently dropping records.
+
+## Recording & local transcription
+
+Tacit records and transcribes conversations locally on both Mac and Android.
+
+> [!IMPORTANT]
+> Recording is enabled by default on Mac. Follow applicable local laws and inform participants before recording in-person conversations or meetings. You can turn it off anytime in **Settings › Sources › Recording**.
+
+### Confirming your voice
+
+Tacit only asks you to confirm **your own voice** once—no enrollment script is required. When Tacit detects recurring voice segments, a prompt appears at the top of the Timeline asking whether a short audio clip is you.
+
+- Before confirmation, raw audio stays encrypted on your device within its retention period. Once confirmed, Tacit backfills transcription for retained audio containing your voice.
+- Other speakers are labeled **Speaker 1**, **Speaker 2**, and so on per conversation (or **Others** in summaries) and never pile up in confirmation prompts.
+- Voiceprints of unconfirmed speakers are automatically deleted once all recordings containing them pass the retention window, while transcribed text remains intact.
+
+### When audio is transcribed
+
+- **On Mac**: Conversations without your voice are not transcribed and never leave the device, **except** when a supported meeting app is actively using the microphone. Supported meeting apps include Zoom, Microsoft Teams, Google Meet desktop apps, Feishu/Lark, WeChat, DingTalk, QQ, Telegram, WeCom, Slack, Discord, and Webex (web browsers are not treated as meeting apps). Outside meetings, system audio is used strictly for echo cancellation so music or videos playing on your Mac are not transcribed.
+- **On Android**: Only microphone audio is recorded (never system audio, no meeting-app exception). Recording pauses automatically whenever the phone plays audio through its own speakers, and continues when using headphones or Bluetooth. A local music classifier (`ced-tiny`) skips singing and music, and a conversation is transcribed only when your confirmed voice totals at least 20 seconds.
+
+### Microphone selection on Mac
+
+By default, Mac recording locks to the **built-in microphone** rather than following the system default input. This prevents macOS from switching Bluetooth headphones into low-quality hands-free call mode. You can switch to **Follow system default** or a specific microphone from the menu bar right-click menu or **Settings › Sources › Recording**; if the chosen device disconnects, Tacit falls back to the built-in microphone.
+
+### Conversation grouping and summaries
+
+Adjacent speech segments separated by no more than 10 minutes within the same meeting context (or all outside meetings) are grouped into a single **Conversation**:
+
+- Opening a conversation shows its summary and key points first, followed by a cleaned transcript (filler noise removed, consecutive lines by the same speaker merged), with the raw transcript expandable below.
+- Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title, 2–4 sentence summary, and up to 5 key points.
+- On Android, you can optionally enable on-phone conversation summaries so standalone recordings get summaries without a Mac; when paired, Tacit never summarizes the same conversation twice.
+
+### Speech models and optional cloud transcription
+
+On first use, Tacit downloads about 270 MB of local speech models (voice activity detection, speaker embedding, and SenseVoice speech recognition) and verifies every file with SHA-256. Before downloading, Tacit speed-tests mirrors—ModelScope, the project's own GitHub Release (`models-v1`), and upstream sources—and picks the fastest one automatically.
+
+If you prefer a cloud transcription API instead of local models, you can configure one in **Settings › Sources › Recording** (off by default). When enabled, audio to be transcribed is sent directly from that device to your configured transcription endpoint; the background service still never receives raw audio.
+
+## WeChat conversations (Mac, optional)
+
+**WeChat conversations** is an optional Mac source, **off by default**.
+
+- When turned on, Tacit reads the active main WeChat window via Accessibility and screen text and separates conversations into individual messages. It never decrypts WeChat's local database.
+- When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
+- If screen text occasionally misreads one or two characters of a chat name, Tacit automatically merges matching messages under the same conversation and ignores pop-up image viewers.
+
+## Screen, Screen text & Browser
+
+- **Screen**: Records the active app, window title, and duration. Brief switches to another window lasting under 15 seconds stay merged into the original activity.
+- **Screen text**: Extracts readable text from the active window so you can search for things you saw later. Screenshots stay in memory only and are never written to disk.
+- **Browser**: Records visited pages and titles, merging consecutive visits to the same site into one record. Reading Safari history on macOS requires optional **Full Disk Access** (macOS prompts you to reopen Tacit when granted); if you don't need Safari history, you can skip Full Disk Access or disable the Browser source.
+
+For password manager exclusions and privacy controls, see [Privacy & data](privacy-and-data.md).

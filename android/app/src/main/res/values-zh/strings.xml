@@ -196,6 +196,10 @@
     <string name="rejection_source">来源不支持</string>
     <string name="rejection_too_long">单条内容过长</string>
     <string name="relay_disabled">中转信箱已停用，回到和 Mac 同一个网络后会自动同步。</string>
+    <string name="relay_mailbox">中转信箱</string>
+    <string name="relay_status_disabled">已停用</string>
+    <string name="relay_status_enabled">已启用</string>
+    <string name="relay_status_off">未启用</string>
     <string name="removed">已移除</string>
     <string name="retention_days">保留天数</string>
     <string name="retention_hint">只清原始音频，转好的文字一直保留。</string>

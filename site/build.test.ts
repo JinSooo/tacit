@@ -6,7 +6,11 @@ import {
   applyReleaseTokens,
   auditHtmlPage,
   build,
+  contentTypeForPath,
+  DOC_GROUPS,
   DOCS,
+  extractSearchEntries,
+  prepareDocMarkdownForLlm,
   readReleaseVersions,
   renderDocMarkdown,
   resolveDocSource,
@@ -15,6 +19,7 @@ import {
   sanitizeDocHtml,
   slugifyHeading,
   stripDocPreamble,
+  type SearchIndexEntry,
 } from "./build.ts";
 
 const siteDir = import.meta.dir;
@@ -35,13 +40,27 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     const expectedFiles = [
       "index.html",
       "latest.json",
+      "robots.txt",
+      "llms.txt",
+      "llms-full.txt",
+      "en/llms.txt",
+      "en/llms-full.txt",
+      "zh/llms.txt",
+      "zh/llms-full.txt",
       "en/index.html",
       "zh/index.html",
       "en/download/index.html",
       "zh/download/index.html",
       "en/docs/index.html",
       "zh/docs/index.html",
-      ...DOCS.flatMap((doc) => [`en/docs/${doc.slug}/index.html`, `zh/docs/${doc.slug}/index.html`]),
+      "en/docs/search-index.json",
+      "zh/docs/search-index.json",
+      ...DOCS.flatMap((doc) => [
+        `en/docs/${doc.slug}/index.html`,
+        `zh/docs/${doc.slug}/index.html`,
+        `en/docs/${doc.slug}.md`,
+        `zh/docs/${doc.slug}.md`,
+      ]),
     ];
 
     for (const rel of expectedFiles) {
@@ -51,7 +70,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(5);
+    expect(result.docCount).toBe(11);
     expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
   });
 
@@ -104,6 +123,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain('data-platform-cta="android"');
       expect(html).toContain('data-platform-cta="other"');
       expect(html).toContain('href="download/"');
+      expect(html).toContain('href="docs/faq/"');
       expect(html).toContain('href="docs/server-deployment/"');
       expect(html).toContain('href="download/#download-open"');
       expect(html).not.toContain("https://github.com/JinSooo/tacit/blob/main/docs/server-deployment.md");
@@ -156,6 +176,77 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(zhServer).toContain('id="7-windows-电脑docker-desktop"');
     expect(zhServer).toContain("doc-code-block");
     expect(zhServer).toContain("data-copy-code");
+  });
+
+  test("文档站生成分组导航、产品 FAQ 页面与双语搜索索引", () => {
+    for (const locale of ["en", "zh"] as const) {
+      const indexHtml = readFileSync(join(distDir, `${locale}/docs/index.html`), "utf8");
+      for (const group of DOC_GROUPS) {
+        expect(indexHtml).toContain(`id="doc-group-${group.id}"`);
+        expect(indexHtml).toContain(group.title[locale].replaceAll("&", "&amp;"));
+      }
+      expect(indexHtml).toContain('data-doc-search');
+      expect(indexHtml).toContain('data-index-url="search-index.json"');
+      expect(indexHtml).toContain('id="doc-search-input"');
+
+      const faqHtml = readFileSync(join(distDir, `${locale}/docs/faq/index.html`), "utf8");
+      expect(faqHtml).toContain('data-index-url="../search-index.json"');
+      expect(faqHtml).toContain('class="doc-nav-group"');
+      expect(faqHtml).toContain('class="doc-toc"');
+
+      const searchEntries = JSON.parse(
+        readFileSync(join(distDir, `${locale}/docs/search-index.json`), "utf8"),
+      ) as SearchIndexEntry[];
+      expect(searchEntries.length).toBeGreaterThan(DOCS.length * 3);
+      const indexedSlugs = new Set(searchEntries.map((entry) => entry.slug));
+      for (const doc of DOCS) {
+        expect(indexedSlugs.has(doc.slug)).toBe(true);
+      }
+      expect(searchEntries.some((entry) => entry.slug === "faq" && entry.anchor.length > 0)).toBe(true);
+    }
+  });
+
+  test("生成 llms.txt、llms-full.txt、纯 Markdown 端点、robots.txt 与页面发现链接", () => {
+    const rootLlms = readFileSync(join(distDir, "llms.txt"), "utf8");
+    const enLlms = readFileSync(join(distDir, "en/llms.txt"), "utf8");
+    const zhLlms = readFileSync(join(distDir, "zh/llms.txt"), "utf8");
+    const rootFull = readFileSync(join(distDir, "llms-full.txt"), "utf8");
+    const zhFull = readFileSync(join(distDir, "zh/llms-full.txt"), "utf8");
+    const robots = readFileSync(join(distDir, "robots.txt"), "utf8");
+
+    expect(rootLlms).toBe(enLlms);
+    expect(rootLlms).toStartWith("# Tacit\n");
+    expect(rootLlms).toContain("## Optional");
+    expect(zhLlms).toStartWith("# Tacit\n");
+    expect(zhLlms).toContain("## Optional");
+    expect(zhLlms).not.toMatch(/中枢|提炼|线程|注入|档位|OCR/);
+
+    for (const doc of DOCS) {
+      expect(rootLlms).toContain(`https://tacit.jinso.top/en/docs/${doc.slug}.md`);
+      expect(zhLlms).toContain(`https://tacit.jinso.top/zh/docs/${doc.slug}.md`);
+      expect(rootFull).toContain(`Markdown: https://tacit.jinso.top/en/docs/${doc.slug}.md`);
+      expect(zhFull).toContain(`Markdown: https://tacit.jinso.top/zh/docs/${doc.slug}.md`);
+
+      const enMd = readFileSync(join(distDir, `en/docs/${doc.slug}.md`), "utf8");
+      const zhMd = readFileSync(join(distDir, `zh/docs/${doc.slug}.md`), "utf8");
+      expect(enMd).not.toContain("<!-- source:");
+      expect(zhMd).not.toContain("<!-- source:");
+      expect(enMd).not.toContain("English | [简体中文]");
+      expect(zhMd).not.toContain("[English](");
+    }
+
+    expect(robots).toContain("Allow: /");
+    expect(robots).toContain("https://tacit.jinso.top/llms.txt");
+
+    const enFaqHtml = readFileSync(join(distDir, "en/docs/faq/index.html"), "utf8");
+    expect(enFaqHtml).toContain('<link rel="alternate" type="text/plain" title="llms.txt" href="https://tacit.jinso.top/llms.txt">');
+    expect(enFaqHtml).toContain('<link rel="alternate" type="text/markdown" href="https://tacit.jinso.top/en/docs/faq.md">');
+    expect(enFaqHtml).toContain('href="../faq.md"');
+
+    const zhFaqHtml = readFileSync(join(distDir, "zh/docs/faq/index.html"), "utf8");
+    expect(zhFaqHtml).toContain('<link rel="alternate" type="text/plain" title="llms.txt" href="https://tacit.jinso.top/zh/llms.txt">');
+    expect(zhFaqHtml).toContain('<link rel="alternate" type="text/markdown" href="https://tacit.jinso.top/zh/docs/faq.md">');
+    expect(zhFaqHtml).toContain('href="../faq.md"');
   });
 });
 
@@ -250,6 +341,40 @@ describe("Markdown 清洗、链接重写与渲染辅助函数", () => {
     expect(rendered.html).toContain('class="doc-code-block"');
     expect(rendered.html).toContain("data-copy-code");
     expect(rendered.html).toContain("&lt;a href=&quot;troubleshooting.md&quot;&gt;keep literal&lt;/a&gt;");
+
+    const entries = extractSearchEntries(rendered, DOCS[0]!, "en");
+    expect(entries.length).toBe(2);
+    expect(entries[0]!.anchor).toBe("");
+    expect(entries[1]!.anchor).toBe("overview");
+    expect(entries[1]!.text).toContain("Keep your key safe.");
+    expect(entries[1]!.text).not.toContain("Copy");
+  });
+
+  test("prepareDocMarkdownForLlm 清洗头部并将代码块外的相对链接改写为绝对地址", () => {
+    const md = [
+      "<!-- source: docs/android-and-sync.md @ abc123 -->",
+      "",
+      "[English](../android-and-sync.md) | 简体中文",
+      "",
+      "# Android 与多设备同步",
+      "",
+      "先看 [产品常见问题](faq.md#sync) 和 [`relay/README.md`](../../relay/README.md)，以及 [外部](https://example.com) 和 [页内](#top)。",
+      "行内代码 `[不要改](faq.md)` 保持原样。",
+      "",
+      "```md",
+      "[代码块内也不要改](faq.md)",
+      "```",
+    ].join("\n");
+
+    const cleaned = prepareDocMarkdownForLlm(md, "docs/zh/android-and-sync.md", "zh");
+    expect(cleaned).not.toContain("<!-- source:");
+    expect(cleaned).not.toContain("[English]");
+    expect(cleaned).toContain("[产品常见问题](https://tacit.jinso.top/zh/docs/faq.md#sync)");
+    expect(cleaned).toContain("[`relay/README.md`](https://github.com/JinSooo/tacit/blob/main/relay/README.md)");
+    expect(cleaned).toContain("[外部](https://example.com)");
+    expect(cleaned).toContain("[页内](#top)");
+    expect(cleaned).toContain("`[不要改](faq.md)`");
+    expect(cleaned).toContain("[代码块内也不要改](faq.md)");
   });
 
   test("renderDocMarkdown 清洗原始 HTML、阻断主动内容且不对查询参数双重转义", () => {
@@ -329,6 +454,28 @@ describe("--serve 路由解析", () => {
       relPath: "en/docs/troubleshooting/index.html",
       isHtml: true,
     });
+    expect(resolveServeTarget("/zh/docs/search-index.json", "", distDir)).toEqual({
+      kind: "file",
+      relPath: "zh/docs/search-index.json",
+      isHtml: false,
+    });
+    expect(resolveServeTarget("/llms.txt", "", distDir)).toEqual({
+      kind: "file",
+      relPath: "llms.txt",
+      isHtml: false,
+    });
+    expect(resolveServeTarget("/zh/llms-full.txt", "", distDir)).toEqual({
+      kind: "file",
+      relPath: "zh/llms-full.txt",
+      isHtml: false,
+    });
+    expect(resolveServeTarget("/zh/docs/faq.md", "", distDir)).toEqual({
+      kind: "file",
+      relPath: "zh/docs/faq.md",
+      isHtml: false,
+    });
+    expect(contentTypeForPath("zh/llms.txt")).toBe("text/plain; charset=utf-8");
+    expect(contentTypeForPath("zh/docs/faq.md")).toBe("text/markdown; charset=utf-8");
     expect(resolveServeTarget("/latest.json", "", distDir)).toEqual({
       kind: "file",
       relPath: "latest.json",

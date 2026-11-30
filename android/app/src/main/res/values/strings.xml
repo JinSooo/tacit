@@ -196,6 +196,10 @@
     <string name="rejection_source">Unsupported source</string>
     <string name="rejection_too_long">Record too long</string>
     <string name="relay_disabled">The relay mailbox is off. Sync resumes on the same network as your Mac.</string>
+    <string name="relay_mailbox">Relay mailbox</string>
+    <string name="relay_status_disabled">Paused</string>
+    <string name="relay_status_enabled">On</string>
+    <string name="relay_status_off">Off</string>
     <string name="removed">Removed</string>
     <string name="retention_days">Days to keep</string>
     <string name="retention_hint">Only audio expires. Transcripts stay available.</string>
