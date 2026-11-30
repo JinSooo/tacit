@@ -127,6 +127,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .capture-status small.attention { color: var(--attention); }
 .recording-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .recording-dot.active { background: var(--attention); }
+.pause-options { position: fixed; inset: auto; margin: 0; padding: 4px; background: var(--raised); color: var(--ink); border: 1px solid var(--line); border-radius: var(--group); box-shadow: 0 8px 24px rgb(0 0 0 / .15); }
 .sidebar-actions { display: flex; gap: 2px; margin-left: auto; }
 .icon-button {
   display: inline-grid;

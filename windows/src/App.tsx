@@ -145,9 +145,9 @@ export default function App() {
   return <div className="shell">
     <Sidebar route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
       collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
-      pause={() => {
+      pause={action => {
         setError(false);
-        void api.setRecordingPause(snapshot?.paused ? "resume" : "hour").then(setSnapshot).catch(() => setError(true));
+        void api.setRecordingPause(action).then(setSnapshot).catch(() => setError(true));
       }} />
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
