@@ -54,28 +54,16 @@ export function readingText(record: Pick<HistoryRecord, "body" | "source">, lang
     : body;
 }
 
-export function RecordText({ record, lang, actions, folded = false }: { record: HistoryRecord; lang: Lang; actions?: React.ReactNode; folded?: boolean }) {
+export function RecordCopyButton({ text, lang }: { text: string; lang: Lang }) {
   const t = words(lang);
-  const body = useRef<HTMLParagraphElement>(null);
-  const [rawOpen, setRawOpen] = useState(!folded);
-  const [showAll, setShowAll] = useState(false);
-  const [overflow, setOverflow] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState(false);
   const reset = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(reset.current), []);
-  useEffect(() => {
-    if (!body.current || showAll) return;
-    const element = body.current;
-    const observer = new ResizeObserver(() => setOverflow(element.scrollHeight > element.clientHeight + 1));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [record.body, showAll, rawOpen]);
-
   async function copy() {
     setError(false);
     try {
-      await navigator.clipboard.writeText(record.body);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       window.clearTimeout(reset.current);
       reset.current = window.setTimeout(() => setCopied(false), 1500);
@@ -83,15 +71,34 @@ export function RecordText({ record, lang, actions, folded = false }: { record: 
       setError(true);
     }
   }
+  return <>
+    <button className="text-button" onClick={() => void copy()}><CopyIcon size={14} />{copied ? t.copied : t.copy}</button>
+    {error && <span role="alert" className="attention">{t.couldNotFinish}</span>}
+  </>;
+}
 
+export function RecordText({ record, lang, actions, folded = false, foldedLabel, showCopy = true }: {
+  record: HistoryRecord; lang: Lang; actions?: React.ReactNode; folded?: boolean; foldedLabel?: string; showCopy?: boolean;
+}) {
+  const t = words(lang);
+  const body = useRef<HTMLParagraphElement>(null);
+  const [rawOpen, setRawOpen] = useState(!folded);
+  const [showAll, setShowAll] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  useEffect(() => {
+    if (!body.current || showAll) return;
+    const element = body.current;
+    const observer = new ResizeObserver(() => setOverflow(element.scrollHeight > element.clientHeight + 1));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [record.body, showAll, rawOpen]);
   return <div className="record-text">
-    <div className="record-actions">
-      <button className="text-button" onClick={() => void copy()}><CopyIcon size={14} />{copied ? t.copied : t.copy}</button>
+    {(showCopy || actions) && <div className="record-actions">
+      {showCopy && <RecordCopyButton text={record.body} lang={lang} />}
       {actions}
-    </div>
-    {error && <p role="alert" className="attention">{t.couldNotFinish}</p>}
+    </div>}
     {folded && <button className="text-button neutral raw-disclosure" aria-expanded={rawOpen} onClick={() => setRawOpen(!rawOpen)}>
-      <CaretDownIcon className="record-caret" size={12} aria-hidden />{t.raw}
+      <CaretDownIcon className="record-caret" size={12} aria-hidden />{foldedLabel ?? t.raw}
     </button>}
     {rawOpen && <><p ref={body} className={showAll ? "raw-body" : "raw-body clipped"}>{readingText(record, lang)}</p>
     {overflow && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t.collapse : t.expandAll}</button>}</>}
