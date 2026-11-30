@@ -437,7 +437,7 @@ async function makeBrief(d: Deps, task: string, title: string, detail: unknown):
 }
 
 /** 已经提炼进详细版的片段，以及当时这些片段的记录总数（变少说明有记录被删，要整条重建）。 */
-interface DigestMark { frames: string[]; records: number; user_facts?: string[]; fact_ids?: string[]; parts?: string[] }
+interface DigestMark { frames: string[]; records: number; user_facts?: string[]; fact_ids?: string[]; parts?: string[]; brief_frames?: string[] }
 
 function projectHint(store: DistillStore, thread: Thread): P.ProjectHint {
   const p = thread.project_hint ? store.project(thread.project_hint) : null;
@@ -664,7 +664,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
           if (pieces.filter(p => p.frameId === frame.id).every(p => doneParts.has(p.key))) done.add(frame.id);
         }
         const partial = pieces.filter(p => !done.has(p.frameId) && doneParts.has(p.key)).map(p => p.key);
-        store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), user_facts: factIds, fact_ids: currentFacts(), ...(partial.length ? { parts: partial } : {}) } satisfies DigestMark);
+        store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), user_facts: factIds, fact_ids: currentFacts(),
+          ...(partial.length ? { parts: partial } : {}), ...(mark?.brief_frames ? { brief_frames: mark.brief_frames } : {}) } satisfies DigestMark);
         appliedCall(d.db,r.call_id);
         return true;
       }).immediate();
@@ -677,6 +678,9 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     const applied = store.hub.db.transaction(() => {
       if (revision !== contentRevision(d.db)) { discardedCall(d.db, brief.call_id); return false; }
       store.upsertThread({ ...store.thread(id)!, brief: brief.text, needs_regen: Number(JSON.stringify(userFacts()) !== JSON.stringify(factIds)), updated_at: toLocalIso(now) });
+      // Model chunks can update the detailed version before a brief succeeds.
+      const digest = store.getState<DigestMark>(`digest:${id}`);
+      if (digest) store.setState(`digest:${id}`, { ...digest, brief_frames: [...done] } satisfies DigestMark);
       const projectId = store.thread(id)!.project_id;
       if (projectId) store.hub.db.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(projectId);
       appliedCall(d.db,brief.call_id);

@@ -169,7 +169,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && projectContext) {
         const project = store.project(projectContext[1]!);
         if (!project) return respond(null);
-        const { threads } = new AgentReads(db).projectContext(project);
+        const { threads } = new AgentReads(db).projectContext(project, { includeEvidence: false });
         return Response.json({ threads: threads.map(({ detail: _detail, ...brief }) => brief) });
       }
       const entity = /^\/v1\/(threads|projects)\/([^/]+)$/.exec(url.pathname);
