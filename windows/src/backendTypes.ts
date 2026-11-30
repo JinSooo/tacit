@@ -29,7 +29,16 @@ export interface Fact {
 }
 
 export interface TaskDetail extends TaskSummary {
-  facts: Fact[];
+  detail?: {
+    goal?: string | null;
+    progress?: string | null;
+    quotes?: { record_id: string; text: string }[];
+  } | null;
+  facts?: Fact[];
+}
+
+export interface TaskEvidence extends TaskDetail {
+  records?: RecordSummary[];
 }
 
 export interface Pending {
