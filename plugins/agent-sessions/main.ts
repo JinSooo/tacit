@@ -1,10 +1,9 @@
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { repositoryPath, windowsPathContains } from "../../hub/src/repo-identity.ts";
+import { dataDirOf, repositoryPath, windowsPathContains } from "../../packages/platform/paths.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { dataDirOf } from "../../hub/src/hub-json.ts";
 import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";

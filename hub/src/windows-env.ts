@@ -1,14 +1,7 @@
 import { win32 } from "node:path";
+import { windowsEnvValue } from "../../packages/platform/windows-env.ts";
 
-export function windowsEnvKey(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const normalized = name.toLowerCase();
-  return Object.keys(env).find(key => key.toLowerCase() === normalized);
-}
-
-export function windowsEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = windowsEnvKey(env, name);
-  return key === undefined ? undefined : env[key];
-}
+export { windowsEnvKey, windowsEnvValue } from "../../packages/platform/windows-env.ts";
 
 /** Use a system binary even when the working directory or PATH contains a same-name executable. */
 export function windowsSystemPath(file: string, env = process.env): string {

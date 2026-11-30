@@ -1,7 +1,7 @@
 // 连接测试通过的记录：设置页和准备清单据此判断“已保存的模型连得通”。
 // 测试本身不写 llm_usage、也不改 last_ok_at（那是整理自己的成功），所以单独记一份，按配置指纹对应。
 import type { HubDB } from "./db.ts";
-import type { ModelConfig, Tier } from "./llm/index.ts";
+import type { ModelConfig, Tier } from "../../packages/model-settings/index.ts";
 
 const PREFIX = "model_test_ok:";
 
