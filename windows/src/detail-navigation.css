@@ -11,7 +11,7 @@
   scrollbar-gutter: stable;
 }
 /* Keep centered reading columns on the same axis when a page gains a scrollbar. */
-.reader-layer:has(> .reading-column:not(.is-detailed)) { scrollbar-gutter: stable both-edges; }
+.reader-layer:has(> .reading-column:not(.is-detailed, .task-detail-page)) { scrollbar-gutter: stable both-edges; }
 .reader-layer[inert] { visibility: hidden; }
 
 .reading-column.record-page { width: min(100% - 64px, 680px); padding-block: 24px 28px; }
