@@ -157,9 +157,9 @@ export class AgentReads {
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
             AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
         AND CASE
-          WHEN COALESCE(trim(t.brief),'')='' THEN 1
           WHEN json_type(d.v,'$.brief_frames')='array' THEN NOT EXISTS (
             SELECT 1 FROM json_each(d.v,'$.brief_frames') WHERE value=a.frame_id)
+          WHEN COALESCE(trim(t.brief),'')='' THEN 1
           -- Older digests only checkpointed the detailed version. Receipt time covers late arrivals.
           ELSE (json_type(d.v,'$.frames')='array' AND NOT EXISTS (
             SELECT 1 FROM json_each(d.v,'$.frames') WHERE value=a.frame_id))

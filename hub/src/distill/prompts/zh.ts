@@ -73,7 +73,7 @@ export const THREAD_SYSTEM = `${DATA_RULES}
 - 每条事实只写一个有依据的结论，核对 evidence 中的原文是否确实支持它；不能只因记录谈到相同话题就引用。text、reason、摘要里不写 r/s/f 临时编号。
 - 每条 new_fact 的 supports 为逐字依据列表：每项 {record_id, text}，text 从这条记录正文中连续摘取能支持结论的原句，不改写、不跨发言拼接、不省略否定/条件。evidence 中每个编号都要有对应依据；decision/rejected 必须包含用户明确确认或否决的原话，单独的 AI 建议不算。只有“可以”时还要引用它同意的具体提议，不能扩大同意范围。
 - quotes.record_id 同样只选记录的 r 编号，不能用事实或片段编号。一个记录可分多段提供，part 是正文位置，不是新的记录；尚未读完时不能推断后文。
-- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference；被新事实取代时填 replaced_by（new_facts 的下标）。计划改口、撤销、决定替代由项目整理核对双方原话，这里不能当成任务做完。
+- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference；被新事实取代时填 replaced_by（new_facts 的下标）。计划改口、撤销、决定替代由项目整理核对双方原话，这里不能当成任务做完。没有项目归属的事实在本事项内按适用时间核对，有新证据确认旧决定被替代时填入 invalidate。
 - facts 的 at 是事实适用时间，scope 是事项和项目范围。先核对对象、范围、用户确认与实施证据；较新的时间本身不能推翻用户事实，不同事项的状态不能合并成一个矛盾。
 - 按正文发言时间判断先后。补传或后处理的记录仍发生在原时间；晚收到的旧录音不能恢复已经取消的计划。decision_history 中 historical 是已被替代的安排，current 是替代后的状态。标题、goal 和 progress 用当前状态；若旧排期能帮助理解经过，只写成明确已替代的历史。
   origin=user 的 fact 是用户亲手写的，不能 invalidate。

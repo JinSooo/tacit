@@ -17,8 +17,10 @@ function userTurns(record: StoredRecord, body: string): DecisionExcerpt[] {
   const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
   if (AUDIO_SOURCES.has(record.source)) {
     return parseTranscript(body, record.t_start, record.source).flatMap(turn =>
-      turn.label === "我" && turn.at_ms >= start && turn.at_ms <= end
-        ? [{ text: turn.text, start: turn.at_ms, end: turn.clock ? turn.at_ms : end }] : []);
+      turn.label === "我" && Number.isFinite(start) && end >= start
+        ? [turn.clock && turn.at_ms >= start && turn.at_ms <= end
+          ? { text: turn.text, start: turn.at_ms, end: turn.at_ms }
+          : { text: turn.text, start, end }] : []);
   }
   const texts = AGENT_SESSION_SOURCES.has(record.source) ? knownUserTexts(record.source, body) ?? []
     : record.source === "manual.note" || record.context?.chat && record.context.extra?.from_me === 1 ? [body] : [];
@@ -34,7 +36,7 @@ export function publicEvidenceRecord(hub: HubDB, id: string) {
 }
 
 export function decisionEvidenceReader(store: DistillStore) {
-  const cache = new Map<string, { public: boolean; received: number; turns: DecisionExcerpt[] }>();
+  const cache = new Map<string, { public: boolean; turns: DecisionExcerpt[] }>();
   function read(id: string) {
     const cached = cache.get(id);
     if (cached) return cached;
@@ -42,7 +44,7 @@ export function decisionEvidenceReader(store: DistillStore) {
     // 修正可以撤回旧依据。修正的写入时间不能充当一次新的决定。
     const turns = record && record.source !== "manual.correction" ? userTurns(record, materialBody(record))
       .filter(turn => !!turn.text.trim() && record.body.includes(turn.text)) : [];
-    const entry = { public: !!record, received: Date.parse(record?.t_received ?? ""), turns };
+    const entry = { public: !!record, turns };
     cache.set(id, entry);
     return entry;
   }
@@ -50,7 +52,7 @@ export function decisionEvidenceReader(store: DistillStore) {
     if (!fact.evidence.length || fact.evidence.length > 4) return [];
     const records = fact.evidence.map(id => ({ id, ...read(id) }));
     if (records.some(r => !r.public)) return [];
-    return records.filter(r => r.turns.length).map(({ id, received, turns }) => ({ id, received, turns }));
+    return records.filter(r => r.turns.length).map(({ id, turns }) => ({ id, turns }));
   };
 }
 
