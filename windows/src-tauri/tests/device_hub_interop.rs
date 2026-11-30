@@ -360,3 +360,262 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
         .expect("history.import.finish");
     assert_eq!(finish_reply.status, 200, "finish body: {}", finish_reply.body);
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
+    use std::sync::Arc;
+    use tacit_lib::config::AppPaths;
+    use tacit_lib::device::switch::RemoteCoordinator;
+    use tacit_lib::hub_supervisor::HubSupervisor;
+    use tacit_lib::locale::Lang;
+
+    let bun = bun_executable();
+    let root = repo_root();
+    let cli = root.join("hub").join("src").join("cli.ts");
+
+    // 1) Spin up a real remote Hub (simulating a Mac/server Hub).
+    let key_dir = tempfile::tempdir().unwrap();
+    let master_key = key_dir.path().join("master.key");
+    write_master_key(&master_key);
+    let remote_dir = tempfile::tempdir().unwrap();
+    let remote_lan_port = free_port();
+    let remote_diag_port = free_port();
+    let remote_origin = format!("http://127.0.0.1:{remote_lan_port}");
+
+    let pair_out = Command::new(&bun)
+        .arg(&cli)
+        .args(["pair", "--role", "admin", "--address", &remote_origin])
+        .env("RA_HUB_MODE", "server")
+        .env("RA_SECRET_BACKEND", "sealed-file")
+        .env("RA_DATA_DIR", remote_dir.path())
+        .env("RA_MASTER_KEY_FILE", &master_key)
+        .env("RA_LAN_PORT", remote_lan_port.to_string())
+        .output()
+        .expect("remote pair");
+    assert!(pair_out.status.success());
+    let invite_uri = String::from_utf8_lossy(&pair_out.stdout)
+        .split_whitespace()
+        .find(|tok| tok.starts_with("tacit://pair?d="))
+        .expect("invite URI")
+        .to_string();
+
+    let remote_child = Command::new(&bun)
+        .arg(&cli)
+        .args(["serve", "--local-status-port", &remote_diag_port.to_string()])
+        .env("RA_HUB_MODE", "server")
+        .env("RA_SECRET_BACKEND", "sealed-file")
+        .env("RA_DATA_DIR", remote_dir.path())
+        .env("RA_MASTER_KEY_FILE", &master_key)
+        .env("RA_LAN_PORT", remote_lan_port.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn remote hub");
+    let _remote_guard = ChildGuard(remote_child);
+
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut remote_ready = false;
+    for _ in 0..80 {
+        if let Ok(r) = http.get(format!("{remote_origin}/v1/device/hello")).send().await {
+            if r.status().is_success() {
+                remote_ready = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(remote_ready, "remote hub did not come up");
+
+    // 2) Seed a real local Windows Hub (with real Windows DPAPI!) containing 1 public + 1 private record.
+    let local_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        local_dir.path().join("windows-device.json"),
+        r#"{"device":"win-loc22222"}"#,
+    )
+    .unwrap();
+    let local_port = free_port();
+    let local_lan_port = free_port();
+    let mut local_child = Command::new(&bun)
+        .arg(&cli)
+        .arg("serve")
+        .env("RA_DATA_DIR", local_dir.path())
+        .env("RA_PORT", local_port.to_string())
+        .env("RA_LAN_PORT", local_lan_port.to_string())
+        .env("TACIT_SUPERVISED_STDIN", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn local windows hub");
+
+    let mut local_ready = false;
+    for _ in 0..80 {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{local_port}/v1/health"))
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                local_ready = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(local_ready, "local windows hub did not start");
+
+    let token = std::fs::read_to_string(local_dir.path().join("token"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let pub_id = "01J00000000000000000002001";
+    let priv_id = "01J00000000000000000002002";
+    let t_now = chrono::Utc::now().to_rfc3339();
+    let ing_resp = http
+        .post(format!("http://127.0.0.1:{local_port}/v1/ingest"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "device": "win-loc22222",
+            "records": [
+                {
+                    "schema": 1,
+                    "id": pub_id,
+                    "source": "windows.screen",
+                    "source_ref": "win-local-pub-1",
+                    "device": "win-loc22222",
+                    "kind": "span",
+                    "t_start": t_now,
+                    "t_end": t_now,
+                    "title": "Fictional Local Public Note",
+                    "body": "Public note that should import to remote",
+                    "context": { "app": "notepad.exe" },
+                    "capture": { "method": "ax" },
+                    "sensitivity": "normal"
+                },
+                {
+                    "schema": 1,
+                    "id": priv_id,
+                    "source": "windows.wechat",
+                    "source_ref": "win-local-priv-1",
+                    "device": "win-loc22222",
+                    "kind": "span",
+                    "t_start": t_now,
+                    "t_end": t_now,
+                    "title": "Fictional Local Private Chat",
+                    "body": "Private note that must stay local",
+                    "capture": { "method": "ocr" },
+                    "sensitivity": "private"
+                }
+            ]
+        }))
+        .send()
+        .await
+        .expect("seed local records");
+    assert_eq!(ing_resp.status(), 200);
+
+    // Cleanly stop local Hub by closing supervised stdin so SQLite checkpoints WAL and closes cleanly.
+    drop(local_child.stdin.take());
+    let _ = local_child.wait();
+
+    // 3) Drive RemoteCoordinator: parse -> check_connection -> switch_preview -> commit_switch.
+    let paths = AppPaths {
+        data_dir: local_dir.path().to_path_buf(),
+        runtime_dir: root.clone(),
+        bun_exe: PathBuf::from(&bun),
+    };
+    let hub_sup = Arc::new(HubSupervisor::new(paths.clone(), Lang::En));
+    let coord = Arc::new(RemoteCoordinator::new(paths));
+
+    let parsed = coord.parse_invite(&invite_uri).expect("parse invite");
+    assert_eq!(parsed.role, "admin");
+    let checked = coord
+        .check_connection(&invite_uri, None, false)
+        .await
+        .expect("check connection");
+    assert!(checked.device_id.starts_with("win-"));
+
+    let preview = coord.switch_preview(None).await.expect("switch preview");
+    assert_eq!(preview.total, 1, "only public record should be queued for import");
+    assert_eq!(preview.private_count, 1, "private record stays local");
+
+    let snap = coord
+        .commit_switch(&hub_sup)
+        .await
+        .expect("commit switch");
+    assert_eq!(snap.mode, "remote");
+    assert_eq!(snap.generation, 1);
+
+    // Wait for background history import to finish.
+    let mut finished = false;
+    for _ in 0..80 {
+        let cur = coord.snapshot().await;
+        if let Some(imp) = cur.import {
+            if imp.finished {
+                assert_eq!(imp.confirmed, 1, "import snapshot: {imp:?}");
+                assert_eq!(imp.counts.added, 1);
+                finished = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(finished, "background history import did not finish in time");
+
+    // Verify remote Hub has public record, NOT private record, and enrolled remote agent link exists.
+    let session = coord.session().await.expect("active remote session");
+    let remote_pub = session
+        .send("records.get", json!({ "ids": [pub_id] }), Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(remote_pub.status, 200);
+    assert_eq!(remote_pub.body["records"][0]["id"], pub_id);
+
+    let remote_priv = session
+        .send(
+            "records.get",
+            json!({ "ids": [priv_id], "include_private": true }),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remote_priv.body["records"].as_array().unwrap().len(), 0);
+    assert!(
+        local_dir
+            .path()
+            .join(format!("remote-{}", checked.hub_id))
+            .join("agent-link.json")
+            .is_file(),
+        "remote agent-link.json should be written after enroll"
+    );
+
+    // 4) Delete the imported record on remote, then switch back to local and verify reconciliation!
+    let del_reply = session
+        .send("delete", json!({ "ids": [pub_id] }), Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(del_reply.status, 200, "remote delete: {}", del_reply.body);
+
+    let back_snap = coord
+        .switch_back_to_local(&hub_sup)
+        .await
+        .expect("switch back to local with reconciliation");
+    assert_eq!(back_snap.mode, "local");
+    assert_eq!(back_snap.retained.len(), 1);
+    assert_eq!(back_snap.retained[0].hub_id, checked.hub_id);
+
+    // Verify frozen local DB had pub_id deleted by history-reconcile, while priv_id remains intact!
+    let post_preview = coord.switch_preview(None).await.expect("post-reconcile preview");
+    assert_eq!(post_preview.total, 0, "deleted remote record must be reconciled out of local DB");
+    assert_eq!(post_preview.private_count, 1, "local private record must stay intact");
+
+    // 5) One-click reconnect to retained remote!
+    let reconn = coord
+        .reconnect_retained(&checked.hub_id, &hub_sup)
+        .await
+        .expect("reconnect retained remote");
+    assert_eq!(reconn.mode, "remote");
+    assert_eq!(reconn.hub_id.as_deref(), Some(checked.hub_id.as_str()));
+
+    coord.shutdown().await;
+}
