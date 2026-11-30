@@ -68,6 +68,32 @@ Update the relevant version source and run `bun site/build.ts` for each release.
 
 The build fills the download templates in `hero.html` and `download.html` automatically.
 
+### App release notes
+
+Use the title `Tacit v<version> - <platform>`, with `Mac`, `Windows`, or `Android` as the platform. Mark preview builds with GitHub's **Pre-release** label. Model downloads (`models-v<N>`) follow their own naming scheme.
+
+Write the Markdown file passed to `--notes-file` in English first, then Chinese. Use the same changes in the same order. Describe what someone using the app will notice. One fix needs only one bullet. End each language section with the steps someone on the previous version can take to install or upgrade. If older versions need a different route, give the cutoff and the exact installer filename.
+
+For example, a fictional Windows release titled `Tacit v1.2.3 - Windows` could use the following body.
+
+```markdown
+## What's new
+
+- Opening a search result now takes you to the matching message.
+
+To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
+
+---
+
+## 更新内容
+
+- 点开搜索结果，现在会直接跳到匹配的那条消息。
+
+从 1.2.2 升级时，下载并运行本页的 `Tacit-1.2.3-setup.exe`。
+```
+
+After publishing, read back the public title and body. Check both language sections and match any installer filename to the uploaded assets.
+
 ### Mac
 
 1. Update the version in `package.json`, `CFBundleShortVersionString` in `collector/build.sh`, and `serverInfo` in `hub/src/agent-cli/mcp.ts` and its test. The consistency test is `scripts/release-version.test.ts`. Leave the `mac` entry in `site/src/latest.json` alone; step 4 changes it. Commit and tag `mac-v<version>`.
@@ -119,7 +145,5 @@ Keep the update private key at `~/.config/tacit/tauri-updater.key` on the Mac an
    ```
 
    `--latest=false` keeps GitHub from marking Android as the latest release. GitHub's `releases/latest` returns 404 while all releases are prereleases. The README links to the release list. The site links to the individual release tags. Rebuild and deploy it after the APK is available. The phone reads `latest.json` daily and shows Update available at the top of its timeline when a newer build is listed, after any recording problem. The version line at the bottom of Settings also checks on demand. The request includes no cookies or device details.
-
-Use `Tacit v<version> - Mac`, `Tacit v<version> - Windows`, or `Tacit v<version> - Android` as the release title. GitHub's Pre-release label indicates preview status.
 
 macOS accessibility, screen recording, and microphone permissions are tied to Tacit's self-signed certificate. Android upgrades likewise require the same release signing key. Back up both offline. The release scripts fail if the signing material is missing. Android debug builds fall back to the default debug key when the release key is unavailable.

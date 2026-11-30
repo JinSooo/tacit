@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 42ef6389f2961241b1ca34075327ef79be88c5c3 -->
+<!-- source: docs/installation.md @ 44a1f189d15a34f6f4599663052b76f63c898f8a -->
 
 [English](../installation.md) | 简体中文
 
@@ -70,7 +70,33 @@ Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改
 
 `hero.html` 和 `download.html` 的下载信息由构建自动填入。
 
-Mac：
+### 应用发布说明
+
+标题统一写成 `Tacit v<版本号> - <平台>`，平台用 `Mac`、`Windows` 或 `Android`。“开发预览”用 GitHub 的 **Pre-release** 标记表达。模型下载包（`models-v<N>`）沿用自己的命名方式。
+
+传给 `--notes-file` 的 Markdown 文件先写英文，再写中文。两种语言逐条对应，顺序相同。每条写清用户在什么场景下会看到什么变化，只有一项修复就写一条。每种语言的末尾都写明上一版用户该怎样安装或升级。如果更早的版本需要手动升级，写清版本分界和安装包的完整文件名。
+
+以虚构的 Windows 版本 `Tacit v1.2.3 - Windows` 为例，正文可照这个格式写。
+
+```markdown
+## What's new
+
+- Opening a search result now takes you to the matching message.
+
+To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
+
+---
+
+## 更新内容
+
+- 点开搜索结果，现在会直接跳到匹配的那条消息。
+
+从 1.2.2 升级时，下载并运行本页的 `Tacit-1.2.3-setup.exe`。
+```
+
+发布后回读 GitHub 上的标题和正文，核对两种语言的内容，并确认文中提到的安装包文件名与附件一致。
+
+### Mac
 
 1. 改版本号：`package.json`、`collector/build.sh` 的 `CFBundleShortVersionString`、`hub/src/agent-cli/mcp.ts` 的 serverInfo（以及对应测试）；`scripts/release-version.test.ts` 检查这几处一致。`site/src/latest.json` 的 `mac` 条目这一步不动，第 4 步再改。提交并打 `mac-v<版本号>` tag。
 2. 在已配置代码签名证书、应用内更新钥匙 `~/.config/tacit/sparkle-ed25519.key`、装了 [uv](https://docs.astral.sh/uv/) 的 Mac 上运行 `scripts/release-dmg.sh`（安装盘窗口布局由 `uvx` 临时拉取固定版本的 dmgbuild 写入）。它只在干净工作区、tag 指向当前提交时构建，输出 `dist/Tacit-<版本号>.dmg`、`.sha256` 和 Sparkle 签名 `.sparkle`，并从挂载的安装包里校验签名、自带运行时和更新钥匙。
@@ -105,12 +131,10 @@ Mac：
 
 更新私钥放在 Mac 的 `~/.config/tacit/tauri-updater.key`，和其他签名钥匙一起备份在“Tacit 签名钥匙备份”。只在签名时临时拷到 Windows，用完删除 Windows 上的副本，私钥不提交到 Git。私钥要和 Tacit 内置的公钥配对，已安装的版本才能通过应用内更新。
 
-Android：
+### Android
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName`，`versionCode` 加 1，`site/src/latest.json` 的 `android` 条目改成同一版本和新 tag 的 Release 页面（`scripts/release-version.test.ts` 检查）。提交并打 `android-v<版本号>` tag。
 2. 在已配置 Android 正式签名钥匙的环境下运行 `scripts/release-apk.sh`，前提条件同上，输出 `dist/Tacit-<版本号>.apk` 和 `.sha256`，只打 arm64-v8a。
 3. 推送 tag，建 Release 并上传这两个文件：`gh release create android-v<版本号> dist/Tacit-<版本号>.apk dist/Tacit-<版本号>.apk.sha256 --prerelease --latest=false --title "Tacit v<版本号> - Android" --notes-file <说明>`。`--latest=false` 免得 Android 版被标成最新。注意 GitHub 的 `releases/latest` 不认预发布版，两端都是预发布时这个地址是 404，所以 README 的下载链接指向 `releases` 列表页，官网下载按钮指向各端的新 tag 页面。APK 上传完成后重新构建并部署官网：手机每天读一次 `latest.json`，比自己新就在首页顶部提示“可以更新了”（录音有问题时先显示录音问题），设置页底部的版本行也能手动检查；同样不带 Cookie 和本机信息。
-
-Release 标题用 `Tacit v<版本号> - Mac`、`Tacit v<版本号> - Windows` 或 `Tacit v<版本号> - Android`，“开发预览”由 GitHub 的 Pre-release 标记表达，不写进标题。
 
 > 签名一致性说明：macOS 用户授予的辅助功能、录屏、麦克风等系统权限绑定在固定的自签名代码签名证书上；Android 覆盖升级同样依赖同一把正式签名钥匙。证书和签名钥匙需妥善离线备份，缺失时发布脚本会直接失败而不会自动新建。未配置正式 Android 钥匙的机器，调试构建会自动退回 Android 默认调试钥匙。
