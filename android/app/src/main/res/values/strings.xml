@@ -272,6 +272,13 @@
     <string name="skip_this_version">Skip</string>
     <string name="download">Download</string>
     <string name="download_version">Download %1$s</string>
+    <string name="update_now">Update</string>
+    <string name="update_to_version">Update to %1$s</string>
+    <string name="downloading_update">Downloading…</string>
+    <string name="downloading_update_percent">Downloading %1$d%%</string>
+    <string name="allow_unknown_install">Allow installing apps</string>
+    <string name="install_update">Install</string>
+    <string name="update_failed">Couldn’t update. Try again.</string>
     <string name="check_for_updates">Check for updates</string>
     <string name="up_to_date">Up to date</string>
     <string name="update_check_failed">Couldn’t connect</string>

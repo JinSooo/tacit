@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- 只查这几个应用的图标，用作时间线上的来源图标。 -->
     <queries>
@@ -27,5 +28,14 @@
             android:windowSoftInputMode="stateAlwaysHidden" />
         <service android:name=".audio.AudioRecorderService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".audio.QnnService" android:exported="false" android:process=":qnn" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

@@ -215,24 +215,50 @@ private fun SettingsHome(
         SettingsRow(strings.text(R.string.background_operation), value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null, problem = problems > 0,
             onClick = { open(SettingsRoutes.BACKGROUND) })
     }
-    VersionLine(app)
+    VersionLine(app, resumed)
 }
 
 /** The app version with “Check for updates”; the result stays on this line. */
 @Composable
-private fun VersionLine(app: TacitApp) {
+private fun VersionLine(app: TacitApp, resumed: Int) {
     val strings = uiStrings()
     val update by app.updates.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val activity = LocalActivity.current
     val latest = update.latest
+    LaunchedEffect(resumed, activity) {
+        if (activity != null) app.updates.resumePendingInstall(activity)
+    }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption("Tacit ${BuildConfig.VERSION_NAME}")
         when {
-            latest != null -> TextButton(onClick = { runCatching { uri.openUri(latest.page) } }) {
-                Text(strings.text(R.string.download_version, latest.version), style = MaterialTheme.typography.bodySmall)
+            latest != null -> when (val install = update.install) {
+                is top.jinso.tacit.data.UpdateCheck.Install.Downloading -> {
+                    val label = install.percent?.let { strings.text(R.string.downloading_update_percent, it) }
+                        ?: strings.text(R.string.downloading_update)
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)
+                    Caption(label)
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.NeedsPermission -> {
+                    Caption(strings.text(R.string.allow_unknown_install))
+                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
+                        Text(strings.text(R.string.install_update), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.Failed -> {
+                    Caption(strings.text(R.string.update_failed))
+                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
+                        Text(strings.text(R.string.retry), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.Idle -> {
+                    val labelRes = if (latest.canInstallInApp) R.string.update_to_version else R.string.download_version
+                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
+                        Text(strings.text(labelRes, latest.version), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
             update.manual == top.jinso.tacit.data.UpdateCheck.Manual.CHECKING ->
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)

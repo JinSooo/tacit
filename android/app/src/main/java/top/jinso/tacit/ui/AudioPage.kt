@@ -95,7 +95,10 @@ import java.util.concurrent.CompletableFuture
     var summaries by remember { mutableStateOf(emptyMap<String, ConversationSummary>()) }
     val includeIgnored = false
     val update by app.updates.state.collectAsState()
-    LaunchedEffect(resumed) { app.updates.checkIfDue() }
+    LaunchedEffect(resumed) {
+        app.updates.checkIfDue()
+        app.updates.resumePendingInstall(activity)
+    }
     fun work(task: () -> CompletableFuture<Unit>, success: String, after: () -> Unit = {}) {
         scope.launch {
             busy = true
@@ -248,8 +251,13 @@ import java.util.concurrent.CompletableFuture
         // 页首只出一行：录音问题优先，没有问题时才提示新版本。
         val available = update.available
         if (notice == null && available != null) item(key = "update") {
-                    Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
-                UpdateLine(available, skip = app.updates::skip)
+            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+                UpdateLine(
+                    update = available,
+                    install = update.install,
+                    onUpdate = { scope.launch { app.updates.startUpdate(activity) } },
+                    skip = app.updates::skip,
+                )
             }
         }
         if (candidate != null) item(key = "voice-${candidate.id}") {
@@ -537,15 +545,38 @@ private fun NoticeAction(text: String, action: String, enabled: Boolean, onClick
 }
 
 @Composable
-private fun UpdateLine(update: AppUpdate, skip: () -> Unit) {
+private fun UpdateLine(
+    update: AppUpdate,
+    install: top.jinso.tacit.data.UpdateCheck.Install,
+    onUpdate: () -> Unit,
+    skip: () -> Unit,
+) {
     val strings = uiStrings()
-    val uri = LocalUriHandler.current
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(strings.text(R.string.update_available, update.version), Modifier.weight(1f), color = tacitColors.ink)
-            TextButton(onClick = skip) { Text(strings.text(R.string.skip_this_version), color = tacitColors.muted) }
-            TextButton(onClick = { runCatching { uri.openUri(update.page) } }) { Text(strings.text(R.string.download)) }
+            when (install) {
+                is top.jinso.tacit.data.UpdateCheck.Install.Downloading -> {
+                    val label = install.percent?.let { strings.text(R.string.downloading_update_percent, it) }
+                        ?: strings.text(R.string.downloading_update)
+                    Text(label, Modifier.weight(1f), color = tacitColors.ink)
+                    CircularProgressIndicator(Modifier.padding(end = 12.dp).size(16.dp), strokeWidth = 2.dp, color = tacitColors.muted)
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.NeedsPermission -> {
+                    Text(strings.text(R.string.allow_unknown_install), Modifier.weight(1f), color = tacitColors.ink)
+                    TextButton(onClick = onUpdate) { Text(strings.text(R.string.install_update)) }
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.Failed -> {
+                    Text(strings.text(R.string.update_failed), Modifier.weight(1f), color = tacitColors.attention)
+                    TextButton(onClick = onUpdate) { Text(strings.text(R.string.retry)) }
+                }
+                top.jinso.tacit.data.UpdateCheck.Install.Idle -> {
+                    Text(strings.text(R.string.update_available, update.version), Modifier.weight(1f), color = tacitColors.ink)
+                    TextButton(onClick = skip) { Text(strings.text(R.string.skip_this_version), color = tacitColors.muted) }
+                    val action = if (update.canInstallInApp) R.string.update_now else R.string.download
+                    TextButton(onClick = onUpdate) { Text(strings.text(action)) }
+                }
+            }
         }
     }
 }
