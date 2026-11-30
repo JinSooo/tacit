@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DayLanes } from "./DayLanes";
 import { DeviceFilter } from "./DetailedDay";
 
-test("short adjacent chapters keep complete labels as separate filter buttons", () => {
+test("short adjacent chapters keep complete labels on independently positioned filter buttons", () => {
   const day = "2026-01-12";
   const midnight = Date.parse(day + "T00:00:00");
   const html = renderToStaticMarkup(createElement(DayLanes, {
@@ -16,9 +16,8 @@ test("short adjacent chapters keep complete labels as separate filter buttons", 
     ],
     setSource() {}, setBrush() {}, reveal() {},
   }));
-  expect(html).toMatch(/<button[^>]+aria-pressed="false">晨间安排<\/button>/);
-  expect(html).toMatch(/<button[^>]+aria-pressed="false">换种登记<\/button>/);
-  expect(html.match(/class="lane-chapters">(.*?)<\/div>/)?.[1]).not.toContain("width:");
+  expect(html).toMatch(/aria-pressed="false" title="晨间安排"[^>]+style="left:.*?%;width:.*?%"><span>晨间安排<\/span>/);
+  expect(html).toMatch(/aria-pressed="false" title="换种登记"[^>]+style="left:.*?%;width:.*?%"><span>换种登记<\/span>/);
 });
 
 test("the device filter only appears when there is a choice of devices", () => {
