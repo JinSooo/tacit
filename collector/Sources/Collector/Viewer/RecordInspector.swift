@@ -14,6 +14,7 @@ struct RecordInspector: View {
   /// 对话记录所在的整场对话：整理过的原文和总结。
   @State private var conversation: ConversationDetail?
   @State private var error: String?
+  @State private var reload = 0
   @State private var showOriginal = false
   @State private var correcting = false
   @State private var confirmDelete = false
@@ -25,12 +26,17 @@ struct RecordInspector: View {
   var body: some View {
     Group {
       if let detail { content(detail) }
-      else if let error { Placeholder(kind: .error(error) { Task { await load() } }) }
+      else if let error { Placeholder(kind: .error(error) { reload += 1 }) }
       else { Placeholder(kind: .loading) }
     }
-    .task { await load() }
+    .task(id: reload) { await load() }
     .sheet(isPresented: $correcting) {
-      if let detail { CorrectionSheet(original: detail.current, originalID: detail.record.id) { Task { await load(); store.revision += 1 } } }
+      if let detail {
+        CorrectionSheet(original: detail.current, originalID: detail.record.id) {
+          reload += 1
+          store.revision += 1
+        }
+      }
     }
   }
 
@@ -38,11 +44,24 @@ struct RecordInspector: View {
     do {
       let d = try await store.dataSource.record(id)
       // 读不到整场对话时退回显示这条记录的原文，不报错。
-      conversation = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
-      withAnimation(detail == nil ? Motion.standard : nil) { detail = d; error = nil }
+      let transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+      try Task.checkCancellation()
+      withAnimation(detail == nil ? Motion.standard : nil) {
+        conversation = transcript
+        detail = d
+        error = nil
+      }
     }
     catch is CancellationError {}
-    catch { let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed); Motion.animate { self.error = message } }
+    catch {
+      guard !Task.isCancelled else { return }
+      let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      Motion.animate {
+        detail = nil
+        conversation = nil
+        self.error = message
+      }
+    }
   }
 
   func content(_ d: RecordDetail) -> some View {
@@ -321,7 +340,8 @@ struct CorrectionSheet: View {
   }
 
   func save() async {
-    busy = true; defer { busy = false }
+    guard !busy else { return }
+    busy = true; error = nil; defer { busy = false }
     // 不继承原记录的来源键、媒体或采集信息；保留隐私等级。
     let record: [String: Any] = [
       "id": ULID.make(), "schema": 1, "device": store.device, "source": "manual.correction", "kind": "event",
