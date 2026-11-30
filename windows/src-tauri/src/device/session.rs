@@ -263,14 +263,12 @@ impl DeviceSession {
             return Err(DeviceError::Revoked);
         }
 
-        let nonce = random_nonce_base64url();
-        let plaintext = RequestPlaintext {
+        let mut plaintext = RequestPlaintext {
             op: op.to_string(),
             ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            nonce: nonce.clone(),
+            nonce: random_nonce_base64url(),
             body,
         };
-        let plain_bytes = serde_json::to_vec(&plaintext).map_err(|_| DeviceError::Protocol)?;
         let envelope = seal_request(
             &self.hub_pk_bytes,
             Some(&self.device_keys),
@@ -294,7 +292,10 @@ impl DeviceSession {
         let mut direct_attempted = false;
         for origin in ordered {
             direct_attempted = true;
-            match self.send_direct(&origin, &envelope, &nonce, timeout).await {
+            match self
+                .send_direct(&origin, &envelope, &plaintext.nonce, timeout)
+                .await
+            {
                 Ok(reply) => {
                     let should_refresh_relay = {
                         let mut inner = self.inner.write().await;
@@ -369,11 +370,27 @@ impl DeviceSession {
             return Err(DeviceError::Offline);
         };
 
-        if plain_bytes.len() > RELAY_MAX_BYTES {
+        let envelope = if prepare_relay_read(&mut plaintext) {
+            seal_request(
+                &self.hub_pk_bytes,
+                Some(&self.device_keys),
+                Some(&device_id),
+                &plaintext,
+            )
+            .map_err(|_| DeviceError::Protocol)?
+        } else {
+            envelope
+        };
+        if serde_json::to_vec(&plaintext)
+            .map_err(|_| DeviceError::Protocol)?
+            .len()
+            > RELAY_MAX_BYTES
+        {
             return Err(DeviceError::PayloadTooLarge);
         }
 
-        self.send_via_relay(&relay, &envelope, &nonce, timeout).await
+        self.send_via_relay(&relay, &envelope, &plaintext.nonce, timeout)
+            .await
     }
 
     async fn send_direct(
@@ -798,5 +815,52 @@ impl DeviceSession {
             }
             _ => {}
         }
+    }
+}
+
+// When a direct read falls back to the mailbox, request only public data.
+// Give the changed request a fresh nonce in case the direct reply was lost.
+fn prepare_relay_read(request: &mut RequestPlaintext) -> bool {
+    if !matches!(
+        request.op.as_str(),
+        "records.get"
+            | "records.list"
+            | "history.segments"
+            | "conversations.detail"
+            | "timeline.locate"
+            | "days.active"
+    ) {
+        return false;
+    }
+    if request
+        .body
+        .as_object_mut()
+        .and_then(|body| body.remove("include_private"))
+        .is_none()
+    {
+        return false;
+    }
+    request.nonce = random_nonce_base64url();
+    true
+}
+
+#[cfg(test)]
+mod relay_read_tests {
+    use super::*;
+
+    #[test]
+    fn a_private_capable_direct_lookup_reseals_as_a_public_read_on_fallback() {
+        let mut request = RequestPlaintext {
+            op: "timeline.locate".into(),
+            ts: Utc::now().to_rfc3339(),
+            nonce: "direct".into(),
+            body: json!({"record_id": "sample", "include_private": true}),
+        };
+        assert!(prepare_relay_read(&mut request));
+        assert_eq!(request.body, json!({"record_id": "sample"}));
+        assert_ne!(request.nonce, "direct");
+        let nonce = request.nonce.clone();
+        assert!(!prepare_relay_read(&mut request));
+        assert_eq!(request.nonce, nonce);
     }
 }

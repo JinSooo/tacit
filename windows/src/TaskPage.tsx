@@ -70,7 +70,7 @@ export function TaskDetailPage({ id, lang, changed, openRecord }: {
     {level === "detail" && <div className="task-detail-body">
       {data.detail?.goal?.trim() && <section><h2>{t.taskGoal}</h2><p>{data.detail.goal}</p></section>}
       {data.detail?.progress?.trim() && <section><h2>{t.taskProgress}</h2><p>{data.detail.progress}</p></section>}
-      {!live.length && <p className="muted">{t.noFacts}</p>}
+      {!live.length && !data.detail?.goal?.trim() && !data.detail?.progress?.trim() && <p className="muted">{t.noFacts}</p>}
       {kinds.map(kind => {
         const facts = live.filter(fact => fact.kind === kind);
         return facts.length > 0 && <FactGroup key={kind} facts={facts} kind={kind} lang={lang} updated={updated}

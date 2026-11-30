@@ -60,7 +60,7 @@ async function registerNavigationTests() {
       await click(byText(detail, "button", "Copy"));
       expect(await navigator.clipboard.readText()).toBe("Seeds\nCheck-in\nExample");
 
-      await click(byText(detail, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === origin).toBe(true);
       expect(origin.scrollTop).toBe(75);
       expect(activity?.getAttribute("aria-expanded")).toBe("true");
@@ -97,7 +97,7 @@ async function registerNavigationTests() {
       await click(byText(facts, ".record-row", "Seed exchange draft"));
       const supportingRecord = currentPage(container);
       expect(supportingRecord.querySelector("h2")?.textContent).toBe("Seed exchange draft");
-      await click(byText(supportingRecord, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === facts).toBe(true);
       expect(evidenceLevel?.getAttribute("aria-pressed")).toBe("true");
 
@@ -108,11 +108,11 @@ async function registerNavigationTests() {
       await click(record);
       const detail = currentPage(container);
       expect(detail.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
-      await click(byText(detail, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === facts).toBe(true);
       expect(evidence?.getAttribute("aria-expanded")).toBe("true");
       expect(facts.querySelector(".record-row") === record).toBe(true);
-      await click(byText(facts, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
 
       expect(currentPage(container) === origin).toBe(true);
       expect(task?.getAttribute("aria-expanded")).toBe("true");
@@ -122,7 +122,7 @@ async function registerNavigationTests() {
       await click(origin.querySelector(".story-updates .record-row"));
       const storyRecord = currentPage(container);
       expect(storyRecord.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
-      await click(byText(storyRecord, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(origin.querySelector(".story-updates .activity-button")?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
   });
@@ -142,7 +142,7 @@ async function registerNavigationTests() {
       const detail = currentPage(container);
       expect(detail === origin).toBe(false);
       expect(detail.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
-      await click(byText(detail, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === origin).toBe(true);
       expect(input.value).toBe("seed exchange");
       expect(result?.getAttribute("aria-expanded")).toBe("true");
@@ -170,7 +170,7 @@ async function registerNavigationTests() {
       await click(byText(dates()[1], "button", "Task history"));
       const story = currentPage(container);
       expect(story.querySelector("h1")?.textContent).toBe("Prepare the spring seed exchange");
-      await click(byText(story, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === project).toBe(true);
       expect(dates()).toHaveLength(2);
       expect(project.scrollTop).toBe(190);
@@ -235,7 +235,7 @@ async function registerNavigationTests() {
       expect(facts.querySelector("dialog")).toBeNull();
       expect(byText(facts, ".fact-row", "Put two completed examples at the check-in table.")).toBeDefined();
       expect(byText(facts, ".fact-row", "Put a completed example at the check-in table.")).toBeUndefined();
-      await click(byText(facts, "button", "Back"));
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === project).toBe(true);
       expect(project.querySelector(".project-task-button")?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
