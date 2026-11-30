@@ -7,7 +7,7 @@ internal data class AudioStorageUsage(val clips: Int, val hasVoiceprints: Boolea
 /** Query paths shared by AudioController and isolated storage tests; caller holds the runtime lock. */
 internal class AudioQueries(private val store: AudioStore, private val ledger: AudioLedger,
     private val retentionDays: () -> Int, private val sampledSpeakers: () -> Set<String>,
-    private val macVoiceprint: () -> top.jinso.tacit.sync.MacVoiceprint? = { null }) {
+    private val macVoiceprint: () -> MacVoiceprint? = { null }) {
     /** The Mac already confirmed the user's voice, so the phone never asks "is this you?" again. */
     fun macVoiceKnown(): Boolean = macVoiceprint() != null
     fun storageUsage(): AudioStorageUsage {

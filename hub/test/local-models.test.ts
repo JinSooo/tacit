@@ -1,8 +1,8 @@
+import { isLoopback } from "../../packages/model-settings/index.ts";
 import { expect, test } from "bun:test";
 import { createHandler } from "../src/server.ts";
 import { createLLM } from "../src/llm/index.ts";
 import { loadConfig, saveConfig, validateTier } from "../src/llm/config.ts";
-import { isLoopback } from "../src/llm/local.ts";
 import { setup } from "./helpers.ts";
 
 const schema = { type: "object", properties: { ok: { type: "boolean", enum: [true] } }, required: ["ok"], additionalProperties: false };

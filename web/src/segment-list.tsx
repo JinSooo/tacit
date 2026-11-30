@@ -1,6 +1,6 @@
 // 历史记录的活动段列表：每段一行（线程名或应用名、摘要、涉及的应用和时长），点开再列原始记录。
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { dateTitle, duration, durationText, recordTitle, sourceNames, timeRange, type HistoryRow } from "./history.ts";
 import { appName, collapseConversations, conversationTitle, dayRecords, daySegments, foldSegments, segmentTitle, spanText, withoutRecords, type Conversation, type RecordItem, type Segment } from "./segments.ts";
 

@@ -1,4 +1,4 @@
-import { cleanUserText } from "./filters.ts";
+import { cleanUserText } from "../../packages/record/session-text.ts";
 import type { Message } from "./message-buffer.ts";
 
 export type Json = { [key: string]: any };

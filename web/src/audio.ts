@@ -1,4 +1,4 @@
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 
 export interface Speaker {
   id: string; label: string; name: string | null; is_me: boolean | number;

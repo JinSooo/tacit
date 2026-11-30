@@ -1,11 +1,13 @@
+import { type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeWindowsChild } from "./file-operations.ts";
-import { InputError, type HubDB } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
 import { classifyModelError, ModelError } from "./llm/error-category.ts";
-import type { LLMRequest, ModelConfig, UsageRow, CallObserver, Tier } from "./llm/types.ts";
+import type { LLMRequest, UsageRow, CallObserver } from "./llm/types.ts";
 
 export const SNAPSHOT_DAYS = 7;
 const RETENTION = SNAPSHOT_DAYS * 86400_000;

@@ -146,6 +146,20 @@ test("打包运行目录独立启动真实数据库与 MCP，修改源码副本�
   const mcp = spawnSync(process.execPath, [join(runtime, "hub/src/cli.ts"), "mcp", "--tool", "codex"], { cwd: runtime, env,
     input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n", encoding: "utf8" });
   expect(mcp.status).toBe(0); expect(mcp.stdout).toContain("history_append");
+  for (const [plugin, chinese, english] of [
+    ["browser", "--since 必须是带时区的 RFC3339 时间", "--since must be an RFC 3339 timestamp with a time zone"],
+    ["agent-sessions", "--since 必须是有效的 RFC3339 时间", "--since must be a valid RFC 3339 timestamp"],
+  ] as const) {
+    const args = [join(runtime, "plugins", plugin, "main.ts"), "--device", "synthetic", "--since", "invalid"];
+    for (const [LC_ALL, message] of [["ZH_TW.UTF-8", chinese], ["en_GB.UTF-8", english]]) {
+      const result = spawnSync(process.execPath, args, {
+        cwd: runtime, env: { ...env, LC_ALL, LC_MESSAGES: "zh_CN", LANG: "zh_CN" }, encoding: "utf8",
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.trim()).toBe(message);
+    }
+  }
   expect(existsSync(join(runtime, "node_modules/vite"))).toBe(false);
   expect(existsSync(join(runtime, "web/dist/index.html"))).toBe(true);
   const sqliteDir = join(runtime, "node_modules/better-sqlite3-multiple-ciphers");

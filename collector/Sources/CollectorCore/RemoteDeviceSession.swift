@@ -30,12 +30,12 @@ public actor RemoteDeviceSession {
   nonisolated let revision: UUID
 
   struct MailboxServices: Sendable {
-    let open: @Sendable (DeviceRelayConfig) -> any RelayMailboxClient
-    let limit: @Sendable (DeviceRelayConfig) async throws -> Int
+    let open: @Sendable (DeviceRelayConfig, RelayMailboxRateLimit) -> any RelayMailboxClient
+    let limit: @Sendable (DeviceRelayConfig, RelayMailboxRateLimit) async throws -> Int
     let automatic: Bool
 
-    static let live = Self(open: { HTTPRelayMailboxClient(config: $0) },
-                           limit: { try await HTTPRelayMailboxClient(config: $0).messageByteLimit() },
+    static let live = Self(open: { HTTPRelayMailboxClient(config: $0, rateLimit: $1) },
+                           limit: { try await HTTPRelayMailboxClient(config: $0, rateLimit: $1).messageByteLimit() },
                            automatic: true)
   }
 
@@ -74,6 +74,7 @@ public actor RemoteDeviceSession {
   private var projection: (@Sendable (RelayPushMessage) async throws -> Void)?
   private var runningPushes: Set<String> = []
   private var limits: [RemoteRelayMailbox: Int] = [:]
+  private let relayRateLimit: RelayMailboxRateLimit
   private var backoff: [RemoteRelayMailbox: (until: Date, seconds: TimeInterval)] = [:]
   private var inUse: Set<String> = []
   private var testingModelConnection = false
@@ -92,6 +93,7 @@ public actor RemoteDeviceSession {
     self.transportFactory = transport
     self.mailboxServices = mailboxServices
     self.clock = clock
+    self.relayRateLimit = RelayMailboxRateLimit(clock: clock)
     directory = access.dataDirectory.appendingPathComponent("remote-\(link.hub_id)", isDirectory: true)
     captureDirectory = access.dataDirectory
       .appendingPathComponent("outbox-\(route.generation)-\(link.hub_id)/outbox", isDirectory: true)
@@ -724,10 +726,10 @@ public actor RemoteDeviceSession {
   }
 
   private func messageLimit(_ box: RemoteRelayMailbox) async throws -> Int {
-    if let retry = backoff[box], retry.until > clock() { throw Failure.awaitingReceipt }
+    if mailboxPaused(box) { throw Failure.awaitingReceipt }
     if let limit = limits[box] { return limit }
     do {
-      let limit = try await mailboxServices.limit(config(for: box))
+      let limit = try await mailboxServices.limit(config(for: box), relayRateLimit)
       limits[box] = min(limit, DeviceProtocol.maxEnvelopeBytes)
       return min(limit, DeviceProtocol.maxEnvelopeBytes)
     } catch {
@@ -795,7 +797,7 @@ public actor RemoteDeviceSession {
   private func enqueue(_ request: SealedDeviceRequest, mailbox: RemoteRelayMailbox, capture: Bool, freshRead: Bool = false) async throws -> String {
     guard let op = request.operation, let body = request.body else { throw Failure.invalidJournal }
     guard mailboxOperationAllowed(op) else { throw RemoteSwitchWriteGate.Paused() }
-    if let backoff = backoff[mailbox], backoff.until > clock() { throw Failure.awaitingReceipt }
+    if mailboxPaused(mailbox) { throw Failure.awaitingReceipt }
     if retryIsDelayed(op) {
       if capture, let status = journal?.retryDelays?[op]?.status {
         throw DeviceClientError.operationError(op: op, status: status, message: nil)
@@ -939,10 +941,9 @@ public actor RemoteDeviceSession {
     var ready: [(RemoteRelayMailbox, any RelayMailboxClient)] = []
     for box in boxes {
       guard writeGate?.isPaused != true || hasPausedMailboxWork() else { return }
-      guard journal?.disabled.contains(box) == false,
-            backoff[box].map({ $0.until <= clock() }) ?? true else { continue }
+      guard journal?.disabled.contains(box) == false, !mailboxPaused(box) else { continue }
       do {
-        let client = try await mailboxServices.open(config(for: box))
+        let client = try await mailboxServices.open(config(for: box), relayRateLimit)
         try await consume(box, client: client)
         try await finishMailboxDeletes(box, client: client)
         ready.append((box, client))
@@ -1007,6 +1008,9 @@ public actor RemoteDeviceSession {
       configs[box] = nil
       limits[box] = nil
       backoff[box] = nil
+      if journal?.active?.space != box.space, journal?.retired.contains(where: { $0.mailbox.space == box.space }) == false {
+        relayRateLimit.forget(box.space)
+      }
       if let access {
         let name = account(for: box)
         try? await access.withCredentials { try access.keys.remove(name) }
@@ -1298,11 +1302,18 @@ public actor RemoteDeviceSession {
 
   private func pushFinished(_ id: String) { runningPushes.remove(id) }
 
+  private func mailboxPaused(_ box: RemoteRelayMailbox) -> Bool {
+    relayRateLimit.isPaused(box.space) || backoff[box].map { $0.until > clock() } == true
+  }
+
   private func note(_ error: Error, for box: RemoteRelayMailbox) throws {
     if case RelayMailboxError.unauthorized = error {
       try update { if !$0.disabled.contains(box) { $0.disabled.append(box) } }
       return
     }
+    // The HTTP client applies mailbox-capacity rules at the response boundary.
+    if case RelayMailboxError.rateLimited = error { return }
+    if case Failure.awaitingReceipt = error { return }
     if error is CancellationError || error is RemoteSwitchWriteGate.Paused { return }
     let seconds = min(3600, (backoff[box]?.seconds ?? 15) * 2)
     backoff[box] = (clock().addingTimeInterval(seconds), seconds)

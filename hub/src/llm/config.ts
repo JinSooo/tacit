@@ -1,3 +1,4 @@
+import { PROVIDERS, REASONING_EFFORTS, TIERS, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../../packages/model-settings/index.ts";
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -6,13 +7,7 @@ import { join } from "node:path";
 import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets/index.ts";
-import type { ModelConfig, Provider, ReasoningEffort, Tier } from "./types.ts";
 
-export const TIERS: Tier[] = ["minute", "hour", "day"];
-export const PROVIDERS: Provider[] = ["claude-cli", "codex-cli", "anthropic", "openai-compatible"];
-/** 需要 API key 的 HTTP 后端；key 只存在钥匙串。 */
-export const KEY_PROVIDERS = ["anthropic", "openai-compatible"] as const satisfies readonly Provider[];
-export type KeyProvider = typeof KEY_PROVIDERS[number];
 export const DEFAULT_TIERS: Record<Tier, ModelConfig> = { minute: { provider: "claude-cli", model: "haiku" }, hour: { provider: "claude-cli", model: "sonnet" }, day: { provider: "claude-cli", model: "sonnet" } };
 export const SERVER_CLI_ERROR = "远端后台只支持 API 模型";
 export const SERVER_NO_MODELS_ERROR = "服务端中枢尚未配置 API 模型，请先在设置中配置 models.json 和对应 API key";
@@ -71,7 +66,7 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
   if (Object.keys(item).some(k => !["provider", "model", "base_url", "reasoning_effort"].includes(k))) throw new ModelConfigError(`${prefix} 含未知字段（API key 必须放钥匙串）`);
   if (item.reasoning_effort !== undefined) {
     if (item.provider !== "openai-compatible") throw new ModelConfigError(`${prefix}.reasoning_effort 只适用于 OpenAI 兼容接口`);
-    if (!["none", "low", "medium", "high"].includes(item.reasoning_effort as string)) throw new ModelConfigError(`${prefix}.reasoning_effort 必须为 none、low、medium 或 high`);
+    if (!REASONING_EFFORTS.includes(item.reasoning_effort as ReasoningEffort)) throw new ModelConfigError(`${prefix}.reasoning_effort 必须为 none、low、medium 或 high`);
   }
   if (item.base_url !== undefined) {
     if ((item.provider as string).endsWith("-cli")) throw new ModelConfigError(`${prefix}.base_url 只适用于 HTTP 后端`);

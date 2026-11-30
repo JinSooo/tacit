@@ -2,7 +2,7 @@ import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
 import { reviewPlan, type DraftItem } from "../src/distill/day-review.ts";
-import { localDateString } from "../src/distill/requests.ts";
+import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";

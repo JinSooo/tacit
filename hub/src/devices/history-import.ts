@@ -2,7 +2,7 @@ import { AGENT_SESSION_SOURCES, requiresSourceRef } from "../record-sources.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
 import type { HubDB } from "../db.ts";
-import { localDateString, localDayStart } from "../distill/requests.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { redactString } from "../redact.ts";
 import { deviceID, object } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
@@ -330,12 +330,9 @@ class HistoryImport {
       dates.add(localDateString(start));
       if (!end) return;
       // 日期整理最多向前回看 48 小时以找到跨午夜的活动。
-      const cutoff = Math.min(Date.parse(end) - 1, start + 48 * hour), day = new Date(start);
-      day.setHours(0, 0, 0, 0);
-      day.setDate(day.getDate() + 1);
-      while (+day <= cutoff) {
-        dates.add(localDateString(+day));
-        day.setDate(day.getDate() + 1);
+      const cutoff = Math.min(Date.parse(end) - 1, start + 48 * hour);
+      for (let day = localDayStartAt(start, 1); day <= cutoff; day = localDayStartAt(day, 1)) {
+        dates.add(localDateString(day));
       }
     };
     for (const row of records) {
@@ -343,7 +340,7 @@ class HistoryImport {
       if (row.target_ms !== null) addDates(row.target_ms, row.target_end);
     }
     const enqueue = this.sql.prepare("INSERT OR IGNORE INTO history_import_days VALUES(?)");
-    const valid = [...dates].filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && localDayStart(date) !== null);
+    const valid = [...dates].filter(date => localDayStart(date) !== null);
     for (const date of valid) enqueue.run(date);
     session.finished_at = new Date(this.now).toISOString();
     session.queued_days = valid.length;

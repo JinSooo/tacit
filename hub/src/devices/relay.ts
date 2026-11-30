@@ -9,13 +9,16 @@ import { deviceAccess } from "./store.ts";
 import { Projection } from "./projection.ts";
 import { projectionHead, pruneProjection, relayProjectionBytes, type ChangeRow } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
-import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
+import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 
 const tickMs = 5_000;
 // 单条消息最大 1 MiB，经代理或慢网络时一次存取可能要十几秒（2026-11-23 线上实测 14–17 秒）。
 const messageTimeoutMs = 60_000;
 const pollMs = 60_000;
 const inventoryMs = 5 * pollMs;
+const maxNetworkDelayMs = 5 * pollMs;
+const minProbeOutageMs = 10 * pollMs;
+const probeIntervalMs = 60 * pollMs;
 const RelayWebSocket = WebSocket as typeof WebSocket & {
   new (url: URL, options: Bun.WebSocketOptions): WebSocket;
 };
@@ -31,6 +34,39 @@ class RelayHTTPError extends Error {
     super("信箱请求失败");
     this.code = `HTTP_${status}`;
   }
+}
+
+const networkCodes = new Set([
+  "EAI_AGAIN", "EAI_FAIL", "EAI_NONAME", "EADDRNOTAVAIL", "ECONNABORTED", "ECONNREFUSED",
+  "ECONNRESET", "EHOSTDOWN", "EHOSTUNREACH", "ENETDOWN", "ENETRESET", "ENETUNREACH",
+  "ENOTFOUND", "EPIPE", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT",
+  "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+function networkCode(error: unknown): string {
+  const failure = error as { name?: unknown; code?: unknown; cause?: { code?: unknown } } | undefined;
+  for (const code of [failure?.code, failure?.cause?.code]) {
+    if (typeof code === "string" && networkCodes.has(code)) return code;
+  }
+  if (failure?.name === "TimeoutError") return "ETIMEDOUT";
+  if (failure?.name === "AbortError") return "ABORTED";
+  return "UNKNOWN";
+}
+
+class RelayNetworkError extends WireError {
+  constructor(readonly code: string) { super(503, "暂时连不上信箱"); }
+}
+
+type NetworkBackoff = { since: number; until: number; delay: number; failures: number };
+
+function relayRetryAfterMs(header: string | null, now: number): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^[0-9]+$/.test(value)) return Number(value) * 1000;
+  const date = new Date(value);
+  // Date.parse also accepts strings outside the GMT HTTP date format, including decimal numbers.
+  if (value.length === 29 && date.toUTCString() === value) return Math.max(0, date.getTime() - now);
+  return undefined;
 }
 
 function relayURL(value: unknown) {
@@ -72,6 +108,9 @@ export class RelayService {
   private readonly hints = new Map<string, Set<string>>();
   /** 信箱回 429（请求次数用完）后，这个空间暂停到 until，期间不发任何请求。 */
   private readonly backoff = new Map<string, { until: number; delay: number }>();
+  private readonly networkBackoff = new Map<string, NetworkBackoff>();
+  private readonly proxyRoutes = new Map<string, { route: ProxyRoute; changed: boolean }>();
+  private readonly lastProbe = new Map<string, number>();
   /** 当前空间今天（按信箱的 UTC 计数日）由这台后台发出的请求次数，按用途分；每轮维护后存一次。 */
   private usage?: RelayUsage;
   private usageDirty = false;
@@ -187,19 +226,25 @@ export class RelayService {
     }
   }
 
-  private async request(url: string, method: string, token?: string, body?: unknown, timeout = tickMs) {
-    const response = await proxiedFetch(url, {
+  private async request(url: string, method: string, token?: string, body?: unknown, timeout = tickMs, space?: string) {
+    const init: RequestInit = {
       method, redirect: "error", signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeout)]),
       headers: {
         ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    };
+    const proxy = space === undefined ? undefined : this.observeProxyRoute(space, url).route.proxy ?? false;
+    const response = await proxiedFetch(url, init, proxy).catch(error => {
+      if (space === undefined) throw error;
+      throw new RelayNetworkError(networkCode(error));
     });
+    if (space !== undefined) this.networkRecovered(space);
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      const seconds = Number(response.headers.get("retry-after"));
-      throw new RelayHTTPError(response.status, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined);
+      const retryAfter = response.status === 429 ? relayRetryAfterMs(response.headers.get("retry-after"), this.clock()) : undefined;
+      throw new RelayHTTPError(response.status, retryAfter);
     }
     return response;
   }
@@ -228,6 +273,74 @@ export class RelayService {
   private pausedUntil(space: string) {
     const until = this.backoff.get(space)?.until ?? 0;
     return until > this.clock() ? until : 0;
+  }
+
+  private requestPaused(space: string) {
+    return Math.max(this.pausedUntil(space), this.networkBackoff.get(space)?.until ?? 0) > this.clock();
+  }
+
+  private networkFailed(space: string, code: string) {
+    if (this.shutdown.signal.aborted) return;
+    this.connected.set(space, false);
+    const now = this.clock(), previous = this.networkBackoff.get(space);
+    if (previous && previous.until > now) {
+      previous.failures++;
+      return;
+    }
+    const delay = Math.min(maxNetworkDelayMs, (previous?.delay ?? 15_000) * 2);
+    this.networkBackoff.set(space, { since: previous?.since ?? now, until: now + delay,
+      delay, failures: (previous?.failures ?? 0) + 1 });
+    console.error(JSON.stringify({ location: "relay.space", code, retry_s: delay / 1000 }));
+  }
+
+  private networkRecovered(space: string) {
+    const route = this.proxyRoutes.get(space);
+    if (route) route.changed = false;
+    const previous = this.networkBackoff.get(space);
+    if (!previous) return;
+    this.networkBackoff.delete(space);
+    console.error(JSON.stringify({ location: "relay.recovered",
+      down_s: Math.floor((this.clock() - previous.since) / 1000), failures: previous.failures }));
+  }
+
+  private observeProxyRoute(space: string, url: string | URL) {
+    const route = proxyRouteFor(url), previous = this.proxyRoutes.get(space);
+    const changed = previous !== undefined &&
+      (previous.changed || previous.route.kind !== route.kind || previous.route.proxy !== route.proxy);
+    const observed = { route, changed };
+    this.proxyRoutes.set(space, observed);
+    return observed;
+  }
+
+  private async probeConnection(url: string, proxy: string | false) {
+    try {
+      const response = await proxiedFetch(url, {
+        method: "GET", redirect: "error", keepalive: false,
+        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(tickMs)]),
+      }, proxy);
+      void response.body?.cancel().catch(() => {});
+      return { ok: response.ok, code: response.ok ? undefined : `HTTP_${response.status}` };
+    } catch (error) {
+      return { ok: false, code: networkCode(error) };
+    }
+  }
+
+  private async probeIfDue(space: Space) {
+    const id = space.space, outage = this.networkBackoff.get(id), now = this.clock();
+    if (!outage || outage.until <= now || now - outage.since < minProbeOutageMs ||
+        now - (this.lastProbe.get(id) ?? -Infinity) < probeIntervalMs || this.pausedUntil(id)) return;
+    this.lastProbe.set(id, now);
+    const url = space.url + "/v1/hello";
+    const observed = this.observeProxyRoute(id, url);
+    const { route, changed } = observed;
+    // 公开 hello 不使用空间令牌、不占信箱空间配额；不写 relay.usage，也不影响正常请求的退避。
+    const fresh = await this.probeConnection(url, route.proxy ?? false);
+    if (this.shutdown.signal.aborted) return;
+    const direct = route.proxy ? await this.probeConnection(url, false) : undefined;
+    if (this.shutdown.signal.aborted) return;
+    console.error(JSON.stringify({ location: "relay.probe", route: route.kind, route_changed: changed,
+      fresh_ok: fresh.ok, fresh_code: fresh.code, direct_ok: direct?.ok, direct_code: direct?.code }));
+    observed.changed = false;
   }
 
   private loadUsage(space: string): RelayUsage {
@@ -268,13 +381,13 @@ export class RelayService {
     return method === "PUT" ? "reply" : "withdraw";
   }
 
-  private async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
-    // 暂停期间不碰网络：被限流后每轮重试只会继续耗请求次数（2026-11-24 发现每 5 秒一次、每分钟约 26 条 429）。
+  async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
+    // 限流约束所有请求。网络退避由后台轮询和监听入口处理，用户主动操作仍可尝试。
     if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
     try {
       const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : tickMs;
-      const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout);
+      const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout, space.space);
       this.connected.set(space.space, true);
       this.backoff.delete(space.space);
       return response;
@@ -292,6 +405,7 @@ export class RelayService {
         const wait = Math.max(delay, Math.min(error.retryAfterMs ?? 0, 6 * 60 * 60_000));
         this.backoff.set(space.space, { until: this.clock() + wait, delay });
       }
+      if (error instanceof RelayNetworkError) this.networkFailed(space.space, error.code);
       throw error;
     }
   }
@@ -454,20 +568,24 @@ export class RelayService {
           if (box.device === device && box.state === "revoked") await this.deleteBoxes(space, token, box);
         }
       } catch (error) {
-        if (!this.shutdown.signal.aborted) logFailure("relay.revoke", error);
+        if (!this.shutdown.signal.aborted && !(error instanceof RelayNetworkError)) logFailure("relay.revoke", error);
       }
     }
   }
 
   private openWatch(space: Space, token: string) {
-    if (this.watches.has(space.space)) return;
+    if (this.watches.has(space.space) || this.requestPaused(space.space)) return;
     const url = new URL(`${space.url}/v1/spaces/${space.space}/watch`);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     if (space.state === "current") this.countRequest(space.space, "watch");
-    const socket = new RelayWebSocket(url, { proxy: proxyFor(url), headers: { Authorization: `Bearer ${token}` } });
+    const { route } = this.observeProxyRoute(space.space, url);
+    const socket = new RelayWebSocket(url, { proxy: route.proxy, headers: { Authorization: `Bearer ${token}` } });
     this.watches.set(space.space, socket);
+    let opened = false;
     socket.onopen = () => {
+      opened = true;
       this.connected.set(space.space, true);
+      this.networkRecovered(space.space);
       this.kick(true, space.space);
     };
     socket.onmessage = event => {
@@ -480,11 +598,22 @@ export class RelayService {
         }
       } catch { /* 信箱通知只是取信提示。 */ }
     };
-    socket.onclose = socket.onerror = () => {
+    socket.onclose = () => {
       if (this.watches.get(space.space) === socket) this.closeWatch(space.space);
     };
+    socket.onerror = event => {
+      if (this.watches.get(space.space) !== socket) return;
+      // Bun 的 HTTP 握手拒绝没有网络错误码（如 404 或 429）。
+      const error = (event as ErrorEvent).error;
+      const code = networkCode(error);
+      if (!opened && (code !== "UNKNOWN" || typeof error?.code === "string")) this.networkFailed(space.space, code);
+      this.closeWatch(space.space);
+    };
     const deadline = setTimeout(() => {
-      if (this.watches.get(space.space) === socket && socket.readyState === WebSocket.CONNECTING) this.closeWatch(space.space);
+      if (this.watches.get(space.space) === socket && socket.readyState === WebSocket.CONNECTING) {
+        this.networkFailed(space.space, "ETIMEDOUT");
+        this.closeWatch(space.space);
+      }
     }, tickMs);
     deadline.unref();
   }
@@ -541,9 +670,11 @@ export class RelayService {
     for (const space of spaces) {
       if (this.shutdown.signal.aborted) return;
       const id = space.space;
-      if (this.pausedUntil(id)) continue;
+      if (this.requestPaused(id)) continue;
       const notify = hints.get(id);
-      const due = now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
+      const networkRetryAt = this.networkBackoff.get(id)?.until;
+      const retryDue = networkRetryAt !== undefined && networkRetryAt <= this.clock();
+      const due = retryDue || now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
       const inventory = now - (this.lastInventory.get(id) ?? -Infinity) >= inventoryMs;
       const haveProjection = this.sql.prepare(`SELECT 1 FROM relay_mailboxes b JOIN devices d ON d.id=b.device
         WHERE b.space=? AND b.state='active' AND (d.role IN ('view','admin') OR (d.projection_reset=1 AND (b.role_revision<>d.role_revision OR b.push_kind IS NOT 'projection.reset'))) LIMIT 1`).get(id);
@@ -562,7 +693,8 @@ export class RelayService {
         }
         const watched = this.watches.get(id)?.readyState === WebSocket.OPEN;
         if (due || full) this.openWatch(space, token);
-        const scan = full || notify?.has("") || due && !watched || inventory;
+        // 退避到期后即使监听开着也要真发一次请求，确认网络是否恢复。
+        const scan = full || notify?.has("") || retryDue || due && !watched || inventory;
         if (scan || due || notify) {
           const selected = !scan && !due ? notify : undefined;
           const read = await this.pull(space, token, scan, inventory || full, selected);
@@ -571,7 +703,8 @@ export class RelayService {
       } catch (error) {
         if (this.shutdown.signal.aborted) return;
         this.connected.set(id, false);
-        logFailure("relay.space", error);
+        if (error instanceof RelayNetworkError) await this.probeIfDue(space);
+        else logFailure("relay.space", error);
       }
     }
   }
@@ -690,6 +823,9 @@ export class RelayService {
     this.connected.delete(id);
     this.lastPoll.delete(id);
     this.lastInventory.delete(id);
+    this.networkBackoff.delete(id);
+    this.proxyRoutes.delete(id);
+    this.lastProbe.delete(id);
   }
 
   private async deleteBoxes(space: Space, token: string, box: Mailbox) {
@@ -741,7 +877,7 @@ export class RelayService {
             await this.send(space, token, "PUT", `/boxes/${box.down}/messages/${box.move_id}`, box.move_body);
             this.sql.prepare("UPDATE relay_mailboxes SET move_id=NULL, move_body=NULL WHERE space=? AND up=?").run(box.space, box.up);
           } catch (error) {
-            if (this.shutdown.signal.aborted) throw error;
+            if (this.shutdown.signal.aborted || error instanceof RelayNetworkError) throw error;
             logFailure("relay.move", error);
           }
         }
@@ -751,7 +887,7 @@ export class RelayService {
             try {
               await this.deliver(space, token, box, message.id);
             } catch (error) {
-              if (this.shutdown.signal.aborted) throw error;
+              if (this.shutdown.signal.aborted || error instanceof RelayNetworkError) throw error;
               pending++;
               bytes += message.size;
               logFailure("relay.message", error);
@@ -764,7 +900,7 @@ export class RelayService {
           for await (const message of this.messages(space, token, box.down)) bytes += message.size;
         }
       } catch (error) {
-        if (this.shutdown.signal.aborted || this.connected.get(space.space) === false) throw error;
+        if (this.shutdown.signal.aborted || error instanceof RelayNetworkError || this.connected.get(space.space) === false) throw error;
         completeInventory = false;
         logFailure("relay.box", error);
       }

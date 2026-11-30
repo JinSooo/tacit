@@ -10,9 +10,9 @@ import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
 import { classifyModelError } from "../src/llm/error-category.ts";
 import type { BackendContext } from "../src/llm/types.ts";
 import { httpComplete } from "../src/llm/http.ts";
-import { cliEnv } from "../src/llm/process.ts";
+import { cliEnv, parseModelOutput } from "../src/llm/process.ts";
 import { systemProxyEnv } from "../src/net/system-proxy.ts";
-import { DAY_SCHEMA, DAY_SYSTEM, normalizeDayOutput } from "../src/distill/prompts.ts";
+import { BRIEF_SCHEMA, DAY_SCHEMA, DAY_SYSTEM, normalizeDayOutput } from "../src/distill/prompts.ts";
 
 const noSystemProxy = systemProxyEnv({ exceptions: [] });
 const dirs: string[] = [];
@@ -25,6 +25,33 @@ afterEach(async () => {
   globalThis.fetch = originalFetch; await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 const schema = { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false };
 const request: LLMRequest = { tier: "minute", system: "只返回合成结果", prompt: "把合成词语你好译成英文", schema };
+const briefRequest: LLMRequest = { ...request, schema: BRIEF_SCHEMA, plainTextField: "brief" };
+const briefSentence = "已完成合成展板的试排。";
+const wrappedBrief = `<think>合成思考</think>\n\`\`\`text\n“${briefSentence}”\n\`\`\``;
+
+test("简略版只剥掉单独包住整句的一对引号", () => {
+  for (const text of ['"alpha" replaced "beta"', "'alpha' replaced 'beta'",
+    "“合成登录检查”已改为“缓存直读”", "‘合成展板’改为‘合成海报’"]) {
+    expect(parseModelOutput(text, "brief")).toEqual({ brief: text });
+  }
+  for (const text of ['"alpha"', "'alpha'", "“alpha”", "‘alpha’"]) {
+    expect(parseModelOutput(text, "brief")).toEqual({ brief: "alpha" });
+  }
+});
+
+test("简略版接受 JSON 空字符串和方括号标签", () => {
+  expect(parseModelOutput('""', "brief")).toEqual({ brief: "" });
+  for (const tagged of ["[Tacit] 已完成合成展板的试排。", "[1] 已完成合成展板的试排。",
+    "[2026-11-29] 已完成合成展板的试排。", "[1, 2] 两版合成展板已定稿。", "[ ] 合成展板待试排。"]) {
+    expect(parseModelOutput(tagged, "brief")).toEqual({ brief: tagged });
+  }
+});
+
+test("简略版拒绝没有正文或以残缺 JSON 开头的回复", () => {
+  for (const text of ["", " \n ", '{ "brief":', "[ {", '[ "alpha"', "[ 42", "[true", "[null, 1", "[-1, 2", "[[1"]) {
+    expect(() => parseModelOutput(text, "brief")).toThrow("invalid_json");
+  }
+});
 
 async function directory() { const dir = await realpath(await mkdtemp(join(tmpdir(), "llm-test-"))); dirs.push(dir); return dir; }
 async function configure(dir: string, provider: string, extra = {}) {
@@ -61,15 +88,18 @@ if (mode === "limit") { console.log(JSON.stringify({type:"result", subtype:"succ
 if (mode === "exit" || mode === "echo") { console.error(mode === "echo" ? JSON.parse(stdin).prompt : "x".repeat(900)); process.exit(2); }
 const data = mode === "schema" ? {text:42} : mode === "legacy-day"
   ? {highlight:{activity:"a1",text:"已完成试排。"},items:[],omissions:[]} : {text:"hello"};
+const plain = mode === "brief" || mode === "brief-null" ? ${JSON.stringify(wrappedBrief)} : mode === "brief-long" ? "字".repeat(201) : null;
 if (args[0] === "exec") {
   const schemaFile = args[args.indexOf("--output-schema")+1];
   const opt = (k) => { const a = args.find(x => x.startsWith(k + "=")); return a && JSON.parse(a.slice(k.length + 1)); };
   const catalogFile = opt("model_catalog_json");
   appendFileSync(log, JSON.stringify({event:"files", instructions:readFileSync(opt("model_instructions_file"),"utf8"), catalog: catalogFile ? JSON.parse(readFileSync(catalogFile,"utf8")) : null})+"\\n");
   appendFileSync(log, JSON.stringify({event:"schema", file:schemaFile, schema:JSON.parse(readFileSync(schemaFile,"utf8")), mode:statSync(dirname(schemaFile)).mode & 0o777})+"\\n");
-  writeFileSync(args[args.indexOf("-o")+1], mode === "json" ? "not json" : JSON.stringify(data));
+  writeFileSync(args[args.indexOf("-o")+1], plain ?? (mode === "json" ? "not json" : JSON.stringify(data)));
   console.log(JSON.stringify({type:"turn.completed", usage:{input_tokens:12, output_tokens:3}}));
-} else console.log(mode === "json" ? "not json" : JSON.stringify({type:"result", subtype: mode === "envelope" ? "error_during_execution" : "success", is_error:false, structured_output:data, usage:{input_tokens:12, output_tokens:3}}));
+} else console.log(mode === "json" ? "not json" : JSON.stringify({type:"result", subtype: mode === "envelope" ? "error_during_execution" : "success", is_error:false,
+  ...(plain === null ? { structured_output:data } : { result:plain }),
+  ...(mode === "brief-null" ? { structured_output:null } : {}), usage:{input_tokens:12, output_tokens:3}}));
 appendFileSync(log, JSON.stringify({event:"end", at:Date.now()})+"\\n");
 `);
   await chmod(script, 0o700);
@@ -319,7 +349,30 @@ test("CLI 环境：带上安装时记下的代理和 CODEX_HOME，不带中转�
   expect(cliEnv({ HOME: "/h", TACIT_CLI_ENV: "{" }, noSystemProxy)).toEqual({ HOME: "/h", NO_PROXY: noSystemProxy.NO_PROXY, CI: "1" });
 });
 
+test("Claude structured_output 为 null 时允许简介回退", async () => {
+  const f = await fixture("claude-cli", "brief-null");
+  const result = await f.llm.complete(briefRequest);
+  expect(result.ok && result.data).toEqual({ brief: briefSentence });
+  const strict = await f.llm.complete(request);
+  expect(!strict.ok && strict.error).toBe("schema_mismatch");
+});
+
 for (const provider of ["claude-cli", "codex-cli"]) {
+  test.skipIf(process.platform === "win32")(`${provider}：简略版接受包装过的纯文本，超长仍校验并重试一次`, async () => {
+    const plain = await fixture(provider, "brief");
+    const result = await plain.llm.complete(briefRequest);
+    expect(result.ok && result.data).toEqual({ brief: briefSentence });
+    const strict = await plain.llm.complete(request);
+    expect(!strict.ok && strict.error).toBe(provider === "claude-cli" ? "schema_mismatch" : "invalid_json");
+
+    const long = await fixture(provider, "brief-long");
+    const rejected = await long.llm.complete(briefRequest);
+    expect(!rejected.ok && rejected.error).toBe("schema_mismatch");
+    const starts = (await long.logs()).filter(entry => entry.event === "start");
+    expect(starts).toHaveLength(2);
+    expect(JSON.parse(starts[1].stdin).prompt).toContain("/brief must NOT have more than 200 characters");
+  });
+
   for (const mode of ["json", "schema", "exit"]) test.skipIf(process.platform === "win32")(`${provider}：${mode} 失败也只写一行 usage`, async () => {
     const f = await fixture(provider, mode);
     const result = await f.llm.complete(request);
@@ -582,6 +635,54 @@ test("OpenAI 兼容：地址末尾的接口路径去掉，正文开头的 <think
   const result = await llm.complete<{ text: string }>(request);
   expect(result.ok && result.data.text).toBe("hello");
   expect(urls).toEqual(["https://synthetic.invalid/v1/chat/completions"]);
+});
+
+test("OpenAI 兼容：只有简略版接收纯文本，结构错误和字数限制仍生效", async () => {
+  const dir = await directory(); await configure(dir, "openai-compatible", { base_url: "https://brief.synthetic.invalid/v1" });
+  let content = briefSentence;
+  const prompts: string[] = [];
+  globalThis.fetch = (async (_url: unknown, options: RequestInit) => {
+    prompts.push(JSON.parse(String(options.body)).messages.at(-1).content);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content, reasoning_content: "合成思考" } }] });
+  }) as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} });
+  for (const reply of [briefSentence, wrappedBrief, JSON.stringify(briefSentence)]) {
+    content = reply;
+    const result = await llm.complete(briefRequest);
+    expect(result.ok && result.data).toEqual({ brief: briefSentence });
+  }
+  expect(prompts).toHaveLength(3);
+
+  content = briefSentence;
+  const strict = await llm.complete(request);
+  expect(!strict.ok && strict.error).toBe("invalid_json");
+  content = '{"brief":';
+  const malformed = await llm.complete(briefRequest);
+  expect(!malformed.ok && malformed.error).toBe("invalid_json");
+  expect(prompts).toHaveLength(5);
+
+  content = "字".repeat(201);
+  const rejected = await llm.complete(briefRequest);
+  expect(!rejected.ok && rejected.error).toBe("schema_mismatch");
+  expect(prompts).toHaveLength(7);
+  expect(prompts[6]).toContain("/brief must NOT have more than 200 characters");
+});
+
+test("Anthropic 兼容：仅允许简略版在正常结束时接收文本块", async () => {
+  const dir = await directory(); await configure(dir, "anthropic", { base_url: "https://brief.synthetic.invalid/v1" });
+  let stopReason = "end_turn";
+  globalThis.fetch = (async () => Response.json({
+    stop_reason: stopReason,
+    content: [{ type: "thinking", thinking: "合成思考" }, { type: "text", text: briefSentence }],
+  })) as unknown as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} });
+  const result = await llm.complete(briefRequest);
+  expect(result.ok && result.data).toEqual({ brief: briefSentence });
+  const strict = await llm.complete(request);
+  expect(!strict.ok && strict.error).toBe("schema_mismatch");
+  stopReason = "max_tokens";
+  const truncated = await llm.complete(briefRequest);
+  expect(!truncated.ok && truncated.error).toBe("schema_mismatch");
 });
 
 // 2026-11-18：MiniMax 解析不了 response_format 里的 "type":["string","null"]，整次 400。

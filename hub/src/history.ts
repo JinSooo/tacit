@@ -1,4 +1,5 @@
-import { HubDB, InputError } from "./db.ts";
+import type { HubDB } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { conversationList } from "./conversations.ts";
 import { recordDeviceFilter } from "./record-sources.ts";
 import { unionSeconds } from "./durations.ts";

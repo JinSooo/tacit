@@ -4,14 +4,13 @@
 // - 简略版只能从详细版派生：brief 用单独一次调用生成，输入只有 detail 和有效 facts，拿不到原始记录。
 // - 每个新 fact 必须引用至少一条输入里出现过的 record id，调用方会校验，引用不到的丢弃。
 
-import type { Lang } from "../i18n/language.ts";
+import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage, summaryLength } from "../i18n/units.ts";
 import * as zh from "./prompts/zh.ts";
 import * as en from "./prompts/en.ts";
 
 export * from "./prompts/zh.ts";
 export { CONVERSATION_SYSTEM_EN, CONVERSATION_SCHEMA_EN } from "./prompts/en.ts";
-export { summaryLength } from "../i18n/units.ts";
 
 export function getPrompts(lang: Lang) {
   return lang === "en" ? en : zh;

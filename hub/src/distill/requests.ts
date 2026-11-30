@@ -1,7 +1,9 @@
 // 提炼请求队列（契约：docs/contracts.md 4.8）。客户端只往队列里放请求，由常驻的提炼进程领取执行，
 // 避免两个进程同时调用模型、争同一个库。
 import { ulid } from "../../../packages/record/index.ts";
-import { InputError, type HubDB } from "../db.ts";
+import type { HubDB } from "../db.ts";
+import { InputError } from "../input-error.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { classifyModelError, type ModelErrorCode } from "../llm/error-category.ts";
 
 export const requestsSchema = `
@@ -21,44 +23,9 @@ interface Row {
   started_at: string | null; finished_at: string | null; error: string | null; progress_done: number | null; progress_total: number | null;
 }
 
-/** 本地日期 YYYY-MM-DD 的 0 点（毫秒）；格式或日期不合法返回 null。 */
-export function localDayStart(date: string): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d.getTime() : null;
-}
-/** 本地自然月 YYYY-MM 的起止边界：[start, end) 毫秒及首尾日期 YYYY-MM-DD；格式或月份不合法返回 null。 */
-export function localMonthBounds(month: string): {
-  year: number; month: number; start: number; end: number; firstDate: string; lastDate: string; daysInMonth: number;
-} | null {
-  const m = /^(\d{4})-(\d{2})$/.exec(month);
-  if (!m) return null;
-  const year = Number(m[1]), monthNum = Number(m[2]);
-  if (monthNum < 1 || monthNum > 12) return null;
-  const startDate = new Date(year, monthNum - 1, 1);
-  if (startDate.getFullYear() !== year || startDate.getMonth() !== monthNum - 1 || startDate.getDate() !== 1) return null;
-  const endDate = new Date(year, monthNum, 1);
-  const daysInMonth = new Date(year, monthNum, 0).getDate();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return {
-    year,
-    month: monthNum,
-    start: startDate.getTime(),
-    end: endDate.getTime(),
-    firstDate: `${m[1]}-${m[2]}-01`,
-    lastDate: `${m[1]}-${m[2]}-${pad(daysInMonth)}`,
-    daysInMonth,
-  };
-}
-export function localDateString(ms: number): string {
-  const d = new Date(ms), pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 /** 默认范围：含今天在内的最近 30 天。 */
 export function defaultBackfillRange(now = Date.now()): { from: string; to: string } {
-  const start = new Date(now); start.setDate(start.getDate() - 29);
-  return { from: localDateString(start.getTime()), to: localDateString(now) };
+  return { from: localDateString(localDayStartAt(now, -29)), to: localDateString(now) };
 }
 
 function decode(row: Row): DistillRequest {

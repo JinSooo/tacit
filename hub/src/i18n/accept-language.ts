@@ -1,9 +1,4 @@
-export type Lang = "zh" | "en";
-
-/** Stored settings and environment overrides accept only resolved languages. */
-export function parseLang(input?: string | null): Lang | null {
-  return input === "zh" || input === "en" ? input : null;
-}
+import type { Lang } from "../../../packages/i18n/language.ts";
 
 /** Resolve the highest-priority language tag, preserving header order for ties. */
 export function resolveLang(acceptLanguage?: string | null, fallback: Lang = "en"): Lang {

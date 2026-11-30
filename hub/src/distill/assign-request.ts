@@ -1,4 +1,4 @@
-import type { Lang } from "../i18n/language.ts";
+import type { Lang } from "../../../packages/i18n/language.ts";
 import { assignPrompt, ASSIGN_SCHEMA, type AssignOutput, type FrameView, type ThreadView } from "./prompts.ts";
 
 /** 模型只选择本次请求中的短编号；未知引用保持未处理，不猜测归属。 */

@@ -1,5 +1,6 @@
 import { ulid } from '../../../packages/record/index.ts';
-import type { DistillStore, Frame } from './store.ts';
+import type { DistillStore } from "./store.ts";
+import type { Frame } from "./frames.ts";
 import { sliceFrames } from './frames.ts';
 import { chatAliases } from '../chat-aliases.ts';
 

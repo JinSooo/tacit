@@ -64,7 +64,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 - 第三方插件不联网、不调模型、不写任何文件、不启动子进程，由 macOS 沙箱强制；明确读取范围见 plugins.md。内置插件可在 `os.tmpdir()` 临时复制数据库或暂存加密的会话消息，在退出前清理；也可以在数据目录的 `buffer/` 下把自己的缓冲文件改名"领走"（例如 `shell.jsonl` → `shell.<ULID>.pending.jsonl`）。
 - **缓冲文件的清理**：第三方插件不得发出非空 `release`，不能借宿主删除文件。内置插件的 runner 只在插件 exit 0、全部批次被 hub 接收、state 已落盘之后，才删除 `release` 里的文件。路径解析后必须位于 `<数据目录>/buffer/` 之内，否则拒绝删除并报错。失败时这些文件保留，下次重读，靠 `source_ref` 去重。这样缓冲里的明文最多留到下一次成功运行。
 - **runner 两种模式**：`hub run-plugin` 默认直接写库（开发用）；加 `--hub <url>` 时经 `POST /v1/ingest` 交给运行中的 hub，token 取数据目录的 `token` 文件。Mac 采集端用 HTTP 模式，以子进程方式运行 runner，这样插件继承采集端的系统权限，数据库仍只由 hub 打开。
-- 插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块。
+- 插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块。内置插件还可用 `packages/i18n` 读取命令行语言并输出对应文案。
 
 ## 3. Hub 接口
 

@@ -70,13 +70,15 @@ public enum RecordRedaction {
       s.substring(with: m.range(at: 1)) + "[已脱敏:账号密码]"
     }
     text = pair.0; count += pair.1
-    let short = replace(text, pattern: #"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*(?:[:：=]|为[:：]?|是[:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})\2"#) { m, s in
-      let value = s.substring(with: m.range(at: 3)), quote = s.substring(with: m.range(at: 2))
+    let short = replace(text, pattern: #"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#) { m, s in
+      let separator = s.substring(with: m.range(at: 2))
+      if m.range(at: 5).length > 0 && (separator == "是" || separator == "为") { return nil }
+      let value = s.substring(with: m.range(at: 4)), quote = s.substring(with: m.range(at: 3))
       guard classes(value) >= 2 || matches(value, #"^\d+$"#) else { return nil }
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:密码]" + quote
     }
     text = short.0; count += short.1
-    let loginLine = replace(text, pattern: #"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)([^\s]{1,64})([ \t\r\n]+)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
+    let loginLine = replace(text, pattern: #"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
       guard classes(s.substring(with: m.range(at: 4))) >= 3 else { return nil }
       return s.substring(with: m.range(at: 1)) + s.substring(with: m.range(at: 2)) + s.substring(with: m.range(at: 3)) + "[已脱敏:密码]"
     }

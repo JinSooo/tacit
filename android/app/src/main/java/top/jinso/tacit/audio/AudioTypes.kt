@@ -1,11 +1,25 @@
 package top.jinso.tacit.audio
 
+import org.json.JSONObject
 import kotlin.math.sqrt
 
 import top.jinso.tacit.sources.Sources
 
 const val AUDIO_SOURCE = Sources.AUDIO
 internal const val SAMPLE_RATE = 16000
+
+internal data class MacVoiceprint(val vector: FloatArray, val threshold: Double)
+
+internal fun JSONObject.voiceprint(): MacVoiceprint {
+    val vector = getJSONArray("vector")
+    require(vector.length() == 512)
+    val values = FloatArray(vector.length()) { (vector.get(it) as Number).toFloat() }
+    val threshold = (get("threshold") as Number).toDouble()
+    require(values.all { it.isFinite() } && values.any { it != 0f } && threshold in 0.0..1.0)
+    return MacVoiceprint(values, threshold)
+}
+
+internal data class AudioRecordDeletion(val id: String, val sourceRef: String?)
 
 internal data class AudioState(val recording: Boolean, val modelsReady: Boolean, val message: Int?)
 data class AudioClip(val id: String, val start: Long, val durationMs: Long, val analyzed: Boolean,

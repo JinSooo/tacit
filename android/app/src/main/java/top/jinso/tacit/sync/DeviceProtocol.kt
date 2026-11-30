@@ -1,5 +1,9 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.data.RECORD_TOO_LARGE
+import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.Vault
 import top.jinso.tacit.R
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,7 +21,6 @@ internal fun JSONObject.integer(key: String): Long = when (val value = get(key))
     else -> error("Expected integer: $key")
 }
 
-internal fun JSONObject.optionalString(key: String): String? = if (isNull(key)) null else get(key) as String
 internal fun JSONArray.strings(): List<String> = (0 until length()).map { get(it) as String }
 
 internal class InviteExpired : Exception()
@@ -186,6 +189,12 @@ internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevic
 
 internal fun sendingCopy(wire: String, deviceId: String): JSONObject = JSONObject(wire).put("device", deviceId)
 
+internal fun Vault.uploadBatch(device: String, excluded: Set<String> = emptySet()): List<Pair<String, JSONObject>> {
+    // Base64url expansion, timestamp, nonce and JSON framing also count toward the limit.
+    val bodyBudget = (MAX_ENVELOPE - 1024) / 4 * 3
+    return buildUploadBatch(excluded, bodyBudget) { wire -> sendingCopy(wire, device) }
+}
+
 internal fun uploadReceipt(json: JSONObject, count: Int): Map<Int, String> {
     val rejected = json.getJSONArray("rejected")
     val accepted = json.integer("accepted")
@@ -203,11 +212,10 @@ internal fun uploadReceipt(json: JSONObject, count: Int): Map<Int, String> {
     }
 }
 
-/** Show one recognizable reason per record, even if its receipt listed several validation errors. */
 // The previous value is still present in some vaults' queued rejection receipts.
-internal const val RECORD_TOO_LARGE = "record_too_large"
 private const val LEGACY_RECORD_TOO_LARGE = "记录太大，无法发送"
 
+/** Show one recognizable reason per record, even if its receipt listed several validation errors. */
 internal fun rejectedRecordCategories(reasons: Map<String, Int>): Map<Int, Int> = buildMap {
     for ((reason, count) in reasons) {
         val label = reason.split('；').firstNotNullOfOrNull { part ->
@@ -224,16 +232,11 @@ internal fun rejectedRecordCategories(reasons: Map<String, Int>): Map<Int, Int> 
     }
 }.toList().sortedByDescending { it.second }.toMap()
 
-internal sealed interface Change {
-    data class Delete(val id: String, val source: String?, val ref: String?) : Change
-    data class Correction(val record: JSONObject) : Change
-}
-
 internal fun syncLanguage(page: JSONObject): String? =
     top.jinso.tacit.i18n.AppLang.fromHub(page.optionalString("language"))?.code
 
 internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
-    onLanguage: (String) -> Unit = {}, apply: (List<Change>) -> Unit) {
+    onLanguage: (String) -> Unit = {}, apply: (List<RecordChange>) -> Unit) {
     var cursor = 0L
     do {
         val page = send("sync", JSONObject().put("cursor", cursor))
@@ -248,8 +251,8 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
             require(seq > last && seq <= next)
             last = seq
             when (row.getString("kind")) {
-                "delete" -> Change.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
-                "correction" -> Change.Correction(row.getJSONObject("record"))
+                "delete" -> RecordChange.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
+                "correction" -> RecordChange.Correction(row.getJSONObject("record"))
                 else -> error("Unknown sync change")
             }
         }

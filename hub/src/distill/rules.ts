@@ -3,7 +3,8 @@ import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { basename } from "node:path";
 import { ulid, type RecordV1 } from "../../../packages/record/index.ts";
-import { DistillStore, type Frame, type Project, type ProjectKeys } from "./store.ts";
+import { DistillStore, type Project, type ProjectKeys } from "./store.ts";
+import type { Frame } from "./frames.ts";
 
 import { repositoryPathKey } from "../repo-identity.ts";
 import { projectForRemote, repoContainsPath, repositoryRemote, resolveRepository } from "./repos.ts";

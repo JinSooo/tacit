@@ -1,7 +1,10 @@
 import type { HubDB } from "./db.ts";
-import { InputError } from "./db.ts";
+import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, recordDeviceFilter, sourceList } from "./record-sources.ts";
-import { speakerDisplayName, speechUnits, type Lang } from "./i18n/index.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
+import { speakerDisplayName } from "./i18n/speakers.ts";
+import { speechUnits } from "./i18n/units.ts";
+import conversationSummary from "./distill/prompts/conversation-summary.json";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；
@@ -35,9 +38,9 @@ export function saveLines(db: HubDB, ref: string, lines: { at: string; speaker_i
 }
 
 /** 相邻两条对话记录间隔不超过它，且同在一个会议软件里（或都不在会议里），算同一场对话。 */
-export const CONVERSATION_GAP_MS = 10 * 60_000;
+export const CONVERSATION_GAP_MS = conversationSummary.rules.gapMs;
 /** 转写整理后不到这么多语音单位的不总结，看原文就够了。 */
-export const SUMMARY_MIN_CHARS = 200;
+export const SUMMARY_MIN_CHARS = conversationSummary.rules.minSpeechUnits;
 export const meetsSummaryMinimum = (text: string) => speechUnits(text) >= SUMMARY_MIN_CHARS;
 
 export interface AudioRow { id: string; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string; source?: string }

@@ -2,7 +2,7 @@ import { ModelError } from "./error-category.ts";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { cliEnv, parseJSON, run, startCLI, stopCLI, tokens } from "./process.ts";
+import { cliEnv, parseModelOutput, run, startCLI, stopCLI, tokens } from "./process.ts";
 import { windowsEnvValue } from "../windows-env.ts";
 import type { BackendContext } from "./types.ts";
 
@@ -198,6 +198,6 @@ export async function codexCLI(ctx: BackendContext): Promise<unknown> {
     try { text = await readFile(output, "utf8"); } catch { throw new ModelError("cli_failed"); }
     ctx.metrics.outputChars = Array.from(text).length;
     try { ctx.observer?.response(text); } catch { throw new ModelError("usage_record_failed"); }
-    return parseJSON(text);
+    return parseModelOutput(text, ctx.req.plainTextField);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
