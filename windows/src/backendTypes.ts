@@ -1,6 +1,7 @@
 // Wire projections from hub/src/distill/store.ts and hub/src/distill/day-review.ts.
 // Importing those .ts sources pulls the Bun/Node service into the standalone WebView type check.
 export interface Project {
+  confirmed?: boolean | 0 | 1;
   id: string;
   name: string;
   brief?: string | null;

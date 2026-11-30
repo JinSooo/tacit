@@ -16,6 +16,10 @@ export function words(lang: Lang) {
     earlier: text("更早", "Earlier"),
     settings: text("设置", "Settings"),
     navigation: text("导航", "Navigation"),
+    enabledSources: (n: number) => n === 0 ? text("所有数据源都已关闭", "All sources are off")
+      : text(`${n} 个数据源`, `${n} ${n === 1 ? "source" : "sources"}`),
+    hubUnavailable: text("连不上后台服务", "Can’t reach the background service"),
+    unconfirmedProject: (name: string) => text(`${name}，还没确认`, `${name}, unconfirmed`),
     sidebar: text("收起或展开侧栏", "Toggle sidebar"),
     removeProject: text("移除项目", "Remove project"),
     removeExplanation: text(
