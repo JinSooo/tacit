@@ -23,7 +23,7 @@ import { digestPieces, digestFrameSize } from "./digest-input.ts";
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
-import { projectDecisions } from "./project-decisions.ts";
+import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
 import { decisionEvidenceReader, isDecision } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
@@ -755,7 +755,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     const pending = store.getState<boolean>(pendingKey);
     if (!p) continue;
     if (!p.needs_regen && !pending) {
-      if (!legacy || store.getState<string>(`project_decisions:${id}`) !== null) continue;
+      if (!legacy || reviewedDecisions(store, id)) continue;
       legacy--;
     }
     const decisions = p.needs_regen || !pending ? projectDecisions(store, id) : null;
