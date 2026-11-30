@@ -56,7 +56,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const icon = { source: record?.source ?? "", app: record?.context?.app };
   const detail = conversation.data;
   const start = detail?.start ?? record?.t_start;
-  const end = detail?.end ?? record?.t_end;
+  const end = detail?.end ?? (record?.kind === "event" ? undefined : record?.t_end);
   const startAt = start && new Date(start);
   const endAt = end && new Date(end);
   const startTime = startAt && `${formatReadingDate(startAt, lang)} ${formatTime(start, lang)}`;

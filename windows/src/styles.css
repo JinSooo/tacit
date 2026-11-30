@@ -84,8 +84,9 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .muted { color: var(--muted); }
 .mono-numbers { font-variant-numeric: tabular-nums; }
 
-.shell { --toolbar-height: 32px; height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--toolbar-height) minmax(0, 1fr); overflow: hidden; }
+.shell { --toolbar-height: 28px; height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--toolbar-height) minmax(0, 1fr); overflow: hidden; }
 .window-toolbar { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; padding-inline: 8px; background: var(--sidebar); }
+.window-toolbar .icon-button { block-size: var(--toolbar-height); }
 .window-toolbar h1 { font-family: inherit; font-size: 15px; font-weight: 600; }
 .sidebar {
   grid-area: 1 / 1 / 3 / 2;
@@ -224,7 +225,7 @@ textarea { width: 100%; resize: vertical; }
   --reading-inset: calc(var(--row-edge) + var(--time-column) + var(--axis-gutter));
   --row-axis: calc(var(--row-edge) + var(--time-column) + var(--axis-gutter) / 2);
   width: min(100% - 64px, 800px);
-  padding-block: 28px;
+  padding-block: 24px 28px;
 }
 :is(.timeline, .project-view, .task-page):lang(zh) { --time-column: 86px; }
 :is(.project-view, .task-page) { max-width: 680px; }
@@ -630,7 +631,7 @@ dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
 
 .search-page {
   width: min(100% - 64px, 680px);
-  padding-block: 28px;
+  padding-block: 24px 28px;
   --search-edge: 8px;
   --row-edge: 0px;
   --reading-inset: calc(var(--time-column) + var(--axis-gutter));

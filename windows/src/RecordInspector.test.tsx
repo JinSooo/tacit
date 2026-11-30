@@ -28,6 +28,22 @@ async function registerInspectorTests() {
     await act(async () => onChange({ target: { value } }));
   }
 
+  test.each(["event", "span"] as const)("detail metadata respects a record's %s kind when the source also supplies an end", async kind => {
+    const record: HistoryRecord = { id: "garden-entry", kind, source: "manual.note", title: "Garden entry", body: "Checked the seed list.",
+      t_start: "2026-11-30T09:00:00Z", t_end: "2026-11-30T09:16:00Z" };
+    const read = spyOn(api, "record").mockResolvedValue(record);
+    const view = await render(<RecordInspector id={record.id} lang="en" deleted={() => {}} />);
+    try {
+      const meta = view.container.querySelector(".inspector-meta")?.textContent;
+      expect(meta).toBeDefined();
+      expect(meta!.includes("16 min")).toBe(kind === "span");
+      expect(meta!.includes("–")).toBe(kind === "span");
+    } finally {
+      await view.unmount();
+      read.mockRestore();
+    }
+  });
+
   test("correction is appended once and reloaded while the original stays available", async () => {
     const id = "today-seed";
     const original = (await api.record(id))!;
