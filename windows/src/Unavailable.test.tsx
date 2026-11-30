@@ -31,7 +31,7 @@ beforeEach(() => {
   locate = async () => ({ date: "2026-02-01", segment_id: null });
 });
 
-const search = (ready: boolean) => <SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} query="garden" setQuery={() => {}} ready={ready} />;
+const search = (ready: boolean) => <SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="garden" setQuery={() => {}} ready={ready} />;
 
 test("searching while the background is away says so, and searches by itself once it is back", async () => {
   searches.length = 0;
@@ -48,7 +48,7 @@ test("searching while the background is away says so, and searches by itself onc
 });
 
 test("an empty search box stays quiet while the background is away", async () => {
-  const view = await render(<SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} query="" setQuery={() => {}} ready={false} />);
+  const view = await render(<SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="" setQuery={() => {}} ready={false} />);
   await settle();
   expect(view.container.textContent).not.toContain("unavailable");
   await view.unmount();
@@ -64,7 +64,7 @@ test("Chinese search highlights the first continuous body match without reading 
     original("b", "借阅台", "只在标题命中，正文不该显示"),
     original("c", "借阅台"),
   ];
-  const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} query=" 借阅台 " setQuery={() => {}} ready />);
+  const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query=" 借阅台 " setQuery={() => {}} ready />);
   try {
     const rows = view.container.querySelectorAll(".search-record");
     expect(rows).toHaveLength(3);
@@ -83,7 +83,7 @@ test("a record result locates the original, while a cleared search ignores a pen
   const jumps: TimelineFocus[] = [];
   function Search() {
     const [query, setQuery] = useState("登记表");
-    return <SearchPage lang="zh" projects={[]} open={focus => jumps.push(focus)} openTask={() => {}} query={query} setQuery={setQuery} ready />;
+    return <SearchPage lang="zh" projects={[]} open={focus => jumps.push(focus)} openTask={() => {}} openRecord={() => {}} query={query} setQuery={setQuery} ready />;
   }
   const view = await render(<Search />);
   try {

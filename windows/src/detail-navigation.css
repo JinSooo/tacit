@@ -1,0 +1,37 @@
+/* Each layer owns its scroll position. Keeping covered pages mounted preserves their disclosures and loaded pages. */
+.workspace.reader-workspace {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+.reader-layer {
+  grid-area: 1 / 1;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.reader-layer[inert] { visibility: hidden; }
+
+.record-page .history-inspector {
+  position: static;
+  max-height: none;
+  overflow: visible;
+  padding-inline: 0;
+  border: 0;
+}
+
+.task-brief {
+  margin-block: 16px;
+  padding-inline-start: 16px;
+  border-inline-start: 2px solid var(--line);
+  font: var(--title)/1.6 var(--serif);
+}
+.task-detail-body, .task-evidence { margin-block: 16px; }
+.task-detail-body > section:not(.fact-group) { margin-bottom: 16px; }
+.task-detail-body > section:not(.fact-group) h2 {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: var(--caption);
+  font-weight: 600;
+}
+.task-detail-body > section > p { white-space: pre-wrap; }

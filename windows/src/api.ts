@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentState, BackendStatus, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
@@ -103,6 +103,7 @@ export const api = {
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
   task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
   taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
+  taskEvidence: (id: string) => hubRequest<TaskEvidence>(entry("/v1/threads", id), { query: { level: "evidence" } }),
   correctFact: (fact: Fact, text: string) => hubRequest<Fact>("/v1/facts", {
     method: "POST",
     body: { kind: fact.kind, text, evidence: fact.evidence, supersedes: fact.id, thread_id: fact.thread_id, project_id: fact.project_id },

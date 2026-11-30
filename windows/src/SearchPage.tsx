@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LockSimpleIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { ActivityRow } from "./ActivityList";
-import { ActivityRecords, durationText, recordDuration } from "./ActivityRecords";
+import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backendTypes";
 import { localDay, toDayKey } from "./dates";
@@ -49,8 +49,8 @@ interface SearchResults {
 
 type SearchRecord = RecordSummary & { snippet: ReturnType<typeof searchSnippet> };
 
-export function SearchPage({ lang, projects, open, openTask, query, setQuery, ready }: {
-  lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string) => void;
+export function SearchPage({ lang, projects, open, openTask, openRecord, query, setQuery, ready }: {
+  lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   query: string; setQuery: (query: string) => void; ready: boolean;
 }) {
   const t = words(lang);
@@ -89,12 +89,12 @@ export function SearchPage({ lang, projects, open, openTask, query, setQuery, re
     {!ready && normalized && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
     {ready && submitted && submitted === normalized &&
       <SearchMatches key={JSON.stringify([submitted, revision])} query={submitted} lang={lang} projects={projects}
-        open={open} openTask={openTask} refresh={() => setRevision(n => n + 1)} />}
+        open={open} openTask={openTask} openRecord={openRecord} refresh={() => setRevision(n => n + 1)} />}
   </section>;
 }
 
-function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
-  query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string) => void; refresh: () => void;
+function SearchMatches({ query, lang, projects, open, openTask, openRecord, refresh }: {
+  query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
 }) {
   const t = words(lang);
   const [additional, setAdditional] = useState<SearchResults>();
@@ -102,8 +102,7 @@ function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const active = useRef(false);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const results = useRef<HTMLDivElement>(null);
   const load = useCallback(() => search(query), [query]);
   const { data, error } = useResource(query, load);
   const result = additional ?? data;
@@ -114,7 +113,7 @@ function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
     setFailed(false);
     try {
       const next = await search(query, result);
-      if (active.current) setAdditional(next);
+      if (results.current) setAdditional(next);
     } catch {
       setFailed(true);
     } finally {
@@ -128,7 +127,9 @@ function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
     setFailed(false);
     try {
       const location = await api.timelineLocation(record.id);
-      if (active.current) open({ day: location.date, record: record.corrects || record.id });
+      if (results.current && !results.current.closest("[inert]")) {
+        open({ day: location.date, record: record.corrects || record.id });
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -147,7 +148,7 @@ function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
     byDay.set(date, group);
   }
 
-  return <div className="search-results">
+  return <div className="search-results" ref={results}>
     {!error && !result && <DelayedMessage text={t.searching} />}
     {result && !byDay.size && <p className="timeline-message">{t.noResults}</p>}
     {[...byDay.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([date, { items, records }]) =>
@@ -163,8 +164,8 @@ function SearchMatches({ query, lang, projects, open, openTask, refresh }: {
               return <ActivityRow key={item.id} item={item} lang={lang} project={project} open={selected}
                 toggle={() => setExpanded(selected ? undefined : { day: date, id: item.id })}>
                 {selected && <>
-                  <ActivityRecords day={date} item={item} draft={false} lang={lang} changed={refresh}
-                    taskHistory={item.thread_id ? () => openTask(item.thread_id!) : undefined} />
+                  <ActivityRecords day={date} item={item} draft={false} lang={lang} changed={refresh} openRecord={openRecord}
+                    taskHistory={item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined} />
                   <div className="activity-jump">
                     <button className="text-button" onClick={() => open({ day: date, segment: item.id })}>{t.openTimeline}</button>
                   </div>

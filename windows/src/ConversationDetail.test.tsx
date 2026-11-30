@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
-import { click, installDom, removeDom, render, settle } from "./testing";
+import { byText, click, installDom, removeDom, render, settle } from "./testing";
 import type { ConversationDetail as Detail, HistoryRecord } from "./backendTypes";
 
 let reply: Detail | null | "error" = null;
@@ -15,6 +15,7 @@ mock.module("./api", () => ({
   },
 }));
 const { ActivityRecords, OriginalRecords } = await import("./ActivityRecords");
+const { RecordInspector } = await import("./RecordInspector");
 
 beforeAll(installDom);
 afterAll(removeDom);
@@ -23,6 +24,7 @@ const record = (id: string, start: string, body: string, source = "windows.audio
   id, source, title: "Conversation", body, t_start: start, t_end: start, device: "win-test0001", sensitivity: "normal",
 });
 const stored = "[10:02:11] 我：Let’s review the plan tomorrow.\n[10:02:19] 对方：I will bring the slides.";
+storedRecords.set("r1", record("r1", "2026-11-28T10:02:00+08:00", stored));
 const detail = (overrides: Partial<Detail> = {}): Detail => ({
   id: "r1", record_ids: ["r1"], start: "2026-11-28T10:02:00+08:00", end: "2026-11-28T10:04:00+08:00", app: null, state: "ready",
   title: "Release review", summary: "They agreed to review the plan tomorrow.", points: ["Review tomorrow", "Slides ready"],
@@ -33,7 +35,7 @@ const detail = (overrides: Partial<Detail> = {}): Detail => ({
 test("a conversation opens as its summary and cleaned-up transcript, with the stored text folded away", async () => {
   reply = detail();
   requested.length = 0;
-  const view = await render(<OriginalRecords records={[record("r1", "2026-11-28T10:02:00+08:00", stored)]} lang="en" />);
+  const view = await render(<RecordInspector id="r1" lang="en" deleted={() => {}} />);
   await settle(30);
   const text = view.container.textContent ?? "";
   expect(text).toContain("They agreed to review the plan tomorrow.");
@@ -42,7 +44,6 @@ test("a conversation opens as its summary and cleaned-up transcript, with the st
   expect(text.indexOf("They agreed")).toBeLessThan(text.indexOf("Let’s review the plan tomorrow."));
   // The raw transcript is behind the "Original text" disclosure: closed at first, and shown in English markers.
   expect(view.container.querySelector(".raw-body")).toBeNull();
-  const { byText } = await import("./testing");
   await click(byText(view.container, "button", "Original text"));
   expect(view.container.querySelector(".raw-body")?.textContent).toContain("Me：Let’s review");
   expect(view.container.querySelector(".raw-body")?.textContent).toContain("Speaker：I will bring");
@@ -54,7 +55,7 @@ test("a conversation opens as its summary and cleaned-up transcript, with the st
 
 test("before the summary exists the transcript is still readable, with no placeholder text", async () => {
   reply = detail({ state: "waiting", title: null, summary: null, points: [] });
-  const view = await render(<OriginalRecords records={[record("r1", "2026-11-28T10:02:00+08:00", stored)]} lang="en" />);
+  const view = await render(<RecordInspector id="r1" lang="en" deleted={() => {}} />);
   await settle(30);
   expect(view.container.querySelector(".conversation-summary")).toBeNull();
   expect(view.container.querySelectorAll(".turn").length).toBe(2);
@@ -64,29 +65,30 @@ test("before the summary exists the transcript is still readable, with no placeh
 test("if the conversation cannot be read the stored records are shown instead", async () => {
   for (const failing of ["error", null] as const) {
     reply = failing;
-    const view = await render(<OriginalRecords records={[record("r1", "2026-11-28T10:02:00+08:00", stored)]} lang="en" />);
+    const view = await render(<RecordInspector id="r1" lang="en" deleted={() => {}} />);
     await settle(30);
     expect(view.container.querySelector(".conversation")).toBeNull();
-    expect(view.container.textContent).toContain("Conversation");
+    expect(view.container.querySelector(".raw-body")?.textContent).toContain("I will bring the slides.");
     await view.unmount();
   }
 });
 
-test("a segment holding two conversations shows both, each once", async () => {
+test("a segment with multiple conversations offers a detail link for each without loading transcripts", async () => {
   requested.length = 0;
-  reply = detail();
-  const view = await render(<OriginalRecords lang="en" records={[
+  const opened: string[] = [];
+  const view = await render(<OriginalRecords lang="en" open={id => opened.push(id)} records={[
     record("r1", "2026-11-28T10:02:00+08:00", stored), record("r2", "2026-11-28T12:30:00+08:00", stored),
   ]} />);
-  await settle(30);
-  // r1's conversation covers r1 only; r2 is asked about next.
-  expect(requested).toEqual(["r1", "r2"]);
-  expect(view.container.querySelectorAll(".conversation").length).toBe(2);
+  const rows = view.container.querySelectorAll(".record-row");
+  expect(rows).toHaveLength(2);
+  for (const row of rows) await click(row);
+  expect(opened).toEqual(["r1", "r2"]);
+  expect(requested).toEqual([]);
   await view.unmount();
 });
 
 test("non-conversation records keep their rows", async () => {
-  const view = await render(<OriginalRecords lang="en" records={[record("n1", "2026-11-28T09:00:00+08:00", "buy seeds", "manual.note")]} />);
+  const view = await render(<OriginalRecords lang="en" open={() => {}} records={[record("n1", "2026-11-28T09:00:00+08:00", "buy seeds", "manual.note")]} />);
   await settle(10);
   expect(view.container.querySelector(".conversation")).toBeNull();
   expect(view.container.querySelectorAll(".record-row").length).toBe(1);
@@ -101,8 +103,8 @@ test("an expanded draft puts newer original records first, folds background reco
     { id: "screen", title: "Open calendar", body: "Library calendar", source: "windows.screen", t_start: "2026-11-28T10:05:00" },
   ]) storedRecords.set(record.id, record);
   requested.length = 0;
-  const ids = [...storedRecords.keys()];
-  const view = await render(<ActivityRecords day="2026-11-28" draft lang="en" changed={() => {}} item={{
+  const ids = ["old", "hidden", "new", "screen"];
+  const view = await render(<ActivityRecords day="2026-11-28" draft lang="en" changed={() => {}} openRecord={() => {}} item={{
     id: "draft", title: "Plan a seed swap", t_start: "2026-11-28T09:00:00", t_end: "2026-11-28T10:05:00",
     active_seconds: 0, sources: ["codex.session", "windows.audio"], record_ids: ids,
   }} />);

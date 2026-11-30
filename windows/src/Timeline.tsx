@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { ActivityRow } from "./ActivityList";
-import { ActivityRecords, RecentRecords } from "./ActivityRecords";
+import { ActivityRecords, RecentRecords, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
@@ -19,18 +19,19 @@ import { words } from "./words";
 const noOmissions: string[] = [];
 
 interface Props {
-  focus?: TimelineFocus; openTask: (id: string, focus: TimelineFocus) => void;
+  focus?: TimelineFocus; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus, openTask }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus, openTask, openRecord }: Props) {
   const t = words(lang);
   const target = useRef<HTMLButtonElement>(null);
   const focused = useRef<TimelineFocus>(undefined);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const [revision, setRevision] = useState(0);
+  const changed = () => setRevision(n => n + 1);
   const ready = snapshot?.hub.state === "running";
   const load = useCallback(() => api.day(day), [day]);
   const { data: diary, error } = useResource(day + ":" + revision, load, 10_000, ready);
@@ -85,7 +86,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   return <section lang={lang} className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
     <div className="timeline-day-heading">{navigation}</div>
     {detailed && ready ? <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline} header={header}
-      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />
+      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={changed} />
       : header}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
@@ -93,7 +94,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
           <CaretDownIcon className="record-caret" size={12} aria-hidden />
           {organizing ? t.summarizing : t.unprocessed(formatTime(cutoff, lang), recent.length)}
         </button>
-        {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} />}
+        {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} openRecord={openRecord} changed={changed} />}
       </div>}
       {rows.length > 0 && <ol className="activities">
         {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang} rowRef={item.id === targetId ? target : undefined}
@@ -101,8 +102,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
           {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
-            changed={() => { setRevision(n => n + 1); }}
-            taskHistory={item.thread_id ? () => openTask(item.thread_id!, { day, segment: item.id }) : undefined} />}
+            changed={changed} openRecord={openRecord}
+            taskHistory={item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />}
         </ActivityRow>)}
       </ol>}
       {ready && diary !== undefined && <footer className="timeline-footer">

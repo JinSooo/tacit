@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
-import { ActivityRecords } from "./ActivityRecords";
+import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
 import { localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
@@ -14,9 +14,9 @@ export function DayHeading({ day, lang, showWeekday = false }: { day: string; la
   return <h2 className="day-heading"><time dateTime={day}>{date}</time></h2>;
 }
 
-export function DayActivities({ day, items, lang, projects, changed, openTask, jump }: {
+export function DayActivities({ day, items, lang, projects, changed, openRecord, openTask, jump }: {
   day: string; items: TimelineItem[]; lang: Lang; projects?: Project[];
-  changed: () => void; openTask?: (id: string) => void; jump?: (id: string) => void;
+  changed: () => void; openRecord: OpenRecord; openTask?: (id: string, changed: () => void) => void; jump?: (id: string) => void;
 }) {
   const [expanded, setExpanded] = useState<string>();
   return <ol className="activities">
@@ -24,8 +24,8 @@ export function DayActivities({ day, items, lang, projects, changed, openTask, j
       project={projects?.find(project => project.id === item.project_id)?.name}
       toggle={() => setExpanded(expanded === item.id ? undefined : item.id)}>
       {expanded === item.id && <>
-        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed} aligned={!jump}
-          taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!) : undefined} />
+        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed} openRecord={openRecord} aligned={!jump}
+          taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />
         {jump && <div className="activity-jump"><button className="text-button" onClick={() => jump(item.id)}>{words(lang).openTimeline}</button></div>}
       </>}
     </ActivityRow>)}
