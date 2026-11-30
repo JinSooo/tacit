@@ -1,5 +1,5 @@
-import type { AgentState, DistillRequest } from "./backendTypes";
-import type { GeneralSettings, LanguagePreference, ModelConfig, ModelSettings, ModelTiers, ServiceStatus } from "./settingsTypes";
+import type { AgentState, DistillRequest, SecurityEvent } from "./backendTypes";
+import type { DeviceSettings, GeneralSettings, LanguagePreference, ModelConfig, ModelSettings, ModelTiers, RelaySettings, ServiceStatus } from "./settingsTypes";
 
 export function createMockSettings(scenario: string, now: string) {
   let preference: LanguagePreference = "auto";
@@ -45,8 +45,60 @@ export function createMockSettings(scenario: string, now: string) {
   };
   const requests: DistillRequest[] = [];
   let audioRetention = 7;
+  let relay: RelaySettings = {
+    mode: "off", url: null, connected: false, last_fetch_at: null, paused_until: null,
+    used_bytes: null, unprocessable: 0, devices: [], usage: null, retiring: [],
+  };
+  const devices: DeviceSettings = {
+    hub_id: "hub-sample01",
+    lan: { open: false, port: 47824, addrs: ["192.168.1.20:47824"] },
+    pairing: null,
+    current_device_id: "win-sample01",
+    devices: [
+      { id: "win-sample01", name: "Example-PC", platform: "windows", paired_at: now, last_seen: now, records: 173, pending_changes: 0, role: "admin" },
+    ],
+  };
+  const securityEvents: SecurityEvent[] = [];
   return {
     request(path: string, method: string, body: Record<string, unknown>) {
+      if (path === "/v1/settings/relay") {
+        if (method === "PUT") {
+          relay = body.mode === "custom"
+            ? { ...relay, mode: "custom", url: String(body.url ?? ""), connected: true, last_fetch_at: now, usage: { day: now.slice(0, 10), requests: 3, by_kind: {}, limited_at: null, requests_before_limit: null } }
+            : { ...relay, mode: "off", url: null, connected: false, usage: null };
+        }
+        return relay;
+      }
+      if (path === "/v1/settings/relay/test" && method === "POST") {
+        return { tacit_relay: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
+      }
+      if (path === "/v1/settings/devices") return devices;
+      if (path === "/v1/settings/devices/pairing") {
+        if (method === "POST") {
+          const expires_at = new Date(Date.now() + 300_000).toISOString();
+          devices.pairing = { expires_at, role: (body.role === "admin" ? "admin" : "view") };
+          return { uri: "tacit://pair?d=mock-invite-preview", expires_at };
+        }
+        if (method === "DELETE") {
+          devices.pairing = null;
+          return { ok: true };
+        }
+      }
+      if (path.startsWith("/v1/settings/devices/") && path.endsWith("/role") && method === "PUT") {
+        const id = path.split("/")[4];
+        const dev = devices.devices.find(d => d.id === id);
+        if (dev && typeof body.role === "string") dev.role = body.role as DeviceSettings["devices"][number]["role"];
+        return { ok: true };
+      }
+      if (path.startsWith("/v1/settings/devices/") && method === "DELETE") {
+        const id = path.split("/")[4];
+        devices.devices = devices.devices.filter(d => d.id !== id);
+        return { ok: true };
+      }
+      if (path === "/v1/settings/security-events") return { events: securityEvents };
+      if (path.startsWith("/v1/settings/security-events/") && path.endsWith("/ack") && method === "POST") {
+        return { acknowledged: true };
+      }
       if (path === "/v1/status") {
         status.llm_today = { used_tokens: general.model_usage.today_tokens, token_limit: general.daily_token_limit };
         return status;

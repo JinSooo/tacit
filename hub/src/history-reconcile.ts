@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HubDB } from "./db.ts";
-import { keychainStore } from "./secrets/keychain.ts";
+import { openSecretStore } from "./secrets/index.ts";
 
 type Change = { id: string; kind: "deleted" | "private" };
 type Item = { id: string; status: "applied" | "already" | "missing" };
@@ -102,7 +102,7 @@ async function readInput() {
 
 export async function runHistoryReconcile(
   argv: string[],
-  readKey = () => keychainStore().read("db-key"),
+  readKey?: (dataDir: string) => string | null,
   input = readInput,
   output = console.log,
 ) {
@@ -112,7 +112,7 @@ export async function runHistoryReconcile(
   if (!directory) throw new ReconcileError("history_reconcile_requires_data_dir");
   const changes = page(await input());
   let key: string | null;
-  try { key = readKey(); }
+  try { key = readKey ? readKey(directory) : openSecretStore({ dataDir: directory }).read("db-key"); }
   catch { throw new ReconcileError("history_reconcile_key_unavailable"); }
   if (!key) throw new ReconcileError("history_reconcile_key_unavailable");
   output(JSON.stringify(reconcileHistory(join(directory, "history.db"), key, changes)));

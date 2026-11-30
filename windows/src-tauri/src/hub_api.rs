@@ -1,19 +1,29 @@
+//! Window bridge between the React UI and either the local Hub (loopback HTTP + admin token)
+//! or a paired remote Hub (encrypted Device Protocol v1 + encrypted ProjectionCache).
+
 use crate::config::read_token;
+use crate::device::pairing::ParsedInvitation;
+use crate::device::projection::ProjectionCache;
+use crate::device::session::{DeviceError, DeviceSession};
+use crate::device::switch::{CheckedTarget, RemoteBackendSnapshot, SwitchPreview};
+use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
 use chrono::{DateTime, Local, Utc};
 use reqwest::{Client, Method};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::State;
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
 #[derive(Serialize)]
 pub(crate) struct HubResponse {
-    status: u16,
-    body: Value,
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 fn valid_path(path: &str) -> bool {
@@ -30,7 +40,27 @@ fn valid_path(path: &str) -> bool {
     })
 }
 
-/// The only port the window bridge may use: the one the managed backend announced and
+fn decode_segment(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+/// The only port the window bridge may use in local mode: the one the managed backend announced and
 /// identified as this data directory's backend. `None` means no request leaves the process.
 fn ready_target(ready_port: Option<u16>) -> Result<u16, &'static str> {
     ready_port.ok_or("background_unavailable")
@@ -46,6 +76,10 @@ async fn request(
     if !valid_path(path) {
         return Err("invalid_api_path".into());
     }
+    if state.remote.is_remote().await {
+        return remote_request(state, method, path, query.as_ref(), body).await;
+    }
+
     static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -91,6 +125,607 @@ async fn request(
         Value::String(String::from_utf8_lossy(&bytes).into_owned())
     };
     Ok(HubResponse { status, body })
+}
+
+async fn local_agents_cli(state: &AppState, args: &[&str]) -> Result<HubResponse, String> {
+    let mut cmd = Command::new(&state.paths.bun_exe);
+    configure_no_window(&mut cmd);
+    cmd.arg(state.paths.hub_cli())
+        .args(args)
+        .env("RA_DATA_DIR", &state.paths.data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .map_err(|_| "background_unavailable".to_string())?
+        .map_err(|_| "background_unavailable".to_string())?;
+    if !out.status.success() {
+        return Ok(HubResponse {
+            status: 500,
+            body: json!({ "error": "agent_command_failed" }),
+        });
+    }
+    let val = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    Ok(HubResponse {
+        status: 200,
+        body: val,
+    })
+}
+
+fn query_map(
+    query: Option<&BTreeMap<String, String>>,
+    str_keys: &[&str],
+    num_keys: &[&str],
+    bool_keys: &[&str],
+) -> Map<String, Value> {
+    let mut map = Map::new();
+    let Some(q) = query else { return map };
+    for &k in str_keys {
+        if let Some(v) = q.get(k) {
+            map.insert(k.to_string(), Value::String(v.clone()));
+        }
+    }
+    for &k in num_keys {
+        if let Some(v) = q.get(k) {
+            if let Ok(n) = v.parse::<i64>() {
+                map.insert(k.to_string(), Value::Number(n.into()));
+            }
+        }
+    }
+    for &k in bool_keys {
+        if let Some(v) = q.get(k) {
+            map.insert(k.to_string(), Value::Bool(v == "1" || v == "true"));
+        }
+    }
+    map
+}
+
+fn map_device_err(err: DeviceError) -> String {
+    match err {
+        DeviceError::Revoked => "device_revoked".into(),
+        DeviceError::PermissionDenied => "permission_denied".into(),
+        DeviceError::PayloadTooLarge => "payload_too_large".into(),
+        DeviceError::RelayRateLimited => "relay_rate_limited".into(),
+        DeviceError::TimedOut => "timed_out".into(),
+        DeviceError::Offline | DeviceError::Protocol => "background_unavailable".into(),
+    }
+}
+
+async fn send_op(
+    session: &DeviceSession,
+    op: &str,
+    body: Value,
+    timeout: Duration,
+) -> Result<HubResponse, String> {
+    let reply = session
+        .send(op, body, timeout)
+        .await
+        .map_err(map_device_err)?;
+    Ok(HubResponse {
+        status: reply.status,
+        body: reply.body,
+    })
+}
+
+async fn ensure_projection_synced(proj: &ProjectionCache, session: &DeviceSession) {
+    if !proj.has_synced() {
+        let _ = proj.sync_once(session).await;
+    }
+}
+
+async fn remote_request(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    query: Option<&BTreeMap<String, String>>,
+    body: Option<Value>,
+) -> Result<HubResponse, String> {
+    let parts: Vec<String> = path
+        .trim_start_matches("/v1/")
+        .split('/')
+        .map(decode_segment)
+        .collect();
+    let segs: Vec<&str> = parts.iter().map(String::as_str).collect();
+
+    // AI tools live on THIS Windows machine even when the background service is remote.
+    if segs == ["settings", "agents"] && method == Method::GET {
+        return local_agents_cli(state, &["agents", "status-json"]).await;
+    }
+    if segs.len() == 3 && segs[0] == "settings" && segs[1] == "agents" && method == Method::PUT {
+        let connected = body
+            .as_ref()
+            .and_then(|v| v.get("connected"))
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "invalid_api_path".to_string())?;
+        let action = if connected { "connect" } else { "disconnect" };
+        return local_agents_cli(state, &["agents", action, segs[2]]).await;
+    }
+
+    let session = state
+        .remote
+        .session()
+        .await
+        .ok_or_else(|| "background_unavailable".to_string())?;
+    let proj = state
+        .remote
+        .projection()
+        .await
+        .ok_or_else(|| "background_unavailable".to_string())?;
+    let allow_private = session.is_direct().await && session.role().await == "admin";
+    let timeout = Duration::from_secs(25);
+    let obj_body = || match body.clone() {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+
+    match (method, segs.as_slice()) {
+        // --- Projection-backed views (`day`, `projects`, `project_context`, `threads`, `now`) ---
+        (Method::GET, ["days", "active"]) => {
+            let mut m = query_map(query, &["month"], &[], &[]);
+            if allow_private {
+                m.insert("include_private".into(), Value::Bool(true));
+            }
+            send_op(&session, "days.active", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["days", date]) => {
+            ensure_projection_synced(&proj, &session).await;
+            if let Some(day) = proj.get_day(date).await {
+                return Ok(HubResponse {
+                    status: 200,
+                    body: day,
+                });
+            }
+            // One fresh pull attempt in case the day was just generated.
+            let _ = proj.sync_once(&session).await;
+            if let Some(day) = proj.get_day(date).await {
+                return Ok(HubResponse {
+                    status: 200,
+                    body: day,
+                });
+            }
+            Ok(HubResponse {
+                status: 404,
+                body: json!({ "error": "not_found" }),
+            })
+        }
+        (Method::GET, ["projects"]) => {
+            ensure_projection_synced(&proj, &session).await;
+            Ok(HubResponse {
+                status: 200,
+                body: proj.list_projects().await,
+            })
+        }
+        (Method::GET, ["projects", id]) => {
+            ensure_projection_synced(&proj, &session).await;
+            match proj.get_project(id).await {
+                Some(p) => Ok(HubResponse { status: 200, body: p }),
+                None => Ok(HubResponse {
+                    status: 404,
+                    body: json!({ "error": "not_found" }),
+                }),
+            }
+        }
+        (Method::GET, ["projects", id, "context"]) => {
+            ensure_projection_synced(&proj, &session).await;
+            Ok(HubResponse {
+                status: 200,
+                body: proj.get_project_context(id).await,
+            })
+        }
+        (Method::DELETE, ["projects", id]) => {
+            let res = send_op(&session, "project.remove", json!({ "id": id }), timeout).await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::GET, ["threads", id]) => {
+            ensure_projection_synced(&proj, &session).await;
+            match proj.get_thread(id).await {
+                Some(t) => Ok(HubResponse { status: 200, body: t }),
+                None => Ok(HubResponse {
+                    status: 404,
+                    body: json!({ "error": "not_found" }),
+                }),
+            }
+        }
+        (Method::GET, ["now"]) => {
+            ensure_projection_synced(&proj, &session).await;
+            Ok(HubResponse {
+                status: 200,
+                body: proj.get_now().await,
+            })
+        }
+
+        // --- On-demand original record & timeline reads ---
+        (Method::GET, ["records"]) => {
+            let mut m = query_map(
+                query,
+                &["from", "to", "device", "source", "q", "cursor"],
+                &["limit"],
+                &["body"],
+            );
+            if allow_private {
+                m.insert("include_private".into(), Value::Bool(true));
+            }
+            send_op(&session, "records.list", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["records", id]) => {
+            if !allow_private {
+                if let Some(cached) = proj.get_cached_record(id).await {
+                    return Ok(HubResponse {
+                        status: 200,
+                        body: cached,
+                    });
+                }
+            }
+            fetch_remote_record(&session, &proj, id, allow_private).await
+        }
+        (Method::POST, ["records"]) => {
+            let res = send_op(
+                &session,
+                "records.create",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::DELETE, ["records", id]) => {
+            let res = send_op(&session, "delete", json!({ "ids": [id] }), timeout).await?;
+            if res.status == 200 {
+                proj.clear_memory().await;
+                proj.wake_sync();
+                if res.body.get("deleted").and_then(Value::as_u64) == Some(0) {
+                    return Ok(HubResponse {
+                        status: 404,
+                        body: json!({ "error": "记录不存在" }),
+                    });
+                }
+            }
+            Ok(res)
+        }
+        (Method::GET, ["history", "segments"]) => {
+            let mut m = query_map(query, &["from", "to", "device"], &[], &[]);
+            if allow_private {
+                m.insert("include_private".into(), Value::Bool(true));
+            }
+            send_op(&session, "history.segments", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["conversations", id]) => {
+            let mut m = Map::new();
+            m.insert("record_id".into(), Value::String((*id).to_string()));
+            if allow_private {
+                m.insert("include_private".into(), Value::Bool(true));
+            }
+            send_op(&session, "conversations.detail", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["timeline"]) => {
+            let m = query_map(query, &["project_id", "thread_id", "q", "before"], &["limit"], &[]);
+            send_op(&session, "timeline.query", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["timeline", "record", id]) => {
+            send_op(&session, "timeline.locate", json!({ "record_id": id }), timeout).await
+        }
+
+        // --- Timeline edits, pending, facts, distill ---
+        (Method::PATCH, ["days", date, "segments", id]) => {
+            let mut m = obj_body();
+            m.insert("date".into(), Value::String((*date).to_string()));
+            m.insert("id".into(), Value::String((*id).to_string()));
+            let res = send_op(&session, "segment.correct", Value::Object(m), timeout).await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::DELETE, ["days", date, "segments", id]) => {
+            let mut m = obj_body();
+            m.insert("date".into(), Value::String((*date).to_string()));
+            m.insert("id".into(), Value::String((*id).to_string()));
+            let res = send_op(&session, "segment.delete", Value::Object(m), timeout).await?;
+            if res.status == 200 {
+                proj.clear_memory().await;
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::GET, ["pending"]) => send_op(&session, "pending.list", json!({}), timeout).await,
+        (Method::POST, ["pending", id]) => {
+            let mut m = obj_body();
+            m.insert("id".into(), Value::String((*id).to_string()));
+            let res = send_op(&session, "pending.resolve", Value::Object(m), timeout).await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::POST, ["facts"]) => {
+            let res = send_op(
+                &session,
+                "facts.create",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::POST, ["facts", id, "detach"]) => {
+            let res = send_op(&session, "facts.detach", json!({ "id": id }), timeout).await?;
+            if res.status == 200 {
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::GET, ["distill", "requests"]) => {
+            send_op(&session, "distill.list", json!({}), timeout).await
+        }
+        (Method::POST, ["distill", "requests"]) => {
+            send_op(
+                &session,
+                "distill.request",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+
+        // --- Audio & speakers ---
+        (Method::GET, ["audio", "settings"]) => {
+            send_op(&session, "audio.settings.get", json!({}), timeout).await
+        }
+        (Method::PUT, ["audio", "settings"]) => {
+            send_op(
+                &session,
+                "audio.settings.put",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::POST, ["audio", "purge"]) => {
+            send_op(&session, "audio.purge", json!({}), timeout).await
+        }
+        (Method::GET, ["speakers"]) => send_op(&session, "speakers.list", json!({}), timeout).await,
+
+        // --- Status, runtime logs, audit, security events ---
+        (Method::GET, ["status"]) => send_op(&session, "status.get", json!({}), timeout).await,
+        (Method::GET, ["runtime", "models"]) => {
+            let m = query_map(query, &["cursor"], &["limit"], &[]);
+            send_op(&session, "runtime.models", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["runtime", "calls", id]) => {
+            send_op(&session, "runtime.call", json!({ "id": id }), timeout).await
+        }
+        (Method::GET, ["runtime", "background"]) => {
+            let m = query_map(query, &["source"], &[], &[]);
+            send_op(&session, "runtime.background", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["audit"]) => {
+            let m = query_map(query, &["cursor", "tool"], &["limit"], &[]);
+            send_op(&session, "audit.list", Value::Object(m), timeout).await
+        }
+        (Method::GET, ["settings", "security-events"]) => {
+            send_op(&session, "settings.security-events.list", json!({}), timeout).await
+        }
+        (Method::POST, ["settings", "security-events", id, "ack"]) => {
+            send_op(
+                &session,
+                "settings.security-events.ack",
+                json!({ "id": id }),
+                timeout,
+            )
+            .await
+        }
+
+        // --- Settings: hub, models, keys, general, relay, devices ---
+        (Method::GET, ["settings", "hub"]) => {
+            send_op(&session, "settings.hub.get", json!({}), timeout).await
+        }
+        (Method::PUT, ["settings", "hub"]) => {
+            send_op(
+                &session,
+                "settings.hub.put",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::GET, ["settings", "models"]) => {
+            send_op(&session, "settings.models.get", json!({}), timeout).await
+        }
+        (Method::PUT, ["settings", "models"]) => {
+            send_op(
+                &session,
+                "settings.models.put",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::POST, ["settings", "models", "local"]) => {
+            send_op(
+                &session,
+                "settings.models.local",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::POST, ["settings", "models", "test"]) => {
+            send_op(
+                &session,
+                "settings.models.test",
+                body.unwrap_or_else(|| json!({})),
+                Duration::from_secs(76),
+            )
+            .await
+        }
+        (Method::PUT, ["settings", "keys", provider]) => {
+            let mut m = obj_body();
+            m.insert("provider".into(), Value::String((*provider).to_string()));
+            send_op(&session, "settings.keys.put", Value::Object(m), timeout).await
+        }
+        (Method::DELETE, ["settings", "keys", provider]) => {
+            send_op(
+                &session,
+                "settings.keys.delete",
+                json!({ "provider": provider }),
+                timeout,
+            )
+            .await
+        }
+        (Method::GET, ["settings", "general"]) => {
+            send_op(&session, "settings.general.get", json!({}), timeout).await
+        }
+        (Method::PUT, ["settings", "general"]) => {
+            send_op(
+                &session,
+                "settings.general.put",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::GET, ["settings", "relay"]) => {
+            send_op(&session, "settings.relay.get", json!({}), timeout).await
+        }
+        (Method::PUT, ["settings", "relay"]) => {
+            send_op(
+                &session,
+                "settings.relay.put",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::POST, ["settings", "relay", "test"]) => {
+            send_op(
+                &session,
+                "settings.relay.test",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::GET, ["settings", "devices"]) => {
+            send_op(&session, "devices.list", json!({}), timeout).await
+        }
+        (Method::POST, ["settings", "devices", "pairing"]) => {
+            send_op(
+                &session,
+                "devices.pairing.create",
+                body.unwrap_or_else(|| json!({})),
+                timeout,
+            )
+            .await
+        }
+        (Method::DELETE, ["settings", "devices", "pairing"]) => {
+            send_op(&session, "devices.pairing.cancel", json!({}), timeout).await
+        }
+        (Method::DELETE, ["settings", "devices", id]) => {
+            send_op(&session, "devices.remove", json!({ "id": id }), timeout).await
+        }
+        (Method::PUT, ["settings", "devices", id, "role"]) => {
+            let mut m = obj_body();
+            m.insert("id".into(), Value::String((*id).to_string()));
+            send_op(&session, "devices.role.update", Value::Object(m), timeout).await
+        }
+
+        _ => Err("unsupported_remote_route".into()),
+    }
+}
+
+/// Reassemble a possibly paginated `records.get` response for a single record ID.
+async fn fetch_remote_record(
+    session: &DeviceSession,
+    proj: &ProjectionCache,
+    id: &str,
+    include_private: bool,
+) -> Result<HubResponse, String> {
+    let mut assembled: Option<Value> = None;
+    let mut cursor: Option<String> = None;
+    for _page in 0..20 {
+        let mut req = json!({
+            "ids": [id],
+            "include_corrections": true,
+        });
+        if include_private {
+            req["include_private"] = Value::Bool(true);
+        }
+        if let Some(ref c) = cursor {
+            req["cursor"] = Value::String(c.clone());
+        }
+        let reply = session
+            .send("records.get", req, Duration::from_secs(25))
+            .await
+            .map_err(map_device_err)?;
+        if reply.status != 200 {
+            return Ok(HubResponse {
+                status: reply.status,
+                body: reply.body,
+            });
+        }
+        if let Some(records) = reply.body.get("records").and_then(Value::as_array) {
+            for rec in records {
+                if rec.get("redacted_private").and_then(Value::as_bool) == Some(true) {
+                    return Ok(HubResponse {
+                        status: 403,
+                        body: json!({ "error": "private_requires_direct" }),
+                    });
+                }
+                match &mut assembled {
+                    None => assembled = Some(rec.clone()),
+                    Some(existing) => {
+                        if let (Some(prev_body), Some(more_body)) = (
+                            existing.get("body").and_then(Value::as_str).map(str::to_string),
+                            rec.get("body").and_then(Value::as_str),
+                        ) {
+                            existing["body"] = Value::String(format!("{prev_body}{more_body}"));
+                        }
+                        if let Some(more_corr) = rec.get("corrections").and_then(Value::as_array) {
+                            let arr = existing
+                                .as_object_mut()
+                                .unwrap()
+                                .entry("corrections")
+                                .or_insert_with(|| Value::Array(Vec::new()));
+                            if let Some(list) = arr.as_array_mut() {
+                                list.extend(more_corr.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cursor = reply
+            .body
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    match assembled {
+        Some(record) => {
+            proj.remember_record(id.to_string(), record.clone()).await;
+            Ok(HubResponse {
+                status: 200,
+                body: record,
+            })
+        }
+        None => Ok(HubResponse {
+            status: 404,
+            body: json!({ "error": "记录不存在" }),
+        }),
+    }
 }
 
 #[tauri::command]
@@ -184,6 +819,105 @@ pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), St
         let _ = state;
         Err("cannot_open_logs".into())
     }
+}
+
+// --- Remote backend wizard & lifecycle Tauri commands ---
+
+#[tauri::command]
+pub(crate) async fn remote_state(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    Ok(state.remote.snapshot().await)
+}
+
+#[tauri::command]
+pub(crate) fn remote_parse_invite(
+    state: State<'_, Arc<AppState>>,
+    uri: String,
+) -> Result<ParsedInvitation, String> {
+    state.remote.parse_invite(&uri)
+}
+
+#[tauri::command]
+pub(crate) async fn remote_check_connection(
+    state: State<'_, Arc<AppState>>,
+    uri: String,
+    manual_addr: Option<String>,
+    repairing: Option<bool>,
+) -> Result<CheckedTarget, String> {
+    state
+        .remote
+        .check_connection(&uri, manual_addr, repairing.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_cancel_pending(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.remote.cancel_pending().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn remote_switch_preview(
+    state: State<'_, Arc<AppState>>,
+) -> Result<SwitchPreview, String> {
+    state.remote.switch_preview(state.hub.ready_port()).await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_commit_switch(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    // Best-effort flush of local records before stopping the local Hub.
+    let _ = state
+        .uploader
+        .flush_receipt(&state.capture_shared.on_records, Duration::from_secs(5))
+        .await;
+    state.remote.commit_switch(&state.hub).await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_reconnect_retained(
+    state: State<'_, Arc<AppState>>,
+    hub_id: String,
+) -> Result<RemoteBackendSnapshot, String> {
+    state.remote.reconnect_retained(&hub_id, &state.hub).await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_reauthenticate(
+    state: State<'_, Arc<AppState>>,
+    manual_addr: Option<String>,
+) -> Result<RemoteBackendSnapshot, String> {
+    state.remote.reauthenticate(manual_addr).await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_pause_import(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    Ok(state.remote.pause_import().await)
+}
+
+#[tauri::command]
+pub(crate) async fn remote_resume_import(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    Ok(state.remote.resume_import().await)
+}
+
+#[tauri::command]
+pub(crate) async fn remote_switch_back(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    state.remote.switch_back_to_local(&state.hub).await
+}
+
+#[tauri::command]
+pub(crate) async fn remote_delete_backup(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RemoteBackendSnapshot, String> {
+    state.remote.delete_local_backup().await
 }
 
 #[cfg(test)]

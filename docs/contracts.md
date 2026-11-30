@@ -598,7 +598,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - `current_device_id` 在设备 op 中是已验证的调用设备 ID。本机 HTTP 返回本机登记的 Mac ID，尚未登记时为 `null`。
 - `hub_id` 是当前中枢身份，尚未生成密钥时为 `null`。局域网监听开启时必须返回该身份，采集端启动或邀请用完后仍可登记 Bonjour。
 - 邀请 `uri` = `tacit://pair?d=<base64url(JSON)>`，JSON 为 `{ "v": 1, "hub_id", "name": "<Mac 电脑名>", "pk": "<中枢公钥 base64url>", "code": "<16 字节随机数 base64url>", "addrs": [...], "expires_at", "role" }`。Mac 设置页把它画成二维码；手机扫码或粘贴。
-- 手机发 op `pair`，`body` = `{ code, device_pk, name, platform: "android" }`。`code` 不对、过期或已用 → `status` 403。成功 → `{ device_id, hub_id, name, role, hub_name? }`，邀请作废，设备入库。`hub_name` 是中枢自身的服务名称（2026-11-24 起，供远端 Mac 显示已认证的后台名称；丢回执恢复的重放同样带上），旧中枢没有该字段时 Mac 用邀请里的 `name`。Mac 使用 `platform: "mac"`，可用任一角色邀请。Android 可用 `collect` 或 `view` 邀请，不能用 `admin`（2026-11-24 起）。
+- 手机发 op `pair`，`body` = `{ code, device_pk, name, platform: "android" }`。`code` 不对、过期或已用 → `status` 403。成功 → `{ device_id, hub_id, name, role, hub_name? }`，邀请作废，设备入库。`hub_name` 是中枢自身的服务名称（2026-11-24 起，供远端电脑显示已认证的后台名称；丢回执恢复的重放同样带上），旧中枢没有该字段时客户端用邀请里的 `name`。Mac 使用 `platform: "mac"`（分配 `mac-<8 位 base32>`），Windows 使用 `platform: "windows"`（分配 `win-<8 位 base32>`），均可用任一角色邀请。Android 可用 `collect` 或 `view` 邀请，不能用 `admin`（2026-11-24 起）。
 - 同一部手机重新配对算新设备（新 `device_id`），旧设备留在列表里由用户移除。
 
 ### 6.5 操作
@@ -1095,9 +1095,9 @@ CREATE TABLE project_context_cache (
 - 中枢启动时校验根密钥路径不得位于 `RA_DATA_DIR` 内；丢失全部 `admin` 设备时可在服务器本机通过 `bun hub/src/cli.ts pair --role admin` 重新签发管理邀请。
 - 公网环境建议前置 Tailscale / WireGuard / HTTPS 反向代理或使用中转信箱，避免直接暴露设备端口的访问时序元数据。
 
-### 6.12 Mac 连接远端后台与经信箱上传
+### 6.12 Mac / Windows 连接远端后台与经信箱上传
 
-Mac 可在「设置 › 后台服务」粘贴服务器签发的配对链接。切换后，新记录发往远端，本机既有记录按下述范围做一次可续传的导入，同时保留切换前的本机加密库以便切回。远端 Mac 可经 6.8 的信箱上传，同机模式继续走本机快路。本节接在 6.9–6.11 后；`server-deployment.md` 第 6 节的整库搬迁仍适合需要保留既有整理结果的场景。
+Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一台电脑签发的邀请链接。切换后，新记录发往远端，本机既有记录按下述范围做一次可续传的导入，同时保留切换前的本机加密库以便切回。远端电脑可经 6.8 的信箱上传，同机模式继续走本机快路。Windows 端复用同一 `hub-binding.json` v1、`remote-<hub_id>/collector-link.json`、`remote-<hub_id>/agent-link.json` 和设备协议 v1（设备 ID 为 `win-<8 位 base32>`，来源含 `windows.screen`、`windows.browser`、`windows.audio`、`windows.wechat`，设备私钥和信箱令牌经当前用户 DPAPI 加密存放在 `remote-<hub_id>/`，查看投影缓存以 `viewer-cache.enc` 加密落盘，插件与音频转写子进程走 `--transport stdio`）。本节接在 6.9–6.11 后；`server-deployment.md` 第 6 节的整库搬迁仍适合需要保留既有整理结果的场景。
 
 #### 6.12.1 设置向导
 

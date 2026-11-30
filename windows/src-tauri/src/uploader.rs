@@ -206,6 +206,7 @@ pub struct Uploader {
     client: reqwest::Client,
     outbox: DiskOutbox<PlatformCipher>,
     ready_port: watch::Receiver<Option<u16>>,
+    remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
     state: Arc<Mutex<UploaderState>>,
     /// Number of requests queued so far; held while one is sent so numbering follows the queue.
     receipts_queued: std::sync::Mutex<u64>,
@@ -219,6 +220,11 @@ impl Uploader {
         ready_port: watch::Receiver<Option<u16>>,
     ) -> Self {
         Self::with_outbox_max_bytes(data_dir, lang, ready_port, DEFAULT_OUTBOX_MAX_BYTES)
+    }
+
+    pub fn with_remote(mut self, remote: Arc<crate::device::switch::RemoteCoordinator>) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     pub fn with_outbox_max_bytes(
@@ -243,6 +249,7 @@ impl Uploader {
             client,
             outbox,
             ready_port,
+            remote: None,
             receipts_queued: std::sync::Mutex::new(0),
             receipts: watch::channel(FlushReceipts::default()).0,
             state: Arc::new(Mutex::new(UploaderState {
@@ -371,6 +378,13 @@ impl Uploader {
             return;
         }
 
+        if let Some(ref remote) = self.remote {
+            if remote.is_remote().await {
+                self.flush_remote_cancellable(remote, shutdown).await;
+                return;
+            }
+        }
+
         let Some(port) = *self.ready_port.borrow() else {
             let device =
                 read_device_id(&self.data_dir).unwrap_or_else(|| "win-pending".to_string());
@@ -492,6 +506,165 @@ impl Uploader {
     pub async fn spill_all_on_shutdown(&self) {
         let device = read_device_id(&self.data_dir).unwrap_or_else(|| "win-pending".to_string());
         self.spill_memory_to_outbox(&device).await;
+    }
+
+    /// Flush outbox and in-memory records to a paired remote Hub via encrypted DeviceSession.
+    /// Rewrites `record.device` only on the wire copy and respects direct (4 MiB) / relay (640 KiB) caps.
+    async fn flush_remote_cancellable(
+        &self,
+        remote: &crate::device::switch::RemoteCoordinator,
+        shutdown: &mut watch::Receiver<bool>,
+    ) {
+        let Some(session) = remote.session().await else {
+            self.spill_memory_to_outbox("win-pending").await;
+            return;
+        };
+        if session.is_frozen().await {
+            self.spill_memory_to_outbox("win-pending").await;
+            return;
+        }
+        let device = session.device_id().await;
+        let max_bytes = session.max_batch_bytes().await.saturating_sub(32 * 1024);
+
+        // 1. Drain oldest disk outbox files first.
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+            let skip_ids: HashSet<String> = {
+                let st = self.state.lock().await;
+                st.acked_pending_delete.keys().cloned().collect()
+            };
+            let oldest = match self.outbox.peek_oldest_skipping(&skip_ids) {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    let mut st = self.state.lock().await;
+                    self.refresh_disk_stats(&mut st);
+                    break;
+                }
+                Err(_) => break,
+            };
+            let mut records = oldest.records;
+            for r in &mut records {
+                r.device = device.clone();
+            }
+            match self
+                .send_remote_chunks(&session, &device, &records, max_bytes, shutdown)
+                .await
+            {
+                Ok((acc, dup, rej)) => {
+                    if self.outbox.remove(&oldest.path).is_err() {
+                        let mut st = self.state.lock().await;
+                        st.acked_pending_delete
+                            .insert(oldest.id.clone(), oldest.path.clone());
+                    }
+                    self.record_success(acc, dup, rej).await;
+                }
+                Err(UploadError::Cancelled) => return,
+                Err(UploadError::Failed(err)) => {
+                    self.record_error(err).await;
+                    self.spill_memory_to_outbox(&device).await;
+                    return;
+                }
+            }
+        }
+
+        // 2. Drain in-memory queue.
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+            let mut slice: Vec<Record> = {
+                let st = self.state.lock().await;
+                if st.memory.is_empty() {
+                    break;
+                }
+                st.memory.iter().take(BATCH_RECORD_LIMIT).cloned().collect()
+            };
+            for r in &mut slice {
+                r.device = device.clone();
+            }
+            let prepared = match build_batch(&device, &slice, BATCH_RECORD_LIMIT, max_bytes) {
+                Ok(p) => p,
+                Err(BatchError::RecordTooLarge) => {
+                    // Single record exceeds relay limit: keep in outbox for direct connection.
+                    self.spill_memory_to_outbox(&device).await;
+                    return;
+                }
+                Err(BatchError::Empty) => break,
+            };
+            let count = prepared.count;
+            match self
+                .send_remote_batch(&session, &slice[..count], shutdown)
+                .await
+            {
+                Ok(receipt) => {
+                    {
+                        let mut st = self.state.lock().await;
+                        for _ in 0..count {
+                            st.memory.pop_front();
+                        }
+                    }
+                    self.record_success(
+                        receipt.accepted as u64,
+                        receipt.duplicates as u64,
+                        receipt.rejected.len() as u64,
+                    )
+                    .await;
+                }
+                Err(UploadError::Cancelled) => return,
+                Err(UploadError::Failed(err)) => {
+                    self.record_error(err).await;
+                    self.spill_memory_to_outbox(&device).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn send_remote_chunks(
+        &self,
+        session: &crate::device::session::DeviceSession,
+        device: &str,
+        records: &[Record],
+        max_bytes: usize,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<(u64, u64, u64), UploadError> {
+        let (chunks, skipped) = split_batches(device, records, BATCH_RECORD_LIMIT, max_bytes);
+        if chunks.is_empty() && skipped > 0 {
+            return Err(UploadError::Failed("record_too_large_for_channel".into()));
+        }
+        let mut acc = 0u64;
+        let mut dup = 0u64;
+        let mut rej = skipped as u64;
+        for chunk in chunks {
+            let receipt = self.send_remote_batch(session, &chunk, shutdown).await?;
+            acc += receipt.accepted as u64;
+            dup += receipt.duplicates as u64;
+            rej += receipt.rejected.len() as u64;
+        }
+        Ok((acc, dup, rej))
+    }
+
+    async fn send_remote_batch(
+        &self,
+        session: &crate::device::session::DeviceSession,
+        records: &[Record],
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<DeliveryReceipt, UploadError> {
+        let body = serde_json::json!({ "records": records });
+        let fut = session.send("ingest", body, Duration::from_secs(30));
+        let reply = tokio::select! {
+            res = fut => res.map_err(|e| UploadError::Failed(e.to_string()))?,
+            _ = wait_for_shutdown(shutdown) => return Err(UploadError::Cancelled),
+        };
+        if reply.status != 200 {
+            return Err(UploadError::Failed(format!("remote_ingest_{}", reply.status)));
+        }
+        let bytes = serde_json::to_vec(&reply.body)
+            .map_err(|_| UploadError::Failed("invalid_receipt".into()))?;
+        DeliveryReceipt::parse(&bytes, records.len())
+            .ok_or_else(|| UploadError::Failed("invalid_receipt".into()))
     }
 
     async fn spill_memory_to_outbox(&self, device: &str) {

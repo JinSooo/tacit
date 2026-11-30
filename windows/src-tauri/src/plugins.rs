@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, RwLock};
 
@@ -112,6 +112,7 @@ pub struct PluginRunner {
     paused: Arc<AtomicBool>,
     settings: Arc<RwLock<CollectorSettings>>,
     ready_port: watch::Receiver<Option<u16>>,
+    remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
     shutdown: watch::Receiver<bool>,
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
     locks: HashMap<String, Arc<Mutex<()>>>,
@@ -143,12 +144,18 @@ impl PluginRunner {
             paused,
             settings,
             ready_port,
+            remote: None,
             shutdown,
             statuses: Arc::new(RwLock::new(statuses)),
             locks,
             cancel_txs,
             manual_tasks: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_remote(mut self, remote: Arc<crate::device::switch::RemoteCoordinator>) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     fn lang(&self) -> Lang {
@@ -187,6 +194,18 @@ impl PluginRunner {
         }
     }
 
+    async fn has_backend(&self) -> bool {
+        if let Some(ref remote) = self.remote {
+            if remote.is_remote().await {
+                if let Some(session) = remote.session().await {
+                    return !session.is_frozen().await;
+                }
+                return false;
+            }
+        }
+        self.ready_port.borrow().is_some()
+    }
+
     async fn can_start_on_port(&self, name: &str) -> Option<u16> {
         if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
             return None;
@@ -195,6 +214,24 @@ impl PluginRunner {
             return None;
         }
         *self.ready_port.borrow()
+    }
+
+    async fn active_remote_session(
+        &self,
+        name: &str,
+    ) -> Option<Arc<crate::device::session::DeviceSession>> {
+        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
+        if !self.is_source_enabled(name).await {
+            return None;
+        }
+        let remote = self.remote.as_ref()?;
+        if !remote.is_remote().await {
+            return None;
+        }
+        let session = remote.session().await?;
+        (!session.is_frozen().await).then_some(session)
     }
 
     pub async fn run_one(&self, name: &str, on_change: &Arc<dyn Fn() + Send + Sync>) {
@@ -239,8 +276,21 @@ impl PluginRunner {
         // Subscribe BEFORE checking paused/enabled/shutdown so no concurrent cancel can be missed.
         let mut cancel_rx = cancel_tx.subscribe();
 
-        let Some(port) = self.can_start_on_port(name).await else {
-            return RunResult::Skipped;
+        let remote_session = self.active_remote_session(name).await;
+        let local_port = if remote_session.is_none() {
+            let is_remote = match self.remote {
+                Some(ref r) => r.is_remote().await,
+                None => false,
+            };
+            if is_remote {
+                return RunResult::Skipped;
+            }
+            match self.can_start_on_port(name).await {
+                Some(p) => Some(p),
+                None => return RunResult::Skipped,
+            }
+        } else {
+            None
         };
 
         {
@@ -251,9 +301,19 @@ impl PluginRunner {
         }
         on_change();
 
-        let outcome = self
-            .exec_plugin(name, port, since, &mut cancel_rx, &mut shutdown_rx)
-            .await;
+        let outcome = if let Some(session) = remote_session {
+            self.exec_plugin_stdio(name, session, since, &mut cancel_rx, &mut shutdown_rx)
+                .await
+        } else {
+            self.exec_plugin(
+                name,
+                local_port.unwrap(),
+                since,
+                &mut cancel_rx,
+                &mut shutdown_rx,
+            )
+            .await
+        };
 
         let result = match outcome {
             PluginExecOutcome::Cancelled => {
@@ -282,7 +342,7 @@ impl PluginRunner {
         if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
             return;
         }
-        if self.ready_port.borrow().is_none() {
+        if !self.has_backend().await {
             return;
         }
         let cfg = self.settings.read().await.clone();
@@ -327,7 +387,7 @@ impl PluginRunner {
         if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
             return Err("source_inactive".into());
         }
-        if self.ready_port.borrow().is_none() {
+        if !self.has_backend().await {
             return Err("background_unavailable".into());
         }
         let cfg = self.settings.read().await.clone();
@@ -365,7 +425,7 @@ impl PluginRunner {
         if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
             return;
         }
-        if self.ready_port.borrow().is_none() {
+        if self.remote.is_none() && self.ready_port.borrow().is_none() {
             return;
         }
         let runner = Arc::clone(self);
@@ -427,6 +487,177 @@ impl PluginRunner {
                 }
             }
         })
+    }
+
+    async fn exec_plugin_stdio(
+        &self,
+        name: &str,
+        session: Arc<crate::device::session::DeviceSession>,
+        since: Option<&str>,
+        cancel_rx: &mut watch::Receiver<u64>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> PluginExecOutcome {
+        let bun = &self.paths.bun_exe;
+        let cli = self.paths.hub_cli();
+        let entry = self.paths.plugin_entry(name);
+        if !bun.exists() || !cli.exists() || !entry.exists() {
+            return PluginExecOutcome::Finished(
+                None,
+                Some(plugin_failure_message(Some("missing_file"), self.lang())),
+            );
+        }
+        if *shutdown_rx.borrow()
+            || self.paused.load(Ordering::SeqCst)
+            || cancel_rx.has_changed().unwrap_or(false)
+        {
+            return PluginExecOutcome::Cancelled;
+        }
+        let device = session.device_id().await;
+        let mut cmd = Command::new(bun);
+        cmd.arg(&cli)
+            .arg("run-plugin")
+            .arg(name)
+            .arg("--transport")
+            .arg("stdio")
+            .arg("--device")
+            .arg(&device)
+            .arg("--")
+            .arg(bun)
+            .arg(&entry);
+        if let Some(since) = since {
+            cmd.arg("--since").arg(since);
+        }
+        cmd.env("RA_DATA_DIR", &self.paths.data_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_no_window(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => {
+                return PluginExecOutcome::Finished(
+                    None,
+                    Some(plugin_failure_message(Some("missing_file"), self.lang())),
+                );
+            }
+        };
+        let pid = child.id();
+        let mut child_stdin = child.stdin.take();
+        let child_stdout = child.stdout.take();
+        let stderr_task = child.stderr.take().map(|mut err| {
+            tokio::spawn(async move {
+                let mut sink = Vec::new();
+                let _ = err.read_to_end(&mut sink).await;
+            })
+        });
+
+        let plugin_name = name.to_string();
+        let device_for_proxy = device.clone();
+        let proxy_session = Arc::clone(&session);
+        let stdout_task = child_stdout.map(|out| {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(out).lines();
+                let mut last_summary: Option<PluginSummary> = None;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                        continue;
+                    };
+                    if val.get("type").and_then(|v| v.as_str()) == Some("ingest") {
+                        let id = val.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let reply = proxy_plugin_ingest(
+                            &plugin_name,
+                            &device_for_proxy,
+                            &proxy_session,
+                            val.get("records"),
+                        )
+                        .await;
+                        let wire = match reply {
+                            Ok(result) => serde_json::json!({
+                                "type": "ingest_result",
+                                "id": id,
+                                "ok": true,
+                                "result": result,
+                            }),
+                            Err((status, err)) => serde_json::json!({
+                                "type": "ingest_result",
+                                "id": id,
+                                "ok": false,
+                                "status": status,
+                                "error": err,
+                            }),
+                        };
+                        if let Some(ref mut stdin) = child_stdin {
+                            let line = format!("{wire}\n");
+                            if stdin.write_all(line.as_bytes()).await.is_err()
+                                || stdin.flush().await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    } else if let Ok(summary) = serde_json::from_value::<PluginSummary>(val) {
+                        last_summary = Some(summary);
+                    }
+                }
+                last_summary
+            })
+        });
+
+        let timeout = Duration::from_secs(if since.is_some() {
+            PLUGIN_IMPORT_TIMEOUT_SECS
+        } else {
+            PLUGIN_TIMEOUT_SECS
+        });
+        let status = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(shutdown_rx) => {
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Cancelled;
+            }
+            _ = cancel_rx.changed() => {
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Cancelled;
+            }
+            _ = tokio::time::sleep(timeout) => {
+                terminate_child_tree(&mut child, pid).await;
+                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stderr_task { let _ = h.await; }
+                return PluginExecOutcome::Finished(
+                    None,
+                    Some(plugin_failure_message(Some("timeout"), self.lang())),
+                );
+            }
+            res = child.wait() => res,
+        };
+
+        let summary = match stdout_task {
+            Some(h) => h.await.ok().flatten(),
+            None => None,
+        };
+        if let Some(h) = stderr_task {
+            let _ = h.await;
+        }
+        let ok_exit = status.map(|s| s.success()).unwrap_or(false);
+        if ok_exit {
+            if let Some(ref s) = summary {
+                if s.failure.is_none() && s.exit_code == 0 {
+                    return PluginExecOutcome::Finished(summary, None);
+                }
+            }
+        }
+        let err = plugin_failure_message(
+            summary.as_ref().and_then(|s| s.failure.as_deref()),
+            self.lang(),
+        );
+        PluginExecOutcome::Finished(summary, Some(err))
     }
 
     async fn exec_plugin(
@@ -574,6 +805,94 @@ impl PluginRunner {
         };
         PluginExecOutcome::Finished(summary, error)
     }
+}
+
+fn plugin_source_allowed(plugin: &str, source: &str) -> bool {
+    if source.starts_with("manual.") {
+        return false;
+    }
+    match plugin {
+        "browser" => source == "windows.browser" || source == "mac.browser",
+        "agent-sessions" => source.ends_with(".session"),
+        _ => false,
+    }
+}
+
+async fn proxy_plugin_ingest(
+    plugin: &str,
+    device: &str,
+    session: &crate::device::session::DeviceSession,
+    records_val: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, (u16, &'static str)> {
+    let Some(records_arr) = records_val.and_then(|v| v.as_array()) else {
+        return Err((400, "invalid_records"));
+    };
+    let mut sanitized = Vec::with_capacity(records_arr.len());
+    for item in records_arr {
+        let Some(mut obj) = item.as_object().cloned() else {
+            return Err((400, "invalid_records"));
+        };
+        let source = obj
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !plugin_source_allowed(plugin, source) {
+            return Err((403, "source_not_allowed"));
+        }
+        obj.insert(
+            "device".to_string(),
+            serde_json::Value::String(device.to_string()),
+        );
+        sanitized.push(serde_json::Value::Object(obj));
+    }
+    // Split sub-batches to respect relay 640 KiB cap if currently on relay.
+    let max_bytes = session.max_batch_bytes().await.saturating_sub(32 * 1024);
+    let mut accepted = 0usize;
+    let mut duplicates = 0usize;
+    let mut rejected: Vec<serde_json::Value> = Vec::new();
+    let mut idx = 0usize;
+    while idx < sanitized.len() {
+        let start = idx;
+        let mut chunk = Vec::new();
+        let mut bytes = 64usize;
+        while idx < sanitized.len() && chunk.len() < 200 {
+            let len = serde_json::to_vec(&sanitized[idx]).map(|v| v.len()).unwrap_or(0);
+            if !chunk.is_empty() && bytes + len > max_bytes {
+                break;
+            }
+            bytes += len + 2;
+            chunk.push(sanitized[idx].clone());
+            idx += 1;
+        }
+        let chunk_len = chunk.len();
+        let reply = session
+            .send(
+                "ingest",
+                serde_json::json!({ "records": chunk }),
+                Duration::from_secs(30),
+            )
+            .await
+            .map_err(|_| (503, "network"))?;
+        if reply.status != 200 {
+            return Err((reply.status, "storage"));
+        }
+        let raw_bytes = serde_json::to_vec(&reply.body).map_err(|_| (502, "protocol"))?;
+        let receipt = crate::uploader::DeliveryReceipt::parse(&raw_bytes, chunk_len)
+            .ok_or((502, "protocol"))?;
+        accepted += receipt.accepted;
+        duplicates += receipt.duplicates;
+        for rej in receipt.rejected {
+            rejected.push(serde_json::json!({
+                "index": start + rej.index,
+                "errors": rej.errors,
+            }));
+        }
+    }
+    Ok(serde_json::json!({
+        "accepted": accepted,
+        "duplicates": duplicates,
+        "rejected": rejected,
+    }))
 }
 
 #[cfg(test)]

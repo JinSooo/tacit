@@ -16,7 +16,7 @@ public enum DeviceProtocol {
   )
 
   private static let base32Alphabet = Array("abcdefghijklmnopqrstuvwxyz234567")
-  private static let allowedDevicePrefixes: Set<String> = ["android", "mac", "agent", "linux", "windows"]
+  private static let allowedDevicePrefixes: Set<String> = ["android", "mac", "win", "agent", "linux", "windows"]
 
   public static func isValidHubID(_ value: String) -> Bool {
     guard value.count == 26 else { return false }

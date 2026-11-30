@@ -5,6 +5,7 @@ mod settings_cmds;
 pub mod audio;
 pub mod capture;
 pub mod config;
+pub mod device;
 pub mod hub_supervisor;
 pub mod locale;
 pub mod outbox;
@@ -26,6 +27,7 @@ use crate::config::{
     load_collector_settings, save_collector_settings, update_source_enabled_serialized, AppPaths,
     CollectorSettings,
 };
+use crate::device::switch::{RemoteBackendSnapshot, RemoteCoordinator};
 use crate::hub_supervisor::{HubState, HubSupervisor};
 use crate::locale::Lang;
 use crate::plugins::PluginRunner;
@@ -57,6 +59,7 @@ pub struct StatusSnapshot {
     pub lang: String,
     pub paused: bool,
     pub hub: HubState,
+    pub remote: RemoteBackendSnapshot,
     pub settings: SourceSettings,
     pub agent_sessions: SourceRun,
     pub browser: SourceRun,
@@ -75,6 +78,7 @@ pub struct AppState {
     pub ocr_models: Arc<screen_text::models::OcrModelDownloader>,
     pub capture_handle: Mutex<Option<CaptureHandle>>,
     pub hub: Arc<HubSupervisor>,
+    pub remote: Arc<RemoteCoordinator>,
     pub plugins: Arc<PluginRunner>,
     pub uploader: Arc<Uploader>,
     pub audio: Arc<AudioService>,
@@ -96,10 +100,37 @@ impl AppState {
         let lang = self.current_lang();
         // Messages written before a language change are shown in the language chosen now.
         let local = |message: String| locale::localize_known(&message, lang);
-        let mut hub = self.hub.state().await;
-        if let HubState::Failed { message } = &mut hub {
-            *message = local(std::mem::take(message));
-        }
+        let remote = self.remote.snapshot().await;
+        let mut hub = if remote.binding_error.is_some() {
+            HubState::Failed {
+                message: lang
+                    .pick(
+                        "后台连接配置已损坏，请重新配对远端后台。",
+                        "Remote backend configuration is damaged. Re-pair to reconnect.",
+                    )
+                    .to_string(),
+            }
+        } else if remote.mode == "remote" {
+            if remote.frozen {
+                HubState::Failed {
+                    message: lang
+                        .pick(
+                            "远端后台暂时无法验证这台电脑，请在设置里恢复连接或重新配对。",
+                            "The remote backend could not verify this computer. Restore the connection or re-pair in Settings.",
+                        )
+                        .to_string(),
+                }
+            } else {
+                HubState::Running
+            }
+        } else {
+            let mut local_hub = self.hub.state().await;
+            if let HubState::Failed { message } = &mut local_hub {
+                *message = local(std::mem::take(message));
+            }
+            local_hub
+        };
+        let _ = &mut hub;
         let mut agent_sessions: SourceRun = self.plugins.status("agent-sessions").await.into();
         let mut browser: SourceRun = self.plugins.status("browser").await.into();
         let ocr_language = tokio::task::spawn_blocking(screen_text::ocr_language)
@@ -113,6 +144,7 @@ impl AppState {
             lang: lang.code().to_string(),
             paused: self.paused.load(Ordering::Relaxed),
             hub,
+            remote,
             settings: SourceSettings::from(&*self.settings.read().await),
             agent_sessions,
             browser,
@@ -229,6 +261,7 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
             .await;
         }
         let _ = state.shutdown_tx.send(true);
+        state.remote.shutdown().await;
         state.plugins.cancel_all();
         let handles: Vec<_> = state
             .bg_handles
@@ -415,6 +448,18 @@ pub fn run() {
             hub_api::hub_request,
             hub_api::catch_up_today,
             hub_api::open_logs_folder,
+            hub_api::remote_state,
+            hub_api::remote_parse_invite,
+            hub_api::remote_check_connection,
+            hub_api::remote_cancel_pending,
+            hub_api::remote_switch_preview,
+            hub_api::remote_commit_switch,
+            hub_api::remote_reconnect_retained,
+            hub_api::remote_reauthenticate,
+            hub_api::remote_pause_import,
+            hub_api::remote_resume_import,
+            hub_api::remote_switch_back,
+            hub_api::remote_delete_backup,
             get_status,
             set_source_enabled,
             toggle_pause,
@@ -486,20 +531,23 @@ pub fn run() {
             let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
             let hub = Arc::new(HubSupervisor::new(paths.clone(), lang));
+            let remote = Arc::new(RemoteCoordinator::new(paths.clone()));
             let ready_port_rx = hub.ready_port_rx();
-            let uploader = Arc::new(Uploader::new(
-                paths.data_dir.clone(),
-                lang,
-                ready_port_rx.clone(),
-            ));
-            let plugins = Arc::new(PluginRunner::new(
-                paths.clone(),
-                lang,
-                Arc::clone(&paused),
-                Arc::clone(&settings_lock),
-                ready_port_rx,
-                shutdown_rx.clone(),
-            ));
+            let uploader = Arc::new(
+                Uploader::new(paths.data_dir.clone(), lang, ready_port_rx.clone())
+                    .with_remote(Arc::clone(&remote)),
+            );
+            let plugins = Arc::new(
+                PluginRunner::new(
+                    paths.clone(),
+                    lang,
+                    Arc::clone(&paused),
+                    Arc::clone(&settings_lock),
+                    ready_port_rx,
+                    shutdown_rx.clone(),
+                )
+                .with_remote(Arc::clone(&remote)),
+            );
 
             let notify_handle = app.handle().clone();
             let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -523,13 +571,63 @@ pub fn run() {
                 Arc::clone(&paused),
                 Arc::clone(&on_change),
             );
-            let audio_handle = audio.spawn_sync(uploader.ready_port_rx(), shutdown_rx.clone());
-            let transcribe_handle = audio.spawn_transcriber(uploader.ready_port_rx(), shutdown_rx.clone());
+            let audio_handle = audio.spawn_sync(
+                uploader.ready_port_rx(),
+                Some(Arc::clone(&remote)),
+                shutdown_rx.clone(),
+            );
+            let transcribe_handle = audio.spawn_transcriber(
+                uploader.ready_port_rx(),
+                Some(Arc::clone(&remote)),
+                shutdown_rx.clone(),
+            );
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
             let hub_handle =
-                Arc::clone(&hub).spawn(shutdown_rx, Arc::clone(&on_change));
-            let plugin_handle = Arc::clone(&plugins).spawn_scheduler(on_change);
+                Arc::clone(&hub).spawn(shutdown_rx.clone(), Arc::clone(&on_change));
+            let plugin_handle = Arc::clone(&plugins).spawn_scheduler(Arc::clone(&on_change));
+
+            // Start remote runtime (if bound to a remote Hub) and periodic `collector.status` reporter.
+            let remote_boot = Arc::clone(&remote);
+            let remote_cb = Arc::clone(&on_change);
+            let status_uploader = Arc::clone(&uploader);
+            let status_settings = Arc::clone(&settings_lock);
+            let mut status_shutdown = shutdown_rx;
+            let remote_handle = tauri::async_runtime::spawn(async move {
+                remote_boot.set_on_change(remote_cb).await;
+                remote_boot.start_if_remote().await;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = ticker.tick() => {
+                            if let Some(session) = remote_boot.session().await {
+                                if !session.is_frozen().await {
+                                    let up = status_uploader.status().await;
+                                    let audio_on = status_settings.read().await.audio;
+                                    let transcription = if audio_on {
+                                        serde_json::json!({ "pending": 0, "failed": 0 })
+                                    } else {
+                                        serde_json::Value::Null
+                                    };
+                                    let _ = session.send("collector.status", serde_json::json!({
+                                        "time": crate::record::format_local_iso(chrono::Utc::now().timestamp_millis()),
+                                        "transcription": transcription,
+                                        "outbox_bytes": up.outbox_bytes,
+                                        "outbox_dropped": up.outbox_dropped,
+                                        "outbox_degraded": up.outbox_quarantined > 0,
+                                        "hub_busy": 0,
+                                        "queue_peak": up.pending_memory,
+                                    }), std::time::Duration::from_secs(15)).await;
+                                }
+                            }
+                        }
+                        changed = status_shutdown.changed() => {
+                            if changed.is_err() || *status_shutdown.borrow() { break; }
+                        }
+                    }
+                }
+            });
 
             let state = Arc::new(AppState {
                 paths,
@@ -541,6 +639,7 @@ pub fn run() {
                 ocr_models,
                 capture_handle: Mutex::new(Some(capture_handle)),
                 hub,
+                remote,
                 plugins,
                 uploader,
                 audio,
@@ -549,7 +648,7 @@ pub fn run() {
                 quitting,
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
-                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle]),
+                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle, remote_handle]),
             });
 
             setup_tray(app, &state)?;

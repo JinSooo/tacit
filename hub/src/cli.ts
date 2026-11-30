@@ -228,8 +228,37 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     await runAgentCommand(argv);
     return;
   }
+  if (command === "agent-key-prepare") {
+    let dir: string | undefined, hubId: string | undefined;
+    for (let i = 1; i < argv.length; i += 2) {
+      if (argv[i] === "--data-dir") dir = argv[i + 1];
+      else if (argv[i] === "--hub-id") hubId = argv[i + 1];
+      else throw new Error("invalid_arguments");
+    }
+    if (!dir || !hubId || !/^[a-z2-7]{25}[aeimquy4]$/.test(hubId)) throw new Error("invalid_arguments");
+    const [{ agentAccount, agentSecrets, deviceAccount, readAgentKey }, { identityFromRaw }] = await Promise.all([
+      import("./agent-cli/identity.ts"), import("./devices/envelope.ts"),
+    ]);
+    const account = agentAccount(deviceAccount, { hub_id: hubId, hub_pk: "", dir: `remote-${hubId}` });
+    const hex = await readAgentKey(agentSecrets(dir), account, AbortSignal.timeout(10_000), true);
+    if (!hex) throw new Error("agent_key_unavailable");
+    const { publicKey } = await identityFromRaw(hex);
+    console.log(JSON.stringify({ public_key: publicKey.toString("base64url") }));
+    return;
+  }
   if (command === "agents") {
-    const { runAgents } = await import("./agents-install.ts");
+    const { agentStatus, connectAgent, otherMcpConfig, runAgents, AGENT_TOOLS } = await import("./agents-install.ts");
+    if (name === "status-json" && argv.length === 2) {
+      console.log(JSON.stringify({ tools: agentStatus(), other_mcp: otherMcpConfig() }));
+      return;
+    }
+    if ((name === "connect" || name === "disconnect") && argv.length === 3) {
+      const toolId = argv[2] as typeof AGENT_TOOLS[number];
+      if (!AGENT_TOOLS.includes(toolId)) { process.exitCode = 1; return; }
+      const { states, note } = connectAgent(toolId, name === "connect", { lang: cliLanguage() });
+      console.log(JSON.stringify({ tools: states, note }));
+      return;
+    }
     try {
       await runAgents(argv.slice(1), { lang: cliLanguage() }, async () => {
         const { ensureAgentIdentity } = await import("./agent-cli/identity.ts");

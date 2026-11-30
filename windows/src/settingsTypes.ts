@@ -54,4 +54,60 @@ export interface ServiceStatus extends BackendStatus {
 }
 export interface AgentSettings { tools: AgentState[]; other_mcp: { command: string; args: string[] } }
 
+export interface RelayUsage {
+  day: string;
+  requests: number;
+  by_kind: Record<string, number>;
+  limited_at: string | null;
+  requests_before_limit: number | null;
+}
+
+export interface RelaySpaceStatus {
+  url: string | null;
+  connected: boolean;
+  last_fetch_at: string | null;
+  paused_until?: string | null;
+  used_bytes: number | null;
+  unprocessable: number;
+  devices: { device: string; pending: number }[];
+  retire_at?: string | null;
+}
+
+export interface RelaySettings extends RelaySpaceStatus {
+  mode: "off" | "custom";
+  usage: RelayUsage | null;
+  retiring: RelaySpaceStatus[];
+}
+
+export interface RelayTestResult {
+  tacit_relay: number;
+  limits: { space_bytes: number; message_bytes: number; retention_days: number };
+}
+
+export type DeviceRole = "collect" | "view" | "admin" | "agent";
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  platform: "mac" | "windows" | "android" | "agent" | string;
+  paired_at: string;
+  last_seen: string;
+  records: number;
+  pending_changes: number;
+  role: DeviceRole;
+}
+
+export interface DeviceSettings {
+  hub_id: string | null;
+  lan: { open: boolean; port: number | null; addrs: string[] };
+  pairing: { expires_at: string; role: DeviceRole } | null;
+  current_device_id: string | null;
+  devices: DeviceInfo[];
+}
+
+export interface DeviceInvitation {
+  uri: string;
+  expires_at: string;
+}
+
 export type OpenAuditTarget = (kind: "task" | "project" | "record", id: string) => Promise<void>;

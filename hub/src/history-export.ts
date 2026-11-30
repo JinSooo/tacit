@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants, copyFileSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { decode, openHistoryReadOnly } from "./db.ts";
 import { historicalSource, type HistoricalIdentity } from "./devices/history-import.ts";
 import { deviceID } from "./devices/envelope.ts";
-import { keychainStore } from "./secrets/keychain.ts";
+import { openSecretStore } from "./secrets/index.ts";
+import { readWindowsDevice } from "./windows-device.ts";
 
 type Cursor = [snapshot: string, phase: 0 | 1, rowid: number];
 
@@ -60,14 +61,21 @@ WITH RECURSIVE private_ancestors(id) AS (
   )
 )`;
 
-function exportScope(db: ReturnType<typeof openHistoryReadOnly>) {
+function exportScope(db: ReturnType<typeof openHistoryReadOnly>, dataDir?: string) {
   const hasLocalOnly = (db.pragma("table_info(devices)") as { name: string }[]).some(c => c.name === "local_only");
   const kinds = new Map<string, HistoricalIdentity["kind"]>([["mac", "mac"]]);
+  if (dataDir) {
+    try { kinds.set(readWindowsDevice(dataDir), "windows"); }
+    catch { /* No local windows-device.json on Mac or clean installs. */ }
+  }
   if (hasLocalOnly) {
     for (const { id, platform } of db.prepare<[], { id: string; platform: string }>(
-      "SELECT id,platform FROM devices WHERE local_only=1 AND ((platform='mac' AND role='admin') OR (platform='agent' AND role='agent'))"
+      "SELECT id,platform FROM devices WHERE local_only=1 AND ((platform IN ('mac','windows') AND role='admin') OR (platform='agent' AND role='agent'))"
     ).all()) {
-      if (deviceID.test(id) && (platform === "mac" || platform === "agent") && id.startsWith(platform + "-")) kinds.set(id, platform);
+      const prefix = platform === "windows" ? "win-" : `${platform}-`;
+      if (deviceID.test(id) && (platform === "mac" || platform === "windows" || platform === "agent") && id.startsWith(prefix)) {
+        kinds.set(id, platform);
+      }
     }
   }
   const identities = new Map<string, HistoricalIdentity>();
@@ -90,13 +98,14 @@ function exportScope(db: ReturnType<typeof openHistoryReadOnly>) {
 
 /** Count the current committed view without reading record bodies or requiring a frozen file. */
 export function previewHistoryExport(file: string, key: string) {
+  const dataDir = dirname(file);
   const preview = (path: string, exclusive = false) => {
     const db = openHistoryReadOnly(path, key);
     try {
       db.pragma("temp_store=MEMORY");
       db.pragma("busy_timeout=3000");
       if (exclusive) db.pragma("locking_mode=EXCLUSIVE");
-      return db.transaction(() => exportScope(db).totals)();
+      return db.transaction(() => exportScope(db, dataDir).totals)();
     } finally { db.close(); }
   };
   const stat = (suffix: string) => lstatSync(file + suffix, { bigint: true, throwIfNoEntry: false });
@@ -134,7 +143,7 @@ export function exportHistory(file: string, key: string, after?: string, limit =
   try {
     db.pragma("temp_store=MEMORY");
     const result = db.transaction(() => {
-      const { scope, args, totals } = exportScope(db);
+      const { scope, args, totals } = exportScope(db, dirname(file));
       const rows = db.prepare<[number, string, number, number, number, number], Parameters<typeof decode>[0] & { export_rowid: number; phase: 0 | 1 }>(exportable + `
         SELECT r.*,e.export_rowid,e.phase FROM (
           SELECT * FROM eligible WHERE phase>? OR (phase=? AND export_rowid>?) ORDER BY phase,export_rowid LIMIT ?
@@ -160,13 +169,17 @@ export function exportHistory(file: string, key: string, after?: string, limit =
   }
 }
 
-export function runHistoryExport(argv: string[], readKey = () => keychainStore().read("db-key"), output = console.log) {
+export function runHistoryExport(
+  argv: string[],
+  readKey?: (dataDir: string) => string | null,
+  output = console.log,
+) {
   const { values } = parseArgs({ args: argv, options: {
     "data-dir": { type: "string" }, preview: { type: "boolean" }, after: { type: "string" }, limit: { type: "string" },
   } });
   if (!values["data-dir"]) throw exportError("history_export_requires_data_dir");
   if (values.preview && (values.after !== undefined || values.limit !== undefined)) throw exportError("invalid_preview_options");
-  const key = readKey();
+  const key = readKey ? readKey(values["data-dir"]) : openSecretStore({ dataDir: values["data-dir"] }).read("db-key");
   if (!key) throw exportError("history_export_key_unavailable");
   const file = join(values["data-dir"], "history.db");
   output(JSON.stringify(values.preview ? previewHistoryExport(file, key) : exportHistory(file, key, values.after,

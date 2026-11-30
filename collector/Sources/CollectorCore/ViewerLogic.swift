@@ -16,7 +16,7 @@ public enum HistoryDeviceFilter {
 /// 录音对话来源（Mac 与手机录音采用同一套对话展示规则）。
 public enum AudioSource {
   public static func isAudio(_ source: String) -> Bool {
-    source == "mac.audio" || source == "android.audio"
+    source == "mac.audio" || source == "windows.audio" || source == "android.audio"
   }
 }
 
@@ -27,7 +27,7 @@ public enum RecordTitles {
     let t = raw.trimmingCharacters(in: .whitespaces)
     if t.isEmpty { return nil }
     // 对话标题里是转写当时的说话人编号（"说话人 OK"），对人没有意义；有总结时由调用方换成总结标题。
-    if source == "mac.audio" { return L10n.text(zh: "对话", en: "Conversation", lang: lang) }
+    if source == "mac.audio" || source == "windows.audio" { return L10n.text(zh: "对话", en: "Conversation", lang: lang) }
     if source == "android.audio" { return L10n.text(zh: "手机录音", en: "Phone recording", lang: lang) }
     if source == "android.notification" || source == "android.usage" { return t }
     let parts = t.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -36,11 +36,11 @@ public enum RecordTitles {
     let colon = lang == .zh ? "：" : ": "
     let head = parts[0], rest = parts.dropFirst().joined(separator: comma)
     switch source {
-    case "mac.screen", "mac.app":
+    case "mac.screen", "windows.screen", "mac.app":
       let window = parts.dropFirst().filter { $0 != head && $0 != "无标题" && $0 != "（无标题）" }.joined(separator: comma)
       if window.isEmpty { return head }
       return appShown ? window : head + colon + window
-    case "mac.wechat":
+    case "mac.wechat", "windows.wechat":
       if parts.count >= 3 { return parts[1] + colon + parts.dropFirst(2).joined(separator: comma) }
       return appShown ? rest : L10n.text(zh: "微信", en: "WeChat", lang: lang) + colon + rest
     default:
@@ -242,10 +242,10 @@ public enum RecentRuns {
     guard let app = r.contextText("app"), run.allSatisfy({ $0.contextText("app") == app }) else { return false }
     switch (r.contextText("chat"), chat(run)) {
     case let (c?, rc?): return c.filter { !$0.isWhitespace } == rc.filter { !$0.isWhitespace }
-    case (_?, nil): return run.allSatisfy { $0.source == "mac.screen" }
-    case (nil, _?): return r.source == "mac.screen"
+    case (_?, nil): return run.allSatisfy { $0.source == "mac.screen" || $0.source == "windows.screen" }
+    case (nil, _?): return r.source == "mac.screen" || r.source == "windows.screen"
     case (nil, nil):
-      let windows = ["mac.screen", "mac.browser"]
+      let windows = ["mac.screen", "windows.screen", "mac.browser", "windows.browser"]
       if windows.contains(r.source), run.allSatisfy({ windows.contains($0.source) }) { return true }
       return r.source == run[0].source && r.title == run[0].title
     }
@@ -351,10 +351,10 @@ public enum Lane: Int, CaseIterable, Sendable {
   public static func of(_ source: String) -> Lane {
     if AgentTools.session(source: source) != nil { return .agent }
     switch source {
-    case "mac.screen", "mac.app", "android.usage": return .screen
-    case "mac.browser": return .browser
+    case "mac.screen", "windows.screen", "mac.app", "android.usage": return .screen
+    case "mac.browser", "windows.browser": return .browser
     case "mac.shell", "mac.git": return .terminal
-    case "mac.audio", "android.audio", "mac.calendar", "mac.wechat", "android.notification": return .voice
+    case "mac.audio", "windows.audio", "android.audio", "mac.calendar", "mac.wechat", "windows.wechat", "android.notification": return .voice
     default: return .other
     }
   }

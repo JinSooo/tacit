@@ -83,7 +83,8 @@ function reportedCollectorSnapshot(sql: HubDB["db"], now: number): CollectorStat
       const stale = now - Date.parse(updated_at) > 120_000;
       const pending = (transcription as Record<string, unknown> | null)?.pending;
       const failed = (transcription as Record<string, unknown> | null)?.failed;
-      const rank = row.platform === "mac" && row.local_only === 1 ? 0 : row.platform === "mac" ? 1 : 2;
+      const isDesktop = row.platform === "mac" || row.platform === "windows";
+      const rank = isDesktop && row.local_only === 1 ? 0 : isDesktop ? 1 : 2;
       return [{
         id: row.id,
         rank,

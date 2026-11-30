@@ -13,6 +13,7 @@ private func fixture() -> DeviceSettings {
   .init(hubId: nil, lan: .init(open: false, port: 47824, addrs: []), pairing: nil, devices: [
     device("android-demo", "随身手机", "android", .collect),
     device("mac-studio", "书房的 Mac", "mac", .view),
+    device("win-desktop", "台式机", "windows", .admin),
     device("agent-demo", "Tacit AI", "agent", .agent),
     device("mac-local", "我的 Mac", "mac", .admin),
   ], currentDeviceId: "mac-local")
@@ -20,7 +21,7 @@ private func fixture() -> DeviceSettings {
 
 @Test func deviceListMovesCurrentMacFirstAndOmitsAgent() {
   let settings = fixture()
-  #expect(settings.displayedDevices.map(\.id) == ["mac-local", "android-demo", "mac-studio"])
+  #expect(settings.displayedDevices.map(\.id) == ["mac-local", "android-demo", "mac-studio", "win-desktop"])
 }
 
 @Test func deviceActionsFollowPlatformAndRoleAndProtectCurrentMac() {
@@ -29,6 +30,10 @@ private func fixture() -> DeviceSettings {
     ("mac", .view, [.collect], true),
     ("mac", .collect, [.view], true),
     ("mac", .agent, [], false),
+    ("windows", .admin, [.view, .collect], true),
+    ("windows", .view, [.collect], true),
+    ("windows", .collect, [.view], true),
+    ("windows", .agent, [], false),
     ("android", .collect, [.view], true),
     ("android", .view, [.collect], true),
     ("android", .admin, [], true),

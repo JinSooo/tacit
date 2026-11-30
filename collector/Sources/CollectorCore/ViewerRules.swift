@@ -4,7 +4,7 @@ import Foundation
 public enum RecordReadingLines {
   public static func display(_ text: String, source: String) -> [String] {
     let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-    guard source == "mac.screen" || source == "mac.browser" else { return lines.map(String.init) }
+    guard source == "mac.screen" || source == "windows.screen" || source == "mac.browser" || source == "windows.browser" else { return lines.map(String.init) }
 
     var result: [String] = []
     var fragments: [String] = []

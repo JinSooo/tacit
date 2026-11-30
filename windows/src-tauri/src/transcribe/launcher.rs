@@ -255,6 +255,7 @@ pub fn should_run(s: &Situation, t: &Timing, now: f64) -> bool {
 pub struct LauncherContext {
     pub data_dir: PathBuf,
     pub ready_port: watch::Receiver<Option<u16>>,
+    pub remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
     pub shared: Arc<Shared>,
     pub state: Arc<TranscribeState>,
     /// Asks the sync task to run (it acts on deletions after the worker is gone).
@@ -293,8 +294,26 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
         if *shutdown.borrow() {
             return;
         }
-        let port = *ready.borrow();
-        if let (Some(port), Some(store)) = (port, open_store(&ctx)) {
+        let remote_session = if let Some(ref remote) = ctx.remote {
+            if remote.is_remote().await {
+                match remote.session().await {
+                    Some(s) if !s.is_frozen().await => Some(s),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let is_remote_mode = match ctx.remote {
+            Some(ref r) => r.is_remote().await,
+            None => false,
+        };
+        let port = if is_remote_mode { None } else { *ready.borrow() };
+        let has_backend = remote_session.is_some() || port.is_some();
+        if has_backend {
+          if let Some(store) = open_store(&ctx) {
             let external_running = !ctx.state.cleanup_active.load(Ordering::SeqCst) && WorkerLock::is_locked(&ctx.data_dir);
             if was_external_running && !external_running {
                 // An orphaned worker from a previous collector exited: rescan and let cleanup run.
@@ -346,7 +365,11 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                 } else {
                     ctx.state.voice_changed.store(false, Ordering::SeqCst);
                     timing.last_run = Some(now());
-                    let outcome = launch(&ctx, port, &mut shutdown).await;
+                    let outcome = if let Some(session) = remote_session {
+                        launch_stdio(&ctx, session, &mut shutdown).await
+                    } else {
+                        launch(&ctx, port.unwrap(), &mut shutdown).await
+                    };
                     drop(run_guard);
                     match outcome {
                         Outcome::Finished => {}
@@ -358,6 +381,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                     ctx.sync_wake.notify_one();
                 }
             }
+          }
         }
         tokio::select! {
             _ = tokio::time::sleep(TICK) => {}
@@ -418,6 +442,117 @@ async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver
     match status.and_then(|s| s.code()) {
         Some(0) => Outcome::Finished,
         // 1: some conversations failed, or the service was away; either way wait a little before the next run.
+        Some(1) => Outcome::NotStarted,
+        _ => Outcome::Crashed,
+    }
+}
+
+/// Remote mode: `Tacit.exe audio-worker --data-dir … --device <win-id> --transport stdio`.
+/// Host proxies whitelisted audio ops (`audio.sync`, `audio.embeddings`, `audio.skipped`,
+/// `audio.samples`, `audio.lines`, and `ingest` restricted to `windows.audio`) through DeviceSession.
+async fn launch_stdio(
+    ctx: &LauncherContext,
+    session: Arc<crate::device::session::DeviceSession>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Outcome {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
+    let device = session.device_id().await;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .arg("audio-worker")
+        .arg("--data-dir")
+        .arg(&ctx.data_dir)
+        .arg("--device")
+        .arg(&device)
+        .arg("--transport")
+        .arg("stdio")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = command.spawn() else { return Outcome::NotStarted };
+    let mut child_stdin = child.stdin.take();
+    let child_stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let log = log_path(&ctx.data_dir);
+    let logger = tokio::spawn(async move {
+        let Some(stderr) = stderr else { return };
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            append_log(&log, &line);
+        }
+    });
+    let proxy = tokio::spawn(async move {
+        let (Some(stdout), Some(ref mut stdin)) = (child_stdout, child_stdin.as_mut()) else { return };
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(trimmed) else { continue };
+            let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+            let mut body = req.get("body").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let allowed = matches!(
+                op,
+                "audio.sync" | "audio.embeddings" | "audio.skipped" | "audio.samples" | "audio.lines" | "ingest"
+            );
+            let wire = if !allowed {
+                serde_json::json!({ "id": id, "ok": false, "status": 403, "body": { "error": "op_not_allowed" } })
+            } else {
+                let mut valid = true;
+                if op == "ingest" {
+                    if let Some(records) = body.get_mut("records").and_then(Value::as_array_mut) {
+                        for rec in records.iter_mut() {
+                            if rec.get("source").and_then(Value::as_str) != Some("windows.audio") {
+                                valid = false;
+                                break;
+                            }
+                            if let Some(obj) = rec.as_object_mut() {
+                                obj.insert("device".into(), Value::String(device.clone()));
+                            }
+                        }
+                    } else {
+                        valid = false;
+                    }
+                }
+                if !valid {
+                    serde_json::json!({ "id": id, "ok": false, "status": 403, "body": { "error": "invalid_source" } })
+                } else {
+                    match session.send(op, body, Duration::from_secs(60)).await {
+                        Ok(reply) => serde_json::json!({
+                            "id": id,
+                            "ok": (200..300).contains(&reply.status),
+                            "status": reply.status,
+                            "body": reply.body,
+                        }),
+                        Err(_) => serde_json::json!({ "id": id, "ok": false, "status": 503, "body": { "error": "network" } }),
+                    }
+                }
+            };
+            let line = format!("{wire}\n");
+            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let status = tokio::select! {
+        status = child.wait() => status.ok(),
+        _ = tokio::time::sleep(RUN_LIMIT) => { let _ = child.kill().await; None }
+        _ = shutdown.changed() => { let _ = child.kill().await; None }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), proxy).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), logger).await;
+    match status.and_then(|s| s.code()) {
+        Some(0) => Outcome::Finished,
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
     }
@@ -648,6 +783,7 @@ mod tests {
             shared,
             state: Arc::clone(&state),
             sync_wake: Arc::clone(&sync_wake),
+            remote: None,
         };
         let handle = tokio::spawn(run(ctx, shutdown_rx));
 

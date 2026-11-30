@@ -144,6 +144,81 @@ impl Hub for HttpHub {
     }
 }
 
+/// Stdio JSONL proxy Hub for remote mode (`--transport stdio`).
+/// Sends `{"id":n,"op":...,"body":...}\n` to stdout and reads `{"id":n,"ok":true,"status":200,"body":...}\n`
+/// from stdin so the worker subprocess never touches device private keys or relay tokens.
+pub struct StdioHub {
+    seq: std::sync::atomic::AtomicU64,
+    io: std::sync::Mutex<()>,
+}
+
+impl StdioHub {
+    pub fn new() -> Self {
+        Self {
+            seq: std::sync::atomic::AtomicU64::new(1),
+            io: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn call(&self, op: &str, body: Value) -> Result<Value, WorkerError> {
+        use std::io::{BufRead, Write};
+        let _guard = self.io.lock().map_err(|_| WorkerError::Http(0))?;
+        let id = self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let req = json!({ "id": id, "op": op, "body": body });
+        {
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{req}").map_err(|_| WorkerError::Http(0))?;
+            stdout.flush().map_err(|_| WorkerError::Http(0))?;
+        }
+        let mut line = String::new();
+        let read = std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|_| WorkerError::Http(0))?;
+        if read == 0 {
+            return Err(WorkerError::Http(0));
+        }
+        let resp: Value = serde_json::from_str(line.trim()).map_err(|_| WorkerError::Response)?;
+        if resp.get("id").and_then(Value::as_u64) != Some(id) {
+            return Err(WorkerError::Response);
+        }
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) || !(200..300).contains(&status) {
+            return Err(WorkerError::Http(status));
+        }
+        Ok(resp.get("body").cloned().unwrap_or(Value::Null))
+    }
+}
+
+impl Default for StdioHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Hub for StdioHub {
+    async fn get(&self, path: &str) -> Result<Value, WorkerError> {
+        let op = if path.starts_with("/v1/audio/sync") {
+            "audio.sync"
+        } else {
+            return Err(WorkerError::Arguments);
+        };
+        self.call(op, json!({}))
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value, WorkerError> {
+        let op = match path {
+            "/v1/audio/embeddings" => "audio.embeddings",
+            "/v1/audio/skipped" => "audio.skipped",
+            "/v1/audio/samples" => "audio.samples",
+            "/v1/audio/lines" => "audio.lines",
+            "/v1/ingest" => "ingest",
+            _ => return Err(WorkerError::Arguments),
+        };
+        self.call(op, body)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HubSpeaker {
     pub local: String,

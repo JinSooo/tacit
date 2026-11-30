@@ -28,9 +28,9 @@ export const sourceList = (sources: Iterable<string>) => [...sources].map(source
 
 // 只用于用户读筛选。设备鉴权、所有权和同步仍按完整 ID 匹配。
 export function recordDeviceFilter(device: string): string {
-  return device === "mac"
-    ? "(r.device=? OR r.device GLOB 'mac-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')"
-    : "r.device=?";
+  if (device === "mac") return "(r.device=? OR r.device GLOB 'mac-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')";
+  if (device === "windows") return "(r.device=? OR r.device GLOB 'win-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')";
+  return "r.device=?";
 }
 
 /** 本机登记的 Mac 设备（platform='mac', local_only=1）与历史 "mac" 共享同一音频身份。 */

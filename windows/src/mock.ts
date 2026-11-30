@@ -269,6 +269,11 @@ function removeRecord(id: string) {
 let snapshot: StatusSnapshot = {
   lang, paused: false,
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
+  remote: {
+    mode: "local", generation: 0, binding_error: null, hub_id: null, hub_name: null,
+    device_id: null, role: null, channel: null, frozen: false, has_relay: false,
+    direct_origin: null, import: null, local_backup: null, retained: [],
+  },
   settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true, wechat: false },
   wechat: { added: 0 },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
@@ -481,6 +486,28 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "screen_text_open_language_settings": return undefined;
     case "audio_voice_sample": return { mime: "audio/wav", data: sampleWav(String(args.id)) };
     case "audio_voice_resolved": return undefined;
+    case "remote_state": return structuredClone(snapshot.remote);
+    case "remote_parse_invite": return {
+      hub_id: "hub-sample02", hub_name: "Example Mac", hub_pk: "mock-pk",
+      addrs: ["http://192.168.1.50:47824"], expires_at: new Date(Date.now() + 300_000).toISOString(),
+      role: "admin", has_relay: false,
+    };
+    case "remote_check_connection": return {
+      hub_id: "hub-sample02", hub_name: "Example Mac", device_id: "win-sample09",
+      role: "admin", channel: { direct: { origin: "http://192.168.1.50:47824" } }, repairing: Boolean(args.repairing),
+    };
+    case "remote_cancel_pending": return undefined;
+    case "remote_switch_preview": return {
+      total: 42, private_count: 3, backup_path: "C:\\Example\\Tacit\\data", paired_devices: [],
+    };
+    case "remote_commit_switch":
+    case "remote_reconnect_retained":
+    case "remote_reauthenticate":
+    case "remote_pause_import":
+    case "remote_resume_import":
+    case "remote_switch_back":
+    case "remote_delete_backup":
+      return structuredClone(snapshot.remote);
     case "hub_request": return structuredClone(request(args));
     default: return structuredClone(settingsMock.command(name, args));
   }

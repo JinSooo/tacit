@@ -58,10 +58,13 @@ function json(result: Result) {
   return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
 }
 function computerName() {
-  const result = spawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], {
-    encoding: "utf8", timeout: 1_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-  });
-  return result.stdout?.trim() || hostname();
+  if (process.platform === "darwin") {
+    const result = spawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], {
+      encoding: "utf8", timeout: 1_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    });
+    if (result.stdout?.trim()) return result.stdout.trim();
+  }
+  return hostname();
 }
 
 function ipv4() {
@@ -385,7 +388,7 @@ export class DeviceService {
         lan: { open: this.open, port: this.lanPort, addrs: this.addresses },
         pairing: invite ? { expires_at: new Date(invite.expires).toISOString(), role: invite.role } : null,
         current_device_id: actor?.device ?? this.sql.prepare<[], { id: string }>(
-          "SELECT id FROM devices WHERE platform='mac' AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
+          "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
         ).get()?.id ?? null,
         devices: deviceList(this.hub),
       }));
@@ -743,7 +746,7 @@ export class DeviceService {
     const key = code && pairReceiptKey(code);
     const platform = body.platform;
     const name = typeof body.name === "string" && body.name.length <= 200 && body.name.trim();
-    const validDevice = (platform === "mac" || platform === "android") && name;
+    const validDevice = (platform === "mac" || platform === "windows" || platform === "android") && name;
     const request = validDevice ? pairRequestHash(publicKey, platform, body.name as string) : null;
     if (key && request) {
       const recovered = this.sql.transaction(() => {
@@ -945,13 +948,14 @@ export class DeviceService {
       }
       return ok(projection.read(op, body, max, includePrivate));
     }
+    const isDesktop = access.platform === "mac" || access.platform === "windows";
     if (op === "agent.enroll") {
-      if (access.platform !== "mac" || local_only) return this.denied(device, op);
+      if (!isDesktop || local_only) return this.denied(device, op);
       const device_id = enrollRemoteAgent(this.sql, device, body.agent_pk, this.clock());
       return ok({ device_id, hub_id: this.boundHubID()! });
     }
     if (historyImportOps.has(op)) {
-      if (local_only || access.platform !== "mac") return this.denied(device, op);
+      if (local_only || !isDesktop) return this.denied(device, op);
       if (op === "history.import.batch" && requestBytes > (fromRelay ? relayProjectionBytes : 4 * 1024 * 1024)) {
         return { status: 413, body: { error: "batch_too_large" } };
       }
@@ -969,7 +973,7 @@ export class DeviceService {
     switch (op) {
       case "ingest":
         if (!Array.isArray(body.records) || body.records.length > 200) throw new InputError("records 必须是最多 200 条的数组");
-        return ok(this.hub.ingest(body.records, device, access.platform, access.platform === "mac" && role === "admin"));
+        return ok(this.hub.ingest(body.records, device, access.platform, isDesktop && role === "admin"));
       case "delete":
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");

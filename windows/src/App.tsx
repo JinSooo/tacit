@@ -45,7 +45,8 @@ export default function App() {
   const lang = preference === "auto" ? detectLang(snapshot?.lang) : preference;
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
-  const projectList = useResource("projects:" + projectRevision, api.projects, 15_000, hubReady).data;
+  const remoteGen = snapshot?.remote?.generation ?? 0;
+  const projectList = useResource(`projects:${remoteGen}:${projectRevision}`, api.projects, 15_000, hubReady).data;
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const project = route.page === "project" ? visibleProjects.find(project => project.id === route.id) : undefined;

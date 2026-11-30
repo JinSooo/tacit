@@ -41,10 +41,11 @@ export function deviceAccess(sql: SQL, id: string) {
   ).get(id);
 }
 
-export function allocateDeviceID(sql: SQL, platform: "mac" | "android" | "agent") {
+export function allocateDeviceID(sql: SQL, platform: "mac" | "windows" | "android" | "agent") {
+  const prefix = platform === "windows" ? "win" : platform;
   const allocate = sql.prepare("INSERT OR IGNORE INTO issued_device_ids VALUES(?)");
   let id: string;
-  do { id = `${platform}-${base32(randomBytes(5))}`; } while (!allocate.run(id).changes);
+  do { id = `${prefix}-${base32(randomBytes(5))}`; } while (!allocate.run(id).changes);
   return id;
 }
 

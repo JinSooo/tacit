@@ -167,11 +167,13 @@ impl AudioService {
     pub fn spawn_sync(
         &self,
         ready_port: watch::Receiver<Option<u16>>,
+        remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
         shutdown: watch::Receiver<bool>,
     ) -> tauri::async_runtime::JoinHandle<()> {
         let ctx = sync::SyncContext {
             data_dir: self.data_dir.clone(),
             ready_port,
+            remote,
             shared: Arc::clone(&self.shared),
             wake: Arc::clone(&self.sync_wake),
             transcribe: Arc::clone(&self.transcribe),
@@ -183,11 +185,13 @@ impl AudioService {
     pub fn spawn_transcriber(
         &self,
         ready_port: watch::Receiver<Option<u16>>,
+        remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
         shutdown: watch::Receiver<bool>,
     ) -> tauri::async_runtime::JoinHandle<()> {
         let ctx = crate::transcribe::launcher::LauncherContext {
             data_dir: self.data_dir.clone(),
             ready_port,
+            remote,
             shared: Arc::clone(&self.shared),
             state: Arc::clone(&self.transcribe),
             sync_wake: Arc::clone(&self.sync_wake),
