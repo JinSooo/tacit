@@ -337,6 +337,7 @@ export interface SecurityEvent {
 export interface StatusSnapshot {
   lang: string;
   paused: boolean;
+  pausedUntil?: string | null;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
   remote?: RemoteBackendSnapshot;
   settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean; wechat: boolean };

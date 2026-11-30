@@ -21,7 +21,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub struct CaptureShared {
-    pub paused: AtomicBool,
+    pub paused: Arc<AtomicBool>,
     pub screen_enabled: AtomicBool,
     /// "Screen text" is on: windows UI Automation cannot read may be read from a screenshot.
     pub ocr_enabled: AtomicBool,
@@ -44,7 +44,7 @@ impl CaptureShared {
         ocr_enabled: bool,
     ) -> Self {
         Self {
-            paused: AtomicBool::new(false),
+            paused: Arc::new(AtomicBool::new(false)),
             screen_enabled: AtomicBool::new(screen_enabled),
             ocr_enabled: AtomicBool::new(ocr_enabled),
             session_inactive: AtomicBool::new(false),
