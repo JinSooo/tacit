@@ -82,6 +82,8 @@ async function registerNavigationTests() {
       const facts = currentPage(container);
       expect(facts === origin).toBe(false);
       expect(facts.querySelector("h1")?.textContent).toBe("Prepare the spring seed exchange");
+      expect(facts.querySelector(".task-project-tag")?.textContent).toBe("Seed Library");
+      expect(facts.querySelector(".task-detail-status")?.textContent).toBe("In progress");
       const detailLevel = byText(facts, ".density button", "Detailed");
       expect(detailLevel?.getAttribute("aria-pressed")).toBe("true");
       expect(facts.querySelector(".task-detail-body")?.textContent).toContain("Organize the spring seed exchange at the library.");
@@ -125,6 +127,41 @@ async function registerNavigationTests() {
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(origin.querySelector(".story-updates .activity-button")?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
+  });
+
+  test("the task header opens its linked project from the timeline", async () => {
+    const { container, unmount } = await mount();
+    try {
+      const activity = byText(currentPage(container), ".activity-button", "Settled the seed exchange");
+      await click(activity);
+      await click(byText(currentPage(container), "button", "Task history"));
+      await click(byText(currentPage(container), "button", "What AI remembers"));
+      await click(byText(currentPage(container), ".task-project-tag", "Seed Library"));
+
+      expect(container.querySelector('.project-nav[aria-current="page"]')?.textContent).toBe("Seed Library");
+      expect(currentPage(container).querySelector('.project-view[aria-label="Seed Library"]')).not.toBeNull();
+      expect(container.querySelector('.window-toolbar button[aria-label="Back"]')).toBeNull();
+    } finally { await unmount(); }
+  });
+
+  test("the task header shows status without a project when the linked project is absent from the list", async () => {
+    const load = api.taskDetail;
+    const taskDetail = spyOn(api, "taskDetail").mockImplementation(async id => ({
+      ...await load(id), project_id: "unknown-project", status: "paused",
+    }));
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      const project = currentPage(container);
+      await click(project.querySelector(".project-task-button"));
+      await click(byText(project, "button", "What AI remembers"));
+
+      expect(currentPage(container).querySelector(".task-project-tag")).toBeNull();
+      expect(currentPage(container).querySelector(".task-detail-status")?.textContent).toBe("Paused");
+    } finally {
+      await unmount();
+      taskDetail.mockRestore();
+    }
   });
 
   test("search activity details return to the same query and open result", async () => {
