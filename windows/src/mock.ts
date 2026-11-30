@@ -1,5 +1,5 @@
 import type { HubResponse, RecordCorrection } from "./api";
-import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelineItem } from "./backendTypes";
+import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { createMockSettings } from "./mockSettings";
 import { detectLang } from "./i18n";
@@ -330,7 +330,12 @@ function request(args: Record<string, unknown>): HubResponse {
       goal: text("在图书馆组织春季换种活动。", "Organize the spring seed exchange at the library."),
       progress: text("登记表和种子包装标签已准备好。", "The check-in form and packet labels are ready."),
     } : null;
-    if (query.level !== "evidence") return response({ ...task, detail, facts: taskFacts });
+    const taskDetail: TaskDetail = {
+      ...task, detail, facts: taskFacts,
+      project_id: id === taskId && projects.some(project => project.id === "seed-library") ? "seed-library" : null,
+      status: id === taskId ? "active" : "paused",
+    };
+    if (query.level !== "evidence") return response(taskDetail);
     const recordIds = new Set(taskFacts.flatMap(fact => fact.evidence));
     for (const day of days.values()) {
       for (const item of day.detail?.items ?? []) {
@@ -341,7 +346,7 @@ function request(args: Record<string, unknown>): HubResponse {
       const row = records.get(recordId);
       return row ? [{ id: row.id, source: row.source, title: row.title, t_start: row.t_start }] : [];
     });
-    return response({ ...task, detail, facts: taskFacts, records: evidence });
+    return response({ ...taskDetail, records: evidence });
   }
   if (parts[2] === "facts" && method === "POST") {
     const fact = facts.find(fact => fact.id === (id || body.supersedes));

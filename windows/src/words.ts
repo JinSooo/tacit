@@ -135,6 +135,13 @@ export function words(lang: Lang) {
     taskEvidence: text("依据", "Based on"),
     taskGoal: text("目标", "Goal"),
     taskProgress: text("进展", "Progress"),
+    taskStatus: {
+      active: text("进行中", "In progress"),
+      paused: text("已暂停", "Paused"),
+      done: text("已完成", "Done"),
+      abandoned: text("不做了", "Dropped"),
+      archived: text("已归档", "Archived"),
+    },
     noTaskBrief: text("还没有简略版", "No brief yet"),
     noTaskEvidence: text("还没有依据记录", "No supporting records yet"),
     thisIsWrong: text("这条不对", "This is wrong"),

@@ -29,6 +29,8 @@ export interface Fact {
 }
 
 export interface TaskDetail extends TaskSummary {
+  project_id?: string | null;
+  status?: "active" | "paused" | "done" | "abandoned" | "archived" | null;
   detail?: {
     goal?: string | null;
     progress?: string | null;
