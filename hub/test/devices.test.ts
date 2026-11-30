@@ -15,7 +15,7 @@ import { operationAccess, type DeviceRole, type PairingRole } from "../src/devic
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
-import { fixture, setup, removeDeviceRoleSchema, removeProjectionSchema } from "./helpers.ts";
+import { fixture, reviewEvidence, setup, removeDeviceRoleSchema, removeProjectionSchema } from "./helpers.ts";
 
 import { readHub } from "../src/agent-cli/client.ts";
 import { gitOrigin } from "../src/agent-cli/context-cache.ts";
@@ -672,6 +672,42 @@ test("agent 仅能拉取 project_context；未落地 op 依矩阵区分越权和
   } finally { await hub.dispose(); }
 });
 
+test("Agent 项目投影和查看端缓存按原文读取权限隔离", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view");
+    const { admin, agent } = await localClients(hub);
+    const store = new DistillStore(hub.db), cwd = "/synthetic/gallery", projectId = ulid(), threadId = ulid();
+    store.upsertProject({ id: projectId, name: "合成展厅", keys: { repos: [cwd], hosts: [], chats: [] } });
+    store.upsertThread({ id: threadId, domain: "work", project_id: projectId, status: "active", title: "合成排期", brief: "合成旧排期" });
+    const evidence = reviewEvidence(store, threadId, hub.time() - minute);
+    async function pull(client: DeviceClient, cursor = 0, epoch?: number) {
+      const page = await client.send<{ cursor: number; epoch: number; changes: { kind: string; data?: { text: string; thread_ids: string[] } }[] }>(
+        "projection.pull", { cursor, epoch });
+      expect(page.status).toBe(200);
+      return { ...page.body, context: page.body.changes.find(change => change.kind === "project_context")?.data };
+    }
+    expect((await pull(viewer)).context?.text).not.toContain(evidence.id);
+    const live = await pull(agent);
+    expect(live.context).toMatchObject({ thread_ids: [threadId] });
+    expect(live.context?.text).toContain(`[${evidence.id}]`);
+    expect(await agent.send("agent.get", { tool: "codex", id: evidence.id, level: "detail" })).toMatchObject({ status: 200, body: { kind: "record", item: { id: evidence.id } } });
+    expect((await viewer.send("agent.get", { tool: "codex", id: evidence.id })).status).toBe(403);
+    expect((await pull(admin)).context?.text).not.toContain(evidence.id);
+    expect((await pull(viewer)).context?.text).not.toContain(evidence.id);
+    const legacy = await agent.send<{ text: string; cache: { result_ids: string[] } }>("agent.context", { tool: "codex", cwd, cache: true });
+    expect(legacy.body.text).not.toContain(evidence.id);
+    expect(legacy.body.cache.result_ids).toEqual([threadId]);
+
+    const correction = fixture({ source: "manual.correction", corrects: evidence.id, sensitivity: "private", body: "合成私密内容" });
+    expect(hub.db.ingest([correction]).accepted).toBe(1);
+    const refreshed = await pull(agent, live.cursor, live.epoch);
+    expect(refreshed.changes).toContainEqual(expect.objectContaining({ kind: "project_context" }));
+    expect(JSON.stringify(refreshed.changes)).not.toContain(evidence.id);
+    expect(JSON.stringify(refreshed.changes)).not.toContain(correction.id);
+  } finally { await hub.dispose(); }
+});
+
 test("设备段删除校验成员并和普通删除共用限额", async () => {
   const hub = await runningHub();
   try {
@@ -825,6 +861,7 @@ test("AI 主动查项目进展：设备身份按 git remote 认出另一台 Mac 
       repos: [repoPath], remotes: ["example.test/maple/ledger"], hosts: [], chats: [],
     } });
     store.upsertThread({ id: threadId, project_id: projectId, status: "active", domain: "work", title: "对账", brief: "合成对账完成" });
+    const pending = reviewEvidence(store, threadId);
     // 撤下会话开始带入前（2026-11-27）留在磁盘上的加密项目摘要。
     const cacheDir = join(hub.dir, "agent-context-cache", `${link.hub_id}-${link.device_id}`), leftover = join(cacheDir, `${projectId}.enc`);
     mkdirSync(cacheDir, { recursive: true }); writeFileSync(leftover, "synthetic");
@@ -834,11 +871,14 @@ test("AI 主动查项目进展：设备身份按 git remote 认出另一台 Mac 
       AbortSignal.timeout(2000), undefined, { env, secrets }) as { text: string; project_id: string };
     expect(result.project_id).toBe(projectId);
     expect(result.text).toContain("合成对账完成");
+    expect(result.text).toContain(`[${pending.id}]`);
+    expect(await readHub("get", new URLSearchParams({ tool: "codex", id: pending.id, level: "detail" }),
+      AbortSignal.timeout(2000), undefined, { env, secrets })).toMatchObject({ kind: "record", item: { id: pending.id, body: expect.any(String) } });
     expect(existsSync(leftover)).toBe(false);
     const row = hub.db.db.prepare("SELECT args, result_ids FROM agent_reads WHERE kind='context'").get() as { args: string; result_ids: string };
     expect(JSON.parse(row.args)).toMatchObject({ cwd: checkout, project: projectId, session: "fictional-session", agent_device: link.device_id });
     expect(JSON.parse(row.args)).not.toHaveProperty("event");
-    expect(JSON.parse(row.result_ids)).toEqual([threadId]);
+    expect(JSON.parse(row.result_ids)).toEqual([threadId, pending.id]);
   } finally { await hub.dispose(); }
 });
 
