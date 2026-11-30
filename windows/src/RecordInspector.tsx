@@ -4,6 +4,7 @@ import { durationText, recordDuration, RecordCopyButton, RecordText } from "./Ac
 import { api } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ConversationView, isConversation } from "./ConversationDetail";
+import { formatReadingDate } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { RecordContext } from "./RecordContext";
@@ -56,12 +57,11 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const detail = conversation.data;
   const start = detail?.start ?? record?.t_start;
   const end = detail?.end ?? record?.t_end;
-  const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" });
   const startAt = start && new Date(start);
   const endAt = end && new Date(end);
-  const startTime = startAt && `${date.format(startAt)} ${formatTime(start, lang)}`;
+  const startTime = startAt && `${formatReadingDate(startAt, lang)} ${formatTime(start, lang)}`;
   const endTime = startAt && endAt && (startAt.toDateString() === endAt.toDateString()
-    ? formatTime(end, lang) : `${date.format(endAt)} ${formatTime(end, lang)}`);
+    ? formatTime(end, lang) : `${formatReadingDate(endAt, lang)} ${formatTime(end, lang)}`);
   const time = startTime && (endTime && endTime !== formatTime(start, lang) ? `${startTime}–${endTime}` : startTime);
   const duration = record && start ? recordDuration({ ...record, t_start: start, t_end: end }) : 0;
   const copyText = detail?.records?.length ? detail.records.map(row => row.body).join("\n") : current?.body ?? record?.title ?? "";
@@ -96,7 +96,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
       </div>
       {correction && <div className="record-inspector-correction muted">
         <NotePencilIcon size={14} aria-hidden />
-        <span>{t.correctedAt(`${date.format(new Date(correction.t_start))} ${formatTime(correction.t_start, lang)}`)}</span>
+        <span>{t.correctedAt(`${formatReadingDate(new Date(correction.t_start), lang)} ${formatTime(correction.t_start, lang)}`)}</span>
         <button className="text-button" aria-expanded={showOriginal} onClick={() => setShowOriginal(value => !value)}>
           {showOriginal ? t.hideOriginal : t.showOriginal}
         </button>

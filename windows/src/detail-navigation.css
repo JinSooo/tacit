@@ -12,12 +12,12 @@
 }
 .reader-layer[inert] { visibility: hidden; }
 
-.reading-column.record-page { width: min(100% - 64px, 680px); }
+.reading-column.record-page { width: min(100% - 64px, 680px); padding-block: 28px; }
 .record-page .history-inspector {
   position: static;
   max-height: none;
   overflow: visible;
-  padding-inline: 0;
+  padding: 0;
   border: 0;
 }
 

@@ -107,7 +107,7 @@ export function ProjectPage({ project, lang, collapsed, openTask, openRecord, op
       {!error && !page && <DelayedMessage text={t.loadTimeline} />}
       {page?.days.length === 0 && <p className="muted">{t.noProjectProgress}</p>}
       {days.map(({ date, items }) => <section key={date} className="grouped-activities">
-        <DayHeading day={date} lang={lang} showWeekday />
+                <DayHeading day={date} lang={lang} showWeekday={lang === "zh"} />
         <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} openRecord={openRecord} />
       </section>)}
       {(Boolean(error) || failed) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
