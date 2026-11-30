@@ -60,26 +60,46 @@ internal object SpeechModelCatalog {
 
     /** Optional music detector: without it recording works as before, it just cannot drop songs played elsewhere. */
     const val taggingFolder = "sherpa-onnx-ced-tiny-audio-tagging-2024-04-19"
-    // GitHub, not Hugging Face: the latter is unreachable from mainland networks.
+    private const val taggingModelScope = "$modelScopeRoot/k2-fsa/$taggingFolder/resolve/34887f24"
+    // GitHub archive fallback when direct ModelScope downloads are unavailable.
     val taggingArchive = SpeechModelResource("audio-tagging.tar.bz2",
         "$mirror/$taggingFolder.tar.bz2", 28531989,
         "84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3", listOf("$release/audio-tagging-models/$taggingFolder.tar.bz2"))
     val tagging = listOf(
-        SpeechModelResource("audio-tagging/model.int8.onnx", "", 6133417,
+        SpeechModelResource("audio-tagging/model.int8.onnx", "$taggingModelScope/model.int8.onnx", 6133417,
             "73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945"),
-        SpeechModelResource("audio-tagging/class_labels_indices.csv", "", 14675,
+        SpeechModelResource("audio-tagging/class_labels_indices.csv", "$taggingModelScope/class_labels_indices.csv", 14675,
             "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429"),
     )
 }
 
-/** Fetches the music detector archive and places its two verified files under `dir/audio-tagging` in one rename. */
+/** Fetches the music detector directly from ModelScope (~6 MB) or falls back to the GitHub archive, placing both verified files under `dir/audio-tagging` in one rename. */
 internal fun installTagging(dir: File, cancellation: ModelDownloadCancellation = ModelDownloadCancellation()) =
-    installTaggingWith(dir, SpeechModelCatalog.tagging, SpeechModelDownload(listOf(SpeechModelCatalog.taggingArchive)), cancellation)
+    installTaggingWith(dir, SpeechModelCatalog.tagging, SpeechModelDownload(listOf(SpeechModelCatalog.taggingArchive)),
+        cancellation, direct = SpeechModelDownload(SpeechModelCatalog.tagging))
 
 internal fun installTaggingWith(dir: File, files: List<SpeechModelResource>, download: SpeechModelDownload,
-    cancellation: ModelDownloadCancellation = ModelDownloadCancellation()) {
+    cancellation: ModelDownloadCancellation = ModelDownloadCancellation(),
+    direct: SpeechModelDownload? = null) {
     // A process killed mid-download skips the finally below; only this unique worker stages inside dir.
     dir.listFiles()?.filter { it.isDirectory && Regex("[a-f0-9-]{36}").matches(it.name) }?.forEach { it.deleteRecursively() }
+    if (direct != null) {
+        try {
+            val staged = direct.prepare(dir, cancellation) { _, _ -> }
+            try {
+                val unpacked = File(staged, "audio-tagging")
+                require(files.all { File(staged, it.path).isFile }) { "音乐识别模型文件不完整" }
+                val target = File(dir, "audio-tagging")
+                target.deleteRecursively()
+                check(unpacked.renameTo(target)) { "音乐识别模型保存失败" }
+                return
+            } finally { staged.deleteRecursively() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            // Fall back to the archive download when the direct ModelScope copy is unreachable or changes.
+        }
+    }
     val work = download.prepare(dir, cancellation) { _, _ -> }
     try {
         val unpacked = File(work, "audio-tagging").apply { mkdirs() }
