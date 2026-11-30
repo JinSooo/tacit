@@ -1,0 +1,78 @@
+English | [简体中文](zh/timeline-and-projects.md)
+
+# Timeline & projects
+
+Tacit turns raw records from across your day into a readable Timeline and per-project progress pages. This guide explains how activities, drafts, projects, tasks, search, and desktop widgets work.
+
+## Simple and Detailed views
+
+At the top right of the Timeline date header, switch between **Simple** (default) and **Detailed**. Tacit remembers your choice.
+
+### Simple view
+
+Simple view is a chronological reading list of your day:
+
+- **Date and Day overview**: At the top, click the date to open a month calendar (days with records have a dot underneath). Below the date is a 2–4 sentence **Day overview** covering up to four main threads across work, chats, and conversations.
+- **Activities along the timeline**: Each row represents one continuous activity with its start time, title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
+- **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first; screen, screen text, and browser records fold into a single expandable row at the bottom.
+- **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit polishes its title and summary in place once and replaces the hollow dot with a solid dot.
+
+### Detailed view
+
+Detailed view (also accessible via **All records for this day** at the bottom of Simple view) shows everything recorded on that date:
+
+- **Summary stats**: Activity count, active duration (calculated as the union of recorded intervals), and earliest start time.
+- **Source swimlanes**: An interactive timeline grouped by source with zoom, pan, and filtering by source, device, and time range.
+- **Hourly list and detail pane**: Click any group or record to read the full text on the right, copy it, correct it, or delete it. Records excluded from the Simple view cap or noise rules appear here marked **Not on timeline**.
+
+## How activities are grouped and updated
+
+- **Parallel work stays separate**: If you talk on a call while typing in two AI coding tools, each activity keeps its own overlapping time span instead of breaking one session into repeated slices. Unreplied incoming chat messages will not split an active session.
+- **Continuous spans**: Adjacent segments of the same activity separated by no more than 30 minutes (with sufficient evidence coverage) merge into one activity. Interrupted work resumed later becomes a separate activity so the real sequence of your day stays visible.
+- **Update cadence**:
+  - Fast steps run every 15 minutes (including on-demand updates for tasks you or an AI tool recently opened).
+  - Full hourly passes update tasks, project overviews, and daily timelines.
+  - Opening Today's timeline triggers a refresh if more than 30 minutes have passed since the last summary and new primary records have arrived.
+  - The Day overview updates hourly by default (configurable to every 3 hours or evening only in **Settings › AI models**).
+  - At day's end, a wrap-up pass keeps the Simple timeline within 30 activities and merges adjacent segments of the same task.
+
+## Projects and tasks
+
+The left sidebar lists **Timeline**, **Search**, and your **Projects** (toggle the sidebar with `⌃⌘S`). Projects without activity for a week fold into **Earlier** at the bottom and move back up automatically when new activity arrives.
+
+### Project page
+
+Each project page answers "where does this project stand right now?":
+
+1. **One-sentence overview**: A brief summary of the project's current state.
+2. **In progress**: The active tasks (and tasks paused within the last 3 days) in the same order AI tools receive when calling the `project` tool. Each task shows its title, a one-sentence summary, and up to two open questions.
+3. **Recent progress**: Activities belonging to this project grouped by day in the same reading style as the Simple timeline, with a button to load earlier days.
+
+### Task history and corrections
+
+Click any task under **In progress**—or click **Task history** inside an expanded Timeline activity (works even for tasks without a project)—to read how that task progressed across days in chronological order.
+
+At the bottom of a task view, open **What AI remembers** to review extracted points and fix mistakes:
+
+- **This is wrong**: Rewrite the text. Tacit saves your wording as a user correction while keeping the original supporting records.
+- **Doesn't belong here**: Detach the underlying activity from this task so it won't be re-assigned here; the next summary pass re-classifies it automatically.
+
+### Project recognition, archiving, and removal
+
+- **Work vs. personal**: A repository directory only nominates a candidate project. The model decides whether a task actually belongs to that project or is personal life (learning and notes inside a repo count toward that project; unrelated reading stays personal and does not appear in project progress).
+- **Auto-archiving**: Tasks are not automatically marked complete. A task with no new activity for 7 active usage days archives automatically.
+- **Removing a project**: Right-click a project in the sidebar or open the `…` menu on the project page and choose **Remove project**. Original records are never deleted; tasks are unbound, the directory stops being auto-detected as a project, and AI tools no longer return it in project progress.
+
+## Search
+
+Open **Search** in the sidebar to find past activities, tasks, projects, and raw records (including screen text and browser pages):
+
+- Keywords separated by spaces must all match; characters inside a single term match as a phrase.
+- Results are grouped by day, with matching activities shown before raw records.
+- Filter by date range, source, or device. Clicking an activity expands it inline; clicking a raw record jumps directly to that day's Detailed view with the record highlighted.
+
+## Menu bar panel and desktop widgets
+
+- **Menu bar left-click**: Opens a compact panel showing capture status and quick pause, **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window.
+- **Menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
+- **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, Day overview, today's activity bar, and recent activities. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.
