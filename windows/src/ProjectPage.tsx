@@ -70,12 +70,9 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
     }
   }
 
-  return <section className="reading-column project-view" aria-label={project.name}>
+  return <section className="reading-column project-view" lang={lang} aria-label={project.name}>
     <header className="project-heading">
-      <div>
-        {collapsed && <h1>{project.name}</h1>}
-        {project.brief?.trim() && <p className="overview">{project.brief}</p>}
-      </div>
+      {collapsed && <h1>{project.name}</h1>}
       <details className="project-menu">
         <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
         <div className="context-menu"><button className="nav-row attention" onClick={event => {
@@ -84,6 +81,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
         }}>{t.removeProject}</button></div>
       </details>
     </header>
+    {project.brief?.trim() && <p className="overview">{project.brief}</p>}
     <section className="project-section">
       <h2>{t.inProgress}</h2>
       {Boolean(context.error) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
@@ -117,7 +115,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
       {!error && !page && <DelayedMessage text={t.loadTimeline} />}
       {page?.days.length === 0 && <p className="muted">{t.noProjectProgress}</p>}
       {days.map(({ date, items }) => <section key={date} className="grouped-activities">
-        <DayHeading day={date} lang={lang} />
+        <DayHeading day={date} lang={lang} showWeekday />
         <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} />
       </section>)}
       {(Boolean(error) || failed) && <p role="alert" className="attention">{t.couldNotFinish}</p>}

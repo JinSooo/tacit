@@ -72,8 +72,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
 
   useCatchUp(!!ready && day === today && !error, diary, api.catchUpToday);
 
-  return <section className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
-    <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />
+  const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />;
+  const header = <div className="timeline-header">
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
       openSettings={() => go({ page: "settings" })} onProjectChange={onProjectChange} />
@@ -81,8 +81,12 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
       <p className={diary?.failed ? "timeline-message attention" : "timeline-message"}>{diary?.failed ? t.summaryFailed : presence.data ? t.noTimeline : t.empty}</p>}
-    {detailed && ready && <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline}
-      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />}
+  </div>;
+  return <section lang={lang} className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
+    <div className="timeline-day-heading">{navigation}</div>
+    {detailed && ready ? <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline} header={header}
+      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={() => setRevision(n => n + 1)} />
+      : header}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
         <button className="text-button" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
