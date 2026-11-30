@@ -78,6 +78,8 @@ private let sidebar: [OCRLine] = [
   #expect(WeChatLayout.resolve("Yesterday 12:17", now: now, calendar: cal) == at(9, 12, 17))
   #expect(WeChatLayout.resolve("星期日 10:00", now: now, calendar: cal) == at(8, 10, 0))
   #expect(WeChatLayout.resolve("11/03 09:57", now: now, calendar: cal) == at(3, 9, 57))
+  #expect(WeChatLayout.resolve("11月3日 09:57", now: now, calendar: cal) == at(3, 9, 57))
+  #expect(WeChatLayout.looksLikeTime("11月3日 09:57"))
   #expect(WeChatLayout.resolve("2025/12/31 23:00", now: now, calendar: cal) == cal.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 23)))
   #expect(WeChatLayout.resolve("17:30", now: now, calendar: cal) == nil)   // 还没到的时刻
   #expect(WeChatLayout.resolve("11/03", now: now, calendar: cal) == nil)   // 只有日期
@@ -185,4 +187,19 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   #expect(e.cluster != f.cluster)
   #expect(ChatNameResolver.near("AlTeam", "AITeam"))
   #expect(ChatNameResolver.near("定制开发—桥梁健康检测系统", "定制开发一桥梁健康检测系统"))
+}
+
+@Test func weChatRedactsWholeOCRFrameBeforeDroppingSmallPrivateKeyFooter() throws {
+  let payload = "FictionalChatChunk75+/"
+  let continued = "FictionalChatChunk84+/"
+  let lines = [
+    line("合成同事", 305, 363, 18, h: 18),
+    line("-----END PRIVATE KEY-----", 372, 520, 162, h: 8),
+    line(payload, 372, 618, 241, h: 20),
+    line(continued, 372, 598, 264, h: 20),
+    line("另一条普通消息", 372, 528, 330, h: 20),
+  ]
+  let view = try #require(WeChatLayout.parse(lines, width: W, height: H))
+  #expect(!view.messages.contains { $0.text.contains(payload) || $0.text.contains(continued) })
+  #expect(view.messages.map(\.text) == ["[已脱敏:私钥]", "另一条普通消息"])
 }

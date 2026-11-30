@@ -5,6 +5,10 @@ import CollectorCore
 
 /// 每路一个重采样器和 VAD；只加载 Silero，不加载转写或声纹模型。
 final class AudioPipeline {
+  private static let sampleRate = 16000
+  private static let windowSamples = 512
+  private static let minimumSpeechDuration: Float = 0.25
+
   let vad: OpaquePointer
   let model: UnsafeMutablePointer<CChar>
   let provider = strdup("cpu")!
@@ -13,7 +17,10 @@ final class AudioPipeline {
   var origin: Date?
   var nextTime: Date?
   var pending: [Float] = []
-  var speechActive = false
+  private var processedSamples = 0
+  private var previousSpeechEnd = 0
+  private(set) var activeSpeechStart: Date?
+  var speechActive: Bool { activeSpeechStart != nil }
   var skippedSilence = false
   let emit: ([Float], Date, Date) throws -> Void
   let level: (Double, Date, Date) -> Void
@@ -21,10 +28,11 @@ final class AudioPipeline {
   init(modelPath: String, emit: @escaping ([Float], Date, Date) throws -> Void, level: @escaping (Double, Date, Date) -> Void) throws {
     self.model = strdup(modelPath)!; self.emit = emit; self.level = level
     var config = SherpaOnnxVadModelConfig()
-    config.sample_rate = 16000; config.num_threads = 1; config.provider = UnsafePointer(provider)
+    config.sample_rate = Int32(Self.sampleRate); config.num_threads = 1; config.provider = UnsafePointer(provider)
     config.silero_vad.model = UnsafePointer(model)
     config.silero_vad.threshold = 0.5; config.silero_vad.min_silence_duration = 0.5
-    config.silero_vad.min_speech_duration = 0.25; config.silero_vad.window_size = 512
+    config.silero_vad.min_speech_duration = Self.minimumSpeechDuration
+    config.silero_vad.window_size = Int32(Self.windowSamples)
     config.silero_vad.max_speech_duration = 20
     guard let vad = SherpaOnnxCreateVoiceActivityDetector(&config, 30) else {
       free(model); free(provider); throw AudioCaptureError("语音模型加载失败，请关闭录音再打开重试")
@@ -56,45 +64,68 @@ final class AudioPipeline {
     // 丢帧或设备格式变化时重建流，避免错误的时间戳持续累积。
     if self.rate != rate || skippedSilence || nextTime.map({ abs(start.timeIntervalSince($0)) > 0.2 }) == true {
       skippedSilence = false
-      try flush(); SherpaOnnxVoiceActivityDetectorReset(vad); origin = nil; pending = []
+      try resetDetection()
       self.rate = rate
       converter = try PCMResampler(rate: rate)
     }
     nextTime = end
     if origin == nil { origin = start }
-    guard let converter else { throw AudioCaptureError("音频重采样器未初始化") }
+    guard let converter, let origin else { throw AudioCaptureError("音频重采样器未初始化") }
     pending.append(contentsOf: try converter.convert(samples))
     var offset = 0
-    while pending.count - offset >= 512 {
-      pending.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress! + offset, 512) }
-      offset += 512; try drain()
+    while pending.count - offset >= Self.windowSamples {
+      pending.withUnsafeBufferPointer {
+        SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress! + offset, Int32(Self.windowSamples))
+      }
+      processedSamples += Self.windowSamples
+      offset += Self.windowSamples
+      if SherpaOnnxVoiceActivityDetectorDetected(vad) == 0 {
+        activeSpeechStart = nil
+      } else if activeSpeechStart == nil {
+        activeSpeechStart = Self.detectedSpeechStart(origin: origin, tail: processedSamples, previousSpeechEnd: previousSpeechEnd)
+      }
+      try drain()
     }
     pending.removeFirst(offset)
-    speechActive = SherpaOnnxVoiceActivityDetectorDetected(vad) != 0
   }
   func flush() throws {
     if !pending.isEmpty {
       pending.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress, Int32($0.count)) }
       pending = []
     }
-    SherpaOnnxVoiceActivityDetectorFlush(vad); try drain(); speechActive = false
+    SherpaOnnxVoiceActivityDetectorFlush(vad); activeSpeechStart = nil; try drain()
   }
   func finishForHubSwitch() throws {
+    try resetDetection()
+    nextTime = nil
+    skippedSilence = true // Recreate the resampler on the first frame on the new target.
+  }
+  private func resetDetection() throws {
     try flush()
     SherpaOnnxVoiceActivityDetectorReset(vad)
     origin = nil
-    nextTime = nil
-    skippedSilence = true // Recreate the resampler on the first frame on the new target.
+    processedSamples = 0
+    previousSpeechEnd = 0
   }
   private func drain() throws {
     while SherpaOnnxVoiceActivityDetectorEmpty(vad) == 0 {
       guard let segment = SherpaOnnxVoiceActivityDetectorFront(vad), let origin else { throw AudioCaptureError("VAD 人声段读取失败") }
       defer { SherpaOnnxDestroySpeechSegment(segment); SherpaOnnxVoiceActivityDetectorPop(vad) }
       let audio = Array(UnsafeBufferPointer(start: segment.pointee.samples, count: Int(segment.pointee.n)))
-      let start = origin.addingTimeInterval(Double(segment.pointee.start) / 16000)
-      try emit(audio, start, start.addingTimeInterval(Double(audio.count) / 16000))
+      let startSample = Int(segment.pointee.start)
+      previousSpeechEnd = startSample + audio.count
+      let start = origin.addingTimeInterval(Double(startSample) / Double(Self.sampleRate))
+      try emit(audio, start, origin.addingTimeInterval(Double(previousSpeechEnd) / Double(Self.sampleRate)))
     }
   }
+  static func detectedSpeechStart(origin: Date, tail: Int, previousSpeechEnd: Int) -> Date {
+    // sherpa-onnx v2.0.1 keeps this much lookback during silence. A prior emitted
+    // segment may have advanced the buffer head beyond the lookback boundary.
+    let lookback = 2 * windowSamples + Int(minimumSpeechDuration * Float(sampleRate))
+    let start = max(tail - lookback, previousSpeechEnd)
+    return origin.addingTimeInterval(Double(start) / Double(sampleRate))
+  }
+
   static func dbfs(_ samples: [Float]) -> Double {
     let power = samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, samples.count))
     return 10 * log10(max(1e-16, power))

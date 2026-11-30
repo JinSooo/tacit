@@ -82,7 +82,7 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
   let s = Segmenter(device: "mac")
   _ = s.observe(obs(0, "合成窗口", app: bundle, lines: ["窗口正文"],
                     url: "https://synthetic.example", editable: [[0]: ["输入框"]]))
-  _ = s.appendIfCurrent(key: s.currentKey!, lines: ["延迟的识字结果"], method: "ocr", time: t0.addingTimeInterval(3))
+  _ = s.appendIfCurrent(key: s.currentKey!, segmentID: s.currentID!, lines: ["延迟的识字结果"], method: "ocr")
   _ = s.observe(obs(18, "合成窗口", app: bundle, lines: ["后续正文"], url: "https://synthetic.example"))
   let records = s.flush()
   #expect(records.count == 1)
@@ -98,9 +98,10 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
   config.maxBody = 18
   let s = Segmenter(device: "mac", config: config)
   #expect(s.observe(obs(0, lines: ["aaaaaaaaaa"], editable: [[0]: ["旧草稿"]])).isEmpty)
-  let split = s.observe(obs(6, lines: ["bbbbbbbbbb"], editable: [[0]: ["最终稿"]]))
-  #expect(split.map(\.body) == ["aaaaaaaaaa"])
-  #expect(s.flush().map(\.body) == ["bbbbbbbbbb\n最终稿"])
+  let draft = String(repeating: "新", count: 54)
+  let split = s.observe(obs(6, lines: ["bbbbbbbbbb"], editable: [[0]: [draft]]))
+  #expect(split.map(\.body) == ["aaaaaaaaaa", "bbbbbbbbbb"] + Array(repeating: String(repeating: "新", count: 18), count: 3))
+  #expect(s.flush().isEmpty)
 }
 
 @Test func ocrFallbackDoesNotAddTextFromAnAlreadyReadEditableArea() {
@@ -131,12 +132,11 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
 }
 
 @Test func oversizedBodySplits() {
-  var cfg = Segmenter.Config(); cfg.maxBody = 25   // 每行算 11 字符（含换行），两行放得下，三行放不下
+  var cfg = Segmenter.Config()
+  cfg.maxBody = 25
   let s = Segmenter(device: "mac", config: cfg)
-  let out = s.observe(obs(0, lines: ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]))
-  #expect(out.count == 1)
-  #expect(out[0].body == "aaaaaaaaaa\nbbbbbbbbbb")
-  #expect(s.flush().first?.body == "cccccccccc")
+  #expect(s.observe(obs(0, lines: ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"])).isEmpty)
+  #expect(s.flush().map(\.body) == ["aaaaaaaaaa\nbbbbbbbbbb", "cccccccccc"])
 }
 
 @Test func maxSpanSplits() {
@@ -150,8 +150,8 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
   let s = Segmenter(device: "mac")
   _ = s.observe(obs(0))
   let key = obs(0).key
-  #expect(s.appendIfCurrent(key: key, lines: ["你好"], method: "ocr", time: t0).isEmpty)
-  #expect(s.appendIfCurrent(key: "别的窗口", lines: ["丢弃"], method: "ocr", time: t0).isEmpty)
+  #expect(s.appendIfCurrent(key: key, segmentID: s.currentID!, lines: ["你好"], method: "ocr").isEmpty)
+  #expect(s.appendIfCurrent(key: "别的窗口", segmentID: s.currentID!, lines: ["丢弃"], method: "ocr").isEmpty)
   _ = s.observe(obs(8))
   let r = s.flush()[0]
   #expect(r.body == "你好")
@@ -162,7 +162,7 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
   let s = Segmenter(device: "mac")
   _ = s.observe(obs(0, lines: ["文档"]))
   let key = obs(0).key
-  _ = s.appendIfCurrent(key: key, lines: ["识别出的文档内容"], method: "ocr", time: t0)
+  _ = s.appendIfCurrent(key: key, segmentID: s.currentID!, lines: ["识别出的文档内容"], method: "ocr")
   let r = s.flush()[0]
   #expect(r.capture.method == "ocr" && r.capture.confidence == 0.7)
 }
@@ -265,4 +265,157 @@ func screenSegmentsForDedicatedSourcesKeepOnlyWindowMetadata(bundle: String) {
   _ = s.observe(obs(300, "原窗口", lines: ["原正文"])); _ = s.observe(obs(320, "原窗口"))
   _ = s.observe(obs(321, "插段"))
   #expect(s.observe(obs(500, "原窗口")).compactMap { $0.context?.window } == ["原窗口"])
+}
+
+@Test(arguments: [false, true])
+func screenCapacityRedactsCompletePrivateKeyBeforeSplitting(twoKeys: Bool) {
+  var config = Segmenter.Config()
+  config.maxBody = 32
+  let s = Segmenter(device: "mac", config: config)
+  let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
+  let first = "这是可搜索的第一行安全正文", last = "这是可搜索的最后一行安全正文"
+  let early = s.observe(obs(0, lines: [first, begin, "SyntheticFixtureOnly42"]))
+  let tail = twoKeys ? [end, begin, "AnotherSyntheticFixture57", end, last] : [end, last]
+  let late = s.appendIfCurrent(key: obs(0).key, segmentID: s.currentID!, lines: tail, method: "ocr")
+  let records = early + late + s.flush()
+  let text = records.map(\.body).joined(separator: "\n")
+  #expect(records.count > 1)
+  #expect(!text.contains("SyntheticFixtureOnly42"))
+  #expect(!text.contains("AnotherSyntheticFixture57"))
+  #expect(text == [first, "[已脱敏:私钥]", last].joined(separator: "\n"))
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+  #expect(records.first { $0.body.contains("[已脱敏:私钥]") }?.sensitivity == "redacted")
+}
+
+@Test func screenCapacityCountsOnlyLatestDraftAndClosesOnOverflow() {
+  var config = Segmenter.Config()
+  config.maxBody = 32
+  let s = Segmenter(device: "mac", config: config)
+  let old = String(repeating: "旧", count: 120)
+  let latest = String(repeating: "新", count: 125)
+  #expect(s.observe(obs(0, editable: [[0]: [old]])).isEmpty)
+  #expect(s.observe(obs(1, editable: [[0]: [latest]])).isEmpty)
+  let segmentID = s.currentID!
+  let released = s.observe(obs(2, editable: [[1]: ["第一行"]]))
+  #expect(released.map(\.body).joined().replacingOccurrences(of: "\n", with: "") == latest + "第一行")
+  #expect(released.allSatisfy { $0.body.count <= config.maxBody })
+  #expect(s.currentID != segmentID)
+  #expect(s.appendIfCurrent(key: obs(2).key, segmentID: segmentID, lines: ["旧段的 OCR"], method: "ocr").isEmpty)
+  #expect(s.observe(obs(3, lines: ["新片段"])).isEmpty)
+  #expect(s.flush().map(\.body) == ["新片段"])
+}
+
+@Test func screenRedactsPrivateKeyFragmentsAtCapacityAndFlush() {
+  var config = Segmenter.Config()
+  config.maxBody = 32
+  let s = Segmenter(device: "mac", config: config)
+  let first = "起始正文", last = "结束正文"
+  let chunk = String(repeating: "FakeContent0000+/", count: 8)
+  let filler = String(repeating: "文", count: 120)
+  let overflow = s.observe(obs(0, lines: [first, filler, "-----BEGIN PRIVATE KEY-----", chunk]))
+  #expect(!overflow.isEmpty)
+  #expect(!overflow.map(\.body).joined().contains(chunk))
+  #expect(overflow.last?.body.hasSuffix("[已脱敏:私钥]") == true)
+  #expect(overflow.compactMap(\.redactions).reduce(0, +) == 1)
+
+  _ = s.observe(obs(1, lines: ["普通正文", "shortBase64", "MoreFictionalContent42+/", "AnotherFictionalChunk57==",
+                              "-----END PRIVATE KEY-----", last]))
+  let flushed = s.flush()
+  #expect(flushed.map(\.body).joined(separator: "\n") == "普通正文\nshortBase64\n[已脱敏:私钥]\n结束正文")
+  #expect(flushed.compactMap(\.redactions).reduce(0, +) == 1)
+
+  // Multiple private key boundaries in the same read cover all base64 rows.
+  let repeatedBegin = [first, "-----BEGIN PRIVATE KEY-----", "FictionalOuterChunk43",
+                       "-----BEGIN PRIVATE KEY-----", "FictionalInnerChunk56", "-----END PRIVATE KEY-----",
+                       "FictionalOuterContinuation77"]
+  _ = s.observe(obs(2, lines: repeatedBegin))
+  let nested = s.flush()
+  #expect(nested.map(\.body) == ["起始正文\n[已脱敏:私钥]"])
+  #expect(nested.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenDeduplicatesPrivateKeyMarkerLinesAcrossReads() {
+  let s = Segmenter(device: "mac")
+  let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
+  let shared = "FictionalSharedChunk17+/"
+  let first = [begin, shared, "FictionalKeyOne42+/", end]
+  let second = [begin, shared, "FictionalKeyTwo57+/", end]
+  _ = s.observe(obs(0, lines: first + ["夹在两次读取之间的正文"]))
+  _ = s.observe(obs(1, lines: first))
+  _ = s.observe(obs(2, editable: [[0]: second + first]))
+  let records = s.flush()
+  #expect(records.map(\.body) == ["[已脱敏:私钥]\n夹在两次读取之间的正文"])
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRedactsAdjacentPrivateKeyFooterAndOpening() {
+  let s = Segmenter(device: "mac")
+  let first = "FictionalPreviousChunk42+/", next = "FictionalNextChunk57+/"
+  let unrelated = "FictionalStandalone-Token81+/"
+  _ = s.observe(obs(0, lines: [unrelated, "普通正文", first, "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----", next]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(first))
+  #expect(!body.contains(next))
+  #expect(body == [unrelated, "普通正文", "[已脱敏:私钥]"].joined(separator: "\n"))
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadKeepsIndependentRowsWithoutPrivateKeyBoundaries() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalRepeatedChunk57+/"
+  _ = s.observe(obs(0, editable: [[0]: [payload, "独立草稿"]]))
+  _ = s.observe(obs(1, lines: [payload, "-----END PRIVATE KEY-----"]))
+  let later = "FictionalLaterChunk85+/"
+  _ = s.observe(obs(2, lines: [later]))
+  let body = s.flush().map(\.body).joined(separator: "\n")
+  #expect(body == ["[已脱敏:私钥]", later, payload, "独立草稿"].joined(separator: "\n"))
+}
+
+@Test func screenReadRedactsScrollingPrivateKeyReadsBeforeMerging() {
+  let s = Segmenter(device: "mac")
+  let begin = "-----BEGIN PRIVATE KEY-----", end = "-----END PRIVATE KEY-----"
+  let a = "FictionalFirstChunk42+/", b = "FictionalMiddleChunk57+/", c = "FictionalLastChunk81+/"
+  _ = s.observe(obs(0, lines: ["普通正文", begin, a, b]))
+  _ = s.appendIfCurrent(key: obs(0).key, segmentID: s.currentID!, lines: [b, c, end], method: "ocr")
+  _ = s.observe(obs(2, lines: [begin, a, b, c, end, "最后正文"]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  for payload in [a, b, c] { #expect(!body.contains(payload)) }
+  #expect(body == "普通正文\n[已脱敏:私钥]\n最后正文")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRedactsDraftBetweenStaticPrivateKeyBoundaries() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalEditableChunk42+/"
+  _ = s.observe(obs(0, lines: ["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"],
+                    editable: [[3, 1]: [payload, "草稿保留"]]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(payload))
+  #expect(body == "[已脱敏:私钥]\n草稿保留")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test func screenReadRetainsEarlierOrdinaryLineWhenLaterReadContainsPrivateKey() {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalExampleNumber57+/"
+  _ = s.observe(obs(0, lines: ["示例编号", payload, "说明完毕"]))
+  _ = s.observe(obs(1, lines: ["-----BEGIN PRIVATE KEY-----", payload, "-----END PRIVATE KEY-----"]))
+  let records = s.flush()
+  #expect(records.map(\.body) == [["示例编号", payload, "说明完毕", "[已脱敏:私钥]"].joined(separator: "\n")])
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
+}
+
+@Test(arguments: ["", "FICTIONALBLOCKTYPE "])
+func screenReadKeepsPublicTextAlongsidePrivateKeyFooter(keyType: String) {
+  let s = Segmenter(device: "mac")
+  let payload = "FictionalInlineChunk68+/"
+  _ = s.observe(obs(0, lines: ["公开前缀 \(payload) -----END \(keyType)PRIVATE KEY----- 公开后缀"]))
+  let records = s.flush()
+  let body = records.map(\.body).joined(separator: "\n")
+  #expect(!body.contains(payload))
+  #expect(body == "公开前缀 [已脱敏:私钥] [已脱敏:私钥] 公开后缀")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
 }
