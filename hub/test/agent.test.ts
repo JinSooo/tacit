@@ -190,8 +190,8 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   });
   const before = await context();
   expect(before.text).toContain("原计划周五开放展厅");
-  expect(before.text).toContain("回答项目现状前，请用 get（level: detail）读取原文");
-  expect(before.text).toContain(`[${meeting.id}]`);
+  expect(before.text).toContain("按下面的参数用 get 读取原文");
+  expect(before.text).toContain(`"id":"${meeting.id}"`);
   expect(before.text).not.toContain(old.id);
   expect(before.text).not.toContain("会议决定周一");
   expect((await read(`/v1/agent/get?tool=codex&id=${meeting.id}&level=detail`)).item.body).toBe(meeting.body);
@@ -200,7 +200,7 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   }));
 
   expect((await digest(null, now + 2_000)).failed).toBe(1);
-  expect((await context()).text).toContain(`[${meeting.id}]`);
+  expect((await context()).text).toContain(`"id":"${meeting.id}"`);
   expect((await digest("会议改定周一开放展厅", now + 3_000)).updated).toBe(1);
   const after = await context();
   expect(after.text).toContain("会议改定周一开放展厅");
@@ -226,8 +226,8 @@ test("新事项没有 brief 时仍给可读依据，排除未确认归属、私�
   ];
   expect(ctx.db.ingest([correction]).accepted).toBe(1);
   const result = await context();
-  expect(result.text).toContain(`[${readable.id}]`);
-  expect(result.text).toContain(`[${revised.id}]`);
+  expect(result.text).toContain(`"id":"${readable.id}"`);
+  expect(result.text).toContain(`"id":"${revised.id}"`);
   expect((await read(`/v1/agent/get?tool=codex&id=${revised.id}&level=detail`)).item).toMatchObject({ version_id: correction.id, body: correction.body });
   for (const record of [...hidden, correction]) expect(result.text).not.toContain(record.id);
   expect(ctx.db.ingest([fixture({ source: "manual.correction", corrects: revised.id, sensitivity: "private", t_start: toLocalIso(now) })]).accepted).toBe(1);
@@ -242,8 +242,8 @@ test("英文缺口提示和最近记录优先占用 800 token 预算", async () 
   const records = Array.from({ length: 6 }, (_, i) => assignEvidence("recent", { t_start: toLocalIso(Date.now() + i * 1000) }));
   updateGeneral(ctx.db, { language: "en", inject_tokens: 4000 });
   const { text, tokens_est } = await context();
-  expect(text).toContain("Before answering about current status, read them with get (level: detail).");
-  for (const record of records.slice(-3)) expect(text).toContain(`[${record.id}]`);
+  expect(text).toContain("Call get with the arguments below");
+  for (const record of records.slice(-3)) expect(text).toContain(`"id":"${record.id}"`);
   for (const record of records.slice(0, -3)) expect(text).not.toContain(record.id);
   expect(text).toContain("New schedule needs confirmation.");
   expect(text).not.toContain("Old schedule.");
