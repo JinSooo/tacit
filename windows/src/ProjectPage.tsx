@@ -5,7 +5,7 @@ import { api } from "./api";
 import type { Project } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
-import { TaskFactsDisclosure } from "./TaskPage";
+import type { OpenRecord } from "./ActivityRecords";
 import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
@@ -23,9 +23,10 @@ export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; rea
   return loaded ? null : <DelayedMessage text={t.loadTimeline} />;
 }
 
-export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
+export function ProjectPage({ project, lang, collapsed, remove, openTask, openRecord, openTaskDetail }: {
   project: Project; lang: Lang; collapsed: boolean; remove: (project: Project) => void;
-  openTask: (id: string) => void;
+  openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
+  openTaskDetail: (id: string, changed: () => void) => void;
 }) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<string>();
@@ -103,8 +104,8 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
             <CaretDownIcon className="record-caret" size={14} aria-hidden />
           </button>
           {open && <div className="project-task-story">
-            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} shown={setShownInStory} />
-            <TaskFactsDisclosure id={task.id} lang={lang} changed={changed} />
+            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} openRecord={openRecord} shown={setShownInStory} />
+            <button className="text-button" onClick={() => openTaskDetail(task.id, changed)}>{t.whatAiRemembers}</button>
           </div>}
         </div>;
       })}
@@ -116,7 +117,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
       {page?.days.length === 0 && <p className="muted">{t.noProjectProgress}</p>}
       {days.map(({ date, items }) => <section key={date} className="grouped-activities">
         <DayHeading day={date} lang={lang} showWeekday />
-        <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} />
+        <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} openRecord={openRecord} />
       </section>)}
       {(Boolean(error) || failed) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
       {page?.next_cursor && <button className="text-button" disabled={busy} onClick={() => void loadMore()}>{t.loadEarlier}</button>}
