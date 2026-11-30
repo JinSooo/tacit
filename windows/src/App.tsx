@@ -147,7 +147,7 @@ export default function App() {
       collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
       pause={() => {
         setError(false);
-        void api.pause().then(setSnapshot).catch(() => setError(true));
+        void api.setRecordingPause(snapshot?.paused ? "resume" : "hour").then(setSnapshot).catch(() => setError(true));
       }} />
     <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
       {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
@@ -166,7 +166,7 @@ export default function App() {
           }
         }}
         initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
-          : mockScenario === "settings-offline" ? "background" : "general"} />}
+          : mockScenario === "settings-offline" ? "background" : undefined} />}
       {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
         collapsed={collapsed} remove={confirmRemove} openTask={openTask} />
         : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}

@@ -1,6 +1,8 @@
 import type { AgentState, BackendStatus } from "./backendTypes";
 import type { Lang } from "./i18n";
 
+export type RecordingPauseAction = "hour" | "tomorrow" | "resume";
+
 export type LanguagePreference = "auto" | Lang;
 export interface LocalSettings { version: string; port: number; language: LanguagePreference }
 export type UpdateCheck = { status: "not_configured" | "current" | "available" | "unreachable"; version?: string };

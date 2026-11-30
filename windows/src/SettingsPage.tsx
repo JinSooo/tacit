@@ -3,7 +3,7 @@ import { api } from "./api";
 import type { StatusSnapshot } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import { stringsFor, type Lang } from "./i18n";
-import { dateTime, Actions, CopyButton, Row, Section, SettingsError, Switch } from "./SettingsControls";
+import { dateTime, Actions, CopyButton, Row, Section, SettingsError } from "./SettingsControls";
 import { Sources } from "./SettingsSources";
 import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsMaintenance } from "./SettingsMaintenance";
@@ -12,38 +12,28 @@ import { SettingsRemoteBackend } from "./SettingsRemoteBackend";
 import { SettingsRelay } from "./SettingsRelay";
 import { SettingsDevices } from "./SettingsDevices";
 import type { LanguagePreference, LocalSettings, OpenAuditTarget } from "./settingsTypes";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { SettingsLayout, type Panel } from "./SettingsLayout";
+import { SettingsPrivacy } from "./SettingsPrivacy";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
-
-type Panel = "general" | "sources" | "models" | "agents" | "privacy" | "maintenance" | "background";
-const panels: Panel[] = ["general", "sources", "models", "agents", "privacy", "maintenance", "background"];
 
 export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel, openAuditTarget }: {
   snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
   setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
-  initialPanel: Panel; openAuditTarget: OpenAuditTarget;
+  initialPanel?: Panel; openAuditTarget: OpenAuditTarget;
 }) {
-  const t = settingsWords(lang);
-  const [panel, setPanel] = useState(initialPanel);
   const ready = snapshot?.hub.state === "running";
-  return <div className="settings-page">
-    <h1>{t.title}</h1>
-    <nav className="settings-nav" aria-label={t.title}>
-      {panels.map(key => <button type="button" key={key} aria-current={panel === key ? "page" : undefined} onClick={() => setPanel(key)}>{t[key]}</button>)}
-    </nav>
-    <div key={panel}>
-      {panel === "general" && <SettingsGeneral lang={lang} local={local} preference={preference} setPreference={setPreference} />}
-      {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
-      {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
-      {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
-      {panel === "privacy" && <Actions lang={lang}>{(run, busy) => <Section>
-        <Row title={t.pause}><Switch label={t.pause} checked={snapshot?.paused ?? false} disabled={busy || !snapshot}
-          change={() => void run(async () => update(await api.pause()))} /></Row>
-      </Section>}</Actions>}
-      {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} />}
-      {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => setPanel("models")} />}
-    </div>
-  </div>;
+  return <SettingsLayout lang={lang} initialPanel={initialPanel}>{(panel, select) => <>
+    {panel === "general" && <SettingsGeneral lang={lang} local={local} preference={preference} setPreference={setPreference} />}
+    {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
+    {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
+    {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
+    {panel === "privacy" && <SettingsPrivacy lang={lang} snapshot={snapshot}
+      setPause={async action => update(await api.setRecordingPause(action))} />}
+    {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} />}
+    {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => select("models")} />}
+  </>}</SettingsLayout>;
 }
 
 function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapshot?: StatusSnapshot }) {
@@ -52,6 +42,7 @@ function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapsho
   const [changed, setChanged] = useState<{ base: typeof data; tools: Awaited<ReturnType<typeof api.setAgent>>["tools"] }>();
   const tools = ((changed && changed.base === data ? changed.tools : data?.tools) ?? []).filter(tool => ["claude-code", "codex", "claude-desktop"].includes(tool.id));
   const [undo, setUndo] = useState<{ id: string; connected: boolean }>();
+  const [instructions, setInstructions] = useState(false);
   if (!ready || !data) return !ready ? <p className="settings-message attention">{t.unavailable}</p> : error ? <SettingsError lang={lang} /> : <DelayedMessage text={t.loading} />;
   const mcpConfig = JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2);
   const restartDesktop = undo?.id === "claude-desktop";
@@ -65,25 +56,36 @@ function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapsho
         )}
       </p>
     )}
-    <Section footer={undo && <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
-      setChanged({ base: data, tools: (await api.setAgent(undo.id, undo.connected)).tools });
-      setUndo(undefined);
-    })}>{t.undo}</button>}>
+    <Section footer={<>
+      {t.l("接入后，AI 工具可以查询你的历史记录，每次读取都记在运行记录里。", "Connected AI tools can search your history, with each read listed in the Run log.")}
+      {undo && <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
+        setChanged({ base: data, tools: (await api.setAgent(undo.id, undo.connected)).tools });
+        setUndo(undefined);
+      })}>{t.undo}</button>}
+    </>}>
       {tools.map(tool => <Row key={tool.id} title={tool.label} detail={restartDesktop && tool.id === "claude-desktop"
         ? t.l("完全退出并重新打开 Claude Desktop 后生效。", "Quit and reopen Claude Desktop to apply the change.")
         : !tool.installed && !tool.connected ? t.l("这台电脑上没找到", "Not found on this computer") : undefined}>
-        <button type="button" className="text-button" disabled={busy || (!tool.connected && !tool.installed)}
+        {tool.connected && <span className="muted">{t.l("已连接", "Connected")}</span>}
+        {(tool.connected || tool.installed) && <button type="button" className="text-button" disabled={busy}
           onClick={() => void run(async () => {
             const result = await api.setAgent(tool.id, !tool.connected);
             setChanged({ base: data, tools: result.tools });
             setUndo({ id: tool.id, connected: tool.connected });
-          })}>{tool.connected ? t.l("断开", "Disconnect") : t.l("连接", "Connect")}</button>
+          })}>{tool.connected ? t.l("断开", "Disconnect") : t.l("连接", "Connect")}</button>}
       </Row>)}
+      <Row title={t.l("其他 AI 工具", "Other AI tools")}>
+        <button type="button" className="text-button" onClick={() => setInstructions(true)}>{t.l("接入方法", "How to connect")}</button>
+      </Row>
     </Section>
-    <Section title={t.l("其他 AI 工具", "Other AI tools")}>
-      <Row title={t.l("MCP 配置", "MCP configuration")}><CopyButton lang={lang} value={mcpConfig} /></Row>
-      <pre className="settings-code">{mcpConfig}</pre>
-    </Section>
+    {instructions && <ConfirmDialog title={t.l("接入其他 AI 工具", "Connect other AI tools")} close={() => setInstructions(false)}>
+      <p>{t.l("将下面的 MCP 配置添加到你的 AI 工具。", "Add this MCP configuration to your AI tool.")}</p>
+      <pre className="settings-code settings-preview">{mcpConfig}</pre>
+      <div className="dialog-actions">
+        <button type="button" className="text-button neutral" onClick={() => setInstructions(false)}>{t.close}</button>
+        <CopyButton lang={lang} value={mcpConfig} />
+      </div>
+    </ConfirmDialog>}
   </>}</Actions>;
 }
 
@@ -123,7 +125,7 @@ function Background({ lang, snapshot, local, update, openModels }: {
         </dl>}
       </Row>}
     </SettingsRemoteBackend>
-    <SettingsRelay lang={lang} ready={ready && !remote?.frozen} revision={revision} />
     <SettingsDevices lang={lang} ready={ready && !remote?.frozen} revision={revision} />
+    <SettingsRelay lang={lang} ready={ready && !remote?.frozen} revision={revision} />
   </>}</Actions>;
 }
