@@ -31,7 +31,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
     const id = `f${factRefs.size + 1}`; factRefs.set(f.id, id);
     return { ...f, id };
   });
-  const invalidatable = inputFacts.filter(f => f.origin === "llm" && !isDecision(f)).map(f => f.id);
+  const invalidatable = inputFacts.filter(f => f.origin === "llm" && (!f.scope?.project_id || !isDecision(f))).map(f => f.id);
   const refSchema = (values: string[]) => ({ type: "string", ...(values.length ? { enum: values } : {}) });
   const base = THREAD_SCHEMA.properties;
   const schema = {

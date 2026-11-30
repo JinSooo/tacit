@@ -81,7 +81,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
       decision_evidence: [...records].map(([id, record]) => ({ id, user_turns: record.user_turns })),
     } : {},
     save() { if (changed) store.setState(key, checkpoint); },
-    apply(replacements: DecisionReplacement[], now: number) {
+    apply(replacements: DecisionReplacement[]) {
       const liveEvidence = decisionEvidenceReader(store);
       const resolve = (id: string, cite: Citation) => {
         const option = options.get(id);
@@ -93,7 +93,10 @@ export function projectDecisions(store: DistillStore, projectId: string) {
           || thread.id !== option.fact.thread_id || fact.text !== option.fact.text || fact.kind !== option.fact.kind) return null;
         const entry = liveEvidence(fact).find(r => r.id === record.id);
         const bounds = entry && quoteBounds(entry.turns, cite.quote);
-        return bounds ? { fact, thread, bounds } : null;
+        if (!entry || !bounds) return null;
+        const versions = new Set(entry.turns.filter(turn => turn.text.includes(cite.quote))
+          .flatMap(turn => turn.text.match(/(?<![a-z0-9.])(?:v\d+(?:\.\d+)*|\d+(?:\.\d+)+)(?![a-z0-9]|\.\d)/gi) ?? []));
+        return { fact, bounds, versions };
       };
       const affected = new Set<string>();
       for (const link of replacements) {
@@ -104,7 +107,11 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const old = resolve(link.old_fact_id, link.old), newer = resolve(link.new_fact_id, link.newer);
         if (!old || !newer || old.fact.origin !== "llm" || !isDecision(newer.fact) || old.fact.id === newer.fact.id
           || newer.bounds.start <= old.bounds.end) continue;
-        store.invalidateFact(old.fact.id, newer.fact.id, "llm", new Date(now).toISOString());
+        if (old.versions.size || newer.versions.size) {
+          if (old.versions.size !== 1 || newer.versions.size !== 1
+            || [...old.versions][0] !== [...newer.versions][0]) continue;
+        }
+        store.invalidateFact(old.fact.id, newer.fact.id, "llm", new Date(newer.bounds.end).toISOString());
         for (const row of store.supersessionDependents([old.fact.id])) if (row.thread_id && row.project_id === projectId) affected.add(row.thread_id);
       }
       for (const id of affected) {

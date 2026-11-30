@@ -609,28 +609,10 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     if (!rebuild && mark?.parts?.some(key => !pieces.some(p => p.key === key))) {
       rebuild = true; done.clear(); fresh = frames; pieces = toPieces();
     }
-    // 迟到的旧录音保留在时间线、搜索和事项依据里。重建时也读接收顺序，
-    // 避免把它作为新进展；已开始整理的分段继续沿用原检查点。
+    // Late material can contain independent decisions. Keep the original chronology and
+    // reconcile only facts whose supporting passages actually describe a replacement.
     const readDecisionEvidence = decisionEvidenceReader(store);
     const links = store.threadSupersessions(id);
-    const decisions = [...store.facts("thread_id", id), ...links.map(link => link.current)].filter(isDecision);
-    const anchors = decisions.flatMap(f => readDecisionEvidence(f).map(r => ({
-      before: Math.min(...r.turns.map(t => t.start)), received: r.received,
-    })));
-    const partKeys = new Set(mark?.parts ?? []);
-    const partialFrames = new Set(pieces.filter(p => partKeys.has(p.key)).map(p => p.frameId));
-    const history = new Set<string>();
-    for (const f of fresh) {
-      const later = anchors.filter(a => a.before > f.t_end_ms);
-      if (!later.length || !rebuild && partialFrames.has(f.id)) continue;
-      if (f.record_ids.every(r => {
-        const record = store.hub.get(r);
-        return record && AUDIO_SOURCES.has(record.source) && (!rebuild || later.some(a => a.received < Date.parse(record.t_received)));
-      })) history.add(f.id);
-    }
-    for (const id of history) done.add(id);
-    fresh = fresh.filter(f => !history.has(f.id));
-    pieces = pieces.filter(p => !history.has(p.frameId));
     let detail: unknown = rebuild ? { goal: "", progress: "", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] } : thread.detail;
     if (detail && typeof detail === "object" && "quotes" in detail && Array.isArray(detail.quotes)) {
       detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(store.hub.get(q.record_id), q.text)) };
@@ -679,7 +661,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         const valid = new Map(store.facts("thread_id", id).filter(f => f.origin === "llm").map(f => [f.id, f]));
         for (const inv of out.invalidate) {
           const old = valid.get(inv.fact_id);
-          if (!old || isDecision(old)) continue;
+          if (!old || (old.project_id && isDecision(old))) continue;
           const by = inv.replaced_by === null ? null : ids[inv.replaced_by] ?? null;
           if (inv.replaced_by !== null && by === null) continue; // 替代事实被过滤时，不能连带作废原事实
           // 用新决定替换旧计划也要在项目步骤核对双方原话和作用范围。
@@ -706,10 +688,6 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       if (!ok) break;
     }
     if (!ok || revision !== contentRevision(d.db)) { failed++; log(JSON.stringify({ step: "digest", ok: false })); continue; }
-    if (history.size && !rebuild && !chunks.length && mark) {
-      // 详细版可能已写好而简略版上次失败，仍按原路径从详细版重试简略版。
-      store.setState(`digest:${id}`, { ...mark, frames: [...done], records: countOf(done) } satisfies DigestMark);
-    }
     calls++;
     const brief = await makeBrief(d, "thread_brief", title, detail);
     if (brief === null) { failed++; continue; }
@@ -804,7 +782,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
       const applied = store.hub.db.transaction(() => {
         const current = store.project(id);
         if (!current || revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
-        const replaced = decisions?.apply(r.data.decision_replacements ?? [], now) ?? 0;
+        const replaced = decisions?.apply(r.data.decision_replacements ?? []) ?? 0;
         decisions?.save();
         request.apply(r.data, now);
         store.setState(evidenceKey, now);
