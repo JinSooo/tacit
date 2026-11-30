@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { api } from "./api";
-import { localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
+import { formatReadingDate, localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
 import type { Lang } from "./i18n";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -20,7 +20,8 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
   const trigger = useRef<HTMLButtonElement>(null);
   const date = localDay(day);
   const locale = lang === "zh" ? "zh-CN" : "en";
-  const dateText = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: lang === "en" ? "long" : undefined }).format(date);
+  const dateText = lang === "zh" ? formatReadingDate(date, lang)
+    : new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "long" }).format(date);
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" }).format(date);
 
   useEffect(() => {

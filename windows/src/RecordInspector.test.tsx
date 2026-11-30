@@ -121,7 +121,7 @@ async function registerInspectorTests() {
     try {
       const { container } = view;
       expect(container.querySelector("h3")?.textContent).toBe("Context at the time");
-      const fields = Object.fromEntries([...container.querySelectorAll("dl > div")].map(row => [row.children[0].textContent, row.children[1].textContent]));
+      const fields = Object.fromEntries([...container.querySelectorAll("dl > dt")].map(label => [label.textContent, label.nextElementSibling?.textContent]));
       expect(fields).toEqual({ App: "Visual Studio Code", Window: "Seed inventory", Website: "file:///seed-inventory.txt",
         Repository: "C:\\Garden", Conversation: "Garden group", Location: "Library", Commit: "9876543210", "Exit code": "0",
         Attendees: "Ada, Kit", Duration: "2 min", "Capture method": "Screen text, 70% recognition confidence", Device: "win-garden",

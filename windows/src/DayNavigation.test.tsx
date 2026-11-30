@@ -1,9 +1,23 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DayNavigation } from "./DayNavigation";
+import { toDayKey } from "./dates";
 import { click, installDom, removeDom, render } from "./testing";
 
 beforeAll(installDom);
 afterAll(removeDom);
+
+test("Chinese calendar header separates the reading date and weekday and shows the year for older dates", async () => {
+  const currentYear = new Date().getFullYear();
+  const day = `${currentYear - 1}-11-30`;
+  const ui = await render(<DayNavigation day={day} today={toDayKey()} setDay={() => {}}
+    detailed={false} setDetailed={() => {}} lang="zh" ready={false} />);
+  try {
+    expect(ui.container.querySelector(".date-number")?.textContent).toBe(`${currentYear - 1} 年 11 月 30 日`);
+    expect(ui.container.querySelector(".weekday")?.textContent).toMatch(/^星期[一二三四五六日]$/);
+  } finally {
+    await ui.unmount();
+  }
+});
 
 test("calendar-day arrows include empty days and stop at today even while offline", async () => {
   const selected: string[] = [];
