@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CaretLeftIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -7,7 +8,9 @@ import { ProjectMissing, ProjectPage } from "./ProjectPage";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
-import { TaskPage } from "./TaskPage";
+import { TaskDetailPage, TaskStory } from "./TaskPage";
+import { RecordInspector } from "./RecordInspector";
+import "./detail-navigation.css";
 import { Timeline } from "./Timeline";
 import { toDayKey } from "./dates";
 import { useResource } from "./useResource";
@@ -16,14 +19,25 @@ import { words } from "./words";
 
 const mockScenario = !native ? new URLSearchParams(location.search).get("mock") : null;
 
+type DetailEntry = {
+  kind: "record" | "story" | "taskDetail";
+  id: string;
+  changed: () => void;
+  key: number;
+  trigger?: HTMLElement;
+};
+
 export default function App() {
   const [snapshot, setSnapshot] = useState<StatusSnapshot>();
   const status = useResource("status", api.status, 5_000);
-  const [route, go] = useState<Route>({ page: mockScenario?.startsWith("settings") ? "settings" : "timeline" });
+  const [route, setRoute] = useState<Route>({ page: mockScenario?.startsWith("settings") ? "settings" : "timeline" });
   const [day, setDay] = useState(toDayKey);
   const [focus, setFocus] = useState<TimelineFocus>();
   const [searchQuery, setSearchQuery] = useState("");
-  const [taskOrigin, setTaskOrigin] = useState<Route>({ page: "timeline" });
+  const [navigation, setNavigation] = useState<{ entries: DetailEntry[]; restoreFocus?: HTMLElement }>({ entries: [] });
+  const detailKey = useRef(0);
+  const { entries, restoreFocus } = navigation;
+
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
   const [storedDetailed, setStoredDetailed] = usePreference("tacit.detailedTimeline", false);
@@ -50,6 +64,10 @@ export default function App() {
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const project = route.page === "project" ? visibleProjects.find(project => project.id === route.id) : undefined;
+
+  useLayoutEffect(() => {
+    if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
+  }, [restoreFocus]);
 
   useEffect(() => {
     if (!native || !hubReady || !local.data) return;
@@ -131,11 +149,26 @@ export default function App() {
     go({ page: "timeline" });
   }
 
-  function openTask(id: string, returnFocus?: TimelineFocus) {
-    setTaskOrigin(route);
-    if (returnFocus) setFocus(returnFocus);
-    go({ page: "task", id });
+  function go(next: Route) {
+    setNavigation({ entries: [] });
+    setRoute(next);
   }
+
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void) {
+    const trigger = document.activeElement;
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined };
+    setNavigation(previous => ({ entries: [...previous.entries, entry] }));
+  }
+
+  function closeDetail(entry: DetailEntry) {
+    setNavigation(previous => previous.entries.at(-1) === entry
+      ? { entries: previous.entries.slice(0, -1), restoreFocus: entry.trigger }
+      : previous);
+  }
+
+  const openRecord = (id: string, changed: () => void) => openDetail("record", id, changed);
+  const openTask = (id: string, changed: () => void) => openDetail("story", id, changed);
+  const openTaskDetail = (id: string, changed: () => void) => openDetail("taskDetail", id, changed);
 
   function confirmRemove(project: Project) {
     setRemoveError(false);
@@ -149,28 +182,42 @@ export default function App() {
         setError(false);
         void api.setRecordingPause(snapshot?.paused ? "resume" : "hour").then(setSnapshot).catch(() => setError(true));
       }} />
-    <main className="workspace" key={route.page} aria-label={route.page === "search" ? t.search : undefined}>
-      {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
-      {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
-        lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
-      {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
-        query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} />}
-      {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
-        setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
-        openAuditTarget={async (kind, id) => {
-          if (kind === "task") openTask(id);
-          else if (kind === "project") go({ page: "project", id });
-          else {
-            const location = await api.timelineLocation(id);
-            openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
-          }
-        }}
-        initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
-          : mockScenario === "settings-offline" ? "background" : undefined} />}
-      {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
-        collapsed={collapsed} remove={confirmRemove} openTask={openTask} />
-        : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
-      {route.page === "task" && <TaskPage key={route.id} id={route.id} lang={lang} back={() => go(taskOrigin)} />}
+    <main className="workspace reader-workspace" key={route.page} aria-label={!entries.length && route.page === "search" ? t.search : undefined}>
+      <div className="reader-layer" inert={entries.length > 0}>
+        {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
+        {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
+          lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
+        {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
+          query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord} />}
+        {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
+          setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
+          openAuditTarget={async (kind, id) => {
+            if (kind === "task") openTask(id, () => {});
+            else if (kind === "project") go({ page: "project", id });
+            else {
+              const location = await api.timelineLocation(id);
+              openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
+            }
+          }}
+          initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
+            : mockScenario === "settings-offline" ? "background" : undefined} />}
+        {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
+          collapsed={collapsed} remove={confirmRemove} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
+          : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
+      </div>
+      {entries.map(entry => <div className="reader-layer" key={entry.key} inert={entry !== entries.at(-1)}>
+        <section className={entry.kind === "record" ? "reading-column record-page" : "reading-column task-page"} lang={lang}>
+          <button type="button" className="text-button" autoFocus onClick={() => closeDetail(entry)}>
+            <CaretLeftIcon size={14} aria-hidden />{t.back}
+          </button>
+          {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang} deleted={() => {
+            entry.changed();
+            closeDetail(entry);
+          }} />}
+          {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} openTaskDetail={openTaskDetail} />}
+          {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} />}
+        </section>
+      </div>)}
     </main>
     {projectToRemove && <ConfirmDialog title={t.removeProject} close={() => { if (!isRemoving) setProjectToRemove(undefined); }}>
       <p><strong>{projectToRemove.name}</strong></p>

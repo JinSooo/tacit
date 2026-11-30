@@ -323,7 +323,25 @@ function request(args: Record<string, unknown>): HubResponse {
   }
   if (parts[2] === "threads" && id) {
     const task = tasks.find(task => task.id === id);
-    return task ? response({ ...task, ...(query.level === "detail" ? { facts: facts.filter(fact => fact.thread_id === id) } : {}) }) : response(null, 404);
+    if (!task) return response(null, 404);
+    if (query.level !== "detail" && query.level !== "evidence") return response(task);
+    const taskFacts = facts.filter(fact => fact.thread_id === id);
+    const detail = id === taskId ? {
+      goal: text("在图书馆组织春季换种活动。", "Organize the spring seed exchange at the library."),
+      progress: text("登记表和种子包装标签已准备好。", "The check-in form and packet labels are ready."),
+    } : null;
+    if (query.level !== "evidence") return response({ ...task, detail, facts: taskFacts });
+    const recordIds = new Set(taskFacts.flatMap(fact => fact.evidence));
+    for (const day of days.values()) {
+      for (const item of day.detail?.items ?? []) {
+        if (item.thread_id === id) for (const recordId of item.record_ids ?? []) recordIds.add(recordId);
+      }
+    }
+    const evidence = [...recordIds].flatMap(recordId => {
+      const row = records.get(recordId);
+      return row ? [{ id: row.id, source: row.source, title: row.title, t_start: row.t_start }] : [];
+    });
+    return response({ ...task, detail, facts: taskFacts, records: evidence });
   }
   if (parts[2] === "facts" && method === "POST") {
     const fact = facts.find(fact => fact.id === (id || body.supersedes));
