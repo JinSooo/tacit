@@ -132,6 +132,16 @@ import top.jinso.tacit.ui.components.*
                 }
             }
             GroupDivider()
+            SettingsRow(
+                strings.text(R.string.relay_mailbox),
+                status = strings.text(R.string.follows_mac),
+                value = strings.text(when {
+                    current.relayDisabled -> R.string.relay_status_disabled
+                    current.relayConfigured -> R.string.relay_status_enabled
+                    else -> R.string.relay_status_off
+                }),
+            )
+            GroupDivider()
             SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) }, expanded = manualOpen,
                 onClick = { manualOpen = !manualOpen })
             Reveal(manualOpen) {

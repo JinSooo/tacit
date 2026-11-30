@@ -23,6 +23,15 @@ struct DeviceSettings: Decodable {
       case .agent: L10n.Settings.aiTools
       }
     }
+
+    var summary: String {
+      switch self {
+      case .collect: L10n.Settings.collectRoleSummary
+      case .view: L10n.Settings.viewRoleSummary
+      case .admin: L10n.Settings.adminRoleSummary
+      case .agent: ""
+      }
+    }
   }
 
   var displayedDevices: [Device] {

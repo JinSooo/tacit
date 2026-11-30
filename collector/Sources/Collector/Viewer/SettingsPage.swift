@@ -247,6 +247,7 @@ struct HubSettingsView: View {
   @State private var busy = false
   @State private var message: String?
   @State private var error: String?
+  @State private var relaySettings: RelaySettings?
 
   var body: some View {
     let c = store.capture
@@ -264,8 +265,8 @@ struct HubSettingsView: View {
       }
       if store.canManageBackend {
         // 分组表单要直接拿到 Section：不在外面套 .id，换后台时由各分组自己按路由重读（2026-11-24 套 .id 曾让分组错位、标题重复）。
-        DeviceSettingsSection()
-        RelaySettingsSection()
+        DeviceSettingsSection(relaySettings: relaySettings)
+        RelaySettingsSection { relaySettings = $0 }
       }
     }
     .tint(Palette.accent)

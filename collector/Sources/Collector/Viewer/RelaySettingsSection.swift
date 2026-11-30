@@ -4,6 +4,7 @@ import CollectorCore
 struct RelaySettingsSection: View {
   private enum Action: Equatable { case test, save, disable }
 
+  var onUpdate: (RelaySettings?) -> Void = { _ in }
   @Environment(ViewerStore.self) private var store
   @State private var settings: RelaySettings?
   // nil 时显示后台服务保存的地址，开始编辑后只有用户操作才能清掉草稿。
@@ -77,7 +78,7 @@ struct RelaySettingsSection: View {
     }
     .task(id: store.remoteBackend?.context.binding.route) {
       // 开通码属于旧后台，换后台时清掉；递增版本让旧请求的结果不再写回。
-      settings = nil; draftAddress = nil; code = ""; confirmDisable = false
+      settings = nil; onUpdate(nil); draftAddress = nil; code = ""; confirmDisable = false
       refreshError = nil; actionError = nil; testPassed = false; configurationRevision += 1
       while !Task.isCancelled {
         await refresh()
@@ -94,6 +95,10 @@ struct RelaySettingsSection: View {
 
   private var customFields: some View {
     Group {
+      if settings?.mode != .custom {
+        SettingsMessage(text: L10n.Settings.relayCustomHint, warning: false)
+          .font(.system(size: TextSize.caption))
+      }
       SettingsRow(L10n.Settings.relayAddress) {
         TextField(L10n.Settings.relayAddress, text: Binding(get: { address }, set: { draftAddress = $0 }),
                   prompt: Text("https://"))
@@ -153,6 +158,7 @@ struct RelaySettingsSection: View {
       let updated = try await store.api.relaySettings()
       guard !Task.isCancelled, revision == configurationRevision else { return }
       settings = updated
+      onUpdate(updated)
       refreshError = nil
     } catch is CancellationError {
     } catch {
@@ -192,6 +198,7 @@ struct RelaySettingsSection: View {
       // 等待期间换了后台，结果属于旧后台，不写回。
       guard started == configurationRevision else { return }
       settings = updated
+      onUpdate(updated)
       draftAddress = nil
       code = ""
       refreshError = nil
