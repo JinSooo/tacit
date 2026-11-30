@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CaretDownIcon, CopyIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CaretRightIcon, CopyIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { speakerDisplayName } from "./audioWords";
 import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes";
@@ -18,7 +18,7 @@ async function fetchRecords(key: string) {
     const batch = await Promise.all(ids.slice(start, start + 8).map(api.record));
     result.push(...batch.filter((record): record is HistoryRecord => record !== null));
   }
-  return result.sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+  return result;
 }
 
 export function durationText(ms: number, lang: Lang) {
@@ -98,37 +98,50 @@ export function RecordText({ record, lang, actions, folded = false }: { record: 
   </div>;
 }
 
-function RecordRow({ record, lang, sameTitle }: { record: HistoryRecord; lang: Lang; sameTitle: boolean }) {
+function RecordRow({ record, lang, sameTitle, aligned }: { record: HistoryRecord; lang: Lang; sameTitle: boolean; aligned: boolean }) {
   const [open, setOpen] = useState(false);
   const t = words(lang);
   const app = { source: record.source, app: record.context?.app };
   const source = sourceLabel(app, lang);
   const start = formatTime(record.t_start, lang);
   const end = formatTime(record.t_end, lang);
-  const detail = [sameTitle ? undefined : source, start === end || !end ? start : start + "–" + end, recordDuration(record) > 0 ? durationText(recordDuration(record), lang) : undefined]
+  const time = start === end || !end ? start : start + "–" + end;
+  const duration = recordDuration(record);
+  const title = sameTitle ? source : record.title || source;
+  const detail = [sameTitle ? undefined : source, time, duration > 0 ? durationText(duration, lang) : undefined]
     .filter(Boolean).join(" · ");
   return <div className="original-record">
-    <button className="record-row" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${record.title || source}, ${t.raw}`}>
-      <SourceIcon size={20} app={app} lang={lang} />
-      <span className="record-caption"><strong>{sameTitle ? source : record.title || source}</strong><span className="muted mono-numbers">{detail}</span></span>
+    <button className={aligned ? "record-row nested-record-row" : "record-row"} onClick={() => setOpen(!open)}
+      aria-expanded={open} aria-label={`${title}, ${t.raw}`}>
+      {aligned ? <>
+        <span className="nested-record-time mono-numbers">{time}</span>
+        <span className="nested-record-dot" aria-hidden />
+        <span className="nested-record-title">{title}</span>
+        {duration >= 60_000 && <span className="nested-record-duration mono-numbers">{durationText(duration, lang)}</span>}
+      </> : <>
+        <SourceIcon size={20} app={app} lang={lang} />
+        <span className="record-caption"><strong>{title}</strong><span className="muted mono-numbers">{detail}</span></span>
+      </>}
       <CaretDownIcon className="record-caret" size={12} aria-hidden />
     </button>
     {open && <RecordText record={record} lang={lang} />}
   </div>;
 }
 
-export function OriginalRecords({ records, lang, title }: { records: HistoryRecord[]; lang: Lang; title?: string }) {
+export function OriginalRecords({ records, lang, title, aligned = false, memberCount = records.length, draft = false }: {
+  records: HistoryRecord[]; lang: Lang; title?: string; aligned?: boolean; memberCount?: number; draft?: boolean;
+}) {
   const t = words(lang);
   const [showBackground, setShowBackground] = useState(false);
   const content = records.filter(record => !isSkeleton(record.source));
   const background = content.length ? records.filter(record => isSkeleton(record.source)) : [];
-  const row = (record: HistoryRecord) => <RecordRow key={record.id} record={record} lang={lang}
-    sameTitle={records.length === 1 && record.title.trim() === title?.trim()} />;
+  const row = (record: HistoryRecord) => <RecordRow key={record.id} record={record} lang={lang} aligned={aligned}
+    sameTitle={memberCount === 1 && record.title.trim() === title?.trim()} />;
   // Recorded conversations read as a summary and a cleaned-up transcript, in the place of their first record.
-  const conversations = content.filter(isConversation);
+  const conversations = draft ? [] : content.filter(isConversation);
   const raw = (members: HistoryRecord[]) => members.map(record => <RecordText key={record.id} record={record} lang={lang} folded />);
   const shown = (content.length ? content : records).flatMap(record => {
-    if (!isConversation(record)) return [row(record)];
+    if (draft || !isConversation(record)) return [row(record)];
     return record === conversations[0] ? [<ConversationBlocks key={"conversation:" + record.id} records={conversations} lang={lang} raw={raw} rows={members => members.map(row)} />] : [];
   });
 
@@ -136,20 +149,25 @@ export function OriginalRecords({ records, lang, title }: { records: HistoryReco
     {shown}
     {background.length > 0 && <div className="background-records">
       <button className="text-button neutral" aria-expanded={showBackground} onClick={() => setShowBackground(!showBackground)}>
-        <CaretDownIcon className="record-caret" size={12} aria-hidden />{t.backgroundRecords(background.length)}
+        <CaretRightIcon className="background-caret" size={10} aria-hidden />{t.backgroundRecords(background.length)}
       </button>
       {showBackground && background.map(row)}
     </div>}
   </>;
 }
 
-export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }: {
-  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; taskHistory?: () => void;
+export function ActivityRecords({ day, item, draft, lang, changed, taskHistory, aligned = true }: {
+  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; taskHistory?: () => void; aligned?: boolean;
 }) {
   const t = words(lang);
-  const memberKey = [...new Set(item.record_ids ?? [])].join(",");
+  const memberIds = [...new Set(item.record_ids ?? [])];
+  const memberKey = memberIds.join(",");
   const load = useCallback(() => fetchRecords(memberKey), [memberKey]);
   const records = useResource(memberKey, load, 30_000);
+  const visible = records.data?.filter(record => !draft || record.sensitivity !== "private")
+    .sort((a, b) => aligned
+      ? Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id)
+      : Date.parse(a.t_start) - Date.parse(b.t_start));
   const [dialog, setDialog] = useState<"correct" | "delete">();
   const [membersToDelete, setMembersToDelete] = useState<string[]>([]);
   const [description, setDescription] = useState("");
@@ -174,8 +192,8 @@ export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }
   return <div className="activity-records">
     {records.data === undefined && !records.error && <DelayedMessage text={t.readingRecords} />}
     {Boolean(records.error) && <p className="attention" role="alert">{t.couldNotFinish}</p>}
-    {records.data?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
-    {records.data && <OriginalRecords records={records.data} lang={lang} title={item.title} />}
+    {visible?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
+    {visible && <OriginalRecords records={visible} lang={lang} title={item.title} aligned={aligned} memberCount={memberIds.length} draft={draft} />}
     {(taskHistory || !draft && memberKey) && <div className="activity-actions">
       {taskHistory && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
       {!draft && memberKey && <>
@@ -203,7 +221,10 @@ export function ActivityRecords({ day, item, draft, lang, changed, taskHistory }
 }
 
 export function RecentRecords({ ids, lang }: { ids: string; lang: Lang }) {
-  const load = useCallback(() => fetchRecords(ids), [ids]);
+  const load = useCallback(async () => {
+    const records = await fetchRecords(ids);
+    return records.sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+  }, [ids]);
   const { data, error } = useResource(ids, load);
   const t = words(lang);
   if (error) return <p className="attention" role="alert">{t.couldNotFinish}</p>;
