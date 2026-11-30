@@ -42,10 +42,13 @@ export function repairFrameBoundaries(store: DistillStore, frameIds: string[]) {
     if (!result.replaced) return result;
     const recordIDs = JSON.stringify([...records]);
     // 源事项可能还有受污染但未完整列出证据的自动事实，连同引用变化记录的其他事实一起撤下。
-    const facts = sql.prepare("SELECT id,thread_id,project_id FROM facts WHERE origin='llm' AND invalid_at IS NULL AND (thread_id IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM json_each(evidence) WHERE value IN (SELECT value FROM json_each(?))))").all(JSON.stringify([...sourceThreads]),recordIDs) as { id: string; thread_id: string | null; project_id: string | null }[];
+    const facts = sql.prepare("SELECT id FROM facts WHERE origin='llm' AND invalid_at IS NULL AND (thread_id IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM json_each(evidence) WHERE value IN (SELECT value FROM json_each(?))))").all(JSON.stringify([...sourceThreads]),recordIDs) as { id: string }[];
     for (const f of facts) {
       sql.prepare('UPDATE facts SET invalid_at=? WHERE id=?').run(at,f.id);
-      if (f.thread_id) affected.add(f.thread_id); if (f.project_id) projects.add(f.project_id);
+    }
+    for (const owner of store.supersessionDependents(facts.map(f => f.id))) {
+      if (owner.thread_id) affected.add(owner.thread_id);
+      if (owner.project_id) projects.add(owner.project_id);
     }
     // 候选标题也来自旧混合材料；其未变化片段重新归属，不继承污染标题。
     const candidates = store.getState<{ frame_ids: string[] }[]>('candidates') ?? [];

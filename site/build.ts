@@ -6,12 +6,40 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type Locale = "en" | "zh";
-export type DocSlug = "trial-guide" | "troubleshooting" | "server-deployment" | "installation" | "plugins";
+export type DocGroupId = "start" | "guides" | "help" | "advanced";
+export type DocSlug =
+  | "trial-guide"
+  | "timeline-and-projects"
+  | "sources-and-recording"
+  | "ai-tools-and-models"
+  | "android-and-sync"
+  | "privacy-and-data"
+  | "faq"
+  | "troubleshooting"
+  | "server-deployment"
+  | "installation"
+  | "plugins";
+
+export interface DocGroupMeta {
+  id: DocGroupId;
+  title: Record<Locale, string>;
+  description: Record<Locale, string>;
+}
 
 export interface DocMeta {
   slug: DocSlug;
+  group: DocGroupId;
   navTitle: Record<Locale, string>;
   summary: Record<Locale, string>;
+}
+
+export interface SearchIndexEntry {
+  slug: DocSlug;
+  docTitle: string;
+  groupTitle: string;
+  heading: string;
+  anchor: string;
+  text: string;
 }
 
 export interface TocItem {
@@ -152,25 +180,117 @@ export function applyReleaseTokens(html: string, versions: ReleaseVersions): str
     .replaceAll("{{RELEASE_SUMMARY}}", escapeHtml(versions.summary));
 }
 
+export const DOC_GROUPS: readonly DocGroupMeta[] = [
+  {
+    id: "start",
+    title: { en: "Getting started", zh: "入门" },
+    description: {
+      en: "Install Tacit on Mac, finish first-launch setup, and learn the essentials in five minutes.",
+      zh: "5 分钟了解 Tacit 的安装、首次放行、系统授权与基础配置。",
+    },
+  },
+  {
+    id: "guides",
+    title: { en: "Using Tacit", zh: "使用指南" },
+    description: {
+      en: "How the Timeline, sources, recording, AI tools, Android sync, and privacy controls work.",
+      zh: "了解时间线与项目、数据源与录音、AI 工具与模型、Android 同步及隐私安全机制。",
+    },
+  },
+  {
+    id: "help",
+    title: { en: "Questions & troubleshooting", zh: "疑问与排障" },
+    description: {
+      en: "Direct answers to common product questions and step-by-step fixes when something goes wrong.",
+      zh: "系统解答产品常见疑问，并提供打不开、未更新、未转写等问题的排查方法。",
+    },
+  },
+  {
+    id: "advanced",
+    title: { en: "Advanced & self-hosting", zh: "进阶与自部署" },
+    description: {
+      en: "Standalone Docker deployment, app bundle internals, release builds, and source plugin specs.",
+      zh: "Docker 独立后台部署、应用包与发版机制，以及扩展数据源规格说明。",
+    },
+  },
+] as const;
+
 export const DOCS: readonly DocMeta[] = [
   {
     slug: "trial-guide",
+    group: "start",
     navTitle: { en: "Getting started", zh: "快速上手" },
     summary: {
       en: "A 5-minute walkthrough covering installation, macOS permissions, summary models, and connecting your AI tools.",
-      zh: "装之前花 5 分钟了解 Tacit 做什么、怎么安装、首次授权与连接 Claude Code、Codex。",
+      zh: "装之前花 5 分钟了解 Tacit 做什么、怎么安装、首次授权与连接 AI 工具。",
+    },
+  },
+  {
+    slug: "timeline-and-projects",
+    group: "guides",
+    navTitle: { en: "Timeline & projects", zh: "时间线与项目" },
+    summary: {
+      en: "Simple vs. Detailed views, real-time drafts, Day overview, project progress, task corrections, search, and widgets.",
+      zh: "简约与详细两档视图、实时草稿与润色、当天概述、项目页、事项纠错、搜索与桌面小组件。",
+    },
+  },
+  {
+    slug: "sources-and-recording",
+    group: "guides",
+    navTitle: { en: "Sources & recording", zh: "数据源与录音" },
+    summary: {
+      en: "Supported AI session readers, local voice transcription, voice confirmation, meeting rules, WeChat, and screen skeleton.",
+      zh: "支持的 10 个 AI 会话读取器、本机录音转写、声纹确认、会议规则、微信对话与屏幕骨架。",
+    },
+  },
+  {
+    slug: "ai-tools-and-models",
+    group: "guides",
+    navTitle: { en: "AI tools & models", zh: "AI 工具与模型" },
+    summary: {
+      en: "Connecting AI tools over MCP, available tools, configuring summary models, update cadence, and daily token limits.",
+      zh: "通过 MCP 连接各类 AI 工具、可用工具列表、配置整理模型、更新频率与每日 token 上限。",
+    },
+  },
+  {
+    slug: "android-and-sync",
+    group: "guides",
+    navTitle: { en: "Android & sync", zh: "Android 与多设备同步" },
+    summary: {
+      en: "Standalone vs. paired Android recording, speaker and music filtering, permission levels, LAN sync, and Relay mailbox.",
+      zh: "Android 独立或配对使用、外放与音乐过滤、设备三级权限、局域网直连与中转信箱。",
+    },
+  },
+  {
+    slug: "privacy-and-data",
+    group: "guides",
+    navTitle: { en: "Privacy & data", zh: "隐私与数据安全" },
+    summary: {
+      en: "What stays local vs. what can leave your device, encryption and key backups, built-in exclusions, Private records, and deletion.",
+      zh: "什么留在本机、什么可能离开、加密与密钥备份、内置排除、私密记录与真删机制。",
+    },
+  },
+  {
+    slug: "faq",
+    group: "help",
+    navTitle: { en: "Product FAQ", zh: "产品常见问题" },
+    summary: {
+      en: "Answers to common questions about positioning, cost, timeline drafts, recording privacy, MCP tools, and supported platforms.",
+      zh: "解答关于产品定位、费用、时间线草稿、录音隐私、MCP 接入与支持平台的常见疑问。",
     },
   },
   {
     slug: "troubleshooting",
+    group: "help",
     navTitle: { en: "Troubleshooting", zh: "常见问题排查" },
     summary: {
       en: "What to check when Tacit won’t open, a source stops recording, sync stalls, or AI tools cannot connect.",
-      zh: "应用打不开、后台起不来、来源缺失、同步异常与导出诊断信息的排查办法。",
+      zh: "应用打不开、后台起不来、来源缺失、整理未更新、录音未转写与导出诊断信息的排查办法。",
     },
   },
   {
     slug: "server-deployment",
+    group: "advanced",
     navTitle: { en: "Server deployment", zh: "服务端部署" },
     summary: {
       en: "Run the encrypted background service on an always-on Linux server or Windows PC with Docker.",
@@ -179,6 +299,7 @@ export const DOCS: readonly DocMeta[] = [
   },
   {
     slug: "installation",
+    group: "advanced",
     navTitle: { en: "Installation & releases", zh: "安装与发布" },
     summary: {
       en: "Inside the Mac app bundle, background runtime layout, signing, automatic updates, and release builds.",
@@ -187,6 +308,7 @@ export const DOCS: readonly DocMeta[] = [
   },
   {
     slug: "plugins",
+    group: "advanced",
     navTitle: { en: "Source plugins", zh: "数据源插件说明" },
     summary: {
       en: "Manifest format, runtime contract, permissions preview, and packaging specification for custom sources.",
@@ -669,6 +791,9 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
     ["theme-toggle", 1],
     ["top", 1],
     ["doc-page-title", 1],
+    ["doc-search-input", 1],
+    ["doc-search-results", 1],
+    ["docs-index-heading", 1],
   ]);
   const toc: TocItem[] = [];
   const anchorAria = locale === "zh" ? "此节链接" : "Link to this section";
@@ -714,6 +839,237 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
   return { title: title || "Tacit", html, toc };
 }
 
+function stripHtmlToPlainText(html: string): string {
+  const withoutChrome = html
+    .replace(/<div class="doc-code-bar">[\s\S]*?<\/div>/g, " ")
+    .replace(/<span class="visually-hidden"[^>]*>[\s\S]*?<\/span>/g, " ")
+    .replace(/<a class="doc-heading-anchor"[^>]*>[\s\S]*?<\/a>/g, " ")
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(withoutChrome).replace(/\s+/g, " ").trim();
+}
+
+export function extractSearchEntries(rendered: RenderedDoc, meta: DocMeta, locale: Locale): SearchIndexEntry[] {
+  const group = DOC_GROUPS.find((g) => g.id === meta.group)!;
+  const groupTitle = group.title[locale];
+  const docTitle = meta.navTitle[locale];
+  const entries: SearchIndexEntry[] = [];
+
+  const headingRe = /<h([23])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g;
+  const matches = [...rendered.html.matchAll(headingRe)];
+
+  const introHtml = matches.length > 0 ? rendered.html.slice(0, matches[0]!.index) : rendered.html;
+  const introText = stripHtmlToPlainText(introHtml);
+  const summaryText = meta.summary[locale];
+  const combinedIntro = introText
+    ? (introText.includes(summaryText) ? introText : `${summaryText} ${introText}`).slice(0, 600)
+    : summaryText;
+
+  entries.push({
+    slug: meta.slug,
+    docTitle,
+    groupTitle,
+    heading: rendered.title,
+    anchor: "",
+    text: combinedIntro,
+  });
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const match = matches[i]!;
+    const id = decodeHtmlEntities(match[2]!);
+    const headingText = stripHtmlToPlainText(match[3]!);
+    const bodyStart = (match.index ?? 0) + match[0].length;
+    const bodyEnd = i + 1 < matches.length ? (matches[i + 1]!.index ?? rendered.html.length) : rendered.html.length;
+    const bodyText = stripHtmlToPlainText(rendered.html.slice(bodyStart, bodyEnd)).slice(0, 800);
+
+    if (!headingText && !bodyText) continue;
+    entries.push({
+      slug: meta.slug,
+      docTitle,
+      groupTitle,
+      heading: headingText || docTitle,
+      anchor: id,
+      text: bodyText,
+    });
+  }
+
+  return entries;
+}
+
+function rewriteMarkdownLinksInLine(line: string, sourceRepoRelPath: string, locale: Locale): string {
+  return line.replace(
+    /(`+)[\s\S]*?\1|(!?\[(?:`[^`]*`|[^\]])*\]\()([^)\s]+)([^)]*\))/g,
+    (
+      full,
+      codeTicks: string | undefined,
+      prefix: string | undefined,
+      rawHref: string | undefined,
+      suffix: string | undefined,
+    ) => {
+      if (codeTicks || !prefix || !rawHref || suffix === undefined) return full;
+      if (prefix.startsWith("!")) return full;
+      const trimmed = rawHref.startsWith("<") && rawHref.endsWith(">") ? rawHref.slice(1, -1) : rawHref;
+      if (!trimmed || /^(?:https?:|mailto:|tel:|#)/i.test(trimmed)) return full;
+      const rewritten = rewriteDocHref(trimmed, sourceRepoRelPath);
+      const docRelMatch = /^\.\.\/([a-z0-9-]+)\/(#.*)?$/i.exec(rewritten);
+      const absoluteHref = docRelMatch
+        ? `${SITE_ORIGIN}/${locale}/docs/${docRelMatch[1]!}.md${docRelMatch[2] ?? ""}`
+        : rewritten;
+      return `${prefix}${absoluteHref}${suffix}`;
+    },
+  );
+}
+
+/**
+ * 为 LLM 和纯 Markdown 端点清洗文档：移除 GitHub 头部注释与语言切换行，并将代码块外的相对链接重写为绝对 URL。
+ */
+export function prepareDocMarkdownForLlm(markdown: string, sourceRepoRelPath: string, locale: Locale): string {
+  const cleaned = stripDocPreamble(markdown).trimEnd();
+  const lines = cleaned.split("\n");
+  const out: string[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    if (fenceChar) {
+      out.push(line);
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (openMatch) {
+      fenceChar = openMatch[1]![0]!;
+      fenceLen = openMatch[1]!.length;
+      out.push(line);
+      continue;
+    }
+
+    out.push(rewriteMarkdownLinksInLine(line, sourceRepoRelPath, locale));
+  }
+
+  return `${out.join("\n")}\n`;
+}
+
+export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string {
+  const isZh = locale === "zh";
+  const lines: string[] = isZh
+    ? [
+        "# Tacit",
+        "",
+        "> 本地优先的每日时间线与 AI 工具上下文层。Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并通过 MCP 让任意 AI 工具按需查询上下文。",
+        "",
+        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、arm64 Android（Android 9 及以上）、Docker 独立部署后台服务（linux/amd64、linux/arm64）。Windows 客户端计划支持，Intel Mac 暂不支持，iOS 仍在调研中。`,
+        `当前版本：Mac v${versions.mac.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
+        "MCP 工具：`project`、`now`、`search`、`timeline`、`get`、`history_append`。",
+        `完整单文件中文文档：${SITE_ORIGIN}/zh/llms-full.txt · 英文版索引：${SITE_ORIGIN}/llms.txt`,
+      ]
+    : [
+        "# Tacit",
+        "",
+        "> Local-first daily timeline and MCP context layer for AI tools. Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
+        "",
+        "Platforms: Apple silicon Mac (macOS 14+), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). A Windows client is planned; Intel Macs are unsupported; iOS is under exploration.",
+        `Current releases: Mac v${versions.mac.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
+        "MCP tools: `project`, `now`, `search`, `timeline`, `get`, `history_append`.",
+        `Full single-file documentation: ${SITE_ORIGIN}/llms-full.txt · Chinese index: ${SITE_ORIGIN}/zh/llms.txt`,
+      ];
+
+  for (const group of DOC_GROUPS) {
+    lines.push("", `## ${group.title[locale]}`, "");
+    for (const doc of DOCS.filter((item) => item.group === group.id)) {
+      lines.push(`- [${doc.navTitle[locale]}](${SITE_ORIGIN}/${locale}/docs/${doc.slug}.md): ${doc.summary[locale]}`);
+    }
+  }
+
+  lines.push("", "## Optional", "");
+  if (isZh) {
+    lines.push(
+      `- [完整中文文档（单文件）](${SITE_ORIGIN}/zh/llms-full.txt): 将全部 ${DOCS.length} 篇中文指南合并为单个 Markdown 文件，适合一次拉取完整上下文。`,
+      `- [英文 llms.txt](${SITE_ORIGIN}/llms.txt): 英文主文档索引。`,
+      `- [完整英文文档（单文件）](${SITE_ORIGIN}/llms-full.txt): 全部 ${DOCS.length} 篇英文指南合并版。`,
+      `- [中文官网首页](${SITE_ORIGIN}/zh/): 产品介绍与交互示例。`,
+      `- [下载页](${SITE_ORIGIN}/zh/download/): Mac DMG、Android APK 与 Docker 安装说明。`,
+      `- [网页版文档中心](${SITE_ORIGIN}/zh/docs/): 带站内搜索的 HTML 文档站。`,
+      `- [GitHub 仓库](https://github.com/JinSooo/tacit): 源代码、Issue 与 MIT 许可证。`,
+      `- [发布记录](https://github.com/JinSooo/tacit/releases): 历史版本与安装包。`,
+    );
+  } else {
+    lines.push(
+      `- [Full English documentation (single file)](${SITE_ORIGIN}/llms-full.txt): All ${DOCS.length} guides concatenated in clean Markdown for single-fetch LLM context.`,
+      `- [Chinese llms.txt](${SITE_ORIGIN}/zh/llms.txt): Chinese documentation index for LLMs.`,
+      `- [Full Chinese documentation (single file)](${SITE_ORIGIN}/zh/llms-full.txt): All ${DOCS.length} Chinese guides concatenated in clean Markdown.`,
+      `- [Homepage](${SITE_ORIGIN}/en/): Product overview and interactive examples.`,
+      `- [Download page](${SITE_ORIGIN}/en/download/): Direct Mac DMG, Android APK, and Docker setup instructions.`,
+      `- [Web documentation](${SITE_ORIGIN}/en/docs/): HTML documentation site with client-side search.`,
+      `- [GitHub repository](https://github.com/JinSooo/tacit): Source code, issue tracker, and MIT license.`,
+      `- [Releases](https://github.com/JinSooo/tacit/releases): Version history and release artifacts.`,
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderLlmsFullTxt(
+  locale: Locale,
+  versions: ReleaseVersions,
+  docs: ReadonlyArray<{ meta: DocMeta; markdown: string }>,
+): string {
+  const isZh = locale === "zh";
+  const llmsIndexUrl = isZh ? `${SITE_ORIGIN}/zh/llms.txt` : `${SITE_ORIGIN}/llms.txt`;
+  const header = isZh
+    ? [
+        "# Tacit 完整产品文档",
+        "",
+        "> 本地优先的每日时间线与 AI 工具上下文层。本文件合并了 Tacit 官网全部中文产品文档，供 AI 助手一次性读取完整上下文。",
+        "",
+        `- 官网：${SITE_ORIGIN}/zh/`,
+        `- 文档索引：${llmsIndexUrl}`,
+        `- 英文完整文档：${SITE_ORIGIN}/llms-full.txt`,
+        `- 当前版本：Mac v${versions.mac.version} · Android v${versions.android.version} · Docker 后台服务 v${versions.hub.version}`,
+        `- 仓库：https://github.com/JinSooo/tacit`,
+      ]
+    : [
+        "# Tacit Full Documentation",
+        "",
+        "> Local-first daily timeline and MCP context layer for AI tools. This file concatenates all English Tacit product guides for single-fetch LLM consumption.",
+        "",
+        `- Website: ${SITE_ORIGIN}/en/`,
+        `- Index: ${llmsIndexUrl}`,
+        `- Chinese full documentation: ${SITE_ORIGIN}/zh/llms-full.txt`,
+        `- Current releases: Mac v${versions.mac.version} · Android v${versions.android.version} · Docker service v${versions.hub.version}`,
+        `- Repository: https://github.com/JinSooo/tacit`,
+      ];
+
+  const sections = docs.map(({ meta, markdown }) => {
+    const htmlUrl = `${SITE_ORIGIN}/${locale}/docs/${meta.slug}/`;
+    const mdUrl = `${SITE_ORIGIN}/${locale}/docs/${meta.slug}.md`;
+    return [
+      `Source: ${htmlUrl}`,
+      `Markdown: ${mdUrl}`,
+      "",
+      markdown.trim(),
+    ].join("\n");
+  });
+
+  return `${header.join("\n")}\n\n---\n\n${sections.join("\n\n---\n\n")}\n`;
+}
+
+export function renderRobotsTxt(): string {
+  return [
+    "User-agent: *",
+    "Allow: /",
+    "",
+    "# LLM-friendly documentation",
+    `# ${SITE_ORIGIN}/llms.txt`,
+    `# ${SITE_ORIGIN}/zh/llms.txt`,
+    "",
+  ].join("\n");
+}
+
 function renderRootRedirectPage(): string {
   return `<!doctype html>
 <html lang="en">
@@ -729,6 +1085,7 @@ function renderRootRedirectPage(): string {
   <link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/en/">
   <link rel="alternate" hreflang="zh-CN" href="${SITE_ORIGIN}/zh/">
   <link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/en/">
+  <link rel="alternate" type="text/plain" title="llms.txt" href="${SITE_ORIGIN}/llms.txt">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -809,7 +1166,10 @@ function renderDocsShell(options: {
   const homeHref = isArticle ? "../../" : "../";
   const downloadHref = isArticle ? "../../download/" : "../download/";
   const docsIndexHref = isArticle ? "../" : "./";
+  const llmsHref = isArticle ? "../../llms.txt" : "../llms.txt";
   const altLangHref = isArticle ? `../../../${otherLocale}/${routePath}` : `../../${otherLocale}/${routePath}`;
+  const searchIndexHref = isArticle ? "../search-index.json" : "search-index.json";
+  const docBaseHref = isArticle ? "../" : "";
 
   const docHref = (slug: DocSlug) => (isArticle ? `../${slug}/` : `${slug}/`);
 
@@ -830,6 +1190,12 @@ function renderDocsShell(options: {
         sidebarTitle: "文档目录",
         overview: "文档概览",
         tocTitle: "本页目录",
+        searchLabel: "搜索文档",
+        searchPlaceholder: "搜索文档…",
+        searchEmpty: "没有找到相关内容",
+        searchLoading: "正在加载索引…",
+        searchError: "无法加载搜索索引",
+        searchHint: "按 / 聚焦搜索",
         footerTagline: "把每天的对话与活动整理成时间线，让任意 AI 接上你的上下文。",
         footerAria: "页脚链接",
         releases: "版本记录",
@@ -851,19 +1217,38 @@ function renderDocsShell(options: {
         sidebarTitle: "Documentation",
         overview: "Overview",
         tocTitle: "On this page",
+        searchLabel: "Search documentation",
+        searchPlaceholder: "Search docs…",
+        searchEmpty: "No matching results",
+        searchLoading: "Loading index…",
+        searchError: "Unable to load search index",
+        searchHint: "Press / to search",
         footerTagline: "A timeline for your day. Context for your AI tools.",
         footerAria: "Footer links",
         releases: "Releases",
         license: "License",
       };
 
-  const sidebarItems = [
-    `<li><a class="doc-nav-link" href="${docsIndexHref}"${activeSlug === "index" ? ' aria-current="page"' : ""}>${navLabels.overview}</a></li>`,
-    ...DOCS.map(
-      (doc) =>
-        `<li><a class="doc-nav-link" href="${docHref(doc.slug)}"${activeSlug === doc.slug ? ' aria-current="page"' : ""}>${escapeHtml(doc.navTitle[locale])}</a></li>`,
-    ),
-  ].join("\n              ");
+  const renderGroupedNav = () => {
+    const overviewLink = `<div class="doc-nav-overview"><a class="doc-nav-link" href="${docsIndexHref}"${activeSlug === "index" ? ' aria-current="page"' : ""}>${navLabels.overview}</a></div>`;
+    const groups = DOC_GROUPS.map((group) => {
+      const items = DOCS.filter((doc) => doc.group === group.id)
+        .map(
+          (doc) =>
+            `<li><a class="doc-nav-link" href="${docHref(doc.slug)}"${activeSlug === doc.slug ? ' aria-current="page"' : ""}>${escapeHtml(doc.navTitle[locale])}</a></li>`,
+        )
+        .join("\n                ");
+      return `<div class="doc-nav-group">
+              <p class="doc-nav-group-title">${escapeHtml(group.title[locale])}</p>
+              <ul class="doc-nav-list">
+                ${items}
+              </ul>
+            </div>`;
+    }).join("\n            ");
+    return `${overviewLink}\n            ${groups}`;
+  };
+
+  const groupedNavHtml = renderGroupedNav();
 
   const tocHtml =
     isArticle && toc.length > 0
@@ -883,6 +1268,10 @@ function renderDocsShell(options: {
   const canonicalUrl = `${SITE_ORIGIN}/${locale}/${routePath}`;
   const enUrl = `${SITE_ORIGIN}/en/${routePath}`;
   const zhUrl = `${SITE_ORIGIN}/zh/${routePath}`;
+  const llmsAlternateUrl = isZh ? `${SITE_ORIGIN}/zh/llms.txt` : `${SITE_ORIGIN}/llms.txt`;
+  const markdownAlternateLink = isArticle
+    ? `\n  <link rel="alternate" type="text/markdown" href="${SITE_ORIGIN}/${locale}/docs/${activeSlug}.md">`
+    : "";
 
   return `<!doctype html>
 <html lang="${htmlLang}">
@@ -903,6 +1292,7 @@ function renderDocsShell(options: {
   <link rel="alternate" hreflang="en" href="${enUrl}">
   <link rel="alternate" hreflang="zh-CN" href="${zhUrl}">
   <link rel="alternate" hreflang="x-default" href="${enUrl}">
+  <link rel="alternate" type="text/plain" title="llms.txt" href="${llmsAlternateUrl}">${markdownAlternateLink}
   <meta property="og:image" content="${ogImage}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="${ogImage}">
@@ -939,19 +1329,36 @@ function renderDocsShell(options: {
 
   <main id="top" class="docs-page">
     <div class="wrap">
-      <details class="doc-mobile-nav">
-        <summary>${escapeHtml(navLabels.sidebarTitle)} · ${escapeHtml(mobileCurrentLabel)}</summary>
-        <ul class="doc-mobile-nav-list">
-          ${sidebarItems}
-        </ul>
-      </details>
-
       <div class="docs-shell${isArticle ? " docs-shell-article" : ""}">
-        <aside class="doc-sidebar" aria-label="${navLabels.sidebarTitle}">
-          <p class="doc-sidebar-title">${navLabels.sidebarTitle}</p>
-          <ul class="doc-nav-list">
-            ${sidebarItems}
-          </ul>
+        <aside class="doc-rail" aria-label="${navLabels.sidebarTitle}">
+          <div class="doc-search" data-doc-search data-index-url="${searchIndexHref}" data-doc-base="${docBaseHref}"
+            data-empty-label="${escapeHtml(navLabels.searchEmpty)}"
+            data-loading-label="${escapeHtml(navLabels.searchLoading)}"
+            data-error-label="${escapeHtml(navLabels.searchError)}" hidden>
+            <label class="visually-hidden" for="doc-search-input">${escapeHtml(navLabels.searchLabel)}</label>
+            <div class="doc-search-field">
+              <svg class="doc-search-icon" aria-hidden="true"><use href="assets/sources.svg#search"/></svg>
+              <input id="doc-search-input" class="doc-search-input" type="search"
+                placeholder="${escapeHtml(navLabels.searchPlaceholder)}"
+                aria-label="${escapeHtml(navLabels.searchLabel)}"
+                aria-controls="doc-search-results"
+                aria-expanded="false"
+                autocomplete="off" spellcheck="false" title="${escapeHtml(navLabels.searchHint)}">
+              <kbd class="doc-search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <div class="doc-search-results" id="doc-search-results" role="listbox" aria-label="${escapeHtml(navLabels.searchLabel)}" hidden></div>
+          </div>
+
+          <details class="doc-mobile-nav">
+            <summary>${escapeHtml(navLabels.sidebarTitle)} · ${escapeHtml(mobileCurrentLabel)}</summary>
+            <div class="doc-mobile-nav-body">
+              ${groupedNavHtml}
+            </div>
+          </details>
+
+          <nav class="doc-sidebar" aria-label="${navLabels.sidebarTitle}">
+            ${groupedNavHtml}
+          </nav>
         </aside>
 
         ${contentHtml}
@@ -967,6 +1374,7 @@ function renderDocsShell(options: {
       <nav class="footer-links" aria-label="${navLabels.footerAria}">
         <a href="${downloadHref}">${navLabels.download}</a>
         <a href="${docsIndexHref}">${navLabels.docs}</a>
+        <a href="${llmsHref}">llms.txt</a>
         <a href="https://github.com/JinSooo/tacit">GitHub</a>
         <a href="https://github.com/JinSooo/tacit/releases">${navLabels.releases}</a>
         <a href="https://github.com/JinSooo/tacit/blob/main/LICENSE">${navLabels.license}</a>
@@ -984,29 +1392,45 @@ function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
   const pageTitle = isZh ? "文档" : "Documentation";
   const description = isZh
-    ? "Tacit 使用指南：快速上手、常见问题排查、Docker 服务端部署、安装与发布以及数据源插件说明。"
-    : "Tacit documentation: getting started, troubleshooting, Docker server deployment, installation & releases, and source plugins.";
+    ? "Tacit 使用文档：快速上手、时间线与项目、数据源与录音、AI 工具与模型、Android 同步、隐私安全、产品常见问题与部署排障。"
+    : "Tacit documentation: getting started, timeline & projects, sources & recording, AI tools & models, Android sync, privacy, product FAQ, troubleshooting, and server deployment.";
   const lead = isZh
-    ? "从 5 分钟试用说明开始，或查阅常见问题排查、Docker 独立部署和插件规格。"
-    : "Start with the 5-minute guide, or read troubleshooting, Docker deployment and plugin specifications.";
+    ? "了解 Tacit 的工作方式、常见产品疑问、多设备同步与隐私边界，或直接搜索你想找的主题。"
+    : "Learn how Tacit works, find answers to common product questions, set up AI tools and sync, or search across every guide.";
 
-  const cards = DOCS.map(
-    (doc) => `<a class="doc-index-card" href="${doc.slug}/">
-            <h2>${escapeHtml(doc.navTitle[locale])}</h2>
-            <p>${escapeHtml(doc.summary[locale])}</p>
-          </a>`,
-  ).join("\n          ");
+  const groupsHtml = DOC_GROUPS.map((group) => {
+    const cards = DOCS.filter((doc) => doc.group === group.id)
+      .map(
+        (doc) => `<a class="doc-index-card" href="${doc.slug}/">
+              <h3>${escapeHtml(doc.navTitle[locale])}</h3>
+              <p>${escapeHtml(doc.summary[locale])}</p>
+            </a>`,
+      )
+      .join("\n            ");
+    return `<section class="doc-index-group" aria-labelledby="doc-group-${group.id}">
+            <div class="doc-index-group-head">
+              <h2 id="doc-group-${group.id}">${escapeHtml(group.title[locale])}</h2>
+              <p class="caption">${escapeHtml(group.description[locale])}</p>
+            </div>
+            <div class="doc-index-grid">
+              ${cards}
+            </div>
+          </section>`;
+  }).join("\n          ");
 
   const contentHtml = `<section class="doc-index" aria-labelledby="docs-index-heading">
           <header class="doc-index-head">
             <h1 class="heading" id="docs-index-heading">${escapeHtml(pageTitle)}</h1>
             <p class="lead">${escapeHtml(lead)}</p>
           </header>
-          <div class="doc-index-grid">
-            ${cards}
+          <div class="doc-index-groups">
+            ${groupsHtml}
           </div>
           <div class="doc-index-foot caption">
+            <a class="link" href="faq/">${isZh ? "产品常见问题" : "Product FAQ"}</a>
             <a class="link" href="../download/">${isZh ? "前往下载页" : "Go to downloads"}</a>
+            <a class="link" href="../llms.txt">llms.txt</a>
+            <a class="link" href="../llms-full.txt">llms-full.txt</a>
             <a class="link" href="https://github.com/JinSooo/tacit/issues">${isZh ? "在 GitHub 提交反馈" : "Report an issue on GitHub"}</a>
           </div>
         </section>`;
@@ -1022,12 +1446,17 @@ function renderDocsIndexPage(locale: Locale): string {
   });
 }
 
-function renderDocArticlePage(locale: Locale, docIndex: number): string {
+function renderDocArticlePage(
+  locale: Locale,
+  docIndex: number,
+): { html: string; searchEntries: SearchIndexEntry[]; llmMarkdown: string } {
   const meta = DOCS[docIndex]!;
   const isZh = locale === "zh";
   const sourceRel = resolveDocSource(repoRoot, locale, meta.slug);
   const rawMarkdown = readFileSync(join(repoRoot, sourceRel), "utf8");
   const rendered = renderDocMarkdown(rawMarkdown, sourceRel, locale);
+  const searchEntries = extractSearchEntries(rendered, meta, locale);
+  const llmMarkdown = prepareDocMarkdownForLlm(rawMarkdown, sourceRel, locale);
 
   const prev = docIndex > 0 ? DOCS[docIndex - 1]! : null;
   const next = docIndex < DOCS.length - 1 ? DOCS[docIndex + 1]! : null;
@@ -1051,6 +1480,10 @@ function renderDocArticlePage(locale: Locale, docIndex: number): string {
   const contentHtml = `<article class="doc-article" aria-labelledby="doc-page-title">
           <header class="doc-article-header">
             <h1 id="doc-page-title">${escapeHtml(rendered.title)}</h1>
+            <div class="doc-article-meta">
+              <a class="doc-meta-link" href="../${meta.slug}.md">${isZh ? "查看 Markdown" : "View Markdown"}</a>
+              <a class="doc-meta-link" href="../../llms.txt">llms.txt</a>
+            </div>
           </header>
           <div class="doc-prose">
             ${rendered.html}
@@ -1058,16 +1491,20 @@ function renderDocArticlePage(locale: Locale, docIndex: number): string {
           ${pagerHtml}
         </article>`;
 
-  return renderDocsShell({
-    locale,
-    pageTitle: rendered.title,
-    description: meta.summary[locale],
-    routePath: `docs/${meta.slug}/`,
-    activeSlug: meta.slug,
-    contentHtml,
-    toc: rendered.toc,
-    mobileCurrentLabel: meta.navTitle[locale],
-  });
+  return {
+    html: renderDocsShell({
+      locale,
+      pageTitle: rendered.title,
+      description: meta.summary[locale],
+      routePath: `docs/${meta.slug}/`,
+      activeSlug: meta.slug,
+      contentHtml,
+      toc: rendered.toc,
+      mobileCurrentLabel: meta.navTitle[locale],
+    }),
+    searchEntries,
+    llmMarkdown,
+  };
 }
 
 interface PageAudit {
@@ -1181,6 +1618,9 @@ export function build(): BuildResult {
   assertParity("首页区块文件", zhSectionFiles, enSectionFiles);
 
   const builtPages = new Map<string, string>();
+  const generatedFiles = new Map<string, string>();
+  const searchIndexes: Record<Locale, SearchIndexEntry[]> = { en: [], zh: [] };
+  const llmDocs: Record<Locale, Array<{ meta: DocMeta; markdown: string }>> = { en: [], zh: [] };
   builtPages.set("index.html", renderRootRedirectPage());
 
   const homeAudits: Record<Locale, PageAudit> = {} as Record<Locale, PageAudit>;
@@ -1203,13 +1643,27 @@ export function build(): BuildResult {
     const docsIndexHtml = inline(renderDocsIndexPage(locale), "../../");
     builtPages.set(`${locale}/docs/index.html`, docsIndexHtml);
 
-    // 4. Docs article pages: /en/docs/<slug>/ & /zh/docs/<slug>/
+    // 4. Docs article pages: /en/docs/<slug>/ & /zh/docs/<slug>/ + clean .md endpoints
     for (let i = 0; i < DOCS.length; i += 1) {
-      const slug = DOCS[i]!.slug;
-      const articleHtml = inline(renderDocArticlePage(locale, i), "../../../");
-      builtPages.set(`${locale}/docs/${slug}/index.html`, articleHtml);
+      const meta = DOCS[i]!;
+      const article = renderDocArticlePage(locale, i);
+      const articleHtml = inline(article.html, "../../../");
+      builtPages.set(`${locale}/docs/${meta.slug}/index.html`, articleHtml);
+      generatedFiles.set(`${locale}/docs/${meta.slug}.md`, article.llmMarkdown);
+      searchIndexes[locale].push(...article.searchEntries);
+      llmDocs[locale].push({ meta, markdown: article.llmMarkdown });
     }
+
+    generatedFiles.set(`${locale}/docs/search-index.json`, JSON.stringify(searchIndexes[locale]));
+    generatedFiles.set(`${locale}/llms.txt`, renderLlmsTxt(locale, versions));
+    generatedFiles.set(`${locale}/llms-full.txt`, renderLlmsFullTxt(locale, versions, llmDocs[locale]));
   }
+
+  // 根路径 llms.txt / llms-full.txt 默认提供英文版（与 / -> /en/ 一致），robots.txt 放行抓取并标注 llms 入口
+  generatedFiles.set("llms.txt", generatedFiles.get("en/llms.txt")!);
+  generatedFiles.set("llms-full.txt", generatedFiles.get("en/llms-full.txt")!);
+  generatedFiles.set("robots.txt", renderRobotsTxt());
+  generatedFiles.set("appcast.xml", renderAppcast(appcast, versions));
 
   // 校验中英文路由集合完全一致
   const enRoutes = [...builtPages.keys()].filter((p) => p.startsWith("en/")).map((p) => p.slice(3)).sort();
@@ -1282,7 +1736,7 @@ export function build(): BuildResult {
           joined = `${joined}/index.html`;
         }
 
-        if (!builtPages.has(joined) && !assetFiles.has(joined) && joined !== "latest.json") {
+        if (!builtPages.has(joined) && !generatedFiles.has(joined) && !assetFiles.has(joined) && joined !== "latest.json") {
           throw new Error(`${pagePath} 存在无效站内链接：${value}（解析为 ${joined}）`);
         }
         targetPage = joined;
@@ -1301,6 +1755,37 @@ export function build(): BuildResult {
     }
   }
 
+  // 校验文档搜索索引中的每个路由与锚点均真实存在
+  for (const locale of ["en", "zh"] as const) {
+    if (searchIndexes[locale].length === 0) {
+      throw new Error(`${locale}/docs/search-index.json 为空`);
+    }
+    for (const entry of searchIndexes[locale]) {
+      const targetPage = `${locale}/docs/${entry.slug}/index.html`;
+      const targetAudit = allAudits.get(targetPage);
+      if (!targetAudit) {
+        throw new Error(`搜索索引指向不存在的页面：${targetPage}`);
+      }
+      if (entry.anchor && !targetAudit.ids.has(entry.anchor)) {
+        throw new Error(`搜索索引指向无效锚点：${targetPage}#${entry.anchor}`);
+      }
+    }
+  }
+
+  // 校验 llms.txt 中引用的所有本站 URL 均指向真实产物
+  const siteOriginPrefix = `${SITE_ORIGIN}/`;
+  for (const llmsFile of ["llms.txt", "en/llms.txt", "zh/llms.txt"] as const) {
+    const content = generatedFiles.get(llmsFile) ?? "";
+    const urlRe = new RegExp(`${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/([^\\s)\\]]+)`, "g");
+    for (const match of content.matchAll(urlRe)) {
+      const rawRel = match[1]!.split("#")[0]!;
+      const resolved = rawRel.endsWith("/") ? `${rawRel}index.html` : rawRel;
+      if (!builtPages.has(resolved) && !generatedFiles.has(resolved) && !assetFiles.has(resolved) && resolved !== "latest.json") {
+        throw new Error(`${llmsFile} 引用了不存在的本站路径：${siteOriginPrefix}${rawRel}`);
+      }
+    }
+  }
+
   // 写出产物
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
@@ -1309,12 +1794,16 @@ export function build(): BuildResult {
   cpSync(join(src, "latest.json"), join(dist, "latest.json"));
   // Windows 应用内更新读它（Tauri 更新器），首个 Windows 版本发布前还没有。
   if (existsSync(join(src, "windows-update.json"))) cpSync(join(src, "windows-update.json"), join(dist, "windows-update.json"));
-  writeFileSync(join(dist, "appcast.xml"), renderAppcast(appcast, versions));
 
   for (const [pagePath, html] of builtPages) {
     const outPath = join(dist, pagePath);
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, html);
+  }
+  for (const [filePath, content] of generatedFiles) {
+    const outPath = join(dist, filePath);
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, content);
   }
 
   const result: BuildResult = {
@@ -1369,6 +1858,15 @@ export function resolveServeTarget(pathname: string, search: string, distDir: st
   return { kind: "not-found" };
 }
 
+export function contentTypeForPath(relPath: string): string | null {
+  if (relPath.endsWith(".html")) return "text/html; charset=utf-8";
+  if (relPath.endsWith(".md")) return "text/markdown; charset=utf-8";
+  if (relPath.endsWith(".txt")) return "text/plain; charset=utf-8";
+  if (relPath.endsWith(".json")) return "application/json; charset=utf-8";
+  if (relPath.endsWith(".xml")) return "application/xml; charset=utf-8";
+  return null;
+}
+
 if (import.meta.main) {
   build();
   console.log(`已构建 ${dist}`);
@@ -1381,7 +1879,13 @@ if (import.meta.main) {
       fetch(req) {
         const url = new URL(req.url);
         let resolution = resolveServeTarget(url.pathname, url.search, dist);
-        if (resolution.kind === "file" && resolution.isHtml) {
+        if (
+          resolution.kind === "file" &&
+          (resolution.isHtml ||
+            resolution.relPath.endsWith(".txt") ||
+            resolution.relPath.endsWith(".md") ||
+            resolution.relPath.endsWith("search-index.json"))
+        ) {
           build();
           resolution = resolveServeTarget(url.pathname, url.search, dist);
         } else if (resolution.kind === "redirect") {
@@ -1393,7 +1897,9 @@ if (import.meta.main) {
         }
 
         const file = Bun.file(join(dist, resolution.relPath));
-        return file.size ? new Response(file) : new Response("Not Found", { status: 404 });
+        if (!file.size) return new Response("Not Found", { status: 404 });
+        const contentType = contentTypeForPath(resolution.relPath);
+        return contentType ? new Response(file, { headers: { "content-type": contentType } }) : new Response(file);
       },
     });
     console.log(`预览 http://127.0.0.1:${port}`);

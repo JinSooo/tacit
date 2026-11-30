@@ -35,6 +35,8 @@ struct DeviceSettingsSection: View {
     let qr: CGImage?
   }
 
+  var relaySettings: RelaySettings? = nil
+
   @Environment(ViewerStore.self) private var store
   @State private var settings: DeviceSettings?
   @State private var needsUpdate = false
@@ -49,20 +51,23 @@ struct DeviceSettingsSection: View {
   @State private var demotion: Demotion?
   private struct Demotion { let device: DeviceSettings.Device; let role: DeviceSettings.Role }
   @State private var step = DeviceInvitationChoices.Step.type
-  @State private var expandedDevice: String?
+
+  private var relayEnabled: Bool? { relaySettings.map { $0.mode == .custom } }
+  private func relayPending(for deviceId: String) -> Int {
+    guard relaySettings?.mode == .custom else { return 0 }
+    return relaySettings?.devices.first { $0.device == deviceId }?.pending ?? 0
+  }
 
   var body: some View {
     let activeSession = session
-    Section(L10n.Settings.devices) {
+    Section {
       if needsUpdate {
         SettingsMessage(text: L10n.Settings.updateBackendForDevices, warning: false)
       } else {
         if let settings {
           ForEach(settings.displayedDevices) { device in
             DeviceSettingsRow(device: device, isCurrent: device.id == settings.currentDeviceId,
-                              expanded: expandedDevice == device.id) {
-              expandedDevice = expandedDevice == device.id ? nil : device.id
-            } changeRole: { role in
+                              relayPending: relayPending(for: device.id)) { role in
               // 远程不能升回管理：取消管理权限前先确认，其他改动直接生效。
               if device.role == .admin && role != .admin { demotion = Demotion(device: device, role: role) }
               else { changeRole(device, role) }
@@ -84,13 +89,22 @@ struct DeviceSettingsSection: View {
           Text(L10n.Settings.loadingDevices).foregroundStyle(Palette.muted)
         }
       }
+    } header: {
+      Text(L10n.Settings.devices)
+    } footer: {
+      Note(L10n.Settings.devicesNote)
     }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {
-      settings = nil; error = nil; needsUpdate = false; expandedDevice = nil; deviceToRemove = nil; demotion = nil
+      settings = nil; error = nil; needsUpdate = false; deviceToRemove = nil; demotion = nil
       copied = false; step = .type
       closeSheet()
       await reload()
+      while !Task.isCancelled {
+        await WindowVisibility.pause(.seconds(5))
+        guard !Task.isCancelled, !busy, !sheetOpen else { continue }
+        await loadSettings(preserveExistingOnFailure: true)
+      }
     }
     // 用 presenting：点按钮时 isPresented 先置 false 清掉 demotion，按钮里再读 @State 就是 nil。
     .alert(demotion.map { L10n.Settings.removeAdminQuestion($0.device.name) } ?? "", isPresented: Binding(
@@ -119,7 +133,7 @@ struct DeviceSettingsSection: View {
           .task(id: activeSession.id) { await waitForDevice(activeSession) }
           .interactiveDismissDisabled()
       } else {
-        DeviceInvitationChoices(step: step, busy: busy, error: sheetError) {
+        DeviceInvitationChoices(step: step, busy: busy, error: sheetError, relayEnabled: relayEnabled) {
           // Mac 上还没有能接收“查看”邀请的入口，另一台 Mac 只发管理邀请；配好后可在列表里改为查看。
           step = .confirmAdmin
           sheetError = nil
@@ -156,19 +170,26 @@ struct DeviceSettingsSection: View {
                   .accessibilityHidden(true)
                   .frame(maxWidth: .infinity)
                 Text(L10n.Settings.scanQRCode)
+                  .fixedSize(horizontal: false, vertical: true)
               } else {
                 Text(L10n.Settings.qrCodeUnavailable)
               }
-              Text(DeviceInvitationChoices.countdown(remaining))
-                .monospacedDigit()
-                .foregroundStyle(Palette.muted)
-              Text(verbatim: session.invitation.uri)
-                .font(.system(size: TextSize.caption))
-                .foregroundStyle(Palette.muted)
-                .lineLimit(2)
-                .accessibilityLabel(L10n.Settings.inviteLink)
-              Button(copied ? L10n.Settings.copied : L10n.Settings.copyInviteLink) { copyInvitation(session) }
-                .disabled(busy)
+              if let relayEnabled {
+                Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteLanOnlyNote)
+                  .font(.system(size: TextSize.caption))
+                  .foregroundStyle(Palette.muted)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              HStack {
+                Button(copied ? L10n.Settings.copied : L10n.Settings.copyInviteLink) { copyInvitation(session) }
+                  .disabled(busy)
+                  .accessibilityHint(L10n.Settings.inviteLink)
+                Spacer()
+                Text(DeviceInvitationChoices.countdown(remaining))
+                  .font(.system(size: TextSize.caption))
+                  .monospacedDigit()
+                  .foregroundStyle(Palette.muted)
+              }
             } else {
               Text(L10n.Settings.inviteExpired)
               Button(L10n.Settings.generateAgain) { Task { await createInvitation(session.role, platform: session.platform) } }
@@ -197,7 +218,7 @@ struct DeviceSettingsSection: View {
     await loadSettings()
   }
 
-  private func loadSettings() async {
+  private func loadSettings(preserveExistingOnFailure: Bool = false) async {
     guard store.canManageBackend, !Task.isCancelled else { return }
     do {
       let result = try await store.api.deviceSettings()
@@ -208,7 +229,7 @@ struct DeviceSettingsSection: View {
       store.onDeviceSettingsUpdate?(result, nil)
     } catch is CancellationError {
     } catch {
-      settings = nil
+      if !preserveExistingOnFailure { settings = nil }
       self.error = settingsReadFailure(error, fallback: L10n.Settings.devicesUnavailable, section: .devices)
     }
   }
@@ -361,8 +382,7 @@ struct DeviceSettingsSection: View {
 struct DeviceSettingsRow: View {
   let device: DeviceSettings.Device
   let isCurrent: Bool
-  let expanded: Bool
-  let toggle: () -> Void
+  var relayPending: Int = 0
   let changeRole: (DeviceSettings.Role) -> Void
   let remove: () -> Void
 
@@ -374,58 +394,67 @@ struct DeviceSettingsRow: View {
 
   var body: some View {
     let lastConnection = device.lastSeen.flatMap(ViewerTime.parse).map { ViewerFormat.relative($0) } ?? L10n.Settings.noRecentConnection
-    VStack(alignment: .trailing, spacing: 8) {
-      HStack(spacing: 8) {
-        Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
-          .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
-        Text(device.name).lineLimit(1)
-        if isCurrent {
-          Text(L10n.Settings.thisMac).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-        }
-        Spacer(minLength: 8)
-        Text(device.role?.title ?? "").frame(width: 36, alignment: .leading)
-        Text(lastConnection)
-          .monospacedDigit()
-          .frame(minWidth: 84, alignment: .trailing)
-          .foregroundStyle(Palette.muted)
-          .accessibilityLabel(L10n.Settings.lastConnection)
-          .accessibilityValue(lastConnection)
-        if canRemove || !roles.isEmpty {
-          Button(action: toggle) {
-            Image(systemName: "ellipsis").frame(width: 24, height: 20).contentShape(Rectangle())
+    HStack(spacing: 8) {
+      Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
+        .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(device.name).lineLimit(1)
+          if isCurrent {
+            Text(L10n.Settings.thisMac).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
-          .buttonStyle(.plain).foregroundStyle(hovering || focused || expanded ? Palette.ink : Palette.faint)
-          .focused($focused)
-          .accessibilityLabel(L10n.Settings.deviceActions(device.name))
-          .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
-        } else {
-          Color.clear.frame(width: 24, height: 20).accessibilityHidden(true)
+        }
+        if relayPending > 0 {
+          Text(L10n.Settings.deviceRelayPending(relayPending))
+            .font(.system(size: TextSize.caption))
+            .monospacedDigit()
+            .foregroundStyle(Palette.muted)
         }
       }
-      if expanded {
-        HStack(spacing: 12) { actions(inline: true) }
-          .buttonStyle(.plain)
-          .padding(.trailing, 32)
+      Spacer(minLength: 8)
+      Text(device.role?.title ?? "")
+        .frame(width: 56, alignment: .leading)
+        .help(device.role?.summary ?? "")
+      Text(lastConnection)
+        .monospacedDigit()
+        .frame(minWidth: 84, alignment: .trailing)
+        .foregroundStyle(Palette.muted)
+        .accessibilityLabel(L10n.Settings.lastConnection)
+        .accessibilityValue(lastConnection)
+      if canRemove || !roles.isEmpty {
+        Menu {
+          actions()
+        } label: {
+          Image(systemName: "ellipsis")
+            .frame(width: 24, height: 20)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(hovering || focused ? Palette.ink : Palette.muted)
+        .focused($focused)
+        .accessibilityLabel(L10n.Settings.deviceActions(device.name))
+      } else {
+        Color.clear.frame(width: 24, height: 20).accessibilityHidden(true)
       }
     }
     .font(.system(size: TextSize.body))
     .contentShape(Rectangle())
     .hoverState($hovering)
-    .contextMenu { actions(inline: false) }
+    .contextMenu { actions() }
   }
 
-  @ViewBuilder private func actions(inline: Bool) -> some View {
+  @ViewBuilder private func actions() -> some View {
     ForEach(roles, id: \.self) { role in
       Button { changeRole(role) } label: {
-        Text(L10n.Settings.changeRole(role.title)).foregroundStyle(inline ? Palette.accent : Palette.ink)
+        Text(L10n.Settings.changeRole(role.title))
+        if !role.summary.isEmpty { Text(role.summary) }
       }
     }
     if canRemove {
-      if inline {
-        Button(action: remove) { Text(L10n.Settings.remove).foregroundStyle(Palette.attention) }
-      } else {
-        Button(L10n.Settings.remove, role: .destructive, action: remove)
-      }
+      if !roles.isEmpty { Divider() }
+      Button(L10n.Settings.remove, role: .destructive, action: remove)
     }
   }
 }
@@ -436,6 +465,7 @@ struct DeviceInvitationChoices: View {
   let step: Step
   let busy: Bool
   let error: String?
+  var relayEnabled: Bool? = nil
   let selectMac: () -> Void
   let invite: (DeviceSettings.Role, String) -> Void
   let cancel: () -> Void
@@ -444,7 +474,16 @@ struct DeviceInvitationChoices: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text(title).font(.system(size: TextSize.title, weight: .semibold))
-      if step == .confirmAdmin {
+      if step == .type {
+        Text(L10n.Settings.addDeviceNote)
+          .fixedSize(horizontal: false, vertical: true)
+        if let relayEnabled {
+          Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteLanOnlyNote)
+            .font(.system(size: TextSize.caption))
+            .foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      } else if step == .confirmAdmin {
         Text(L10n.Settings.grantMacAdminNote)
           .fixedSize(horizontal: false, vertical: true)
       }

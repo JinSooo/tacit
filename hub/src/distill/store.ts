@@ -14,6 +14,7 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordSpans, unionSeconds } from "../durations.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
+import { publicEvidenceRecord } from "./decision-evidence.ts";
 
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
@@ -187,12 +188,59 @@ export class DistillStore {
       ...(this.getState<boolean>(`day_failed:${date}`) ? { failed: true } : {}) };
   }
   facts(field: "thread_id" | "project_id", id: string): Fact[] { return this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NULL ORDER BY created_at,id`).all(id).map(r => decode<Fact>(r as Row)); }
+  fact(id: string): Fact | null {
+    const row = this.sql.prepare("SELECT * FROM facts WHERE id=?").get(id) as Row | undefined;
+    return row ? decode<Fact>(row) : null;
+  }
+  decisionCandidates(projectId: string, order: "created_at" | "valid_at", limit: number): Fact[] {
+    return (this.sql.prepare(`SELECT * FROM facts WHERE project_id=? AND invalid_at IS NULL AND thread_id IS NOT NULL
+      AND kind IN ('decision','rejected','open','next') ORDER BY julianday(${order}) DESC,id DESC LIMIT ?`)
+      .all(projectId, limit) as Row[]).map(row => decode<Fact>(row));
+  }
+  /** 旧事项重写时读替代链末尾的有效事实，避免把中间的临时安排写回当前摘要。 */
+  threadSupersessions(threadId: string): { was: Fact; current: Fact }[] {
+    const rows = this.sql.prepare(`WITH RECURSIVE
+      history AS (SELECT * FROM facts WHERE thread_id=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL AND project_id IS NOT NULL
+        ORDER BY invalid_at DESC,id DESC LIMIT 20),
+      links(old_id,next_id,project_id) AS (
+        SELECT id,superseded_by,project_id FROM history
+        UNION SELECT links.old_id,f.superseded_by,links.project_id
+          FROM links JOIN facts f ON f.id=links.next_id AND f.project_id=links.project_id WHERE f.superseded_by IS NOT NULL
+      )
+      SELECT links.old_id,f.id FROM links JOIN facts f ON f.id=links.next_id AND f.project_id=links.project_id
+        WHERE f.invalid_at IS NULL`).all(threadId) as { old_id: string; id: string }[];
+    return rows.map(row => ({ was: this.fact(row.old_id)!, current: this.fact(row.id)! }));
+  }
+  supersessionDependents(facts: string[]): { thread_id: string | null; project_id: string | null }[] {
+    return this.sql.prepare(`WITH RECURSIVE linked(id) AS (
+      SELECT value FROM json_each(?)
+      UNION SELECT f.id FROM facts f JOIN linked ON f.superseded_by=linked.id
+    ) SELECT DISTINCT thread_id,project_id FROM facts WHERE id IN linked`).all(JSON.stringify(facts)) as
+      { thread_id: string | null; project_id: string | null }[];
+  }
+  /** Withdraw summaries in other threads which learned their current state from these facts. */
+  withdrawDependentThreads(ids: string[], owner: string | null | undefined) {
+    if (!ids.length) return;
+    const affected = new Set(this.supersessionDependents(ids)
+      .flatMap(row => row.thread_id && row.thread_id !== owner ? [row.thread_id] : []));
+    if (affected.size) this.clearDerived(affected, new Set(), [], { clearThreadDays: false });
+  }
+  /** 重新分类和合并都可能让决定离开原项目。先撤下引用它的事项，再移动事实。 */
+  moveThreadFacts(source: string, target: string, projectId: string | null) {
+    const moved = this.sql.prepare<[string, string | null], { id: string }>(
+      "SELECT id FROM facts WHERE thread_id=? AND project_id IS NOT ?").all(source, projectId);
+    this.withdrawDependentThreads(moved.map(f => f.id), source);
+    this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, projectId, source);
+  }
   writeFact(fact: Fact, supersedes?: string) {
     this.sql.transaction(() => {
       if (!fact.evidence.length || fact.evidence.some(id => !this.hub.get(id))) throw new InputError("事实需要至少一条存在的证据");
       if (fact.thread_id && !this.thread(fact.thread_id) || fact.project_id && !this.project(fact.project_id)) throw new InputError("事实归属不存在");
       this.sql.prepare(`INSERT INTO facts(id,thread_id,project_id,kind,text,reason,evidence,confidence,origin,valid_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(fact.id,fact.thread_id ?? null,fact.project_id ?? null,fact.kind,fact.text,fact.reason ?? null,JSON.stringify(fact.evidence),fact.confidence ?? null,fact.origin,fact.valid_at,fact.created_at);
-      if (supersedes) this.invalidateFact(supersedes, fact.id, fact.origin, fact.valid_at);
+      if (supersedes) {
+        this.withdrawDependentThreads([supersedes], fact.thread_id);
+        this.invalidateFact(supersedes, fact.id, fact.origin, fact.valid_at);
+      }
       if (fact.origin === "user") {
         this.sql.prepare("UPDATE threads SET needs_regen=1 WHERE id=?").run(fact.thread_id ?? null);
         this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=? OR id=(SELECT project_id FROM threads WHERE id=?)").run(fact.project_id ?? null, fact.thread_id ?? null);
@@ -229,12 +277,13 @@ export class DistillStore {
       for (const f of frames) this.unassign(f, threadId, at);
       const invalidate = this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL");
       invalidate.run(at, id);
-      let count = 1;
+      const invalidated = [id];
       for (const other of this.facts("thread_id", threadId)) {
-        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { invalidate.run(at, other.id); count++; }
+        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { invalidate.run(at, other.id); invalidated.push(other.id); }
       }
+      this.withdrawDependentThreads(invalidated, threadId);
       this.clearDerived(new Set([threadId]), new Set(fact.project_id ? [fact.project_id] : []), [], { clearThreadDays: false });
-      return { frames: frames.length, facts: count };
+      return { frames: frames.length, facts: invalidated.length };
     });
   }
   /** 片段退回未分配，记下不能再分回这条线程，下一轮由模型重新归属。调用方负责事务和线程重新整理。 */
@@ -256,12 +305,13 @@ export class DistillStore {
       const threadId = row.thread_id as string, f = decode<Frame>(row);
       this.unassign(f, threadId, at);
       const moved = new Set(f.record_ids);
-      let count = 0;
+      const invalidated: string[] = [];
       for (const other of this.facts("thread_id", threadId)) {
-        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(at, other.id); count++; }
+        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(at, other.id); invalidated.push(other.id); }
       }
+      this.withdrawDependentThreads(invalidated, threadId);
       this.clearDerived(new Set([threadId]), new Set(), [], { clearThreadDays: false });
-      return { frames: 1, facts: count, thread: threadId };
+      return { frames: 1, facts: invalidated.length, thread: threadId };
     });
   }
   invalidateFact(id: string, replacement: string, origin: "llm" | "user", at = new Date().toISOString()) {
@@ -351,6 +401,10 @@ export class DistillStore {
     if (level === "brief") { delete result.detail; return result; }
     result.facts = this.facts(kind === "threads" ? "thread_id" : "project_id",id);
     if (level === "evidence") {
+      const field = kind === "threads" ? "thread_id" : "project_id";
+      const history = this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL
+        ORDER BY invalid_at DESC,id DESC LIMIT 20`).all(id) as Row[];
+      result.facts.push(...history.map(row => decode<Fact>(row)).filter(fact => fact.evidence.every(id => !!publicEvidenceRecord(this.hub, id))));
       const supports = new Set<string>(result.facts.flatMap((f: Fact) => f.evidence));
       const ids = new Set(supports);
       const threads = kind === "threads" ? [id] : (this.sql.prepare("SELECT id FROM threads WHERE project_id=?").all(id) as Row[]).map(t => t.id);
@@ -371,12 +425,12 @@ export class DistillStore {
     if (!a || !b || source === target) throw new InputError("线程合并目标无效");
     const later = (a.last_ms ?? 0) > (b.last_ms ?? 0) ? a : b;
     this.sql.prepare("UPDATE assignments SET thread_id=? WHERE thread_id=?").run(target, source);
-    this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, b.project_id ?? null, source);
+    this.moveThreadFacts(source, target, b.project_id ?? null);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) SELECT frame_id,?,at FROM frame_rejections WHERE thread_id=?").run(target, source);
     this.sql.prepare("DELETE FROM frame_rejections WHERE thread_id=?").run(source);
     this.sql.prepare("UPDATE pending SET resolved_at=?,resolution='merged' WHERE kind='thread_done' AND resolved_at IS NULL AND json_extract(payload,'$.thread_id')=?").run(at, source);
     const firsts = [a.first_ms, b.first_ms].filter((n): n is number => n != null), lasts = [a.last_ms, b.last_ms].filter((n): n is number => n != null);
-    this.upsertThread({ ...b, status: later.status, project_hint: b.project_hint ?? a.project_hint ?? null,
+    this.upsertThread({ ...this.thread(target)!, status: later.status, project_hint: b.project_hint ?? a.project_hint ?? null,
       first_ms: firsts.length ? Math.min(...firsts) : undefined, last_ms: lasts.length ? Math.max(...lasts) : undefined,
       active_minutes: this.activeMinutes(target), sessions: (a.sessions ?? 0) + (b.sessions ?? 0), needs_regen: 1 });
     for (const pid of new Set([a.project_id, b.project_id])) if (pid) this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(pid);
@@ -488,6 +542,7 @@ export class DistillStore {
     for (const id of projects) {
       this.sql.prepare("UPDATE projects SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(id);
       this.setState(`project_brief:${id}`, null);
+      this.setState(`project_decisions:${id}`, null);
     }
     for (const date of new Set(times.map(time => localDateString(Date.parse(time))))) {
       this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date=?" + keepIncremental).run(date);
@@ -580,6 +635,13 @@ export class DistillStore {
       SELECT project_id AS id FROM facts WHERE project_id IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN changed)
       UNION SELECT id FROM projects WHERE EXISTS(SELECT 1 FROM json_each(projects.detail,'$.quotes') WHERE json_extract(value,'$.record_id') IN changed)`)
       .all(input);
+    const factIds = this.sql.prepare(`SELECT id FROM facts WHERE EXISTS(SELECT 1 FROM json_each(facts.evidence)
+      WHERE value IN (SELECT value FROM json_each(?)))`).all(input) as { id: string }[];
+    const dependents = this.supersessionDependents(factIds.map(f => f.id));
+    for (const dependent of dependents) {
+      if (dependent.thread_id) affected.push({ thread_id: dependent.thread_id });
+      if (dependent.project_id) projects.push({ id: dependent.project_id });
+    }
     this.sql.prepare(`UPDATE facts SET invalid_at=? WHERE origin='llm' AND invalid_at IS NULL AND EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN (SELECT value FROM json_each(?)))`).run(new Date().toISOString(), input);
     this.clearReviewEvidence(ids);
     if (original.sensitivity === "private" || original.corrections.at(-1)?.sensitivity === "private") this.clearTimelineCorrections(ids);
@@ -626,6 +688,10 @@ export class DistillStore {
       }
     }
     const facts = this.sql.prepare("SELECT * FROM facts WHERE EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN (SELECT value FROM json_each(?)))").all(input) as Row[];
+    for (const dependent of this.supersessionDependents(facts.map(f => f.id))) {
+      if (dependent.thread_id) affected.add(dependent.thread_id);
+      if (dependent.project_id) projects.add(dependent.project_id);
+    }
     for (const f of facts) {
       if (f.thread_id) affected.add(f.thread_id);
       if (f.project_id) projects.add(f.project_id);

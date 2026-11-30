@@ -1,4 +1,4 @@
-import { DEFAULT_EXCLUDED_TOOLS } from "./distill/session-purpose.ts";
+import { DEFAULT_EXCLUDED_TOOLS, excludedSession } from "./distill/session-purpose.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
@@ -11,18 +11,22 @@ import { redactString } from "./redact.ts";
 import { DistillStore, type Project, type Thread } from "./distill/store.ts";
 import { projectForPath, projectForRemote, resolveRepoRoot } from "./distill/repos.ts";
 import { ignoredRepo } from "./distill/rules.ts";
-import { readGeneral } from "./general-settings.ts";
+import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
-import { SKELETON_SOURCES } from "./record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { summaryLength } from "./i18n/units.ts";
 
 const QUERY_AUDIT_CHARS = 200;
 const PAUSED_CONTEXT_MS = 3 * 86_400_000;
+const PROJECT_EVIDENCE_LIMIT = 3;
 /** Agent 按用户要求代写的记录。修正沿用 manual.correction，网页、客户端、删除联动和提炼都不用另做分支。 */
 export const AGENT_SOURCE = "manual.agent";
+const projectEvidenceSources = sourceList([...AGENT_SESSION_SOURCES, ...AUDIO_SOURCES, "mac.wechat", "manual.note", AGENT_SOURCE]);
+const publicProjectRecord = `r.sensitivity<>'private' AND COALESCE((SELECT c.sensitivity FROM records c
+  WHERE c.corrects=r.id AND c.source='manual.correction' ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1),'normal')<>'private'`;
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
 type Item = Record<string, any>;
@@ -124,7 +128,7 @@ export class AgentReads {
     if (params.has("event") && !["startup", "resume", "clear", "compact"].includes(params.get("event")!)) throw new InputError("event 无效");
     const project = this.projectAt(cwd, remote);
     if (!project) return { value: { text: "", project_id: null, tokens_est: 0 }, ids: [] };
-    const result = this.projectContext(project);
+    const result = this.projectContext(project, { includeEvidence: !includeCache });
     if (!includeCache) return result;
     const { repos, remotes } = project.keys;
     return { ids: result.ids, value: { ...result.value, cache: {
@@ -140,20 +144,61 @@ export class AgentReads {
       ORDER BY created_at DESC,id DESC LIMIT ?`).all(threadId, limit) as { text: string }[]).map(f => f.text);
   }
 
-  projectContext(project: Project, options?: { thread: (thread: Thread) => boolean; openFacts: (id: string) => string[]; now: number }) {
-    const { language: lang, inject_tokens: limit } = readGeneral(this.hub);
-    const { intro } = framing[lang];
+  private pendingProjectEvidence(projectId: string, pausedAfter: number) {
+    type Evidence = { id: string; source: string; t_start_ms: number };
+    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT r.id,r.source,r.t_start_ms
+      FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
+      JOIN records r ON r.id=fr.record_id
+      LEFT JOIN distill_state d ON d.k='digest:' || t.id
+      WHERE t.project_id=? AND t.domain='work'
+        AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
+        AND ${publicProjectRecord}
+        AND (r.source IN (${projectEvidenceSources})
+          OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
+            AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
+        AND CASE
+          WHEN json_type(d.v,'$.brief_frames')='array' THEN NOT EXISTS (
+            SELECT 1 FROM json_each(d.v,'$.brief_frames') WHERE value=a.frame_id)
+          WHEN COALESCE(trim(t.brief),'')='' OR (json_type(d.v,'$.frames') IS NULL AND t.needs_regen=1) THEN 1
+          -- Older digests only checkpointed the detailed version. Receipt time covers late arrivals.
+          ELSE (json_type(d.v,'$.frames')='array' AND NOT EXISTS (
+            SELECT 1 FROM json_each(d.v,'$.frames') WHERE value=a.frame_id))
+            OR (t.needs_regen=1 AND (t.updated_at IS NULL OR
+              julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)))
+        END
+      ORDER BY r.t_start_ms DESC,r.id DESC`).iterate(projectId, pausedAfter);
+    const result: Evidence[] = [];
+    for (const row of rows) {
+      if (AGENT_SESSION_SOURCES.has(row.source)) {
+        const record = this.hub.get(row.id);
+        if (!record || excludedSession(record.body, record.context)) continue;
+      }
+      // get resolves thread aliases and project IDs before it falls back to a source record.
+      const id = this.store.threadId(row.id);
+      if (id !== row.id || this.store.thread(id) || this.store.project(id)) continue;
+      result.push(row);
+      if (result.length === PROJECT_EVIDENCE_LIMIT) break;
+    }
+    return result;
+  }
+
+  projectContext(project: Project, options?: {
+    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean;
+  }) {
+    const { language: lang, inject_tokens } = readGeneral(this.hub);
+    const limit = Math.min(inject_tokens, GENERAL_DEFAULTS.inject_tokens);
+    const { intro, projectGap } = framing[lang];
+    const pausedAfter = (options?.now ?? Date.now()) - PAUSED_CONTEXT_MS;
     const empty = { value: { text: "", project_id: project.id, tokens_est: 0 }, ids: [], threads: [] };
     // 带入已整理的公开事项；有其他来源且最新修正为私密时，也不能把它误作公开依据。
     const threads = this.hub.db.prepare(`SELECT t.* FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
       AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?)) AND COALESCE(trim(t.brief),'')<>''
       AND (NOT EXISTS(SELECT 1 FROM assignments a WHERE a.thread_id=t.id)
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
-          WHERE a.thread_id=t.id AND r.sensitivity<>'private' AND COALESCE((SELECT c.sensitivity FROM records c
-            WHERE c.corrects=r.id AND c.source='manual.correction' ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1),'normal')<>'private'))
-      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).all(project.id, (options?.now ?? Date.now()) - PAUSED_CONTEXT_MS) as Thread[];
-    const entries = threads.filter(t => options?.thread(t) ?? true).map(t => {
-      const open = (options?.openFacts(t.id) ?? this.openFacts(t.id, 2)).map(text => truncateOpen(text, lang));
+          WHERE a.thread_id=t.id AND ${publicProjectRecord}))
+      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).all(project.id, pausedAfter) as Thread[];
+    const entries = threads.filter(t => options?.thread?.(t) ?? true).map(t => {
+      const open = (options?.openFacts?.(t.id) ?? this.openFacts(t.id, 2)).map(text => truncateOpen(text, lang));
       const brief = line(t.brief!);
       const title = line(t.title);
       const text = lang === "zh"
@@ -161,12 +206,22 @@ export class AgentReads {
         : `Task ${title} [${t.id}] (${t.status === "active" ? "in progress" : "paused"}, ${freshness(t, lang)}): ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
       return { thread: { ...t, open }, text };
     });
-    const render = () => [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`, ...entries.map(e => e.text)].join("\n");
-    // 预算不足先舍弃最旧的事项；没有可带入的事项时，连标题也不发。
+    const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
+    const refs: { id: string; text: string }[] = [];
+    const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
+    if (options?.includeEvidence !== false) {
+      for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, pausedAfter)) {
+        const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
+        const text = `- ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
+        if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
+      }
+    }
+    // 先留原文入口，再按原有顺序保留放得下的最新摘要。
     while (entries.length && estimateTokens(render()) > limit) entries.pop();
-    if (!entries.length) return empty;
+    if (!entries.length && !refs.length) return empty;
     const text = render();
-    return { value: { text, project_id: project.id, tokens_est: estimateTokens(text) }, ids: entries.map(e => e.thread.id), threads: entries.map(e => e.thread) };
+    return { value: { text, project_id: project.id, tokens_est: estimateTokens(text) },
+      ids: [...entries.map(e => e.thread.id), ...refs.map(r => r.id)], threads: entries.map(e => e.thread) };
   }
 
   private now() {

@@ -329,7 +329,7 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 | 方法 | 路径 | 返回 |
 |---|---|---|
-| GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。仅带入匹配项目已经整理的进行中工作事项和 3 天内活跃的暂停工作事项，排除全私密事项。估算用量在预算内（默认 800 token），超了先舍弃最旧的事项。未匹配项目或无合格内容时 `text` 为空 |
+| GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。未匹配项目或无合格内容时 `text` 为空 |
 | GET | `/v1/agent/now?tool` | `{ notice, now }` |
 | GET | `/v1/agent/get?tool&id&level` | `{ notice, kind: thread\|project\|day, item, truncated? }`，响应超过 40000 字符时截断 |
 | GET | `/v1/agent/search?tool&q&from&to&limit&cursor` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），records 不带 body，私密记录带 `private: true` |
@@ -752,7 +752,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 任何 `sensitivity = "private"`（或其最新 `manual.correction` 为 `private`）的原始记录及其派生物均不得进入下推载荷，即使中枢本机开启了“本地模型提炼 private”也不例外。
 - `day`：下推前复核段成员、引用和润色使用过的记录。自由文本不能按引用拆开，存在私密或缺失依据时整段撤下。概述要求输入均可下推。旧回顾没有逐段模型输入时，以整次回顾的已知输入为准。只下推非私密的未入时间线记录：计数 `omitted_count` 和 ID 列表 `omitted_record_ids`（只有 ID，不含正文）。
 - `thread` 与 `project`：全私密事项或没有可核验公开依据的事项只发撤下变更。混合事项保留中性标题与证据全部公开的有效事实，撤下摘要、详细版与覆盖私密记录的时长等字段。含此类事项的项目也撤下自由文本，已确认的项目可保留用户确认的项目元数据。
-- `project_context`：沿用 4.6 的预算和排序，排除生活事项和无法公开整段文字的事项。不下发被移除项目的路径。中枢首次需要时计算并缓存，依赖变动在同事务中清除缓存。
+- `project_context`：沿用 4.6 的预算和排序，排除生活事项和无法公开整段文字的事项。不下发被移除项目的路径。中枢缓存查看端的事项摘要，依赖变动在同事务中清除缓存。Agent 设备直连拉取时实时附上可用 `agent.get` 读取的待整理依据。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
 - `day.drafts`：仅对中枢本地今天生成；为避免采集高频入库触发刷屏，入库引发的草稿下推合并节流（默认每 30 秒最多发出一次），润色完成、删除和修正立即发出。
 
@@ -980,7 +980,7 @@ CREATE TABLE project_context_cache (
 #### 6.10.5 AI 工具接入（MCP）
 
 - `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加的正文参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`：AI 查询按规则可读私密原文，查看设备不得借此绕过 `include_private` 限制）。中枢审计的 `args.agent_device` 来自已验证的设备身份。
-- `agent.context` 可加 `remote`（已归一化的仓库标识）。中枢优先按 4.7 匹配 `cwd`；未找到时，`remote` 只有唯一匹配才采用。MCP `project` 在本机用 `git config remote.origin.url`（限时 800 ms）取 remote：保留主机和仓库路径，舍弃凭据、查询参数、默认端口和末尾 `.git`，如 `github.com/acme/sunny-ledger`。中枢识别项目时将该标识记到项目 `keys.remotes`。旧客户端仍可能传 `cache: true`，中枢照旧返回 `cache` 字段，新客户端不再请求。
+- `agent.context` 可加 `remote`（已归一化的仓库标识）。中枢优先按 4.7 匹配 `cwd`；未找到时，`remote` 只有唯一匹配才采用。MCP `project` 在本机用 `git config remote.origin.url`（限时 800 ms）取 remote：保留主机和仓库路径，舍弃凭据、查询参数、默认端口和末尾 `.git`，如 `github.com/acme/sunny-ledger`。中枢识别项目时将该标识记到项目 `keys.remotes`。旧客户端传 `cache: true` 时收到已有事项摘要及 `cache` 字段。待整理依据只随实时查询返回。
 - `agent.audit_sync` 接收 `{ entries: [{ id, at, tool, session?, cwd, project_id, result_ids, cached: true }] }`，最多 500 条。客户端为每条记录生成 ULID `id` 并在重试中复用，`at` 用 UTC ISO 时间，`project_id` 和 `result_ids` 为 ULID，`cwd` 为绝对路径。服务端按 ID 去重，成功返回 `{ accepted }`，重复项也计入确认条数。入库为 `kind=context`，`args` 含 `cached: true` 和调用设备，`bytes=0`，无响应正文。
 
 **离线缓存已撤下**（2026-11-27）：它只为会话开始时带入服务。客户端不再写 `agent-context-cache/<scope>/*.enc`，每次直连成功后删掉残留的项目摘要文件；`audit/` 下尚未补报的旧离线审计照旧用 `agent.audit_sync` 补报。

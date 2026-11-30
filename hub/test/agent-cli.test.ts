@@ -186,7 +186,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     const store = new DistillStore(ctx.db);
     store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic"], hosts: [], chats: [] }, brief: "合成摘要", last_ms: 1000 });
     store.upsertThread({ id: "t", title: "合成事项", brief: "合成事项摘要", project_id: "p", domain: "work", status: "active" });
-    reviewEvidence(store,"t");
+    const pending = reviewEvidence(store, "t");
     store.setState("now", { brief: "合成当前状态" }); ctx.db.ingest([fixture({ title: "needle 合成活动" })]);
     const env = { RA_PORT: String(server.port) };
     const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "needle" }), call(4, "timeline"), call(5, "get", { id: "missing" })];
@@ -224,10 +224,13 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(desktopMessages[2].isError).toBeUndefined();
     expect(desktopMessages[2].content[0].text).toContain("合成当前状态");
     const project = await run(ctx.dir, ["mcp", "--tool", "claude-code"],
-      [call(1, "project", { cwd: "/synthetic/src" }), call(2, "project", { cwd: "/synthetic-other" })].join("\n") + "\n", env);
+      [call(1, "project", { cwd: "/synthetic/src" }), call(2, "project", { cwd: "/synthetic-other" }),
+        call(3, "get", { id: pending.id, level: "detail" })].join("\n") + "\n", env);
     expect(project.code).toBe(0); expect(project.stderr).toBe("");
-    const [found, none] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+    const [found, none, original] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
     expect(found).toContain("合成事项摘要"); expect(found).not.toContain("可用 MCP 工具");
+    expect(found).toContain(`"id":"${pending.id}"`);
+    expect(JSON.parse(original)).toMatchObject({ kind: "record", item: { id: pending.id, body: "这是合成的测试内容" } });
     expect(none).toBe("Tacit has no recorded progress for a project in this directory.");
     const other = await run(ctx.dir, ["mcp", "--tool", "mcp"],
       [rpc(1, "initialize", { clientInfo: { name: " OpenCode " } }), call(2, "now")].join("\n") + "\n", env);

@@ -4,11 +4,13 @@ import { stopAgentAudit } from "../src/agent-audit.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { HubDB } from "../src/db.ts";
 import { currentNow, emptyNowBrief, englishEmptyNowBrief } from "../src/now-status.ts";
-import { nowStep } from "../src/distill/run.ts";
+import { digestStep, nowStep, touchThread, type LLM } from "../src/distill/run.ts";
+import type { LLMRequest } from "../src/llm/index.ts";
 import { DistillStore, type Thread } from "../src/distill/store.ts";
 import { createHandler } from "../src/server.ts";
 import { toLocalIso, ulid } from "../../packages/record/index.ts";
 import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
+import type { RecordV1 } from "../../packages/record/index.ts";
 
 let ctx: ReturnType<typeof setup>, store: DistillStore, handler: ReturnType<typeof createHandler>;
 beforeEach(() => { ctx = setup(); updateGeneral(ctx.db, { language: "zh" }); store = new DistillStore(ctx.db); handler = createHandler({ db: ctx.db,token: ctx.config.token }); });
@@ -33,6 +35,17 @@ function assigned(id: string, privateOnly: boolean, mixed = false) {
   return records.map(record => ({ id: record.id, at: record.t_start }));
 }
 const context = (cwd = "/synthetic/foo", event = "startup") => read(`/v1/agent/context?tool=codex&cwd=${encodeURIComponent(cwd)}&event=${event}`);
+function assignEvidence(threadId: string, overrides: Partial<RecordV1> = {}) {
+  const record = fixture({ source: "manual.note", ...overrides });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  const at = Date.parse(record.t_start);
+  const frame = { id: ulid(), key: "manual:fixture", record_ids: [record.id], t_start_ms: at, t_end_ms: at,
+    chars: record.body.length, private: Number(record.sensitivity === "private"), status: "new" as const };
+  store.createFrame(frame);
+  store.assign(frame.id, threadId, "user", 1);
+  touchThread(store, threadId, frame);
+  return record;
+}
 test("审计撞写锁不阻塞读取，不同 AgentReads 共享队列并在解锁后补齐", async () => {
   const other = new HubDB(ctx.file, ctx.config.dbKey);
   try {
@@ -152,6 +165,104 @@ test("context 800 token 上限，优先丢最旧事项；没有事项放得下�
   store.setState("general_settings",{ inject_tokens: 200 });
   expect(await context()).toEqual({ text: "", project_id: "p", tokens_est: 0 });
   expect(estimateTokens("abcd中文😀")).toBe(4);
+});
+
+test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新的简略版成功", async () => {
+  project();
+  thread("t", { domain: "work", project_hint: "p", brief: null });
+  const now = Date.now();
+  const old = assignEvidence("t", { t_start: toLocalIso(now - 10 * 60_000), body: "原计划周五开放展厅" });
+  const model = (brief: string | null): LLM => ({
+    async complete<T>(request: LLMRequest) {
+      if (request.task === "thread_brief" && brief === null) return { ok: false, error: "合成简略版失败", ms: 1 };
+      const data = request.task === "thread_brief" ? { brief } : {
+        domain: "work", in_project: true, title: "展厅开放", status_hint: "active", invalidate: [], new_facts: [],
+        detail: { goal: "开放展厅", progress: "核对排期", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] },
+      };
+      return { ok: true, data: data as T, ms: 1 };
+    },
+  });
+  const digest = (brief: string | null, at: number) => digestStep({ db: ctx.db, llm: model(brief) }, store, at);
+  expect((await digest("原计划周五开放展厅", now + 1_000)).updated).toBe(1);
+
+  // Installed digest checkpoints can predate brief_frames.
+  const legacy = store.getState<{ frames: string[]; records: number }>("digest:t")!;
+  store.setState("digest:t", { frames: legacy.frames, records: legacy.records });
+  const meeting = assignEvidence("t", {
+    source: "mac.audio", t_start: toLocalIso(now - 5 * 60_000), body: "[10:05:00] 我：会议决定周一开放展厅。",
+  });
+  ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(meeting.id);
+  const before = await context();
+  expect(before.text).toContain("原计划周五开放展厅");
+  expect(before.text).toContain("按下面的参数用 get 读取原文");
+  expect(before.text).toContain(`"id":"${meeting.id}"`);
+  expect(before.text).not.toContain(old.id);
+  expect(before.text).not.toContain("会议决定周一");
+  expect((await read(`/v1/agent/get?tool=codex&id=${meeting.id}&level=detail`)).item.body).toBe(meeting.body);
+  expect((await read("/v1/audit")).reads).toContainEqual(expect.objectContaining({
+    kind: "context", result_ids: ["t", meeting.id],
+  }));
+
+  expect((await digest(null, now + 2_000)).failed).toBe(1);
+  expect((await context()).text).toContain(`"id":"${meeting.id}"`);
+  expect((await digest("会议改定周一开放展厅", now + 3_000)).updated).toBe(1);
+  const after = await context();
+  expect(after.text).toContain("会议改定周一开放展厅");
+  expect(after.text).not.toContain(meeting.id);
+  expect(after.text).not.toContain("按下面的参数用 get 读取原文");
+});
+
+test("事项合并后，早已入库但未进目标摘要的原话仍可读取", async () => {
+  project();
+  thread("target", { domain: "work", brief: "原排期已确认", updated_at: toLocalIso(Date.now()) });
+  thread("source", { domain: "work", brief: "会议改期" });
+  const r = assignEvidence("source", { t_start: "2026-01-01T09:00:00Z" });
+  ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(r.id);
+  store.mergeThreads("source", "target");
+  expect((await context()).text).toContain(r.id);
+});
+
+test("新事项没有 brief 时仍给可读依据，排除未确认归属、私密、骨架及评测记录", async () => {
+  project(); project("other", "/other");
+  const now = Date.now();
+  thread("work", { domain: "work", brief: null });
+  thread("life", { domain: "life", brief: null });
+  thread("other", { domain: "work", project_id: "other", brief: null });
+  thread("hint", { domain: "work", project_id: null, project_hint: "p", brief: null });
+  const readable = assignEvidence("work", { t_start: toLocalIso(now - 60_000) });
+  const revised = assignEvidence("work");
+  const correction = fixture({ source: "manual.correction", corrects: revised.id, body: "公开修订后的虚构原文" });
+  const hidden = [
+    assignEvidence("work", { sensitivity: "private" }),
+    assignEvidence("work", { source: "mac.screen", t_start: toLocalIso(now) }),
+    assignEvidence("work", { source: "codex.session", source_ref: "synthetic#test", body: "[tacit-tool-session:test]" }),
+    assignEvidence("life"), assignEvidence("other"), assignEvidence("hint"),
+  ];
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  const result = await context();
+  expect(result.text).toContain(`"id":"${readable.id}"`);
+  expect(result.text).toContain(`"id":"${revised.id}"`);
+  expect((await read(`/v1/agent/get?tool=codex&id=${revised.id}&level=detail`)).item).toMatchObject({ version_id: correction.id, body: correction.body });
+  for (const record of [...hidden, correction]) expect(result.text).not.toContain(record.id);
+  expect(ctx.db.ingest([fixture({ source: "manual.correction", corrects: revised.id, sensitivity: "private", t_start: toLocalIso(now) })]).accepted).toBe(1);
+  expect(ctx.db.deleteMany([readable.id])).toBe(1);
+  expect(await context()).toEqual({ text: "", project_id: "p", tokens_est: 0 });
+});
+
+test("英文缺口提示和最近记录优先占用 800 token 预算", async () => {
+  project();
+  thread("recent", { domain: "work", brief: "New schedule needs confirmation. ".repeat(40) });
+  thread("old", { brief: "Old schedule. ".repeat(100), last_ms: 1 });
+  const records = Array.from({ length: 6 }, (_, i) => assignEvidence("recent", { t_start: toLocalIso(Date.now() + i * 1000) }));
+  updateGeneral(ctx.db, { language: "en", inject_tokens: 4000 });
+  const { text, tokens_est } = await context();
+  expect(text).toContain("Call get with the arguments below");
+  for (const record of records.slice(-3)) expect(text).toContain(`"id":"${record.id}"`);
+  for (const record of records.slice(0, -3)) expect(text).not.toContain(record.id);
+  expect(text).toContain("New schedule needs confirmation.");
+  expect(text).not.toContain("Old schedule.");
+  expect(tokens_est).toBe(estimateTokens(text));
+  expect(tokens_est).toBeLessThanOrEqual(800);
 });
 
 test("get 各层、日记、now 以及五种读取和 404 均审计，bytes 为 UTF-8", async () => {

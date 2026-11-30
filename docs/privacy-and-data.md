@@ -1,0 +1,73 @@
+English | [简体中文](zh/privacy-and-data.md)
+
+# Privacy & data
+
+Tacit is designed to keep your personal history under your own control while being completely transparent about what stays on your devices and what can leave them.
+
+## What stays on your device vs. what can leave
+
+> [!IMPORTANT]
+> Local storage does not mean data never leaves your device. If you choose a cloud model for summaries or let an AI tool query Tacit, the text needed for those actions goes to those services. Tacit collects no telemetry and offers no cloud data hosting.
+
+| Data or action | Stays local? | Details |
+| --- | --- | --- |
+| **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
+| **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
+| **Raw audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). Only leaves the device if you explicitly enable a cloud transcription service. |
+| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI models** (Anthropic, OpenAI-compatible API, locally signed-in Claude Code / Codex, or a self-hosted local model). |
+| **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
+| **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
+| **Daily update check** | Metadata only | Mac and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info. The hosting provider can see the requesting IP address. |
+
+## Encryption and key backups
+
+- **Mac**: The SQLCipher database key and local audio/buffer encryption key are stored in **macOS Keychain**. Pending uploads are scrubbed for secrets and encrypted on disk before syncing, then deleted once confirmed by the background service.
+- **Android**: The local database uses SQLCipher and audio files use a random data key wrapped by **Android Keystore**.
+- **Standalone server**: An external read-only `master.key` file stored outside the data directory protects `secrets.enc` (which holds the database key, device keys, API keys, and relay tokens).
+
+> [!WARNING]
+> If your encryption key is lost and you do not have a backup, Tacit cannot recover your encrypted database. If the database exists but the Keychain key is missing, Tacit refuses to overwrite it with a new key and prompts you to restore from backup.
+
+Export a key backup from **Settings › Maintenance** on Mac and keep it in a password manager or offline storage separate from your data directory.
+
+## Built-in exclusions, Private records & secret blocking
+
+### Automatic capture exclusions
+
+- **Password managers**: Screen capture automatically skips Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, and Proton Pass.
+- **Private browser windows**: Detected by window title. Because browser titles vary across browsers and languages, some private windows may not be detected—pause Tacit manually before handling sensitive information.
+- **Pause anytime**: Use the menu bar left-click panel or shortcut to pause all capture temporarily without changing your per-source toggles.
+- **No custom exclusion list yet**: Built-in filters are documented here; custom per-app exclusion rules are not exposed in settings in the current release.
+
+### Secret redaction
+
+Before any record is written to disk or appended by an AI tool, Tacit scans for known API key, token, and credential patterns and blocks them so they are never stored. Pattern matching cannot recognize every secret format, so avoid pasting credentials into tracked chats or notes.
+
+### Private records
+
+Records marked **Private**:
+
+- Never enter cloud summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
+- Can still be found if an AI tool explicitly runs `search` or `get`, or viewed temporarily in memory on an Admin device.
+- In settings, an optional toggle (off by default) allows Private records to be summarized only by a local model endpoint (such as local Ollama or LM Studio); cloud model tiers still never receive them, and they still never enter project progress.
+
+## Deletion, corrections & Run log
+
+### True deletion
+
+Deleting a record in Tacit permanently deletes its content from the database:
+
+- Only a content-free tombstone remains so re-importing history does not bring deleted items back.
+- Affected summaries, task details, and the **Now** cache are withdrawn immediately until regenerated from remaining records.
+- Deletions sync bidirectionally to paired devices; online devices clear pushed summaries immediately, while offline devices clear them the next time they connect.
+- To limit accidental mass deletion from remote devices, remote deletions of records created on *other* devices are capped at 200 per minute and 1,000 per 24 hours (deleting a device's own records or deleting locally on the Mac hosting the background service has no such limit).
+
+### Run log retention
+
+**Settings › Maintenance › Run log** shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
+
+## Local data location & sharing diagnostics safely
+
+On Mac, Tacit stores its data under `~/Library/Application Support/record-anything/`. Nothing is written into your source repositories.
+
+When reporting an issue, use **Settings › Maintenance › Diagnostics › Preview and copy…**. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.
