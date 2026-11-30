@@ -222,7 +222,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(project.code).toBe(0); expect(project.stderr).toBe("");
     const [found, none, original] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
     expect(found).toContain("合成事项摘要"); expect(found).not.toContain("可用 MCP 工具");
-    expect(found).toContain(`[${pending.id}]`);
+    expect(found).toContain(`"id":"${pending.id}"`);
     expect(JSON.parse(original)).toMatchObject({ kind: "record", item: { id: pending.id, body: "这是合成的测试内容" } });
     expect(none).toBe("Tacit has no recorded progress for a project in this directory.");
     const other = await run(ctx.dir, ["mcp", "--tool", "mcp"],

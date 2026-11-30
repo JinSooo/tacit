@@ -212,7 +212,7 @@ export class AgentReads {
     if (options?.includeEvidence !== false) {
       for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, pausedAfter)) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
-        const text = `- [${id}] · ${time} · ${source}`;
+        const text = `- ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
       }
     }

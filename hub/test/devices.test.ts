@@ -690,7 +690,7 @@ test("Agent 项目投影和查看端缓存按原文读取权限隔离", async ()
     expect((await pull(viewer)).context?.text).not.toContain(evidence.id);
     const live = await pull(agent);
     expect(live.context).toMatchObject({ thread_ids: [threadId] });
-    expect(live.context?.text).toContain(`[${evidence.id}]`);
+    expect(live.context?.text).toContain(`"id":"${evidence.id}"`);
     expect(await agent.send("agent.get", { tool: "codex", id: evidence.id, level: "detail" })).toMatchObject({ status: 200, body: { kind: "record", item: { id: evidence.id } } });
     expect((await viewer.send("agent.get", { tool: "codex", id: evidence.id })).status).toBe(403);
     expect((await pull(admin)).context?.text).not.toContain(evidence.id);
@@ -871,7 +871,7 @@ test("AI 主动查项目进展：设备身份按 git remote 认出另一台 Mac 
       AbortSignal.timeout(2000), undefined, { env, secrets }) as { text: string; project_id: string };
     expect(result.project_id).toBe(projectId);
     expect(result.text).toContain("合成对账完成");
-    expect(result.text).toContain(`[${pending.id}]`);
+    expect(result.text).toContain(`"id":"${pending.id}"`);
     expect(await readHub("get", new URLSearchParams({ tool: "codex", id: pending.id, level: "detail" }),
       AbortSignal.timeout(2000), undefined, { env, secrets })).toMatchObject({ kind: "record", item: { id: pending.id, body: expect.any(String) } });
     expect(existsSync(leftover)).toBe(false);
