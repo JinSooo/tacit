@@ -594,12 +594,41 @@ fn ocr_spaced_timestamps_normalize_and_resolve() {
             "2025/12/31 23:00",
             Some(at(2025, 12, 31, 23, 0)),
         ),
+        (
+            "8 月 2 6 日 0 9 ： 5 7",
+            "8/26 09:57",
+            Some(at(2026, 8, 26, 9, 57)),
+        ),
     ] {
         assert_eq!(time::clean(raw), cleaned, "{raw}");
         assert!(time::looks_like_time(raw), "{raw}");
         assert_eq!(time::resolve(raw, &now), expected, "{raw}");
     }
     assert!(!time::looks_like_time("123 456"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_direct_chat_keeps_wrapped_incoming_text_and_its_time() {
+    let lines = [
+        line("合成联系人", 486, 590, 72, 20),
+        line("8 月 2 6 日 0 9 ： 5 7", 939, 1056, 144, 16),
+        line("第一行的内容", 584, 1235, 211, 21),
+        line("第二行", 584, 738, 239, 21),
+        line("我发出的回复", 707, 1407, 323, 22),
+    ];
+    let view =
+        super::layout::parse_with_sidebar_hint(&with_pass1(&lines), 1551, 1160, 1.5, Some(491))
+            .unwrap();
+    assert_eq!(view.chat, "合成联系人");
+    assert!(!view.is_group);
+    assert_eq!(
+        view.messages,
+        [
+            message(Some("合成联系人"), "第一行的内容\n第二行", "8/26 09:57"),
+            message(None, "我发出的回复", "8/26 09:57"),
+        ]
+    );
 }
 
 #[cfg(windows)]
