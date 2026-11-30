@@ -503,21 +503,49 @@ pub struct HubSupervisor {
     lang: Lang,
     state: Arc<RwLock<HubState>>,
     ready_port_tx: watch::Sender<Option<u16>>,
+    remote_mode_tx: watch::Sender<bool>,
+    local_stopped_tx: watch::Sender<bool>,
     unhealthy_timeout: Duration,
     health_poll_interval: Duration,
 }
 
 impl HubSupervisor {
     pub fn new(paths: AppPaths, lang: Lang) -> Self {
+        let initial_remote = crate::device::switch::RemoteCoordinator::is_remote_on_disk(&paths.data_dir);
         let (ready_port_tx, _) = watch::channel(None);
+        let (remote_mode_tx, _) = watch::channel(initial_remote);
+        let (local_stopped_tx, _) = watch::channel(initial_remote);
         Self {
             paths,
             lang,
-            state: Arc::new(RwLock::new(HubState::Starting)),
+            state: Arc::new(RwLock::new(if initial_remote {
+                HubState::Running
+            } else {
+                HubState::Starting
+            })),
             ready_port_tx,
+            remote_mode_tx,
+            local_stopped_tx,
             unhealthy_timeout: Duration::from_secs(DEFAULT_UNHEALTHY_TIMEOUT_SECS),
             health_poll_interval: Duration::from_secs(2),
         }
+    }
+
+    /// Stop the managed local Hub and wait until its process tree has exited so `history.db` is frozen.
+    pub async fn stop_for_remote(&self) {
+        let _ = self.remote_mode_tx.send(true);
+        let mut stopped = self.local_stopped_tx.subscribe();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(SHUTDOWN_GRACE_SECS + 4),
+            stopped.wait_for(|v| *v),
+        )
+        .await;
+        self.publish_ready_port(None);
+    }
+
+    /// Resume supervising the local Hub after switching back from a remote backend.
+    pub async fn resume_local(&self) {
+        let _ = self.remote_mode_tx.send(false);
     }
 
     #[cfg(test)]
@@ -577,11 +605,30 @@ impl HubSupervisor {
             }
 
             let mut backoff_secs = INITIAL_BACKOFF_SECS;
+            let mut remote_rx = self.remote_mode_tx.subscribe();
 
             loop {
                 if *shutdown.borrow() {
                     break;
                 }
+
+                // While bound to a remote backend, keep the local Hub stopped so the frozen
+                // local database is never opened or written concurrently.
+                if *remote_rx.borrow() {
+                    self.publish_ready_port(None);
+                    let _ = self.local_stopped_tx.send(true);
+                    self.set_state(HubState::Running, &on_state_change).await;
+                    tokio::select! {
+                        changed = remote_rx.changed() => {
+                            if changed.is_err() { break; }
+                        }
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() { break; }
+                        }
+                    }
+                    continue;
+                }
+                let _ = self.local_stopped_tx.send(false);
 
                 if needs_setup(&self.paths) {
                     self.publish_ready_port(None);
@@ -656,6 +703,12 @@ impl HubSupervisor {
 
                 self.publish_ready_port(None);
 
+                if *remote_rx.borrow() {
+                    let _ = self.local_stopped_tx.send(true);
+                    backoff_secs = INITIAL_BACKOFF_SECS;
+                    continue;
+                }
+
                 if !exited_unexpectedly || *shutdown.borrow() {
                     break;
                 }
@@ -723,6 +776,7 @@ impl HubSupervisor {
         let mut became_healthy = false;
         let mut health_tick = tokio::time::interval(self.health_poll_interval);
         health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut remote_rx = self.remote_mode_tx.subscribe();
 
         let exited_unexpectedly = loop {
             tokio::select! {
@@ -750,6 +804,21 @@ impl HubSupervisor {
                         &mut unhealthy_since,
                         on_state_change,
                     ).await;
+                }
+                _ = remote_rx.changed() => {
+                    if *remote_rx.borrow() {
+                        drop(stdin_guard.take());
+                        match tokio::time::timeout(
+                            Duration::from_secs(SHUTDOWN_GRACE_SECS),
+                            child.wait(),
+                        ).await {
+                            Ok(_) => {}
+                            Err(_) => {
+                                terminate_child_tree(&mut child, pid).await;
+                            }
+                        }
+                        break false;
+                    }
                 }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {

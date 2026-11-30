@@ -240,10 +240,105 @@ export interface MicrophoneChoices {
   listed: boolean;
 }
 
+export type RemoteChannel =
+  | { kind: "direct"; origin: string }
+  | { kind: "relay" }
+  | { kind: "offline" };
+
+export interface HistoryImportCounts {
+  added: number;
+  exists: number;
+  deleted: number;
+  conflict: number;
+  rejected: number;
+}
+
+export interface HistoryImportSnapshot {
+  active: boolean;
+  paused: boolean;
+  finished: boolean;
+  total: number;
+  private_count: number;
+  confirmed: number;
+  counts: HistoryImportCounts;
+  last_error: string | null;
+}
+
+export interface LocalBackupSnapshot {
+  exists: boolean;
+  path: string;
+  can_delete: boolean;
+}
+
+export interface RetainedRemoteSnapshot {
+  hub_id: string;
+  hub_name: string;
+  device_id: string;
+  frozen: boolean;
+}
+
+export interface RemoteBackendSnapshot {
+  mode: "local" | "remote";
+  generation: number;
+  binding_error: string | null;
+  hub_id: string | null;
+  hub_name: string | null;
+  device_id: string | null;
+  role: string | null;
+  channel: RemoteChannel | null;
+  frozen: boolean;
+  has_relay: boolean;
+  direct_origin: string | null;
+  import: HistoryImportSnapshot | null;
+  local_backup: LocalBackupSnapshot | null;
+  retained: RetainedRemoteSnapshot[];
+}
+
+export interface ParsedInvitation {
+  hub_id: string;
+  hub_name: string;
+  hub_pk: string;
+  addrs: string[];
+  expires_at: string;
+  role: string;
+  has_relay: boolean;
+}
+
+export type PairedChannel = { direct: { origin: string } } | "relay";
+
+export interface CheckedTarget {
+  hub_id: string;
+  hub_name: string;
+  device_id: string;
+  role: string;
+  channel: PairedChannel;
+  repairing: boolean;
+}
+
+export interface PairedDeviceWarning {
+  id: string;
+  name: string;
+  platform: string;
+}
+
+export interface SwitchPreview {
+  total: number;
+  private_count: number;
+  backup_path: string;
+  paired_devices: PairedDeviceWarning[];
+}
+
+export interface SecurityEvent {
+  id: string;
+  at: string;
+  action: "pair.complete" | "device.role_change" | "key.set" | string;
+}
+
 export interface StatusSnapshot {
   lang: string;
   paused: boolean;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
+  remote?: RemoteBackendSnapshot;
   settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean; wechat: boolean };
   agentSessions: SourceRun;
   browser: SourceRun;

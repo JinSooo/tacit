@@ -21,7 +21,7 @@ type Item = { id: string | null; status: ItemStatus; remote_id?: string; code?: 
 type Counts = Record<ItemStatus, number>;
 type SQL = HubDB["db"];
 type Session = { id: string; hub_id: string; snapshot_id: string; identities: string; expires_ms: number; finished_at: string | null; queued_days: number };
-export type HistoricalIdentity = { device: string; kind: "mac" | "agent"; sources: string[] };
+export type HistoricalIdentity = { device: string; kind: "mac" | "windows" | "agent"; sources: string[] };
 
 /** 所有记录删除和私密变更共用同一个持久水位。撤下事件只含来源 ID 和类型。 */
 export const historyImportSchema = `
@@ -70,7 +70,12 @@ PRAGMA user_version=19;
 export function historicalSource(kind: HistoricalIdentity["kind"], source: string, device: string) {
   if (source.length > 128) return false;
   if (kind === "agent") return source === "manual.agent" || source === correctionSource;
-  if (source === "manual.agent") return device === "mac";
+  if (source === "manual.agent") return device === "mac" || kind === "windows";
+  if (kind === "windows") {
+    return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
+      /^windows\.(?:screen|browser|audio|wechat)$/.test(source) ||
+      /^plugin\.ext_[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source);
+  }
   return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
     /^(?:mac|plugin\.ext_[a-z0-9_]+)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source) ||
     /^plugin\.ext_[a-z0-9_]+$/.test(source);
@@ -87,8 +92,9 @@ function identityScope(raw: unknown): HistoricalIdentity[] | null {
   const seen = new Set<string>();
   for (const value of raw) {
     const item = object(value), device = item?.device, kind = item?.kind, sources = item?.sources;
-    if (typeof device !== "string" || (kind !== "mac" && kind !== "agent") || seen.has(device) ||
-        !(device === "mac" ? kind === "mac" : deviceID.test(device) && device.startsWith(kind + "-")) ||
+    const prefix = kind === "windows" ? "win-" : `${kind}-`;
+    if (typeof device !== "string" || (kind !== "mac" && kind !== "windows" && kind !== "agent") || seen.has(device) ||
+        !(device === "mac" ? kind === "mac" : deviceID.test(device) && device.startsWith(prefix)) ||
         !Array.isArray(sources) || sources.length > 256 ||
         !sources.every(s => typeof s === "string" && historicalSource(kind, s, device))) return null;
     seen.add(device);

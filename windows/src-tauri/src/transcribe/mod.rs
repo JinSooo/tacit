@@ -21,26 +21,32 @@ use crate::audio::store::AudioStore;
 use crate::config::read_token;
 use std::path::PathBuf;
 use std::sync::Arc;
-use worker::{HttpHub, Worker, WorkerError};
+use worker::{HttpHub, StdioHub, Worker, WorkerError};
 
 pub const SUBCOMMAND: &str = "audio-worker";
+
+enum Transport {
+    Http(String),
+    Stdio,
+}
 
 struct Arguments {
     data_dir: PathBuf,
     device: String,
-    hub: String,
+    transport: Transport,
 }
 
 fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
     if !args.len().is_multiple_of(2) {
         return Err(WorkerError::Arguments);
     }
-    let (mut data_dir, mut device, mut hub) = (None, None, None);
+    let (mut data_dir, mut device, mut hub, mut transport_flag) = (None, None, None, None);
     for pair in args.chunks(2) {
         let slot = match pair[0].as_str() {
             "--data-dir" => &mut data_dir,
             "--device" => &mut device,
             "--hub" => &mut hub,
+            "--transport" => &mut transport_flag,
             _ => return Err(WorkerError::Arguments),
         };
         if slot.replace(pair[1].clone()).is_some() {
@@ -51,7 +57,16 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
     if !crate::config::is_valid_device_id(&device) {
         return Err(WorkerError::Arguments);
     }
-    Ok(Arguments { data_dir: PathBuf::from(data_dir.ok_or(WorkerError::Arguments)?), device, hub: hub.ok_or(WorkerError::Arguments)? })
+    let transport = match (hub, transport_flag.as_deref()) {
+        (Some(url), None) => Transport::Http(url),
+        (None, Some("stdio")) => Transport::Stdio,
+        _ => return Err(WorkerError::Arguments),
+    };
+    Ok(Arguments {
+        data_dir: PathBuf::from(data_dir.ok_or(WorkerError::Arguments)?),
+        device,
+        transport,
+    })
 }
 
 /// `Some(exit code)` when the command line is the transcription sub-command (the caller exits with it),
@@ -73,20 +88,39 @@ pub fn worker_main(args: &[String]) -> Option<i32> {
 
 fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
     let arguments = parse_arguments(args)?;
-    let token = read_token(&arguments.data_dir).ok_or(WorkerError::Arguments)?;
-    let hub = HttpHub::new(&arguments.hub, token)?;
     let store = AudioStore::open(&arguments.data_dir).map_err(WorkerError::from)?;
-    let mut worker = Worker {
-        store,
-        hub,
-        inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
-        device: arguments.device,
-        report: Box::new(|line| eprintln!("{line}")),
-        peak_memory: worker::peak_memory_bytes,
-        uploaded: false,
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| WorkerError::Http(0))?;
-    runtime.block_on(worker.run())
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| WorkerError::Http(0))?;
+    match arguments.transport {
+        Transport::Http(url) => {
+            let token = read_token(&arguments.data_dir).ok_or(WorkerError::Arguments)?;
+            let hub = HttpHub::new(&url, token)?;
+            let mut worker = Worker {
+                store,
+                hub,
+                inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
+                device: arguments.device,
+                report: Box::new(|line| eprintln!("{line}")),
+                peak_memory: worker::peak_memory_bytes,
+                uploaded: false,
+            };
+            runtime.block_on(worker.run())
+        }
+        Transport::Stdio => {
+            let mut worker = Worker {
+                store,
+                hub: StdioHub::new(),
+                inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
+                device: arguments.device,
+                report: Box::new(|line| eprintln!("{line}")),
+                peak_memory: worker::peak_memory_bytes,
+                uploaded: false,
+            };
+            runtime.block_on(worker.run())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------- commands
@@ -139,6 +173,41 @@ pub async fn fetch_sample(port: u16, token: &str, id: &str) -> Result<VoiceSampl
 
 #[tauri::command]
 pub(crate) async fn audio_voice_sample(state: tauri::State<'_, Arc<crate::AppState>>, id: String) -> Result<VoiceSample, String> {
+    if !valid_sample_id(&id) {
+        return Err("invalid_sample".into());
+    }
+    if state.remote.is_remote().await {
+        let session = state
+            .remote
+            .session()
+            .await
+            .ok_or_else(|| "background_unavailable".to_string())?;
+        let reply = session
+            .send(
+                "audio.sample.get",
+                serde_json::json!({ "id": id }),
+                std::time::Duration::from_secs(25),
+            )
+            .await
+            .map_err(|_| "sample_unavailable".to_string())?;
+        if reply.status != 200 {
+            return Err("sample_unavailable".into());
+        }
+        let mime = reply
+            .body
+            .get("mime")
+            .and_then(|v| v.as_str())
+            .filter(|m| matches!(*m, "audio/wav" | "audio/mp4" | "audio/mpeg" | "audio/ogg"))
+            .ok_or_else(|| "sample_unavailable".to_string())?
+            .to_string();
+        let data = reply
+            .body
+            .get("data_base64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "sample_unavailable".to_string())?
+            .to_string();
+        return Ok(VoiceSample { mime, data });
+    }
     let port = state.hub.ready_port().ok_or("background_unavailable")?;
     let token = read_token(&state.paths.data_dir).ok_or("background_unavailable")?;
     fetch_sample(port, &token, &id).await
@@ -171,11 +240,17 @@ mod tests {
     fn arguments_are_strict() {
         let ok = parse_arguments(&args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1"])).unwrap();
         assert_eq!(ok.device, "win-abcd2345");
+        assert!(matches!(ok.transport, Transport::Http(_)));
+        let stdio = parse_arguments(&args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--transport", "stdio"])).unwrap();
+        assert_eq!(stdio.device, "win-abcd2345");
+        assert!(matches!(stdio.transport, Transport::Stdio));
         for bad in [
             args(&["--data-dir", "C:\\d", "--device", "win-abcd2345"]),
             args(&["--data-dir", "a", "--data-dir", "b", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1"]),
             args(&["--data-dir", "C:\\d", "--device", "Bad Device", "--hub", "http://127.0.0.1:1"]),
             args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1", "--x", "y"]),
+            args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--transport", "other"]),
+            args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1", "--transport", "stdio"]),
         ] {
             assert!(parse_arguments(&bad).is_err(), "{bad:?}");
         }

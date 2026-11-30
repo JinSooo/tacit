@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { CaretRightIcon, ListChecksIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, ListChecksIcon, ShieldWarningIcon, TrayIcon, WarningIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "./api";
 import { audioWords } from "./audioWords";
-import type { Pending, Project, StatusSnapshot } from "./backendTypes";
+import type { Pending, Project, SecurityEvent, StatusSnapshot } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
 import { isExpanded, modelConnected, readCollapsed, rememberedCollapse, writeCollapsed } from "./setupChecklist";
@@ -14,6 +14,22 @@ import { words } from "./words";
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const poll = 30_000;
 
+const loadSecurityEvents = () => (typeof api.securityEvents === "function" ? api.securityEvents() : Promise.resolve<SecurityEvent[]>([]));
+
+function securityEventText(action: string, lang: Lang): string {
+  const zh = lang === "zh";
+  switch (action) {
+    case "pair.complete":
+      return zh ? "另一台管理设备刚刚配对到了后台服务。" : "Another admin device was paired with your backend.";
+    case "device.role_change":
+      return zh ? "另一台设备更改了已配对设备的权限。" : "Another device changed a paired device’s permissions.";
+    case "key.set":
+      return zh ? "另一台设备更新了 AI 模型的 API key。" : "Another device updated an AI model API key.";
+    default:
+      return zh ? "另一台设备修改了后台安全设置。" : "Another device changed a backend security setting.";
+  }
+}
+
 export function TimelineNotice({ snapshot, statusError, projects, lang, openSettings, onProjectChange }: {
   snapshot?: StatusSnapshot; statusError: boolean; projects: Project[]; lang: Lang;
   openSettings: () => void; onProjectChange: () => void;
@@ -23,10 +39,13 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
   const backendStatus = useResource("backend", api.backendStatus, poll, ready);
   const tools = useResource("agents", api.agents, poll, ready).data;
   const pending = useResource("pending", api.pending, poll, ready).data;
+  const securityEvents = useResource("security-events", loadSecurityEvents, poll, ready).data;
   const update = useResource("update", api.updateNotice, poll, ready).data;
   const [resolved, setResolved] = useState<Set<string>>(new Set());
+  const [ackedEvents, setAckedEvents] = useState<Set<string>>(new Set());
   const [logError, setLogError] = useState(false);
   const remaining = pending?.filter(item => !resolved.has(item.id)) ?? [];
+  const remainingEvents = securityEvents?.filter(event => !ackedEvents.has(event.id)) ?? [];
   const models = useResource("models-notice", api.models, poll, ready);
   const distill = backendStatus.data?.distill;
   const connected = modelConnected(distill?.last_ok_at, models.data?.tested_at?.minute);
@@ -75,6 +94,28 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
         }}>{a.openPrivacy}</button>
       </div>
       {logError && <p className="attention" role="alert">{t.couldNotFinish}</p>}
+    </div>);
+  }
+  if (remainingEvents.length) {
+    lines.push(<div className="notice-line" key="security-events" role="alert">
+      {remainingEvents.map(event => (
+        <div className="notice-unavailable security-event-row" key={event.id}>
+          <span className="attention">
+            <ShieldWarningIcon size={16} aria-hidden />
+            {securityEventText(event.action, lang)}
+          </span>
+          <button type="button" className="text-button" onClick={() => {
+            setAckedEvents(prev => new Set([...prev, event.id]));
+            void api.ackSecurityEvent?.(event.id).catch(() => {
+              setAckedEvents(prev => {
+                const next = new Set(prev);
+                next.delete(event.id);
+                return next;
+              });
+            });
+          }}>{lang === "zh" ? "知道了" : "Got it"}</button>
+        </div>
+      ))}
     </div>);
   }
   if (remaining.length) {

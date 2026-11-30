@@ -16,7 +16,7 @@ public enum SourceApplication {
       return aliases[app.lowercased()] ?? app
     }
     switch source {
-    case "mac.wechat": return "com.tencent.xinWeChat"
+    case "mac.wechat", "windows.wechat": return "com.tencent.xinWeChat"
     default: return AgentTools.session(source: source)?.bundle
     }
   }

@@ -271,8 +271,11 @@ struct DeviceSettingsSection: View {
             let duration: TimeInterval = active.role == .admin ? 300 : 600
             let issuedAt = Date(timeIntervalSince1970: floor(active.expires.timeIntervalSince1970) - duration)
             if result.pairing == nil, let device = result.displayedDevices.first(where: {
-              !active.previousDevices.contains($0.id) && $0.role == active.role &&
-                $0.platform == active.platform &&
+              let platformMatches = active.platform == "mac"
+                ? ($0.platform == "mac" || $0.platform == "windows")
+                : $0.platform == active.platform
+              return !active.previousDevices.contains($0.id) && $0.role == active.role &&
+                platformMatches &&
                 (ViewerTime.parse($0.pairedAt) ?? .distantPast) >= issuedAt
             }) {
               store.onDeviceSettingsUpdate?(result, nil)
@@ -373,7 +376,7 @@ struct DeviceSettingsRow: View {
     let lastConnection = device.lastSeen.flatMap(ViewerTime.parse).map { ViewerFormat.relative($0) } ?? L10n.Settings.noRecentConnection
     VStack(alignment: .trailing, spacing: 8) {
       HStack(spacing: 8) {
-        Image(systemName: device.platform == "android" ? "iphone" : "laptopcomputer")
+        Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
           .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
         Text(device.name).lineLimit(1)
         if isCurrent {

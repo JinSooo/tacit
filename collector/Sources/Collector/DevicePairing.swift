@@ -26,7 +26,7 @@ struct DeviceSettings: Decodable {
   }
 
   var displayedDevices: [Device] {
-    let visible = devices.filter { $0.role != nil && $0.role != .agent && ["mac", "android"].contains($0.platform) }
+    let visible = devices.filter { $0.role != nil && $0.role != .agent && ["mac", "windows", "android"].contains($0.platform) }
     return visible.filter { $0.id == currentDeviceId } + visible.filter { $0.id != currentDeviceId }
   }
 
@@ -50,7 +50,7 @@ struct DeviceSettings: Decodable {
         default: []
         }
       }
-      guard platform == "mac" else { return [] }
+      guard platform == "mac" || platform == "windows" else { return [] }
       return switch role {
       case .admin: [.view, .collect]
       case .view: [.collect]

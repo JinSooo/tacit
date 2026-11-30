@@ -20,6 +20,7 @@ public enum DiagnosticSummary {
   private static let namedSources: Set<String> = [
     "mac.screen", "mac.app", "mac.clipboard", "mac.file", "mac.calendar", "mac.wechat",
     "mac.shell", "mac.git", "mac.browser", "mac.audio", "claude_desktop.session",
+    "windows.screen", "windows.browser", "windows.audio", "windows.wechat",
     "manual.note", "manual.correction", "manual.agent",
   ]
 

@@ -7,6 +7,9 @@ import { dateTime, Actions, CopyButton, Row, Section, SettingsError, Switch } fr
 import { Sources } from "./SettingsSources";
 import { SettingsMaintenance } from "./SettingsMaintenance";
 import { SettingsModels } from "./SettingsModels";
+import { SettingsRemoteBackend } from "./SettingsRemoteBackend";
+import { SettingsRelay } from "./SettingsRelay";
+import { SettingsDevices } from "./SettingsDevices";
 import type { LanguagePreference, LocalSettings, OpenAuditTarget, UpdateCheck } from "./settingsTypes";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
@@ -31,13 +34,13 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
       {panel === "general" && <General lang={lang} local={local} preference={preference} setPreference={setPreference} />}
       {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
       {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
-      {panel === "agents" && <Agents lang={lang} ready={ready} />}
+      {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
       {panel === "privacy" && <Actions lang={lang}>{(run, busy) => <Section>
         <Row title={t.pause}><Switch label={t.pause} checked={snapshot?.paused ?? false} disabled={busy || !snapshot}
           change={() => void run(async () => update(await api.pause()))} /></Row>
       </Section>}</Actions>}
       {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} />}
-      {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} />}
+      {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => setPanel("models")} />}
     </div>
   </div>;
 }
@@ -76,7 +79,7 @@ function General({ lang, local, preference, setPreference }: {
   </Section>}</Actions>;
 }
 
-function Agents({ lang, ready }: { lang: Lang; ready: boolean }) {
+function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapshot?: StatusSnapshot }) {
   const t = settingsWords(lang);
   const { data, error } = useResource("agent-settings", api.agentSettings, 15_000, ready);
   const [changed, setChanged] = useState<{ base: typeof data; tools: Awaited<ReturnType<typeof api.setAgent>>["tools"] }>();
@@ -85,7 +88,16 @@ function Agents({ lang, ready }: { lang: Lang; ready: boolean }) {
   if (!ready || !data) return !ready ? <p className="settings-message attention">{t.unavailable}</p> : error ? <SettingsError lang={lang} /> : <DelayedMessage text={t.loading} />;
   const mcpConfig = JSON.stringify({ mcpServers: { tacit: data.other_mcp } }, null, 2);
   const restartDesktop = undo?.id === "claude-desktop";
+  const remoteWithoutDirect = snapshot?.remote?.mode === "remote" && snapshot.remote.channel?.kind !== "direct";
   return <Actions lang={lang}>{(run, busy) => <>
+    {remoteWithoutDirect && (
+      <p className="settings-message muted">
+        {t.l(
+          "当前通过中转信箱连接远端后台，AI 工具需要与远端后台直连（局域网或 Tailscale）才能查询上下文。",
+          "Currently connected to the remote backend through relay. AI tools need a direct connection (LAN or Tailscale) to query context.",
+        )}
+      </p>
+    )}
     <Section footer={undo && <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
       setChanged({ base: data, tools: (await api.setAgent(undo.id, undo.connected)).tools });
       setUndo(undefined);
@@ -108,30 +120,43 @@ function Agents({ lang, ready }: { lang: Lang; ready: boolean }) {
   </>}</Actions>;
 }
 
-function Background({ lang, snapshot, local }: { lang: Lang; snapshot?: StatusSnapshot; local?: LocalSettings }) {
+function Background({ lang, snapshot, local, update, openModels }: {
+  lang: Lang; snapshot?: StatusSnapshot; local?: LocalSettings;
+  update: (snapshot: StatusSnapshot) => void; openModels: () => void;
+}) {
   const t = settingsWords(lang);
   const s = stringsFor(lang);
   const ready = snapshot?.hub.state === "running";
-  const { data, error } = useResource("background", api.serviceStatus, 15_000, ready);
+  const remote = snapshot?.remote;
+  const isRemote = remote?.mode === "remote";
+  const revision = remote?.generation ?? 0;
+  const { data, error } = useResource("background:" + revision, api.serviceStatus, 15_000, ready);
   const failed = snapshot?.hub.state === "failed";
   const port = data?.listen?.port ?? local?.port;
-  return <Actions lang={lang}>{(run, busy) => <Section>
-    <Row title={t.background} detail={failed ? <span className="attention">{snapshot.hub.state === "failed" && snapshot.hub.message}</span> : ready ? undefined : s.starting}>
-      {ready && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openStatus)}>{t.l("打开网页版", "Open web view")}</button>}
-      {failed && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.logs)}>{t.openLogs}</button>}
-    </Row>
-    <Row title={t.l("地址", "Address")}><code>{data?.listen?.host ?? "127.0.0.1"}</code></Row>
-    {port && <Row title={t.l("端口", "Port")}><code>{port}</code></Row>}
-    {ready && <Row title={t.l("详细状态", "Details")} detail={error ? t.unavailable : undefined}>
-      {data && <dl className="settings-status">
-        {data.hub?.started_at && <><dt>{t.l("启动时间", "Started")}</dt><dd>{dateTime(data.hub.started_at, lang)}</dd></>}
-        {!!data.records?.total && <><dt>{t.l("已保存记录", "Saved records")}</dt><dd>{data.records.total.toLocaleString()}</dd></>}
-        {!!data.database?.bytes && <><dt>{t.l("记录库大小", "Database size")}</dt><dd>{(data.database.bytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB</dd></>}
-        {data.llm_today && (data.llm_today.used_tokens > 0 || data.llm_today.token_limit !== null) && <>
-          <dt>{t.l("今日模型用量", "Model usage today")}</dt>
-          <dd>{data.llm_today.used_tokens.toLocaleString()}{data.llm_today.token_limit !== null ? " / " + data.llm_today.token_limit.toLocaleString() : ""} tokens</dd>
-        </>}
-      </dl>}
-    </Row>}
-  </Section>}</Actions>;
+  const refreshStatus = async () => {
+    try { update(await api.status()); } catch { /* status poller will recover */ }
+  };
+  return <Actions lang={lang}>{(run, busy) => <>
+    <SettingsRemoteBackend lang={lang} remote={remote} onChanged={refreshStatus} openModels={openModels}>
+      <Row title={t.background} detail={failed ? <span className="attention">{snapshot.hub.state === "failed" && snapshot.hub.message}</span> : ready ? undefined : s.starting}>
+        {ready && !isRemote && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openStatus)}>{t.l("打开网页版", "Open web view")}</button>}
+        {failed && <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.logs)}>{t.openLogs}</button>}
+      </Row>
+      <Row title={t.l("地址", "Address")}><code>{data?.listen?.host ?? "127.0.0.1"}</code></Row>
+      {port && <Row title={t.l("端口", "Port")}><code>{port}</code></Row>}
+      {ready && <Row title={t.l("详细状态", "Details")} detail={error ? t.unavailable : undefined}>
+        {data && <dl className="settings-status">
+          {data.hub?.started_at && <><dt>{t.l("启动时间", "Started")}</dt><dd>{dateTime(data.hub.started_at, lang)}</dd></>}
+          {!!data.records?.total && <><dt>{t.l("已保存记录", "Saved records")}</dt><dd>{data.records.total.toLocaleString()}</dd></>}
+          {!!data.database?.bytes && <><dt>{t.l("记录库大小", "Database size")}</dt><dd>{(data.database.bytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB</dd></>}
+          {data.llm_today && (data.llm_today.used_tokens > 0 || data.llm_today.token_limit !== null) && <>
+            <dt>{t.l("今日模型用量", "Model usage today")}</dt>
+            <dd>{data.llm_today.used_tokens.toLocaleString()}{data.llm_today.token_limit !== null ? " / " + data.llm_today.token_limit.toLocaleString() : ""} tokens</dd>
+          </>}
+        </dl>}
+      </Row>}
+    </SettingsRemoteBackend>
+    <SettingsRelay lang={lang} ready={ready && !remote?.frozen} revision={revision} />
+    <SettingsDevices lang={lang} ready={ready && !remote?.frozen} revision={revision} />
+  </>}</Actions>;
 }

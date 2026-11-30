@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, ConversationDetail, MicrophoneChoices, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
-import type { AgentSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
+import type { AgentState, BackendStatus, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
@@ -170,6 +170,33 @@ export const api = {
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
+  // Interconnection: remote backend, relay mailbox, paired devices, security events.
+  remoteState: () => command<RemoteBackendSnapshot>("remote_state"),
+  remoteParseInvite: (uri: string) => command<ParsedInvitation>("remote_parse_invite", { uri }),
+  remoteCheckConnection: (uri: string, manualAddr?: string, repairing?: boolean) =>
+    command<CheckedTarget>("remote_check_connection", { uri, manualAddr: manualAddr || null, repairing: Boolean(repairing) }),
+  remoteCancelPending: () => command<void>("remote_cancel_pending"),
+  remoteSwitchPreview: () => command<SwitchPreview>("remote_switch_preview"),
+  remoteCommitSwitch: () => command<RemoteBackendSnapshot>("remote_commit_switch"),
+  remoteReconnectRetained: (hubId: string) => command<RemoteBackendSnapshot>("remote_reconnect_retained", { hubId }),
+  remoteReauthenticate: (manualAddr?: string) => command<RemoteBackendSnapshot>("remote_reauthenticate", { manualAddr: manualAddr || null }),
+  remotePauseImport: () => command<RemoteBackendSnapshot>("remote_pause_import"),
+  remoteResumeImport: () => command<RemoteBackendSnapshot>("remote_resume_import"),
+  remoteSwitchBack: () => command<RemoteBackendSnapshot>("remote_switch_back"),
+  remoteDeleteBackup: () => command<RemoteBackendSnapshot>("remote_delete_backup"),
+  relaySettings: () => hubRequest<RelaySettings>("/v1/settings/relay"),
+  saveRelay: (body: { mode: "off" } | { mode: "custom"; url: string; code?: string }) =>
+    hubRequest<RelaySettings>("/v1/settings/relay", { method: "PUT", body }),
+  testRelay: (url: string) => hubRequest<RelayTestResult>("/v1/settings/relay/test", { method: "POST", body: { url } }),
+  deviceSettings: () => hubRequest<DeviceSettings>("/v1/settings/devices"),
+  createDevicePairing: (role: "view" | "admin") =>
+    hubRequest<DeviceInvitation>("/v1/settings/devices/pairing", { method: "POST", body: { role } }),
+  cancelDevicePairing: () => hubRequest<{ ok: boolean }>("/v1/settings/devices/pairing", { method: "DELETE" }),
+  updateDeviceRole: (id: string, role: DeviceRole) =>
+    hubRequest<unknown>(entry("/v1/settings/devices", id) + "/role", { method: "PUT", body: { role } }),
+  removeDevice: (id: string) => hubRequest<unknown>(entry("/v1/settings/devices", id), { method: "DELETE" }),
+  securityEvents: async () => (await hubRequest<{ events: SecurityEvent[] }>("/v1/settings/security-events")).events,
+  ackSecurityEvent: (id: string) => hubRequest<{ acknowledged: boolean }>(entry("/v1/settings/security-events", id) + "/ack", { method: "POST" }),
 };
 
 function dayRange(day: string): Query {

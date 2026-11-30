@@ -65,7 +65,12 @@ pub(crate) async fn settings_run_source(
     if !enabled || state.paused.load(Ordering::SeqCst) || state.quitting.load(Ordering::SeqCst) {
         return Err("source_inactive".into());
     }
-    if state.hub.ready_port().is_none() {
+    let has_backend = if state.remote.is_remote().await {
+        state.remote.session().await.is_some()
+    } else {
+        state.hub.ready_port().is_some()
+    };
+    if !has_backend {
         return Err("background_unavailable".into());
     }
     if source == "audio" {
@@ -90,7 +95,12 @@ pub(crate) async fn settings_sync_all(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<StatusSnapshot, String> {
-    if state.quitting.load(Ordering::SeqCst) || state.hub.ready_port().is_none() {
+    let has_backend = if state.remote.is_remote().await {
+        state.remote.session().await.is_some()
+    } else {
+        state.hub.ready_port().is_some()
+    };
+    if state.quitting.load(Ordering::SeqCst) || !has_backend {
         return Err("background_unavailable".into());
     }
     // Read what can be read, then send everything: both must finish for the sync to count as done.
@@ -131,7 +141,12 @@ pub(crate) async fn settings_import_history(
     if state.paused.load(Ordering::SeqCst) || state.quitting.load(Ordering::SeqCst) {
         return Err("source_inactive".into());
     }
-    if state.hub.ready_port().is_none() {
+    let has_backend = if state.remote.is_remote().await {
+        state.remote.session().await.is_some()
+    } else {
+        state.hub.ready_port().is_some()
+    };
+    if !has_backend {
         return Err("background_unavailable".into());
     }
     let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
@@ -265,6 +280,21 @@ pub(crate) async fn settings_test_model(
     body: Value,
     language: String,
 ) -> Result<Value, String> {
+    if state.remote.is_remote().await {
+        let session = state
+            .remote
+            .session()
+            .await
+            .ok_or_else(|| "background_unavailable".to_string())?;
+        let reply = session
+            .send("settings.models.test", body, Duration::from_secs(76))
+            .await
+            .map_err(|_| "model_test_failed".to_string())?;
+        if reply.status < 200 || reply.status >= 300 {
+            return Err(model_test_error(reply.status).into());
+        }
+        return Ok(reply.body);
+    }
     let dir = &state.paths.data_dir;
     let port = state.hub.ready_port().ok_or("background_unavailable")?;
     let token = read_token(dir).ok_or("background_unavailable")?;

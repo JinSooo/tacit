@@ -12,6 +12,9 @@ pub(crate) fn open_or_focus_window(app: &AppHandle) {
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
+            if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
+                state.remote.set_foreground(true).await;
+            }
             return;
         }
 
@@ -28,8 +31,26 @@ pub(crate) fn open_or_focus_window(app: &AppHandle) {
                 .effect(tauri::window::Effect::Mica)
                 .build(),
         );
-        if let Err(error) = builder.build() {
-            eprintln!("Could not open the Tacit window: {error}");
+        match builder.build() {
+            Ok(window) => {
+                if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
+                    state.remote.set_foreground(true).await;
+                }
+                let handle = app.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        let h = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(state) = h.try_state::<std::sync::Arc<crate::AppState>>() {
+                                state.remote.set_foreground(false).await;
+                            }
+                        });
+                    }
+                });
+            }
+            Err(error) => {
+                eprintln!("Could not open the Tacit window: {error}");
+            }
         }
     });
 }
