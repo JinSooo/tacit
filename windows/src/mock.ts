@@ -1,4 +1,4 @@
-import type { HubResponse } from "./api";
+import type { HubResponse, RecordCorrection } from "./api";
 import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { createMockSettings } from "./mockSettings";
@@ -431,6 +431,17 @@ function request(args: Record<string, unknown>): HubResponse {
     return response(records.get(id));
   }
   if (path === "/v1/records") {
+    if (method === "POST" && body.source === "manual.correction") {
+      const draft = body as RecordCorrection;
+      const original = records.get(draft.corrects);
+      if (!original) return response({ accepted: 0, duplicates: 0, rejected: [{ index: 0 }] });
+      if (original.corrections?.some(correction => correction.id === draft.id)) {
+        return response({ accepted: 0, duplicates: 1, rejected: [] });
+      }
+      const correction: HistoryRecord = { ...draft, source: "manual.correction", device: "win-mock", capture: { method: "manual" } };
+      records.set(original.id, { ...original, corrections: [...(original.corrections ?? []), correction] });
+      return response({ accepted: 1, duplicates: 0, rejected: [] });
+    }
     const matches = listRecords(query);
     const offset = Number(query.cursor ?? 0);
     const end = offset + Number(query.limit ?? 50);
