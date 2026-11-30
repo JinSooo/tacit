@@ -1,14 +1,21 @@
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
-import { act } from "react";
-import { installDom, removeDom, render, settle } from "./testing";
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { act, useState } from "react";
+import type { RecordSummary, TimelineFocus } from "./backendTypes";
+import { click, deferred, installDom, removeDom, render, settle } from "./testing";
 
 const searches: string[] = [];
+const locations: string[] = [];
+const detailReads: string[] = [];
+let records: (RecordSummary & { body?: string })[] = [];
+let locate = async () => ({ date: "2026-02-01", segment_id: null });
 mock.module("./api", () => ({
   native: false,
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     timeline: async (filter: { q?: string }) => { searches.push(filter.q ?? ""); return { days: [], next_cursor: null }; },
-    searchRecords: async () => ({ records: [], next_cursor: null }),
+    searchRecords: async () => ({ records, next_cursor: null }),
+    timelineLocation: async (id: string) => { locations.push(id); return locate(); },
+    record: async (id: string) => { detailReads.push(id); return null; },
     icon: async () => null,
   },
 }));
@@ -17,6 +24,12 @@ const { ProjectMissing } = await import("./ProjectPage");
 
 beforeAll(installDom);
 afterAll(removeDom);
+beforeEach(() => {
+  records = [];
+  locations.length = 0;
+  detailReads.length = 0;
+  locate = async () => ({ date: "2026-02-01", segment_id: null });
+});
 
 const search = (ready: boolean) => <SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} query="garden" setQuery={() => {}} ready={ready} />;
 
@@ -30,7 +43,7 @@ test("searching while the background is away says so, and searches by itself onc
   await settle(300);
   expect(searches).toEqual(["garden"]);
   expect(view.container.textContent).not.toContain("unavailable right now");
-  expect(view.container.textContent).toContain("No matching records");
+  expect(view.container.textContent).toContain("No matching activities or records.");
   await view.unmount();
 });
 
@@ -39,6 +52,55 @@ test("an empty search box stays quiet while the background is away", async () =>
   await settle();
   expect(view.container.textContent).not.toContain("unavailable");
   await view.unmount();
+});
+
+const original = (id: string, title: string, body?: string) => ({
+  id, title, body, source: "manual.note", t_start: "2026-02-02T09:00:00", t_end: "2026-02-02T09:03:00",
+});
+
+test("Chinese search highlights the first continuous body match without reading individual records", async () => {
+  records = [
+    original("a", "现场笔记", "前".repeat(40) + "\n  借阅台\n  查登记表，借阅台" + "后".repeat(40)),
+    original("b", "借阅台", "只在标题命中，正文不该显示"),
+    original("c", "借阅台"),
+  ];
+  const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} query=" 借阅台 " setQuery={() => {}} ready />);
+  try {
+    const rows = view.container.querySelectorAll(".search-record");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.querySelector("mark")?.textContent).toBe("借阅台");
+    expect(rows[0]!.querySelector(".search-record-snippet")?.textContent)
+      .toBe("…" + "前".repeat(35) + " 借阅台 查登记表，借阅台" + "后".repeat(27) + "…");
+    expect(rows[1]!.textContent).toContain("借阅台");
+    expect(rows[1]!.textContent).not.toContain("正文不该显示");
+    expect(rows[2]!.querySelector("mark")).toBeNull();
+    expect(detailReads).toEqual([]);
+  } finally { await view.unmount(); }
+});
+
+test("a record result locates the original, while a cleared search ignores a pending navigation", async () => {
+  records = [{ ...original("correction", "登记表", "修订后的登记表"), corrects: "original" }];
+  const jumps: TimelineFocus[] = [];
+  function Search() {
+    const [query, setQuery] = useState("登记表");
+    return <SearchPage lang="zh" projects={[]} open={focus => jumps.push(focus)} openTask={() => {}} query={query} setQuery={setQuery} ready />;
+  }
+  const view = await render(<Search />);
+  try {
+    const findRow = () => view.container.querySelector(".search-record");
+    await click(findRow());
+    expect(locations).toEqual(["correction"]);
+    expect(jumps).toEqual([{ day: "2026-02-01", record: "original" }]);
+    const late = deferred<Awaited<ReturnType<typeof locate>>>();
+    locate = () => late.promise;
+    await click(findRow());
+    await click(view.container.querySelector('button[aria-label="清除搜索"]'));
+    late.resolve({ date: "2026-02-01", segment_id: null });
+    await settle();
+    expect((view.container.querySelector("input") as HTMLInputElement).value).toBe("");
+    expect(findRow()).toBeNull();
+    expect(jumps).toHaveLength(1);
+  } finally { await view.unmount(); }
 });
 
 test("a project page whose project is missing explains an unavailable background instead of staying blank", async () => {
