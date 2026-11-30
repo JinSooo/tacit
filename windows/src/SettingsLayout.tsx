@@ -30,7 +30,6 @@ export function SettingsLayout({ lang, initialPanel, children }: {
     setPanel(next);
   }
   return <div className="settings-page">
-    <h1>{t.title}</h1>
     <nav className="settings-groups" aria-label={t.title}>
       {groups.map(({ id, label, Icon }) => <button type="button" key={id} aria-current={panel === id ? "page" : undefined} onClick={() => select(id)}>
         <Icon size={16} aria-hidden="true" /><span>{t[label]}</span>

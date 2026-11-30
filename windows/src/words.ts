@@ -139,7 +139,7 @@ export function words(lang: Lang) {
     unavailableRefresh: text("后台服务暂时不可用，恢复后会自动刷新。", "The background service is unavailable right now. This page refreshes when it’s back."),
     starting: text("正在启动后台服务…", "Starting background service…"),
     logs: text("打开日志文件夹", "Open log folder"),
-    setup: text("准备清单", "Setup checklist"),
+    setup: text("还差几步", "Setup checklist"),
     setupModels: text("让整理模型成功连接", "Connect a summary model"),
     setupTools: text("连接一个 AI 工具", "Connect an AI tool"),
     pending: (n: number) => text(`${number(n)} 项待确认`, `${number(n)} to confirm`),
