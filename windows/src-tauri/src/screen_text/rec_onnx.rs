@@ -394,6 +394,9 @@ mod tests {
         std::fs::write(&missing, b"").unwrap();
         assert!(checked_runtime_path(&missing).is_err());
         std::fs::write(&missing, b"fixture").unwrap();
-        assert_eq!(checked_runtime_path(&missing).unwrap(), missing.canonicalize().unwrap());
+        assert_eq!(
+            checked_runtime_path(&missing).unwrap(),
+            super::super::rec_logic::strip_verbatim_prefix(missing.canonicalize().unwrap())
+        );
     }
 }
