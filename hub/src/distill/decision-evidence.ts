@@ -18,8 +18,8 @@ function userTurns(record: StoredRecord, body: string): DecisionExcerpt[] {
   if (AUDIO_SOURCES.has(record.source)) {
     return parseTranscript(body, record.t_start, record.source).flatMap(turn =>
       turn.label === "我" && Number.isFinite(start) && end >= start
-        ? [turn.clock && turn.at_ms >= start && turn.at_ms <= end
-          ? { text: turn.text, start: turn.at_ms, end: turn.at_ms }
+        ? [turn.clock && turn.at_ms >= Math.floor(start / 1000) * 1000 && turn.at_ms <= end
+          ? { text: turn.text, start: Math.max(start, turn.at_ms), end: Math.max(start, turn.at_ms) }
           : { text: turn.text, start, end }] : []);
   }
   const texts = AGENT_SESSION_SOURCES.has(record.source) ? knownUserTexts(record.source, body) ?? []

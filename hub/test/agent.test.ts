@@ -185,9 +185,13 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   const digest = (brief: string | null, at: number) => digestStep({ db: ctx.db, llm: model(brief) }, store, at);
   expect((await digest("原计划周五开放展厅", now + 1_000)).updated).toBe(1);
 
+  // Installed digest checkpoints can predate brief_frames.
+  const legacy = store.getState<{ frames: string[]; records: number }>("digest:t")!;
+  store.setState("digest:t", { frames: legacy.frames, records: legacy.records });
   const meeting = assignEvidence("t", {
     source: "mac.audio", t_start: toLocalIso(now - 5 * 60_000), body: "[10:05:00] 我：会议决定周一开放展厅。",
   });
+  ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(meeting.id);
   const before = await context();
   expect(before.text).toContain("原计划周五开放展厅");
   expect(before.text).toContain("按下面的参数用 get 读取原文");
@@ -206,6 +210,16 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   expect(after.text).toContain("会议改定周一开放展厅");
   expect(after.text).not.toContain(meeting.id);
   expect(after.text).not.toContain("回答项目现状前");
+});
+
+test("事项合并后，早已入库但未进目标摘要的原话仍可读取", async () => {
+  project();
+  thread("target", { domain: "work", brief: "原排期已确认", updated_at: toLocalIso(Date.now()) });
+  thread("source", { domain: "work", brief: "会议改期" });
+  const r = assignEvidence("source", { t_start: "2026-01-01T09:00:00Z" });
+  ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(r.id);
+  store.mergeThreads("source", "target");
+  expect((await context()).text).toContain(r.id);
 });
 
 test("新事项没有 brief 时仍给可读依据，排除未确认归属、私密、骨架及评测记录", async () => {

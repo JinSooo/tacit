@@ -159,7 +159,7 @@ export class AgentReads {
         AND CASE
           WHEN json_type(d.v,'$.brief_frames')='array' THEN NOT EXISTS (
             SELECT 1 FROM json_each(d.v,'$.brief_frames') WHERE value=a.frame_id)
-          WHEN COALESCE(trim(t.brief),'')='' THEN 1
+          WHEN COALESCE(trim(t.brief),'')='' OR (json_type(d.v,'$.frames') IS NULL AND t.needs_regen=1) THEN 1
           -- Older digests only checkpointed the detailed version. Receipt time covers late arrivals.
           ELSE (json_type(d.v,'$.frames')='array' AND NOT EXISTS (
             SELECT 1 FROM json_each(d.v,'$.frames') WHERE value=a.frame_id))
