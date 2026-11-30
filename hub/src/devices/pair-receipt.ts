@@ -7,6 +7,7 @@ type SQL = HubDB["db"];
 export type PairReceipt = {
   device_id: string;
   hub_id: string;
+  hub_name?: string;
   name: string;
   role: PairingRole;
   relay?: RelayConfig;

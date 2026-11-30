@@ -1,21 +1,8 @@
 import { homedir } from "node:os";
 import { basename, dirname, resolve, sep, win32 } from "node:path";
+import { repositoryPath, repositoryPathKey, windowsPathContains } from "../../packages/platform/paths.ts";
 
-export function repositoryPath(path: string, platform = process.platform): string {
-  return platform === "win32"
-    ? win32.resolve(path).replace(/^[a-z]:/, drive => drive.toUpperCase())
-    : resolve(path);
-}
-
-export function repositoryPathKey(path: string, platform = process.platform): string {
-  const absolute = repositoryPath(path, platform);
-  return platform === "win32" ? absolute.toLowerCase() : absolute;
-}
-
-export function windowsPathContains(root: string, path: string): boolean {
-  const prefix = repositoryPathKey(root, "win32"), target = repositoryPathKey(path, "win32");
-  return target === prefix || target.startsWith(prefix.endsWith(win32.sep) ? prefix : prefix + win32.sep);
-}
+export { repositoryPath, repositoryPathKey, windowsPathContains };
 
 export function repoContainsPath(repo: string, path: string, platform = process.platform, home = homedir()): boolean {
   if (platform === "win32") {

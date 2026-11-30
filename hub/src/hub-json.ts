@@ -1,10 +1,11 @@
-// 中枢端口和数据目录的唯一来源。Agent 侧薄进程（MCP、钩子）也会引用，只能依赖 node 内置模块。
+// 中枢连接配置。Agent 侧薄进程（MCP、钩子）也会引用，只能依赖 node 内置模块。
 import { readFileSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
-import { homedir } from "node:os";
-import { join, win32 } from "node:path";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { windowsEnvValue } from "./windows-env.ts";
+import { dataDirOf } from "../../packages/platform/paths.ts";
+
+export { dataDirOf };
 
 export const DEFAULT_PORT = 47823;
 export const DEFAULT_LAN_PORT = 47824;
@@ -22,12 +23,6 @@ export function hubModeOf(env: NodeJS.ProcessEnv = process.env, platform: string
   if (!value) return platform === "darwin" || platform === "win32" ? "mac" : "server";
   if (value === "mac" || value === "server") return value;
   throw new Error("RA_HUB_MODE 必须是 mac 或 server");
-}
-
-export function dataDirOf(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): string {
-  if (env.RA_DATA_DIR !== undefined) return env.RA_DATA_DIR;
-  if (platform === "win32") return win32.join(windowsEnvValue(env, "LOCALAPPDATA") || win32.join(home, "AppData", "Local"), "record-anything");
-  return join(home, "Library/Application Support/record-anything");
 }
 
 function readHubFile(dataDir: string): Record<string, unknown> | null {
