@@ -2,6 +2,81 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
+/// 菜单栏面板跨次打开复用最近一次的数据：再次点开时直接按真实内容排版，不先用估算占位撑开再抖动回弹。
+@MainActor final class MenuBarPanelModel: ObservableObject {
+  struct Snapshot {
+    /// nil 表示从未读过；.some(nil) 表示已读过但当前没有“此刻”状态。
+    var now: NowState?? = nil
+    var nowError: String? = nil
+    var hour: [HistoryRecord]? = nil
+    var recent: [HistoryRecord]? = nil
+    var recentError: String? = nil
+  }
+
+  @Published private(set) var snapshot = Snapshot()
+  private var route: String? = nil
+
+  func resetIfRouteChanged(_ nextRoute: String?) {
+    guard route != nextRoute else { return }
+    route = nextRoute
+    snapshot = Snapshot()
+  }
+
+  func load(using store: ViewerStore) async {
+    let data = store.dataSource
+    let date = Date()
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let from = iso.string(from: date.addingTimeInterval(-MenuBarPanel.lookback))
+    let since = date.addingTimeInterval(-MenuBarPanel.window)
+
+    async let nowResult: Result<NowState?, Error> = {
+      do { return .success(try await data.now()) } catch { return .failure(error) }
+    }()
+    async let hourResult: Result<[HistoryRecord], Error> = {
+      do {
+        var q = HubAPI.RecordQuery(); q.from = from; q.limit = 500
+        return .success(try await data.records(q, cursor: nil).records.filter { ($0.end ?? $0.start) >= since })
+      } catch { return .failure(error) }
+    }()
+    async let recentResult: Result<[HistoryRecord], Error> = {
+      do {
+        // 同一件事的几条合成一行，多取一些才凑得满 5 行。
+        var q = HubAPI.RecordQuery(); q.limit = 40; q.body = true
+        return .success(try await data.records(q, cursor: nil).records)
+      } catch { return .failure(error) }
+    }()
+    async let shared: Void = store.refreshShared()
+    let (n, h, r, _) = await (nowResult, hourResult, recentResult, shared)
+    guard !Task.isCancelled else { return }
+
+    // 三项结果合成一次状态更新提交，避免先后回来把窗口高度连环撑高/缩矮多次。
+    var next = snapshot
+    switch n {
+    case .success(let value):
+      next.now = .some(value)
+      next.nowError = nil
+    case .failure(let error) where !(error is CancellationError):
+      next.nowError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+    case .failure:
+      break
+    }
+    if case .success(let value) = h {
+      next.hour = value
+    }
+    switch r {
+    case .success(let value):
+      next.recent = value
+      next.recentError = nil
+    case .failure(let error) where !(error is CancellationError):
+      next.recentError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+    case .failure:
+      break
+    }
+    snapshot = next
+  }
+}
+
 /// 菜单栏左键弹出的面板：采集状态和暂停、此刻在做什么、近 1 小时的活动条、最近 5 条记录、待确认和打开主窗口。
 /// 右键仍是原来的完整菜单。只读同机中枢的接口，不额外调用模型。
 struct MenuBarPanel: View {
@@ -12,12 +87,10 @@ struct MenuBarPanel: View {
   static let lookback: TimeInterval = 6 * 3600
 
   @Environment(ViewerStore.self) private var store
+  @ObservedObject var model: MenuBarPanelModel
   let open: (ViewerEntry) -> Void
   /// 内容高度变化时通知面板窗口跟着调整。
   let onSize: (CGSize) -> Void
-  @State private var now = Loader<NowState?>(animated: true)
-  @State private var hour = Loader<[HistoryRecord]>()
-  @State private var recent = Loader<[HistoryRecord]>(animated: true)
 
   var body: some View {
     panel
@@ -46,36 +119,17 @@ struct MenuBarPanel: View {
     .frame(maxHeight: .infinity, alignment: .top)
     .task {
       while !Task.isCancelled {
-        await load()
+        await model.load(using: store)
         try? await Task.sleep(for: .seconds(30))
       }
     }
     .task {
       while !Task.isCancelled {
-        store.refreshCapture()
         try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { break }
+        store.refreshCapture()
       }
     }
-  }
-
-  func load() async {
-    let data = store.dataSource
-    let date = Date()
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    async let a: Void = now.run { try await data.now() }
-    let from = iso.string(from: date.addingTimeInterval(-Self.lookback)), since = date.addingTimeInterval(-Self.window)
-    async let b: Void = hour.run {
-      var q = HubAPI.RecordQuery(); q.from = from; q.limit = 500
-      return try await data.records(q, cursor: nil).records.filter { ($0.end ?? $0.start) >= since }
-    }
-    async let c: Void = recent.run {
-      // 同一件事的几条合成一行，多取一些才凑得满 5 行。
-      var q = HubAPI.RecordQuery(); q.limit = 40; q.body = true
-      return try await data.records(q, cursor: nil).records
-    }
-    async let d: Void = store.refreshShared()
-    _ = await (a, b, c, d)
   }
 
   // MARK: 状态
@@ -108,9 +162,7 @@ struct MenuBarPanel: View {
         Button(L10n.text(zh: "授权…", en: "Grant permission…")) { store.perform(.requestAX) }.controlSize(.small)
       }
     }
-    .animation(Motion.standard, value: c.state)
-    .animation(Motion.standard, value: title)
-    .animation(Motion.standard, value: subtitle)
+    .animation(Motion.quick, value: c.state)
   }
 
   var dot: Color {
@@ -136,7 +188,7 @@ struct MenuBarPanel: View {
   @ViewBuilder var nowText: some View {
     Button { open(.timeline) } label: {
       VStack(alignment: .leading, spacing: 4) {
-        if let state = now.value {
+        if let state = model.snapshot.now {
           if let feedback = state?.feedback { Text(feedback).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true) }
           if let brief = state?.activitySummary {
             Text(brief)
@@ -150,7 +202,7 @@ struct MenuBarPanel: View {
           if let at = state?.updatedAt.flatMap(ViewerTime.parse) {
             Text(Fmt.updated(at)).font(.system(size: TextSize.caption)).foregroundStyle(.secondary)
           }
-        } else if now.error != nil {
+        } else if model.snapshot.nowError != nil {
           Text(L10n.text(zh: "连不上后台服务，暂时看不到此刻在做什么。", en: "Can't reach the background service to show your current activity.")).font(.system(size: TextSize.body)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -168,12 +220,12 @@ struct MenuBarPanel: View {
   var hourStrip: some View {
     TimelineView(.everyMinute) { ctx in
       let range = ctx.date.addingTimeInterval(-Self.window)...ctx.date
-      let rows = hour.value ?? []
+      let rows = model.snapshot.hour ?? []
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline) {
           Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(.secondary)
           Spacer()
-          if hour.value != nil {
+          if model.snapshot.hour != nil {
             // rows：结束（没有结束时间的按开始）落在这一小时里的记录条数。
             // 活跃：这些记录时段的并集落在这一小时内的长度，重叠只算一次。
             let activity = Fmt.duration(ActiveTime.seconds(rows, within: range))
@@ -193,7 +245,7 @@ struct MenuBarPanel: View {
   // MARK: 最近记录
 
   @ViewBuilder var recentList: some View {
-    if let rows = recent.value {
+    if let rows = model.snapshot.recent {
       if rows.isEmpty {
         Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, minHeight: 60)
@@ -204,12 +256,11 @@ struct MenuBarPanel: View {
             RecentRow(run: run, index: index, last: index == runs.count - 1) { record in
               open(.record(record.id, record.start))
             }
-            .transition(.notice)
           }
         }
         .padding(.horizontal, 6)
       }
-    } else if let e = recent.error {
+    } else if let e = model.snapshot.recentError {
       Text(L10n.text(zh: "读不到最近的记录", en: "Couldn't load recent records")).font(.system(size: TextSize.body)).foregroundStyle(.secondary).help(e).padding(.horizontal, 16).padding(.vertical, 12)
     } else {
       // 占住大致高度，读完后面板不会突然变高一大截。
@@ -429,6 +480,7 @@ struct PanelButtonStyle: ButtonStyle {
   }
 
   private let store: ViewerStore
+  private let model = MenuBarPanelModel()
   private let open: (ViewerEntry) -> Void
   var onVisibilityChange: ((Bool) -> Void)?
   private var panel: Panel?
@@ -448,6 +500,11 @@ struct PanelButtonStyle: ButtonStyle {
 
   /// 正在淡出：此时再点图标算重新打开，不算关闭。
   private var closing = false
+  /// 正在开场淡入：此时不让异步高度变化中途打断窗口位置动画，等开场完成后再补一次。
+  private var opening = false
+  private var pendingSize: CGSize?
+  /// 目标位置与尺寸，避免与动画进行中的 p.frame 比较导致重复触发缩放。
+  private var targetFrame: CGRect = .zero
   /// 每次打开、关闭都加一；淡出结束的回调只收拾属于自己那一次的面板。
   private var generation = 0
   var isShown: Bool { panel?.isVisible == true && !closing }
@@ -460,34 +517,52 @@ struct PanelButtonStyle: ButtonStyle {
     guard let anchorWindow = button.window else { return }
     self.button = button
     anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    // 打开前先同步刷新本机采集状态，避免副标题在第一帧之后冒出来撑跳面板。
+    store.refreshCapture()
+    model.resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
     let p = panel ?? makePanel()
     panel = p
-    // 每次打开都换新内容：重新读取，关掉后视图里的轮询随之停止。
-    let content = MenuBarPanel(open: { [weak self] page in
+    // 每次打开都挂新视图（关掉后轮询随之停止），但复用 model 里最近一次的数据，避免先显占位再跳高。
+    let content = MenuBarPanel(model: model, open: { [weak self] page in
       self?.close()
       self?.open(page)
     }, onSize: { [weak self] size in self?.resize(to: size) })
     let store = store
     let host = NSHostingView(rootView: AnyView(AppLanguageScope { content.environment(store) }))
-    p.contentView = Self.backdrop(around: host)
+    let backdrop = Self.backdrop(around: host)
+    p.contentView = backdrop
+    host.layoutSubtreeIfNeeded()
     top = anchor.minY - 6
     centerX = anchor.midX
     generation += 1
+    let openGeneration = generation
     // 淡出途中又被打开：从当前透明度接着淡回来，不先闪成全透明、也不再落一次。
     let resuming = closing && p.isVisible
     closing = false
+    pendingSize = nil
     let frame = frame(for: host.fittingSize)
+    targetFrame = frame
     // 从图标下方淡入，顺势往下落 4pt 到位；不缩放，看得出是从图标展开的。
     let drop: CGFloat = Motion.reduced || resuming ? 0 : 4
+    opening = drop > 0
     p.setFrame(frame.offsetBy(dx: 0, dy: drop), display: false)
     if !resuming { p.alphaValue = 0 }
     p.makeKeyAndOrderFront(nil)
-    NSAnimationContext.runAnimationGroup { context in
-      context.duration = 0.18
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = 0.16
       context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
       p.animator().alphaValue = 1
       if drop > 0 { p.animator().setFrame(frame, display: true) }
-    }
+    }, completionHandler: { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.generation == openGeneration else { return }
+        self.opening = false
+        if let pending = self.pendingSize {
+          self.pendingSize = nil
+          self.resize(to: pending)
+        }
+      }
+    })
     button.highlight(true)
     installMonitors()
     onVisibilityChange?(true)
@@ -496,6 +571,8 @@ struct PanelButtonStyle: ButtonStyle {
   func close() {
     guard let p = panel, p.isVisible, !closing else { return }
     closing = true
+    opening = false
+    pendingSize = nil
     generation += 1
     let closingGeneration = generation
     NSAnimationContext.runAnimationGroup({ context in
@@ -571,11 +648,18 @@ struct PanelButtonStyle: ButtonStyle {
   private func resize(to size: CGSize) {
     guard let p = panel, size.width > 0, size.height > 0, !closing else { return }
     let target = frame(for: size)
-    guard abs(target.height - p.frame.height) > 0.5 || abs(target.minX - p.frame.minX) > 0.5 else { return }
+    if opening {
+      if abs(target.height - targetFrame.height) > 0.5 || abs(target.minX - targetFrame.minX) > 0.5 {
+        pendingSize = size
+      }
+      return
+    }
+    guard abs(target.height - targetFrame.height) > 0.5 || abs(target.minX - targetFrame.minX) > 0.5 else { return }
+    targetFrame = target
     guard p.isVisible, !Motion.reduced else { p.setFrame(target, display: true); return }
     NSAnimationContext.runAnimationGroup { context in
-      context.duration = 0.22
-      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      context.duration = 0.18
+      context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
       p.animator().setFrame(target, display: true)
     }
   }
