@@ -134,10 +134,10 @@ fn patterns() -> &'static Patterns {
                 r"(?i)((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})",
             ),
             short_password: re(
-                r#"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*(?:[:：=]|为[:：]?|是[:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})\2"#,
+                r#"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#,
             ),
             login_line: re(
-                r"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})",
+                r"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})",
             ),
             single_line: re(r"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"),
             login_context: re(r"(?i)账号|帐号|用户名|密码|口令|\b(?:password|login|sign in)\b"),
@@ -425,9 +425,14 @@ fn redact_with_screen_bytes(
     count += c;
 
     let (next, c) = replace_with(&text, &p.short_password, screen_bytes, |caps, _, _| {
-        let value = caps.get(3)?.as_str();
+        let separator = caps.get(2)?.as_str();
+        let following_han = caps.get(5)?.as_str();
+        if matches!(separator, "是" | "为") && !following_han.is_empty() {
+            return None;
+        }
+        let value = caps.get(4)?.as_str();
         if char_classes(value) >= 2 || value.bytes().all(|b| b.is_ascii_digit()) {
-            let quote = caps.get(2)?.as_str();
+            let quote = caps.get(3)?.as_str();
             Some(format!(
                 "{}{}[已脱敏:密码]{}",
                 caps.get(1)?.as_str(),
