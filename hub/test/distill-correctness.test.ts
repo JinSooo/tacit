@@ -104,7 +104,9 @@ test("线程与项目简略版只读详细版，不额外带入数百条事实",
     expect(Object.keys(JSON.parse(c.prompt)).sort()).toEqual(["detail", "title"]);
     expect(c.prompt.length).toBeLessThan(500);
   }
-  expect(m.calls.find(c => c.task === "project")!.prompt).toContain("详细版之外的事实 299");
+  const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(m.calls.find(c => c.task === "project")!.prompt)![1]!);
+  expect(input.facts).toHaveLength(30);
+  expect(input.completion_evidence).toHaveLength(1);
 });
 
 test("没有新活动的用户纠错先更新详细版，再派生简略版", async () => {
