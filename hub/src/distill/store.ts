@@ -217,12 +217,22 @@ export class DistillStore {
     ) SELECT DISTINCT thread_id,project_id FROM facts WHERE id IN linked`).all(JSON.stringify(facts)) as
       { thread_id: string | null; project_id: string | null }[];
   }
+  /** Withdraw summaries in other threads which learned their current state from these facts. */
+  withdrawDependentThreads(ids: string[], owner: string | null | undefined) {
+    if (!ids.length) return;
+    const affected = new Set(this.supersessionDependents(ids)
+      .flatMap(row => row.thread_id && row.thread_id !== owner ? [row.thread_id] : []));
+    if (affected.size) this.clearDerived(affected, new Set(), [], { clearThreadDays: false });
+  }
   writeFact(fact: Fact, supersedes?: string) {
     this.sql.transaction(() => {
       if (!fact.evidence.length || fact.evidence.some(id => !this.hub.get(id))) throw new InputError("事实需要至少一条存在的证据");
       if (fact.thread_id && !this.thread(fact.thread_id) || fact.project_id && !this.project(fact.project_id)) throw new InputError("事实归属不存在");
       this.sql.prepare(`INSERT INTO facts(id,thread_id,project_id,kind,text,reason,evidence,confidence,origin,valid_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(fact.id,fact.thread_id ?? null,fact.project_id ?? null,fact.kind,fact.text,fact.reason ?? null,JSON.stringify(fact.evidence),fact.confidence ?? null,fact.origin,fact.valid_at,fact.created_at);
-      if (supersedes) this.invalidateFact(supersedes, fact.id, fact.origin, fact.valid_at);
+      if (supersedes) {
+        this.withdrawDependentThreads([supersedes], fact.thread_id);
+        this.invalidateFact(supersedes, fact.id, fact.origin, fact.valid_at);
+      }
       if (fact.origin === "user") {
         this.sql.prepare("UPDATE threads SET needs_regen=1 WHERE id=?").run(fact.thread_id ?? null);
         this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=? OR id=(SELECT project_id FROM threads WHERE id=?)").run(fact.project_id ?? null, fact.thread_id ?? null);
@@ -259,12 +269,13 @@ export class DistillStore {
       for (const f of frames) this.unassign(f, threadId, at);
       const invalidate = this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL");
       invalidate.run(at, id);
-      let count = 1;
+      const invalidated = [id];
       for (const other of this.facts("thread_id", threadId)) {
-        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { invalidate.run(at, other.id); count++; }
+        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { invalidate.run(at, other.id); invalidated.push(other.id); }
       }
+      this.withdrawDependentThreads(invalidated, threadId);
       this.clearDerived(new Set([threadId]), new Set(fact.project_id ? [fact.project_id] : []), [], { clearThreadDays: false });
-      return { frames: frames.length, facts: count };
+      return { frames: frames.length, facts: invalidated.length };
     });
   }
   /** 片段退回未分配，记下不能再分回这条线程，下一轮由模型重新归属。调用方负责事务和线程重新整理。 */
@@ -286,12 +297,13 @@ export class DistillStore {
       const threadId = row.thread_id as string, f = decode<Frame>(row);
       this.unassign(f, threadId, at);
       const moved = new Set(f.record_ids);
-      let count = 0;
+      const invalidated: string[] = [];
       for (const other of this.facts("thread_id", threadId)) {
-        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(at, other.id); count++; }
+        if (other.origin === "llm" && other.evidence.length && other.evidence.every(e => moved.has(e))) { this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(at, other.id); invalidated.push(other.id); }
       }
+      this.withdrawDependentThreads(invalidated, threadId);
       this.clearDerived(new Set([threadId]), new Set(), [], { clearThreadDays: false });
-      return { frames: 1, facts: count, thread: threadId };
+      return { frames: 1, facts: invalidated.length, thread: threadId };
     });
   }
   invalidateFact(id: string, replacement: string, origin: "llm" | "user", at = new Date().toISOString()) {

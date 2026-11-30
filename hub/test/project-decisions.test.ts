@@ -171,3 +171,60 @@ test("UTC 记录中的本地转写钟点不能落在片段外，核对时使用�
       .toEqual([{ text: newText, start: base, end: base + 5 * 60_000 }]);
   } finally { ctx.cleanup(); }
 });
+
+test("Android 毫秒起点保留首秒的本人发言", () => {
+  const ctx = seed();
+  try {
+    const start = base + 450;
+    const r = fixture({ source: "android.audio", kind: "span", t_start: new Date(start).toISOString(),
+      t_end: iso(5), body: "[10:00:00] 我：取消展板 v1 的出库安排。" });
+    ctx.add("new", "meeting", newText, "rejected", r);
+    expect(decisionEvidenceReader(ctx.store)(ctx.store.fact("new")!)[0]?.turns)
+      .toEqual([{ text: newText, start, end: start }]);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["detachFact", "detachRecord", "correct", "reclassify"])("后续决定发生 %s 时，依赖它的旧摘要立即撤下", async change => {
+  const ctx = seed(), older = note(0, oldText), newer = note(5, newText);
+  try {
+    ctx.add("old", "shipping", oldText, "decision", older);
+    ctx.add("new", "cancel", newText, "rejected", newer);
+    ctx.store.invalidateFact("old", "new", "llm", iso(5));
+    ctx.store.upsertThread({ ...ctx.store.thread("shipping")!, brief: newText });
+    if (change === "detachFact") ctx.store.detachFact("new");
+    if (change === "detachRecord") ctx.store.detachRecord(newer.id);
+    if (change === "correct") ctx.store.writeFact({ ...ctx.store.fact("new")!, id: "edited", text: "只取消部分计划", origin: "user" }, "new");
+    if (change === "reclassify") {
+      const { classifyStep } = await import("../src/distill/run.ts");
+      ctx.store.upsertThread({ ...ctx.store.thread("cancel")!, domain: null });
+      const llm: LLM = { async complete<T>() { return { ok: true, data: { domain: "life", in_project: false } as T, ms: 1 }; } };
+      await classifyStep({ db: ctx.db, llm }, ctx.store);
+    }
+    expect(ctx.store.thread("shipping")).toMatchObject({ brief: null, needs_regen: 1 });
+    expect(ctx.store.project("p")?.brief).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
+test("同批混入旧记录时按替代依据消解；没有替代事实时考虑长记录结束时间", async () => {
+  const ctx = seed();
+  try {
+    ctx.add("open", "t", "等待核对", "open", note(30, "等待核对"));
+    ctx.add("second", "t", "等待答复", "open", note(65, "等待答复"));
+    ctx.attach("t", note(0, "先查看资料"));
+    ctx.attach("t", { ...note(5, "下午已经完成答复。"), kind: "span", t_end: iso(69) });
+    const confirmed = note(60, "电话记录已核对完成。");
+    ctx.attach("t", confirmed);
+    ctx.store.upsertThread({ ...ctx.store.thread("t")!, needs_regen: 1 });
+    const llm: LLM = { async complete<T>(req: LLMRequest) {
+      if(req.task !== "thread_digest") return {ok:true, data:{brief:"已核对"} as T, ms:1};
+      const ref = (id:string) => Object.entries(req.refs!).find(([, value]) => value===id)![0];
+      const record_id=ref(confirmed.id);
+      return {ok:true,ms:1,data:{title:"核对",domain:"work",in_project:true,status_hint:"active",detail,
+        new_facts:[{kind:"inference", text:"电话记录已核对",reason:null,confidence:0.7,evidence:[record_id],supports:[{record_id,text:confirmed.body}]}],
+        invalidate:[{fact_id:ref("open"),replaced_by:0},{fact_id:ref("second"),replaced_by:null}]} as T};
+    }};
+    await digestStep({db:ctx.db,llm},ctx.store,base+70*60_000);
+    expect(ctx.store.fact("open")?.superseded_by).toBeTruthy();
+    expect(ctx.store.fact("second")?.invalid_at).toBeTruthy();
+  } finally {ctx.cleanup();}
+});

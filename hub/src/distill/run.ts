@@ -452,6 +452,8 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
   const projectId = out.domain === "work" && out.in_project && projectHint(store, t) ? t.project_hint! : null;
   store.upsertThread({ ...t, domain: out.domain, project_id: projectId });
   if ((t.project_id ?? null) !== projectId) {
+    const moved = store.hub.db.prepare<[string], { id: string }>("SELECT id FROM facts WHERE thread_id=?").all(id);
+    store.withdrawDependentThreads(moved.map(f => f.id), id);
     store.hub.db.prepare("UPDATE facts SET project_id=? WHERE thread_id=?").run(projectId, id);
     for (const pid of new Set([t.project_id, projectId])) if (pid) {
       store.hub.db.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(pid);
@@ -639,7 +641,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
       if (!unchanged()) { discardedCall(d.db,r.call_id); ok = false; break; }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
-      const earliest = Math.min(...chunk.flatMap(x => x.v.records.filter(rec => rec.id).map(rec => Date.parse(rec.recorded_at ?? ""))));
+      const latest = Math.max(...chunk.flatMap(x => x.v.records.filter(rec => rec.id)
+        .map(rec => Date.parse(rec.recorded_until ?? rec.recorded_at ?? ""))));
       const out = request.decode(r.data);
       ok = store.hub.db.transaction(() => {
         if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
@@ -666,7 +669,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
           if (inv.replaced_by !== null && by === null) continue; // 替代事实被过滤时，不能连带作废原事实
           // 用新决定替换旧计划也要在项目步骤核对双方原话和作用范围。
           if (store.thread(id)!.project_id && by && isDecision(store.fact(by)!)) continue;
-          if (!Number.isFinite(earliest) || earliest < Date.parse(old.valid_at)) continue;
+          const evidenceAt = by ? Date.parse(store.fact(by)!.valid_at) : latest;
+          if (!Number.isFinite(evidenceAt) || evidenceAt < Date.parse(old.valid_at)) continue;
           store.hub.db.prepare("UPDATE facts SET invalid_at=?,superseded_by=? WHERE id=? AND invalid_at IS NULL").run(new Date(now).toISOString(), by, inv.fact_id);
         }
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
@@ -681,7 +685,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         }
         const partial = pieces.filter(p => !done.has(p.frameId) && doneParts.has(p.key)).map(p => p.key);
         store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), user_facts: factIds, fact_ids: currentFacts(),
-          ...(partial.length ? { parts: partial } : {}), ...(mark?.brief_frames ? { brief_frames: mark.brief_frames } : {}) } satisfies DigestMark);
+          ...(partial.length ? { parts: partial } : {}), brief_frames: mark?.brief_frames ?? (thread.brief ? mark?.frames ?? [] : []) } satisfies DigestMark);
         appliedCall(d.db,r.call_id);
         return true;
       }).immediate();
