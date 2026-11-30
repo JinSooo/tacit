@@ -232,7 +232,8 @@ textarea { width: 100%; resize: vertical; }
 .day-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .timeline:not(.is-detailed) :is(.timeline-day-heading, .timeline-header, .timeline-footer, .recent-fold) { padding-inline: var(--row-edge); }
 .timeline-header:not(:empty) { display: grid; gap: 12px; margin-block: 12px 14px; }
-.timeline-header details.notice-line { margin: 0; padding: 0; border: 0; }
+.timeline-header .notice-line { margin-block: 0; }
+.timeline-header details.notice-line { padding: 0; border: 0; }
 .timeline-message { color: var(--muted); padding-block: 12px; }
 .timeline-message.attention { color: var(--attention); }
 .density { display: inline-flex; gap: 2px; padding: 2px; background: var(--fill); border-radius: var(--control); white-space: nowrap; }
