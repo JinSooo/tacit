@@ -153,7 +153,7 @@ export interface RecordPage<T extends RecordSummary = RecordSummary> {
 export interface HistorySegment {
   id: string;
   start_ms: number;
-  thread: { id: string; title: string; brief: string | null } | null;
+  thread: { id: string; title: string; brief: string | null; project_name?: string | null } | null;
   apps: (SourceApp & { name?: string | null })[];
   record_ids: string[];
 }
