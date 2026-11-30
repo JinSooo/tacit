@@ -67,6 +67,11 @@ class SpeechModelDownloadTest {
         (SpeechModelCatalog.resources.drop(2) + SpeechModelCatalog.taggingArchive + QnnCatalog.archive).forEach {
             assertTrue("Mirror first: ${it.path}", it.url.startsWith(SpeechModelCatalog.mirror + "/") && it.fallbackUrls.isNotEmpty())
         }
+        assertTrue(QnnCatalog.archive.fallbackUrls.mapNotNull { runCatching { java.net.URI(it).host }.getOrNull() }.toSet().size >= 2)
+        SpeechModelCatalog.tagging.forEach {
+            assertTrue("ModelScope tagging copy: ${it.path}",
+                Regex("^https://www\\.modelscope\\.cn/models/k2-fsa/[^/]+/resolve/[0-9a-f]{8}/").containsMatchIn(it.url))
+        }
         assertEquals(SpeechModels.tagging, SpeechModelCatalog.tagging.map { it.path })
     }
     @Test fun sortsByMeasuredSpeedAndRetainsFailedSourcesInCatalogOrder() {
@@ -172,6 +177,24 @@ class SpeechModelDownloadTest {
         File(dir, "audio-tagging").deleteRecursively()
         assertTrue(install(archive("$folder/model.int8.onnx" to model)).isFailure)
         assertEquals(emptyList<String>(), dir.list()!!.toList())
+
+        // Direct ModelScope download succeeds without touching the archive; falling back uses the archive.
+        val directResources = listOf(
+            catalog[0].copy(url = "https://direct.example/model.int8.onnx", bytes = model.size.toLong(), sha256 = sha(model)),
+            catalog[1].copy(url = "https://direct.example/class_labels_indices.csv", bytes = labels.size.toLong(), sha256 = sha(labels)),
+        )
+        val archiveDownload = SpeechModelDownload(listOf(SpeechModelResource("audio-tagging.tar.bz2", "https://archive.example/a", good.size.toLong(), sha(good)))) { Connection(it, good) }
+        installTaggingWith(dir, directResources,
+            SpeechModelDownload(listOf(SpeechModelResource("audio-tagging.tar.bz2", "https://archive.example/a", good.size.toLong(), sha(good)))) { throw AssertionError("Archive should not be used") },
+            direct = SpeechModelDownload(directResources) { url -> Connection(url, if (url.path.endsWith(".csv")) labels else model) })
+        assertArrayEquals(model, File(dir, "audio-tagging/model.int8.onnx").readBytes())
+        assertArrayEquals(labels, File(dir, "audio-tagging/class_labels_indices.csv").readBytes())
+
+        File(dir, "audio-tagging").deleteRecursively()
+        installTaggingWith(dir, directResources, archiveDownload,
+            direct = SpeechModelDownload(directResources, pause = {}) { url -> Connection(url, ByteArray(0), status = 404) })
+        assertArrayEquals(model, File(dir, "audio-tagging/model.int8.onnx").readBytes())
+        assertEquals(listOf("audio-tagging"), dir.list()!!.toList())
     }
     // Regression: upstream re-uploaded the speaker model on 2026-11-19 and every new install failed its checksum.
     @Test fun fallsBackToUpstreamAndAcceptsVerifiedAlternateVersion() {
