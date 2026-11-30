@@ -27,7 +27,7 @@ mock.module("./api", () => ({
 const { ProjectPage } = await import("./ProjectPage");
 
 const project = { id: "p1", name: "Seed Library" };
-const mount = () => render(<ProjectPage project={project as never} lang="en" collapsed={false} remove={() => {}} openTask={() => {}} />);
+const mount = () => render(<ProjectPage project={project as never} lang="en" collapsed={false} openTask={() => {}} openRecord={() => {}} openTaskDetail={() => {}} />);
 
 async function deleteFirstActivity(container: HTMLElement) {
   await click(container.querySelector(".activity-button"));

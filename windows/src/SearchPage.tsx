@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { DayActivities, DayHeading } from "./ActivityList";
+import { LockSimpleIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
+import { ActivityRow, DayHeading } from "./ActivityList";
+import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backendTypes";
 import { toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
+import { searchSnippet } from "./searchSnippet";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -16,6 +18,7 @@ async function search(q: string, previous?: SearchResults) {
     !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor) : undefined,
   ]);
   const projectsByDay = { ...previous?.projectsByDay };
+  // 项目名根据当天全部活动决定，包含这次搜索没命中的活动。
   await Promise.all((activity?.days ?? []).map(async ({ date }) => {
     try {
       const day = await api.day(date);
@@ -27,7 +30,9 @@ async function search(q: string, previous?: SearchResults) {
   }));
   return {
     days: [...(previous?.days ?? []), ...(activity?.days ?? [])],
-    records: [...(previous?.records ?? []), ...(original?.records ?? [])],
+    records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, ...record }) => ({
+      ...record, snippet: searchSnippet(body, q),
+    }))],
     activityCursor: activity?.next_cursor,
     recordCursor: original?.next_cursor,
     projectsByDay,
@@ -36,49 +41,70 @@ async function search(q: string, previous?: SearchResults) {
 
 interface SearchResults {
   days: TimelineDay[];
-  records: RecordSummary[];
+  records: SearchRecord[];
   activityCursor?: string | null;
   recordCursor?: string | null;
   projectsByDay: Record<string, boolean>;
 }
 
-export function SearchPage({ lang, projects, open, openTask, query, setQuery, ready }: {
-  lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string) => void;
+type SearchRecord = RecordSummary & { snippet: ReturnType<typeof searchSnippet> };
+
+export function SearchPage({ lang, projects, open, openTask, openRecord, query, setQuery, ready }: {
+  lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   query: string; setQuery: (query: string) => void; ready: boolean;
 }) {
   const t = words(lang);
   const normalized = query.trim();
   const [submitted, setSubmitted] = useState(normalized);
+  const [revision, setRevision] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const clear = () => {
+    setSubmitted("");
+    setQuery("");
+    input.current?.focus();
+  };
   useEffect(() => {
     const timeout = window.setTimeout(() => setSubmitted(normalized), 240);
     return () => window.clearTimeout(timeout);
   }, [normalized]);
 
-  return <section className="reading-column search-page">
-    <form className="search-field" role="search" onSubmit={event => { event.preventDefault(); setSubmitted(normalized); }}>
-      <MagnifyingGlassIcon size={18} aria-hidden />
-      <input type="search" autoFocus value={query} maxLength={4096} aria-label={t.search} placeholder={t.searchPlaceholder}
-        onChange={event => setQuery(event.target.value)} />
+  return <section className="reading-column search-page" lang={lang}>
+    <form className="search-field" role="search" onSubmit={event => {
+      event.preventDefault();
+      if (normalized === submitted) setRevision(n => n + 1);
+      else setSubmitted(normalized);
+    }}>
+      <MagnifyingGlassIcon size={16} aria-hidden />
+      <input ref={input} type="search" autoFocus value={query} maxLength={4096} aria-label={t.search} placeholder={t.searchPlaceholder}
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing && query) {
+            event.preventDefault();
+            clear();
+          }
+        }} />
+      {query && <button type="button" className="search-clear" aria-label={t.clearSearch} title={t.clearSearch} onClick={clear}>
+        <XIcon size={14} aria-hidden />
+      </button>}
     </form>
     {!ready && normalized && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
     {ready && submitted && submitted === normalized &&
-      <SearchMatches key={submitted} query={submitted} lang={lang} projects={projects} open={open} openTask={openTask} />}
+      <SearchMatches key={JSON.stringify([submitted, revision])} query={submitted} lang={lang} projects={projects}
+        open={open} openTask={openTask} openRecord={openRecord} refresh={() => setRevision(n => n + 1)} />}
   </section>;
 }
 
-function SearchMatches({ query, lang, projects, open, openTask }: {
-  query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string) => void;
+function SearchMatches({ query, lang, projects, open, openTask, openRecord, refresh }: {
+  query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
 }) {
   const t = words(lang);
-  const [revision, setRevision] = useState(0);
   const [additional, setAdditional] = useState<SearchResults>();
+  const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const active = useRef(false);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const results = useRef<HTMLDivElement>(null);
   const load = useCallback(() => search(query), [query]);
-  const { data, error } = useResource(query + ":" + revision, load);
+  const { data, error } = useResource(query, load);
   const result = additional ?? data;
 
   async function more() {
@@ -87,7 +113,7 @@ function SearchMatches({ query, lang, projects, open, openTask }: {
     setFailed(false);
     try {
       const next = await search(query, result);
-      if (active.current) setAdditional(next);
+      if (results.current) setAdditional(next);
     } catch {
       setFailed(true);
     } finally {
@@ -101,7 +127,9 @@ function SearchMatches({ query, lang, projects, open, openTask }: {
     setFailed(false);
     try {
       const location = await api.timelineLocation(record.id);
-      if (active.current) open({ day: location.date, record: record.corrects || record.id });
+      if (results.current && !results.current.closest("[inert]")) {
+        open({ day: location.date, record: record.corrects || record.id });
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -109,8 +137,10 @@ function SearchMatches({ query, lang, projects, open, openTask }: {
     }
   }
 
-  const byDay = new Map<string, { items: TimelineDay["items"]; records: RecordSummary[] }>();
-  for (const { date, items } of result?.days ?? []) byDay.set(date, { items, records: [] });
+  const byDay = new Map<string, { items: TimelineDay["items"]; records: SearchRecord[] }>();
+  for (const { date, items } of result?.days ?? []) {
+    if (!byDay.has(date) && items.length) byDay.set(date, { items, records: [] });
+  }
   for (const record of result?.records ?? []) {
     const date = toDayKey(new Date(record.t_start));
     const group = byDay.get(date) ?? { items: [], records: [] };
@@ -118,26 +148,67 @@ function SearchMatches({ query, lang, projects, open, openTask }: {
     byDay.set(date, group);
   }
 
-  return <div className="search-results">
+  return <div className="search-results" ref={results}>
     {!error && !result && <DelayedMessage text={t.searching} />}
     {result && !byDay.size && <p className="timeline-message">{t.noResults}</p>}
     {[...byDay.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([date, { items, records }]) =>
-      <section className="grouped-activities" key={date}>
-        <DayHeading day={date} lang={lang} />
-        {items.length > 0 && <DayActivities day={date} items={items} lang={lang} projects={result?.projectsByDay[date] ? projects : undefined}
-          changed={() => { setAdditional(undefined); setRevision(n => n + 1); }} openTask={openTask}
-          jump={segment => open({ day: date, segment })} />}
-        {records.map(record => {
-          const app = { source: record.source, app: record.context?.app };
-          return <button className="record-row search-record" key={record.id} aria-busy={opening === record.id}
-            disabled={!!opening} onClick={() => void reveal(record)}>
-            <SourceIcon size={20} app={app} lang={lang} />
-            <span className="record-caption"><strong>{record.title || sourceLabel(app, lang)}</strong>
-              <span className="muted mono-numbers">{formatTime(record.t_start, lang)} {sourceLabel(app, lang)}</span></span>
-          </button>;
-        })}
+      <section className="search-day" key={date}>
+        <DayHeading day={date} lang={lang} showWeekday />
+        <div className="search-day-results">
+          {items.length > 0 && <ol className="activities">
+            {items.map(item => {
+              const selected = expanded?.day === date && expanded.id === item.id;
+              const project = result?.projectsByDay[date] ? projects.find(project => project.id === item.project_id)?.name : undefined;
+              return <ActivityRow key={item.id} item={item} lang={lang} project={project} open={selected}
+                toggle={() => setExpanded(selected ? undefined : { day: date, id: item.id })}>
+                {selected && <>
+                  <ActivityRecords day={date} item={item} draft={false} lang={lang} changed={refresh} openRecord={openRecord}
+                    taskHistory={item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined} />
+                  <div className="activity-jump">
+                    <button className="text-button" onClick={() => open({ day: date, segment: item.id })}>{t.openTimeline}</button>
+                  </div>
+                </>}
+              </ActivityRow>;
+            })}
+          </ol>}
+          {records.map(record => <SearchRecordRow key={record.id} record={record} lang={lang}
+            opening={opening === record.id} disabled={opening !== undefined} reveal={() => void reveal(record)} />)}
+        </div>
       </section>)}
     {(Boolean(error) || failed) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {(result?.activityCursor || result?.recordCursor) && <button className="text-button" disabled={busy} onClick={() => void more()}>{t.loadMore}</button>}
   </div>;
+}
+
+function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
+  record: SearchRecord; lang: Lang; opening: boolean; disabled: boolean; reveal: () => void;
+}) {
+  const t = words(lang);
+  const app = { source: record.source, app: record.context?.app };
+  const title = record.title.trim() || sourceLabel(app, lang);
+  const start = formatTime(record.t_start, lang);
+  const end = formatTime(record.t_end, lang);
+  const duration = recordDuration(record);
+  const { snippet } = record;
+  const address = record.context?.url;
+  const url = address && URL.canParse(address) ? new URL(address) : undefined;
+  const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
+
+  return <button type="button" className="search-record" aria-description={t.openTimeline} aria-busy={opening} disabled={disabled} onClick={reveal}>
+    <span className="search-record-time mono-numbers">{end && end !== start ? start + "–" + end : start}</span>
+    <span className="search-record-icon"><SourceIcon size={22} app={app} lang={lang} /></span>
+    <span className="search-record-content">
+      <span className="search-record-heading">
+        <strong>{title}</strong>
+        {record.capture?.method === "ocr" && <span>{t.searchScreenText}</span>}
+        {(record.sensitivity === "redacted" || (record.redactions ?? 0) > 0) && <span>{t.searchSecretsHidden}</span>}
+        {record.sensitivity === "private" && <LockSimpleIcon size={12} role="img" aria-label={t.searchPrivateRecord} />}
+      </span>
+      {snippet ? <span className="search-record-snippet search-record-hit">
+        {snippet.before && <span className="search-record-before"><bdi>{snippet.before}</bdi></span>}
+        <mark>{snippet.match}</mark><span>{snippet.after}</span>
+      </span> : place && <span className="search-record-snippet">{place}</span>}
+    </span>
+    {duration >= 60_000 && <span className="search-record-duration mono-numbers">{durationText(duration, lang)}</span>}
+  </button>;
 }

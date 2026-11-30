@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CaretRight } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight } from "@phosphor-icons/react";
 import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
 import { api } from "./api";
 import { audioWords } from "./audioWords";
@@ -13,11 +13,19 @@ const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", scre
 export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
   const t = settingsWords(lang);
   const s = stringsFor(lang);
-  const [source, choose] = useState<Source>("agent-sessions");
+  const [source, choose] = useState<Source>();
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
   const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio, wechat: s.wechat };
-  const ocrLanguageStatus = { chinese: s.recording, english: t.englishOnly, other: t.noChineseRecognition, none: t.noRecognizer };
   const a = audioWords(lang);
+  const notes = {
+    "agent-sessions": t.l("记录 AI 会话里你说的话和 AI 工具的最终回复。", "Records your messages and the AI tool’s final replies."),
+    browser: t.l("记录受支持的浏览器的访问记录。", "Records visits in supported browsers."),
+    screen: t.l("记录前台应用、窗口标题和新出现的文字。", "Records the active app, window title, and new text."),
+    ocr: t.screenTextNote,
+    wechat: t.l("微信在最前面时，按会话记录看得到的消息。", "Records visible messages by conversation when WeChat is active."),
+    audio: a.note,
+  };
+  const ocrLanguageStatus = { chinese: s.recording, english: t.englishOnly, other: t.noChineseRecognition, none: t.noRecognizer };
   function status(id: Source) {
     if (!snapshot) return {};
     if (id === "audio") {
@@ -56,43 +64,62 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
     const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : active ? s.syncing : result || (id === "screen" ? s.recording : s.notRunYet);
     return { enabled, active, summary, result, error: enabled && Boolean(error || warning), time: dateTime(id === "screen" && screenRun && screenRun.time > (run.lastRunAt ?? "") ? screenRun.time : run.lastRunAt, lang) };
   }
-  const selected = status(source);
-  return <Actions lang={lang}>{(run, busy) => <div className="settings-sources">
-    <div>{([ [t.conversations, ["agent-sessions", "wechat", "audio"]], [t.desktopEvents, ["browser", "screen", "ocr"]] ] as [string, Source[]][]).map(([title, ids]) =>
-      <Section title={title} key={title}>{ids.map(id => {
+  return <Actions lang={lang}>{(run, busy) => {
+    function toggle(id: Source, enabled?: boolean) {
+      return <Switch label={titles[id]} checked={enabled ?? false} disabled={busy || !snapshot}
+        change={() => void run(async () => update(await api.source(id, !enabled)))} />;
+    }
+    if (!source) {
+      const groups: { title: string; ids: Source[] }[] = [
+        { title: t.conversations, ids: ["agent-sessions", "wechat", "audio"] },
+        { title: t.desktopEvents, ids: ["browser", "screen", "ocr"] },
+      ];
+      return groups.map(({ title, ids }) => <Section title={title} key={title}>{ids.map(id => {
         const current = status(id);
-        return <Row key={id} title={<button type="button" className="settings-source-link" aria-pressed={source === id} onClick={() => choose(id)}>
-          {titles[id]}<CaretRight size={12} aria-hidden="true" />
-        </button>} detail={<span className={current.error ? "attention" : undefined}>{current.summary}</span>}>
-          <Switch label={titles[id]} checked={current.enabled ?? false} disabled={busy || !snapshot}
-            change={() => void run(async () => update(await api.source(id, !current.enabled)))} />
-        </Row>;
-      })}</Section>)}</div>
-    {source === "audio" ? <div>
-      <Section title={titles[source]}><Row title={a.note} /></Section>
-      <AudioDetail lang={lang} ready={snapshot?.hub.state === "running"} audio={snapshot?.audio} busy={busy} run={run} />
-    </div> : source === "ocr" ? <Section title={titles[source]}>
-      <Row title={t.screenTextNote} />
-      {snapshot && snapshot.screen.ocrLanguage !== "chinese" && <Row title={snapshot.screen.ocrLanguage === "none" ? t.addRecognizer : t.addChinese}>
-        <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openLanguageSettings)}>{t.openLanguageSettings}</button>
-      </Row>}
-    </Section> : source === "wechat" ? <Section title={titles[source]}>
-      <Row title={t.wechatLastRead} detail={selected.time || s.notRunYet} />
-      {selected.enabled && selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
-    </Section> : <Section title={titles[source]}>
-      <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
-        <button type="button" className="text-button" disabled={busy || !selected.enabled || selected.active || snapshot?.paused || snapshot?.hub.state !== "running"}
-          onClick={() => void run(async () => {
-            const next = await api.runSource(source);
-            update(next);
-            if (source === "screen") {
-              const sent = next.screen.acceptedTotal - (snapshot?.screen.acceptedTotal ?? 0);
-              setScreenRun({ time: new Date().toISOString(), result: sent > 0 ? s.addedRecords(sent) : s.noNewRecords });
-            }
-          })}>{selected.active || busy ? s.syncing : t.run}</button>
-      </Row>
-      {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
-      {source === "agent-sessions" && <Row title={t.supportedTools} detail={AGENT_SESSIONS.map(tool => tool.label).join(lang === "zh" ? "、" : ", ")} />}
-    </Section>}
-  </div>}</Actions>;
+        return <Row key={id} title={<button type="button" className="settings-source-link" aria-label={titles[id]} aria-description={current.summary} onClick={() => choose(id)}>
+          <span className="settings-source-label">{titles[id]}
+            {current.summary && <span className={current.error ? "row-sub attention" : "row-sub"}>{current.summary}</span>}
+          </span>
+          {current.time && <span className="row-sub">{current.time}</span>}
+          <CaretRight size={14} aria-hidden="true" />
+        </button>}>{toggle(id, current.enabled)}</Row>;
+      })}</Section>);
+    }
+
+    const selected = status(source);
+    return <>
+      <div className="settings-source-heading">
+        <button type="button" className="text-button neutral" onClick={() => choose(undefined)}>
+          <CaretLeft size={12} aria-hidden="true" /> {t.l("全部数据源", "All sources")}
+        </button>
+        <h2>{titles[source]}</h2>
+      </div>
+      <Section>
+        <Row title={titles[source]} detail={notes[source]}>{toggle(source, selected.enabled)}</Row>
+      </Section>
+      {source === "audio" ? <AudioDetail lang={lang} ready={snapshot?.hub.state === "running"} audio={snapshot?.audio} busy={busy} run={run} />
+        : source === "ocr" ? selected.enabled && snapshot && snapshot.screen.ocrLanguage !== "chinese" && <Section>
+          <Row title={snapshot.screen.ocrLanguage === "none" ? t.addRecognizer : t.addChinese}>
+            <button type="button" className="text-button" disabled={busy} onClick={() => void run(api.openLanguageSettings)}>{t.openLanguageSettings}</button>
+          </Row>
+        </Section> : source === "wechat" ? selected.enabled && <Section>
+          <Row title={t.wechatLastRead} detail={selected.time || s.notRunYet} />
+          {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
+        </Section> : selected.enabled && <Section>
+          <Row title={t.lastRun} detail={selected.time || s.notRunYet}>
+            <button type="button" className="text-button" disabled={busy || selected.active || snapshot?.paused || snapshot?.hub.state !== "running"}
+              onClick={() => void run(async () => {
+                const next = await api.runSource(source);
+                update(next);
+                if (source === "screen") {
+                  const sent = next.screen.acceptedTotal - (snapshot?.screen.acceptedTotal ?? 0);
+                  setScreenRun({ time: new Date().toISOString(), result: sent > 0 ? s.addedRecords(sent) : s.noNewRecords });
+                }
+              })}>{selected.active || busy ? s.syncing : t.run}</button>
+          </Row>
+          {selected.result && <Row title={t.result} detail={<span className={selected.error ? "attention" : undefined} role="status">{selected.result}</span>} />}
+          {source === "agent-sessions" && <Row title={t.supportedTools} detail={AGENT_SESSIONS.map(tool => tool.label).join(lang === "zh" ? "、" : ", ")} />}
+        </Section>}
+    </>;
+  }}</Actions>;
 }

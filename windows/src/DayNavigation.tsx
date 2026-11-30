@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { api } from "./api";
-import { localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
+import { formatReadingDate, localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
 import type { Lang } from "./i18n";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -12,42 +12,16 @@ interface Props {
   lang: Lang; ready: boolean;
 }
 
-// Month results include both titled timeline days and days with original records.
-async function adjacentDays(day: string, today: string) {
-  const month = day.slice(0, 7);
-  const active = (await api.activeDays(month)).filter(date => date <= today);
-  const earlier = active.filter(date => date < day).at(-1);
-  const later = active.find(date => date > day);
-  const previousMonthEnd = localDay(month + "-01").getTime() - 1;
-  const nextMonth = shiftMonth(month, 1);
-  const [previous, next] = await Promise.all([
-    earlier ?? api.latestRecordDay(undefined, new Date(previousMonthEnd).toISOString()),
-    later ?? (async () => {
-      if (nextMonth > today.slice(0, 7)) return null;
-      const endOfToday = new Date(localDay(shiftDay(today, 1)).getTime() - 1);
-      const last = await api.latestRecordDay(localDay(nextMonth + "-01").toISOString(), endOfToday.toISOString());
-      if (!last) return null;
-      for (let key = nextMonth; key <= last.slice(0, 7); key = shiftMonth(key, 1)) {
-        const found = (await api.activeDays(key)).find(date => date <= today);
-        if (found) return found;
-      }
-      return null;
-    })(),
-  ]);
-  return { previous, next };
-}
-
 export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready }: Props) {
   const t = words(lang);
   const [dateDirection, setDateDirection] = useState(1);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const dateArea = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const load = useCallback(() => adjacentDays(day, today), [day, today]);
-  const { data: adjacent } = useResource(day + today, load, 20_000, ready);
   const date = localDay(day);
   const locale = lang === "zh" ? "zh-CN" : "en";
-  const dateText = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: lang === "en" ? "long" : undefined }).format(date);
+  const dateText = lang === "zh" ? formatReadingDate(date, lang)
+    : new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "long" }).format(date);
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" }).format(date);
 
   useEffect(() => {
@@ -93,11 +67,10 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
     </div>
     <div className="day-controls">
       <div className="day-arrows">
-        <button className="icon-button" aria-label={t.previousDay} title={t.previousDay} disabled={!adjacent?.previous}
-          onClick={() => adjacent?.previous && selectDay(adjacent.previous)}><CaretLeftIcon size={14} /></button>
+        <button className="icon-button" aria-label={t.previousDay} title={t.previousDay} onClick={() => selectDay(shiftDay(day, -1))}><CaretLeftIcon size={14} /></button>
         <button className="text-button neutral today-button" disabled={day === today} onClick={() => selectDay(today)}>{t.today}</button>
-        <button className="icon-button" aria-label={t.nextDay} title={t.nextDay} disabled={!adjacent?.next}
-          onClick={() => adjacent?.next && selectDay(adjacent.next)}><CaretRightIcon size={14} /></button>
+        <button className="icon-button" aria-label={t.nextDay} title={t.nextDay} disabled={day >= today}
+          onClick={() => selectDay(shiftDay(day, 1))}><CaretRightIcon size={14} /></button>
       </div>
       <div className="density">
         <button aria-pressed={!detailed} onClick={() => setDetailed(false)}>{t.simple}</button>

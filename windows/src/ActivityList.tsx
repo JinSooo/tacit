@@ -1,20 +1,21 @@
 import { useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
-import { ActivityRecords } from "./ActivityRecords";
+import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
-import { localDay } from "./dates";
+import { formatReadingDate, localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
 
-export function DayHeading({ day, lang }: { day: string; lang: Lang }) {
-  const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" }).format(localDay(day));
-  return <h2 className="day-heading"><time dateTime={day}>{date}</time></h2>;
+export function DayHeading({ day, lang, showWeekday = false }: { day: string; lang: Lang; showWeekday?: boolean }) {
+  const date = localDay(day);
+  const weekday = showWeekday ? new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { weekday: "long" }).format(date) : "";
+  return <h2 className="day-heading"><time dateTime={day}>{formatReadingDate(date, lang)}{weekday && ` ${weekday}`}</time></h2>;
 }
 
-export function DayActivities({ day, items, lang, projects, changed, openTask, jump }: {
+export function DayActivities({ day, items, lang, projects, changed, openRecord, openTask, jump }: {
   day: string; items: TimelineItem[]; lang: Lang; projects?: Project[];
-  changed: () => void; openTask?: (id: string) => void; jump?: (id: string) => void;
+  changed: () => void; openRecord: OpenRecord; openTask?: (id: string, changed: () => void) => void; jump?: (id: string) => void;
 }) {
   const [expanded, setExpanded] = useState<string>();
   return <ol className="activities">
@@ -22,8 +23,8 @@ export function DayActivities({ day, items, lang, projects, changed, openTask, j
       project={projects?.find(project => project.id === item.project_id)?.name}
       toggle={() => setExpanded(expanded === item.id ? undefined : item.id)}>
       {expanded === item.id && <>
-        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed}
-          taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!) : undefined} />
+        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed} openRecord={openRecord} aligned={!jump}
+          taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />
         {jump && <div className="activity-jump"><button className="text-button" onClick={() => jump(item.id)}>{words(lang).openTimeline}</button></div>}
       </>}
     </ActivityRow>)}

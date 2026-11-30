@@ -1,6 +1,7 @@
 // Wire projections from hub/src/distill/store.ts and hub/src/distill/day-review.ts.
 // Importing those .ts sources pulls the Bun/Node service into the standalone WebView type check.
 export interface Project {
+  confirmed?: boolean | 0 | 1;
   id: string;
   name: string;
   brief?: string | null;
@@ -28,7 +29,18 @@ export interface Fact {
 }
 
 export interface TaskDetail extends TaskSummary {
-  facts: Fact[];
+  project_id?: string | null;
+  status?: "active" | "paused" | "done" | "abandoned" | "archived" | null;
+  detail?: {
+    goal?: string | null;
+    progress?: string | null;
+    quotes?: { record_id: string; text: string }[];
+  } | null;
+  facts?: Fact[];
+}
+
+export interface TaskEvidence extends TaskDetail {
+  records?: RecordSummary[];
 }
 
 export interface Pending {
@@ -118,14 +130,18 @@ export interface DayView {
 // GET /v1/records/:id (hub/src/server.ts, StoredRecord in hub/src/db.ts).
 export interface RecordSummary {
   id: string;
+  kind?: "span" | "event";
   source: string;
   title: string;
   device?: string;
   corrects?: string | null;
   sensitivity?: "normal" | "private" | "redacted";
+  redactions?: number;
+  capture?: { method?: string; confidence?: number };
   t_start: string;
   t_end?: string | null;
-  context?: { app?: string | null; window?: string | null; url?: string | null; extra?: Record<string, unknown> } | null;
+  context?: { app?: string | null; window?: string | null; url?: string | null; repo?: string | null; cwd?: string | null;
+    chat?: string | null; place?: string | null; extra?: Record<string, unknown> } | null;
 }
 
 export interface HistoryRecord extends RecordSummary {
@@ -133,15 +149,15 @@ export interface HistoryRecord extends RecordSummary {
   corrections?: HistoryRecord[];
 }
 
-export interface RecordPage {
-  records: RecordSummary[];
+export interface RecordPage<T extends RecordSummary = RecordSummary> {
+  records: T[];
   next_cursor: string | null;
 }
 
 export interface HistorySegment {
   id: string;
   start_ms: number;
-  thread: { id: string; title: string; brief: string | null } | null;
+  thread: { id: string; title: string; brief: string | null; project_name?: string | null } | null;
   apps: (SourceApp & { name?: string | null })[];
   record_ids: string[];
 }
@@ -337,6 +353,7 @@ export interface SecurityEvent {
 export interface StatusSnapshot {
   lang: string;
   paused: boolean;
+  pausedUntil?: string | null;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
   remote?: RemoteBackendSnapshot;
   settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean; wechat: boolean };

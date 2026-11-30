@@ -70,10 +70,7 @@ export function SettingsModels({ lang, ready }: { lang: Lang; ready: boolean }) 
   const models = useResource("models", api.models, 15_000, ready, revision);
   if (!ready) return <p className="settings-message attention" role="status">{t.unavailable}</p>;
   if (!models.data) return models.error ? <SettingsError lang={lang} /> : <DelayedMessage text={t.loading} />;
-  return <>
-    <ModelGroups lang={lang} info={models.data} refresh={() => refresh(n => n + 1)} />
-    <TimelineOptions lang={lang} />
-  </>;
+  return <ModelGroups lang={lang} info={models.data} refresh={() => refresh(n => n + 1)} />;
 }
 
 function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings; refresh: () => void }) {
@@ -209,6 +206,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
       <button type="button" className="text-button" disabled={busy || !!testing || !canSave} onClick={() => void save()}>{busy ? t.working : t.save}</button>
     </div>}
     {error && <p className="settings-message attention" role="alert">{error}</p>}
+    <TimelineOptions lang={lang} />
     {!!otherKeys.length && <Section title={t.l("其他 API key", "Other API keys")}>
       {otherKeys.map(provider => <Row key={provider} title={providerName(provider)}>
         <button type="button" className="text-button attention" disabled={busy || !!testing} onClick={() => openKey(provider, true)}>{t.delete}</button>
