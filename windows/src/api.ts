@@ -5,10 +5,13 @@ import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, Gener
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
+import type { RecordV1 } from "../../packages/record/index";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
+// The bridge fills in the local or paired Windows device identity.
+export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
 export const native = isTauri();
 const mock = () => import("./mock");
 const entry = (base: string, id: string) => base + "/" + encodeURIComponent(id);
@@ -165,6 +168,14 @@ export const api = {
     return records;
   },
   historyGroups: (day: string) => hubRequest<HistoryGroups>("/v1/history/segments", { query: dayRange(day) }),
+  correctRecord: async (correction: RecordCorrection) => {
+    const result = await hubRequest<{ accepted: number; duplicates: number; rejected: unknown[] }>("/v1/records", {
+      method: "POST",
+      body: { ...correction, schema: 1, source: "manual.correction", kind: "event", capture: { method: "manual" } },
+    });
+    // The Hub can reject a record even when the HTTP request succeeded. A retry may find the same ID already saved.
+    if (result?.rejected?.length !== 0 || (result.accepted !== 1 && result.duplicates !== 1)) throw new RequestError(422);
+  },
   deleteRecord: (id: string) => hubRequest(entry("/v1/records", id), { method: "DELETE", missing: null }),
   record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
   catchUpToday: () => command<DistillRequest | null>("catch_up_today"),

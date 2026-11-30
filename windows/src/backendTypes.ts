@@ -134,10 +134,11 @@ export interface RecordSummary {
   corrects?: string | null;
   sensitivity?: "normal" | "private" | "redacted";
   redactions?: number;
-  capture?: { method?: string };
+  capture?: { method?: string; confidence?: number };
   t_start: string;
   t_end?: string | null;
-  context?: { app?: string | null; window?: string | null; url?: string | null; repo?: string | null; cwd?: string | null; extra?: Record<string, unknown> } | null;
+  context?: { app?: string | null; window?: string | null; url?: string | null; repo?: string | null; cwd?: string | null;
+    chat?: string | null; place?: string | null; extra?: Record<string, unknown> } | null;
 }
 
 export interface HistoryRecord extends RecordSummary {

@@ -531,6 +531,15 @@ textarea { width: 100%; resize: vertical; }
 .history-inspector dl, .history-inspector dd { margin: 0; min-width: 0; }
 .history-inspector dl > div { display: grid; grid-template-columns: minmax(56px, 24%) minmax(0, 1fr); gap: 8px; padding-block: 4px; }
 .history-inspector dt { color: var(--muted); font-size: var(--caption); }
+.record-inspector-actions, .record-inspector-correction { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.record-inspector-actions { margin-block: 8px 20px; }
+.record-inspector-correction { margin-block: 0 8px; font-size: var(--caption); }
+.record-inspector-correction button { margin-inline-start: auto; }
+.record-inspector-context, .record-inspector-original { margin-block-start: 20px; }
+.record-inspector-context dd { color: var(--reading); overflow-wrap: anywhere; }
+.record-inspector-context a { color: var(--accent); }
+dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
+.record-correction-editor textarea { min-height: 128px; }
 .raw-disclosure { margin-top: 8px; }
 @media (max-width: 970px) {
   .lane-ticks span:nth-child(even) { display: none; }
