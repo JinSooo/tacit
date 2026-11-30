@@ -303,7 +303,7 @@ test("general：默认值、范围、只改给出的字段；注入上限和提�
   store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic/foo"], hosts: [], chats: [] }, brief: "合成项目摘要", last_ms: 1000 });
   for (const id of ["new", "old"]) {
     store.upsertThread({ id, project_id: "p", title: `合成线程${id}`, domain: "work", status: "active",
-      brief: `合成事项${id}` + "简".repeat(150) });
+      brief: `合成事项${id}` + "简".repeat(170), needs_regen: 0 });
     reviewEvidence(store,id);
   }
   const inject = async () => ((await new AgentReads(ctx.db).handle("context", new URLSearchParams({ tool: "codex", cwd: "/synthetic/foo", event: "startup" }))).json()) as Promise<{ text: string; tokens_est: number }>;

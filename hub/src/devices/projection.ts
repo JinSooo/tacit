@@ -168,10 +168,11 @@ export class Projection {
       thread_count: access.filter(value => value !== "hidden").length, needs_regen, updated_at, facts };
   }
 
-  private projectContext(id: string) {
+  private projectContext(id: string, agent: boolean) {
     const p = this.store.project(id), safe = this.projectData(id);
     if (!p || !safe) return null;
-    const cached = this.sql.prepare<[string], { payload: string; updated_at: string }>(
+    // Shared viewer projections can outlive connectivity and cannot call agent.get.
+    const cached = agent ? undefined : this.sql.prepare<[string], { payload: string; updated_at: string }>(
       "SELECT payload,updated_at FROM project_context_cache WHERE project_id=?").get(id);
     const computed = Date.parse(cached?.updated_at ?? "");
     if (cached && this.clock >= computed && this.clock - computed < 60_000) {
@@ -182,6 +183,7 @@ export class Projection {
       thread: thread => this.threadAccess(thread.id) === "public",
       openFacts: thread => this.facts("thread_id", thread).filter(f => f.kind === "open").reverse().slice(0, 2).map(f => f.text),
       now: this.clock,
+      includeEvidence: agent,
     });
     const threads = context.threads.map(({ id, project_id, status, domain, title, brief, first_ms, last_ms,
       active_minutes, sessions, needs_regen, updated_at, open }) => ({
@@ -191,8 +193,8 @@ export class Projection {
     // Ignored paths can originate in a private or removed project. Only expose paths on this visible project.
     const ignored = new Set(this.store.ignoredProjectKeys().repos);
     const value = { ...context.value, name: safe.name, keys: safe.keys, ignored_repos: safe.keys.repos.filter(path => ignored.has(path)),
-      thread_ids: context.ids, threads, computed_at, needs_regen: p.needs_regen };
-    this.sql.prepare("INSERT OR REPLACE INTO project_context_cache(project_id,payload,updated_at) VALUES (?,?,?)")
+      thread_ids: threads.map(thread => thread.id), threads, computed_at, needs_regen: p.needs_regen };
+    if (!agent) this.sql.prepare("INSERT OR REPLACE INTO project_context_cache(project_id,payload,updated_at) VALUES (?,?,?)")
       .run(id, JSON.stringify(value), computed_at);
     return value;
   }
@@ -258,12 +260,12 @@ export class Projection {
     return { brief, detail: { threads }, updated_at: this.store.thread(first.thread_id)?.updated_at ?? null, feedback: local?.feedback ?? null };
   }
 
-  private entity(kind: ProjectionKind, id: string): object | null {
+  private entity(kind: ProjectionKind, id: string, contextOnly: boolean): object | null {
     switch (kind) {
       case "day": return this.dayData(id);
       case "project": return this.projectData(id);
       case "thread": return this.threadData(id);
-      case "project_context": return this.projectContext(id);
+      case "project_context": return this.projectContext(id, contextOnly);
       case "now": return this.nowData();
       case "record_gone": return null;
     }
@@ -295,7 +297,7 @@ export class Projection {
     for (const row of rows.slice(0, limit)) {
       if (row.kind === "day" && state?.projection_window_from && row.seq <= (state.projection_window_until ?? 0) &&
         row.entity_id < state.projection_window_from) { page.cursor = row.seq; continue; }
-      const data = row.op === "upsert" ? this.entity(row.kind, row.entity_id) : null;
+      const data = row.op === "upsert" ? this.entity(row.kind, row.entity_id, contextOnly) : null;
       const change: Change = { seq: row.seq, rev: row.rev, kind: row.kind, id: row.entity_id,
         op: data ? "upsert" : "delete", ...(data ? { data } : {}) };
       const budget = max - 1024; // Leave room for page and unsolicited delta envelopes.
