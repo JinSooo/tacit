@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentState, BackendStatus, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskSummary, TimelinePage } from "./backendTypes";
-import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
+import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
@@ -55,7 +55,7 @@ export const api = {
   onStatus: (apply: (snapshot: StatusSnapshot) => void) => native
     ? listen<StatusSnapshot>("status-changed", event => apply(event.payload))
     : Promise.resolve(() => {}),
-  pause: () => command<StatusSnapshot>("toggle_pause"),
+  setRecordingPause: (action: RecordingPauseAction) => command<StatusSnapshot>("set_recording_pause", { action }),
   source: (source: Source, enabled: boolean) => command<StatusSnapshot>("set_source_enabled", { source, enabled }),
   sync: () => command<void>("sync_plugins_now"),
   logs: () => command<void>("open_logs_folder"),
