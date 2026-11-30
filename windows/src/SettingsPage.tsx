@@ -5,12 +5,13 @@ import { DelayedMessage } from "./DelayedMessage";
 import { stringsFor, type Lang } from "./i18n";
 import { dateTime, Actions, CopyButton, Row, Section, SettingsError, Switch } from "./SettingsControls";
 import { Sources } from "./SettingsSources";
+import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsMaintenance } from "./SettingsMaintenance";
 import { SettingsModels } from "./SettingsModels";
 import { SettingsRemoteBackend } from "./SettingsRemoteBackend";
 import { SettingsRelay } from "./SettingsRelay";
 import { SettingsDevices } from "./SettingsDevices";
-import type { LanguagePreference, LocalSettings, OpenAuditTarget, UpdateCheck } from "./settingsTypes";
+import type { LanguagePreference, LocalSettings, OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
@@ -31,7 +32,7 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
       {panels.map(key => <button type="button" key={key} aria-current={panel === key ? "page" : undefined} onClick={() => setPanel(key)}>{t[key]}</button>)}
     </nav>
     <div key={panel}>
-      {panel === "general" && <General lang={lang} local={local} preference={preference} setPreference={setPreference} />}
+      {panel === "general" && <SettingsGeneral lang={lang} local={local} preference={preference} setPreference={setPreference} />}
       {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
       {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
       {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
@@ -43,40 +44,6 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
       {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => setPanel("models")} />}
     </div>
   </div>;
-}
-
-function General({ lang, local, preference, setPreference }: {
-  lang: Lang; local?: LocalSettings; preference: LanguagePreference;
-  setPreference: (preference: LanguagePreference) => Promise<void>;
-}) {
-  const t = settingsWords(lang);
-  const autostart = useResource("autostart", api.autostart);
-  const [enabled, setEnabled] = useState<boolean>();
-  const [checking, setChecking] = useState(false);
-  const probe = useResource("updater", api.checkUpdate);
-  const [result, setResult] = useState<UpdateCheck>();
-  const updater = result ?? probe.data;
-  const updateMessage = result?.status === "available" ? t.l("可以更新到 ", "Update available: ") + (result.version ?? "")
-    : result?.status === "current" ? t.currentUpdate : result?.status === "unreachable" ? t.noUpdateConnection : undefined;
-  const launchesOnLogin = enabled ?? autostart.data;
-  return <Actions lang={lang}>{(run, busy) => <Section>
-    <Row title={t.language}><select aria-label={t.language} value={preference} disabled={busy || !local}
-      onChange={event => void run(() => setPreference(event.target.value as LanguagePreference))}>
-      <option value="auto">{t.systemLanguage}</option><option value="zh">中文</option><option value="en">English</option>
-    </select></Row>
-    <Row title={t.autoStart} detail={autostart.error ? t.failed : undefined}>
-      <Switch label={t.autoStart} checked={launchesOnLogin ?? false} disabled={busy || launchesOnLogin === undefined}
-        change={() => void run(async () => { await api.setAutostart(!launchesOnLogin); setEnabled(!launchesOnLogin); })} />
-    </Row>
-    <Row title={t.version} detail={updateMessage ? <span role="status">{updateMessage}</span> : undefined}>
-      {local?.version && <span className="mono-numbers">{local.version}</span>}
-      {updater && updater.status !== "not_configured" && <button type="button" className="text-button" disabled={checking} onClick={async () => {
-        setChecking(true);
-        try { setResult(await api.checkUpdate()); }
-        finally { setChecking(false); }
-      }}>{checking ? t.working : t.checkUpdate}</button>}
-    </Row>
-  </Section>}</Actions>;
 }
 
 function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapshot?: StatusSnapshot }) {

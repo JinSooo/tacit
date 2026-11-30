@@ -10,5 +10,7 @@ test("app and source names that match Object.prototype members are plain text", 
 
 test("known executables and agent sources keep their names", () => {
   expect(sourceLabel({ source: "windows.screen", app: "chrome.exe" }, "en")).toBe("Chrome");
+  expect(sourceLabel({ source: "windows.wechat", app: "Weixin.exe" }, "en")).toBe("WeChat");
+  expect(sourceLabel({ source: "mac.wechat", app: "com.tencent.xinWeChat" }, "en")).toBe("WeChat");
   expect(sourceLabel({ source: "codex.session" }, "zh")).toBe("Codex");
 });

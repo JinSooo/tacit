@@ -26,6 +26,7 @@ const knownApps = new Map(Object.entries({
   "msedge.exe": "Microsoft Edge",
   "code.exe": "Visual Studio Code",
   "explorer.exe": "File Explorer",
+  "weixin.exe": "WeChat",
   "wechat.exe": "WeChat",
 }));
 const browserExecutables = new Map(Object.entries({
@@ -51,6 +52,7 @@ function sourceInfo(source: string, lang: Lang) {
 
 function exeNames({ source, app }: SourceApp): string[] {
   const name = app?.toLowerCase();
+  if (source.includes("wechat") || name === "com.tencent.xinwechat") return ["weixin.exe", "wechat.exe"];
   const agentExecutables = agentApps.get(source)?.[1] ?? [];
   if (name?.endsWith(".exe")) return [name, ...agentExecutables.filter(exe => exe !== name)];
   const browser = name ? browserExecutables.get(name) : undefined;
