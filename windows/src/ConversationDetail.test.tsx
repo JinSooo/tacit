@@ -4,16 +4,17 @@ import type { ConversationDetail as Detail, HistoryRecord } from "./backendTypes
 
 let reply: Detail | null | "error" = null;
 const requested: string[] = [];
+const storedRecords = new Map<string, HistoryRecord>();
 mock.module("./api", () => ({
   native: false,
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     conversation: async (id: string) => { requested.push(id); if (reply === "error") throw new Error("down"); return reply; },
     icon: async () => null,
-    record: async () => null,
+    record: async (id: string) => storedRecords.get(id) ?? null,
   },
 }));
-const { OriginalRecords } = await import("./ActivityRecords");
+const { ActivityRecords, OriginalRecords } = await import("./ActivityRecords");
 
 beforeAll(installDom);
 afterAll(removeDom);
@@ -90,4 +91,28 @@ test("non-conversation records keep their rows", async () => {
   expect(view.container.querySelector(".conversation")).toBeNull();
   expect(view.container.querySelectorAll(".record-row").length).toBe(1);
   await view.unmount();
+});
+
+test("an expanded draft puts newer original records first, folds background records, and skips private records", async () => {
+  for (const record of [
+    { id: "old", title: "Reserve a shelf", body: "Library confirmed the shelf.", source: "codex.session", t_start: "2026-11-28T09:00:00" },
+    { id: "hidden", title: "Private note", body: "An unrelated reminder.", source: "manual.note", t_start: "2026-11-28T09:30:00", sensitivity: "private" as const },
+    { id: "new", title: "Check in with Jess", body: "Jess will bring labels.", source: "windows.audio", t_start: "2026-11-28T10:00:00" },
+    { id: "screen", title: "Open calendar", body: "Library calendar", source: "windows.screen", t_start: "2026-11-28T10:05:00" },
+  ]) storedRecords.set(record.id, record);
+  requested.length = 0;
+  const ids = [...storedRecords.keys()];
+  const view = await render(<ActivityRecords day="2026-11-28" draft lang="en" changed={() => {}} item={{
+    id: "draft", title: "Plan a seed swap", t_start: "2026-11-28T09:00:00", t_end: "2026-11-28T10:05:00",
+    active_seconds: 0, sources: ["codex.session", "windows.audio"], record_ids: ids,
+  }} />);
+  await settle();
+  const titles = () => [...view.container.querySelectorAll(".nested-record-title")].map(row => row.textContent);
+  expect(titles()).toEqual(["Check in with Jess", "Reserve a shelf"]);
+  expect(view.container.textContent).not.toContain("Private note");
+  expect(requested).toEqual([]);
+  await click(view.container.querySelector(".background-records button"));
+  expect(titles()).toEqual(["Check in with Jess", "Reserve a shelf", "Open calendar"]);
+  await view.unmount();
+  storedRecords.clear();
 });

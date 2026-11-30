@@ -16,7 +16,7 @@ export function TaskPage({ id, lang, back }: { id: string; lang: Lang; back: () 
   const changed = () => setRevision(n => n + 1);
   const load = useCallback(() => api.task(id), [id]);
   const { data, error } = useResource(id, load);
-  return <section className="reading-column task-page">
+  return <section className="reading-column task-page" lang={lang}>
     <button className="text-button" onClick={back}><CaretLeftIcon size={14} aria-hidden />{t.back}</button>
     {error ? <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p> : null}
     {!data && !error && <DelayedMessage text={t.loadTimeline} />}

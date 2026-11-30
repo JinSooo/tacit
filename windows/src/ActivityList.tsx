@@ -7,8 +7,10 @@ import { formatTime, type Lang } from "./i18n";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
 
-export function DayHeading({ day, lang }: { day: string; lang: Lang }) {
-  const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { month: "short", day: "numeric" }).format(localDay(day));
+export function DayHeading({ day, lang, showWeekday = false }: { day: string; lang: Lang; showWeekday?: boolean }) {
+  const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", {
+    month: "short", day: "numeric", weekday: showWeekday && lang === "zh" ? "long" : undefined,
+  }).format(localDay(day));
   return <h2 className="day-heading"><time dateTime={day}>{date}</time></h2>;
 }
 
@@ -22,7 +24,7 @@ export function DayActivities({ day, items, lang, projects, changed, openTask, j
       project={projects?.find(project => project.id === item.project_id)?.name}
       toggle={() => setExpanded(expanded === item.id ? undefined : item.id)}>
       {expanded === item.id && <>
-        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed}
+        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed} aligned={!jump}
           taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!) : undefined} />
         {jump && <div className="activity-jump"><button className="text-button" onClick={() => jump(item.id)}>{words(lang).openTimeline}</button></div>}
       </>}
