@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>下载 Tacit | Tacit</title>
-  <meta name="description" content="下载 Apple 芯片 Mac 版或 arm64 Android 版 Tacit，或使用 Docker 独立部署常驻后台服务。">
+  <meta name="description" content="下载 Apple 芯片 Mac 版、Windows x64 版或 arm64 Android 版 Tacit，或使用 Docker 独立部署常驻后台服务。">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="下载 Tacit">
-  <meta property="og:description" content="在 Mac、Android 上安装 Tacit，或使用 Docker 独立部署后台服务。">
+  <meta property="og:description" content="在 Mac、Windows 和 Android 上安装 Tacit，或使用 Docker 独立部署后台服务。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/zh/download/">
   <meta property="og:locale" content="zh_CN">
@@ -62,6 +62,10 @@
             <div>
               <dt>Mac</dt>
               <dd>Apple 芯片 · macOS 14+</dd>
+            </div>
+            <div>
+              <dt>Windows</dt>
+              <dd>x64</dd>
             </div>
             <div>
               <dt>Android</dt>
@@ -130,6 +134,25 @@
           </div>
         </article>
 
+        <article class="download-card" id="download-windows" data-device-card="windows">
+          <div class="download-card-head">
+            <div class="download-card-title-group">
+              <div class="download-card-title-row">
+                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+                <h2 class="title">Windows</h2>
+                <span class="device-badge" data-device-badge="windows">当前设备</span>
+              </div>
+              <p class="caption num">x64 · v{{WINDOWS_VERSION}}</p>
+            </div>
+            <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
+              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+              下载 Tacit-{{WINDOWS_VERSION}}-setup.exe
+            </a>
+          </div>
+
+          <div class="download-card-body"><p class="prose">下载并运行安装程序。若 SmartScreen 提示，请核对文件来源，再选择「更多信息 › 仍要运行」。</p></div>
+        </article>
+
         <article class="download-card" id="download-android" data-device-card="android">
           <div class="download-card-head">
             <div class="download-card-title-group">
@@ -189,10 +212,6 @@
           <div class="download-card-body">
             <h2 class="title">即将支持与历史版本</h2>
             <dl class="planned-list">
-              <div data-device-card="windows">
-                <dt>Windows <span class="device-badge" data-device-badge="windows">当前设备</span></dt>
-                <dd>Windows 客户端计划支持，敬请期待；目前可先通过 Docker Desktop 在 Windows 上<a class="link" href="../docs/server-deployment/#7-windows-电脑docker-desktop">部署后台服务</a>。</dd>
-              </div>
               <div data-device-card="ios">
                 <dt>iOS 与 Intel Mac <span class="device-badge" data-device-badge="ios">当前设备</span></dt>
                 <dd>iOS 端仍在调研中，暂未发布；Intel 芯片 Mac 暂不支持。</dd>

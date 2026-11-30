@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Download Tacit | Tacit</title>
-  <meta name="description" content="Download Tacit for Apple silicon Mac, Android arm64, or deploy the self-hosted Docker background service.">
+  <meta name="description" content="Download Tacit for Apple silicon Mac, Windows x64, Android arm64, or deploy the self-hosted Docker background service.">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="Download Tacit">
-  <meta property="og:description" content="Install Tacit on Mac or Android, or run the self-hosted Docker background service.">
+  <meta property="og:description" content="Install Tacit on Mac, Windows or Android, or run the self-hosted Docker background service.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/en/download/">
   <meta property="og:locale" content="en_US">
@@ -62,6 +62,10 @@
             <div>
               <dt>Mac</dt>
               <dd>Apple silicon · macOS 14+</dd>
+            </div>
+            <div>
+              <dt>Windows</dt>
+              <dd>x64</dd>
             </div>
             <div>
               <dt>Android</dt>
@@ -130,6 +134,25 @@
           </div>
         </article>
 
+        <article class="download-card" id="download-windows" data-device-card="windows">
+          <div class="download-card-head">
+            <div class="download-card-title-group">
+              <div class="download-card-title-row">
+                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+                <h2 class="title">Windows</h2>
+                <span class="device-badge" data-device-badge="windows">Recommended for this device</span>
+              </div>
+              <p class="caption num">x64 · v{{WINDOWS_VERSION}}</p>
+            </div>
+            <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
+              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+              Download Tacit-{{WINDOWS_VERSION}}-setup.exe
+            </a>
+          </div>
+
+          <div class="download-card-body"><p class="prose">Download and run the installer. If SmartScreen appears, check the file source, then choose More info › Run anyway.</p></div>
+        </article>
+
         <article class="download-card" id="download-android" data-device-card="android">
           <div class="download-card-head">
             <div class="download-card-title-group">
@@ -189,10 +212,6 @@
           <div class="download-card-body">
             <h2 class="title">Planned platforms &amp; releases</h2>
             <dl class="planned-list">
-              <div data-device-card="windows">
-                <dt>Windows <span class="device-badge" data-device-badge="windows">Current device</span></dt>
-                <dd>A native Windows client is planned. You can already <a class="link" href="../docs/server-deployment/#7-windows-with-docker-desktop">run the background service on Windows</a> with Docker Desktop.</dd>
-              </div>
               <div data-device-card="ios">
                 <dt>iOS &amp; Intel Mac <span class="device-badge" data-device-badge="ios">Current device</span></dt>
                 <dd>An iOS app is still being explored. Intel Macs are unsupported.</dd>

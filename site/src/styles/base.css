@@ -272,6 +272,7 @@ main > section:nth-of-type(even) {
 }
 
 /* ---------- Platform-matched single download CTA & notes ---------- */
+[data-platform-single] [data-platform-cta="windows"],
 [data-platform-single] [data-platform-cta="android"],
 [data-platform-single] [data-platform-cta="other"] {
   display: none;
@@ -291,7 +292,7 @@ html[data-platform="other"] [data-platform-single] [data-platform-cta="mac"],
 html[data-platform="other"] [data-platform-single] [data-platform-cta="android"] {
   display: none;
 }
-html[data-platform="windows"] [data-platform-single] [data-platform-cta="other"],
+html[data-platform="windows"] [data-platform-single] [data-platform-cta="windows"],
 html[data-platform="ios"] [data-platform-single] [data-platform-cta="other"],
 html[data-platform="other"] [data-platform-single] [data-platform-cta="other"] {
   display: inline-flex;
