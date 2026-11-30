@@ -175,9 +175,13 @@ export default function App() {
     setProjectToRemove(project);
   }
 
+  const currentDetail = entries.at(-1);
   return <div className="shell">
     <Sidebar route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
-      detailOpen={entries.length > 0} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
+      backButton={currentDetail && <button key={currentDetail.key} type="button" className="icon-button"
+        autoFocus aria-label={t.back} title={t.back} onClick={() => closeDetail(currentDetail)}>
+        <CaretLeftIcon size={18} aria-hidden />
+      </button>} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
       pause={action => {
         setError(false);
         void api.setRecordingPause(action).then(setSnapshot).catch(() => setError(true));
@@ -207,9 +211,6 @@ export default function App() {
       </div>
       {entries.map(entry => <div className="reader-layer" key={entry.key} inert={entry !== entries.at(-1)}>
         <section className={entry.kind === "record" ? "reading-column record-page" : "reading-column task-page"} lang={lang}>
-          <button type="button" className="text-button" autoFocus onClick={() => closeDetail(entry)}>
-            <CaretLeftIcon size={14} aria-hidden />{t.back}
-          </button>
           {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang} deleted={() => {
             entry.changed();
             closeDetail(entry);
