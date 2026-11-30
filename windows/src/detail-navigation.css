@@ -23,18 +23,78 @@
   border: 0;
 }
 
+.reading-column.task-detail-page {
+  width: min(100% - 80px, 860px);
+  padding-block: 32px;
+  display: grid;
+  gap: 24px;
+}
+.task-detail-header { display: grid; gap: 12px; }
+.task-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: var(--caption);
+  font-weight: 500;
+  line-height: 14px;
+}
+.task-project-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+}
+.task-project-tag > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-project-tag:hover > span { text-decoration: underline; }
+.task-detail-status { flex: none; }
+.task-detail-header h1 {
+  font: 600 var(--heading)/30px var(--sans);
+  margin-block: -2px;
+}
+.task-level-picker {
+  display: grid;
+  justify-items: center;
+  width: min(100%, 240px);
+  padding-block-start: 4px;
+}
+.task-level-picker .density {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  width: max-content;
+  min-width: min(100%, 150px);
+  max-width: 100%;
+  padding: 0;
+}
+.task-level-picker .density button {
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-size: var(--body);
+  line-height: 16px;
+  border-radius: var(--control);
+}
+.task-level-picker .density button[aria-pressed="true"] { color: var(--ink); background: var(--selected); }
 .task-brief {
-  margin-block: 16px;
   padding-inline-start: 16px;
   border-inline-start: 2px solid var(--line);
   font: var(--title)/1.6 var(--serif);
 }
-.task-detail-body, .task-evidence { margin-block: 16px; }
-.task-detail-body > section:not(.fact-group) { margin-bottom: 16px; }
-.task-detail-body > section:not(.fact-group) h2 {
-  margin-bottom: 4px;
+.task-detail-body { display: grid; gap: 24px; }
+.task-detail-body > section:not(.fact-group) { display: grid; gap: 8px; }
+.task-detail-page .task-detail-body > .fact-group { margin-top: 0; }
+.task-detail-page .task-detail-body > section h2 {
   color: var(--muted);
-  font-size: var(--caption);
+  font-size: var(--body);
   font-weight: 600;
+  line-height: 16px;
 }
-.task-detail-body > section > p { white-space: pre-wrap; }
+.task-detail-body > section > p {
+  /* Match the native single-line height while retaining its extra spacing between wrapped lines. */
+  margin-block: -2px;
+  line-height: 20px;
+  white-space: pre-wrap;
+}
