@@ -16,7 +16,8 @@ public enum RecordRedaction {
     ("HuggingFace", #"\bhf_[A-Za-z0-9]{30,}\b"#),
     ("JWT", #"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b"#),
   ]
-  private static func replace(_ input: String, pattern: String, transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
+  private static func replace(_ input: String, pattern: String,
+                              transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
     let re = try! NSRegularExpression(pattern: pattern)
     var output = input, count = 0
     let original = input as NSString
@@ -27,6 +28,58 @@ public enum RecordRedaction {
     }
     return (output, count)
   }
+  private static let privateKeyBoundary = try! NSRegularExpression(
+    pattern: #"-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----"#
+  )
+  private static let privateKeyBodyLine = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9+/=]{16,}\z"#)
+  private static let privateKeyInline = try! NSRegularExpression(
+    pattern: privateKeyBoundary.pattern + #"|(?<!\S)[A-Za-z0-9+/=]{16,}(?!\S)"#
+  )
+  private static let privateKeyMarker = "[已脱敏:私钥]"
+  private static let redactionMarker = try! NSRegularExpression(pattern: #"\[已脱敏:[^\]\r\n]+\]"#)
+
+  /// One AX or OCR read. Field order doesn't matter, and fields keep their own rows.
+  static func screenRead(_ fields: [[String]]) -> [[String]] {
+    func hasBoundary(_ line: String) -> Bool {
+      line.contains("PRIVATE KEY-----") &&
+        privateKeyBoundary.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+    }
+    guard fields.contains(where: { $0.contains(where: hasBoundary) }) else { return fields }
+    return fields.map { rows in
+      let clean = rows.flatMap { $0.components(separatedBy: "\n") }.map { line in
+        let range = NSRange(line.startIndex..., in: line)
+        if privateKeyBodyLine.firstMatch(in: line, range: range) != nil { return privateKeyMarker }
+        guard hasBoundary(line) else { return line }
+        return privateKeyInline.stringByReplacingMatches(in: line, range: range, withTemplate: privateKeyMarker)
+      }
+      return collapsePrivateKeyMarkerLines(clean)
+    }
+  }
+
+  static func collapsePrivateKeyMarkerLines(_ rows: [String]) -> [String] {
+    var collapsed: [String] = []
+    for row in rows {
+      let onlyMarkers = row.contains(privateKeyMarker) &&
+        row.replacingOccurrences(of: privateKeyMarker, with: "").allSatisfy(\.isWhitespace)
+      if !onlyMarkers { collapsed.append(row) }
+      else if collapsed.last != privateKeyMarker { collapsed.append(privateKeyMarker) }
+    }
+    return collapsed
+  }
+
+  public static func screenMarkerCount(_ text: String) -> Int {
+    redactionMarker.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+  }
+
+  /// Count the markers in the final text and keep them whole when splitting records.
+  static func screenBody(_ input: String) -> (text: String, replacements: [Range<String.Index>]) {
+    let (text, _) = string(input)
+    let replacements = redactionMarker.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+      String.Index(utf16Offset: match.range.location, in: text)..<String.Index(utf16Offset: NSMaxRange(match.range), in: text)
+    }
+    return (text, replacements)
+  }
+
   public static func string(_ input: String) -> (text: String, count: Int) {
     // ICU 不支持 JS 的无限长 lookbehind，匹配时捕获前缀并原样保留。
     var (text, count) = replace(input, pattern: #"(?i)(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in

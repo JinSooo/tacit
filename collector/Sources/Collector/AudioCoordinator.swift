@@ -263,7 +263,9 @@ final class AudioCoordinator {
       try startGuard.attempt {
         generation = UUID(); let session = generation
         pipelines[.sys] = try AudioPipeline(modelPath: model, emit: { [weak self] samples, start, end in
-          try self?.save(samples, track: .sys, start: start, end: end)
+          guard let self else { return }
+          try self.save(samples, track: .sys, start: start, end: end,
+                        otherSpeechStart: self.pipelines[.mic]?.activeSpeechStart)
         }, level: { _, _, _ in })
         rebuildMicrophone()
         let tap = SystemTap(buffer: captureBuffer(.sys, session: session)); tapStop = { tap.stop() }
@@ -345,7 +347,9 @@ final class AudioCoordinator {
       try startGuard.attempt {
         let model = config.dataDir.appendingPathComponent("models/silero_vad.onnx").path
         pipelines[.mic] = try AudioPipeline(modelPath: model, emit: { [weak self] samples, start, end in
-          try self?.save(samples, track: .mic, start: start, end: end)
+          guard let self else { return }
+          try self.save(samples, track: .mic, start: start, end: end,
+                        otherSpeechStart: self.pipelines[.sys]?.activeSpeechStart)
         }, level: { [weak self] dbfs, start, end in
           self?.health.observe(dbfs: dbfs, start: start, end: end, enabled: true); self?.healthLastFrame = end
           self?.recordQuietLevel(dbfs, duration: end.timeIntervalSince(start))
@@ -371,9 +375,11 @@ final class AudioCoordinator {
     pipelines = [:]; health.reset(); healthLastFrame = nil
     publish()
   }
-  private func save(_ samples: [Float], track: AudioTrack, start: Date, end: Date) throws {
+  func save(_ samples: [Float], track: AudioTrack, start: Date, end: Date, otherSpeechStart: Date?) throws {
     guard let store else { return }
-    if boundary.shouldClose(at: start) { try close() }
+    // 另一条轨道还没吐出的人声也按 VAD 认出的实际起点参与分场。
+    let earliest = min(start, otherSpeechStart ?? start)
+    if boundary.shouldClose(at: earliest) { try close() }
     if current == nil { current = AudioMetadata(start: start); try store.writeMetadata(current!) }
     var meta = current!
     if start < AudioPolicy.date(meta.t_start)! {
