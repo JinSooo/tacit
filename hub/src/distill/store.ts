@@ -224,6 +224,13 @@ export class DistillStore {
       .flatMap(row => row.thread_id && row.thread_id !== owner ? [row.thread_id] : []));
     if (affected.size) this.clearDerived(affected, new Set(), [], { clearThreadDays: false });
   }
+  /** 重新分类和合并都可能让决定离开原项目。先撤下引用它的事项，再移动事实。 */
+  moveThreadFacts(source: string, target: string, projectId: string | null) {
+    const moved = this.sql.prepare<[string, string | null], { id: string }>(
+      "SELECT id FROM facts WHERE thread_id=? AND project_id IS NOT ?").all(source, projectId);
+    this.withdrawDependentThreads(moved.map(f => f.id), source);
+    this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, projectId, source);
+  }
   writeFact(fact: Fact, supersedes?: string) {
     this.sql.transaction(() => {
       if (!fact.evidence.length || fact.evidence.some(id => !this.hub.get(id))) throw new InputError("事实需要至少一条存在的证据");
@@ -417,12 +424,12 @@ export class DistillStore {
     if (!a || !b || source === target) throw new InputError("线程合并目标无效");
     const later = (a.last_ms ?? 0) > (b.last_ms ?? 0) ? a : b;
     this.sql.prepare("UPDATE assignments SET thread_id=? WHERE thread_id=?").run(target, source);
-    this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, b.project_id ?? null, source);
+    this.moveThreadFacts(source, target, b.project_id ?? null);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) SELECT frame_id,?,at FROM frame_rejections WHERE thread_id=?").run(target, source);
     this.sql.prepare("DELETE FROM frame_rejections WHERE thread_id=?").run(source);
     this.sql.prepare("UPDATE pending SET resolved_at=?,resolution='merged' WHERE kind='thread_done' AND resolved_at IS NULL AND json_extract(payload,'$.thread_id')=?").run(at, source);
     const firsts = [a.first_ms, b.first_ms].filter((n): n is number => n != null), lasts = [a.last_ms, b.last_ms].filter((n): n is number => n != null);
-    this.upsertThread({ ...b, status: later.status, project_hint: b.project_hint ?? a.project_hint ?? null,
+    this.upsertThread({ ...this.thread(target)!, status: later.status, project_hint: b.project_hint ?? a.project_hint ?? null,
       first_ms: firsts.length ? Math.min(...firsts) : undefined, last_ms: lasts.length ? Math.max(...lasts) : undefined,
       active_minutes: this.activeMinutes(target), sessions: (a.sessions ?? 0) + (b.sessions ?? 0), needs_regen: 1 });
     for (const pid of new Set([a.project_id, b.project_id])) if (pid) this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(pid);

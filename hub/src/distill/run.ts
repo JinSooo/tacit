@@ -452,9 +452,7 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
   const projectId = out.domain === "work" && out.in_project && projectHint(store, t) ? t.project_hint! : null;
   store.upsertThread({ ...t, domain: out.domain, project_id: projectId });
   if ((t.project_id ?? null) !== projectId) {
-    const moved = store.hub.db.prepare<[string], { id: string }>("SELECT id FROM facts WHERE thread_id=?").all(id);
-    store.withdrawDependentThreads(moved.map(f => f.id), id);
-    store.hub.db.prepare("UPDATE facts SET project_id=? WHERE thread_id=?").run(projectId, id);
+    store.moveThreadFacts(id, id, projectId);
     for (const pid of new Set([t.project_id, projectId])) if (pid) {
       store.hub.db.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(pid);
     }
@@ -582,7 +580,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     .sort((x, y) => Number(wanted.has(y.id)) - Number(wanted.has(x.id)))
     .slice(0, LIMITS.threadsPerRound);
   for (const { id } of threads) {
-    const revision = contentRevision(d.db);
+    let revision = contentRevision(d.db);
     const thread = store.thread(id)!;
     const frames = threadFrames(store, id);
     const recordVersions = frames.flatMap(f => f.record_ids).map(id => [id, store.hub.effective(id)?.id]);
@@ -647,6 +645,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       ok = store.hub.db.transaction(() => {
         if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
         applyClassification(store, id, out);
+        // 改归属可能在本事务内撤下其他事项。下一次模型调用仍要检查之后发生的写入。
+        revision = contentRevision(d.db);
         const kept = out.new_facts.map(f => {
           const grounded = P.keepGroundedFacts([f], known)[0];
           if (!grounded) { dropped++; return null; }

@@ -12,14 +12,34 @@ export interface DecisionReplacement {
   scope: { object: string; version: string | null };
 }
 
-function matchesVersion(quote: string, version: string) {
-  // v1 与 v10、1.2 与 1.2.1 不能因共享前缀而通过逐字版本核对。
-  if (!version.trim()) return false;
-  for (let at = quote.indexOf(version); at >= 0; at = quote.indexOf(version, at + version.length)) {
-    const before = quote.slice(0, at), after = quote.slice(at + version.length);
-    if (!(/[A-Za-z0-9]$|\d\.$/.test(before) || /^[A-Za-z0-9]|^\.\d/.test(after))) return true;
+function namedVersions(text: string, object: string) {
+  const result = new Set<string>();
+  for (const match of text.matchAll(/(?<![a-z0-9.])v?\d+(?:\.\d+)*(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9])/gi)) {
+    const token = match[0].toLowerCase(), before = text.slice(0, match.index).trimEnd();
+    // 日期、金额和章节号也可能含小数点；裸数字只有在版本标记或对象名之后才当版本。
+    if (token.startsWith("v") || /[-_+][a-z]/.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
+      || (token.includes(".") && before.endsWith(object))) result.add(token);
   }
-  return false;
+  return result;
+}
+
+function matchesScope(turn: string, quote: string, { object, version }: DecisionReplacement["scope"]) {
+  if (version === null) return namedVersions(turn, object).size === 0;
+  const label = version.trim().toLowerCase();
+  if (!label) return false;
+  const quotedVersions = namedVersions(quote, object);
+  if (quotedVersions.size && (quotedVersions.size > 1 || !quotedVersions.has(label))) return false;
+  const words = quote.toLowerCase();
+  // 在原话上检查边界，防止引文截在 v1-alpha 的 v1 后面。
+  for (let start = turn.indexOf(quote); start >= 0; start = turn.indexOf(quote, start + 1)) {
+    let matched = false;
+    for (let i = words.indexOf(label); i >= 0; i = words.indexOf(label, i + label.length)) {
+      const at = start + i, before = turn.slice(0, at), after = turn.slice(at + label.length);
+      if (!/[a-z0-9](?:[._+-])?$/i.test(before) && !/^(?:[._+-])?[a-z0-9]/i.test(after)) matched = true;
+    }
+    if (!matched) return false;
+  }
+  return true;
 }
 
 export function projectDecisions(store: DistillStore, projectId: string) {
@@ -83,7 +103,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
     save() { if (changed) store.setState(key, checkpoint); },
     apply(replacements: DecisionReplacement[]) {
       const liveEvidence = decisionEvidenceReader(store);
-      const resolve = (id: string, cite: Citation) => {
+      const resolve = (id: string, cite: Citation, scope: DecisionReplacement["scope"]) => {
         const option = options.get(id);
         const record = records.get(cite.record_id);
         if (!option?.refs.includes(cite.record_id) || !record?.user_turns.some(turn => turn.text.includes(cite.quote))) return null;
@@ -94,23 +114,17 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const entry = liveEvidence(fact).find(r => r.id === record.id);
         const bounds = entry && quoteBounds(entry.turns, cite.quote);
         if (!entry || !bounds) return null;
-        const versions = new Set(entry.turns.filter(turn => turn.text.includes(cite.quote))
-          .flatMap(turn => turn.text.match(/(?<![a-z0-9.])(?:v\d+(?:\.\d+)*|\d+(?:\.\d+)+)(?![a-z0-9]|\.\d)/gi) ?? []));
-        return { fact, bounds, versions };
+        if (!entry.turns.filter(turn => turn.text.includes(cite.quote)).every(turn => matchesScope(turn.text, cite.quote, scope))) return null;
+        return { fact, bounds };
       };
       const affected = new Set<string>();
       for (const link of replacements) {
         if (!canCompare || !targets.includes(link.old_fact_id) || !sources.includes(link.new_fact_id)) continue;
-        const { object, version } = link.scope;
-        if (!object.trim() || !link.old.quote.includes(object) || !link.newer.quote.includes(object)
-          || version !== null && (!matchesVersion(link.old.quote, version) || !matchesVersion(link.newer.quote, version))) continue;
-        const old = resolve(link.old_fact_id, link.old), newer = resolve(link.new_fact_id, link.newer);
+        const { object } = link.scope;
+        if (!object.trim() || !link.old.quote.includes(object) || !link.newer.quote.includes(object)) continue;
+        const old = resolve(link.old_fact_id, link.old, link.scope), newer = resolve(link.new_fact_id, link.newer, link.scope);
         if (!old || !newer || old.fact.origin !== "llm" || !isDecision(newer.fact) || old.fact.id === newer.fact.id
           || newer.bounds.start <= old.bounds.end) continue;
-        if (old.versions.size || newer.versions.size) {
-          if (old.versions.size !== 1 || newer.versions.size !== 1
-            || [...old.versions][0] !== [...newer.versions][0]) continue;
-        }
         store.invalidateFact(old.fact.id, newer.fact.id, "llm", new Date(newer.bounds.end).toISOString());
         for (const row of store.supersessionDependents([old.fact.id])) if (row.thread_id && row.project_id === projectId) affected.add(row.thread_id);
       }
@@ -118,7 +132,8 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const thread = store.thread(id)!;
         const mark = store.getState<Record<string, unknown>>(`digest:${id}`);
         // 旧的检查点若没有 fact_ids，仍需让空输入轮看到本次替代。
-        if (mark) store.setState(`digest:${id}`, { ...mark, fact_ids: [] });
+        if (mark) store.setState(`digest:${id}`, { ...mark, fact_ids: [],
+          brief_frames: mark.brief_frames ?? (thread.brief ? mark.frames ?? [] : []) });
         store.upsertThread({ ...thread, brief: null, needs_regen: 1 });
       }
       if (affected.size) store.setState("now", null);
