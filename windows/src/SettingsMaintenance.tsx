@@ -66,6 +66,13 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
   if (logs) return <SettingsRunLog lang={lang} ready={ready} back={() => setLogs(false)} openAuditTarget={openAuditTarget} />;
   return <>
     <Section>
+      <Row title={t.runLog}><button type="button" className="text-button" onClick={() => setLogs(true)}>{l("打开", "Open")}</button></Row>
+      <Row title={l("诊断信息", "Diagnostics")}>
+        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("diagnostic", showDiagnostic)}>{t.copy}</button>
+        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("logs", api.logs)}>{t.openLogs}</button>
+      </Row>
+    </Section>
+    <Section>
       <Row title={l("立即同步全部", "Sync all now")}
         detail={<>{l("发送待保存的记录，读取开启的数据源，再整理一轮。", "Send pending records, read enabled sources, and summarize afterward.")}
           <br />{l("包括 AI 会话、浏览器和窗口记录，跳过已有记录。", "Includes AI sessions, browsers, and window activity. Skips duplicates.")}
@@ -77,18 +84,24 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
             refresh(n => n + 1);
           })}>{busy === "sync" ? t.working : l("同步", "Sync")}</button>
       </Row>
+    </Section>
+    <Section>
       <Row title={l("重新导入最近 7 天", "Reimport the last 7 days")}
         detail={<>{l("重读 7 天内的 AI 会话和浏览器历史，补上漏掉的记录。", "Read the last 7 days of AI sessions and browser history to fill gaps.")}
           <br />{l("跳过已有记录，按平常的节奏整理。", "Skips duplicates and summarizes on the usual schedule.")}
           {message?.task === "recent" && <RunResult text={message.text} />}</>}>
         <button type="button" className="text-button" disabled={!ready || !!busy || snapshot?.paused} onClick={() => importHistory("recent")}>{busy === "recent" ? t.working : l("导入", "Import")}</button>
       </Row>
+    </Section>
+    <Section>
       <Row title={l("导入全部历史", "Import all history")}
         detail={<>{l("导入能读到的全部 AI 会话和浏览器历史，之后可以搜索。", "Import all available AI sessions and browser history for search.")}
           <br />{l("跳过已有记录，之后可选日期整理。", "Skips duplicates. Choose dates to summarize afterward.")}
           {message?.task === "all" && <RunResult text={message.text} />}</>}>
         <button type="button" className="text-button" disabled={!ready || !!busy || snapshot?.paused} onClick={() => importHistory("all")}>{busy === "all" ? t.working : l("导入", "Import")}</button>
       </Row>
+    </Section>
+    <Section>
       <Row title={l("整理启用前的历史", "Summarize earlier history")}
         detail={<>{l("整理所选日期里的历史，生成事项、项目和每日时间线。", "Summarize the selected dates into tasks, projects, and daily timelines.")}
           <br />{l("读取已有记录，跳过已经整理的内容，会调用 AI 模型。", "Reads existing records, skips previous summaries, and calls the configured AI models.")}
@@ -104,15 +117,15 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
         <input type="date" aria-label={l("结束日期", "End date")} value={to} min={from} max={today} onChange={event => setTo(event.target.value)} />
       </Row>
     </Section>
-    <Section>
-      <button type="button" className="settings-maintenance-link" disabled={!!busy}
-        onClick={() => void run("diagnostic", showDiagnostic)}>{l("复制诊断信息", "Copy diagnostics")}</button>
-      <button type="button" className="settings-maintenance-link" disabled={!!busy}
-        onClick={() => void run("logs", api.logs)}>{t.openLogs}</button>
-      <button type="button" className="settings-maintenance-link" disabled={!!busy} onClick={() => void run("backup", async () => {
-        setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });
-      })}>{l("导出密钥备份", "Export key backup")}</button>
-      <button type="button" className="settings-maintenance-link" onClick={() => setLogs(true)}>{l("打开运行记录", "Open run log")}</button>
+    <Section title={l("数据与备份", "Data and backups")} footer={l(
+      "请把密钥存进密码管理器，和数据备份分开保存。",
+      "Save the key in a password manager, separate from your data backup.",
+    )}>
+      <Row title={l("密钥备份", "Key backup")}>
+        <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("backup", async () => {
+          setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });
+        })}>{l("导出", "Export")}</button>
+      </Row>
     </Section>
     {error && <p className="settings-message attention" role="alert">{error}</p>}
     {!!busy && <DelayedMessage text={t.working} />}

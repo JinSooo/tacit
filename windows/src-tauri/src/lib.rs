@@ -1,6 +1,7 @@
 mod app_icons;
 mod autostart;
 mod hub_api;
+mod recording_pause;
 mod settings_cmds;
 pub mod audio;
 pub mod capture;
@@ -31,9 +32,11 @@ use crate::device::switch::{RemoteBackendSnapshot, RemoteCoordinator};
 use crate::hub_supervisor::{HubState, HubSupervisor};
 use crate::locale::Lang;
 use crate::plugins::PluginRunner;
+use crate::recording_pause::{PauseAction, RecordingPause};
 use crate::uploader::{spawn_uploader_loop, Uploader};
 use crate::wechat::{collector::WeChatCollector, WeChatRun};
 use crate::window::{open_or_focus_window, ScreenRun, SourceRun, SourceSettings, WINDOW_LABEL};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,6 +61,7 @@ const ICON_WARNING: &[u8] = include_bytes!("../icons/tray-warning.png");
 pub struct StatusSnapshot {
     pub lang: String,
     pub paused: bool,
+    pub paused_until: Option<DateTime<Utc>>,
     pub hub: HubState,
     pub remote: RemoteBackendSnapshot,
     pub settings: SourceSettings,
@@ -72,6 +76,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub lang: Lang,
     pub paused: Arc<AtomicBool>,
+    recording_pause: RecordingPause,
     pub settings: Arc<RwLock<CollectorSettings>>,
     pub settings_write_lock: Arc<AsyncMutex<()>>,
     pub capture_shared: Arc<CaptureShared>,
@@ -140,12 +145,15 @@ impl AppState {
         agent_sessions.localize(lang);
         browser.localize(lang);
         screen.localize(lang);
+        let settings = SourceSettings::from(&*self.settings.read().await);
+        let paused_until = self.recording_pause.deadline();
         StatusSnapshot {
             lang: lang.code().to_string(),
-            paused: self.paused.load(Ordering::Relaxed),
+            paused: paused_until.is_some(),
+            paused_until,
             hub,
             remote,
-            settings: SourceSettings::from(&*self.settings.read().await),
+            settings,
             agent_sessions,
             browser,
             screen,
@@ -199,16 +207,21 @@ fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
     }
 }
 
-fn toggle_pause_action(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    let next = !state.paused.load(Ordering::SeqCst);
-    state.paused.store(next, Ordering::SeqCst);
-    state.capture_shared.paused.store(next, Ordering::SeqCst);
-    if next {
-        state.plugins.cancel_all();
+fn apply_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction) {
+    let changed = state.recording_pause.apply(action, Utc::now(), |paused| {
+        state.paused.store(paused, Ordering::SeqCst);
+        if paused {
+            state.plugins.cancel_all();
+        }
+        state.audio.wake();
+        #[cfg(windows)]
+        if let Some(thread) = state.capture_shared.wechat_thread.get() {
+            thread.unpark();
+        }
+    });
+    if changed {
+        emit_status_changed(app);
     }
-    state.audio.wake();
-    emit_status_changed(app);
 }
 
 fn sync_plugins_action(app: &AppHandle) {
@@ -320,11 +333,12 @@ async fn set_source_enabled(
 }
 
 #[tauri::command]
-async fn toggle_pause(
+async fn set_recording_pause(
     app: AppHandle,
+    action: PauseAction,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<StatusSnapshot, String> {
-    toggle_pause_action(&app);
+    apply_recording_pause(&app, &state, action);
     Ok(state.snapshot().await)
 }
 
@@ -405,7 +419,10 @@ fn setup_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_OPEN => open_or_focus_window(app),
-            MENU_PAUSE => toggle_pause_action(app),
+            MENU_PAUSE => {
+                let state = app.state::<Arc<AppState>>();
+                apply_recording_pause(app, &state, PauseAction::Toggle);
+            }
             MENU_SYNC => sync_plugins_action(app),
             MENU_QUIT => quit_action(app),
             _ => {}
@@ -462,7 +479,7 @@ pub fn run() {
             hub_api::remote_delete_backup,
             get_status,
             set_source_enabled,
-            toggle_pause,
+            set_recording_pause,
             sync_plugins_now,
             settings_cmds::settings_local,
             settings_cmds::settings_language,
@@ -503,7 +520,6 @@ pub fn run() {
                 autostart::normalize();
             }
 
-            let paused = Arc::new(AtomicBool::new(false));
             let quitting = Arc::new(AtomicBool::new(false));
             let (rec_tx, rec_rx) = mpsc::unbounded_channel();
             let ocr_models = Arc::new(screen_text::models::OcrModelDownloader::new(
@@ -525,6 +541,7 @@ pub fn run() {
                 .with_ocr_models(Arc::clone(&ocr_models)),
             );
 
+            let paused = Arc::clone(&capture_shared.paused);
             let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
             let settings_write_lock = Arc::new(AsyncMutex::new(()));
@@ -633,6 +650,7 @@ pub fn run() {
                 paths,
                 lang,
                 paused,
+                recording_pause: RecordingPause::default(),
                 settings: settings_lock,
                 settings_write_lock,
                 capture_shared,
@@ -652,7 +670,20 @@ pub fn run() {
             });
 
             setup_tray(app, &state)?;
-            app.manage(state);
+            app.manage(Arc::clone(&state));
+            let timer_app = app.handle().clone();
+            let timer_state = Arc::clone(&state);
+            let timer = tauri::async_runtime::spawn(async move {
+                timer_state
+                    .recording_pause
+                    .run_timer(timer_state.shutdown_tx.subscribe(), || {
+                        apply_recording_pause(&timer_app, &timer_state, PauseAction::Expire);
+                    })
+                    .await;
+            });
+            if let Ok(mut handles) = state.bg_handles.lock() {
+                handles.push(timer);
+            }
 
             if !std::env::args().any(|a| a == "--autostart")
                 || std::env::args().any(|a| a == "--show")

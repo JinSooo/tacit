@@ -447,10 +447,18 @@ const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-se
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
   switch (name) {
-    case "get_status": return structuredClone(snapshot);
-    case "toggle_pause":
-      snapshot = { ...snapshot, paused: !snapshot.paused };
+    case "get_status":
+      if (snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) <= Date.now()) {
+        snapshot = { ...snapshot, paused: false, pausedUntil: null };
+      }
       return structuredClone(snapshot);
+    case "set_recording_pause": {
+      const now = new Date();
+      const until = args.action === "tomorrow" ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+        : args.action === "hour" ? new Date(now.getTime() + 3_600_000) : null;
+      snapshot = { ...snapshot, paused: Boolean(until), pausedUntil: until?.toISOString() ?? null };
+      return structuredClone(snapshot);
+    }
     case "set_source_enabled": {
       const key = sourceKeys[args.source as Source];
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };

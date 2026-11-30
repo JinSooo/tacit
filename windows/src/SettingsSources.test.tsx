@@ -38,7 +38,7 @@ beforeEach(() => { calls.sources = []; calls.language = 0; overrides = {}; });
 test("Screen text sits under Active apps and windows, is on by default and switches off by itself", async () => {
   const view = await mount();
   const group = [...view.container.querySelectorAll("section")].find(item => item.textContent?.includes("Active apps and windows"))!;
-  const titles = [...group.querySelectorAll(".row .settings-source-link")].map(item => item.textContent);
+  const titles = [...group.querySelectorAll(".row .settings-source-link")].map(item => item.getAttribute("aria-label"));
   expect(titles).toEqual(["Browser", "Active apps and windows", "Screen text"]);
   const toggle = row(view.container, "Screen text").querySelector("[role=switch]")!;
   expect(toggle.getAttribute("aria-checked")).toBe("true");
@@ -62,7 +62,7 @@ test("Screen text says what it needs: Active apps and windows first, or a Chines
   overrides = { language: "english" };
   view = await mount();
   expect(row(view.container, "Screen text").textContent).toContain("English only");
-  await click(byText(view.container, "button", "Screen text"));
+  await click(view.container.querySelector('button[aria-label="Screen text"]:not([role="switch"])'));
   await settle();
   expect(view.container.textContent).toContain("Recognizes on-screen text locally and discards each screenshot after use.");
   expect(view.container.textContent).toContain("To recognize Chinese, add Simplified Chinese in the system language settings.");
@@ -72,16 +72,19 @@ test("Screen text says what it needs: Active apps and windows first, or a Chines
 
   overrides = { language: "none" };
   view = await mount();
-  await click(byText(view.container, "button", "Screen text"));
+  await click(view.container.querySelector('button[aria-label="Screen text"]:not([role="switch"])'));
   expect(view.container.textContent).toContain("No text-recognition language is installed.");
   await view.unmount();
 
   // With Chinese available there is nothing to add: no hint and no button.
   overrides = {};
   view = await mount();
-  await click(byText(view.container, "button", "Screen text"));
+  await click(view.container.querySelector('button[aria-label="Screen text"]:not([role="switch"])'));
   expect(byText(view.container, "button", "Open language settings")).toBeUndefined();
-  expect(row(view.container, "Screen text").textContent).not.toContain("English only");
+  expect(view.container.querySelector(".settings-source-heading h2")?.textContent).toBe("Screen text");
+  expect(view.container.querySelector('[aria-label="Conversations"]')).toBeNull();
+  await click(byText(view.container, "button", "All sources"));
+  expect(view.container.querySelector('[aria-label="Conversations"]')).not.toBeNull();
   await view.unmount();
 });
 
@@ -89,7 +92,7 @@ test("Screen text with another recognizer reports missing Chinese and opens lang
   overrides = { language: "other" };
   const view = await mount();
   expect(row(view.container, "Screen text").textContent).toContain("No Chinese recognition");
-  await click(byText(view.container, "button", "Screen text"));
+  await click(view.container.querySelector('button[aria-label="Screen text"]:not([role="switch"])'));
   expect(view.container.textContent).toContain("To recognize Chinese, add Simplified Chinese in the system language settings.");
   expect(view.container.textContent).not.toMatch(/only English|English only/i);
   await click(byText(view.container, "button", "Open language settings"));
@@ -121,7 +124,7 @@ test("WeChat conversations is off by default and displays the mock read status a
     expect(calls.sources).toEqual([["wechat", true]]);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(wechatRow.textContent).toContain("2 new messages read");
-    await click(byText(view.container, "button", title));
+    await click(view.container.querySelector(`button[aria-label="${title}"]:not([role="switch"])`));
     expect(view.container.textContent).toContain("Last read");
     expect(view.container.querySelector("[role=status]")?.textContent).toBe("2 new messages read");
   } finally {
