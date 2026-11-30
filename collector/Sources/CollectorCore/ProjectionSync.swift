@@ -119,6 +119,16 @@ public final class RawReadMemoryCache: @unchecked Sendable {
     }
   }
 
+  /// 修正会影响按 ID 读取的权限和版本，以及包含该记录的录音全文。
+  fileprivate func evictCorrection(for recordID: String) {
+    lock.withLock {
+      let affected = map.values.filter {
+        $0.recordIDs.contains(recordID) && ($0.key.hasPrefix("record:") || $0.key.hasPrefix("conversations.detail:"))
+      }
+      for node in affected { removeNodeLocked(node) }
+    }
+  }
+
   /// 清空全部列表/查询类缓存项（不影响按 ID 缓存的单条不可变记录）。
   public func evictQueries() {
     lock.lock(); defer { lock.unlock() }
@@ -891,6 +901,7 @@ public actor ProjectionSync {
   private var loopTask: Task<Void, Never>?
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
+  private var correctionRevision: UInt64 = 0
 
   public init(
     client: DeviceClient,
@@ -1364,6 +1375,11 @@ public actor ProjectionSync {
 
   // MARK: - 按需原文读取（6.9.3，结果仅入内存 LRU，不落盘）
 
+  public func recordWasCorrected(_ id: String) {
+    correctionRevision &+= 1
+    rawCache.evictCorrection(for: id)
+  }
+
   /// 读取 1–50 条原文；自动命中内存 LRU，未命中时自动处理 `records.get` 码点分页与 409 重试。
   public func getRecords(
     ids: [String],
@@ -1376,6 +1392,16 @@ public actor ProjectionSync {
       throw DeviceClientError.invalidRequest("ids 必须是 1–50 个记录 ID")
     }
 
+    while true {
+      try Task.checkCancellation()
+      if let result = try await readRecords(uniqueIDs, includeCorrections: includeCorrections, includePrivate: includePrivate) {
+        return result
+      }
+    }
+  }
+
+  private func readRecords(_ uniqueIDs: [String], includeCorrections: Bool, includePrivate: Bool) async throws -> RawRecordsGetResult? {
+    let revision = correctionRevision
     let decoder = JSONDecoder()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -1443,6 +1469,8 @@ public actor ProjectionSync {
         }
 
         try validateCacheWrite()
+        // 读请求可能在修正保存前取到结果、保存后才回来。重新查缓存和中枢，避免旧版本回填。
+        guard revision == correctionRevision else { return nil }
         for id in page.missing { missing.insert(id) }
         for item in page.records {
           guard var obj = item.objectValue, let id = obj["id"]?.stringValue else { continue }
@@ -1585,19 +1613,23 @@ public actor ProjectionSync {
       return DeviceResponsePayload(status: 200, body: decoded, bodyData: cachedData)
     }
 
-    let payload: DeviceResponsePayload
-    do {
-      payload = try await client.send(op: op, body: body)
-    } catch let error as DeviceClientError {
-      if case .deviceRemoved = error {
-        try await wipeAll(reason: .deviceRemoved)
-      } else if !retireOnAccessLoss, case .operationError(_, status: 403, _) = error {
-        try await wipeAll(reason: .roleDowngraded)
+    var payload: DeviceResponsePayload
+    var revision: UInt64
+    repeat {
+      try Task.checkCancellation()
+      revision = correctionRevision
+      do {
+        payload = try await client.send(op: op, body: body)
+      } catch let error as DeviceClientError {
+        if case .deviceRemoved = error {
+          try await wipeAll(reason: .deviceRemoved)
+        } else if !retireOnAccessLoss, case .operationError(_, status: 403, _) = error {
+          try await wipeAll(reason: .roleDowngraded)
+        }
+        throw error
       }
-      throw error
-    }
-
-    try validateCacheWrite()
+      try validateCacheWrite()
+    } while op == "conversations.detail" && revision != correctionRevision
     if useCache {
       var recordIDs = extraRecordIDs
       if let ids = payload.body["record_ids"]?.arrayValue {
