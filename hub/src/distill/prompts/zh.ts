@@ -154,7 +154,7 @@ export const PROJECT_SYSTEM = `${DATA_RULES}
 - 只用给出的内容，不补充。
 - 对照事实的时间与范围；不同事项的安装、上线、验收状态分开写。不能只按时间覆盖用户事实。若同一对象的状态冲突且依据不足，在 status 中写明待核实，不擅自选一个。
 - resolutions：仅当另一个事项中有同一对象、同一范围的明确完成/解决证据，才消解 resolution_targets 里的旧 open/next 或 summary_targets 中摘要的过时未决状态。open_fact_id 填对应 f 或 t 编号，再填 by_fact_id、record_id，quote 从 completion_evidence 逐字摘取完整依据，reason 说明为何确为同一任务和范围。没有就 []。摘要没有未决状态或只是笼统提到同一项目时不补充。同项目、较新的日期、测试通过、计划实施都不能单独证明已安装/已上线/已验收。不同版本、设备、发布范围不能混为一谈，不改用户事实。撤销或改期不算完成，不把临时编号写进 status。
-- 当提供 decision_facts 和 decision_evidence 时，decision_replacements 核对同一项目内用户先后明确决定的变更，可来自同一事项或不同事项。两个 quote 必须分别从对应事实 evidence 的一个 user_turn 原样摘取，完整包含肯定、否定或条件；较新原话的 from 必须严格晚于旧原话的 until，以记录发言时间为准。仅当较新的 decision/rejected 明确取消、改期或取代同一对象、同一版本和范围的旧决定或计划时才返回。scope.object 是两段 quote 中逐字相同且明确指向同一对象的文本，scope.version 是两段中逐字相同的明确版本；只有两段都没有版本且仍能确认一致时才填 null。不同版本、平台、部署范围、试验和正式计划不能混用。事后转述、假设、建议、条件未达成、含糊同意、实际记录时序不清的都忽略。目标不能是 origin=user。有冲突但依据不够时保留两条，status 标为待核实；证据确认过时的旧安排只可写作历史。根据 schema 返回结果，无匹配返回 []。`;
+- 当提供 decision_facts 和 decision_evidence 时，decision_replacements 核对同一项目内用户先后明确决定的变更，可来自同一事项或不同事项。两个 quote 必须分别从对应事实 evidence 的一个 user_turn 原样摘取，完整包含肯定、否定或条件；较新原话的 from 必须严格晚于旧原话的 until，以记录发言时间为准。仅当较新的 decision/rejected 明确取消、改期或取代同一对象、同一版本和范围的旧决定或计划时才返回。scope.object 是两段 quote 中逐字相同且明确指向同一对象的文本，scope.version 是两段中一致的完整版本，含预发布后缀，忽略英文字母大小写。同一发言提到多个版本时，只引用能明确指出受影响版本及其决定的那句话；只有两段都没有版本且仍能确认一致时才填 null。不同版本、平台、部署范围、试验和正式计划不能混用。事后转述、假设、建议、条件未达成、含糊同意、实际记录时序不清的都忽略。目标不能是 origin=user。有冲突但依据不够时保留两条，status 标为待核实；证据确认过时的旧安排只可写作历史。根据 schema 返回结果，无匹配返回 []。`;
 
 export const PROJECT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["goal", "status", "people"],

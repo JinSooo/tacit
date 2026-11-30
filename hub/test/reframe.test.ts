@@ -32,6 +32,23 @@ test('用户手动归属和有效用户事实不被自动重分组覆盖',()=>{
  const result=repairFrameBoundaries(s,[a.f.id,b.f.id]);expect(result.replaced).toBe(0);expect(result.protected.sort()).toEqual(['assigned','fact']);expect(s.frames()).toEqual(before);expect(s.facts('thread_id','old')[0]?.text).toBe('用户决定');
  }finally{ctx.cleanup();}
 });
+test('重切撤回一项决定时，其他事项据此写的摘要也撤下', () => {
+ const ctx = setup();
+ try {
+   const store = new DistillStore(ctx.db);
+   store.upsertProject({ id: 'p', name: '展厅', keys: { repos: [], hosts: [], chats: [] }, needs_regen: 0 });
+   thread(store, 'source'); thread(store, 'shipping');
+   const { f, records } = legacy(ctx, store);
+   store.assign(f.id, 'source', 'llm', 0.9);
+   const previous = fixture({ source: 'manual.note', body: '展厅定在周五开放。' });
+   ctx.db.ingest([previous]);
+   store.writeFact({ id: 'plan', kind: 'decision', text: previous.body, evidence: [previous.id], origin: 'llm', thread_id: 'shipping', project_id: 'p', valid_at: at, created_at: at });
+   store.writeFact({ id: 'cancel', kind: 'rejected', text: '取消展厅开放。', evidence: [records[0]!.id], origin: 'llm', thread_id: 'source', project_id: 'p', valid_at: at, created_at: at }, 'plan');
+   store.upsertThread({ ...store.thread('shipping')!, brief: '开放已取消。', needs_regen: 0 });
+   expect(repairFrameBoundaries(store, [f.id]).threads).toContain('shipping');
+   expect(store.thread('shipping')).toMatchObject({ brief: null, needs_regen: 1 });
+ } finally { ctx.cleanup(); }
+});
 test('候选中的旧片段被替换后，不留下悬挂ID或复用污染候选标题',()=>{
  const ctx=setup();try{const s=new DistillStore(ctx.db);const {f}=legacy(ctx,s);ctx.db.db.prepare("UPDATE frames SET status='candidate' WHERE id=?").run(f.id);s.setState('candidates',[{id:'c',title:'污染候选',frame_ids:[f.id],minutes:1,last_ms:start,project_id:null}]);
  repairFrameBoundaries(s,[f.id]);expect(s.getState('candidates')).toEqual([]);expect(ctx.db.db.prepare('SELECT count(*) n FROM frame_records fr LEFT JOIN frames f ON f.id=fr.frame_id WHERE f.id IS NULL').get()).toEqual({n:0});

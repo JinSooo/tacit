@@ -209,7 +209,7 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   const after = await context();
   expect(after.text).toContain("会议改定周一开放展厅");
   expect(after.text).not.toContain(meeting.id);
-  expect(after.text).not.toContain("回答项目现状前");
+  expect(after.text).not.toContain("按下面的参数用 get 读取原文");
 });
 
 test("事项合并后，早已入库但未进目标摘要的原话仍可读取", async () => {

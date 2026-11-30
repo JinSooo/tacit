@@ -65,6 +65,7 @@ test("存量跨事项改口保留旧事实与原文，撤下旧搜索摘要；�
   try {
     ctx.add("old", "shipping", oldText, "decision", older);
     ctx.add("new", "cancel", newText, "rejected", newer);
+    ctx.store.setState("digest:shipping", { frames: [older.id], records: 1, fact_ids: ["old"] });
     const failed = { db: ctx.db, llm: model(calls, () => [], true) };
     expect((await projectStep(failed, ctx.store, base + 6 * 60_000)).failed).toBe(1);
     expect(ctx.store.fact("old")?.invalid_at).toBeNull();
@@ -86,6 +87,17 @@ test("存量跨事项改口保留旧事实与原文，撤下旧搜索摘要；�
     expect(result.threads).toEqual([]);
     expect(result.projects).toEqual([]);
     expect(result.records.map((r: { id: string }) => r.id)).toContain(older.id);
+
+    const followUp = note(7, "需另行核对展板的包装。");
+    ctx.attach("shipping", followUp);
+    const failBrief: LLM = { async complete<T>(req: LLMRequest) {
+      if (req.task === "thread_brief") return { ok: false, error: "合成简略版失败", ms: 1 };
+      return deps.llm.complete<T>(req);
+    } };
+    expect((await digestStep({ db: ctx.db, llm: failBrief }, ctx.store, base + 8 * 60_000)).failed).toBe(1);
+    const waiting = agent.projectContext(ctx.store.project("p")!).value.text;
+    expect(waiting).not.toContain(older.id);
+    expect(waiting).toContain(followUp.id);
 
     await digestStep(deps, ctx.store, base + 8 * 60_000);
     expect(calls.find(req => req.task === "thread_digest")?.prompt).toContain(JSON.stringify({ historical: oldText, current: newText }));
@@ -126,6 +138,27 @@ for (const failure of ["版本不一致", "漏报版本", "本人手写事实", 
     } finally { ctx.cleanup(); }
   });
 }
+
+test.each([
+  { name: "同一发言谈到换版，引用明确取消旧版的那句", old: oldText, newer: "展板 v1 改成 v2，" + newText, cite: newText, version: "v1", accepted: true },
+  { name: "大小写与预算小数", old: "预算 3.5 万，展板 V1 定在周五九点出库。", newer: newText, version: "v1", accepted: true },
+  { name: "点分日期没有版本含义", old: "11.13 展板定在周五九点出库。", newer: "11.15 取消展板出库安排。", version: null, accepted: true },
+  { name: "预发布后缀不同", old: "展板 v1-alpha 定在周五出库。", newer: "取消展板 v1-beta 的出库。", version: "v1", accepted: false },
+  { name: "引用在后缀前截断", old: "周五发出展板 v1-alpha。", oldCite: "周五发出展板 v1", newer: "取消展板 v1_beta。", cite: "取消展板 v1", version: "v1", accepted: false },
+  { name: "混在引用里的取消针对另一版", old: oldText, newer: "保留展板 v1 的出库安排，取消展板 v2 的出库安排。", version: "v1", accepted: false },
+  { name: "遗漏无 v 前缀的候选版本", old: "展板 1.0-rc1 定在周五出库。", newer: "取消展板 1.0-rc2 的出库。", version: null, accepted: false },
+  { name: "遗漏对象后的裸版本号", old: "展板 1.0 定在周五出库。", newer: "取消展板 2.0 的出库。", version: null, accepted: false },
+  { name: "相同完整预发布版本", old: "展板 v1.0-rc1 定在周五出库。", newer: "取消展板 V1.0-rc1 的出库。", version: "v1.0-rc1", accepted: true },
+])("按引用的对象核对版本：$name", async example => {
+  const ctx = seed(), older = note(0, example.old), newer = note(5, example.newer);
+  try {
+    ctx.add("old", "shipping", example.old, "decision", older);
+    ctx.add("new", "cancel", example.newer, "rejected", newer);
+    const llm = model([], req => [replacement(req, older, newer, example.version, example.oldCite ?? example.old, example.cite ?? example.newer)]);
+    await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
+    expect(ctx.store.fact("old")?.superseded_by).toBe(example.accepted ? "new" : null);
+  } finally { ctx.cleanup(); }
+});
 
 test("迟到的旧录音不能在同一事项重开已取消排期，仍可通过依据和搜索找到原记录", async () => {
   const ctx = seed(), calls: LLMRequest[] = [];
@@ -184,7 +217,7 @@ test("Android 毫秒起点保留首秒的本人发言", () => {
   } finally { ctx.cleanup(); }
 });
 
-test.each(["detachFact", "detachRecord", "correct", "reclassify"])("后续决定发生 %s 时，依赖它的旧摘要立即撤下", async change => {
+test.each(["detachFact", "detachRecord", "correct", "reclassify", "digestReclassify", "merge"])("后续决定发生 %s 时，依赖它的旧摘要立即撤下", async change => {
   const ctx = seed(), older = note(0, oldText), newer = note(5, newText);
   try {
     ctx.add("old", "shipping", oldText, "decision", older);
@@ -199,6 +232,22 @@ test.each(["detachFact", "detachRecord", "correct", "reclassify"])("后续决定
       ctx.store.upsertThread({ ...ctx.store.thread("cancel")!, domain: null });
       const llm: LLM = { async complete<T>() { return { ok: true, data: { domain: "life", in_project: false } as T, ms: 1 }; } };
       await classifyStep({ db: ctx.db, llm }, ctx.store);
+    }
+    if (change === "digestReclassify") {
+      ctx.attach("cancel", note(7, "这场讨论属于私人事务。"));
+      ctx.store.upsertThread({ ...ctx.store.thread("cancel")!, needs_regen: 1 });
+      const llm: LLM = { async complete<T>(req: LLMRequest) {
+        const data = req.task === "thread_digest" ? { title: "私人事务", detail, domain: "life", in_project: false,
+          status_hint: "paused", new_facts: [], invalidate: [] } : { brief: "已归入私人事务。" };
+        return { ok: true, data: data as T, ms: 1 };
+      } };
+      expect(await digestStep({ db: ctx.db, llm }, ctx.store, base + 8 * 60_000)).toMatchObject({ updated: 1, failed: 0 });
+      expect(ctx.store.thread("cancel")).toMatchObject({ project_id: null, brief: "已归入私人事务。", needs_regen: 0 });
+    }
+    if (change === "merge") {
+      ctx.store.upsertThread({ id: "other", title: "其他事项", status: "active", needs_regen: 0 });
+      ctx.db.db.transaction(() => ctx.store.mergeThreads("cancel", "other"))();
+      expect(ctx.store.fact("new")).toMatchObject({ thread_id: "other", project_id: null });
     }
     expect(ctx.store.thread("shipping")).toMatchObject({ brief: null, needs_regen: 1 });
     expect(ctx.store.project("p")?.brief).toBeNull();
