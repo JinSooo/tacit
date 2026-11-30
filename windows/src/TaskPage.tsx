@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FolderDashedIcon, FolderIcon } from "@phosphor-icons/react";
 import { RecentRecords, RecordRow, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
-import type { Fact } from "./backendTypes";
+import type { Fact, Project } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
@@ -34,8 +35,9 @@ export function TaskStory({ id, lang, openRecord, openTaskDetail, changed }: {
 const levels = ["brief", "detail", "evidence"] as const;
 const kinds = ["next", "open", "decision", "inference", "rejected"] as const;
 
-export function TaskDetailPage({ id, lang, changed, openRecord }: {
+export function TaskDetailPage({ id, lang, changed, openRecord, projects, openProject }: {
   id: string; lang: Lang; changed: () => void; openRecord: OpenRecord;
+  projects: Project[]; openProject: (id: string) => void;
 }) {
   const t = words(lang);
   const [level, setLevel] = useState<(typeof levels)[number]>("detail");
@@ -58,14 +60,29 @@ export function TaskDetailPage({ id, lang, changed, openRecord }: {
   if (error) return <p className="attention" role="alert">{t.couldNotFinish}</p>;
   if (!data) return <DelayedMessage text={t.loadTimeline} />;
   const labels = { brief: t.taskBrief, detail: t.detailed, evidence: t.taskEvidence };
+  const project = projects.find(project => project.id === data.project_id);
+  const unconfirmed = project?.confirmed === false || project?.confirmed === 0;
+  const Folder = unconfirmed ? FolderDashedIcon : FolderIcon;
+  const status = data.status ? t.taskStatus[data.status] : undefined;
 
   return <>
-    <h1>{data.title}</h1>
-    <div className="density" role="group" aria-label={t.taskDetailLevel}>
-      {levels.map(value => <button key={value} type="button" aria-pressed={level === value} onClick={() => setLevel(value)}>
-        {labels[value]}
-      </button>)}
-    </div>
+    <header className="task-detail-header">
+      {(project || status) && <div className="task-detail-meta">
+        {project && <button className="task-project-tag" type="button" onClick={() => openProject(project.id)}
+          title={unconfirmed ? t.unconfirmedProject(project.name) : project.name}>
+          <Folder size={12} aria-hidden /><span>{project.name}</span>
+        </button>}
+        {status && <span className="task-detail-status">{status}</span>}
+      </div>}
+      <h1>{data.title}</h1>
+      <div className="task-level-picker">
+        <div className="density" role="group" aria-label={t.taskDetailLevel}>
+          {levels.map(value => <button key={value} type="button" aria-pressed={level === value} onClick={() => setLevel(value)}>
+            {labels[value]}
+          </button>)}
+        </div>
+      </div>
+    </header>
     {level === "brief" && <p className="task-brief">{data.brief?.trim() || t.noTaskBrief}</p>}
     {level === "detail" && <div className="task-detail-body">
       {data.detail?.goal?.trim() && <section><h2>{t.taskGoal}</h2><p>{data.detail.goal}</p></section>}

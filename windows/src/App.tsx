@@ -210,13 +210,14 @@ export default function App() {
           : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
       </div>
       {entries.map(entry => <div className="reader-layer" key={entry.key} inert={entry !== entries.at(-1)}>
-        <section className={entry.kind === "record" ? "reading-column record-page" : "reading-column task-page"} lang={lang}>
+        <section className={`reading-column ${entry.kind === "record" ? "record-page" : entry.kind === "story" ? "task-page" : "task-detail-page"}`} lang={lang}>
           {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang} deleted={() => {
             entry.changed();
             closeDetail(entry);
           }} />}
           {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} openTaskDetail={openTaskDetail} />}
-          {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} />}
+          {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord}
+            projects={visibleProjects} openProject={id => go({ page: "project", id })} />}
         </section>
       </div>)}
     </main>
