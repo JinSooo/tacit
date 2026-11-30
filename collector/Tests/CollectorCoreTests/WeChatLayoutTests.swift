@@ -78,6 +78,8 @@ private let sidebar: [OCRLine] = [
   #expect(WeChatLayout.resolve("Yesterday 12:17", now: now, calendar: cal) == at(9, 12, 17))
   #expect(WeChatLayout.resolve("星期日 10:00", now: now, calendar: cal) == at(8, 10, 0))
   #expect(WeChatLayout.resolve("11/03 09:57", now: now, calendar: cal) == at(3, 9, 57))
+  #expect(WeChatLayout.resolve("11月3日 09:57", now: now, calendar: cal) == at(3, 9, 57))
+  #expect(WeChatLayout.looksLikeTime("11月3日 09:57"))
   #expect(WeChatLayout.resolve("2025/12/31 23:00", now: now, calendar: cal) == cal.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 23)))
   #expect(WeChatLayout.resolve("17:30", now: now, calendar: cal) == nil)   // 还没到的时刻
   #expect(WeChatLayout.resolve("11/03", now: now, calendar: cal) == nil)   // 只有日期
