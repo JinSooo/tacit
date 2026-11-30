@@ -94,6 +94,94 @@ private struct DecodedDeviceRequest: Decodable {
   let body: [String: DeviceJSON]
 }
 
+private actor CorrectionTestTransport: DeviceTransport {
+  static let originalID = "01JAA000000000000000000001"
+  static let siblingID = "01JAA000000000000000000002"
+  static let start = "2026-11-23T10:00:00Z"
+  let maxEnvelopeBytes = 256 * 1024
+  let hubKey: Curve25519.KeyAgreement.PrivateKey
+  let deviceKey: Curve25519.KeyAgreement.PublicKey
+  private var corrections: [[String: DeviceJSON]] = []
+  private(set) var readRequests: [DecodedDeviceRequest] = []
+  private var holdNextRead = false
+  private var heldRead: CheckedContinuation<Void, Never>?
+  private var waitingForRead: CheckedContinuation<Void, Never>?
+
+  init(hubKey: Curve25519.KeyAgreement.PrivateKey, deviceKey: Curve25519.KeyAgreement.PublicKey) {
+    self.hubKey = hubKey
+    self.deviceKey = deviceKey
+  }
+
+  func holdNextRecordRead() { holdNextRead = true }
+
+  func waitUntilReadHeld() async {
+    if heldRead != nil { return }
+    await withCheckedContinuation { waitingForRead = $0 }
+  }
+
+  func releaseRead() {
+    heldRead?.resume()
+    heldRead = nil
+  }
+
+  func send(_ request: SealedDeviceRequest) async throws -> DeviceTransportResponse {
+    let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: request.wireData)
+    let plain = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: hubKey, senderPublicKey: deviceKey)
+    let req = try JSONDecoder().decode(DecodedDeviceRequest.self, from: plain)
+    let body: [String: DeviceJSON]
+    switch req.op {
+    case "projection.pull":
+      body = ["epoch": .int(1), "reset": .bool(false), "cursor": .int(0), "more": .bool(false),
+              "server_time": .string(Self.start), "changes": .array([])]
+    case "projection.ack":
+      body = ["ok": .bool(true)]
+    case "records.create":
+      #expect(req.body["corrects"] == .string(Self.originalID))
+      if req.body["body"] == .string("拒绝写入的测试内容") {
+        body = ["accepted": .int(0), "rejected": .array([])]
+      } else {
+        corrections.append(req.body)
+        body = ["accepted": .int(1)]
+      }
+    case "records.get":
+      readRequests.append(req)
+      let ids = req.body["ids"]?.arrayValue?.compactMap(\.stringValue) ?? []
+      var records = ids.map { id -> DeviceJSON in
+        .object(["id": .string(id), "device": .string("mac-fixture"), "source": .string("mac.audio"),
+                 "kind": .string("event"), "t_start": .string(Self.start), "title": .string("港口巡检"),
+                 "body": .string(id == Self.originalID ? "原文记作东堤" : "同场另一条记录")])
+      }
+      if ids.contains(Self.originalID), req.body["include_corrections"] == .bool(true), !corrections.isEmpty {
+        records.append(.object(["id": .string(Self.originalID), "corrections": .array(corrections.map(DeviceJSON.object))]))
+      }
+      body = ["records": .array(records), "missing": .array([])]
+      if holdNextRead {
+        holdNextRead = false
+        await withCheckedContinuation {
+          heldRead = $0
+          waitingForRead?.resume()
+          waitingForRead = nil
+        }
+      }
+    case "conversations.detail":
+      readRequests.append(req)
+      let currentBody = corrections.last?["body"] ?? .string("原文记作东堤")
+      body = [
+        "id": .string(Self.originalID), "record_ids": .array([.string(Self.originalID), .string(Self.siblingID)]),
+        "start": .string(Self.start), "end": .string(Self.start), "state": .string("short"), "points": .array([]),
+        "turns": .array([]), "records": .array([.object(["id": .string(Self.originalID),
+          "t_start": .string(Self.start), "body": currentBody])]),
+      ]
+    default:
+      throw URLError(.badServerResponse)
+    }
+    let json = try JSONEncoder().encode(DeviceJSON.object(body))
+    return DeviceTransportResponse(statusCode: 200, body: try sealReply(
+      bodyJSON: String(decoding: json, as: UTF8.self), nonce: req.nonce, hubKey: hubKey, devicePublicKey: deviceKey
+    ))
+  }
+}
+
 private func locateRepoRoot() -> URL? {
   var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   for _ in 0..<8 {
@@ -117,6 +205,86 @@ private func locateBun() -> String? {
 // MARK: - 单测与等价性测试
 
 @Suite(.serialized) struct ViewerDataSourceTests {
+
+  @Test func savingCorrectionRefreshesOpenRecordAndConversation() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let origin = URL(string: "http://127.0.0.1:47913")!
+    let hubKey = Curve25519.KeyAgreement.PrivateKey()
+    let macKey = Curve25519.KeyAgreement.PrivateKey()
+    let files = LocalDeviceLink.Files(directory: dir)
+    try files.write(.collector, JSONSerialization.data(withJSONObject: [
+      "hub_id": DeviceProtocol.hubID(for: hubKey.publicKey),
+      "hub_pk": DeviceEnvelope.publicKeyBase64URL(hubKey.publicKey),
+      "device_id": "mac-abcd2345", "mode": "local", "addrs": [origin.absoluteString], "relay": NSNull(),
+    ]))
+
+    let transport = CorrectionTestTransport(hubKey: hubKey, deviceKey: macKey.publicKey)
+    let api = HubAPI(base: { origin }, token: { nil })
+    let adaptive = AdaptiveViewerDataSource(
+      http: HTTPViewerDataSource(api: api), dataDir: dir, originProvider: { origin }, files: files,
+      sessionFactory: { link, _, onWipe, onUpdate in
+        let client = try DeviceClient(hubPublicKeyBase64URL: link.hub_pk, deviceID: link.device_id,
+          keyStore: InMemoryDeviceKeyStore(rawRepresentation: macKey.rawRepresentation), transport: transport)
+        let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+        return ProjectionSync(client: client, cache: cache, onWipe: onWipe, onUpdate: onUpdate)
+      }
+    )
+    defer { adaptive.stop() }
+    try #require(await adaptive.activateIfLinked())
+    let sync = try #require(adaptive.activeSync)
+    try await sync.ensureInitialSync()
+    let publicSource = CachedViewerDataSource(sync: sync, includePrivate: false)
+    let actions = HubAPI(base: { origin }, token: { nil }, busyRetryDelays: [], deviceAction: adaptive.sendAction)
+    let original = CorrectionTestTransport.originalID
+    let sibling = CorrectionTestTransport.siblingID
+    func correction(_ number: Int, _ body: String) -> [String: Any] {
+      ["id": "01JAA00000000000000000011\(number)", "device": "mac-abcd2345", "source": "manual.correction",
+       "kind": "event", "t_start": "2026-11-23T10:0\(number):00Z", "title": "港口巡检", "body": body,
+       "corrects": original, "sensitivity": "normal"]
+    }
+
+    #expect(try await adaptive.record(original).current.body == "原文记作东堤")
+    #expect(try await publicSource.record(original).current.body == "原文记作东堤")
+    #expect(try await adaptive.record(sibling).current.body == "同场另一条记录")
+    #expect(try await adaptive.conversation(sibling).records?.first?.body == "原文记作东堤")
+    let readsBeforeSave = await transport.readRequests.count
+
+    await #expect(throws: HubError.self) { try await actions.saveManual(correction(1, "拒绝写入的测试内容")) }
+    #expect(try await adaptive.record(original).current.body == "原文记作东堤")
+    #expect(await transport.readRequests.count == readsBeforeSave)
+
+    try await actions.saveManual(correction(1, "修正后是西堤"))
+    #expect(try await adaptive.record(sibling).current.body == "同场另一条记录")
+    #expect(await transport.readRequests.count == readsBeforeSave)
+    let first = try await adaptive.record(original)
+    #expect(first.current.body == "修正后是西堤")
+    #expect(first.record.body == "原文记作东堤")
+    #expect(try await publicSource.record(original).current.body == "修正后是西堤")
+    #expect(try await adaptive.conversation(sibling).records?.first?.body == "修正后是西堤")
+
+    // 模拟一条保存前已取到旧结果、保存后才返回的请求。
+    sync.rawCache.clear()
+    await transport.holdNextRecordRead()
+    let earlierRead = Task { try await adaptive.record(original) }
+    await transport.waitUntilReadHeld()
+    do { try await actions.saveManual(correction(2, "复核后是南堤")) }
+    catch {
+      await transport.releaseRead()
+      throw error
+    }
+    let second = try? await adaptive.record(original)
+    await transport.releaseRead()
+    #expect(second?.current.body == "复核后是南堤")
+    #expect(try await earlierRead.value.current.body == "复核后是南堤")
+    let cached = try await adaptive.record(original)
+    #expect(cached.current.body == "复核后是南堤")
+    #expect(cached.record.body == "原文记作东堤")
+    #expect(cached.corrections.count == 2)
+    let requests = await transport.readRequests
+    #expect(requests.contains { $0.op == "records.get" && $0.body["include_private"] == .bool(true) })
+    #expect(requests.contains { $0.op == "records.get" && $0.body["include_private"] == nil })
+  }
 
   // MARK: 1. 没有连接文件时走 HTTP
 
