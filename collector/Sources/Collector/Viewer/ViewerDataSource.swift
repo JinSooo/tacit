@@ -875,6 +875,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     }
     do {
       let reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
+      if op == "records.create", body["source"] == .string("manual.correction"),
+         reply.body["accepted"] == .int(1), let originalID = body["corrects"]?.stringValue {
+        await session.sync.recordWasCorrected(originalID)
+      }
       try check(route)
       guard await isCurrent(session.id, route: route) else { throw CancellationError() }
       return reply
