@@ -31,7 +31,7 @@
 .settings-form {
   max-width: 760px;
   margin-inline: auto;
-  padding: 24px clamp(12px, 3vw, 28px);
+  padding: 20px clamp(12px, 2vw, 20px);
   overflow-wrap: anywhere;
 }
 
@@ -43,6 +43,7 @@
 }
 .settings-page .footer > button { margin-inline-start: 8px; }
 .settings-value { color: var(--muted); }
+.settings-page .row { padding: 8px 12px; }
 .settings-page .row:has(.settings-value) { align-items: baseline; }
 .settings-page .row:has(.settings-value) .settings-actions { flex: 0 1 60%; text-align: end; }
 

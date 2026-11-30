@@ -76,7 +76,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .muted { color: var(--muted); }
 .mono-numbers { font-variant-numeric: tabular-nums; }
 
-.shell { height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 40px minmax(0, 1fr); overflow: hidden; }
+.shell { height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 32px minmax(0, 1fr); overflow: hidden; }
 .window-toolbar { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; padding-inline: 8px; background: var(--sidebar); }
 .window-toolbar h1 { font-family: inherit; font-size: var(--body); font-weight: 600; }
 .sidebar {
@@ -91,7 +91,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 }
 .native .sidebar { background: var(--sidebar-native); }
 .sidebar-collapsed { display: none; }
-.navigation { overflow: auto; padding: 4px; margin: -4px; }
+.navigation { overflow: auto; padding: 16px 4px 4px; margin: -4px; }
 .nav-row {
   display: flex;
   align-items: center;
@@ -555,6 +555,8 @@ textarea { width: 100%; resize: vertical; }
 }
 
 .search-page {
+  width: min(100% - 64px, 680px);
+  padding-block: 28px;
   --search-edge: 8px;
   --time-column: min(28%, 128px);
   --axis-gutter: 50px;
@@ -571,7 +573,7 @@ textarea { width: 100%; resize: vertical; }
   color: var(--muted);
 }
 .search-page .search-field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-.search-page .search-field input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; padding: 10px 0; color: var(--ink); }
+.search-page .search-field input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; padding: 6px 0; color: var(--ink); }
 .search-page .search-field input::-webkit-search-cancel-button { appearance: none; }
 .search-page .search-clear { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; }
 .search-page .search-clear:hover { background: var(--fill); }
@@ -638,8 +640,8 @@ textarea { width: 100%; resize: vertical; }
 .activity-jump { margin: 0 0 12px calc(var(--time-column) + var(--axis-gutter)); }
 
 .project-heading h1 { margin-inline-end: auto; }
-.project-view .overview { margin: 8px var(--row-edge) 0; }
-.project-menu { flex: none; z-index: 2; }
+.project-view .overview { margin: 0 var(--row-edge); }
+.project-menu { flex: none; z-index: 2; margin-inline-start: auto; }
 .project-section { margin: 32px var(--row-edge) 0; }
 .project-section > h2 { color: var(--reading); font-weight: 500; margin-bottom: 12px; }
 .project-task { border-top: 1px solid var(--line); }

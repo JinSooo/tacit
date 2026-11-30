@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CaretDownIcon, DotsThreeIcon } from "@phosphor-icons/react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
 import type { Project } from "./backendTypes";
@@ -23,8 +23,8 @@ export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; rea
   return loaded ? null : <DelayedMessage text={t.loadTimeline} />;
 }
 
-export function ProjectPage({ project, lang, collapsed, remove, openTask, openRecord, openTaskDetail }: {
-  project: Project; lang: Lang; collapsed: boolean; remove: (project: Project) => void;
+export function ProjectPage({ project, lang, collapsed, openTask, openRecord, openTaskDetail }: {
+  project: Project; lang: Lang; collapsed: boolean;
   openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   openTaskDetail: (id: string, changed: () => void) => void;
 }) {
@@ -72,16 +72,7 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask, openRe
   }
 
   return <section className="reading-column project-view" lang={lang} aria-label={project.name}>
-    <header className="project-heading">
-      {collapsed && <h1>{project.name}</h1>}
-      <details className="project-menu">
-        <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
-        <div className="context-menu"><button className="nav-row attention" onClick={event => {
-          event.currentTarget.closest("details")?.removeAttribute("open");
-          remove(project);
-        }}>{t.removeProject}</button></div>
-      </details>
-    </header>
+    {collapsed && <header className="project-heading"><h1>{project.name}</h1></header>}
     {project.brief?.trim() && <p className="overview">{project.brief}</p>}
     <section className="project-section">
       <h2>{t.inProgress}</h2>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CaretRightIcon, ClockCounterClockwiseIcon, FolderIcon, FolderDashedIcon, GearSixIcon, MagnifyingGlassIcon, PauseCircleIcon, PlayCircleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, ClockCounterClockwiseIcon, DotsThreeIcon, FolderIcon, FolderDashedIcon, GearSixIcon, MagnifyingGlassIcon, PauseCircleIcon, PlayCircleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import type { Project, StatusSnapshot } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { RecordingPauseAction } from "./settingsTypes";
@@ -22,12 +22,13 @@ export function usePreference(key: string, fallback: boolean) {
   return [value, set] as const;
 }
 
-export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle, pause, remove }: {
+export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle, pause, remove, detailOpen = false }: {
   route: Route; go: (route: Route) => void; projects: Project[]; lang: Lang; snapshot?: StatusSnapshot;
-  collapsed: boolean; toggle: () => void; pause: (action: RecordingPauseAction) => void; remove: (project: Project) => void;
+  detailOpen?: boolean; collapsed: boolean; toggle: () => void; pause: (action: RecordingPauseAction) => void; remove: (project: Project) => void;
 }) {
   const t = words(lang);
   const settings = settingsWords(lang);
+  const activeProject = !detailOpen && route.page === "project" ? projects.find(project => project.id === route.id) : undefined;
   const pauseMenu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = usePreference("tacit.projects", true);
   const [earlierExpanded, setEarlierOpen] = useState(false);
@@ -86,7 +87,14 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
       <button className="icon-button" aria-label={t.sidebar} aria-expanded={!collapsed} title={t.sidebar} onClick={toggle}>
         <SidebarSimpleIcon size={18} aria-hidden />
       </button>
-      {route.page === "settings" && <h1>{t.settings}</h1>}
+      {!detailOpen && route.page === "settings" && <h1>{t.settings}</h1>}
+      {activeProject && <details className="project-menu" key={activeProject.id}>
+        <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
+        <div className="context-menu"><button className="nav-row attention" onClick={event => {
+          event.currentTarget.closest("details")?.removeAttribute("open");
+          remove(activeProject);
+        }}>{t.removeProject}</button></div>
+      </details>}
     </header>
     <aside className={collapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
     {!collapsed && <>
