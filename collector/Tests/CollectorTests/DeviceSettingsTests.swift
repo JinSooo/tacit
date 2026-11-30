@@ -108,19 +108,21 @@ private func fixture() -> DeviceSettings {
       try data.write(to: output.appendingPathComponent("\(name)-\(variant).png"))
     }
 
-    func settingsList(expanded: Bool) -> some View {
+    func settingsList(withRelayPending: Bool) -> some View {
       let settings = fixture()
       return VStack(alignment: .leading, spacing: 10) {
         Text("设备").font(.system(size: TextSize.title, weight: .semibold))
         VStack(spacing: 8) {
           ForEach(settings.displayedDevices) { row in
             DeviceSettingsRow(device: row, isCurrent: row.id == settings.currentDeviceId,
-                              expanded: expanded && row.id == "mac-studio", toggle: {}, changeRole: { _ in }, remove: {})
+                              relayPending: withRelayPending && row.id == "android-demo" ? 2 : 0,
+                              changeRole: { _ in }, remove: {})
             Divider()
           }
           Button("添加设备") {}.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12).card()
+        Note(L10n.Settings.devicesNote)
       }
       .font(.system(size: TextSize.body))
       .padding(20).frame(width: 520)
@@ -129,18 +131,30 @@ private func fixture() -> DeviceSettings {
     }
 
     func invitation(_ step: DeviceInvitationChoices.Step) -> some View {
-      DeviceInvitationChoices(step: step, busy: false, error: nil, selectMac: {},
+      DeviceInvitationChoices(step: step, busy: false, error: nil, relayEnabled: true, selectMac: {},
                               invite: { _, _ in }, cancel: {}, back: {})
         .background(Palette.paperRaised)
     }
 
-    try render("device-list", settingsList(expanded: false))
-    try render("device-actions", settingsList(expanded: true))
+    try render("device-list", settingsList(withRelayPending: false))
+    try render("device-actions", settingsList(withRelayPending: true))
     try render("add-device", invitation(.type))
     try render("confirm-admin", invitation(.confirmAdmin))
     try render("security-event", TimelineSecurityEventLine(
       event: .init(id: "fixture-event", action: .modelKeyChange), acknowledge: {}
     ).padding(20).frame(width: 620).background(Palette.paper))
+  }
+}
+
+@Test func deviceRolesExposeSummariesAndFooterCoversAllThreeLevels() {
+  for language: AppLanguage in [.zh, .en] {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      let note = L10n.Settings.devicesNote
+      for role: DeviceSettings.Role in [.collect, .view, .admin] {
+        #expect(!role.summary.isEmpty)
+        #expect(note.contains(role.title))
+      }
+    }
   }
 }
 

@@ -31,7 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal data class MacStatus(
     val name: String?, val manual: String, val removed: Boolean, val lastSync: Long,
-    val pending: Int, val rejected: Map<String, Int>, val error: SyncError?, val relayDisabled: Boolean = false,
+    val pending: Int, val rejected: Map<String, Int>, val error: SyncError?,
+    val relayDisabled: Boolean = false, val relayConfigured: Boolean = false,
 )
 
 internal class SyncCoordinator(private val app: TacitApp) {
@@ -56,7 +57,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             if (data == null) emptyMap() else vault.rejectedReasons(includeReasons),
             data?.optionalString("error")?.let { stored ->
                 restoreSyncError(stored, AppLocale.strings(app, AppLang.ZH))
-            }, data?.optBoolean("relayDisabled") == true)
+            }, data?.optBoolean("relayDisabled") == true, data?.optJSONObject("relay") != null)
     }
 
     suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
