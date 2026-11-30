@@ -2,7 +2,7 @@ import { summaryLength } from "../src/i18n/units.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
-import { localDayStart } from "../src/local-date.ts";
+import { localDateString, localDayStart } from "../src/local-date.ts";
 import { dayStep, distillRound, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { readTimelineSettings, updateGeneral } from "../src/general-settings.ts";
@@ -304,6 +304,46 @@ test("通用设置读写时间线节奏，旧字段写入保留节奏，无效�
   expect(readTimelineSettings(ctx.db)).toEqual({ polish: "nightly", overview: "every_3h" });
   setModes("sometimes", "sometimes");
   expect(readTimelineSettings(ctx.db)).toEqual({ polish: "after_segment", overview: "hourly" });
+});
+
+test("每日上限只够一次调用时，先润色今天、再补今天概述，额度恢复后继续历史收尾", async () => {
+  const yesterday = localDateString(start - 1);
+  const past = chat(-60 * 10, "西区苗床", "昨天西区苗床换上了新土。");
+  const current = chat(480, "东区苗床", "今天东区苗床已经贴标。");
+  save(past, current);
+  store.upsertThread({ id: "bed", title: "苗床", status: "active", domain: "work", needs_regen: 0 });
+  const pastTime = Date.parse(past.t_start);
+  store.createFrame({ id: "past", key: "chat:past", record_ids: [past.id], t_start_ms: pastTime, t_end_ms: pastTime,
+    chars: past.body.length, private: 0, status: "new" });
+  store.assign("past", "bed", "rule", 1);
+  store.upsertDay({ date: yesterday, needs_regen: 1 });
+  expect(view(540).drafts).toHaveLength(1);
+
+  const limitedRound = (minute: number, limit: number) => {
+    updateGeneral(ctx.db, { daily_token_limit: limit });
+    const now = at(minute);
+    const metered: LLM = { async complete<T>(req: LLMRequest) {
+      const result = await llm.complete<T>(req);
+      store.writeUsage({ at: toLocalIso(now), task: req.task, tier: req.tier, provider: "claude-cli",
+        model: "synthetic-model", input_tokens: 90, output_tokens: 10, ms: result.ms, ok: Number(result.ok) });
+      return result;
+    } };
+    return distillRound({ ...deps(now), llm: metered }, { slow: true, days: "all", enabledDefault: now });
+  };
+
+  expect(await limitedRound(540, 100)).toMatchObject({ stopped: "budget" });
+  expect(calls.map(call => call.task)).toEqual(["day_polish"]);
+  expect(view(540).detail.items[0]).toMatchObject({ id: current.id });
+  expect(store.day(yesterday)!.needs_regen).toBe(1);
+
+  expect(await limitedRound(555, 200)).toMatchObject({ stopped: "budget" });
+  expect(calls.map(call => call.task)).toEqual(["day_polish", "day_brief"]);
+  expect(view(555).detail.summary).toBe(overviewText);
+  expect(store.day(yesterday)!.needs_regen).toBe(1);
+
+  expect(await limitedRound(570, 300)).toMatchObject({ days: { calls: 1, done: 1, pending: 0 } });
+  expect(calls.map(call => call.task)).toEqual(["day_polish", "day_brief", "day"]);
+  expect(store.day(yesterday)).toMatchObject({ needs_regen: 0, detail: { items: [{ record_ids: [past.id] }] } });
 });
 
 test("用量冷却保留手动整理的排队状态与实时草稿，调高上限后继续", async () => {

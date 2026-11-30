@@ -1088,19 +1088,32 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
   progress.step = "now";
   out.now = nowStep(store, now);
   store.setState("last_round_at", toLocalIso(now));
-  if (!out.stopped && opts.slow && opts.days !== "none") {
-    progress.step = "day";
-    const today = localDateString(now);
-    const days = (d.db.db.prepare("SELECT date FROM days WHERE needs_regen=1 ORDER BY date").all() as { date: string }[])
-      .map(r => r.date).filter(date => date < today);
-    let calls = 0, done = 0;
-    for (const date of days) { const r = await dayStep(d, store, date, now); calls += r.calls; if (r.ok) done++; }
-    out.days = { calls, done, pending: days.length - done };
-  }
-  if (!out.stopped && opts.days === "all") {
+  if (out.stopped) return;
+
+  const reviewPast = opts.slow && opts.days !== "none";
+  const reviewToday = opts.days === "all";
+  // 有每日上限时，把剩余额度先留给今天到期的时间线整理。
+  const todayFirst = reviewPast && reviewToday && readGeneral(d.db).daily_token_limit !== null;
+  if (reviewPast && !todayFirst) out.days = await pastDaysStep(d, store, now, progress);
+  if (reviewToday) {
     const result = await todayStep(d, store, now, opts.slow ? "hourly" : "fast", progress);
     out.today = { ...result, failed: Number(!result.ok) };
   }
+  if (todayFirst) out.days = await pastDaysStep(d, store, now, progress);
+}
+
+async function pastDaysStep(d: Deps, store: DistillStore, now: number, progress: RoundProgress) {
+  progress.step = "day";
+  const today = localDateString(now);
+  const days = (d.db.db.prepare("SELECT date FROM days WHERE needs_regen=1 ORDER BY date").all() as { date: string }[])
+    .map(r => r.date).filter(date => date < today);
+  let calls = 0, done = 0;
+  for (const date of days) {
+    const result = await dayStep(d, store, date, now);
+    calls += result.calls;
+    if (result.ok) done++;
+  }
+  return { calls, done, pending: days.length - done };
 }
 
 /** 按日期范围整理启用前的历史：[from 当天 0 点, to 次日 0 点) 与启用时刻取交集，按天切片。
