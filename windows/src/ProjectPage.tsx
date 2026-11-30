@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CaretDownIcon, DotsThreeIcon } from "@phosphor-icons/react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
 import type { Project } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
-import { TaskFactsDisclosure } from "./TaskPage";
+import type { OpenRecord } from "./ActivityRecords";
 import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
@@ -23,9 +23,10 @@ export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; rea
   return loaded ? null : <DelayedMessage text={t.loadTimeline} />;
 }
 
-export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
-  project: Project; lang: Lang; collapsed: boolean; remove: (project: Project) => void;
-  openTask: (id: string) => void;
+export function ProjectPage({ project, lang, collapsed, openTask, openRecord, openTaskDetail }: {
+  project: Project; lang: Lang; collapsed: boolean;
+  openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
+  openTaskDetail: (id: string, changed: () => void) => void;
 }) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<string>();
@@ -70,20 +71,9 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
     }
   }
 
-  return <section className="reading-column project-view" aria-label={project.name}>
-    <header className="project-heading">
-      <div>
-        {collapsed && <h1>{project.name}</h1>}
-        {project.brief?.trim() && <p className="overview">{project.brief}</p>}
-      </div>
-      <details className="project-menu">
-        <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
-        <div className="context-menu"><button className="nav-row attention" onClick={event => {
-          event.currentTarget.closest("details")?.removeAttribute("open");
-          remove(project);
-        }}>{t.removeProject}</button></div>
-      </details>
-    </header>
+  return <section className="reading-column project-view" lang={lang} aria-label={project.name}>
+    {collapsed && <header className="project-heading"><h1>{project.name}</h1></header>}
+    {project.brief?.trim() && <p className="overview">{project.brief}</p>}
     <section className="project-section">
       <h2>{t.inProgress}</h2>
       {Boolean(context.error) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
@@ -105,8 +95,8 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
             <CaretDownIcon className="record-caret" size={14} aria-hidden />
           </button>
           {open && <div className="project-task-story">
-            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} shown={setShownInStory} />
-            <TaskFactsDisclosure id={task.id} lang={lang} changed={changed} />
+            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} openRecord={openRecord} shown={setShownInStory} />
+            <button className="text-button" onClick={() => openTaskDetail(task.id, changed)}>{t.whatAiRemembers}</button>
           </div>}
         </div>;
       })}
@@ -117,8 +107,8 @@ export function ProjectPage({ project, lang, collapsed, remove, openTask }: {
       {!error && !page && <DelayedMessage text={t.loadTimeline} />}
       {page?.days.length === 0 && <p className="muted">{t.noProjectProgress}</p>}
       {days.map(({ date, items }) => <section key={date} className="grouped-activities">
-        <DayHeading day={date} lang={lang} />
-        <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} />
+                <DayHeading day={date} lang={lang} showWeekday={lang === "zh"} />
+        <DayActivities day={date} items={items} lang={lang} changed={changed} openTask={openTask} openRecord={openRecord} />
       </section>)}
       {(Boolean(error) || failed) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
       {page?.next_cursor && <button className="text-button" disabled={busy} onClick={() => void loadMore()}>{t.loadEarlier}</button>}

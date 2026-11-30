@@ -1,5 +1,5 @@
-import type { HubResponse } from "./api";
-import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskSummary, TimelineItem } from "./backendTypes";
+import type { HubResponse, RecordCorrection } from "./api";
+import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { createMockSettings } from "./mockSettings";
 import { detectLang } from "./i18n";
@@ -323,7 +323,30 @@ function request(args: Record<string, unknown>): HubResponse {
   }
   if (parts[2] === "threads" && id) {
     const task = tasks.find(task => task.id === id);
-    return task ? response({ ...task, ...(query.level === "detail" ? { facts: facts.filter(fact => fact.thread_id === id) } : {}) }) : response(null, 404);
+    if (!task) return response(null, 404);
+    if (query.level !== "detail" && query.level !== "evidence") return response(task);
+    const taskFacts = facts.filter(fact => fact.thread_id === id);
+    const detail = id === taskId ? {
+      goal: text("在图书馆组织春季换种活动。", "Organize the spring seed exchange at the library."),
+      progress: text("登记表和种子包装标签已准备好。", "The check-in form and packet labels are ready."),
+    } : null;
+    const taskDetail: TaskDetail = {
+      ...task, detail, facts: taskFacts,
+      project_id: id === taskId && projects.some(project => project.id === "seed-library") ? "seed-library" : null,
+      status: id === taskId ? "active" : "paused",
+    };
+    if (query.level !== "evidence") return response(taskDetail);
+    const recordIds = new Set(taskFacts.flatMap(fact => fact.evidence));
+    for (const day of days.values()) {
+      for (const item of day.detail?.items ?? []) {
+        if (item.thread_id === id) for (const recordId of item.record_ids ?? []) recordIds.add(recordId);
+      }
+    }
+    const evidence = [...recordIds].flatMap(recordId => {
+      const row = records.get(recordId);
+      return row ? [{ id: row.id, source: row.source, title: row.title, t_start: row.t_start }] : [];
+    });
+    return response({ ...taskDetail, records: evidence });
   }
   if (parts[2] === "facts" && method === "POST") {
     const fact = facts.find(fact => fact.id === (id || body.supersedes));
@@ -413,6 +436,17 @@ function request(args: Record<string, unknown>): HubResponse {
     return response(records.get(id));
   }
   if (path === "/v1/records") {
+    if (method === "POST" && body.source === "manual.correction") {
+      const draft = body as RecordCorrection;
+      const original = records.get(draft.corrects);
+      if (!original) return response({ accepted: 0, duplicates: 0, rejected: [{ index: 0 }] });
+      if (original.corrections?.some(correction => correction.id === draft.id)) {
+        return response({ accepted: 0, duplicates: 1, rejected: [] });
+      }
+      const correction: HistoryRecord = { ...draft, source: "manual.correction", device: "win-mock", capture: { method: "manual" } };
+      records.set(original.id, { ...original, corrections: [...(original.corrections ?? []), correction] });
+      return response({ accepted: 1, duplicates: 0, rejected: [] });
+    }
     const matches = listRecords(query);
     const offset = Number(query.cursor ?? 0);
     const end = offset + Number(query.limit ?? 50);
@@ -447,10 +481,18 @@ const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-se
 
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
   switch (name) {
-    case "get_status": return structuredClone(snapshot);
-    case "toggle_pause":
-      snapshot = { ...snapshot, paused: !snapshot.paused };
+    case "get_status":
+      if (snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) <= Date.now()) {
+        snapshot = { ...snapshot, paused: false, pausedUntil: null };
+      }
       return structuredClone(snapshot);
+    case "set_recording_pause": {
+      const now = new Date();
+      const until = args.action === "tomorrow" ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+        : args.action === "hour" ? new Date(now.getTime() + 3_600_000) : null;
+      snapshot = { ...snapshot, paused: Boolean(until), pausedUntil: until?.toISOString() ?? null };
+      return structuredClone(snapshot);
+    }
     case "set_source_enabled": {
       const key = sourceKeys[args.source as Source];
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };

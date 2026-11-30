@@ -1,0 +1,85 @@
+.settings-page {
+  display: grid;
+  grid-template-columns: clamp(148px, 24%, 180px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  padding: 9px 10px;
+  border-inline-end: 1px solid var(--line);
+  overflow: auto;
+}
+
+.settings-groups button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  line-height: 1.35;
+  text-align: start;
+}
+
+.settings-groups svg, .settings-source-link svg { flex: none; }
+.settings-groups button:hover, .settings-source-link:hover { background: var(--fill); }
+.settings-groups button[aria-current="page"] { background: var(--selected); }
+
+.settings-panel { overflow: auto; scrollbar-gutter: stable; }
+.settings-form {
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 18px clamp(12px, 2vw, 20px);
+  overflow-wrap: anywhere;
+}
+
+.settings-page .section-label { margin-inline: 10px; }
+.settings-page .footer {
+  display: block;
+  padding-inline: 20px;
+  color: var(--muted);
+  font-size: var(--caption);
+}
+.settings-page .footer > button { margin-inline-start: 8px; }
+.settings-value { color: var(--muted); }
+.settings-page .row { padding: 7px 10px; }
+.settings-page .row:has(.settings-value) { align-items: baseline; }
+.settings-page .row:has(.settings-value) .settings-actions { flex: 0 1 60%; text-align: end; }
+
+.settings-source-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px;
+  margin-inline-start: -4px;
+  text-align: start;
+}
+.settings-source-label { display: grid; flex: 1; }
+.settings-source-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+.settings-source-heading h2 { font-size: var(--title); }
+
+.settings-language {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control);
+  background: var(--fill);
+}
+.settings-language label { position: relative; cursor: pointer; }
+.settings-language input { position: absolute; inset: 0; opacity: 0; margin: 0; }
+.settings-language span { display: block; padding: 2px 8px; border-radius: var(--control); }
+.settings-language input:checked + span { background: var(--selected); }
+.settings-language input:focus-visible + span { outline: 2px solid var(--accent); }
+.settings-language input:disabled + span { opacity: .6; }

@@ -1,7 +1,7 @@
 //! Window bridge between the React UI and either the local Hub (loopback HTTP + admin token)
 //! or a paired remote Hub (encrypted Device Protocol v1 + encrypted ProjectionCache).
 
-use crate::config::read_token;
+use crate::config::{read_device_id, read_token};
 use crate::device::pairing::ParsedInvitation;
 use crate::device::projection::ProjectionCache;
 use crate::device::session::{DeviceError, DeviceSession};
@@ -66,12 +66,19 @@ fn ready_target(ready_port: Option<u16>) -> Result<u16, &'static str> {
     ready_port.ok_or("background_unavailable")
 }
 
+fn is_manual_correction(body: &Option<Value>) -> bool {
+    body.as_ref()
+        .and_then(|value| value.get("source"))
+        .and_then(Value::as_str)
+        == Some("manual.correction")
+}
+
 async fn request(
     state: &AppState,
     method: Method,
     path: &str,
     query: Option<BTreeMap<String, String>>,
-    body: Option<Value>,
+    mut body: Option<Value>,
 ) -> Result<HubResponse, String> {
     if !valid_path(path) {
         return Err("invalid_api_path".into());
@@ -97,6 +104,12 @@ async fn request(
     // another local service on the same port must never see the admin token.
     let port = ready_target(state.hub.ready_port())?;
     let token = read_token(directory).ok_or("background_unavailable")?;
+    if method == Method::POST && path == "/v1/records" && is_manual_correction(&body) {
+        let device = read_device_id(directory).ok_or("background_unavailable")?;
+        if let Some(record) = body.as_mut() {
+            record["device"] = json!(device);
+        }
+    }
     let mut outgoing = client
         .request(method, format!("http://127.0.0.1:{port}{path}"))
         .bearer_auth(token)
@@ -363,14 +376,19 @@ async fn remote_request(
             fetch_remote_record(&session, &proj, id, allow_private).await
         }
         (Method::POST, ["records"]) => {
-            let res = send_op(
-                &session,
-                "records.create",
-                body.unwrap_or_else(|| json!({})),
-                timeout,
-            )
-            .await?;
+            let correction = is_manual_correction(&body);
+            let mut record = body.unwrap_or_else(|| json!({}));
+            if correction {
+                record["device"] = json!(session.device_id().await);
+            }
+            let res = send_op(&session, "records.create", record, timeout).await?;
             if res.status == 200 {
+                if correction
+                    && (res.body["accepted"].as_u64() == Some(1)
+                        || res.body["duplicates"].as_u64() == Some(1))
+                {
+                    proj.clear_memory().await;
+                }
                 proj.wake_sync();
             }
             Ok(res)
@@ -409,7 +427,12 @@ async fn remote_request(
             send_op(&session, "timeline.query", Value::Object(m), timeout).await
         }
         (Method::GET, ["timeline", "record", id]) => {
-            send_op(&session, "timeline.locate", json!({ "record_id": id }), timeout).await
+            let body = if allow_private {
+                json!({ "record_id": id, "include_private": true })
+            } else {
+                json!({ "record_id": id })
+            };
+            send_op(&session, "timeline.locate", body, timeout).await
         }
 
         // --- Timeline edits, pending, facts, distill ---
@@ -643,6 +666,34 @@ async fn remote_request(
     }
 }
 
+fn append_record_body(record: &mut Value, page: &Value) {
+    if let (Some(previous), Some(next)) = (record["body"].as_str(), page["body"].as_str()) {
+        record["body"] = Value::String(format!("{previous}{next}"));
+    }
+}
+
+fn append_record_page(record: &mut Value, page: &Value) {
+    append_record_body(record, page);
+    let Some(parts) = page.get("corrections").and_then(Value::as_array) else {
+        return;
+    };
+    if !record["corrections"].is_array() {
+        record["corrections"] = json!([]);
+    }
+    if let Some(corrections) = record["corrections"].as_array_mut() {
+        for part in parts {
+            if let Some(last) = corrections
+                .last_mut()
+                .filter(|last| last["id"] == part["id"])
+            {
+                append_record_body(last, part);
+            } else {
+                corrections.push(part.clone());
+            }
+        }
+    }
+}
+
 /// Reassemble a possibly paginated `records.get` response for a single record ID.
 async fn fetch_remote_record(
     session: &DeviceSession,
@@ -652,7 +703,8 @@ async fn fetch_remote_record(
 ) -> Result<HubResponse, String> {
     let mut assembled: Option<Value> = None;
     let mut cursor: Option<String> = None;
-    for _page in 0..20 {
+    // A valid 200,000-code-point body may take more than 20 pages when JSON escaping expands it.
+    for _page in 0..128 {
         let mut req = json!({
             "ids": [id],
             "include_corrections": true,
@@ -683,24 +735,7 @@ async fn fetch_remote_record(
                 }
                 match &mut assembled {
                     None => assembled = Some(rec.clone()),
-                    Some(existing) => {
-                        if let (Some(prev_body), Some(more_body)) = (
-                            existing.get("body").and_then(Value::as_str).map(str::to_string),
-                            rec.get("body").and_then(Value::as_str),
-                        ) {
-                            existing["body"] = Value::String(format!("{prev_body}{more_body}"));
-                        }
-                        if let Some(more_corr) = rec.get("corrections").and_then(Value::as_array) {
-                            let arr = existing
-                                .as_object_mut()
-                                .unwrap()
-                                .entry("corrections")
-                                .or_insert_with(|| Value::Array(Vec::new()));
-                            if let Some(list) = arr.as_array_mut() {
-                                list.extend(more_corr.iter().cloned());
-                            }
-                        }
-                    }
+                    Some(existing) => append_record_page(existing, rec),
                 }
             }
         }
@@ -712,6 +747,12 @@ async fn fetch_remote_record(
         if cursor.is_none() {
             break;
         }
+    }
+    if cursor.is_some() {
+        return Ok(HubResponse {
+            status: 413,
+            body: json!({ "error": "record_too_large" }),
+        });
     }
     match assembled {
         Some(record) => {
@@ -922,7 +963,29 @@ pub(crate) async fn remote_delete_backup(
 
 #[cfg(test)]
 mod tests {
-    use super::{ready_target, valid_path};
+    use super::{append_record_page, ready_target, valid_path};
+    use serde_json::json;
+
+    #[test]
+    fn bridge_reassembles_long_corrections_without_losing_the_original() {
+        let mut record = json!({ "id": "seed", "body": "种" });
+        append_record_page(&mut record, &json!({ "id": "seed", "body": "子" }));
+        for page in [
+            json!({ "id": "seed", "corrections": [{ "id": "first", "body": "菜豆" }] }),
+            json!({ "id": "seed", "corrections": [{ "id": "second", "body": "豌", "sensitivity": "private" }] }),
+            json!({ "id": "seed", "corrections": [{ "id": "second", "body": "豆" }] }),
+        ] {
+            append_record_page(&mut record, &page);
+        }
+        assert_eq!(record["body"], "种子");
+        assert_eq!(
+            record["corrections"],
+            json!([
+                { "id": "first", "body": "菜豆" },
+                { "id": "second", "body": "豌豆", "sensitivity": "private" },
+            ])
+        );
+    }
 
     #[test]
     fn bridge_refuses_to_send_until_backend_is_identified() {
