@@ -115,6 +115,7 @@
 }
 
 html[data-platform="mac"] .download-card[data-device-card="mac"],
+html[data-platform="windows"] .download-card[data-device-card="windows"],
 html[data-platform="android"] .download-card[data-device-card="android"] {
   border-color: var(--accent);
 }

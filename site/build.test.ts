@@ -119,6 +119,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/index.html`), "utf8");
       expect(html).toContain("data-platform-single");
+      expect(html).toContain('data-platform-cta="windows" data-platform-target="windows" href="' + readReleaseVersions(repoRoot).windows.download + '"');
       expect(html).toContain('data-platform-cta="mac"');
       expect(html).toContain('data-platform-cta="android"');
       expect(html).toContain('data-platform-cta="other"');
@@ -134,6 +135,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     const versions = readReleaseVersions(repoRoot);
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/download/index.html`), "utf8");
+      expect(html).toContain(`data-platform-target="windows" href="${versions.windows.download}"`);
       expect(html).toContain(`href="${versions.mac.download}"`);
       expect(versions.mac.download).toBe(`https://github.com/JinSooo/tacit/releases/download/mac-v${versions.mac.version}/Tacit-${versions.mac.version}.dmg`);
       expect(html).toContain(`Tacit-${versions.mac.version}.dmg`);
@@ -156,6 +158,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
         download: "https://github.com/JinSooo/tacit/releases/download/mac-v0.8.0/Tacit-0.8.0.dmg" },
       android: { version: "0.7.2", tag: "android-v0.7.2", url: "https://github.com/JinSooo/tacit/releases/tag/android-v0.7.2",
         download: "https://github.com/JinSooo/tacit/releases/download/android-v0.7.2/Tacit-0.7.2.apk" },
+      windows: { version: "0.1.3", download: "https://example.org/test-setup.exe" },
       hub: { version: "0.8.0" },
       summary: "Mac v0.8.0 · Android v0.7.2",
     });

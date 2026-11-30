@@ -5,6 +5,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { installerUrl, isVersion } from "../scripts/windows-release.ts";
+
 export type Locale = "en" | "zh";
 export type DocGroupId = "start" | "guides" | "help" | "advanced";
 export type DocSlug =
@@ -68,6 +70,7 @@ export interface ReleaseVersions {
     url: string;
     download: string;
   };
+  windows: { version: string; download: string };
   hub: {
     version: string;
   };
@@ -131,6 +134,7 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
   const latestPath = join(baseRepoRoot, "site/src/latest.json");
   const latest = JSON.parse(readFileSync(latestPath, "utf8")) as {
     mac?: { version?: string; url?: string };
+    windows?: { version?: string };
   };
   if (!latest?.mac?.version || !latest?.mac?.url) {
     throw new Error("site/src/latest.json 缺少 mac.version 或 mac.url");
@@ -155,12 +159,14 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
     throw new Error("package.json 缺少 version");
   }
 
-  const summary =
-    macVersion === androidVersion ? `v${macVersion}` : `Mac v${macVersion} · Android v${androidVersion}`;
+  const windowsVersion = latest.windows?.version;
+  if (!windowsVersion || !isVersion(windowsVersion)) throw new Error("site/src/latest.json 缺少有效的 Windows 版本");
+  const summary = `Mac v${macVersion} · Windows v${windowsVersion} · Android v${androidVersion}`;
 
   return {
     mac: { version: macVersion, tag: macTag, url: macUrl, download: `${RELEASE_DOWNLOAD_BASE}/${macTag}/Tacit-${macVersion}.dmg` },
     android: { version: androidVersion, tag: androidTag, url: androidUrl, download: `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk` },
+    windows: { version: windowsVersion, download: installerUrl(windowsVersion) },
     hub: { version: hubVersion },
     summary,
   };
@@ -168,6 +174,8 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
 
 export function applyReleaseTokens(html: string, versions: ReleaseVersions): string {
   return html
+    .replaceAll("{{WINDOWS_DOWNLOAD_URL}}", escapeHtml(versions.windows.download))
+    .replaceAll("{{WINDOWS_VERSION}}", escapeHtml(versions.windows.version))
     .replaceAll("{{MAC_VERSION}}", escapeHtml(versions.mac.version))
     .replaceAll("{{MAC_RELEASE_TAG}}", escapeHtml(versions.mac.tag))
     .replaceAll("{{MAC_RELEASE_URL}}", escapeHtml(versions.mac.url))
@@ -962,7 +970,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> 本地优先的每日时间线与 AI 工具上下文层。Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并通过 MCP 让任意 AI 工具按需查询上下文。",
         "",
-        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、arm64 Android（Android 9 及以上）、Docker 独立部署后台服务（linux/amd64、linux/arm64）。Windows 客户端计划支持，Intel Mac 暂不支持，iOS 仍在调研中。`,
+        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、arm64 Android（Android 9 及以上）、Docker 独立部署后台服务（linux/amd64、linux/arm64）。提供 Windows x64 客户端，Intel Mac 暂不支持，iOS 仍在调研中。`,
         `当前版本：Mac v${versions.mac.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
         "MCP 工具：`project`、`now`、`search`、`timeline`、`get`、`history_append`。",
         `完整单文件中文文档：${SITE_ORIGIN}/zh/llms-full.txt · 英文版索引：${SITE_ORIGIN}/llms.txt`,
@@ -972,7 +980,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> Local-first daily timeline and MCP context layer for AI tools. Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
         "",
-        "Platforms: Apple silicon Mac (macOS 14+), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). A Windows client is planned; Intel Macs are unsupported; iOS is under exploration.",
+        "Platforms: Apple silicon Mac (macOS 14+), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). A Windows x64 client is available; Intel Macs are unsupported; iOS is under exploration.",
         `Current releases: Mac v${versions.mac.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
         "MCP tools: `project`, `now`, `search`, `timeline`, `get`, `history_append`.",
         `Full single-file documentation: ${SITE_ORIGIN}/llms-full.txt · Chinese index: ${SITE_ORIGIN}/zh/llms.txt`,
@@ -1692,6 +1700,9 @@ export function build(): BuildResult {
       const [target, href] = entry.split(" ");
       if (target === "mac" && href !== versions.mac.download) {
         throw new Error(`${pagePath} 的 Mac 下载链接 (${href}) 与 latest.json (${versions.mac.download}) 不一致`);
+      }
+      if (target === "windows" && href !== versions.windows.download) {
+        throw new Error(`${pagePath} 的 Windows 下载链接与发布版本不一致`);
       }
       if (target === "android" && href !== versions.android.download) {
         throw new Error(`${pagePath} 的 Android 下载链接 (${href}) 与 build.gradle.kts (${versions.android.download}) 不一致`);
