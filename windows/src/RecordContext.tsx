@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { durationText } from "./ActivityRecords";
 import type { HistoryRecord } from "./backendTypes";
 import type { Lang } from "./i18n";
@@ -86,8 +87,8 @@ export function RecordContext({ record, lang }: { record: HistoryRecord; lang: L
     <dl>{rows.map(({ key, label, value }) => {
       const url = key === "url" ? httpAddress(value) : undefined;
       const path = ["repo", "cwd", "extra.dir"].includes(key);
-      return <div key={key}><dt>{label}</dt><dd>{url ? <a href={url} target="_blank" rel="noreferrer">{value}</a>
-        : path ? <code>{value}</code> : value}</dd></div>;
+      return <Fragment key={key}><dt>{label}</dt><dd>{url ? <a href={url} target="_blank" rel="noreferrer">{value}</a>
+        : path ? <code>{value}</code> : value}</dd></Fragment>;
     })}</dl>
   </section>;
 }

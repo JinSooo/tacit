@@ -2,16 +2,15 @@ import { useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
-import { localDay } from "./dates";
+import { formatReadingDate, localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
 
 export function DayHeading({ day, lang, showWeekday = false }: { day: string; lang: Lang; showWeekday?: boolean }) {
-  const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", {
-    month: "short", day: "numeric", weekday: showWeekday && lang === "zh" ? "long" : undefined,
-  }).format(localDay(day));
-  return <h2 className="day-heading"><time dateTime={day}>{date}</time></h2>;
+  const date = localDay(day);
+  const weekday = showWeekday ? new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { weekday: "long" }).format(date) : "";
+  return <h2 className="day-heading"><time dateTime={day}>{formatReadingDate(date, lang)}{weekday && ` ${weekday}`}</time></h2>;
 }
 
 export function DayActivities({ day, items, lang, projects, changed, openRecord, openTask, jump }: {
