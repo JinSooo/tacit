@@ -19,8 +19,13 @@ The build writes to `site/dist/`. Every page inlines shared styles, scripts, and
 | `/` | `index.html` | JavaScript reads the saved `tacit-lang` preference in `localStorage` or uses the browser language. Languages starting with `zh` go to `/zh/`, and all others go to `/en/`. The redirect keeps the query and fragment. With JavaScript disabled, a meta refresh goes to `/en/`. Configure a redirect at the hosting layer if you need to retain the query and fragment without JavaScript. |
 | `/en/`, `/zh/` | `en/index.html`, `zh/index.html` | Product homepages. The hero and closing section show one primary download for the visitor's device and link to downloads for all platforms. |
 | `/en/download/`, `/zh/download/` | `en/download/index.html`, `zh/download/index.html` | Download pages for Mac, Android, and the standalone Docker service, plus planned platforms. The Mac instructions include three first-launch steps and a command you can copy. |
-| `/en/docs/`, `/zh/docs/` | `en/docs/index.html`, `zh/docs/index.html` | Documentation indexes. |
-| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | Guides built from Markdown in `docs/` for trying Tacit, troubleshooting, server deployment, installation, and plugins. |
+| `/en/docs/`, `/zh/docs/` | `en/docs/index.html`, `zh/docs/index.html` | Grouped documentation indexes with client-side keyword search. |
+| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | Guides built from Markdown in `docs/` covering getting started, product guides, product FAQ, troubleshooting, server deployment, installation, and plugins. |
+| `/en/docs/<slug>.md`, `/zh/docs/<slug>.md` | `en/docs/<slug>.md`, `zh/docs/<slug>.md` | Clean Markdown version of each guide with preambles stripped and relative links resolved to absolute URLs for AI assistants and direct copying. |
+| `/en/docs/search-index.json`, `/zh/docs/search-index.json` | `en/docs/search-index.json`, `zh/docs/search-index.json` | Static search index generated at build time for zero-dependency docs search. |
+| `/llms.txt`, `/llms-full.txt` | `llms.txt`, `llms-full.txt` | Root `llms.txt` index (English default) and single-file full documentation bundle for LLMs and AI agents. |
+| `/en/llms.txt`, `/en/llms-full.txt`, `/zh/llms.txt`, `/zh/llms-full.txt` | `en/llms*.txt`, `zh/llms*.txt` | Locale-specific `llms.txt` indexes and full documentation bundles for English and Chinese. |
+| `/robots.txt` | `robots.txt` | Crawler rules allowing indexing and pointing to `llms.txt`. |
 | `/latest.json` | `latest.json` | A copy of `site/src/latest.json` for the Mac and Android apps' daily update checks. |
 
 Each locale under `site/src/en/` and `site/src/zh/` has a homepage shell (`index.html`), sections (`sections/*.html`), a download page (`download.html`), and a shared fragment (`day-overview.html`). The build expands `<!-- include: path -->` directives. Paths are relative to the file containing the directive.
@@ -39,7 +44,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 | --- | --- | --- |
 | 1 | `hero` | Product introduction, one download button for the visitor's device, a link to all downloads, and a Timeline that continues as the day goes on |
 | 2 | `day` | Simple and Detailed Timeline views, original records that open in place, and an example Project page |
-| 3 | `ai` | Session context, AI tool searches, and links back to original records in a dark terminal window |
+| 3 | `ai` | On-demand project progress, AI tool searches, and links back to original records in a dark terminal window |
 | 4 | `how` | How Tacit weighs sources by how directly they reflect your intent, summarizes locally, and makes results available to you and your AI tools |
 | 5 | `more` | Search, meetings and chats, and desktop widgets |
 | 6 | `privacy` | What data stays on your device and what can leave it |

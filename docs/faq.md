@@ -1,0 +1,139 @@
+English | [简体中文](zh/faq.md)
+
+# Product FAQ
+
+Answers to common questions about how Tacit works, what it records, how it connects to AI tools, and how your data is handled. If something is broken or won't start, see [Troubleshooting](troubleshooting.md).
+
+## Product & positioning
+
+### How is Tacit different from screen-recording or rewind apps?
+
+Tacit does not save screenshots or video, and it does not offer visual screen replay. It focuses on what you actually did and decided by reading your AI sessions, chats, and voice recordings, then organizing them into a daily Timeline where every summary links back to original records. Screen and browser records only provide the time skeleton (app names, window titles, and time spent); their text is searchable, but does not drive summaries.
+
+### How is Tacit different from `AGENTS.md` or AI memory files?
+
+Tacit never edits your `AGENTS.md`, `CLAUDE.md`, or other repository memory files. Instead of asking you to maintain static notes by hand, Tacit keeps an ongoing record of your work across sessions, chats, and meetings. Your AI tools can query current project progress or search past decisions on demand through MCP, and you can decide what (if anything) belongs in your project files.
+
+### Does Tacit require an account or cloud subscription?
+
+No. Tacit runs on your own devices, requires no login, provides no cloud data hosting, and collects no telemetry. The app itself is free and open source under the MIT license.
+
+### How much does it cost to run?
+
+The app is free. Summaries use your own model allowance:
+
+- If you use a locally signed-in Claude Code or Codex account, summary calls count toward that account's usage.
+- If you configure an API provider or custom endpoint, calls are billed by that provider.
+
+You can control cost under **Settings › AI models** by adjusting how often activities are polished (after each activity, hourly, or evening only), how often the Day overview updates (hourly, every 3 hours, or evening only), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
+
+## Timeline, summaries & accuracy
+
+### Why do new activities start with a hollow dot and change later?
+
+As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the start time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, Tacit polishes its title and summary in place once.
+
+### Why aren't all apps or webpages I opened shown on the Simple timeline?
+
+The Simple timeline is meant to be read continuously as a record of concrete actions, outcomes, and decisions. Records that only show browsing or window switching, empty replies such as "ok" or "continue", automated continuation runs, and evaluation sessions do not take up a slot on the Simple timeline.
+
+Switch the Timeline from **Simple** to **Detailed** (or click **All records for this day** at the bottom) to view every recorded item for that day, including records marked **Not on timeline**.
+
+### What if Tacit summarizes something inaccurately or assigns it to the wrong task?
+
+Every summary links back to its original records so you can verify important details directly. If AI remembered a detail wrong:
+
+1. Open the project page (or click **Task history** from an expanded activity).
+2. Open **What AI remembers**.
+3. Use **This is wrong** on a row to rewrite it (your version replaces the automatic text while keeping the original records), or **Doesn't belong here** to move the underlying activity out so the next summary pass re-assigns it.
+
+Your corrections always take precedence over automatic summaries.
+
+### How does Tacit handle multiple things happening at the same time?
+
+Activities where you actively speak or type—such as running two AI coding sessions while on a voice call or replying to chat—each stay as their own overlapping activity instead of slicing one session into repeated fragments. Incoming chat messages that you have not replied to will not split an active session either.
+
+### How do I change the language of the app and summaries?
+
+Tacit supports English and Simplified Chinese. Fresh installs follow your system language (upgrades from earlier Chinese versions stay in Chinese).
+
+- **Mac**: Change the language in **Settings › General** (Follow system, 中文, or English).
+- **Android**: Change the app language in Android system settings.
+
+New summaries follow the resolved language of your Mac admin device (or `TACIT_LANGUAGE` on a standalone server). Switching language affects future summaries only; it does not rewrite earlier days, and original quotes, file paths, names, project names, and chat names remain in their original language.
+
+## Recording & sources
+
+### Does recording send my audio to the cloud?
+
+No by default. Each device transcribes its own audio locally using on-device speech models, and raw audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service. Cloud transcription is off by default and only used if you explicitly turn it on and enter a service endpoint in settings.
+
+### Will Tacit transcribe music, videos, or nearby conversations?
+
+Tacit filters out audio that does not involve you:
+
+- **On Mac**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. Outside meetings, system audio is only used to cancel echo from speakers so music or video playback is not transcribed.
+- **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and a conversation is only transcribed and uploaded when your confirmed voice totals at least 20 seconds.
+
+See [Sources & recording](sources-and-recording.md) for the full list of meeting apps and voice confirmation rules.
+
+### Can I disable specific sources like recording, WeChat, or browser history?
+
+Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is off by default. You can also pause all recording temporarily from the menu bar.
+
+### Why does recording download ~270 MB of models on first use?
+
+Voice activity detection, speaker separation, and speech-to-text run locally on your device. On first use, Tacit downloads the required speech models (~270 MB), verifies every file with SHA-256, and automatically probes mirrors (including ModelScope and GitHub Releases) to pick the fastest source.
+
+## AI tools & MCP
+
+### Which AI tools can connect to Tacit?
+
+Tacit separates **reading sessions into your Timeline** from **letting AI tools query Tacit over MCP**:
+
+- **Session readers (into Timeline)**: Claude Code, Codex, Antigravity, OpenCode, CodeBuddy, WorkBuddy, Copilot CLI, Droid, Qwen Code, and Gemini CLI.
+- **One-click MCP connection**: Claude Code, Codex, Claude Desktop, and Antigravity in **Settings › AI tools**.
+- **Any other MCP tool** (such as Cursor or Kimi CLI): Copy the standard MCP configuration from **Other AI tools** in **Settings › AI tools**.
+
+See [AI tools & models](ai-tools-and-models.md) for setup details and available MCP tools.
+
+### Why doesn't Tacit auto-inject context at the start of every AI session?
+
+Earlier versions used session-start hooks to inject a summary block into new prompts. In practice, that could insert stale text that Tacit later read back from the session log. Tacit now provides a `project` MCP tool so your AI tool fetches current project progress on demand when it starts working in a repository. Upgrading or reconnecting automatically cleans up older Tacit session-start hooks while leaving your other hooks untouched.
+
+### Can AI tools modify or delete my records?
+
+No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Maintenance › Run log**.
+
+## Platforms, sync & privacy
+
+### Which platforms are supported?
+
+- **Mac**: Apple silicon Macs running macOS 14 or later.
+- **Android**: arm64 phones running Android 9 or later.
+- **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop.
+- **Planned / unsupported**: A native Windows desktop app is planned. Intel Macs are not supported. iOS is still being explored.
+
+### Can I use the Android app without a Mac?
+
+Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › AI summary** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
+
+### Why does macOS block Tacit on first launch?
+
+Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). Every update uses the same certificate, so macOS keeps all permissions you already granted and won't ask again.
+
+### What data can leave my device?
+
+Tacit is local-first, not air-gapped. Specifically, data leaves your device only in these cases:
+
+1. **Summary model calls**: When using a cloud API or cloud-backed CLI for summaries, the text needed for summarization is sent to your configured provider.
+2. **AI tool queries**: Records retrieved by an AI tool through MCP enter that tool's conversation context.
+3. **Relay mailbox (optional)**: When syncing across networks via a relay mailbox, only end-to-end encrypted ciphertext passes through the relay (the relay can see timing and payload size, never plaintext). You can self-host the relay or turn it off to use local network sync only.
+4. **Update check**: Mac and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers. The static host can see the requesting IP address.
+
+See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and deletion behavior.
+
+### What happens when I delete a record, or if I lose my encryption key?
+
+- **Deleting a record** removes the original content from the database, leaves a content-free tombstone so re-imports won't bring it back, immediately withdraws affected summaries and Run log bodies, and propagates the deletion to paired devices.
+- **Losing your key**: Database and audio keys are stored in macOS Keychain (or Android Keystore). Export a key backup from **Settings › Maintenance** and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.

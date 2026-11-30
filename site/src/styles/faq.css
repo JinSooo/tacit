@@ -61,6 +61,7 @@
   .has-js .faq-list.is-in details:nth-child(5) { transition-delay: 160ms; }
   .has-js .faq-list.is-in details:nth-child(6) { transition-delay: 200ms; }
   .has-js .faq-list.is-in details:nth-child(7) { transition-delay: 240ms; }
+  .has-js .faq-list.is-in details:nth-child(8) { transition-delay: 280ms; }
 }
 
 @keyframes faq-open {
@@ -96,9 +97,18 @@
   color: var(--reading);
 }
 
+.faq-more {
+  grid-column: 2;
+  margin-top: -24px;
+}
+
 @media (max-width: 760px) {
   .faq-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
+  }
+  .faq-more {
+    grid-column: 1;
+    margin-top: 0;
   }
 }
