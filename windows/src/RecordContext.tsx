@@ -74,7 +74,7 @@ export function RecordContext({ record, lang }: { record: HistoryRecord; lang: L
   const method = record.capture?.method;
   const confidence = record.capture?.confidence;
   const percent = confidence === undefined ? undefined : Math.round(confidence * 100);
-  add("capture", text("记录方式", "Capture method"), [method && (methods.get(method) ?? method),
+  add("capture", text("怎么记的", "Capture method"), [method && (methods.get(method) ?? method),
     percent !== undefined && text(`识别把握 ${percent}%`, `${percent}% recognition confidence`),
   ].filter(Boolean).join(text("，", ", ")));
   add("device", t.device, record.device);
