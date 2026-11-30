@@ -177,7 +177,7 @@ export default function App() {
 
   return <div className="shell">
     <Sidebar route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
-      collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
+      detailOpen={entries.length > 0} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
       pause={action => {
         setError(false);
         void api.setRecordingPause(action).then(setSnapshot).catch(() => setError(true));
@@ -202,7 +202,7 @@ export default function App() {
           initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
             : mockScenario === "settings-offline" ? "background" : undefined} />}
         {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
-          collapsed={collapsed} remove={confirmRemove} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
+          collapsed={collapsed} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
           : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
       </div>
       {entries.map(entry => <div className="reader-layer" key={entry.key} inert={entry !== entries.at(-1)}>
