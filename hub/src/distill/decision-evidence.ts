@@ -4,17 +4,55 @@ import { AGENT_SESSION_SOURCES, AUDIO_SOURCES } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { materialBody } from "./material.ts";
 import { excerpt } from "./prompts.ts";
-import { knownUserTexts } from "./quotes.ts";
+import { sessionDialogue } from "./quotes.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import type { DistillStore, Fact } from "./store.ts";
 
-export interface DecisionExcerpt { text: string; start: number; end: number }
+export interface DecisionExcerpt { text: string; start: number; end: number; confirmed_proposal?: string }
 
 export function isDecision(fact: { kind: string }) {
   return fact.kind === "decision" || fact.kind === "rejected";
 }
 
-function userTurns(record: StoredRecord, body: string): DecisionExcerpt[] {
+function previousPart(record: StoredRecord, evidence: StoredRecord[]) {
+  const part = record.source_ref?.match(/^(.*#\d{4}-\d\d-\d\dT[\d:.]+Z)#(\d+)$/);
+  if (!part || Number(part[2]) < 2) return;
+  const number = Number(part[2]) - 1;
+  const ref = number === 1 ? part[1] : part[1] + "#" + number;
+  return evidence.find(r => r.source_ref === ref && r.source === record.source && r.device === record.device
+    && Date.parse(r.t_end ?? r.t_start) <= Date.parse(record.t_start));
+}
+
+const agrees = /^(?:(?:可以|同意|好(?:的)?|行)[，,。！!\s]*)?(?:按(?:照)?(?:你说的|这个方案|你的建议)(?:来|做|改|实施|执行)?(?:一下)?(?:吧)?|就这么(?:办|改|做))$|^(?:同意|可以|好的|yes|agreed|go ahead|do that|let['’]s do that)$/iu;
+
+function proposalText(text: string) {
+  const proposal = text.split("<oai-mem-citation>")[0]!.trim();
+  if (!proposal || proposal.length > 1200 || proposal.includes("…[已截断]") || redactString(proposal).text !== proposal) return;
+  if (!/建议|推荐|提议|要不要|我(?:们)?(?:可以|会|打算|准备)|可以(?:先|把|将|改)|^(?:把|将|改用|改成|改为)|\b(?:suggest|recommend|propose|shall we|we (?:can|could|should)|let['’]s|I (?:can|will)|how about)\b/iu.test(proposal)) return;
+  // A bare assent cannot choose between alternatives or settle an open question.
+  if (/二选一|你选|选哪个|还是.{0,50}[？?]|which (?:one|option)|choose between|\bor\b.{0,80}\?/iu.test(proposal)) return;
+  return proposal;
+}
+
+function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExcerpt[] {
   const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
+  if (AGENT_SESSION_SOURCES.has(record.source)) {
+    // Parse before cleaning: a stripped machine turn must never join two unrelated messages.
+    const turns = sessionDialogue(record.body);
+    return turns.flatMap((turn, i) => {
+      if (turn.role !== "我") return [];
+      const text = cleanUserText(turn.text);
+      if (!text || !record.body.includes(text) || !Number.isFinite(start) || !(end >= start)) return [];
+      const result: DecisionExcerpt = { text: redactString(text).text, start, end };
+      if (agrees.test(text.replace(/[。.!！\s]+$/u, ""))) {
+        const before = i ? turns[i - 1] : sessionDialogue(previousPart(record, evidence)?.body ?? "").at(-1);
+        const proposal = before?.role === "AI" && proposalText(before.text);
+        if (proposal) result.confirmed_proposal = proposal;
+      }
+      return [result];
+    });
+  }
+  const body = materialBody(record);
   if (AUDIO_SOURCES.has(record.source)) {
     return parseTranscript(body, record.t_start, record.source).flatMap(turn =>
       turn.label === "我" && Number.isFinite(start) && end >= start
@@ -22,8 +60,7 @@ function userTurns(record: StoredRecord, body: string): DecisionExcerpt[] {
           ? { text: turn.text, start: Math.max(start, turn.at_ms), end: Math.max(start, turn.at_ms) }
           : { text: turn.text, start, end }] : []);
   }
-  const texts = AGENT_SESSION_SOURCES.has(record.source) ? knownUserTexts(record.source, body) ?? []
-    : record.source === "manual.note" || record.context?.chat && record.context.extra?.from_me === 1 ? [body] : [];
+  const texts = record.source === "manual.note" || record.context?.chat && record.context.extra?.from_me === 1 ? [body] : [];
   return texts.map(text => ({ text, start, end })).filter(t => t.text.trim() && Number.isFinite(start) && end >= start);
 }
 
@@ -36,29 +73,25 @@ export function publicEvidenceRecord(hub: HubDB, id: string) {
 }
 
 export function decisionEvidenceReader(store: DistillStore) {
-  const cache = new Map<string, { public: boolean; turns: DecisionExcerpt[] }>();
+  const cache = new Map<string, StoredRecord | null>();
   function read(id: string) {
-    const cached = cache.get(id);
-    if (cached) return cached;
-    const record = publicEvidenceRecord(store.hub, id);
-    // 修正可以撤回旧依据。修正的写入时间不能充当一次新的决定。
-    const turns = record && record.source !== "manual.correction" ? userTurns(record, materialBody(record))
-      .filter(turn => !!turn.text.trim() && record.body.includes(turn.text)) : [];
-    const entry = { public: !!record, turns };
-    cache.set(id, entry);
-    return entry;
+    if (!cache.has(id)) cache.set(id, publicEvidenceRecord(store.hub, id));
+    return cache.get(id)!;
   }
   return (fact: Fact) => {
     if (!fact.evidence.length || fact.evidence.length > 4) return [];
-    const records = fact.evidence.map(id => ({ id, ...read(id) }));
-    if (records.some(r => !r.public)) return [];
-    return records.filter(r => r.turns.length).map(({ id, turns }) => ({ id, turns }));
+    const records = fact.evidence.map(read);
+    if (!records.every((r): r is StoredRecord => !!r)) return [];
+    return records.filter(r => r.source !== "manual.correction").flatMap(r => {
+      const turns = userTurns(r, records).filter(t => t.text.trim() && r.body.includes(t.text));
+      return turns.length ? [{ id: r.id, turns }] : [];
+    });
   };
 }
 
 /** 引文出现在多个话轮时，使用最宽的时间界限，避免靠同一句话倒转先后。 */
 export function quoteBounds(turns: DecisionExcerpt[], quote: string) {
-  if (quote.trim().length < 5 || redactString(quote).text !== quote) return null;
+  if (!quote.trim() || redactString(quote).text !== quote) return null;
   const matches = turns.filter(turn => turn.text.includes(quote));
   return matches.length ? {
     start: Math.min(...matches.map(turn => turn.start)),
@@ -68,7 +101,8 @@ export function quoteBounds(turns: DecisionExcerpt[], quote: string) {
 
 export function decisionExcerpts(turns: DecisionExcerpt[]) {
   const selected = turns.length <= 6 ? turns : [...turns.slice(0, 3), ...turns.slice(-3)];
-  return selected.map(({ text, start, end }) => ({
+  return selected.map(({ text, start, end, confirmed_proposal }) => ({
     text: excerpt(text, 160), from: new Date(start).toISOString(), until: new Date(end).toISOString(),
+    ...(confirmed_proposal ? { confirmed_proposal } : {}),
   }));
 }

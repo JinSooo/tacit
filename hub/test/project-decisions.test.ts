@@ -277,3 +277,63 @@ test("同批混入旧记录时按替代依据消解；没有替代事实时考�
     expect(ctx.store.fact("second")?.invalid_at).toBeTruthy();
   } finally {ctx.cleanup();}
 });
+
+test.each(["within", "adjacent", "gap", "different session", "different device", "conditional", "continue", "choice", "completed", "wrong assent", "private", "intervening", "corrected"])(
+  "只有紧接明确提议的完整确认才支持改口：%s", async scenario => {
+    const ctx = seed();
+    try {
+      const ref = "exhibit#" + iso(0);
+      const approval = "可以，按你说的改一下吧";
+      const statement = scenario === "conditional" ? approval + "，但先等报价" : scenario === "continue" ? "继续" : approval;
+      const proposal = (scenario === "completed" ? "已记录：" : "我建议") + oldText + (scenario === "choice" ? "还是改到周日？" : "");
+      const session = (minute: number, body: string, source_ref: string) => fixture({
+        source: "codex.session", kind: "span", source_ref, body, t_start: iso(minute), t_end: iso(minute),
+      });
+      const first = session(0, "[AI] " + proposal, ref);
+      const second = session(2, (scenario === "within" ? "[AI] " + proposal + "\n\n" : "")
+        + (scenario === "intervening" ? "[我] 先看看费用。\n\n" : "") + "[我] " + statement,
+        (scenario === "different session" ? "other#" + iso(0) : ref) + (scenario === "gap" ? "#3" : "#2"));
+      if (scenario === "different device") first.device = "another-mac";
+      if (scenario === "private") first.sensitivity = "private";
+      ctx.add("old", "shipping", oldText, "decision", second);
+      if (scenario !== "within") {
+        ctx.attach("shipping", first);
+        ctx.db.db.prepare("UPDATE facts SET evidence=? WHERE id='old'").run(JSON.stringify([first.id, second.id]));
+      }
+      const newer = note(5, newText);
+      ctx.add("new", "cancel", newText, "rejected", newer);
+      ctx.store.setState("project_decisions:p", JSON.stringify(["new","old"]));
+      const calls: LLMRequest[] = [];
+      const llm = model(calls, req => {
+        const link = replacement(req, second, newer);
+        if (scenario === "corrected") ctx.db.ingest([fixture({ source: "manual.correction", corrects: first.id, body: "撤回这条建议", capture: { method: "manual" } })]);
+        return [{...link, old: {...link.old, quote: scenario === "wrong assent" ? "同意" : approval}}];
+      });
+      await projectStep({ db: ctx.db, llm }, ctx.store, base + 10 * 60_000);
+      expect(ctx.store.fact("old")?.superseded_by).toBe(["within","adjacent"].includes(scenario) ? "new" : null);
+      if (scenario === "adjacent") expect(calls[0]?.prompt).toContain('"confirmed_proposal":');
+      if (scenario === "private") expect(calls.some(c => c.prompt.includes(proposal))).toBe(false);
+    } finally {ctx.cleanup();}
+  });
+
+test("同事项换了称呼，仍能按两侧原文共同提到的安排核对撤回", async () => {
+  const ctx = seed();
+  try {
+    const proposal = "我建议把每批花盆都放到北门再交接。", assent = "同意";
+    const old = fixture({ source: "codex.session", source_ref: "garden#" + iso(0), t_start: iso(0),
+      body: "[AI] " + proposal + "\n\n[我] " + assent });
+    const newer = note(5, "之前说从北门取货的，取消吧，还是送到温室。");
+    ctx.add("old", "plants", "花盆改在北门交接。", "decision", old);
+    ctx.add("new", "plants", "取消北门取货。", "rejected", newer);
+    const calls: LLMRequest[] = [];
+    await projectStep({ db: ctx.db, llm: model(calls, req => {
+      const data = JSON.parse(req.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!);
+      const pair = data.shared_scope_phrases.find((p: { phrases: string[] }) => p.phrases.includes("北门"));
+      expect(pair).toBeDefined();
+      return [{ ...replacement(req, old, newer, null, assent, newer.body), scope: { object: "北门", version: null } }];
+    }) }, ctx.store, base + 10*60_000);
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+    expect(ctx.store.thread("plants")?.brief).toBeNull();
+    expect(ctx.db.get(old.id)?.body).toContain(proposal);
+  } finally { ctx.cleanup(); }
+});
