@@ -124,9 +124,11 @@ export interface RecordSummary {
   device?: string;
   corrects?: string | null;
   sensitivity?: "normal" | "private" | "redacted";
+  redactions?: number;
+  capture?: { method?: string };
   t_start: string;
   t_end?: string | null;
-  context?: { app?: string | null; window?: string | null; url?: string | null; extra?: Record<string, unknown> } | null;
+  context?: { app?: string | null; window?: string | null; url?: string | null; repo?: string | null; cwd?: string | null; extra?: Record<string, unknown> } | null;
 }
 
 export interface HistoryRecord extends RecordSummary {
@@ -134,8 +136,8 @@ export interface HistoryRecord extends RecordSummary {
   corrections?: HistoryRecord[];
 }
 
-export interface RecordPage {
-  records: RecordSummary[];
+export interface RecordPage<T extends RecordSummary = RecordSummary> {
+  records: T[];
   next_cursor: string | null;
 }
 

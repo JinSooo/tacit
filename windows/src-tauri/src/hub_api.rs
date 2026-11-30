@@ -409,7 +409,12 @@ async fn remote_request(
             send_op(&session, "timeline.query", Value::Object(m), timeout).await
         }
         (Method::GET, ["timeline", "record", id]) => {
-            send_op(&session, "timeline.locate", json!({ "record_id": id }), timeout).await
+            let body = if allow_private {
+                json!({ "record_id": id, "include_private": true })
+            } else {
+                json!({ "record_id": id })
+            };
+            send_op(&session, "timeline.locate", body, timeout).await
         }
 
         // --- Timeline edits, pending, facts, distill ---
