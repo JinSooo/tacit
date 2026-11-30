@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LockSimpleIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
-import { ActivityRow } from "./ActivityList";
+import { ActivityRow, DayHeading } from "./ActivityList";
 import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backendTypes";
-import { localDay, toDayKey } from "./dates";
+import { toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { searchSnippet } from "./searchSnippet";
@@ -153,9 +153,7 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     {result && !byDay.size && <p className="timeline-message">{t.noResults}</p>}
     {[...byDay.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([date, { items, records }]) =>
       <section className="search-day" key={date}>
-        <h2><time dateTime={date}>{new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", {
-          month: "short", day: "numeric", weekday: "short",
-        }).format(localDay(date))}</time></h2>
+        <DayHeading day={date} lang={lang} showWeekday />
         <div className="search-day-results">
           {items.length > 0 && <ol className="activities">
             {items.map(item => {
