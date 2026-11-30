@@ -11,6 +11,7 @@ pub(super) fn clean(text: &str) -> String {
     static BEFORE_SEP: OnceLock<Regex> = OnceLock::new();
     static AFTER_SEP: OnceLock<Regex> = OnceLock::new();
     static FULLWIDTH_COLON: OnceLock<Regex> = OnceLock::new();
+    static MONTH_DAY_CLOCK: OnceLock<Regex> = OnceLock::new();
 
     let trimmed = text.trim_matches(foundation_horizontal_whitespace);
     if !trimmed.contains([':', '：', '/', '-', '年', '月', '日']) {
@@ -24,12 +25,15 @@ pub(super) fn clean(text: &str) -> String {
     let after_sep =
         AFTER_SEP.get_or_init(|| Regex::new(r"(?<=[:：/\-年月日])(\d)\s+(\d)(?!\d)").unwrap());
     let colon = FULLWIDTH_COLON.get_or_init(|| Regex::new(r"(\d)：(\d)").unwrap());
+    let month_day_clock = MONTH_DAY_CLOCK
+        .get_or_init(|| Regex::new(r"^(\d{1,2})月(\d{1,2})日(\d{1,2}:\d{2})$").unwrap());
 
     let out = sep_space.replace_all(trimmed, "$1");
     let out = year_before_sep.replace_all(&out, "$1$2$3$4");
     let out = before_sep.replace_all(&out, "$1$2");
     let out = after_sep.replace_all(&out, "$1$2");
-    colon.replace_all(&out, "$1:$2").into_owned()
+    let out = colon.replace_all(&out, "$1:$2");
+    month_day_clock.replace(&out, "$1/$2 $3").into_owned()
 }
 
 pub(super) fn looks_like_time(text: &str) -> bool {

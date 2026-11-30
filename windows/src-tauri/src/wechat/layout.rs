@@ -40,7 +40,7 @@ mod platform {
     pub(super) const SEND_ROW_BODY_GAP: f64 = 12.0;
     // Estimated from Mac WeChat 4.x (group chats not tested on Windows 4.1.15).
     pub(super) const NICKNAME_OFFSET: (f64, f64) = (40.0, 60.0);
-    // Estimated from Mac WeChat 4.x (peer bubbles not tested on Windows 4.1.15).
+    // Windows 4.2.1.10 at 144 DPI: both incoming wrapped lines start 66 pt from the title.
     pub(super) const TEXT_OFFSET: (f64, f64) = (61.0, 75.0);
     // Measured: Windows 4.1.15 at 144 DPI own-bubble right margin is 95.33-96.67 pt (7 bubbles);
     // right avatar icon sits at 39.33 pt.
@@ -259,6 +259,11 @@ enum Kind {
     Unknown,
 }
 
+pub(super) fn composer_sidebar_edge(composer_left_px: i32, scale: f64) -> Option<f64> {
+    let right = f64::from(composer_left_px) - COMPOSER_TO_SIDEBAR_SLACK * scale;
+    (right > 0.0).then_some(right)
+}
+
 /// Parse lines in OCR image pixels. `pixels_per_point` is the Windows DPI scale times the resize
 /// from capture pixels to OCR pixels (1.0 at 100% DPI with no resize). Scale the logical-point
 /// thresholds into the image's coordinate space so line bounds and viewport size stay in pixels.
@@ -299,10 +304,7 @@ pub(super) fn parse_with_sidebar_hint(
         lines
     };
     let scale = layout.scale;
-    let hint_right = composer_left_px.and_then(|x| {
-        let right = f64::from(x) - COMPOSER_TO_SIDEBAR_SLACK * scale;
-        (right > 0.0).then_some(right)
-    });
+    let hint_right = composer_left_px.and_then(|x| composer_sidebar_edge(x, scale));
     // Short incoming bubbles also form a left-aligned column, so the alignment fallback only runs
     // when UIA did not report the composer's left edge.
     let detected_sidebar = layout.sidebar_right(lines, hint_right.is_none());
@@ -326,7 +328,10 @@ pub(super) fn parse_with_sidebar_hint(
     }
 
     let left = f64::from(left);
-    let center = (left - TITLE_TO_CHAT_EDGE * scale + layout.width) / 2.0;
+    // A one-pixel shift in the recognized title can push a wide outgoing bubble
+    // across the center-based cutoff. UI Automation gives us a stable pane edge.
+    let chat_edge = hint_right.unwrap_or(left - TITLE_TO_CHAT_EDGE * scale);
+    let center = (chat_edge + layout.width) / 2.0;
     let send_row = lines
         .iter()
         .filter(|&&(_, (x, y, _, _), _)| {

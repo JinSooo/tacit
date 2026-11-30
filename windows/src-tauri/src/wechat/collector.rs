@@ -79,12 +79,13 @@ mod win {
     use crate::config::{read_device_id, CollectorSettings};
     use crate::screen_text::logic::ScreenRect;
     use crate::screen_text::{
-        ocr::{capture_window, OcrReader, Shot},
+        ocr::{capture_window, OcrReader, RecognizedLine, Shot},
         uia::ComScope,
         worker::window_title,
     };
     use crate::wechat::{
         input_bounds::InputBounds,
+        layout::composer_sidebar_edge,
         poll::{chat_lines, Poll},
         window_rank,
     };
@@ -292,9 +293,22 @@ mod win {
             if !self.current(foreground, target) {
                 return Ok(0);
             }
-            let outcome = reader
+            let mut outcome = reader
                 .recognize_shot(&shot, &[], started)
                 .ok_or(ReadError::ReadFailed)?;
+            if let Some((header, height)) = isolated_chat_header(
+                &shot,
+                input_left,
+                input_top,
+                pixels_per_point,
+                &outcome.lines,
+            ) {
+                outcome.lines.extend(
+                    reader
+                        .recognize(&header, shot.width, height, |_, _| false)
+                        .unwrap_or_default(),
+                );
+            }
             #[cfg(debug_assertions)]
             let (window_width, window_height) = (shot.src_width, shot.src_height);
             drop(shot);
@@ -367,6 +381,65 @@ mod win {
         let row_start = (input_top as usize) * (shot.width as usize) * 4;
         shot.bgra[row_start..].fill(255);
         input_top
+    }
+
+    fn isolated_chat_header(
+        shot: &Shot,
+        input_left: i32,
+        input_top: i32,
+        scale: f64,
+        lines: &[RecognizedLine],
+    ) -> Option<(Vec<u8>, i32)> {
+        // Windows OCR can merge the sidebar's '+' and a short Latin title into one line.
+        // Re-read just the title band so the change cannot split lines in message bubbles.
+        const SIDEBAR_TOOLBAR_HEIGHT: f64 = 80.0;
+        let edge = composer_sidebar_edge(input_left, scale)? as i32;
+        let height = ((SIDEBAR_TOOLBAR_HEIGHT * scale) as i32).min(input_top);
+        if !lines.iter().any(|line| {
+            line.bounds
+                .is_some_and(|(left, top, right, _)| top < height && left < edge && right > edge)
+        }) {
+            return None;
+        }
+        let stride = shot.width as usize * 4;
+        let mut header = shot.bgra[..stride * height as usize].to_vec();
+        for row in header.chunks_exact_mut(stride) {
+            row[..edge as usize * 4].fill(255);
+        }
+        Some((header, height))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn isolates_a_merged_header_without_changing_the_body_frame() {
+        use crate::screen_text::ocr::Backend;
+
+        let (width, height) = (1551, 1160);
+        let shot = Shot {
+            bgra: vec![0; (width * height * 4) as usize],
+            width,
+            height,
+            src_width: width,
+            src_height: height,
+            left: 0,
+            top: 0,
+            backend: Backend::PrintWindow,
+        };
+        let ocr_line = |text: &str, bounds| RecognizedLine {
+            text: text.into(),
+            pass1_text: text.into(),
+            bounds: Some(bounds),
+        };
+        let clean = ocr_line("Alex", (485, 73, 537, 91));
+        assert!(isolated_chat_header(&shot, 491, 947, 1.5, &[clean]).is_none());
+        let merged = ocr_line("+ Alex", (409, 71, 537, 97));
+        let (header, height) = isolated_chat_header(&shot, 491, 947, 1.5, &[merged]).unwrap();
+        let pixel = |x, y| header[((y * width + x) * 4) as usize];
+        assert_eq!(height, 120);
+        assert_eq!(pixel(409, 71), 255);
+        assert_eq!(pixel(434, 96), 255);
+        assert_eq!(pixel(485, 71), 0);
+        assert_eq!(shot.bgra[((71 * width + 409) * 4) as usize], 0);
     }
 
     #[cfg(debug_assertions)]
