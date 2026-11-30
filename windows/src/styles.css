@@ -78,7 +78,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 .shell { height: 100dvh; display: flex; overflow: hidden; }
 .sidebar {
-  flex: 0 0 212px;
+  flex: 0 0 228px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -87,7 +87,9 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
   border-right: 1px solid var(--line);
 }
 .native .sidebar { background: var(--sidebar-native); }
-.sidebar-collapsed { flex-basis: 48px; padding-inline: 8px; }
+.sidebar-collapsed { flex-basis: 0; padding: 0; border: 0; }
+.sidebar-collapsed .sidebar-head { position: absolute; top: 4px; left: 8px; z-index: 2; }
+.sidebar-collapsed + .workspace { margin-top: 40px; }
 .sidebar-head { height: 40px; flex: none; }
 .navigation { overflow: auto; padding: 4px; margin: -4px; }
 .nav-row {
@@ -107,7 +109,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .sidebar-group svg { transition: rotate var(--quick); }
 .down { rotate: 90deg; }
 .project-nav { padding-left: 20px; }
-.project-nav span { overflow-wrap: anywhere; min-width: 0; }
+.project-nav span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .project-nav svg, .nav-row > svg { color: var(--muted); }
 .sidebar-footer {
   display: flex;
@@ -116,9 +118,15 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
   justify-content: space-between;
   margin-top: auto;
   padding-top: 12px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--caption);
 }
+.capture-status { display: flex; gap: 8px; align-items: baseline; min-width: 0; color: var(--ink); font-size: var(--body); }
+.capture-status small { display: block; color: var(--muted); font-size: var(--caption); }
+.capture-status small.attention { color: var(--attention); }
+.recording-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.recording-dot.active { background: var(--attention); }
 .sidebar-actions { display: flex; gap: 2px; margin-left: auto; }
 .icon-button {
   display: inline-grid;
