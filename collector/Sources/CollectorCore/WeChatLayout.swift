@@ -60,6 +60,7 @@ public enum WeChatLayout {
     let t = s.trimmingCharacters(in: .whitespaces)
     if t.range(of: #"^\d{1,2}[:：]\d{2}$"#, options: .regularExpression) != nil { return true }
     if t.range(of: #"^\d{1,4}[/年-]\d{1,2}([/月-]\d{1,2}日?)?( \d{1,2}:\d{2})?$"#, options: .regularExpression) != nil { return true }
+    if t.range(of: #"^\d{1,2}月\d{1,2}日( ?\d{1,2}:\d{2})?$"#, options: .regularExpression) != nil { return true }
     if t.range(of: #"^(昨天|前天|今天|星期.|周.|Yesterday|Today|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)( ?\d{1,2}:\d{2})?$"#, options: .regularExpression) != nil { return true }
     return false
   }
@@ -224,7 +225,9 @@ public enum WeChatLayout {
     case "昨天", "Yesterday": day = calendar.date(byAdding: .day, value: -1, to: day)!
     case "前天": day = calendar.date(byAdding: .day, value: -2, to: day)!
     default:
-      if let d = prefix.range(of: #"^(\d{1,4})[/年-](\d{1,2})(?:[/月-](\d{1,2})日?)?$"#, options: .regularExpression).map({ String(prefix[$0]) }) {
+      // 今年更早的日子显示成“8月26日 09:57”（Windows 微信 4.2.1.10 实测），没有年份。
+      if let d = (prefix.range(of: #"^(\d{1,4})[/年-](\d{1,2})(?:[/月-](\d{1,2})日?)?$"#, options: .regularExpression)
+        ?? prefix.range(of: #"^\d{1,2}月\d{1,2}日$"#, options: .regularExpression)).map({ String(prefix[$0]) }) {
         let n = d.split(whereSeparator: { "/年月日-".contains($0) }).compactMap { Int($0) }
         var c = calendar.dateComponents([.year], from: now)
         if n.count == 3 { c.year = n[0] < 100 ? 2000 + n[0] : n[0]; c.month = n[1]; c.day = n[2] }
