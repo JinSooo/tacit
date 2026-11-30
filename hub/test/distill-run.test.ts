@@ -482,12 +482,16 @@ test("假模型完整一轮经真实适配器写用量，润色和概述分别�
   globalThis.fetch = (async () => {
     const out = await fake.llm.complete(request);
     if (!out.ok) throw new Error("unexpected fake failure");
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(out.data) } }], usage: { prompt_tokens: 12, completion_tokens: 3 } });
+    const content = request.task === "thread_brief" ? "已核对合成展板。"
+      : request.task === "project_brief" ? "展板已完成合成试排。" : JSON.stringify(out.data);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }], usage: { prompt_tokens: 12, completion_tokens: 3 } });
   }) as unknown as typeof fetch;
   try {
     const llm: LLM = { complete<T>(req: LLMRequest) { request = req; return adapter.complete<T>(req); } };
     await round(llm, base + 4 * 60 * MIN);
   } finally { globalThis.fetch = originalFetch; }
+  expect(ctx.db.db.prepare("SELECT brief FROM threads WHERE brief=?").get("已核对合成展板。")).toEqual({ brief: "已核对合成展板。" });
+  expect(store.projects()[0]?.brief).toBe("展板已完成合成试排。");
   const rows = ctx.db.db.prepare("SELECT * FROM llm_usage ORDER BY rowid").all() as { task: string; tier: string; ok: number }[];
   expect(rows.every(r => r.ok === 1)).toBe(true);
   expect([...new Set(rows.map(r => r.task))].sort()).toEqual(["assign", "thread_digest", "thread_brief", "project", "project_brief", "classify", "conversation_summary", "day_polish", "day_brief", "dedupe"].sort());

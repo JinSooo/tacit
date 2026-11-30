@@ -27,7 +27,7 @@ export function stageRuntime(source: string, destination: string, options: { pre
   source = resolve(source); destination = resolve(destination);
   if (existsSync(destination)) throw new Error("运行目录必须是新的暂存目录");
   mkdirSync(destination, { recursive: true });
-  for (const part of ["hub/src", "packages/record", "schema", "plugins", "web/dist", "package.json", "bun.lock"]) {
+  for (const part of ["hub/src", "packages", "schema", "plugins", "web/dist", "package.json", "bun.lock"]) {
     cpSync(join(source, part), join(destination, part), { recursive: true, dereference: true,
       filter: p => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p) });
   }

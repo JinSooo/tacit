@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { browserLanguage, statusLanguage } from "../src/i18n.ts";
 import { StatusContent } from "../src/status-view.tsx";
 import type { HubStatus } from "../src/status.ts";
 
@@ -168,4 +169,14 @@ test("English status localizes labels, errors and singular or plural units", () 
     expect(html).toContain(text);
   }
   expect(html).not.toMatch(/schema_mismatch|[\p{Script=Han}]/u);
+});
+
+test("the status page uses the browser's first choice until Hub provides an explicit language", () => {
+  expect(browserLanguage(["ZH-Hant-TW", "en-GB"])).toBe("zh");
+  const fallback = browserLanguage(["fr-FR", "zh-CN"]);
+  expect(fallback).toBe("en");
+  expect(browserLanguage([])).toBe("en");
+  expect(statusLanguage(undefined, fallback)).toBe("en");
+  expect(statusLanguage("zh-Hant-TW", fallback)).toBe("en");
+  expect(statusLanguage("zh", fallback)).toBe("zh");
 });

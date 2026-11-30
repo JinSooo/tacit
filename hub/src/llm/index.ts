@@ -1,3 +1,4 @@
+import { type ModelConfig, type Tier } from "../../../packages/model-settings/index.ts";
 import { mkdir, chmod } from "node:fs/promises";
 import { resolve } from "node:path";
 import { spawn as nodeSpawn } from "node:child_process";
@@ -12,8 +13,8 @@ import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
 import { classifyModelError, ModelError } from "./error-category.ts";
 import type { RuntimeLog } from "../runtime-log.ts";
-import type { BackendContext, LLMRequest, LLMResult, ModelConfig, ReadKey, Spawn, Tier, UsageRow } from "./types.ts";
-export type { Tier, LLMRequest, LLMResult, UsageRow, ReadKey, Spawn, ModelConfig } from "./types.ts";
+import type { BackendContext, LLMRequest, LLMResult, ReadKey, Spawn, UsageRow } from "./types.ts";
+export type { LLMRequest, LLMResult, UsageRow, ReadKey, Spawn } from "./types.ts";
 
 /**
  * 不强制 schema 的 HTTP 服务（MiniMax 等）常见的小偏差，在校验前按 schema 修补（2026-11-18）：
@@ -78,12 +79,15 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
       };
       data = await call(ctx);
       // HTTP 接口（如经 Anthropic 兼容接口接入的 MiniMax）不强制 maxLength 等约束，偶尔超长就整次作废。
-      // 把不合格的位置（只有路径和规则，不含内容）告诉模型重试一次；两次的用量合计。CLI 后端自己强制 schema，不为 schema 重试。
+      // 把不合格的位置（只有路径和规则，不含内容）告诉模型重试一次；两次的用量合计。
+      // CLI 后端自己强制 schema，只有允许纯文本回退的任务也重试本地 schema 校验失败。
       // 通过 schema 但 recheck 报问题（如概述字数）时任何后端都重试一次；重试不合格、出错或时间不够时用第一次的。
       const valid = validate(data);
-      const problem = !valid
-        ? http ? `不符合 JSON schema：${[...new Set((validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message ?? "不符合"}`))].slice(0, 8).join("；")}` : null
-        : req.recheck?.(data) ?? null;
+      let problem = valid ? req.recheck?.(data) ?? null : null;
+      if (!valid && (http || req.plainTextField)) {
+        const errors = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message ?? "不符合"}`);
+        problem = `不符合 JSON schema：${[...new Set(errors)].slice(0, 8).join("；")}`;
+      }
       // 两次共用 timeoutMs，免得一次调用占住串行队列两倍时间。
       const remainingMs = timeoutMs - (performance.now() - start);
       if (problem && (!valid || remainingMs >= 15_000)) {

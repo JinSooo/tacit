@@ -1,13 +1,3 @@
-/** 只表示连接地址在本机，不表示模型没有转发到云端。 */
-export function isLoopback(baseURL: string | undefined): boolean {
-  if (!baseURL) return false;
-  try {
-    const url = new URL(baseURL), host = url.hostname;
-    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
-      && (host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host));
-  } catch { return false; }
-}
-
 export async function localModels(baseURL: string): Promise<string[]> {
   const response = await fetch(`${baseURL.replace(/\/+$/, "")}/models`, {
     signal: AbortSignal.timeout(5000), redirect: "error",

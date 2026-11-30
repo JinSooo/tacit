@@ -1,12 +1,11 @@
-import type { Lang } from "../../hub/src/i18n/language.ts";
-export type { Lang };
+import { languageFromLocale, parseLang, type Lang } from "../../packages/i18n/language.ts";
 
 export function browserLanguage(languages = globalThis.navigator?.languages ?? []): Lang {
-  return /^zh/i.test(languages[0] ?? "") ? "zh" : "en";
+  return languageFromLocale(languages[0]);
 }
 
 export function statusLanguage(language: unknown, fallback: Lang): Lang {
-  return language === "zh" || language === "en" ? language : fallback;
+  return parseLang(language) ?? fallback;
 }
 
 export function englishLocale(): string {

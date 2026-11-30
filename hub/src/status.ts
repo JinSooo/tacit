@@ -1,3 +1,4 @@
+import { TIERS } from "../../packages/model-settings/index.ts";
 import type { RelayService } from "./devices/relay.ts";
 import { deviceList } from "./devices/store.ts";
 import { BusyResponses } from "./db-busy.ts";
@@ -10,7 +11,8 @@ import { budgetCooldown, providerCooldown } from "./distill/cooldown.ts";
 import type { RequestStatus } from "./distill/requests.ts";
 import { hubModeOf, timezoneStatus, type HubMode } from "./hub-json.ts";
 import { inspectModelConfig } from "./llm/config.ts";
-import { modelUsageDayStart, modelUsageRows, usageTokens } from "./model-usage.ts";
+import { localDateString, localDayStartAt } from "./local-date.ts";
+import { modelUsageRows, usageTokens } from "./model-usage.ts";
 
 /**
  * 中枢状态页的数据：只给计数、时间和状态，不读记录的标题和正文。
@@ -128,10 +130,7 @@ function collectorSnapshot(sql: HubDB["db"], databaseFile: string, now: number):
   }
 }
 
-const tierOrder = ["minute", "hour", "day"];
-const tierRank = (tier: string) => { const i = tierOrder.indexOf(tier); return i < 0 ? tierOrder.length : i; };
-const pad = (n: number) => String(n).padStart(2, "0");
-const localDate = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const tierRank = (tier: string) => { const i = TIERS.findIndex(value => value === tier); return i < 0 ? TIERS.length : i; };
 
 /**
  * 按来源、设备的记录数和最近入库时间。整表扫描十几万条要几百毫秒，而记录只追加、删除必留墓碑，
@@ -202,8 +201,8 @@ export function hubStatus(hub: HubDB, options: {
 
   const { bySource, byDevice, tombstones } = recordGroups(hub);
 
-  const today = localDate(now);
-  const dayStart = modelUsageDayStart(now);
+  const today = localDateString(now);
+  const dayStart = localDayStartAt(now);
   const usage = modelUsageRows(hub, dayStart, now);
   const tiers = new Map<string, UsageTotals & { tier: string; modelSet: Set<string> }>();
   const tasks = new Map<string | null, UsageTotals & { task: string | null }>();
@@ -300,7 +299,7 @@ export function hubStatus(hub: HubDB, options: {
     },
     collector,
     llm_today: { date: today, total, by_tier: byTier, by_task: byTask, used_tokens: todayTokens, token_limit: dailyLimit },
-    agent_reads_today: (sql.prepare("SELECT at FROM agent_reads WHERE at>=?").all(localDate(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
+    agent_reads_today: (sql.prepare("SELECT at FROM agent_reads WHERE at>=?").all(localDateString(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
     audio: {
       transcription,
       transcription_disabled,

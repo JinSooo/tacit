@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
-import { cleanUserText } from "../filters.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
 import { withReadOnlySqlite } from "./sqlite.ts";
 import type { DatabaseSessionAdapter } from "./types.ts";

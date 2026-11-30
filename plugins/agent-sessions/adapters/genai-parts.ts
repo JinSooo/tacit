@@ -1,4 +1,4 @@
-import { cleanUserText } from "../filters.ts";
+import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { unknown, type Parsed } from "../session-events.ts";
 
 export function parseGenaiParts(

@@ -1,5 +1,5 @@
-import { cliText } from "./agent-cli/locale.ts";
-import type { Lang } from "./i18n/language.ts";
+import { cliText } from "../../packages/i18n/cli.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
 import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";

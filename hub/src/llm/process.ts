@@ -186,6 +186,33 @@ export function observeRequest(ctx: BackendContext, transport: "api" | "cli", pa
 export function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { throw new ModelError("invalid_json"); }
 }
+
+export function stripLeadingThinking(text: string): string {
+  return text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/, "");
+}
+
+export function parseModelOutput(text: string, plainTextField?: string): unknown {
+  if (!plainTextField) return parseJSON(text);
+
+  const unfenced = stripLeadingThinking(text).trim();
+  const fence = /^(`{3,}|~{3,})[ \t]*[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n\1$/.exec(unfenced);
+  const content = stripLeadingThinking(fence?.[2] ?? unfenced).trim();
+  let plain: string;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (typeof parsed !== "string") return parsed;
+    if (parsed === "") return { [plainTextField]: "" };
+    plain = parsed.trim();
+  } catch {
+    const quotes = /^(?:"([^"]*)"|'([^']*)'|“([^“”]*)”|‘([^‘’]*)’)$/.exec(content);
+    plain = (quotes?.slice(1).find(part => part !== undefined) ?? content).trim();
+  }
+  // 不把残缺的结构化结果或未闭合的包装当成简介。
+  // 以 [ 开头时，只有像被截断的 JSON 数组才拒绝；[1]、[2026-11-29]、[ ] 这类方括号标签后接正文的照常采用。
+  const truncatedArray = /^\[\s*(?:[{"[]|-?\d|true\b|false\b|null\b)/.test(plain) && !/^\[[^[\]{}"]*\]\s*\S/.test(plain);
+  if (!plain || plain.startsWith("{") || truncatedArray || /^(?:`{3}|~{3}|<\/?think>)/.test(plain)) throw new ModelError("invalid_json");
+  return { [plainTextField]: plain };
+}
 export function tokens(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }

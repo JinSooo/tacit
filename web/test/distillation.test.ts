@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { canCorrect, canDetach, createDistillationApi, groupFacts, pendingSummary, pendingTitle, recentPaused, relativeTime, type Api, type Fact } from "../src/distillation.ts";
+import { canCorrect, canDetach, createDistillationApi, groupFacts, pendingSummary, pendingTitle, recentPaused, relativeTime, type Fact } from "../src/distillation.ts";
+import type { Api } from "../src/api.ts";
 
 test("最近暂停只留 3 天内有活动的暂停线程，最近的在前；翻页到更早的就停", async () => {
   const now = Date.parse("2026-11-10T12:00:00+08:00");

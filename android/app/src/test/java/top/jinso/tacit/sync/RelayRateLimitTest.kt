@@ -1,8 +1,10 @@
 package top.jinso.tacit.sync
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.File
 import java.time.Instant
 
 class RelayRateLimitTest {
@@ -13,9 +15,63 @@ class RelayRateLimitTest {
     private var status = 200
     private var retryAfter: String? = null
     private val first = RelayConfig("https://relay.example", "space-1", "up", "down", "token")
-    private fun mailbox(config: RelayConfig = first) = RelayMailbox(config, rateLimit = rateLimit) { _, _, _, _, _, _ ->
+    private fun mailbox(config: RelayConfig = first, limit: RelayRateLimit = rateLimit) = RelayMailbox(config, rateLimit = limit) { _, _, _, _, _, _ ->
         calls++
         DeviceHttpReply(status, """{"messages":[]}""".toByteArray(), retryAfter)
+    }
+
+    @Test fun inFlight429StillPausesAfterSuccessResetsTheExpiredCooldown() {
+        val space = first.space
+        rateLimit.afterResponse(space, null, 429, null)
+        elapsed += 60_000
+
+        val firstRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val secondRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val thirdRequest = checkNotNull(rateLimit.beforeRequest(space))
+        val fourthRequest = checkNotNull(rateLimit.beforeRequest(space))
+        rateLimit.afterResponse(space, firstRequest, 200, null)
+        rateLimit.afterResponse(space, secondRequest, 429, null)
+
+        elapsed += 30_000
+        rateLimit.afterResponse(space, thirdRequest, 200, null)
+        rateLimit.afterResponse(space, fourthRequest, 429, "7200")
+        assertStatus(429) { rateLimit.beforeRequest(space) }
+        elapsed += 30_000
+        assertEquals(60_000L, checkNotNull(rateLimit.beforeRequest(space)).delay)
+    }
+
+    @Test fun rateLimitMatchesSharedFixtures() {
+        val fixtures = JSONArray(File("../../schema/fixtures/relay-backoff.json").readText())
+        for (caseIndex in 0 until fixtures.length()) {
+            val sample = fixtures.getJSONObject(caseIndex)
+            val name = sample.getString("name")
+            val now = Instant.parse(sample.getString("now")).toEpochMilli()
+            elapsed = 0
+            calls = 0
+            val limit = RelayRateLimit({ elapsed }, { now + elapsed })
+            val responses = sample.getJSONArray("responses")
+            val client = mailbox(limit = limit)
+
+            for (index in 0 until responses.length()) {
+                val response = responses.getJSONObject(index)
+                val pauseMillis = response.getLong("pauseSeconds") * 1_000
+                status = response.getInt("status")
+                retryAfter = if (response.isNull("retryAfter")) null else response.getString("retryAfter")
+                if (status == 200) client.scan {}
+                else assertStatus(status) { client.scan {} }
+                assertEquals("$name response $index", index + 1, calls)
+
+                if (pauseMillis > 0) {
+                    elapsed += pauseMillis - 1
+                    assertStatus(429) { client.scan {} }
+                    assertEquals("$name cooldown $index", index + 1, calls)
+                    elapsed++
+                }
+            }
+            status = 200
+            client.scan {}
+            assertEquals("$name final response", responses.length() + 1, calls)
+        }
     }
 
     @Test fun cooldownStopsForegroundPollsAndOtherClientsInTheSameSpace() {

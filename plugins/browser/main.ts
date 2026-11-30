@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { cliLanguage, cliText } from "../../hub/src/agent-cli/locale.ts";
-import type { Lang } from "../../hub/src/i18n/language.ts";
+import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

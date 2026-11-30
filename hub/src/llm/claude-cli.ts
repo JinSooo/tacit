@@ -1,5 +1,5 @@
 import { classifyModelError, ModelError } from "./error-category.ts";
-import { parseJSON, run, tokens } from "./process.ts";
+import { parseJSON, parseModelOutput, run, tokens } from "./process.ts";
 import type { BackendContext } from "./types.ts";
 
 export async function claudeCLI(ctx: BackendContext): Promise<unknown> {
@@ -16,7 +16,11 @@ export async function claudeCLI(ctx: BackendContext): Promise<unknown> {
     }
     throw new ModelError(classifyModelError(outer?.result, "cli_failed"));
   }
-  if (outer.structured_output === undefined) throw new ModelError("schema_mismatch");
+  if (outer.structured_output === undefined || outer.structured_output === null) {
+    if (!ctx.req.plainTextField || typeof outer.result !== "string") throw new ModelError("schema_mismatch");
+    ctx.metrics.outputChars = Array.from(outer.result).length;
+    return parseModelOutput(outer.result, ctx.req.plainTextField);
+  }
   ctx.metrics.outputChars = Array.from(JSON.stringify(outer.structured_output)).length;
   return outer.structured_output;
 }

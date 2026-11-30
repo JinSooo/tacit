@@ -1,4 +1,4 @@
-import type { Api } from "./distillation.ts";
+export type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 
 export function createApi(token: string, onUnauthorized: () => void, request: (path: string, init?: RequestInit) => Promise<Response> = fetch): Api {
   return async <T,>(path: string, init?: RequestInit): Promise<T> => {

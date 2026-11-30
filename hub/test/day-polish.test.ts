@@ -1,10 +1,12 @@
+import { summaryLength } from "../src/i18n/units.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
-import { DistillRequests, localDayStart } from "../src/distill/requests.ts";
+import { DistillRequests } from "../src/distill/requests.ts";
+import { localDayStart } from "../src/local-date.ts";
 import { dayStep, distillRound, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { readTimelineSettings, updateGeneral } from "../src/general-settings.ts";
-import { fitSummary, MAX_DAY_SUMMARY_CHARS, summaryLength, summaryProblem } from "../src/distill/prompts.ts";
+import { fitSummary, MAX_DAY_SUMMARY_CHARS, summaryProblem } from "../src/distill/prompts.ts";
 import type { LLMRequest } from "../src/llm/types.ts";
 import { fixture, setup } from "./helpers.ts";
 

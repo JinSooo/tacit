@@ -1,5 +1,6 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.core.optionalString
 import org.json.JSONObject
 
 internal const val TIMELINE_RECHECK = 5 * 60_000L

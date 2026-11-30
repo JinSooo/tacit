@@ -1,6 +1,6 @@
 import { AGENT_SESSION_NAMES, AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
-import { toLocalIso, ulid } from "./record-helpers.ts";
+import { toLocalIso, ulid } from "../../packages/record/identity.ts";
 export type HistoryRow = Omit<RecordV1, "body">;
 export type Detail = RecordV1 & { corrections: RecordV1[] };
 export function historyDeviceGroup(device: string): string {

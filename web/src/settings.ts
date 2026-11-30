@@ -1,33 +1,22 @@
+import { REASONING_EFFORTS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../packages/model-settings/index.ts";
 // 设置页的接口和校验，契约见 docs/contracts.md 第 3.1 节。
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 
-export type Tier = "minute" | "hour" | "day";
-export const tiers: Tier[] = ["minute", "hour", "day"];
-export type Provider = "claude-cli" | "codex-cli" | "anthropic" | "openai-compatible";
-export type KeyProvider = "anthropic" | "openai-compatible";
-export const keyProviders: KeyProvider[] = ["anthropic", "openai-compatible"];
-export type ReasoningEffort = "none" | "low" | "medium" | "high";
-export interface TierConfig { provider: Provider; model: string; base_url?: string; reasoning_effort?: ReasoningEffort }
 export const localPresets = [
   { id: "ollama", label: "本机 Ollama", url: "http://127.0.0.1:11434/v1" },
   { id: "lmstudio", label: "本机 LM Studio", url: "http://127.0.0.1:1234/v1" },
 ];
-export const reasoningOptions = [["", "跟随模型"], ["none", "关闭"], ["low", "低"], ["medium", "中"], ["high", "高"]] as const;
-export function isLocalURL(value: string | undefined): boolean {
-  try {
-    const u = new URL(value ?? ""), h = u.hostname;
-    return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password && (h === "localhost" || h === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(h));
-  } catch { return false; }
-}
+const effortLabels: Record<ReasoningEffort, string> = { none: "关闭", low: "低", medium: "中", high: "高" };
+export const reasoningOptions = [["", "跟随模型"], ...REASONING_EFFORTS.map(value => [value, effortLabels[value]])];
 export function providerChoice(c: { provider: Provider; base_url?: string }): string {
   return c.provider === "openai-compatible" ? localPresets.find(p => p.url === c.base_url)?.id ?? c.provider : c.provider;
 }
 export function needsKey(c: { provider: Provider; base_url?: string }, providers: ProviderInfo[]): boolean {
-  return !isLocalURL(c.base_url) && !!providers.find(p => p.id === c.provider)?.needs_key;
+  return !isLoopback(c.base_url) && !!providers.find(p => p.id === c.provider)?.needs_key;
 }
 export interface ProviderInfo { id: Provider; label: string; needs_key: boolean; base_url: boolean }
 export interface ModelSettingsData {
-  tiers: Record<Tier, TierConfig>;
+  tiers: Record<Tier, ModelConfig>;
   config_error: string | null;
   keys: Record<KeyProvider, boolean | null>;
   providers: ProviderInfo[];
@@ -63,12 +52,13 @@ export function integerIn(value: string | number, [min, max]: [number, number], 
 export const hubPort = (value: string | number) => integerIn(value, [1024, 65535], "端口");
 
 /** 表单值整理成接口要的 tiers：去掉首尾空白，账号登录类后端和空的 base_url 不发。 */
-export function tierPayload(form: Record<Tier, { provider: Provider; model: string; base_url: string; reasoning_effort?: ReasoningEffort | "" }>, providers: ProviderInfo[]): Record<Tier, TierConfig> {
-  const result = {} as Record<Tier, TierConfig>;
-  for (const tier of tiers) result[tier] = tierConfig(form[tier], providers);
+export interface TierFormEntry { provider: Provider; model: string; base_url: string; reasoning_effort?: ReasoningEffort | "" }
+export function tierPayload(form: Record<Tier, TierFormEntry>, providers: ProviderInfo[]): Record<Tier, ModelConfig> {
+  const result = {} as Record<Tier, ModelConfig>;
+  for (const tier of TIERS) result[tier] = tierConfig(form[tier], providers);
   return result;
 }
-export function tierConfig(item: { provider: Provider; model: string; base_url: string; reasoning_effort?: ReasoningEffort | "" }, providers: ProviderInfo[]): TierConfig {
+export function tierConfig(item: TierFormEntry, providers: ProviderInfo[]): ModelConfig {
   const allowsUrl = providers.find(p => p.id === item.provider)?.base_url ?? false;
   const base_url = item.base_url.trim();
   return { provider: item.provider, model: item.model.trim(), ...(allowsUrl && base_url ? { base_url } : {}), ...(item.provider === "openai-compatible" && item.reasoning_effort ? { reasoning_effort: item.reasoning_effort } : {}) };
@@ -81,8 +71,8 @@ export function createSettingsApi(api: Api) {
     setAgent: (id: AgentToolState["id"], connected: boolean) => api<{ tools: AgentToolState[]; note: string | null }>(`/v1/settings/agents/${id}`, json("PUT", { connected })),
     models: (signal?: AbortSignal) => api<ModelSettingsData>("/v1/settings/models", { signal }),
     localModels: (base_url: string, signal?: AbortSignal) => api<{ models: string[] }>("/v1/settings/models/local", { ...json("POST", { base_url }), signal }),
-    saveModels: (value: Record<Tier, TierConfig>) => api<ModelSettingsData>("/v1/settings/models", json("PUT", { tiers: value })),
-    test: (tier: Tier, config?: TierConfig) => api<TestResult>("/v1/settings/models/test", json("POST", config ? { tier, config } : { tier })),
+    saveModels: (value: Record<Tier, ModelConfig>) => api<ModelSettingsData>("/v1/settings/models", json("PUT", { tiers: value })),
+    test: (tier: Tier, config?: ModelConfig) => api<TestResult>("/v1/settings/models/test", json("POST", config ? { tier, config } : { tier })),
     setKey: (provider: KeyProvider, key: string) => api<{ provider: KeyProvider; set: boolean }>(`/v1/settings/keys/${provider}`, json("PUT", { key: key.trim() })),
     deleteKey: (provider: KeyProvider) => api<{ provider: KeyProvider; deleted: boolean }>(`/v1/settings/keys/${provider}`, { method: "DELETE" }),
     general: (signal?: AbortSignal) => api<GeneralData>("/v1/settings/general", { signal }),

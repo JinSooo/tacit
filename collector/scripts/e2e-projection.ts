@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { loadConfig } from "../../hub/src/config.ts";
 import { HubDB } from "../../hub/src/db.ts";
 import { DistillStore } from "../../hub/src/distill/store.ts";
-import { localDateString } from "../../hub/src/distill/requests.ts";
+import { localDateString } from "../../hub/src/local-date.ts";
 import { ulid } from "../../packages/record/index.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");

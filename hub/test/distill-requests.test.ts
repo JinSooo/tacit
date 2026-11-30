@@ -3,7 +3,8 @@ import { updateGeneral } from "../src/general-settings.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { DistillStore } from "../src/distill/store.ts";
-import { requestsSchema, DistillRequests, defaultBackfillRange, localDayStart } from "../src/distill/requests.ts";
+import { requestsSchema, DistillRequests, defaultBackfillRange } from "../src/distill/requests.ts";
+import { localDayStart } from "../src/local-date.ts";
 import { backfillRange, distillTick, sliceStep, tickSafely, type LLM, type LoopState } from "../src/distill/run.ts";
 import { HubDB } from "../src/db.ts";
 import { createHandler } from "../src/server.ts";
@@ -155,6 +156,21 @@ test("CLI distill --slice-only --backfill --from --to 按范围切片，参数�
   expect(run("--slice-only", "--backfill", "--from", "2026-13-01", "--to", "2026-11-06").status).toBe(1);
 });
 
+test("补整理午夜跳时的日期时，不切入次日凌晨的记录", () => {
+  const included = rec(Date.parse("2018-11-05T01:59:59Z"));
+  const excluded = rec(Date.parse("2018-11-05T02:00:00Z"));
+  expect(ctx.db.ingest([included, excluded]).accepted).toBe(2);
+  store.setState("enabled_ms", Date.parse("2018-11-06T02:00:00Z"));
+  store.setState("last_rowid", (ctx.db.db.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number }).n);
+  const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+  const env = { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey, TZ: "America/Sao_Paulo" };
+  const result = spawnSync(process.execPath, [cli, "distill", "--slice-only", "--backfill",
+    "--from", "2018-11-04", "--to", "2018-11-04"], { env, encoding: "utf8", timeout: 10000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).backfill).toEqual({ days: 1, frames: 1 });
+  expect(store.frames().flatMap(frame => frame.record_ids)).toEqual([included.id]);
+});
+
 // 2026-11-12：导入全部历史时 hub 连续写入，心跳写入等锁超过 5 秒抛 SQLITE_BUSY，常驻提炼进程整个退出。
 test("库被另一连接占着写锁时这一次跳过，锁放开后照常领取请求；其他错误照旧抛出", async () => {
   const now = day("2026-11-09", 12);
@@ -214,6 +230,8 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
   store.upsertDay({ date: "2026-11-06", brief: "无记录", needs_regen: 0 });
   const snapshot = () => ["records", "frames", "threads", "projects"].map(table => ctx.db.db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
   const before = snapshot(), outside = store.day("2026-11-01"), empty = store.day("2026-11-06");
+  ctx.db.db.exec(`CREATE TRIGGER synthetic_day_error BEFORE INSERT ON distill_state WHEN NEW.k='day_failed:2026-11-03'
+    BEGIN SELECT RAISE(ABORT, '合成异常'); END`);
   let calls = 0;
   const llm: LLM = { async complete(req) {
     expect(req.task).toBe("day");
@@ -223,7 +241,8 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
     return { ok: true, data: { highlight: null, items: [] } as any, ms: 1 };
   } };
   const { request } = requests.create({ kind: "regen_days", from: "2026-11-03", to: "2026-11-07" }, now);
-  await distillTick({ ...deps(now), llm }, { lastRound: now, enabledDefault: now }, now);
+  const logs: string[] = [];
+  await distillTick({ ...deps(now), llm, log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
   expect(calls).toBe(3);
   expect(requests.get(request.id)).toMatchObject({ status: "failed", progress: { done: 3, total: 3 }, error: "unknown" });
   expect(store.day("2026-11-03")!.needs_regen).toBe(1);
@@ -235,6 +254,31 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
   expect(snapshot()).toEqual(before);
   expect(store.getState("cursor_ms")).toBeNull();
   expect(store.getState("last_round_at")).toBeNull();
+  expect(logs.map(line => JSON.parse(line)).filter(line => line.request === request.id)).toEqual([
+    { request: request.id, error: "unknown", step: "day", name: "SqliteError", code: "SQLITE_CONSTRAINT_TRIGGER",
+      frame: expect.stringMatching(/^distill\/store\.ts:\d+$/) },
+    { request: request.id, regen_days: { days: 3, calls: 2, error: "unknown" } },
+  ]);
+  expect(logs.join("\n")).not.toContain("合成异常");
+});
+
+test("regen_days 保存当天进度失败时记为 day，而非 day_polish", async () => {
+  const date = "2026-11-09", now = day(date, 12);
+  updateGeneral(ctx.db, { timeline_overview: "nightly" });
+  ctx.db.ingest([fixture({ source: "codex.session", source_ref: "synthetic-polish", t_start: new Date(now - HOUR).toISOString(),
+    body: "[我] 确认虚构展板尺寸为两米。" })]);
+  const { request } = requests.create({ kind: "regen_days", from: date, to: date }, now);
+  ctx.db.db.exec(`CREATE TRIGGER synthetic_checkpoint_error BEFORE UPDATE OF progress_done ON distill_requests
+    WHEN NEW.progress_done = 1 BEGIN SELECT RAISE(ABORT, 'synthetic checkpoint error'); END`);
+  const tasks: (string | undefined)[] = [], logs: string[] = [];
+  const llm: LLM = { async complete(req) { tasks.push(req.task); return { ok: false, error: "合成失败", ms: 1 }; } };
+  await distillTick({ ...deps(now), llm, log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
+  expect(tasks).toEqual(["day_polish"]);
+  expect(requests.get(request.id)).toMatchObject({ status: "failed", progress: { done: 0, total: 1 } });
+  expect(logs.map(line => JSON.parse(line))).toEqual([
+    { request: request.id, error: "unknown", step: "day", name: "SqliteError", code: "SQLITE_CONSTRAINT_TRIGGER",
+      frame: expect.stringMatching(/^distill\/requests\.ts:\d+$/) },
+  ]);
 });
 
 test("v11 请求队列迁移保留状态、日期和进度", () => {
@@ -362,5 +406,10 @@ test("整理异常含虚构原文时，落盘错误和运行日志只记录类�
     BEGIN SELECT RAISE(ABORT, '${secret}'); END`);
   await distillTick({ ...deps(now), log: line => logs.push(line) }, { lastRound: now, enabledDefault: now }, now);
   expect(requests.get(request.id)).toMatchObject({ status: "failed", error: "unknown" });
-  expect(logs.map(line => JSON.parse(line))).toEqual([{ request: request.id, error: "unknown" }]);
+  const [line, ...rest] = logs.map(line => JSON.parse(line));
+  expect(rest).toEqual([]);
+  expect(line).toMatchObject({ request: request.id, error: "unknown", step: "slice" });
+  expect(Object.keys(line).every(key => ["request", "error", "step", "name", "code", "frame"].includes(key))).toBe(true);
+  expect(logs.join("\n")).not.toContain("合成内部正文");
+  expect(logs.join("\n")).not.toContain("sk-Synthetic");
 });

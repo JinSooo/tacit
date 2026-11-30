@@ -9,9 +9,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 COPY hub/src ./hub/src
-COPY packages/record ./packages/record
+COPY packages ./packages
 COPY schema/record.schema.json ./schema/record.schema.json
-COPY plugins/agent-sessions/filters.ts ./plugins/agent-sessions/filters.ts
 
 RUN mkdir -p /data && chown bun:bun /data && chmod 700 /data
 

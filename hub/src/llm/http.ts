@@ -1,9 +1,8 @@
-import { observeRequest, parseJSON, tokens } from "./process.ts";
+import { isLoopback } from "../../../packages/model-settings/index.ts";
+import { observeRequest, parseModelOutput, stripLeadingThinking, tokens } from "./process.ts";
 import { httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
 import type { BackendContext, ReadKey } from "./types.ts";
-import { isLoopback } from "./local.ts";
 import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
-export { isLoopback } from "./local.ts";
 
 // 思考型模型（如经 Anthropic 兼容接口接入的 MiniMax）的思考 token 也算在输出里，8192 对当天整理偏紧（2026-11-18）。
 const ANTHROPIC_MAX_TOKENS = 16384;
@@ -89,6 +88,12 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
       if (anthropic) {
         if (body.stop_reason === "max_tokens") throw new ModelError("schema_mismatch");
         const tool = body?.content?.find((part: any) => part.type === "tool_use" && part.name === "emit_result");
+        if (!tool && ctx.req.plainTextField && body.stop_reason === "end_turn") {
+          const parts: { type: string; text?: string }[] = body.content ?? [];
+          const text = parts.filter(part => part.type === "text" && typeof part.text === "string").map(part => part.text).join("\n");
+          ctx.metrics.outputChars = Array.from(text).length;
+          return parseModelOutput(text, ctx.req.plainTextField);
+        }
         if (!tool || body.stop_reason !== "tool_use") throw new ModelError("schema_mismatch");
         ctx.metrics.outputChars = Array.from(JSON.stringify(tool.input)).length;
         return tool.input;
@@ -97,7 +102,7 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
       if (choice?.finish_reason !== "stop" || choice.message?.refusal || typeof choice.message?.content !== "string") throw new ModelError("schema_mismatch");
       ctx.metrics.outputChars = Array.from(choice.message.content).length;
       // 部分思考型模型把思考过程用 <think> 包在正文开头。
-      return parseJSON(choice.message.content.replace(/^\s*<think>[\s\S]*?<\/think>\s*/, ""));
+      return parseModelOutput(stripLeadingThinking(choice.message.content), ctx.req.plainTextField);
     })()]);
   } catch (error) {
     const failure = controller.signal.aborted ? new ModelError("timeout") : error;

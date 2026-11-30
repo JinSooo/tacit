@@ -4,7 +4,7 @@ import { sliceFrames } from "../src/distill/frames.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { DistillRules } from "../src/distill/rules.ts";
 import { frameView, LIMITS } from "../src/distill/run.ts";
-import { cleanUserText } from "../../plugins/agent-sessions/filters.ts";
+import { cleanUserText } from "../../packages/record/session-text.ts";
 import { materialBody } from "../src/distill/material.ts";
 
 const start = Date.parse("2026-11-13T08:00:00Z");

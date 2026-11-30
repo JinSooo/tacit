@@ -1,0 +1,20 @@
+name: Architecture
+on: [pull_request, push]
+
+permissions:
+  contents: read
+
+jobs:
+  imports:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test scripts/architecture.test.ts packages/record/agent-tools.test.ts
+      - run: python3 android/scripts/generate-summary-contract.py --check
+      # RecordV1 agreement checks both TypeScript's inferred shape and Ajv's runtime schema.
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run tsc --noEmit
+      - run: bun test packages/record/record-contract.test.ts

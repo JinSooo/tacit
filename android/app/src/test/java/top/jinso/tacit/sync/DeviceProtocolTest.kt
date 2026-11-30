@@ -1,5 +1,8 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.audio.voiceprint
+import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.core.optionalString
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.crypto.AsymmetricCipherKeyPairGenerator
 import org.bouncycastle.crypto.KeyGenerationParameters
@@ -108,8 +111,8 @@ class DeviceProtocolTest {
         }) { changes ->
             events += "apply ${changes.size}"
             for (change in changes) when (change) {
-                is Change.Correction -> state[change.record.getString("id")] = change.record.getString("body")
-                is Change.Delete -> { assertEquals("修正", state.remove("changed")); state.remove(change.id) }
+                is RecordChange.Correction -> state[change.record.getString("id")] = change.record.getString("body")
+                is RecordChange.Delete -> { assertEquals("修正", state.remove("changed")); state.remove(change.id) }
             }
         }
         assertEquals(listOf("sync 0", "apply 0", "sync.ack 100", "sync 100", "apply 2", "sync.ack 102"), events)

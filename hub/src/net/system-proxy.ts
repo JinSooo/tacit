@@ -209,10 +209,13 @@ function matches(host: string, port: string, rule: string): boolean {
   return new RegExp("^" + wildcard + "$").test(host);
 }
 
-export function proxyFor(url: string | URL, source = process.env, system = readSystemProxy()): string | undefined {
+export type ProxyRoute = { kind: "direct"; proxy?: undefined } |
+  { kind: "env" | "login_shell" | "system"; proxy: string };
+
+export function proxyRouteFor(url: string | URL, source = process.env, system = readSystemProxy()): ProxyRoute {
   const target = new URL(url);
   const secure = target.protocol === "https:" || target.protocol === "wss:";
-  if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return;
+  if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return { kind: "direct" };
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
   const port = target.port || (secure ? "443" : "80");
   const ipv6 = isIP(host) === 6 ? ipNumber(host, 6) : 0n;
@@ -221,15 +224,25 @@ export function proxyFor(url: string | URL, source = process.env, system = readS
     : undefined;
   const windows = system.platform === "win32";
   const userLayers = [source, capturedCLIEnv(source, windows)];
-  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return;
+  if (system.bypassLocal && !host.includes(".") && !isIP(host)) return { kind: "direct" };
   if (bypassList(...userLayers.flatMap(layer => aliases.no.map(key => settingValue(layer, key, windows))),
     ...DIRECT, ...system.exceptions)
-    .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return;
+    .some(rule => matches(host, port, rule) || (mapped !== undefined && matches(mapped, port, rule)))) return { kind: "direct" };
 
-  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
   // The direct rules apply to both transports. Only Bun filters proxy URLs by protocol.
+  const kinds = ["env", "login_shell", "system"] as const;
+  const keys = [...aliases[secure ? "https" : "http"], ...aliases.all];
   const supports = (value: string) => /^https?:\/\//i.test(value) && URL.canParse(value);
-  return proxySetting([...userLayers, systemProxyEnv(system)], keys, windows, supports)?.[1];
+  const layers = [...userLayers, systemProxyEnv(system)];
+  for (const [index, layer] of layers.entries()) {
+    const setting = proxySetting([layer], keys, windows, supports);
+    if (setting) return { kind: kinds[index]!, proxy: setting[1] };
+  }
+  return { kind: "direct" };
+}
+
+export function proxyFor(url: string | URL, source = process.env, system = readSystemProxy()): string | undefined {
+  return proxyRouteFor(url, source, system).proxy;
 }
 
 export function proxiedFetch(input: string | URL | Request, init?: RequestInit,

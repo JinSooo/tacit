@@ -1,5 +1,5 @@
-import { cliLanguage, cliText } from "../../hub/src/agent-cli/locale.ts";
-import type { Lang } from "../../hub/src/i18n/language.ts";
+import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
+import type { Lang } from "../../packages/i18n/language.ts";
 import { repositoryPath, windowsPathContains } from "../../hub/src/repo-identity.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import fs from "node:fs";

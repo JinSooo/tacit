@@ -1,8 +1,9 @@
+import { type ModelConfig } from "../../packages/model-settings/index.ts";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLLM } from "../src/llm/index.ts";
-import type { LLMRequest, ModelConfig } from "../src/llm/types.ts";
+import type { LLMRequest } from "../src/llm/types.ts";
 import { RuntimeLog, appliedCall, backgroundLog, contentRevision, expireSnapshots } from "../src/runtime-log.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { HubDB } from "../src/db.ts";

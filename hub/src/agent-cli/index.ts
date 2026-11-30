@@ -1,4 +1,4 @@
-import { cliText } from "./locale.ts";
+import { cliText } from "../../../packages/i18n/cli.ts";
 import { AgentError } from "./client.ts";
 
 import type { AgentClientOptions } from "./identity.ts";

@@ -1,5 +1,5 @@
 // 历史记录按活动段显示（与 Mac 客户端一致，契约见 docs/contracts.md 4.5.1）。
-import type { Api } from "./distillation.ts";
+import type { Api } from "./api.ts";
 import { dayRange, durationText, sourceNames, type HistoryRow } from "./history.ts";
 
 export interface SegmentApp { app: string | null; name: string | null; source: string; records: number; seconds: number }

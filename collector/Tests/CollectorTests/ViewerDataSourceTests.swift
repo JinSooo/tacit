@@ -607,7 +607,7 @@ private func locateBun() -> String? {
       import { HubDB } from "\(repoRoot.path)/hub/src/db.ts";
       import { DistillStore } from "\(repoRoot.path)/hub/src/distill/store.ts";
       import { incrementalReview } from "\(repoRoot.path)/hub/src/distill/day-review.ts";
-      import { localDateString, localDayStart } from "\(repoRoot.path)/hub/src/distill/requests.ts";
+      import { localDateString, localDayStart, localDayStartAt } from "\(repoRoot.path)/hub/src/local-date.ts";
       import { nowSummary } from "\(repoRoot.path)/hub/src/now-status.ts";
       import { correctTimelineSegment } from "\(repoRoot.path)/hub/src/timeline.ts";
       import { toLocalIso } from "\(repoRoot.path)/packages/record/index.ts";
@@ -617,9 +617,10 @@ private func locateBun() -> String? {
       const store = new DistillStore(db);
 
       const now = Date.now();
-      const todayDate = localDateString(now);
-      const yesterdayMs = now - 24 * 3600_000;
-      const yesterdayDate = localDateString(yesterdayMs);
+      // A complete 90-minute fixture must fit on one calendar day, even just after midnight.
+      const latestStart = now - 90 * 60_000;
+      const todayDate = localDateString(latestStart);
+      const yesterdayDate = localDateString(localDayStartAt(latestStart, -1));
 
       const startOf = (dateStr: string, hour: number, minute: number) => {
         const [y, m, d] = dateStr.split("-").map(Number);
@@ -627,7 +628,7 @@ private func locateBun() -> String? {
       };
 
       // 确保记录时刻不超过当前时刻，便于 nowSummary 和今日展示。
-      const baseToday = Math.min(startOf(todayDate, 9, 0), now - 90 * 60_000);
+      const baseToday = Math.min(startOf(todayDate, 9, 0), latestStart);
       const y1Start = startOf(yesterdayDate, 10, 0);
       const y1End = y1Start + 35 * 60_000;
       const y2Start = y1Start + 5 * 60_000;
@@ -806,7 +807,7 @@ private func locateBun() -> String? {
       store.upsertDay({ date: yesterdayDate, brief: yesterdayDetail.summary, detail: yesterdayDetail, needs_regen: 0, updated_at: updatedAt });
 
       // 按中枢真实 incrementalReview 生成的候选边界构造今日已润色段，确保与真实提炼产物完全一致。
-      const plan = incrementalReview(db, localDayStart(todayDate)!, Date.now(), null);
+      const plan = incrementalReview(db, localDayStart(todayDate)!, Math.min(now, localDayStartAt(latestStart, 1) - 1), null);
       const findPlan = (recId: string) => {
         const hit = plan.pending.find(entry => entry.snapshot.record_ids.includes(recId));
         if (!hit) throw new Error("missing candidate for " + recId + " in " + JSON.stringify(plan.pending.map(p => p.snapshot)));
@@ -1111,7 +1112,7 @@ private func locateBun() -> String? {
     #expect(cacheNow?.brief != nil)
 
     // 5. 小组件快照（两边相等，且都不含私密内容）
-    let snapshotTime = Date()
+    let snapshotTime = today
     let httpWidget = WidgetSnapshot(diary: httpTodayDiary, now: snapshotTime)
     let cacheWidget = WidgetSnapshot(diary: cacheTodayDiary, now: snapshotTime)
     #expect(cacheWidget == httpWidget)
@@ -1179,12 +1180,13 @@ private func locateBun() -> String? {
       WidgetSnapshotPublisher(
         dataSource: adaptiveSource,
         file: widgetFile,
+        clock: { snapshotTime },
         reloadTimelines: {},
         stopStaleExtension: false
       )
     }
     await publisher.refreshNow()
-    let widgetBeforeDelete = try #require(WidgetSnapshot.readToday(from: widgetFile))
+    let widgetBeforeDelete = try #require(WidgetSnapshot.readToday(from: widgetFile, now: snapshotTime))
     #expect(widgetBeforeDelete.segments.contains { $0.title == "更新雾号排班界面" })
 
     // 在中枢删除 seg-t2 的记录（recT2、recT3），验证缓存段消失且小组件快照同步更新。
@@ -1202,7 +1204,7 @@ private func locateBun() -> String? {
 
     // 刷新小组件快照：seg-t2 从小组件快照中消失，仅剩 seg-t1。
     await publisher.refreshNow(invalidate: true)
-    let widgetAfterDelete = try #require(WidgetSnapshot.readToday(from: widgetFile))
+    let widgetAfterDelete = try #require(WidgetSnapshot.readToday(from: widgetFile, now: snapshotTime))
     #expect(widgetAfterDelete.segments.count == 1)
     #expect(widgetAfterDelete.segments.first?.title == "风速计边界测试")
     #expect(!widgetAfterDelete.segments.contains { $0.title == "更新雾号排班界面" })
@@ -1445,8 +1447,9 @@ private func locateBun() -> String? {
       switch req.op {
       case "projection.pull":
         let dayWithItem = #"{"date":"2026-11-10","detail":{"summary":"整理了航标清单","items":[{"id":"s1","title":"核对航标","description":"完成核对","t_start":"2026-11-10T10:00:00+08:00","t_end":"2026-11-10T10:30:00+08:00","active_seconds":1800,"sources":["manual.note"],"evidence":[],"record_ids":["01JAA000000000000000000010"]}]}}"#
-        let emptyDay = #"{"date":"2026-11-11","detail":{"summary":null,"items":[]}}"#
         let todayDraft = #"{"date":"2026-11-26","detail":null,"drafts":[{"id":"d1","title":"一场对话","excerpt":"刚记下一条","t_start":"2026-11-26T14:00:00+08:00","t_end":"2026-11-26T14:05:00+08:00","active_seconds":300,"sources":["mac.audio"],"apps":[],"record_ids":["01JAA000000000000000000026"]}]}"#
+        let emptyDay = todayDraft.replacingOccurrences(of: "2026-11-26", with: "2026-11-11")
+          .replacingOccurrences(of: #""detail":null"#, with: #""detail":{"summary":null,"items":[]}"#)
         let reply = """
           {"epoch":1,"reset":false,"cursor":3,"more":false,"server_time":"2026-11-26T07:00:00Z","changes":[
             {"seq":1,"rev":1,"op":"upsert","kind":"day","id":"2026-11-10","data":\(dayWithItem)},
@@ -1490,8 +1493,13 @@ private func locateBun() -> String? {
     let sync = ProjectionSync(client: client, cache: cache, eventStream: nil, clock: { now })
     let source = CachedViewerDataSource(sync: sync, includePrivate: true, calendar: cal, clock: { now })
 
-    // 拉取 90 天投影后，cachedActiveDays 同步即刻返回有内容或今日草稿的日期，排除空日。
+    // 拉取 90 天投影后，今天保留草稿，往日缓存里的过期草稿不进入日记和活跃日期。
     _ = try await sync.pullToLatest()
+    let oldDate = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 11)))
+    let pastDiary = try #require(await source.diary(oldDate))
+    #expect(pastDiary.drafts == nil)
+    #expect(pastDiary.detail?.timeline == [])
+    #expect(try await source.diary(now)?.drafts?.map(\.id) == ["d1"])
     #expect(source.cachedActiveDays(inMonth: "2026-11") == ["2026-11-10", "2026-11-26"])
 
     // 在线调用补齐仅有原始记录的 2026-11-02 与 90 天之外的历史月份，且标为 authoritative。

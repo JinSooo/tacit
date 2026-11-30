@@ -1,0 +1,64 @@
+"""Generate the Android summary contract from the JSON that the Hub imports."""
+
+import argparse
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = "hub/src/distill/prompts/conversation-summary.json"
+TARGET = ROOT / "android/app/src/main/java/top/jinso/tacit/summary/SummaryContract.generated.kt"
+COMMAND = "python3 android/scripts/generate-summary-contract.py"
+KOTLIN_ESCAPES = str.maketrans({
+    **{chr(i): rf"\u{i:04x}" for i in range(32)},
+    "\\": r"\\", '"': r'\"', "$": r"\$", "\n": r"\n", "\t": r"\t", "\r": r"\r",
+})
+
+
+def kotlin_string(value: str) -> str:
+    return f'"{value.translate(KOTLIN_ESCAPES)}"'
+
+
+def render(contract: dict) -> str:
+    rules = contract["rules"]
+    lines = [
+        f"// Generated from {SOURCE}. Regenerate with {COMMAND}.",
+        "package top.jinso.tacit.summary",
+        "",
+        "internal object SummaryRules {",
+        f'    const val GAP_MS = {rules["gapMs"]}L',
+        f'    const val MIN_CHARS = {rules["minSpeechUnits"]}',
+        f'    const val WINDOW_MS = {rules["windowMs"]}L',
+        f'    const val PER_ROUND = {rules["perRound"]}',
+        f'    const val TRANSCRIPT_CHARS = {rules["transcriptChars"]}',
+        "}",
+        "",
+        "internal object SummaryContract {",
+    ]
+    for lang in ("zh", "en"):
+        prompt = contract[lang]["systemLines"]
+        system = " +\n        ".join(
+            kotlin_string(line + ("\n" if i < len(prompt) - 1 else ""))
+            for i, line in enumerate(prompt)
+        )
+        schema = json.dumps(contract[lang]["schema"], ensure_ascii=False, separators=(",", ":"))
+        lines += [
+            f"    const val SYSTEM_{lang.upper()} =\n        {system}",
+            f"    const val SCHEMA_{lang.upper()} = {kotlin_string(schema)}",
+        ]
+    return "\n".join([*lines, "}", ""])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    source = render(json.loads((ROOT / SOURCE).read_text(encoding="utf-8"))).encode("utf-8")
+    if args.check:
+        if not TARGET.is_file() or TARGET.read_bytes() != source:
+            parser.exit(1, f"{TARGET.name} is out of date. Run {COMMAND}.\n")
+    else:
+        TARGET.write_bytes(source)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,3 +1,4 @@
+import { InputError } from "./input-error.ts";
 // 依赖包的 exports 漏了 types 条目；仅类型走文件路径，运行时仍按包名加载。
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
 import { createRequire } from "node:module";
@@ -26,7 +27,6 @@ import { initializeGeneralLanguage } from "./general-settings.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
 export interface IngestResult { accepted: number; duplicates: number; rejected: { index: number; errors: string[] }[] }
-export class InputError extends Error {}
 
 export function recordListCursor(time: number, id: string, tier?: number) {
   return Buffer.from(JSON.stringify(tier === undefined ? [time, id] : [tier, time, id])).toString("base64url");

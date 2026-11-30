@@ -52,13 +52,15 @@ export function redactString(input: string): { text: string; count: number } {
   // 明确的账号/密码标签不靠长密钥熵值判断；屏幕和聊天中常出现短密码或纯数字密码。
   text = text.replace(/((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:-]{1,128})/gi,
     (_whole, label: string) => label + replace("账号密码"));
-  text = text.replace(/((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*(?:[:：=]|为[:：]?|是[:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})\2/gi,
-    (whole, label: string, quote: string, value: string) => {
+  // 没有标点的“是/为”后，紧跟汉字的值通常是年份、金额或编码等叙述。
+  text = text.replace(/((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})(?=([㐀-鿿]?))\3/gi,
+    (whole, label: string, separator: string, quote: string, value: string, followingHan: string) => {
+      if (followingHan && (separator === "是" || separator === "为")) return whole;
       const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(r => r.test(value)).length;
       return classes >= 2 || /^\d+$/.test(value) ? label + quote + replace("密码") + quote : whole;
     });
   // 登录地址后直接粘贴“用户名 密码”，包括 OCR 把 https: 拆成多行的情况；连续网址是访问列表。
-  text = text.replace(/(https?\\?[ \t\r\n]*:[ \t\r\n]*\/\/[^\s]+[ \t\r\n]+)((?!https?:\/\/)[^\s]{1,64})([ \t\r\n]+)((?!https?:\/\/)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})/gi,
+  text = text.replace(/(https?\\?[ \t\r\n]*:[ \t\r\n]*\/\/[^\s]+[ \t\r\n]+)((?!https?:\/\/)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?:\/\/)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})/gi,
     (whole, url: string, user: string, space: string, value: string) => {
       const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(r => r.test(value)).length;
       return classes >= 3 ? url + user + space + replace("密码") : whole;

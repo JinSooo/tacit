@@ -96,6 +96,34 @@ final class WidgetSnapshotTests: XCTestCase {
     XCTAssertFalse(String(decoding: try JSONEncoder().encode(withReview), as: UTF8.self).contains("public-1"))
   }
 
+  func testSnapshotPrefersReviewedSegmentAndKeepsItsOwnDayBoundsAndSort() throws {
+    let now = try XCTUnwrap(ViewerTime.parse("2026-01-15T23:55:00+09:00"))
+    let midnight = try XCTUnwrap(calendar.dateInterval(of: .day, for: now)?.end)
+    let data = Data("""
+      {"date":"2026-01-15","detail":{"items":[{
+        "id":"a","title":"固定温室门","description":"加了一根横闩。",
+        "t_start":"2026-01-15T23:50:00+09:00","t_end":"2026-01-16T00:10:00+09:00",
+        "active_seconds":1200,"sources":["manual.note"],"evidence":[],"record_ids":["fixture-reviewed"]
+      }]},"drafts":[
+        {"id":"a","title":"温室群","excerpt":"我去关门。",
+         "t_start":"2026-01-15T23:50:00+09:00","t_end":"2026-01-15T23:52:00+09:00",
+         "active_seconds":120,"sources":["mac.wechat"],"apps":[],"record_ids":["fixture-reviewed"]},
+        {"id":"b","title":"收好工具","excerpt":"把工具放回架子。",
+         "t_start":"2026-01-15T14:50:00Z","t_end":"2026-01-15T14:52:00Z",
+         "active_seconds":120,"sources":["mac.wechat"],"apps":[],"record_ids":["fixture-tools"]},
+        {"id":"older","title":"昨天的草稿","excerpt":"找到一包种子。",
+         "t_start":"2026-01-14T23:59:00+09:00","t_end":"2026-01-15T00:01:00+09:00",
+         "active_seconds":120,"sources":["mac.wechat"],"apps":[],"record_ids":["fixture-older"]}
+      ]}
+      """.utf8)
+    let diary = try HubJSON.decoder().decode(DayDiary.self, from: data)
+    let snapshot = WidgetSnapshot(diary: diary, now: now, calendar: calendar)
+
+    XCTAssertEqual(snapshot.segments.map(\.title), ["收好工具", "固定温室门"])
+    XCTAssertEqual(snapshot.segments.last?.end, midnight)
+    XCTAssertTrue(WidgetSnapshot(diary: diary, now: midnight, calendar: calendar).segments.isEmpty)
+  }
+
   func testYesterdayFileIsUnreadableAsTodayAndURLRejectsInvalidDates() throws {
     let morning = try XCTUnwrap(ViewerTime.parse("2026-01-15T00:00:00+09:00"))
     let snapshot = WidgetSnapshot(day: "2026-01-15", summary: "温室改用分区浇水。")

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chapterSpans, dayRange, durationText, laneOf, lanes, recordTitle, sourceNames, timeRange, type HistoryRow } from "./history.ts";
 
-type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
+import type { Api } from "./api.ts";
 interface Diary { brief?: string; detail?: { summary?: string; timeline?: { start: string; end: string; text: string }[] } }
 const message = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
 const diaryKey = "record-anything-diary-expanded";

@@ -1,4 +1,4 @@
-import { framing } from "../../hub/src/agent-cli/context-language.ts";
+import { framing } from "./context-framing.ts";
 
 /** 只匹配消息开头的协议标记，避免误删用户在正文中讨论这些标记的文字。 */
 export const injectionRules = [
@@ -23,16 +23,8 @@ export const injectedBlockRules = [
   { name: "browser", tag: "external_codex_apps_open_page|external_browser_tabs|in-app-browser-context|external_codex_apps_selected_page_part_\\d+_of_\\d+", reason: "浏览器自动附带的页面上下文不是用户输入。" },
 ];
 
-export const eventExclusionRules = [
-  { name: "event-type", reason: "仅接受 Claude user/assistant 和 Codex response_item.message，忽略工具、统计及 event_msg 的重复副本。" },
-  { name: "role", reason: "system/developer/tool 角色不是双方可见的对话。" },
-  { name: "block-type", reason: "仅接受 text/input_text/output_text；图片、tool_result、tool_use、thinking、reasoning 全部忽略。" },
-  { name: "claude-meta", reason: "isMeta、isCompactSummary、系统来源、hook、任务通知和 sidechain 表示自动上下文或子 Agent 对话。" },
-  { name: "codex-recipient", reason: "发给工具的 assistant 消息与 analysis 通道不是可见回复。" },
-];
-
 /** 不整条丢弃的协议包装：保留其中或其后的真实用户文字。 */
-export const textTransformRules = {
+const textTransformRules = {
   image: { pattern: /^(?:\[Image:[^\]\n]*\]|<image\b[^>]*>)\s*/g, reason: "图片占位只有附件名字和路径，不属于文字对话。" },
   reply: { pattern: /^<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>$/, reason: "澄清回答包装中只有 answer 是用户输入，问题和内部标识丢弃。" },
 };
