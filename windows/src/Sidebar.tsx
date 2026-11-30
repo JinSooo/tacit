@@ -81,12 +81,14 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
     ><Folder size={16} aria-hidden /><span>{project.name}</span></button>;
   };
 
-  return <aside className={collapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
-    <div className="sidebar-head">
+  return <>
+    <header className="window-toolbar">
       <button className="icon-button" aria-label={t.sidebar} aria-expanded={!collapsed} title={t.sidebar} onClick={toggle}>
         <SidebarSimpleIcon size={18} aria-hidden />
       </button>
-    </div>
+      {route.page === "settings" && <h1>{t.settings}</h1>}
+    </header>
+    <aside className={collapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
     {!collapsed && <>
       <nav className="navigation" aria-label={t.navigation}>
         <button className="nav-row" aria-current={route.page === "timeline" ? "page" : undefined} onClick={() => go({ page: "timeline" })}>
@@ -141,5 +143,6 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
     {menu && !collapsed && <div className="context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
       <button ref={menuRef} className="nav-row attention" onClick={() => { setMenu(undefined); remove(menu.project); }}>{t.removeProject}</button>
     </div>}
-  </aside>;
+  </aside>
+  </>;
 }
