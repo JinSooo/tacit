@@ -1,4 +1,5 @@
 import type { StatusSnapshot } from "./backendTypes";
+import { enabledSourceCount } from "./captureSources";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { Actions, Row, Section } from "./SettingsControls";
@@ -10,9 +11,7 @@ export function SettingsPrivacy({ lang, snapshot, setPause }: {
 }) {
   const t = settingsWords(lang);
   const capture = words(lang);
-  const enabled = snapshot?.settings;
-  // OCR depends on screen capture and cannot record on its own.
-  const recording = enabled && (enabled.agentSessions || enabled.browser || enabled.screen || enabled.audio || enabled.wechat);
+  const recording = enabledSourceCount(snapshot?.settings) > 0;
   const until = snapshot?.pausedUntil && new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en",
     { hour: "numeric", minute: "2-digit" }).format(new Date(snapshot.pausedUntil));
   return <Actions lang={lang}>{(run, busy) => <>
