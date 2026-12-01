@@ -118,7 +118,7 @@ struct TimelineSearchPage: View {
               }
               ForEach(records[date] ?? []) { record in
                 RecordRow(record: record, run: nil, selected: false, expanded: false,
-                          search: true, snippet: SearchSnippet.make(record.body ?? "", query: result.query, radius: 58)) {
+                          search: true, snippet: SearchSnippet.forSearchResult(record.body ?? "", query: result.query)) {
                   resultAction?.cancel()
                   resultAction = Task { await showRecord(record) }
                 }

@@ -271,6 +271,61 @@ public struct SearchSnippet: Equatable, Sendable {
                          match: String(text[r]),
                          after: text[r.upperBound..<hi] + (hi < text.endIndex ? "…" : ""))
   }
+
+  public struct Fragment: Equatable, Sendable {
+    public let text: String
+    public let isMatch: Bool
+  }
+
+  /// 搜索结果优先围绕整段查询，找不到时围绕正文里最早出现的查询词。
+  public static func forSearchResult(_ body: String, query: String) -> [Fragment]? {
+    let words = query.split(whereSeparator: \.isWhitespace)
+    guard !words.isEmpty else { return nil }
+    let text = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let terms = Set(words.map(String.init))
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    let firstHit = text.range(of: words.joined(separator: " "), options: options)
+      ?? terms.lazy.compactMap { text.range(of: $0, options: options) }.min { a, b in
+        a.lowerBound == b.lowerBound ? a.upperBound > b.upperBound : a.lowerBound < b.lowerBound
+      }
+    guard let firstHit else { return nil }
+    let anchor = text.rangeOfComposedCharacterSequences(for: firstHit)
+
+    // 摘录最多显示两行，留短前文让命中靠近行首。
+    let lower = text.index(anchor.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
+    let upper = text.index(anchor.upperBound, offsetBy: 112, limitedBy: text.endIndex) ?? text.endIndex
+    var matches = [anchor]
+    for term in terms {
+      var start = lower
+      while start < upper, let hit = text.range(of: term, options: options, range: start..<upper) {
+        let characters = text.rangeOfComposedCharacterSequences(for: hit)
+        matches.append(characters)
+        start = characters.upperBound
+      }
+    }
+
+    var highlights: [Range<String.Index>] = []
+    for match in matches.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+      if let previous = highlights.last, previous.upperBound >= match.lowerBound {
+        highlights[highlights.count - 1] = previous.lowerBound..<max(previous.upperBound, match.upperBound)
+      } else {
+        highlights.append(match)
+      }
+    }
+
+    var fragments: [Fragment] = []
+    var cursor = lower
+    for hit in highlights {
+      let prefix = cursor == lower && lower > text.startIndex ? "…" : ""
+      let context = prefix + text[cursor..<hit.lowerBound]
+      if !context.isEmpty { fragments.append(Fragment(text: context, isMatch: false)) }
+      fragments.append(Fragment(text: String(text[hit]), isMatch: true))
+      cursor = hit.upperBound
+    }
+    let tail = String(text[cursor..<upper]) + (upper < text.endIndex ? "…" : "")
+    if !tail.isEmpty { fragments.append(Fragment(text: tail, isMatch: false)) }
+    return fragments
+  }
 }
 
 /// History 列表里的一块：一段活动和它当前可见的记录（新的在前）。
