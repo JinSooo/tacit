@@ -77,7 +77,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const header = <div className="timeline-header">
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
-      openSettings={() => go({ page: "settings" })} onProjectChange={onProjectChange} />
+      openSettings={panel => go({ page: "settings", panel })} onProjectChange={onProjectChange} />
     {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&
