@@ -114,6 +114,7 @@ enum Route: Hashable {
   @ObservationIgnored var catchUpRequestedAt: Date?
   @ObservationIgnored private var sharedRequest = 0
   @ObservationIgnored private var bindingRevision = 0
+  private(set) var cacheGeneration = 0
   /// 进入详细时间线后要定位的原始记录。
   var historyFocus: String?
   /// 记录被删除、补写或修正后递增，各页据此重新读取。
@@ -182,6 +183,16 @@ enum Route: Hashable {
     suppressRevisionCallback = true
     revision += 1
     suppressRevisionCallback = false
+  }
+
+  func clearViewerCacheState() {
+    sharedRequest += 1
+    bindingRevision += 1
+    projects = []
+    projectToRemove = nil
+    path = []
+    activeDaysCache.clear()
+    cacheGeneration += 1
   }
 
   func refreshShared() async {

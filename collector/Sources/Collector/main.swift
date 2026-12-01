@@ -287,6 +287,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     widgetPublisher?.refresh()
   }
 
+  @MainActor func clearLocalViewerCache() async throws -> Int64 {
+    try switchWriteGate.begin()
+    defer { switchWriteGate.end() }
+    widgetPublisher?.beginCacheCleanup()
+    defer { widgetPublisher?.endCacheCleanup() }
+    return try await viewerDataSource.clearLocalCache { @MainActor [weak self] in
+      guard let self, !self.terminating else { return }
+      self.loadedPanel?.clearCachedReads()
+      self.viewer.store.clearViewerCacheState()
+    }
+  }
+
   private var widgetPublisher: WidgetSnapshotPublisher?
   private var readyForTimelineURL = false
   private var pendingTimelineDay: Date?

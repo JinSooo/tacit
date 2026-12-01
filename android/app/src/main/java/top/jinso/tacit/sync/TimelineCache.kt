@@ -20,6 +20,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import top.jinso.tacit.data.ReclaimedSpace
+import top.jinso.tacit.data.atomicCopyPaths
+import top.jinso.tacit.data.reclaimFiles
+import top.jinso.tacit.data.storedBytes
 
 internal data class TimelineItem(
     val id: String, val start: Instant, val title: String, val description: String,
@@ -96,7 +100,11 @@ internal interface TimelineDisk {
     fun read(owner: String): JSONObject?
     fun write(owner: String, state: JSONObject)
     fun clear()
+    fun storedBytes(): Long
+    fun discard(): ReclaimedSpace
 }
+
+internal data class TimelineCacheUsage(val bytes: Long, val canClear: Boolean)
 
 /** One atomic encrypted snapshot commits the day edits and cursor together before the hub is acknowledged. */
 internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
@@ -126,6 +134,10 @@ internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
     }
 
     override fun clear() { file.delete() }
+
+    override fun storedBytes(): Long = atomicCopyPaths(file.baseFile).sumOf { it.storedBytes() }
+
+    override fun discard(): ReclaimedSpace = reclaimFiles(atomicCopyPaths(file.baseFile))
 
     private fun key(create: Boolean): SecretKey {
         val alias = "tacit.timeline.v1"
@@ -184,13 +196,26 @@ internal class TimelineCache(
     }
 
     @Synchronized fun clear() {
+        clearMemory()
+        disk.clear()
+    }
+
+    @Synchronized fun usage(): TimelineCacheUsage {
+        val bytes = disk.storedBytes()
+        return TimelineCacheUsage(bytes, bytes > 0 || cursor != ProjectionCursor() || days.isNotEmpty())
+    }
+
+    @Synchronized fun discard(): ReclaimedSpace = disk.discard().also {
+        if (!it.incomplete) clearMemory()
+    }
+
+    private fun clearMemory() {
         val invalidated = days.isNotEmpty() || cursor != ProjectionCursor()
         days = emptyMap()
         lastSync = 0L
         refreshFailedAt = null
         cursor = ProjectionCursor()
         publish(invalidated)
-        disk.clear()
     }
 
     @Synchronized fun reset(epoch: Long) {

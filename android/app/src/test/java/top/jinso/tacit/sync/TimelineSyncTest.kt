@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.ReclaimedSpace
 import java.time.LocalDate
 import java.time.Instant
 import java.time.ZoneId
@@ -270,5 +271,7 @@ class TimelineSyncTest {
             this.state = JSONObject(state.toString())
         }
         override fun clear() { state = null }
+        override fun storedBytes() = state?.toString()?.toByteArray()?.size?.toLong() ?: 0L
+        override fun discard() = ReclaimedSpace(storedBytes()).also { clear() }
     }
 }

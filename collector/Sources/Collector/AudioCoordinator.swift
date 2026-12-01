@@ -51,6 +51,8 @@ final class AudioCoordinator: @unchecked Sendable {
   private var voiceHash: String?
   private var voiceChanged = false
   private var samplesRequested = false
+  private var pendingSampleRefs: Set<String>?
+  private var inspectionStore: (route: HubBinding.Route, storage: AudioStore)?
   private var workerFailureAt = Date.distantPast
   private var retentionDays: Int?
   private var meetingHistory = MeetingMicrophoneHistory()
@@ -188,6 +190,8 @@ final class AudioCoordinator: @unchecked Sendable {
     voiceHash = nil
     voiceChanged = false
     samplesRequested = false
+    pendingSampleRefs = nil
+    inspectionStore = nil
     let previousRetention = retentionDays
     retentionDays = nil
     closedScan.invalidate()
@@ -515,7 +519,10 @@ final class AudioCoordinator: @unchecked Sendable {
     guard !shuttingDown, !syncing, let route = audioRoute, (try? config.hubRoute()) == route else { return }
     do { try writeGate?.begin() } catch { return }
     syncing = true; lastSync = Date()
-    let reply = syncReplyHandler(on: route)
+    requestAudioSync(on: route, reply: syncReplyHandler(on: route))
+  }
+
+  private func requestAudioSync(on route: HubBinding.Route, reply: @escaping (Data?, String?) -> Void) {
     if let deviceSession {
       Task { [weak self] in
         do {
@@ -576,6 +583,7 @@ final class AudioCoordinator: @unchecked Sendable {
           let hash = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
           if hash != self.voiceHash { self.voiceChanged = true; self.voiceHash = hash }
         } else { self.voiceHash = nil }
+        self.pendingSampleRefs = Self.sampleRefs(in: reply)
         self.samplesRequested = !((reply["sample_requests"] as? [Any]) ?? []).isEmpty
         self.persistState()
         // worker 持有 closed 对话期间不删除，待它退出后再执行并 ack。
@@ -690,6 +698,153 @@ final class AudioCoordinator: @unchecked Sendable {
     if revision == inventoryRevision { inventory = all; closedScan.invalidate(); pendingScan.invalidate() }
     else { lastMaintenance = .distantPast }
   }
+
+  struct SavedAudio: Sendable {
+    fileprivate let route: HubBinding.Route
+    fileprivate let preview: AudioStore.SavedAudioPreview?
+    var bytes: Int64 { preview?.bytes ?? 0 }
+    var needsCheck: Bool { preview?.unverified.isEmpty == false || preview?.awaitingSampleCheck == true }
+  }
+
+  /// A nil result means an existing store needs an explicit user action before accessing the key.
+  func reclaimableAudio(checkingHistoryWith api: HubAPI? = nil) async throws -> SavedAudio? {
+    let initial = try await inspectAudio(allowKeyAccess: api != nil)
+    guard let api, let initial, let preview = initial.preview else { return initial }
+    let history = try await verifyTranscripts(preview.unverified, on: initial.route, api: api)
+    let samples = await fetchPendingSamples(on: initial.route)
+    return try await inspectAudio(on: initial.route, history: history, samples: samples)
+  }
+
+  private func inspectAudio(allowKeyAccess: Bool = false, on expected: HubBinding.Route? = nil,
+                            history: [String: String] = [:], samples: Set<String>? = nil) async throws -> SavedAudio? {
+    try await withCheckedThrowingContinuation { continuation in
+      queue.async { [self] in
+        do {
+          let route = try config.hubRoute()
+          if let expected, expected != route { throw HubBinding.Failure.changed }
+          let directory = audioDirectory(for: route)
+          let activeStore = cleanupStore(on: route)
+          if activeStore == nil {
+            guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("audio").path) else {
+              continuation.resume(returning: SavedAudio(route: route, preview: nil))
+              return
+            }
+            guard allowKeyAccess else { continuation.resume(returning: nil); return }
+          }
+          if expected != nil { pendingSampleRefs = samples }
+          let requests = pendingSampleRefs
+          let started = performMaintenance(operation: {
+            let storage = try activeStore ?? AudioStore.openExisting(dataDirectory: directory)
+            return (storage, try storage?.previewSavedAudio(pendingSamples: requests, legacyRecords: history))
+          }, completion: { result in
+            do {
+              let (storage, preview) = try result.get()
+              guard try self.config.hubRoute() == route else { throw HubBinding.Failure.changed }
+              if let storage, self.audioRoute != route { self.inspectionStore = (route, storage) }
+              continuation.resume(returning: SavedAudio(route: route, preview: preview))
+            } catch { continuation.resume(throwing: error) }
+          })
+          if !started { continuation.resume(throwing: AudioError.busy) }
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+  }
+
+  func clearSavedAudio(_ saved: SavedAudio, api: HubAPI) async throws -> Int64 {
+    guard let preview = saved.preview, preview.bytes > 0 else { return 0 }
+    guard try config.hubRoute() == saved.route else { throw HubBinding.Failure.changed }
+    let legacyIDs = preview.legacyIDs
+    let history = try await verifyTranscripts(preview.unverified.filter { legacyIDs.contains($0.id) },
+                                              on: saved.route, api: api)
+    // Refresh outstanding sample requests before deleting any conversation tied to a
+    // hub speaker. If the hub is unavailable the store keeps those conversations.
+    let refreshed = preview.needsSampleCheck ? await fetchPendingSamples(on: saved.route) : nil
+    return try await withCheckedThrowingContinuation { continuation in
+      queue.async { [self] in
+        do {
+          guard try config.hubRoute() == saved.route, let storage = cleanupStore(on: saved.route) else {
+            throw HubBinding.Failure.changed
+          }
+          guard !shuttingDown, worker == nil else { throw AudioError.busy }
+          if preview.needsSampleCheck { pendingSampleRefs = refreshed }
+          let started = performMaintenance(operation: {
+            try storage.removeSavedAudio(preview, pendingSamples: refreshed, legacyRecords: history)
+          }, completion: { result in
+            continuation.resume(with: result)
+          })
+          if !started { continuation.resume(throwing: AudioError.busy) }
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+  }
+
+  private func cleanupStore(on route: HubBinding.Route) -> AudioStore? {
+    if audioRoute == route { return store }
+    if let inspectionStore, inspectionStore.route == route { return inspectionStore.storage }
+    return nil
+  }
+
+  private static func sampleRefs(in reply: [String: Any]) -> Set<String>? {
+    guard let requests = reply["sample_requests"] as? [[String: Any]] else { return nil }
+    let refs = requests.compactMap { $0["conversation_ref"] as? String }.filter(AudioPolicy.validID)
+    return refs.count == requests.count ? Set(refs) : nil
+  }
+
+  private func fetchPendingSamples(on route: HubBinding.Route) async -> Set<String>? {
+    await withCheckedContinuation { continuation in
+      requestAudioSync(on: route) { data, _ in
+        let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        continuation.resume(returning: body.flatMap(Self.sampleRefs))
+      }
+    }
+  }
+
+  private func verifyTranscripts(_ candidates: [AudioMetadata], on route: HubBinding.Route,
+                                 api: HubAPI) async throws -> [String: String] {
+    guard !candidates.isEmpty else { return [:] }
+    let devices: Set<String>
+    if let remote = route.remote {
+      devices = [try RemoteDeviceLink.read(from: config.dataDir, identity: remote).device_id]
+    } else {
+      let paired = try LocalDeviceLink.Files(directory: config.dataDir).collector()?.device_id
+      devices = Set([config.device, paired].compactMap { $0 })
+    }
+    let starts = candidates.compactMap { meta in
+      AudioPolicy.date(meta.t_start).map { (instant: $0, text: meta.t_start) }
+    }
+    guard let from = starts.min(by: { $0.instant < $1.instant }),
+          let to = starts.max(by: { $0.instant < $1.instant }) else { return [:] }
+    let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var verified: [String: String] = [:]
+    for device in devices.sorted() {
+      if verified.count == byID.count { break }
+      var seenCursors = Set<String>()
+      var cursor: String?
+      let query = HubAPI.RecordQuery(source: "mac.audio", device: device, from: from.text,
+                                     to: to.text, limit: 100, body: true)
+      while true {
+        try Task.checkCancellation()
+        guard try config.hubRoute() == route else { throw HubBinding.Failure.changed }
+        let page = try await api.records(query, cursor: cursor, useDevice: route.remote != nil)
+        guard try config.hubRoute() == route else { throw HubBinding.Failure.changed }
+        for record in page.records {
+          guard record.device == device, let ref = record.sourceRef, let meta = byID[ref],
+                Self.matchesTranscript(record, to: meta) else { continue }
+          verified[ref] = record.id
+        }
+        guard verified.count < byID.count, let next = page.nextCursor, seenCursors.insert(next).inserted else { break }
+        cursor = next
+      }
+    }
+    return verified
+  }
+
+  private static func matchesTranscript(_ record: HistoryRecord, to meta: AudioMetadata) -> Bool {
+    record.source == "mac.audio" && record.sourceRef == meta.id && AudioPolicy.validID(record.id) &&
+      record.start == AudioPolicy.date(meta.t_start) && record.end == AudioPolicy.date(meta.t_end) &&
+      record.body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+  }
+
   private func performMaintenance<T>(operation: @escaping () throws -> T,
                                      completion: @escaping (Result<T, Error>) -> Void) -> Bool {
     do { try writeGate?.begin() } catch { return false }

@@ -1,5 +1,13 @@
 export type Lang = "zh" | "en";
 
+export function formatBytes(bytes: number, lang: Lang) {
+  const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
+  const index = Math.min(Math.floor(Math.log10(Math.max(bytes, 1)) / 3), units.length - 1);
+  return new Intl.NumberFormat(lang === "zh" ? "zh-CN" : "en", {
+    style: "unit", unit: units[index], maximumFractionDigits: 1,
+  }).format(bytes / 1_000 ** index);
+}
+
 export function detectLang(hint?: string): Lang {
   const value = (hint || navigator.language || "en").toLowerCase();
   return value.startsWith("zh") ? "zh" : "en";

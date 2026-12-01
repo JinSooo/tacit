@@ -11,6 +11,19 @@ public extension L10n {
     public static var backendAndConnection: String { L10n.text(zh: "后台与连接", en: "Background service and connection") }
     public static var privacy: String { L10n.text(zh: "隐私", en: "Privacy") }
     public static var maintenance: String { L10n.text(zh: "维护", en: "Maintenance") }
+    public static var spaceCleanup: String { L10n.text(zh: "清理空间", en: "Free up space") }
+    public static var viewerCache: String { L10n.text(zh: "时间线与项目缓存", en: "Timeline and project cache") }
+    public static var viewerCacheNote: String { L10n.text(zh: "重新连接后台后会重新下载缓存。", en: "The cache downloads again when Tacit connects to the background service.") }
+    public static var clearCache: String { L10n.text(zh: "清理缓存", en: "Clear cache") }
+    public static var savedOriginalAudio: String { L10n.text(zh: "已保存转写的本机原始音频", en: "Original audio with saved transcripts") }
+    public static var checkSavedTranscripts: String { L10n.text(zh: "核对转写", en: "Check transcripts") }
+    public static var confirmSavedAudioRemoval: String { L10n.text(zh: "删除这些本机录音？", en: "Delete these recordings from this Mac?") }
+    public static func savedAudioRemovalNote(_ size: String) -> String { L10n.text(zh: "将永久删除 \(size) 的本机录音。已保存的文字会保留，删除后无法重新转写。", en: "This will permanently delete \(size) of local audio. Saved transcripts will remain available. These recordings cannot be transcribed again.") }
+    public static var spaceCheckFailed: String { L10n.text(zh: "暂时无法核对可清理的文件。", en: "Can't check which files can be removed right now.") }
+    public static var spaceCleanupFailed: String { L10n.text(zh: "清理没有完成，请重新核对后再试。", en: "Cleanup couldn't finish. Check again before retrying.") }
+    public static var audioCleanupBusy: String { L10n.text(zh: "正在处理录音，请稍后再试。", en: "Tacit is processing recordings. Try again shortly.") }
+    public static var savedAudioChanged: String { L10n.text(zh: "可清理的录音有变化，请重新核对。", en: "The recordings eligible for removal changed. Check them again.") }
+    public static func spaceFreed(_ bytes: String) -> String { L10n.text(zh: "已释放 \(bytes)。", en: "Freed \(bytes).") }
     public static var settings: String { L10n.text(zh: "设置", en: "Settings") }
     public static var agentDirectNotice: String { L10n.text(zh: "连接 AI 工具需要直连远端后台。", en: "Connect directly to the remote background service to manage AI tools.") }
     public static var openBackendSettings: String { L10n.text(zh: "前往后台与连接", en: "Open background service settings") }

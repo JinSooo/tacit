@@ -18,10 +18,10 @@ import { SettingsPrivacy } from "./SettingsPrivacy";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel, openAuditTarget }: {
+export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel, openAuditTarget, onViewerCacheCleared }: {
   snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
   setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
-  initialPanel?: Panel; openAuditTarget: OpenAuditTarget;
+  initialPanel?: Panel; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
 }) {
   const ready = snapshot?.hub.state === "running";
   return <SettingsLayout lang={lang} initialPanel={initialPanel}>{(panel, select) => <>
@@ -31,7 +31,7 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
     {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
     {panel === "privacy" && <SettingsPrivacy lang={lang} snapshot={snapshot}
       setPause={async action => update(await api.setRecordingPause(action))} />}
-    {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} />}
+    {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} onViewerCacheCleared={onViewerCacheCleared} />}
     {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => select("models")} />}
   </>}</SettingsLayout>;
 }

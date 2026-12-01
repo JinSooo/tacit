@@ -407,6 +407,7 @@ public final class ProjectionCache: @unchecked Sendable {
     widgetSnapshotURL: URL? = nil,
     keyProvider: any ProjectionCacheKeyProvider = KeychainProjectionCacheKeyProvider(),
     policy: ProjectionCachePolicy = .default,
+    openImmediately: Bool = true,
     clock: @escaping @Sendable () -> Date = { Date() },
     calendar: Calendar = .current
   ) throws {
@@ -417,8 +418,8 @@ public final class ProjectionCache: @unchecked Sendable {
     self.policy = policy
     self.clock = clock
     self.calendar = calendar
-    try lock.withLock {
-      _ = try openDatabaseLocked()
+    if openImmediately || FileManager.default.fileExists(atPath: databaseURL.path) {
+      try lock.withLock { _ = try openDatabaseLocked() }
     }
   }
 
@@ -462,9 +463,11 @@ public final class ProjectionCache: @unchecked Sendable {
 
   /// 核对并绑定 `hub_id`：若已存有不同的 `hub_id`，立即整库 `wipe()` 并返回 `true`。
   @discardableResult
-  public func ensureHubID(_ hubID: String) throws -> Bool {
+  public func ensureHubID(_ hubID: String, createIfMissing: Bool = true) throws -> Bool {
     try lock.withLock {
+      guard !retired else { throw HubBinding.Failure.changed }
       guard db != nil || FileManager.default.fileExists(atPath: databaseURL.path) else {
+        guard createIfMissing else { return false }
         let handle = try openDatabaseLocked()
         try writeMetaLocked(handle, key: "hub_id", value: hubID)
         return false
@@ -804,12 +807,60 @@ public final class ProjectionCache: @unchecked Sendable {
 
   /// Use after any live handle has been retired, including a process restart with rejected credentials.
   public static func discardPersisted(in directory: URL, widgetSnapshotURL: URL?) throws {
-    let database = directory.appendingPathComponent(databaseFileName)
-    let databasePaths = ["", "-journal", "-wal", "-shm"].map { database.path + $0 }
-    for path in databasePaths + [widgetSnapshotURL?.path].compactMap({ $0 }) {
-      if unlink(path) != 0 && errno != ENOENT {
-        throw ProjectionCacheError.invalidPath("无法删除文件：\(path)（errno=\(errno)）")
-      }
+    for file in databaseFiles(in: directory) + [widgetSnapshotURL].compactMap({ $0 }) {
+      try unlinkPersisted(file)
+    }
+  }
+
+  public static func reclaimableBytes(in directory: URL, widgetSnapshotURL: URL?) throws -> Int64 {
+    try cleanupFiles(in: directory, widgetSnapshotURL: widgetSnapshotURL)
+      .reduce(0) { try $0 + (ReclaimableFile.read($1)?.bytes ?? 0) }
+  }
+
+  /// The owner retires every live handle before calling this. The database goes first:
+  /// if that unlink fails its cursor and sidecars remain intact; orphaned sidecars are safe to retry.
+  public static func clearLocalCache(in directory: URL, widgetSnapshotURL: URL?) throws -> Int64 {
+    let files = try cleanupFiles(in: directory, widgetSnapshotURL: widgetSnapshotURL)
+    var removed: Int64 = 0
+    for file in files {
+      let bytes = try ReclaimableFile.read(file)?.bytes ?? 0
+      try unlinkPersisted(file)
+      removed += bytes
+    }
+    return removed
+  }
+
+  private static func databaseFiles(in directory: URL) -> [URL] {
+    ["", "-journal", "-wal", "-shm"].map { directory.appendingPathComponent(databaseFileName + $0) }
+  }
+
+  private static func cleanupFiles(in directory: URL, widgetSnapshotURL: URL?) throws -> [URL] {
+    try validateCleanupDirectory(directory)
+    let database = databaseFiles(in: directory)
+    guard let widgetSnapshotURL else { return database }
+    try validateCleanupDirectory(widgetSnapshotURL.deletingLastPathComponent())
+    let iconDirectory = WidgetSnapshot.iconDirectory(for: widgetSnapshotURL)
+    guard try validateCleanupDirectory(iconDirectory) else { return database + [widgetSnapshotURL] }
+    let icons = try FileManager.default.contentsOfDirectory(atPath: iconDirectory.path).compactMap {
+      WidgetSnapshot.iconURL(named: $0, in: iconDirectory)
+    }
+    return database + [widgetSnapshotURL] + icons
+  }
+
+  @discardableResult
+  private static func validateCleanupDirectory(_ directory: URL) throws -> Bool {
+    var statBuffer = stat()
+    if lstat(directory.path, &statBuffer) != 0 {
+      guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+      return false
+    }
+    guard statBuffer.st_mode & S_IFMT == S_IFDIR else { throw ProjectionCacheError.invalidPath(directory.path) }
+    return true
+  }
+
+  private static func unlinkPersisted(_ file: URL) throws {
+    if unlink(file.path) != 0 && errno != ENOENT {
+      throw ProjectionCacheError.invalidPath("无法删除文件：\(file.path)（errno=\(errno)）")
     }
   }
 
@@ -854,9 +905,13 @@ public final class ProjectionCache: @unchecked Sendable {
     try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dataDirectory.path)
 
     // 拒绝数据库及其附属文件的符号链接。
-    let sidecars = ["", "-journal", "-wal", "-shm"].map { URL(fileURLWithPath: databaseURL.path + $0) }
+    let sidecars = Self.databaseFiles(in: dataDirectory)
     for url in sidecars {
       try rejectSymlink(url)
+    }
+    if !fm.fileExists(atPath: databaseURL.path) {
+      // A prior cleanup may have removed the DB before failing on a sidecar.
+      for url in sidecars.dropFirst() { try Self.unlinkPersisted(url) }
     }
 
     // 用 O_NOFOLLOW + 0600 创建或核验常规文件，杜绝符号链接竞争和过宽权限。

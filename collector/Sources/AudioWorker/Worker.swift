@@ -204,6 +204,8 @@ final class Worker {
     try save(cache, meta)
   }
   func run() async throws -> Int {
+    let lease = try store.lockWorker()
+    defer { try? lease.close() }
     let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)", body: nil))
     guard (0...365).contains(sync.retention_days), sync.voiceprint.map({ $0.vector.count == 512 && $0.vector.allSatisfy(\.isFinite) && WorkerLogic.unit($0.vector).count == 512 && $0.threshold.isFinite && (0...1).contains($0.threshold) }) ?? true else { throw WorkerError.response }
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
@@ -234,6 +236,7 @@ final class Worker {
           try save(cache, meta)
         }
         var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meta.meeting_apps)
+        var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
         if next == .done, let voiceprint = sync.voiceprint {
           let candidates = try bleedSegments(meta, windows: cache.windows)
           let lines = try transcribe(meta, windows: cache.windows, skipping: meeting ? [] : candidates)
@@ -256,12 +259,18 @@ final class Worker {
             guard try conversationExists(meta) else { continue }
             let response = try await hub.request("/v1/ingest", body: payload)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
+            if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
           }
         }
         guard try conversationExists(meta) else { continue }
         if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:]) }
         var completed = meta
-        try completed.transition(to: next, at: Date()); try store.updateMetadata(completed); meta = completed
+        try completed.transition(to: next, at: Date())
+        if let saved {
+          completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
+        }
+        try store.updateMetadata(completed)
+        meta = completed
       } catch WorkerError.deliveryPaused {
         return failures
       } catch WorkerError.pendingDelivery {
@@ -286,7 +295,7 @@ final class Worker {
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
-    for meta in all.reversed() where meta.status == .done {
+    for meta in all.reversed() where meta.status == .done && meta.removing_original_audio != true {
       guard Date() < relabelUntil else { relabelLeft = true; break }
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) { continue }
       let current = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
@@ -303,7 +312,7 @@ final class Worker {
     let marker = store.root.appendingPathComponent(WorkerLogic.relabelMarker)
     if !relabelLeft, !FileManager.default.fileExists(atPath: marker.path) { FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
     for request in sync.sample_requests {
-      guard var meta = all.first(where: { $0.id == request.conversation_ref }), meta.status != .open,
+      guard var meta = all.first(where: { $0.id == request.conversation_ref }), meta.status != .open, meta.removing_original_audio != true,
         !sync.delete_conversations.contains(meta.id), !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) else { continue }
       do {
         meta.segments.sort { AudioPolicy.date($0.t_start)! == AudioPolicy.date($1.t_start)! ? $0.file < $1.file : AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }

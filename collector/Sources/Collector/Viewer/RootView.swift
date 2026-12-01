@@ -21,7 +21,7 @@ struct RootView: View {
         .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
     } detail: {
       NavigationStack(path: $store.path) {
-        page(section)
+        page(section).id(section == .settings ? 0 : store.cacheGeneration)
           .toolbar { sidebarToggle }
           .navigationDestination(for: Route.self) { route in
             destination(route).toolbar { sidebarToggle }
