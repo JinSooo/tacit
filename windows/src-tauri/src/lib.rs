@@ -487,6 +487,7 @@ pub fn run() {
             settings_cmds::settings_sync_all,
             settings_cmds::settings_import_history,
             settings_cmds::settings_diagnostic,
+            settings_cmds::settings_local_space,
             settings_cmds::settings_export_keys,
             settings_cmds::settings_open_status,
             screen_text::screen_text_open_language_settings,

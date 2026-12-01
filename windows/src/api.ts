@@ -10,6 +10,8 @@ import type { RecordV1 } from "../../packages/record/index";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
+export type LocalSpaceKind = "viewerCache" | "originalAudio";
+export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean }
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
 export const native = isTauri();
@@ -82,6 +84,7 @@ export const api = {
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
   importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
+  localSpace: (kind: LocalSpaceKind, reclaim = false) => command<LocalSpace>("settings_local_space", { kind, reclaim }),
   exportKeys: () => command<string>("settings_export_keys"),
   openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),

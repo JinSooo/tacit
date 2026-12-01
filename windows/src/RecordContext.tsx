@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { durationText } from "./ActivityRecords";
 import type { HistoryRecord } from "./backendTypes";
-import type { Lang } from "./i18n";
+import { formatBytes, type Lang } from "./i18n";
 import { sourceLabel } from "./SourceIcons";
 import { words } from "./words";
 
@@ -17,14 +17,6 @@ function httpAddress(value: string) {
     const url = new URL(value);
     if (url.protocol === "https:" || url.protocol === "http:") return url.href;
   } catch { /* A recorded address may be a partial or non-web address. */ }
-}
-
-function sizeText(bytes: number, lang: Lang) {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
-  const index = Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1);
-  return new Intl.NumberFormat(lang === "zh" ? "zh-CN" : "en", {
-    style: "unit", unit: units[index], maximumFractionDigits: 1,
-  }).format(bytes / 1_000 ** index);
 }
 
 export function RecordContext({ record, lang }: { record: HistoryRecord; lang: Lang }) {
@@ -59,7 +51,7 @@ export function RecordContext({ record, lang }: { record: HistoryRecord; lang: L
     if (key === "hash") value = value.slice(0, 10);
     if (key === "size" && Number.isInteger(Number(value)) && Number(value) >= 0) {
       if (Number(value) === 0) continue;
-      value = sizeText(Number(value), lang);
+      value = formatBytes(Number(value), lang);
     }
     if (key === "duration_ms" && Number.isFinite(Number(value))) value = durationText(Number(value), lang);
     add(`extra.${key}`, label, value);
