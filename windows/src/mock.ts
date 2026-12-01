@@ -274,7 +274,7 @@ let snapshot: StatusSnapshot = {
     device_id: null, role: null, channel: null, frozen: false, has_relay: false,
     direct_origin: null, import: null, local_backup: null, retained: [],
   },
-  settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true, wechat: false },
+  settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true, wechat: false, wechatAdded: false },
   wechat: { added: 0 },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
@@ -496,10 +496,10 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "set_source_enabled": {
       const key = sourceKeys[args.source as Source];
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };
-      if (key === "wechat" && args.enabled) snapshot.wechat = {
-        lastRunAt: at(today, "10:48"),
-        added: 2,
-      };
+      if (key === "wechat" && args.enabled) {
+        snapshot.settings.wechatAdded = true;
+        snapshot.wechat = { lastRunAt: at(today, "10:48"), added: 2 };
+      }
       if (key === "audio") snapshot.audio = { ...snapshot.audio, state: args.enabled ? "recording" : "off" };
       return structuredClone(snapshot);
     }
