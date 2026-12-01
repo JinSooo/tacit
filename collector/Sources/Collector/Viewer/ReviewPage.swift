@@ -3,7 +3,8 @@ import CollectorCore
 
 struct ReviewPage: View {
   @Environment(ViewerStore.self) private var store
-  @State private var refresh = 0
+
+  private var reading: ReviewDayReading { store.reading.state { ReviewDayReading(day: store.reviewDay ?? Calendar.current.startOfDay(for: .now)) } }
 
   static func allowsDayRecords(backendSetup: AppSetup.ChecklistStep?) -> Bool { backendSetup == nil }
 
@@ -14,14 +15,14 @@ struct ReviewPage: View {
         store.reviewDay = $0 == today ? nil : $0
         store.historyFocus = nil
       })
-      ReviewDayContent(selectedDay: day, today: today, now: clock.date, refresh: refresh)
+      ReviewDayContent(reading: reading, selectedDay: day, today: today, now: clock.date, refresh: reading.refresh)
     }
     .background(Palette.paper)
     .navigationTitle("")
     .modifier(QuietPageTitle())
     // 页面每 30 秒、窗口重新露出和数据变化时都会自己刷新，不放刷新按钮；⌘R 留给想立刻重读的人。
     .background {
-      Button(L10n.refresh) { refresh += 1 }.keyboardShortcut("r", modifiers: .command)
+      Button(L10n.refresh) { reading.refresh += 1 }.keyboardShortcut("r", modifiers: .command)
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
   }
@@ -36,39 +37,31 @@ struct ReviewWidth: ViewModifier {
   }
 }
 
+struct TimelineReadingWidth: ViewModifier {
+  func body(content: Content) -> some View {
+    content.modifier(ReviewWidth(maxWidth: TimelineReadingLayout.width))
+  }
+}
+
 private struct ReviewDayContent: View {
   @Environment(ViewerStore.self) private var store
-  @State private var diary = Loader<DayDiary?>(animated: true)
-  @State private var records = Loader<[HistoryRecord]>(animated: true)
-  @State private var loadedRevision: Int?
-  @State private var expanded: String?
+  let reading: ReviewDayReading
   @State private var picking = false
   @State private var hoveringDateTitle = false
   @Namespace private var densityPill
-  @State private var setup: (readiness: SetupReadiness, minuteModel: ModelTierConfig?)?
-  @State private var backendSetup: AppSetup.ChecklistStep?
-  @State private var backendChecked = false
-  @State private var securityEvents = TimelineSecurityEventState()
-  /// 日期栏上选中的那天；切过去后先把那天读好，再整块滑进来，期间仍显示正在看的这一天。
+  private var securityEvents: TimelineSecurityEventState { reading.securityEvents }
+  /// 日期栏上选中的那天；读取完成后才替换正在显示的内容。
   @Binding var selectedDay: Date
-  /// 正在显示的那一天（内容、草稿、页脚都按它）。
-  @State private var day: Date
-  /// 日期栏数字的滚动方向：按日期栏上前后两次选中的日子算。
   @State private var dateEdge: HorizontalEdge = .trailing
-  /// 换天读得慢时把旧的一天压淡，表示正在换。
   @State private var stale = false
   @State private var staleTimer: Task<Void, Never>?
   let today: Date
   let now: Date
   let refresh: Int
 
-  init(selectedDay: Binding<Date>, today: Date, now: Date, refresh: Int) {
-    _selectedDay = selectedDay
-    _day = State(initialValue: selectedDay.wrappedValue)
-    self.today = today
-    self.now = now
-    self.refresh = refresh
-  }
+  private var day: Date { reading.day }
+  private var diary: Loader<DayDiary?> { reading.diary }
+  private var records: Loader<[HistoryRecord]> { reading.records }
 
   private struct LoadKey: Equatable {
     let day: Date
@@ -78,11 +71,11 @@ private struct ReviewDayContent: View {
     let backendReady: Bool
   }
 
-  private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : backendSetup }
+  private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
 
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { store.timelineDensity }
-  private var current: Bool { loadedRevision == store.revision }
+  private var current: Bool { reading.loadedRevision == store.revision }
   /// 重新读取时继续显示上一版，新内容到了再原位换上，不先清空闪一下。
   private var review: DayDiary? { diary.value ?? nil }
   private var failed: Bool { review?.failed?.value == true }
@@ -96,7 +89,7 @@ private struct ReviewDayContent: View {
       if density == .compact || !allowsDayRecords {
         compactList
       } else {
-        HistoryPage(day: day, diary: current ? review : nil, dayRecords: current ? records.value : nil,
+        HistoryPage(reading: reading.detailed, day: day, diary: current ? review : nil, dayRecords: current ? records.value : nil,
                     dayError: current ? records.error : nil, refresh: refresh) { stats in
           dayHeader(stats: stats)
         }
@@ -133,9 +126,9 @@ private struct ReviewDayContent: View {
       while !Task.isCancelled {
         let reachable = await AppSetup.isReachable(store.api.base)
         guard !Task.isCancelled else { return }
-        backendSetup = AppSetup.checklistStep(in: dataDir, reachable: reachable)
-        backendChecked = true
-        await WindowVisibility.pause(.seconds(backendSetup == nil ? 5 : 1))
+        reading.backendSetup = AppSetup.checklistStep(in: dataDir, reachable: reachable)
+        reading.backendChecked = true
+        await WindowVisibility.pause(.seconds(reading.backendSetup == nil ? 5 : 1))
       }
     }
   }
@@ -159,8 +152,8 @@ private struct ReviewDayContent: View {
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
                                isOrganizing: row.isDraft && item.id == drafts.last?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
-                               expanded: expanded == item.id) {
-              expanded = expanded == item.id ? nil : item.id
+                               expanded: reading.expanded == item.id) {
+              reading.expanded = reading.expanded == item.id ? nil : item.id
             }
             .transition(.opacity)
           }
@@ -172,7 +165,8 @@ private struct ReviewDayContent: View {
           .id(day)
           .transition(.dayChange)
       }
-      .modifier(ReviewWidth(maxWidth: TimelineReadingLayout.width))
+      .modifier(TimelineReadingWidth())
+      .rememberReadingPosition(reading.compactPosition, ready: current)
     }
   }
 
@@ -187,6 +181,12 @@ private struct ReviewDayContent: View {
           .id(day)
           .transition(.dayChange)
           .opacity(stale ? 0.45 : 1)
+        if density == .compact, !reading.activityIntervals.isEmpty {
+          DayActivityStrip(intervals: reading.activityIntervals, day: day)
+            .id(day)
+            .transition(.dayChange)
+            .opacity(stale ? 0.45 : 1)
+        }
       }
       if localSetup == nil {
         if let event = securityEvents.events.first {
@@ -203,10 +203,10 @@ private struct ReviewDayContent: View {
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
       }
-      SetupChecklist(backend: localSetup, backendChecked: backendChecked || store.isRemoteBackend,
-                     health: localSetup == nil ? setup?.readiness.health : nil,
-                     tools: localSetup == nil && !store.isRemoteBackend ? setup?.readiness.tools : nil,
-                     minuteModel: setup?.minuteModel)
+      SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
+                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
+                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
+                     minuteModel: reading.setup?.minuteModel)
         .transition(.notice)
     }
   }
@@ -229,12 +229,10 @@ private struct ReviewDayContent: View {
     Button { picking = true } label: {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         // 日期栏不动，只有日期数字朝翻页方向滚过去。
-        Text(AppLanguage.current == .zh ? Fmt.date(selectedDay) : L10n.dayHeader(selectedDay)).font(.serif(TextSize.display)).foregroundStyle(Palette.ink)
+        dateStamp.foregroundStyle(Palette.ink)
           .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
-        if AppLanguage.current == .zh {
-          Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-            .contentTransition(.opacity)
-        }
+        Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+          .contentTransition(.opacity)
         DisclosureChevron(expanded: picking, size: 11)
           .foregroundStyle(hoveringDateTitle || picking ? Palette.muted : Palette.faint)
       }
@@ -248,6 +246,7 @@ private struct ReviewDayContent: View {
     .buttonStyle(.plain)
     .hoverState($hoveringDateTitle)
     .help(L10n.jumpToDate)
+    .accessibilityLabel(L10n.dayHeader(selectedDay))
     .accessibilityHint(L10n.jumpToDate)
     .popover(isPresented: $picking, arrowEdge: .bottom) {
       TimelineCalendarPopover(
@@ -259,6 +258,23 @@ private struct ReviewDayContent: View {
         revision: store.revision
       )
     }
+  }
+
+  private var dateStamp: SwiftUI.Text {
+    guard density == .compact else {
+      return Text(Fmt.date(selectedDay)).font(.serif(TextSize.display))
+    }
+    let numerals = Font.system(size: 46, design: .serif)
+    if AppLanguage.current == .zh {
+      let parts = Calendar.current.dateComponents([.month, .day], from: selectedDay)
+      let units = Font.serif(20)
+      let month = Text(String(parts.month ?? 0)).font(numerals)
+      let day = Text(String(parts.day ?? 0)).font(numerals)
+      let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
+      return Text("\(month) \(monthUnit) \(day) \(dayUnit)")
+    }
+    let date = selectedDay.formatted(.dateTime.month(.wide).day().locale(AppLanguage.current.locale()))
+    return Text(date).font(.system(size: 38, design: .serif))
   }
 
   private var dateControls: some View {
@@ -379,18 +395,18 @@ private struct ReviewDayContent: View {
       let config = readiness.health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
       try Task.checkCancellation()
       guard remote == store.isRemoteBackend else { return }
-      setup = (readiness, config)
+      reading.setup = (readiness, config)
     } catch is CancellationError {
     } catch {
-      if remote == store.isRemoteBackend { setup = nil }
+      if remote == store.isRemoteBackend { reading.setup = nil }
     }
   }
 
   /// 打开今天的时间线时按需补整理（规则见 TimelineCatchUp）。返回 true 表示补整理刚结束，需要马上重新读取。
   private func catchUp() async -> Bool {
-    guard current, diary.error == nil else { return false }
+    guard !Task.isCancelled, !store.settingsPresented, current, diary.error == nil else { return false }
     if let request = store.catchUpRequest {
-      guard let list = try? await store.api.distillRequests() else { return false }
+      guard let list = try? await store.api.distillRequests(), !Task.isCancelled else { return false }
       let latest = list.first { $0.id == request.id }
       store.catchUpRequest = latest
       if TimelineCatchUp.isRunning(latest) { return false }
@@ -448,26 +464,31 @@ private struct ReviewDayContent: View {
     _ = await readiness
     guard !Task.isCancelled, target == selectedDay else { return }
     let settled = revision == store.revision
+    let intervals = TimelineActivity.confirmedIntervals(for: (selection.reviewedItems ?? []) + selection.drafts, on: target)
     if switching {
       // 新的一天整块淡换进来（翻页方向由日期栏数字的滚动交代）；详细档带工具栏和右侧详情栏，叠着过渡会闪，直接换。
       withAnimation(density == .compact ? Motion.page : nil) {
-        day = target
-        expanded = nil
+        reading.day = target
+        reading.activityIntervals = intervals
+        reading.expanded = nil
+        reading.compactPosition = ReadingPosition()
+        reading.detailed = HistoryPageReading()
         diary.value = diaryError == nil ? .some(nextDiary) : nil
         diary.error = diaryError
         records.value = nextRecords
         records.error = recordsError
-        if settled { loadedRevision = revision }
+        if settled { reading.loadedRevision = revision }
       }
-    } else if loadedRevision != revision, diaryError != nil || recordsError != nil {
+    } else if reading.loadedRevision != revision, diaryError != nil || recordsError != nil {
       // 删除、修正之后重读失败：不能继续摆着删除前的内容，撤下并显示错误和重试。
       Motion.animate {
-        expanded = nil
+        reading.expanded = nil
+        reading.activityIntervals = []
         diary.value = nil
         diary.error = diaryError ?? recordsError
         records.value = nil
         records.error = recordsError
-        if settled { loadedRevision = revision }
+        if settled { reading.loadedRevision = revision }
       }
     } else {
       diary.apply {
@@ -480,7 +501,8 @@ private struct ReviewDayContent: View {
           if records.error != recordsError { records.error = recordsError }
         }
       }
-      if settled { loadedRevision = revision }
+      if diaryError == nil, reading.activityIntervals != intervals { reading.activityIntervals = intervals }
+      if settled { reading.loadedRevision = revision }
     }
   }
 
@@ -505,16 +527,7 @@ struct ReviewHeadline: View {
   let size: CGFloat
 
   var body: some View {
-    if AppLanguage.current == .en {
-      Text(text).font(.serif(size))
-    } else {
-      let value = text.reduce(into: AttributedString()) { result, character in
-        var part = AttributedString(String(character))
-        part.font = character.isASCII ? .system(size: size, weight: .medium) : .serif(size)
-        result.append(part)
-      }
-      Text(value)
-    }
+    Text(text).font(.serif(size))
   }
 }
 
@@ -559,9 +572,12 @@ private struct ReviewRowStyle: ButtonStyle {
 
 struct ReviewItemPage: View {
   @Environment(ViewerStore.self) private var store
-  @State private var item = Loader<DayDiary.Item?>()
   let day: Date
   let id: String
+  let location: ReadingSession.Location
+
+  private var reading: ReviewItemReading { store.reading.state(location) { ReviewItemReading() } }
+  private var item: Loader<DayDiary.Item?> { reading.item }
 
   var body: some View {
     ScrollView {
@@ -607,15 +623,21 @@ struct ReviewItemPage: View {
         }
       }
       .modifier(ReviewWidth())
+      .rememberReadingPosition(reading.position, ready: item.value != nil || item.error != nil)
     }
     .background(Palette.paper)
     .navigationTitle(L10n.timeline)
     .toolbar { BackButton() }
-    .task(id: store.revision) { await load() }
+    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
   }
 
   private func load() async {
-    item.value = nil
-    await item.run { try await store.dataSource.diary(day)?.detail?.items?.first { $0.id == id } }
+    let revision = store.revision
+    await item.run {
+      let value = try await store.dataSource.diary(day)?.detail?.items?.first { $0.id == id }
+      try Task.checkCancellation()
+      return value
+    }
+    if !Task.isCancelled, item.error == nil { reading.loadedRevision = revision }
   }
 }

@@ -45,3 +45,39 @@ private func segment(_ id: String, project: String?) throws -> DayDiary.Item {
   AppLanguage.$scopedLanguage.withValue(.zh) { #expect(AgentTools.auditTool(id: "mcp").label == "其他 AI 工具") }
   AppLanguage.$scopedLanguage.withValue(.en) { #expect(AgentTools.auditTool(id: "mcp").label == "Other AI tool") }
 }
+
+@Test func compactActivityStripUsesOnlyConfirmedPresence() throws {
+  let day = try #require(TimelineDay.date("2026-12-02"))
+  let calendar = Calendar.current
+  func date(_ hour: Int, _ minute: Int) throws -> Date {
+    try #require(calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day))
+  }
+  func item(_ id: String, _ start: Date, _ end: Date, _ seconds: Double) throws -> DayDiary.Item {
+    let format = ISO8601DateFormatter()
+    let json: [String: Any] = ["id": id, "title": id, "description": "", "t_start": format.string(from: start),
+      "t_end": format.string(from: end), "active_seconds": seconds, "sources": [], "evidence": [],
+      "record_ids": [id]]
+    return try HubJSON.decoder().decode(DayDiary.Item.self, from: JSONSerialization.data(withJSONObject: json))
+  }
+
+  let morningStart = try date(8, 0), morningEnd = try date(9, 25)
+  let afternoonStart = try date(14, 0), afternoonEnd = try date(14, 35)
+  let late = try date(23, 50)
+  let tomorrow = late.addingTimeInterval(600)
+  let items = try [
+    item("afternoon", afternoonStart, afternoonEnd, 2100),
+    item("sparse conversation", date(10, 0), date(13, 0), 1200),
+    item("morning", morningStart, date(9, 0), 3600),
+    item("overlap", date(8, 45), morningEnd, 2400),
+    item("automatic", date(16, 0), date(17, 0), 0),
+    item("instant", date(18, 0), date(18, 0), 0),
+    item("crosses midnight", late, tomorrow.addingTimeInterval(120), 720),
+  ]
+  #expect(TimelineActivity.confirmedIntervals(for: items, on: day) == [
+    DateInterval(start: morningStart, end: morningEnd),
+    DateInterval(start: afternoonStart, end: afternoonEnd),
+    DateInterval(start: late, end: tomorrow),
+  ])
+  #expect(TimelineActivity.confirmedIntervals(for: Array(items[1...1]), on: day).isEmpty)
+  #expect(TimelineActivity.confirmedIntervals(for: [], on: day).isEmpty)
+}

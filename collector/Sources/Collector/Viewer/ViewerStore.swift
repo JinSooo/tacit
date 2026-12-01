@@ -82,12 +82,76 @@ enum Route: Hashable {
 @MainActor @Observable final class ViewerStore {
   let api: HubAPI
   let dataSource: any ViewerDataSource
+  let preferences: UserDefaults
   /// 本机补写、修正记录时用的设备名（与采集端一致）。
   let device: String
   weak var controls: CaptureControlling?
 
-  var section: Page = .review { didSet { if oldValue != section { path = [] } } }
-  var path: [Route] = []
+  private(set) var readingPage: Page = .review
+  private(set) var settingsPresented = false
+  private var readingPath: [Route] = []
+  private var settingsPath: [Route] = []
+  private(set) var reading = ReadingSession()
+
+  var settingsGroup: SettingsGroup {
+    didSet {
+      if oldValue != settingsGroup {
+        preferences.set(settingsGroup.rawValue, forKey: SettingsGroup.preferenceKey)
+        settingsPath = []
+      }
+    }
+  }
+
+  var section: Page {
+    get { settingsPresented ? .settings : readingPage }
+    set {
+      if newValue == .settings { showSettings(); return }
+      if readingPage != newValue {
+        readingPage = newValue
+        readingPath = []
+        reading = ReadingSession()
+      }
+      closeSettings()
+    }
+  }
+
+  var path: [Route] {
+    get { settingsPresented ? settingsPath : readingPath }
+    set {
+      if settingsPresented { settingsPath = newValue }
+      else { setReadingPath(newValue) }
+    }
+  }
+
+  func pathBinding(settings: Bool) -> Binding<[Route]> {
+    Binding(get: { settings ? self.settingsPath : self.readingPath }, set: { path in
+      guard self.settingsPresented == settings else { return }
+      if settings { self.settingsPath = path }
+      else { self.setReadingPath(path) }
+    })
+  }
+
+  func readingLocation(for route: Route) -> ReadingSession.Location {
+    let path = readingPath.lastIndex(of: route).map { Array(readingPath[...$0]) } ?? [route]
+    return .init(path: path)
+  }
+
+  var settingsReturnTitle: String {
+    switch readingPath.last {
+    case .threadStory: return L10n.taskHistory
+    case .reviewRecord: return L10n.original
+    case .project(let id): return project(id)?.name ?? L10n.project
+    case .thread: return L10n.task
+    case .reviewItem: return L10n.timeline
+    case .runtime: return L10n.runLog
+    case nil: break
+    }
+    switch readingPage {
+    case .review, .settings: return L10n.timeline
+    case .search: return L10n.search
+    case .project(let id): return project(id)?.name ?? L10n.project
+    }
+  }
   var projects: [Project] = []
   /// 侧栏右键和项目页“…”菜单共用一个确认框，放在根视图上，侧栏收起时也能弹出。
   var projectToRemove: Project?
@@ -101,9 +165,8 @@ enum Route: Hashable {
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
-  var timelineDensity = UserDefaults.standard.string(forKey: TimelineDensity.preferenceKey)
-    .flatMap(TimelineDensity.init(rawValue:)) ?? .compact {
-    didSet { UserDefaults.standard.set(timelineDensity.rawValue, forKey: TimelineDensity.preferenceKey) }
+  var timelineDensity: TimelineDensity {
+    didSet { preferences.set(timelineDensity.rawValue, forKey: TimelineDensity.preferenceKey) }
   }
   var timelineSearch = ""
   var timelinePendingExpanded = false
@@ -135,7 +198,13 @@ enum Route: Hashable {
   var canManageBackend: Bool { remoteBackend?.canManageBackend ?? true }
 
   init(api: HubAPI, dataSource: (any ViewerDataSource)? = nil, device: String, controls: CaptureControlling?,
-       loginStartup: LoginStartup? = nil, agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
+       loginStartup: LoginStartup? = nil, preferences: UserDefaults = .standard,
+       agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
+    self.preferences = preferences
+    self.settingsGroup = preferences.string(forKey: SettingsGroup.preferenceKey)
+      .flatMap(SettingsGroup.init(rawValue:)) ?? .general
+    self.timelineDensity = preferences.string(forKey: TimelineDensity.preferenceKey)
+      .flatMap(TimelineDensity.init(rawValue:)) ?? .compact
     self.api = api
     self.dataSource = dataSource ?? HTTPViewerDataSource(api: api)
     self.device = device
@@ -163,8 +232,9 @@ enum Route: Hashable {
     bindingRevision += 1
     sharedRequest += 1
     remoteBackend?.refreshContext()
-    if section != .settings { section = .review }
-    path = []
+    readingPage = .review
+    resetReading()
+    settingsPath = []
     projects = []
     projectToRemove = nil
     removingProject = false
@@ -190,7 +260,8 @@ enum Route: Hashable {
     bindingRevision += 1
     projects = []
     projectToRemove = nil
-    path = []
+    resetReading()
+    settingsPath = []
     activeDaysCache.clear()
     cacheGeneration += 1
   }
@@ -251,14 +322,19 @@ enum Route: Hashable {
     try await api.removeProject(id)
     sharedRequest += 1
     projects.removeAll { $0.id == id }
-    if section == .project(id) || path.contains(.project(id)) { showReview() }
+    if readingPage == .project(id) || readingPath.contains(.project(id)) {
+      if settingsPresented {
+        readingPage = .review
+        resetReading()
+      } else { showReview() }
+    }
     revision += 1
     await refreshShared()
   }
 
   func showReview(_ day: Date? = nil) {
     reviewDay = day.flatMap { Calendar.current.isDateInToday($0) ? nil : Calendar.current.startOfDay(for: $0) }
-    path = []
+    setReadingPath([])
     section = .review
     timelinePendingExpanded = false
     historyFocus = nil
@@ -275,9 +351,31 @@ enum Route: Hashable {
     historyFocus = record
   }
 
-  func showSettings() {
-    path = []
-    section = .settings
+  func showSettings(_ group: SettingsGroup? = nil) {
+    if let group { settingsGroup = group }
+    settingsPath = []
+    settingsPresented = true
+  }
+
+  func selectSettingsGroup(_ group: SettingsGroup) {
+    settingsPath = []
+    settingsGroup = group
+  }
+
+  func closeSettings() {
+    guard settingsPresented else { return }
+    settingsPath = []
+    settingsPresented = false
+  }
+
+  private func setReadingPath(_ path: [Route]) {
+    if !path.starts(with: readingPath) { reading.discardDestinations(after: path) }
+    readingPath = path
+  }
+
+  private func resetReading() {
+    readingPath = []
+    reading = ReadingSession()
   }
 
   func speakerNames(_ ids: [String]) -> [String] {
