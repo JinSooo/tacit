@@ -18,7 +18,7 @@ Check the **Setup checklist** at the top of the Timeline. While the service is s
 
 ## Records or a source are missing
 
-Open **Settings › Sources** and select the missing source. Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)); WeChat is off by default on both Mac and Windows. Include the source name and its status in your report.
+Open **Settings › Sources** and select the missing source. Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). On both Mac and Windows, **WeChat conversations** is optional—if it isn't in the list yet, add it from **Add Source** (Mac) or **Add data source** (Windows). Include the source name and its status in your report.
 
 ## Summaries aren't updating
 

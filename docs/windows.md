@@ -36,7 +36,9 @@ Original audio stays encrypted on this PC. The local Background service receives
 
 ## Record WeChat conversations
 
-In **Settings › Sources › Conversations**, turn on **WeChat conversations**, then open a chat in the foreground WeChat window. Tacit records visible messages from the open chat. Each message becomes a separate record. You can scroll back to bring earlier messages into view.
+Open **Settings › Sources › Add data source**, select **WeChat conversations**, and choose **Add and turn on**. Adding it enables capture right away and adds **WeChat conversations** to your Sources list. If you turn it off later, it stays in the list so you can turn it back on. Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier.
+
+Once enabled, open a chat in the foreground WeChat window. Tacit records visible messages from the open chat. Each message becomes a separate record. You can scroll back to bring earlier messages into view.
 
 Chats you haven’t opened, the conversation list and its previews, unsent text, and media or file preview windows are excluded. Tacit uses Windows text recognition and discards the screenshot after use. If Windows cannot tell Tacit where the input box starts, Tacit skips that read. The WeChat source shows the last read and any read error.
 
@@ -60,6 +62,7 @@ To uninstall, find Tacit in the Windows list of installed apps and select **Unin
 ## Known limitations
 
 - Windows runs on its own. It can't sync with a Mac or phone or connect to a remote Tacit Background service yet.
+- Custom file- or directory-reading source plugins are not available on Windows (Mac only).
 - To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
 - Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.
 - Incoming and outgoing bubbles in direct chats were verified on WeChat 4.2.1.10 at 150% DPI scaling. Group-chat nickname positions have yet to be verified on a Windows machine. While the local OCR recognition model (`PP-OCRv6_small`, downloaded automatically under `%LOCALAPPDATA%\tacit-data\models\ocr`) is not yet available, Windows' Simplified Chinese text recognizer can misread or split English words inside green outgoing bubbles.

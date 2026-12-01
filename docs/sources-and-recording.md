@@ -81,11 +81,17 @@ If you prefer a cloud transcription API instead of local models, you can configu
 
 ## WeChat conversations (Mac & Windows, optional)
 
-**WeChat conversations** is an optional source on Mac and Windows, **off by default**.
+**WeChat conversations** is an optional source on Mac and Windows. It is not enabled by default—add it on demand from **Settings › Sources › Add Source › WeChat conversations** on Mac or **Settings › Sources › Add data source › WeChat conversations** on Windows:
 
+- Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
+- Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
 - When turned on, Tacit reads visible messages from the open foreground WeChat window via accessibility and screen text and separates conversations into individual messages. It never decrypts WeChat's local database.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. On Mac, Tacit also merges chat names if screen text occasionally misreads one or two characters. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
+
+## Custom file/folder plugins (Mac only)
+
+On Mac, **Settings › Sources › Add Source › Install Plugin from a Folder…** lets you install custom file- or directory-reading plugins from a local folder. Installed plugins start disabled, run in a read-only sandbox limited to the paths you pick, and work with both local and remote Background services. Custom file plugins are not available on Windows. See [Source plugins](plugins.md).
 
 ## Screen, Screen text & Browser
 
