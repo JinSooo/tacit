@@ -1,0 +1,53 @@
+import CollectorCore
+import Testing
+
+struct SearchResultSnippetTests {
+  @Test func separatedChineseTermsAnchorAtTheFirstBodyHit() throws {
+    let body = "登记表放在温室，第二天搬去借阅台。"
+    let excerpt = try #require(SearchSnippet.forSearchResult(body, query: "借阅台 登记表"))
+    #expect(excerpt.first?.isMatch == true)
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["登记表", "借阅台"])
+    #expect(excerpt.map(\.text).joined() == body)
+  }
+
+  @Test func normalizedMixedPhraseTakesPriorityOverEarlierTerm() throws {
+    let body = "温室" + String(repeating: "前", count: 30) + "rEaDy\n\t温室今天开放。"
+    let excerpt = try #require(SearchSnippet.forSearchResult(body, query: "  READY\t 温室  "))
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["rEaDy 温室"])
+    #expect(excerpt.map(\.text).joined() == "…" + String(repeating: "前", count: 18) + "rEaDy 温室今天开放。")
+  }
+
+  @Test func mixedTermsHighlightEveryOccurrenceInTheExcerpt() throws {
+    let body = "核对 Résumé，借阅台再收一份 RESUME。"
+    let excerpt = try #require(SearchSnippet.forSearchResult(body, query: "借阅台 resume"))
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["Résumé", "借阅台", "RESUME"])
+    #expect(excerpt.map(\.text).joined() == body)
+  }
+
+  @Test func termsAtTheSamePositionKeepTheLongerAnchorAndCombineOverlaps() throws {
+    let body = "借阅台" + String(repeating: "后", count: 112) + "尾"
+    let excerpt = try #require(SearchSnippet.forSearchResult(body, query: "借阅 阅台 借阅台"))
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["借阅台"])
+    #expect(excerpt.map(\.text).joined() == "借阅台" + String(repeating: "后", count: 112) + "…")
+  }
+
+  @Test func excerptKeepsTheHitNearTheStartAndClipsWholeCharacters() throws {
+    let before = "👩🏽‍💻" + String(repeating: "前", count: 17)
+    let after = String(repeating: "后", count: 111) + "👩🏽‍💻"
+    let excerpt = try #require(SearchSnippet.forSearchResult("旧\(before)MiXeD\(after)尾", query: "mixed"))
+    #expect(excerpt.map(\.text) == ["…" + before, "MiXeD", after + "…"])
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["MiXeD"])
+  }
+
+  @Test func oneBodyHitIsEnoughWhenOtherTermsMatchTheTitle() throws {
+    let excerpt = try #require(SearchSnippet.forSearchResult("馆员交回登记表", query: "借阅台 登记表"))
+    #expect(excerpt.filter(\.isMatch).map(\.text) == ["登记表"])
+    #expect(excerpt.map(\.text).joined() == "馆员交回登记表")
+  }
+
+  @Test func noBodyMatchKeepsTheTitleFallback() {
+    #expect(SearchSnippet.forSearchResult("今天开馆。", query: "借阅台 READY") == nil)
+    #expect(SearchSnippet.forSearchResult("今天开馆。", query: " \n\t ") == nil)
+    #expect(SearchSnippet.forSearchResult("", query: "温室") == nil)
+  }
+}

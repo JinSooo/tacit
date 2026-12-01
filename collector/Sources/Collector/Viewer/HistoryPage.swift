@@ -365,7 +365,7 @@ struct RecordRow: View {
   let selected: Bool
   let expanded: Bool
   var search = false
-  var snippet: SearchSnippet? = nil
+  var snippet: [SearchSnippet.Fragment]? = nil
   var nested = false
   var titleOverride: String? = nil
   var alignsTimeLeading = false
@@ -458,8 +458,7 @@ struct RecordRow: View {
         .accessibilityLabel(SourceInfo.name(record.source))
       VStack(alignment: .leading, spacing: 4) {
         if let snippet {
-          let highlight = Text(snippet.match).foregroundStyle(Palette.accent).bold()
-          Text("\(snippet.before)\(highlight)\(snippet.after)")
+          Text(searchExcerpt(snippet))
             .font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
             .lineSpacing(3).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
@@ -488,6 +487,19 @@ struct RecordRow: View {
       Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, TimelineReadingLayout.edge)
     }
     .contentShape(Rectangle())
+  }
+
+  private func searchExcerpt(_ fragments: [SearchSnippet.Fragment]) -> AttributedString {
+    var excerpt = AttributedString()
+    for fragment in fragments {
+      var text = AttributedString(fragment.text)
+      if fragment.isMatch {
+        text.foregroundColor = Palette.accent
+        text.font = .system(size: TextSize.body, weight: .bold)
+      }
+      excerpt.append(text)
+    }
+    return excerpt
   }
 
   @ViewBuilder var badges: some View {
