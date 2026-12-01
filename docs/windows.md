@@ -49,11 +49,11 @@ For another MCP-compatible client, copy the **MCP configuration** under **Other 
 
 ## Update Tacit
 
-Tacit checks for a new version daily while it runs. You can also use **Settings › General › Check for updates**. When **Update available** appears on the Timeline, choose **Update** or **Skip this version**. If you update, Tacit downloads the installer, verifies its update signature, installs it, and reopens. Your data stays in place.
+Tacit checks for a new version daily while it runs. You can also use **Settings › General › Check for updates**. When **Update available** appears on the Timeline, choose **Update** or **Skip this version**. If you update, Tacit downloads the installer, verifies its update signature, installs it, and reopens. Tacit keeps your records and settings.
 
 ## Find your data or uninstall
 
-Tacit keeps records, settings, and local audio under `%LOCALAPPDATA%\tacit`. Paste that path into the File Explorer address bar to open the folder.
+Tacit keeps records, settings, and local audio under `%LOCALAPPDATA%\tacit-data`. Paste that path into the File Explorer address bar to open the folder. On first launch after upgrading, Tacit moves an existing `%LOCALAPPDATA%\record-anything` folder here if the new data folder does not exist yet.
 
 To uninstall, find Tacit in the Windows list of installed apps and select **Uninstall**. This removes the program, its bundled runtime, and its sign-in entry. The data folder stays on your PC.
 
@@ -62,4 +62,4 @@ To uninstall, find Tacit in the Windows list of installed apps and select **Unin
 - Windows runs on its own. It can't sync with a Mac or phone or connect to a remote Tacit Background service yet.
 - To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
 - Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.
-- Incoming and outgoing bubbles in direct chats were verified on WeChat 4.2.1.10 at 150% DPI scaling. Group-chat nickname positions have yet to be verified on a Windows machine. While the local OCR recognition model (`PP-OCRv6_small`, downloaded automatically under `%LOCALAPPDATA%\tacit\models\ocr`) is not yet available, Windows' Simplified Chinese text recognizer can misread or split English words inside green outgoing bubbles.
+- Incoming and outgoing bubbles in direct chats were verified on WeChat 4.2.1.10 at 150% DPI scaling. Group-chat nickname positions have yet to be verified on a Windows machine. While the local OCR recognition model (`PP-OCRv6_small`, downloaded automatically under `%LOCALAPPDATA%\tacit-data\models\ocr`) is not yet available, Windows' Simplified Chinese text recognizer can misread or split English words inside green outgoing bubbles.

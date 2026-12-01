@@ -176,7 +176,7 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - Manage Collect, View, and Admin permissions under **Settings › Background service and connection › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
 - Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Background service and connection › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
 - Installation of third-party Sources is currently unavailable from Settings. The plugin design limits access to approved paths, blocks network access, writes, and subprocesses, and requires a working sandbox.
-- Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
+- Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>
 
@@ -229,7 +229,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 
 **Update.** On Mac and Windows, the Timeline shows Update available when there's a new version. Click Update and Tacit downloads, verifies its signature, installs it, and reopens itself (on Mac 0.7.4 or earlier, download the new DMG once, quit Tacit from the menu bar's right-click menu, and replace the app in Applications). On Android, install the new APK over the existing app. Upgrades retain data, settings, permissions, paired devices, and AI tool connections.
 
-**Uninstall.** On Mac, run the following command in Terminal (it asks whether to delete your data as well). On Windows, uninstall Tacit from the Windows list of installed apps; your data folder (`%LOCALAPPDATA%\tacit`) stays on your PC.
+**Uninstall.** On Mac, run the following command in Terminal (it asks whether to delete your data as well). On Windows, uninstall Tacit from the Windows list of installed apps; your data folder (`%LOCALAPPDATA%\tacit-data`) stays on your PC.
 
 ```sh
 sh /Applications/Tacit.app/Contents/Resources/uninstall.sh

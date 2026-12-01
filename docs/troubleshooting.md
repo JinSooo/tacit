@@ -36,4 +36,4 @@ Open **Settings › Sources › Recording**. Check microphone access, the select
 
 On Mac, open **Console**, select **Crash Reports** in the sidebar, and find the Tacit `.ips` file by time. Describe what you did just before the crash. If you need to share the report, check it for personal paths and other private details first. [Apple's guide to crash reports](https://support.apple.com/guide/console/cnsl664be99a/mac)
 
-On Windows, describe what you did just before the crash and include your diagnostics from **Settings › Maintenance › Diagnostics** (or check `%LOCALAPPDATA%\tacit\logs\` for recent error lines, reviewing for personal paths before sharing).
+On Windows, describe what you did just before the crash and include your diagnostics from **Settings › Maintenance › Diagnostics** (or check `%LOCALAPPDATA%\tacit-data\logs\` for recent error lines, reviewing for personal paths before sharing).
