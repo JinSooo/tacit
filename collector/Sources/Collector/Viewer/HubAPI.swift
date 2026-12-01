@@ -354,6 +354,14 @@ final class HubAPI: @unchecked Sendable {
     return try await get(Result.self, "/v1/projects/\(id)/context").threads
   }
 
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence] {
+    try await get(ProjectEvidence.Result.self, "/v1/projects/\(project)/pending-evidence").records
+  }
+
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
+    try await get(RecordDetail.self, "/v1/projects/\(project)/pending-evidence/\(id)")
+  }
+
   func pending() async throws -> [PendingItem] {
     struct R: Decodable { let pending: [PendingItem] }
     return try await get(R.self, "/v1/pending", device: .init("pending.list")).pending

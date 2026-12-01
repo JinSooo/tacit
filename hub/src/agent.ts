@@ -144,7 +144,7 @@ export class AgentReads {
       ORDER BY created_at DESC,id DESC LIMIT ?`).all(threadId, limit) as { text: string }[]).map(f => f.text);
   }
 
-  private pendingProjectEvidence(projectId: string, pausedAfter: number) {
+  pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean) {
     type Evidence = { id: string; source: string; t_start_ms: number };
     const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT r.id,r.source,r.t_start_ms
       FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
@@ -166,9 +166,10 @@ export class AgentReads {
             OR (t.needs_regen=1 AND (t.updated_at IS NULL OR
               julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)))
         END
-      ORDER BY r.t_start_ms DESC,r.id DESC`).iterate(projectId, pausedAfter);
+      ORDER BY r.t_start_ms DESC,r.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
     const result: Evidence[] = [];
     for (const row of rows) {
+      if (visible && !visible(row.id)) continue;
       if (AGENT_SESSION_SOURCES.has(row.source)) {
         const record = this.hub.get(row.id);
         if (!record || excludedSession(record.body, record.context)) continue;
@@ -188,7 +189,8 @@ export class AgentReads {
     const { language: lang, inject_tokens } = readGeneral(this.hub);
     const limit = Math.min(inject_tokens, GENERAL_DEFAULTS.inject_tokens);
     const { intro, projectGap } = framing[lang];
-    const pausedAfter = (options?.now ?? Date.now()) - PAUSED_CONTEXT_MS;
+    const now = options?.now ?? Date.now();
+    const pausedAfter = now - PAUSED_CONTEXT_MS;
     const empty = { value: { text: "", project_id: project.id, tokens_est: 0 }, ids: [], threads: [] };
     // 带入已整理的公开事项；有其他来源且最新修正为私密时，也不能把它误作公开依据。
     const threads = this.hub.db.prepare(`SELECT t.* FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
@@ -210,7 +212,7 @@ export class AgentReads {
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
     if (options?.includeEvidence !== false) {
-      for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, pausedAfter)) {
+      for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, now)) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
         const text = `- ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });

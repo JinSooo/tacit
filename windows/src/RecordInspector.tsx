@@ -15,24 +15,29 @@ import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-export function RecordInspector({ id, lang, close, deleted, reading, toggleReading, back, search }: {
+export function RecordInspector({ id, lang, close, deleted, reading, toggleReading, back, search, pendingProject, evidenceReady }: {
   id: string; lang: Lang; close?: () => void; deleted: (id: string) => void;
   reading?: boolean; toggleReading?: () => void;
   back?: { title: string; select: () => void };
   search?: RecordSearchFocus;
+  pendingProject?: string;
+  evidenceReady?: boolean;
 }) {
   const t = words(lang);
   const [revision, setRevision] = useState(0);
   const load = useCallback(async () => {
+    if (pendingProject) return api.projectEvidenceRecord(pendingProject, id);
     const result = await api.record(id);
     // A correction can itself be reached from a record list. Edit its original, as in search.
     if (result?.source === "manual.correction" && result.corrects) return api.record(result.corrects);
     return result;
-  }, [id]);
-  const { data: record, error } = useResource(`${id}:${revision}`, load);
+  }, [id, pendingProject]);
+  const available = !pendingProject || !!evidenceReady;
+  const { data, error } = useResource(`${id}:${revision}`, load, pendingProject ? 30_000 : 0, available);
+  const record = !available ? null : pendingProject && error ? undefined : data;
   const recordID = record?.id ?? id;
   const loadConversation = useCallback(() => api.conversation(recordID), [recordID]);
-  const audio = Boolean(record && isConversation(record));
+  const audio = !pendingProject && Boolean(record && isConversation(record));
   const conversation = useResource(`${recordID}:${revision}`, loadConversation, 0, audio);
   const waitingForConversation = audio && conversation.data === undefined && !conversation.error;
   const [confirm, setConfirm] = useState(false);
@@ -98,11 +103,11 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
         {[sourceLabel(icon, lang), time, duration >= 1_000 ? durationText(duration, lang) : ""].filter(Boolean).join(" · ")}
       </div>
       <div className="record-inspector-actions">
-        <button className="text-button" onClick={() => setCorrecting(true)}><PencilSimpleIcon size={14} aria-hidden />{t.correctRecord}</button>
+        {!pendingProject && <button className="text-button" onClick={() => setCorrecting(true)}><PencilSimpleIcon size={14} aria-hidden />{t.correctRecord}</button>}
         <RecordCopyButton text={copyText} lang={lang} />
-        <button className="text-button attention delete-activity" onClick={() => { setFailed(false); setConfirm(true); }}>
+        {!pendingProject && <button className="text-button attention delete-activity" onClick={() => { setFailed(false); setConfirm(true); }}>
           {deletingCorrection ? t.deleteCorrection : t.delete}
-        </button>
+        </button>}
       </div>
       {correction && <div className="record-inspector-correction muted">
         <NotePencilIcon size={14} aria-hidden />

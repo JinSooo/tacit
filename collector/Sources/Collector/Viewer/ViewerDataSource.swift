@@ -6,6 +6,13 @@ struct ActiveDaysResult: Equatable, Sendable {
   let authoritative: Bool
 }
 
+struct ProjectEvidence: Decodable, Identifiable, Sendable {
+  struct Result: Decodable { let records: [ProjectEvidence] }
+  let id: String
+  let source: String
+  let tStart: String
+}
+
 /// 查看窗口与桌面小组件的统一读数据源抽象。
 /// 写操作及管理接口由 HubAPI 复用 AdaptiveViewerDataSource 的设备会话。
 protocol ViewerDataSource: Sendable {
@@ -14,6 +21,8 @@ protocol ViewerDataSource: Sendable {
   func projects() async throws -> [Project]
   func project(_ id: String, level: String) async throws -> EntityDetail
   func projectContext(_ id: String) async throws -> [HubThread]
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence]
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail
   func thread(_ id: String, level: String) async throws -> EntityDetail
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation
@@ -29,6 +38,12 @@ protocol ViewerDataSource: Sendable {
 }
 
 extension ViewerDataSource {
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence] { [] }
+
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
+    throw HubError(message: L10n.recordNotFound, status: 404)
+  }
+
   func timeline(projectId: String? = nil, threadId: String? = nil, query: String? = nil, before: String? = nil) async throws -> HubAPI.TimelineResult {
     try await timeline(projectId: projectId, threadId: threadId, query: query, before: before)
   }
@@ -58,6 +73,10 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
   func projects() async throws -> [Project] { try await api.projects() }
   func project(_ id: String, level: String) async throws -> EntityDetail { try await api.project(id, level: level) }
   func projectContext(_ id: String) async throws -> [HubThread] { try await api.projectContext(id) }
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence] { try await api.projectEvidence(project) }
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
+    try await api.projectEvidenceRecord(id, project: project)
+  }
   func thread(_ id: String, level: String) async throws -> EntityDetail { try await api.thread(id, level: level) }
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult {
     try await api.timeline(projectId: projectId, threadId: threadId, query: query, before: before)
@@ -173,6 +192,11 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       return []
     }
     throw HubError(message: L10n.contentNotFound, status: 404)
+  }
+
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence] {
+    let payload = try await sync.projectEvidence(project)
+    return try HubJSON.decoder().decode(ProjectEvidence.Result.self, from: payload.bodyData).records
   }
 
   func thread(_ id: String, level: String) async throws -> EntityDetail {
@@ -299,6 +323,15 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func record(_ id: String) async throws -> RecordDetail {
     let result = try await sync.getRecords(ids: [id], includeCorrections: true, includePrivate: await privateReadAllowed())
+    return try decodeRecord(id, result)
+  }
+
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
+    let result = try await sync.getRecords(ids: [id], includeCorrections: true, pendingProject: project)
+    return try decodeRecord(id, result)
+  }
+
+  private func decodeRecord(_ id: String, _ result: RawRecordsGetResult) throws -> RecordDetail {
     guard let json = result.records[id] else {
       throw HubError(message: L10n.recordNotFound, status: 404)
     }
@@ -1039,6 +1072,15 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func projectContext(_ id: String) async throws -> [HubThread] {
     try await route({ try await $0.projectContext(id) }, fallback: { try await $0.projectContext(id) })
+  }
+
+  func projectEvidence(_ project: String) async throws -> [ProjectEvidence] {
+    try await route({ try await $0.projectEvidence(project) }, fallback: { try await $0.projectEvidence(project) })
+  }
+
+  func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
+    try await route({ try await $0.projectEvidenceRecord(id, project: project) },
+                    fallback: { try await $0.projectEvidenceRecord(id, project: project) })
   }
 
   func thread(_ id: String, level: String) async throws -> EntityDetail {

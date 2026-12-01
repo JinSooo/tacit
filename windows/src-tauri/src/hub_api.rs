@@ -412,6 +412,12 @@ async fn remote_request(
                 body: proj.get_project_context(id).await,
             })
         }
+        (Method::GET, ["projects", id, "pending-evidence"]) => {
+            send_op(&session, "project.evidence", json!({ "project_id": id }), timeout).await
+        }
+        (Method::GET, ["projects", project, "pending-evidence", id]) => {
+            fetch_remote_record(&session, &proj, id, false, Some(project)).await
+        }
         (Method::DELETE, ["projects", id]) => {
             let res = send_op(&session, "project.remove", json!({ "id": id }), timeout).await?;
             if res.status == 200 {
@@ -459,7 +465,7 @@ async fn remote_request(
                     });
                 }
             }
-            fetch_remote_record(&session, &proj, id, allow_private).await
+            fetch_remote_record(&session, &proj, id, allow_private, None).await
         }
         (Method::POST, ["records"]) => {
             let correction = is_manual_correction(&body);
@@ -786,24 +792,27 @@ async fn fetch_remote_record(
     proj: &ProjectionCache,
     id: &str,
     include_private: bool,
+    pending_project: Option<&str>,
 ) -> Result<HubResponse, String> {
     let generation = proj.generation().await;
     let mut assembled: Option<Value> = None;
     let mut cursor: Option<String> = None;
     // A valid 200,000-code-point body may take more than 20 pages when JSON escaping expands it.
     for _page in 0..128 {
-        let mut req = json!({
-            "ids": [id],
-            "include_corrections": true,
-        });
-        if include_private {
-            req["include_private"] = Value::Bool(true);
-        }
+        let (op, mut req) = if let Some(project) = pending_project {
+            ("project.evidence.get", json!({ "project_id": project, "record_id": id }))
+        } else {
+            let mut body = json!({ "ids": [id], "include_corrections": true });
+            if include_private {
+                body["include_private"] = Value::Bool(true);
+            }
+            ("records.get", body)
+        };
         if let Some(ref c) = cursor {
             req["cursor"] = Value::String(c.clone());
         }
         let reply = session
-            .send("records.get", req, Duration::from_secs(25))
+            .send(op, req, Duration::from_secs(25))
             .await
             .map_err(map_device_err)?;
         if reply.status != 200 {
@@ -843,7 +852,12 @@ async fn fetch_remote_record(
     }
     match assembled {
         Some(record) => {
-            if !proj.remember_record(generation, id.to_string(), &record).await {
+            let valid = if pending_project.is_some() {
+                proj.generation().await == generation
+            } else {
+                proj.remember_record(generation, id.to_string(), &record).await
+            };
+            if !valid {
                 return Err("background_unavailable".into());
             }
             Ok(HubResponse {

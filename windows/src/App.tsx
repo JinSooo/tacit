@@ -25,6 +25,7 @@ type DetailEntry = {
   changed: () => void;
   key: number;
   trigger?: HTMLElement;
+  evidence?: { project: string; hubGeneration: number };
 };
 
 export default function App() {
@@ -60,6 +61,8 @@ export default function App() {
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
   const remoteGen = snapshot?.remote?.generation ?? 0;
+  const evidenceReady = hubReady && (snapshot?.remote?.mode !== "remote" ||
+    (!!snapshot.remote.channel && snapshot.remote.channel.kind !== "offline" && !snapshot.remote.frozen && snapshot.remote.role !== "collect"));
   const projectList = useResource(`projects:${remoteGen}:${projectRevision}`, api.projects, 15_000, hubReady).data;
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
@@ -154,9 +157,9 @@ export default function App() {
     setRoute(next);
   }
 
-  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void) {
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"]) {
     const trigger = document.activeElement;
-    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined };
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
   }
 
@@ -167,6 +170,8 @@ export default function App() {
   }
 
   const openRecord = (id: string, changed: () => void) => openDetail("record", id, changed);
+  const openEvidence = (project: string, id: string) =>
+    openDetail("record", id, () => {}, { project, hubGeneration: remoteGen });
   const openTask = (id: string, changed: () => void) => openDetail("story", id, changed);
   const openTaskDetail = (id: string, changed: () => void) => openDetail("taskDetail", id, changed);
 
@@ -210,13 +215,17 @@ export default function App() {
           }}
           initialPanel={route.panel ?? (mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
             : mockScenario === "settings-offline" ? "background" : undefined)} />}
-        {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
-          collapsed={collapsed} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
+        {route.page === "project" && (project ? <ProjectPage key={`${remoteGen}:${project.id}`} project={project} lang={lang}
+          collapsed={collapsed} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail}
+          openEvidence={openEvidence} evidenceReady={evidenceReady} />
           : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
       </div>
       {entries.map(entry => <div className="reader-layer" key={entry.key} inert={entry !== entries.at(-1)}>
         <section className={`reading-column ${entry.kind === "record" ? "record-page" : entry.kind === "story" ? "task-page" : "task-detail-page"}`} lang={lang}>
-          {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang} deleted={() => {
+          {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang}
+            key={entry.evidence ? String(evidenceReady && entry.evidence.hubGeneration === remoteGen) : undefined}
+            pendingProject={entry.evidence?.project}
+            evidenceReady={evidenceReady && entry.evidence?.hubGeneration === remoteGen} deleted={() => {
             entry.changed();
             closeDetail(entry);
           }} />}
