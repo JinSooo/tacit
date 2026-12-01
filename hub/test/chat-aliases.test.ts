@@ -73,3 +73,15 @@ test("Windows 读到的微信消息和 Mac 的一起算聊天名写法（windows
     expect(chatAliases(ctx.db).name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合成文科");
   } finally { ctx.cleanup(); }
 });
+
+test("选中行核对过的群名优先于旧记录中占多数的错字", () => {
+  const ctx = setup();
+  try {
+    const correct = message(3, "合成海岛", "展板明天送到");
+    correct.context = { ...correct.context, extra: { ...correct.context?.extra, group: 1, chat_name_source: "selected_row" } };
+    ctx.db.ingest([message(0, "合成海乌", "展板明天送到"), message(1, "合成海乌", "行程已经确认"), correct]);
+    const plan = reviewPlan(ctx.db, base, base + 30 * min);
+    expect(plan.segments).toHaveLength(1);
+    expect(plan.segments[0]!.evidence.map(e => e.chat)).toEqual(["合成海岛", "合成海岛"]);
+  } finally { ctx.cleanup(); }
+});

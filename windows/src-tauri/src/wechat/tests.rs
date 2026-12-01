@@ -52,6 +52,7 @@ fn group_chat_splits_messages_and_skips_sidebar_quote_draft_and_image_text() {
         line("我发的消息", 880, 966, 493, 17),
         line("图里的小字", 753, 923, 520, 8),
         line("输入框草稿", 306, 504, 592, 18),
+        line("行", 955, 970, 625, 15),
         line("Send", 987, 1018, 731, 13),
     ]);
     let view = parse(&lines, W, H, 1.0).unwrap();
@@ -63,6 +64,7 @@ fn group_chat_splits_messages_and_skips_sidebar_quote_draft_and_image_text() {
             message(Some("合成乙"), "第一行\n第二行", "17:00"),
             message(Some("合成甲"), "工具栏收起后和菜单栏融合", "17:00"),
             message(None, "我发的消息", "17:00"),
+            message(None, "行", "17:00"),
         ]
     );
     let area = chat_area_lines(&lines, W, 1.0);
@@ -399,6 +401,20 @@ fn top_left_ocr_pixels_scale_with_the_image_for_dpi_and_resize() {
 }
 
 #[test]
+fn unresolved_chat_times_wait_for_a_complete_separator() {
+    let now = at(2026, 4, 8, 9, 0);
+    let mut builder = RecordBuilder::default();
+    for label in ["16:40", "", "04/07"] {
+        assert!(builder.records(direct_view("示例同事", &["样品已送达"], label), "win-test", &now).is_empty());
+    }
+    let old = direct_view("示例同事", &["样品已送达"], "Yesterday 16:40");
+    let recovered = builder.records(old.clone(), "win-test", &now);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(DateTime::parse_from_rfc3339(&recovered[0].t_start).unwrap(), at(2026, 4, 7, 16, 40));
+    assert!(builder.records(old, "win-test", &now).is_empty());
+}
+
+#[test]
 fn records_follow_windows_contract_and_redact_secrets() {
     let now = at(2026, 11, 10, 18, 0);
     let mut builder = RecordBuilder::default();
@@ -408,7 +424,7 @@ fn records_follow_windows_contract_and_redact_secrets() {
             is_group: true,
             messages: vec![
                 message(None, "我发的消息", "17:00"),
-                message(Some("合成甲"), "密码: Abc123!xyz", "11/03"),
+                message(Some("合成甲"), "密码: Abc123!xyz", "17:20"),
             ],
         },
         "win-abcdefgh",
@@ -435,14 +451,14 @@ fn records_follow_windows_contract_and_redact_secrets() {
     let start =
         |record: &crate::record::Record| DateTime::parse_from_rfc3339(&record.t_start).unwrap();
     assert_eq!(start(&records[0]), at(2026, 11, 10, 17, 0));
-    assert_eq!(start(&records[1]), now);
+    assert_eq!(start(&records[1]), at(2026, 11, 10, 17, 20));
     assert_eq!(records[1].sensitivity, "redacted");
     assert_eq!(records[1].redactions, Some(1));
     assert_eq!(records[1].body, "密码: [已脱敏:密码]");
     let other = serde_json::to_value(&records[1]).unwrap();
     assert_eq!(
         other["context"]["extra"],
-        json!({"sender": "合成甲", "from_me": 0, "group": 1, "shown_time": "11/03"})
+        json!({"sender": "合成甲", "from_me": 0, "group": 1, "shown_time": "17:20"})
     );
 }
 

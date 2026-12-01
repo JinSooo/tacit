@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 
@@ -37,6 +38,7 @@ public struct WeChatView: Equatable, Sendable {
   public var chat: String
   public var isGroup: Bool
   public var messages: [WeChatMessage]
+  public var sidebarName = false
 }
 
 /// 微信 4.x 主窗口的版面（2026-11-10 用真实截图实测，深色模式，窗口宽 1053 和 1728 两种）：
@@ -98,10 +100,35 @@ public enum WeChatLayout {
     return lines.filter { $0.minX > right + 5 }
   }
 
+  /// 从时间列右侧的空白取选中行底色，只核对同一行的名称，不读下一行的预览。
+  private static func selectedGroupName(_ lines: [OCRLine], title: String, width: Double,
+                                        height: Double, image: CGImage?) -> String? {
+    guard let image, let right = sidebarRight(lines, width: width), width > 0, height > 0,
+          let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let rgb = pixel.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let sx = Double(image.width) / width, sy = Double(image.height) / height
+    let times = lines.filter { $0.y > titleMaxY && abs($0.maxX - right) <= 4 && looksLikeTime($0.text) }
+    let selected = times.filter { time in
+      let box = CGRect(x: (right + 2) * sx, y: (time.y + time.height / 2 - 1) * sy, width: 3 * sx, height: 2 * sy)
+      guard let sample = image.cropping(to: box) else { return false }
+      pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+      return Int(rgb[1]) > Int(rgb[0]) + 55 && Int(rgb[1]) > Int(rgb[2]) + 30
+    }
+    guard selected.count == 1, let time = selected.first else { return nil }
+    let names = lines.filter {
+      $0.height >= 12 && $0.maxX < time.minX && abs(($0.y + $0.height / 2) - (time.y + time.height / 2)) < 6
+    }.map { ChatNames.normalize($0.text) }.filter {
+      ChatNames.isValid($0) && !$0.hasSuffix("…") && !$0.hasSuffix("...") && ChatNameResolver.near(ChatNames.key($0), ChatNames.key(title))
+    }
+    return names.count == 1 ? names.first : nil
+  }
+
   /// 把一屏聊天拆成消息。认不出聊天区标题时返回 nil（不是聊天界面，例如通讯录、朋友圈）。
   /// 第一个时间分隔之上的消息不返回：它们的时间看不到，算不出稳定的指纹，等往上翻到能看见分隔时再记。
   /// 一屏里没有任何时间分隔时全部返回，时间留空。
-  public static func parse(_ frame: [OCRLine], width: Double, height: Double) -> WeChatView? {
+  public static func parse(_ frame: [OCRLine], width: Double, height: Double, image: CGImage? = nil) -> WeChatView? {
     let lines = OCRLine.redactingPrivateKeys(in: frame)
     guard let title = title(lines, width: width) else { return nil }
     let left = title.minX
@@ -116,14 +143,36 @@ public enum WeChatLayout {
             lines.contains(where: { $0.maxX <= right + 4 && $0.y > titleMaxY && ChatNames.key($0.text) == ChatNames.key(chat) })
       else { return nil }
     }
+    let listed = isGroup ? selectedGroupName(lines, title: chat, width: width, height: height, image: image) : nil
     let chatCenter = (left - 15 + width) / 2
-    let sendRow = lines.filter { $0.minX > width - 100 && $0.y > height * 0.7 }.map(\.y).min()
-    let body = lines
+    let sendRow = lines.filter { $0.minX > width - 100 && $0.maxX > width - ownRightMargin.lowerBound && $0.y > height * 0.7 }.map(\.y).min()
+    var body = lines
       .filter { $0.y > title.y + title.height + 4 && $0.minX > left - 10 && $0.height >= minTextHeight }
       .filter { l in sendRow.map { l.y < $0 - 12 } ?? true }
       // 输入框草稿：从标题左边缘附近开始，在别人消息那一列的左边。
       .filter { $0.minX > left + 30 }
       .sorted { $0.y < $1.y }
+
+    // Vision 有时把同一行的日期和钟点分成两个框。先拼回居中的时间分隔，再给下方气泡定时间。
+    let dates = body.indices.filter { looksLikeTime(body[$0].text) && !body[$0].text.contains(":") && !body[$0].text.contains("：") }
+    var joinedPrefixes = Set<Int>()
+    for i in body.indices {
+      let clock = body[i]
+      guard clock.text.range(of: #"^\d{1,2}[:：]\d{2}$"#, options: .regularExpression) != nil else { continue }
+      let prefixes = dates.filter { index in
+        let date = body[index]
+        return abs((date.y + date.height / 2) - (clock.y + clock.height / 2)) <= 4 &&
+          (-2...12).contains(clock.minX - date.maxX) && abs((date.minX + clock.maxX) / 2 - chatCenter) < 30
+      }
+      if prefixes.count == 1, let index = prefixes.first {
+        let prefix = body[index]
+        joinedPrefixes.insert(index)
+        body[i].text = prefix.text + " " + clock.text.replacingOccurrences(of: "：", with: ":")
+        body[i].minX = prefix.minX
+      }
+    }
+
+    body = body.indices.filter { !joinedPrefixes.contains($0) }.map { body[$0] }
 
     enum Kind { case time, nickname, other, mine, unknown }
     func kind(_ i: Int) -> Kind {
@@ -174,7 +223,7 @@ public enum WeChatLayout {
     if sawTime { messages = messages.filter { !$0.shownTime.isEmpty } }
     // 群聊里别人发的、没认出昵称的消息不记：发送人不清楚，容易张冠李戴。
     messages = messages.filter { $0.fromMe || $0.sender != nil }
-    return WeChatView(chat: chat, isGroup: isGroup, messages: messages)
+    return WeChatView(chat: listed ?? chat, isGroup: isGroup, messages: messages, sidebarName: listed != nil)
   }
 
   /// 去重用的指纹：会话、发送人、内容、最近的时间分隔。来回切换会话、上下滚动都算同一条。
@@ -212,12 +261,12 @@ public enum WeChatLayout {
     return x.isEmpty ? y.count <= limit : prev[y.count] <= limit
   }
 
-  /// 把界面上的时间分隔换成具体时刻；认不出或只有日期时返回 nil（用看到的时间）。
+  /// 把界面上的时间分隔换成具体时刻；认不出或只有日期时返回 nil，等时间分隔完整后再记。
   public static func resolve(_ shown: String, now: Date, calendar: Calendar = .current) -> Date? {
     let t = shown.trimmingCharacters(in: .whitespaces)
     guard let m = t.range(of: #"(\d{1,2})[:：](\d{2})$"#, options: .regularExpression) else { return nil }
     let parts = t[m].split(whereSeparator: { $0 == ":" || $0 == "：" }).compactMap { Int($0) }
-    guard parts.count == 2 else { return nil }
+    guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
     let prefix = t[..<m.lowerBound].trimmingCharacters(in: .whitespaces)
     var day = calendar.startOfDay(for: now)
     switch prefix {
@@ -233,7 +282,8 @@ public enum WeChatLayout {
         if n.count == 3 { c.year = n[0] < 100 ? 2000 + n[0] : n[0]; c.month = n[1]; c.day = n[2] }
         else if n.count == 2 { c.month = n[0]; c.day = n[1] }
         else { return nil }
-        guard let date = calendar.date(from: c) else { return nil }
+        guard let date = calendar.date(from: c), calendar.component(.month, from: date) == c.month,
+              calendar.component(.day, from: date) == c.day else { return nil }
         day = date
       } else if let w = weekday(prefix) {
         // 本周内的星期几：往前找最近的那天（不含今天）。

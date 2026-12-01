@@ -334,8 +334,9 @@ pub(super) fn parse_with_sidebar_hint(
     let center = (chat_edge + layout.width) / 2.0;
     let send_row = lines
         .iter()
-        .filter(|&&(_, (x, y, _, _), _)| {
+        .filter(|&&(_, (x, y, right, _), _)| {
             f64::from(x) > layout.width - SEND_ROW_RIGHT_INSET * scale
+                && f64::from(right) > layout.width - OWN_RIGHT_MARGIN.0 * scale
                 && f64::from(y) > f64::from(height_px) * SEND_ROW_MIN_Y_RATIO
         })
         .map(|&(_, (_, y, _, _), _)| y)

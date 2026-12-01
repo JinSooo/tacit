@@ -56,7 +56,7 @@ pub struct RecordBuilder {
 
 impl RecordBuilder {
     /// Resolve the chat name, deduplicate the visible messages, and produce redacted records.
-    /// Use the supplied local observation time when the separator cannot be resolved.
+    /// Wait for a usable separator before adding a message to either deduplication cache.
     pub fn records<Tz: TimeZone>(
         &mut self,
         mut view: ChatView,
@@ -74,7 +74,16 @@ impl RecordBuilder {
         }
 
         let mut records = Vec::new();
-        for message in view.messages {
+        let mut latest = None;
+        let mut dated = Vec::new();
+        for message in view.messages.into_iter().rev() {
+            let Some(at) = time::resolve(&message.shown_time, now) else { continue };
+            let start = at.timestamp_millis();
+            if latest.is_some_and(|later| start > later) { continue; }
+            latest = Some(start);
+            dated.push((message, start));
+        }
+        for (message, start) in dated.into_iter().rev() {
             // A direct chat's peer is fixed by its cluster. The winning display spelling may
             // change, so only the outgoing fingerprint should include that spelling.
             let sender = if view.is_group || message.from_me {
@@ -98,7 +107,7 @@ impl RecordBuilder {
             if self.recent.len() > RECENT_GROUP_LIMIT {
                 self.recent.clear();
             }
-            records.push(make_record(&chat, view.is_group, message, device, now));
+            records.push(make_record(&chat, view.is_group, message, device, start));
         }
         records
     }
@@ -117,12 +126,12 @@ impl RecordBuilder {
     }
 }
 
-fn make_record<Tz: TimeZone>(
+fn make_record(
     chat: &str,
     is_group: bool,
     message: Message,
     device: &str,
-    now: &DateTime<Tz>,
+    start: i64,
 ) -> Record {
     let sender = if message.from_me {
         "我"
@@ -137,8 +146,6 @@ fn make_record<Tz: TimeZone>(
     if !message.shown_time.is_empty() {
         extra.insert("shown_time".into(), json!(message.shown_time));
     }
-    let start = time::resolve(&message.shown_time, now)
-        .map_or_else(|| now.timestamp_millis(), |at| at.timestamp_millis());
     let source_ref = fingerprint(chat, &message);
     let redactions = message.text.matches(PRIVATE_KEY_PLACEHOLDER).count() as u64;
     let mut record = Record::new(
