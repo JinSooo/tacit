@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ 69fd1e5b83124d3fab3c17c87aa28b4a369d6817 -->
+<!-- source: docs/faq.md @ 0f6bf094db57e69d9b0737b8104d4091a7f68ae3 -->
 
 [English](../faq.md) | 简体中文
 
@@ -112,9 +112,9 @@ Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开�
 ### 支持哪些平台和设备？
 
 - **Mac**：Apple 芯片 Mac，macOS 14 或更新。
-- **Windows**：Windows 10 或 11（x64），需要 Microsoft Edge WebView2 运行时。目前独立运行，暂不支持跨设备同步或连接远端后台服务，详见[Windows 版 Tacit](windows.md)。
+- **Windows**：Windows 10 或 11（x64），需要 Microsoft Edge WebView2 运行时。这台电脑可以为其他设备提供后台，也可以连接已有后台。配对步骤见[Windows 版 Tacit](windows.md)。
 - **Android**：arm64 手机，Android 9 或更新。
-- **独立后台服务**：Docker 镜像（`ghcr.io/jinsooo/tacit-hub`），支持 `linux/amd64` 与 `linux/arm64`，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上运行（供 Mac 与 Android 连接）。
+- **独立后台服务**：Docker 镜像（`ghcr.io/jinsooo/tacit-hub`），支持 `linux/amd64` 与 `linux/arm64`，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上运行（供 Mac、Windows 和 Android 连接）。
 - **暂不支持 / 调研中**：Intel Mac 暂不支持；iOS 仍在调研中。
 
 ### 没有 Mac，可以单独用 Android 端吗？
@@ -132,7 +132,7 @@ Tacit 以本地存储为主，但并不是完全断网工具。数据只会在�
 
 1. **调用整理模型**：选择云端 API 或云端 CLI 整理时，整理所需的文字会发往你配置的模型服务。
 2. **AI 工具查询**：AI 工具通过 MCP 查到的内容会进入它自己的对话上下文。
-3. **中转信箱（可选）**：跨网络同步时，只有端到端加密的密文经手中转信箱（信箱能看到时间和大小，看不到明文）。你可以换成自己部署的信箱，也可以关掉、只走局域网。
+3. **设备同步（可选）**。配对的设备可以通过局域网或 Tailscale 直连，收发端到端加密的记录。启用中转信箱后，信箱只经手密文，能看到投递时间和消息大小。你可以自建信箱，也可以关闭它。
 4. **每日检查更新**：Mac、Windows 和 Android 每天读一次 `https://tacit.jinso.top/latest.json`，不带 Cookie 和任何本机信息（Windows 点更新时还会读取 `windows-update.json` 校验签名并安装），静态托管方能看到请求 IP。
 
 完整的加密、排除规则与删除机制见[隐私与数据安全](privacy-and-data.md)。

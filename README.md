@@ -117,7 +117,7 @@ Tacit requires Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime. T
 2. Run the installer. Because it has no Windows code signature, SmartScreen may block it. Check that the file came from the Tacit release, then choose **More info › Run anyway** if prompted.
 3. Open Tacit from Start. The Timeline opens while Tacit creates its data folder, prepares the encrypted database, and starts the local Background service. Follow the **Setup checklist** to configure a summary model in **Settings › AI models** and connect AI tools in **Settings › AI tools**. Closing the window leaves Tacit running in the notification area.
 
-Currently Windows runs standalone without cross-device sync or remote Background service connections. See [Tacit for Windows](docs/windows.md) for source toggles, WeChat capture, updates, and known limitations.
+Windows can host a shared timeline or use an Admin invitation to join an existing Background service. See [Tacit for Windows](docs/windows.md) for pairing, source settings, WeChat capture, and updates.
 
 ### Android
 
@@ -206,7 +206,7 @@ For summaries, choose any OpenAI-compatible endpoint, including a self-hosted on
 <details>
 <summary><b>Which devices are supported?</b></summary>
 
-There are installers for Apple silicon Macs running macOS 14 or later, [Windows 10 or 11 (x64)](docs/windows.md), and [arm64 Android phones](android/README.md) running Android 9 or later. The Windows app currently runs standalone without cross-device sync. You can also host the Background service with Docker on Linux or Windows. Intel Macs are unsupported and iOS is still being explored.
+There are installers for Apple silicon Macs running macOS 14 or later, [Windows 10 or 11 (x64)](docs/windows.md), and [arm64 Android phones](android/README.md) running Android 9 or later. You can also host the Background service with Docker on Linux or Windows. Intel Macs are unsupported and iOS is still being explored.
 
 </details>
 
@@ -222,7 +222,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 - Capture accuracy and all-day resource use are still being improved. Summaries may miss details or misread what happened. Open the records behind important conclusions to check them.
 - Dedicated local model controls are currently unavailable. Custom file-reading source plugins are available on Mac only.
 - File access permissions, including Safari history, and the first-launch approval flow need further verification on fresh Macs with System Integrity Protection enabled.
-- The [Windows client](docs/windows.md) is released separately as an x64 installer and currently runs standalone without syncing to a Mac, phone, or remote Background service.
+- The [Windows client](docs/windows.md) is released separately as an x64 installer.
 - The Android client is released separately as an arm64 APK. The Background service also has an optional [standalone Docker deployment](docs/server-deployment.md).
 
 ## Update or uninstall

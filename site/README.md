@@ -69,7 +69,7 @@ The site looks like a sheet of paper that keeps filling in as the day goes on. T
 
 - Use short sentences in both languages. Say what Tacit does and how it works. Use sentence case in English and give Latin serif fonts priority in narrative headings and the Day overview.
 - Follow the English UI terms in [section 1 of the UI specification](../docs/ui.md), including Task, Summarize, Session context, AI tools, Timeline, Activity, and Based on. Keep internal implementation terms out of interface copy.
-- State the supported platforms accurately. Tacit runs on Apple silicon Macs with macOS 14 or later, Windows 10 or 11 (x64, standalone), and arm64 Android phones with Android 9 or later. A cloud Summary model receives the text it needs. Tacit collects no telemetry. Intel Macs are unsupported, and iOS is under exploration.
+- State the supported platforms accurately. Tacit runs on Apple silicon Macs with macOS 14 or later, Windows 10 or 11 (x64), and arm64 Android phones with Android 9 or later. A cloud Summary model receives the text it needs. Tacit collects no telemetry. Intel Macs are unsupported, and iOS is under exploration.
 - The build fills and validates version and download placeholders on the homepages and download pages. It reads Mac and Windows from `site/src/latest.json`, Android from `android/app/build.gradle.kts`, and the Docker service from `package.json`. Update the relevant version source at release time and run `bun site/build.ts`.
 
 ## Verification
