@@ -230,6 +230,7 @@ internal fun rejectedRecordCategories(reasons: Map<String, Int>): Map<Int, Int> 
                 field == "/t_start" || field == "/t_end" -> R.string.rejection_invalid_time
                 field == "/source" -> R.string.rejection_source
                 field == "/device" -> R.string.rejection_device
+                part == "/corrects 必须指向本设备的记录" -> R.string.rejection_correction_owner
                 else -> null
             }
         } ?: R.string.rejection_format

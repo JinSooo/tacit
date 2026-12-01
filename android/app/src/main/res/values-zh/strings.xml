@@ -205,6 +205,7 @@
     <string name="recording_tail_failed">最后一段录音未能保存</string>
     <string name="recordings_unavailable">暂时无法读取录音，正在重试。</string>
     <string name="rejection_device">设备身份不匹配</string>
+    <string name="rejection_correction_owner">只能修改当前配对上传的原记录</string>
     <string name="rejection_format">其他格式问题</string>
     <string name="rejection_invalid_time">时间格式异常</string>
     <string name="rejection_source">来源不支持</string>

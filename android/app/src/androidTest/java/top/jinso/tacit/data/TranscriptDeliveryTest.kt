@@ -166,6 +166,71 @@ class TranscriptDeliveryTest {
         assertTrue(push(b).isEmpty())
     }
 
+    @Test fun aKnownComputerCanRespondToItsOwnEditAfterThePhonePairsAgain() = isolated {
+        pair(a)
+        val original = transcript("confirmed-at-both")
+        assertEquals(listOf(original), batch(a))
+        vault.applyUploadReceipt(a, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(original), batch(b))
+        vault.applyUploadReceipt(b, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        val again = b.copy(device = "android-debagbaf")
+        pair(again)
+        val forB = correct(original, private = true)
+        assertEquals(listOf(forB), batch(again))
+        vault.applyUploadReceipt(b, listOf(forB), receipt(1))
+        assertTrue(vault.canRetryUpload(again, forB))
+        val reason = "/corrects 必须指向本设备的记录"
+        vault.applyReceipt(again, listOf(forB), mapOf(0 to reason))
+        assertEquals(mapOf(reason to 1), vault.rejectedReasons(true))
+        assertTrue(batch(again).isEmpty())
+
+        vault.saveSyncConnection(null)
+        pair(a)
+        val forA = correct(original, private = true)
+        assertEquals(listOf(forA), batch(a))
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+    }
+
+    @Test fun offlineEditsFollowTheirParentThroughAnIntermediatePairing() = isolated {
+        pair(a)
+        val received = transcript("already-at-a")
+        assertEquals(listOf(received), batch(a))
+        vault.applyUploadReceipt(a, listOf(received), receipt(1))
+        val waiting = transcript("queued-at-a")
+        vault.saveSyncConnection(connection(a).put("removed", true))
+        val edit = correct(received, private = true)
+        val nested = correct(edit)
+        val otherEdit = correct(waiting, private = true)
+        val fresh = transcript("first-delivery")
+        val freshEdit = correct(fresh, private = true)
+        reopen()
+        pair(b)
+        assertEquals(listOf(fresh, freshEdit), batch(b))
+        vault.applyUploadReceipt(b, listOf(fresh, freshEdit), receipt(2))
+        vault.saveSyncConnection(null)
+        pair(aNew)
+        assertEquals(listOf(waiting, edit, nested, otherEdit), batch(aNew))
+    }
+
+    @Test fun legacyTranscriptGetsAKnownDestinationFromItsFirstAuthenticatedReceipt() = isolated {
+        val old = transcript("old-receipt-with-no-hub")
+        oldSchema { execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(old)) }
+        pair(b)
+        assertEquals(listOf(old), batch(b))
+        vault.applyUploadReceipt(b, listOf(old), receipt(1))
+        vault.saveSyncConnection(null)
+        val offline = correct(old, private = true)
+        pair(a)
+        assertTrue(batch(a).isEmpty())
+        vault.saveSyncConnection(null)
+        val newB = b.copy(device = "android-debagbaf")
+        pair(newB)
+        assertEquals(listOf(offline), batch(newB))
+    }
+
     @Test fun upgradeKeepsLegacyPrivateReceiptsAndUnattributedPrivacyEditsOffANewHub() = isolated {
         pair(a)
         val plain = transcript("legacy-public-control")

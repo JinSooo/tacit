@@ -205,6 +205,7 @@
     <string name="recording_tail_failed">Couldn\'t save the last part of the recording</string>
     <string name="recordings_unavailable">Couldn\'t read recordings. Retrying…</string>
     <string name="rejection_device">Device mismatch</string>
+    <string name="rejection_correction_owner">This pairing can only edit records it uploaded</string>
     <string name="rejection_format">Other formatting issue</string>
     <string name="rejection_invalid_time">Invalid time</string>
     <string name="rejection_source">Unsupported source</string>
