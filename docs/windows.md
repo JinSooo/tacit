@@ -14,6 +14,16 @@ You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime. The ins
 
 Closing the window leaves Tacit running in the notification area. Use the tray icon to reopen Tacit, pause recording, or quit. **Settings › General › Start at sign-in** is on by default and applies to your Windows account only. When Tacit starts at sign-in, it stays in the notification area until you open the window.
 
+## Share a timeline with other devices
+
+Windows uses its own Background service by default. You can connect this PC to a timeline hosted on a Mac, another Windows PC, or a server with an Admin invitation.
+
+1. On the computer that hosts the timeline, open **Devices** in Tacit settings and generate an Admin invitation for another computer. For a Docker server, generate the invitation on the server. The link is single-use and expires after five minutes. [Server deployment guide](server-deployment.md)
+2. On the Windows PC you want to connect, open **Settings › Background service and connection › Connect to remote backend**. Paste the link and select **Check connection**. If the check cannot reach the host and both devices use the same Tailscale network, enter the host’s Tailscale IP and device port under **Direct address** (for example, `http://100.101.102.103:47824`) and select **Retry**.
+3. Check the backend name and select **Continue**. Review how many records will be uploaded and which devices will need to pair again, then select **Switch backend**. Existing Private records stay on this PC.
+
+To use **this PC’s timeline on Android**, go to **Settings › Background service and connection › Devices › Add device** on Windows and choose **Phone**. On Android, open **Settings › Connect to Mac** and scan the QR code shown on the PC. [Android pairing and sync](android-and-sync.md)
+
 ## Choose what Tacit records
 
 Open **Settings › Sources** to see the status of each source and turn it on or off.
@@ -32,7 +42,7 @@ Tacit keeps screenshots in memory and discards them after recognition. It skips 
 
 Tacit transcribes on this PC once you've confirmed your voice. When the Timeline asks **Is this your voice?**, play the sample and confirm if it is yours. After that, Tacit generally transcribes a conversation only if it recognizes your voice. A supported meeting app actively using the microphone is an exception. Outside meetings, system sound helps remove echoes and is left out of the transcript.
 
-Original audio stays encrypted on this PC. The local Background service receives transcripts and voiceprints, plus short listening samples for voice confirmation. You can set how long to keep original audio under **Settings › Sources › Recording**. Clearing original audio keeps existing transcripts.
+Original audio stays encrypted on this PC. The Background service receives transcripts and voiceprints, plus short listening samples for voice confirmation. You can set how long to keep original audio under **Settings › Sources › Recording**. Clearing original audio keeps existing transcripts.
 
 ## Record WeChat conversations
 
@@ -45,7 +55,7 @@ Chats you haven’t opened, the conversation list and its previews, unsent text,
 1. Open **Settings › AI tools** and select **Connect** next to Claude Code, Codex, or Claude Desktop. If the tool isn't listed as installed, install it and return to Tacit.
 2. Open a new session in the tool. For Claude Desktop, quit it completely and reopen it. Try asking “What did I work on this morning?” The tool can use the `tacit` MCP connection to search your records and look up project progress.
 
-For another MCP-compatible client, copy the **MCP configuration** under **Other AI tools** and add it to that client's settings. Keep Tacit running so the tool can reach the local Background service. This connection is separate from session capture and from the model that writes your summaries.
+For another MCP-compatible client, copy the **MCP configuration** under **Other AI tools** and add it to that client's settings. Keep Tacit running while the tool uses MCP. With a remote Background service, Claude Code and Codex need a direct connection over the local network or Tailscale. This connection is separate from session capture and from the model that writes your summaries.
 
 ## Update Tacit
 
@@ -59,7 +69,6 @@ To uninstall, find Tacit in the Windows list of installed apps and select **Unin
 
 ## Known limitations
 
-- Windows runs on its own. It can't sync with a Mac or phone or connect to a remote Tacit Background service yet.
 - To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
 - Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.
 - Incoming and outgoing bubbles in direct chats were verified on WeChat 4.2.1.10 at 150% DPI scaling. Group-chat nickname positions have yet to be verified on a Windows machine. While the local OCR recognition model (`PP-OCRv6_small`, downloaded automatically under `%LOCALAPPDATA%\tacit-data\models\ocr`) is not yet available, Windows' Simplified Chinese text recognizer can misread or split English words inside green outgoing bubbles.

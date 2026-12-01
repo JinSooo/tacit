@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ 39ac6045ec036a54a53d2b91981fe09979663005 -->
+<!-- source: site/README.md @ 669f2dd92aae44ecb1ff02e62aa22c956387a21a -->
 
 [English](README.md) | 简体中文
 
@@ -69,7 +69,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 
 - 中英文都用短句，说清它做什么、怎么做，不用宣传用语或感叹号。英文用句首大写，叙述性标题和概述使用拉丁衬线字体优先。
 - 界面用词按 `docs/ui.md` 第 1 节：事项、整理、自动带入、AI 工具、时间线、段、依据。不出现中枢、提炼、线程、注入、档位、OCR。
-- 如实：支持 Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64，当前独立运行）与 arm64 Android（Android 9 及以上）；用云端模型整理时相关文字会发给你配置的模型服务；不收集遥测。不承诺尚未支持的能力（Intel Mac 暂不支持，iOS 仍在调研中）。
+- 如实：支持 Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）与 arm64 Android（Android 9 及以上）；用云端模型整理时相关文字会发给你配置的模型服务；不收集遥测。不承诺尚未支持的能力（Intel Mac 暂不支持，iOS 仍在调研中）。
 - 下载链接与版本号：构建时自动从 `site/src/latest.json`（Mac 与 Windows）、`android/app/build.gradle.kts`（Android）和 `package.json`（Docker 服务端）派生，替换首页与下载页中的模板占位符并校验一致性；发版时更新对应版本源后重新运行 `bun site/build.ts` 即可，无需手工修改 HTML。
 
 ## 验收
