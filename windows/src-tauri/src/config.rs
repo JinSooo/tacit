@@ -115,7 +115,8 @@ impl AppPaths {
     }
 }
 
-pub const DATA_DIR_NAME: &str = "tacit";
+// The default installer uses LocalAppData/Tacit. Windows treats that name case-insensitively.
+pub const DATA_DIR_NAME: &str = "tacit-data";
 pub const LEGACY_DATA_DIR_NAME: &str = "record-anything";
 
 fn resolve_named_data_dir(
@@ -157,7 +158,7 @@ pub fn resolve_legacy_data_dir(
     Some(resolve_named_data_dir(LEGACY_DATA_DIR_NAME, local_app_data, home))
 }
 
-/// Migrates `%LOCALAPPDATA%\record-anything` to `%LOCALAPPDATA%\tacit` before creating
+/// Migrates `%LOCALAPPDATA%\record-anything` to `%LOCALAPPDATA%\tacit-data` before creating
 /// any files in the new directory, when `RA_DATA_DIR` is not explicitly overridden.
 pub fn migrate_legacy_data_dir(
     ra_data_dir: Option<PathBuf>,
@@ -613,10 +614,10 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_record_anything_data_dir_to_tacit() {
+    fn migrates_legacy_record_anything_data_dir_to_tacit_data() {
         let dir = tempdir().unwrap();
         let legacy = dir.path().join("record-anything");
-        let target = dir.path().join("tacit");
+        let target = dir.path().join("tacit-data");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("history.db"), b"synthetic").unwrap();
 
@@ -635,5 +636,38 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn migrates_legacy_data_next_to_existing_windows_install() {
+        let dir = tempdir().unwrap();
+        let local_app_data = dir.path();
+        let install = local_app_data.join("TaCiT");
+        let executable = install.join("Tacit.exe");
+        let legacy = local_app_data.join("record-anything");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(&executable, b"installed program").unwrap();
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("history.db"), b"synthetic history").unwrap();
+
+        let migrate = |override_dir| {
+            migrate_legacy_data_dir(override_dir, Some(local_app_data.to_path_buf()), None).unwrap()
+        };
+        assert!(!migrate(Some(local_app_data.join("override"))));
+        assert!(legacy.join("history.db").is_file());
+        assert!(
+            migrate(None),
+            "the install directory must not block data migration"
+        );
+        let data = resolve_data_dir(None, Some(local_app_data.to_path_buf()), None);
+        assert_eq!(data, local_app_data.join("tacit-data"));
+        assert!(!legacy.exists());
+        assert!(!migrate(None));
+        assert_eq!(
+            fs::read(data.join("history.db")).unwrap(),
+            b"synthetic history"
+        );
+        assert_eq!(fs::read(&executable).unwrap(), b"installed program");
+        assert!(!install.join("history.db").exists());
     }
 }

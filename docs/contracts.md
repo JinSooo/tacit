@@ -432,7 +432,7 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 - 写文件先写临时文件再改名；meta.json 只由当时持有该对话的一方写（采集端写 `open`/`closed`，之后由转写进程写）。
 - 清理：`t_end` 早于"现在 − 保留天数"的对话目录整体删除，不管状态。一键清理删掉 `t_end` 早于清理时刻的全部目录（还在录的不删）。删除用普通删除，不另外覆写。
 - 麦克风权限检查：录音开着、连续 10 分钟麦克风这路 < −70 dBFS 时，菜单显示"麦克风可能没有权限"。
-- Windows（2026-11-29）：目录结构、`meta.json` 字段和状态流转相同，来源 `windows.audio`，数据目录 `%LOCALAPPDATA%\tacit`。不同之处：
+- Windows（2026-11-29）：目录结构、`meta.json` 字段和状态流转相同，来源 `windows.audio`，数据目录 `%LOCALAPPDATA%\tacit-data`。不同之处：
   - 段文件是 16 kHz 单声道 16 位 FLAC（纯 Rust 编解码），整段 AES-256-GCM，`nonce(12) ‖ 密文 ‖ tag(16)`；
   - `meta.json` 和 Mac 一样整份加密（`RAAE1` 头加 GCM，AAD 为 `meta.json`），读取时也认明文；
   - 音频密钥 32 字节随机，DPAPI（当前用户）封在 `<数据目录>/audio-key.dpapi`；

@@ -4,6 +4,7 @@ import { windowsEnvValue } from "./windows-env.ts";
 
 export const APP_DATA_DIR_NAME = "tacit";
 export const LEGACY_DATA_DIR_NAME = "record-anything";
+const WINDOWS_DATA_DIR_NAME = "tacit-data";
 
 function namedDataDir(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string {
   if (platform === "win32") return win32.join(windowsEnvValue(env, "LOCALAPPDATA") || win32.join(home, "AppData", "Local"), name);
@@ -12,7 +13,7 @@ function namedDataDir(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
 
 export function dataDirOf(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): string {
   if (env.RA_DATA_DIR !== undefined) return env.RA_DATA_DIR;
-  return namedDataDir(APP_DATA_DIR_NAME, env, platform, home);
+  return namedDataDir(platform === "win32" ? WINDOWS_DATA_DIR_NAME : APP_DATA_DIR_NAME, env, platform, home);
 }
 
 export function legacyDataDirOf(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): string | null {
