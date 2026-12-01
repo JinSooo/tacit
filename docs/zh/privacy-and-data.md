@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 89cde223b599a9d8437641820ca8126ce701095c -->
+<!-- source: docs/privacy-and-data.md @ 60acbfc7008ff9b7d7b424eed192356e6694b146 -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -71,6 +71,6 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 
 ## 本地数据目录与安全反馈
 
-Tacit 在 Mac 端把数据保存在 `~/Library/Application Support/tacit/`，在 Windows 端保存在 `%LOCALAPPDATA%\tacit`，不会写入任何源码仓库。
+Tacit 在 Mac 端把数据保存在 `~/Library/Application Support/tacit/`，在 Windows 端保存在 `%LOCALAPPDATA%\tacit-data`，不会写入任何源码仓库。
 
 反馈问题时，请使用 **设置 › 维护 › 诊断信息 › 预览并复制…**。诊断信息只包含版本号、各组件状态、计数和固定错误类别，不含记录正文、标题、搜索词、项目名和错误原文。切勿在公开 Issue 或聊天里分享你的数据目录、密钥备份、原始音频或含私人信息的截图。

@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { DEFAULT_PORT } from "../src/hub-json.ts";
 import { parseWindowsSetupArgs, setupWindows, windowsDistillEnabled, type WindowsSetupOptions } from "../src/setup.ts";
 import { readWindowsDevice } from "../src/windows-device.ts";
-import { verifyDbKey } from "../src/db.ts";
+import { HubDB, openHistoryReadOnly, verifyDbKey } from "../src/db.ts";
 import { loadConfig } from "../src/config.ts";
+import { fixture } from "./helpers.ts";
 
 let root: string, data: string, options: WindowsSetupOptions;
 const readJSON = (file: string) => JSON.parse(readFileSync(join(data, file), "utf8"));
@@ -76,6 +77,36 @@ test("Windows setup initializes encrypted history, model selection, device and r
   expect(calls).toHaveLength(2);
   await run({ install: true, noDistill: true });
   expect(windowsDistillEnabled(data)).toBe(false);
+});
+
+test.skipIf(process.platform !== "win32")("Windows setup migrates encrypted history beside an existing install", async () => {
+  const install = join(root, "TaCiT"), program = join(install, "Tacit.exe");
+  const legacy = join(root, "record-anything"), target = join(root, "tacit-data");
+  mkdirSync(install);
+  writeFileSync(program, "installed program");
+  const configOptions = { platform: "win32" as const, runDpapi: options.runDpapi };
+  const { dbKey } = loadConfig({ RA_DATA_DIR: legacy }, undefined, configOptions);
+  const record = fixture({ source: "manual.note", body: "The greenhouse is ready." });
+  const oldDb = new HubDB(join(legacy, "history.db"), dbKey);
+  try {
+    expect(oldDb.ingest([record]).accepted).toBe(1);
+  } finally {
+    oldDb.close();
+  }
+
+  const run = () => setupWindows({ ...options, env: { LOCALAPPDATA: root, RA_PORT: "0" } });
+  for (const full of [true, false]) {
+    expect(await run()).toEqual({ full, restarted: false });
+    expect(existsSync(legacy)).toBe(false);
+    const db = openHistoryReadOnly(join(target, "history.db"), dbKey);
+    try {
+      expect(db.prepare("SELECT id, body FROM records").all()).toEqual([{ id: record.id, body: record.body }]);
+    } finally {
+      db.close();
+    }
+    expect(readFileSync(program, "utf8")).toBe("installed program");
+    expect(existsSync(join(install, "history.db"))).toBe(false);
+  }
 });
 
 test("Windows first setup prefers Claude from mixed-case Path, native install, or npm over Codex", async () => {

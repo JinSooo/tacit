@@ -1,4 +1,4 @@
-<!-- source: README.md @ e3f8e29fa13db8b0cf8fd0af2b4f52124be84a2b -->
+<!-- source: README.md @ 4f668bef120170ff68164b9eb6b8722e397de0fe -->
 
 <p align="center">
   <picture>
@@ -170,7 +170,7 @@ AI 以读取为主，每次读取都留审计记录。往历史里补写内容�
 - 配对的设备分采集、查看、管理三级权限，在 **设置 › 后台与连接 › 设备** 里调整和移除；手机可在采集和查看权限间切换，默认查看（不能成为管理）。AI 工具用单独的受限身份，只能查询和追加，不能删除或改设置。其他设备远程删除别处的记录有上限，删得多要回到这台 Mac 上操作。
 - 可以在 **设置 › 后台与连接 › 中转信箱** 填一个自己部署的信箱（`relay/`，支持 Cloudflare Workers 或 Docker），手机不在同一网络、或 Mac 合盖时也能把加密记录送过来。信箱只经手端到端加密内容，看得到传输的时间和大小，看不到明文。
 - 第三方数据源安装入口当前暂时收起；其设计上只能读取你确认过的范围，不能联网、写文件或启动子进程，系统隔离不可用时拒绝运行。
-- Mac 数据在 `~/Library/Application Support/tacit/`，Windows 数据在 `%LOCALAPPDATA%\tacit`，都不会进源码仓库。提交 Issue 时，请不要附上历史正文、密钥、音频或别人的隐私内容。
+- Mac 数据在 `~/Library/Application Support/tacit/`，Windows 数据在 `%LOCALAPPDATA%\tacit-data`，都不会进源码仓库。提交 Issue 时，请不要附上历史正文、密钥、音频或别人的隐私内容。
 
 </details>
 
@@ -226,7 +226,7 @@ AI 只能读取和追加，不能修改或删除。AI 记错的地方，你可�
 
 **更新**：有新版本时，Mac 和 Windows 的时间线顶部会提示“可以更新了”。点“更新”后，Tacit 会自己下载、核对签名、安装并重新打开（Mac 0.7.4 及更早的版本要手动一次：下载新版本的 dmg，先从菜单栏右键菜单退出 Tacit，再把新版本拖进“应用程序”替换）。Android 端下载新版 apk 直接覆盖安装。升级后数据、设置、系统权限、配对和 AI 工具连接都会保留。
 
-**卸载**：Mac 端在终端运行下面这行，它会问你要不要一并删除数据。Windows 端在已安装应用列表中找到 Tacit 并选择**卸载**，数据目录（`%LOCALAPPDATA%\tacit`）会保留在电脑上。
+**卸载**：Mac 端在终端运行下面这行，它会问你要不要一并删除数据。Windows 端在已安装应用列表中找到 Tacit 并选择**卸载**，数据目录（`%LOCALAPPDATA%\tacit-data`）会保留在电脑上。
 
 ```sh
 sh /Applications/Tacit.app/Contents/Resources/uninstall.sh

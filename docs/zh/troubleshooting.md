@@ -1,4 +1,4 @@
-<!-- source: docs/troubleshooting.md @ 4df8c06c2844978f6bac4fa3cbde9dca2c58c078 -->
+<!-- source: docs/troubleshooting.md @ d0a411fff0b61dcba0471d5c0c23d6a739611beb -->
 
 [English](../troubleshooting.md) | 简体中文
 
@@ -38,4 +38,4 @@
 
 在 Mac 上，打开**控制台**，在侧栏选择“崩溃报告”，按发生时间找 Tacit 进程的 `.ips` 文件。反馈时写明闪退前的操作。需要提供崩溃报告时，先检查其中的个人路径和其他私人信息。 [Apple 的崩溃报告说明](https://support.apple.com/zh-cn/guide/console/cnsl664be99a/mac)
 
-在 Windows 上，反馈时写明闪退前的操作，并附上 **设置 › 维护 › 诊断信息** 里的内容（也可以在 `%LOCALAPPDATA%\tacit\logs\` 中查看最近的报错行，分享前先检查是否包含个人路径等隐私信息）。
+在 Windows 上，反馈时写明闪退前的操作，并附上 **设置 › 维护 › 诊断信息** 里的内容（也可以在 `%LOCALAPPDATA%\tacit-data\logs\` 中查看最近的报错行，分享前先检查是否包含个人路径等隐私信息）。
