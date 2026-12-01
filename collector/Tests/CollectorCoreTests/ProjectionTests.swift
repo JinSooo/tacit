@@ -286,7 +286,7 @@ private func decodeClientRequest(
   let provider = KeychainProjectionCacheKeyProvider { args, stdin in
     box.calls.append(args)
     if args.first == "find-generic-password" {
-      #expect(args.contains("record-anything"))
+      #expect(args.contains("tacit") || args.contains("record-anything"))
       #expect(args.contains("viewer-cache-key"))
       if let hex = box.storedHex { return (0, hex) }
       return (44, "")
@@ -294,7 +294,7 @@ private func decodeClientRequest(
     if args == ["-i"] {
       // 写入经标准输入：密钥不能出现在进程参数里。
       let line = String(decoding: stdin ?? Data(), as: UTF8.self)
-      #expect(line.hasPrefix("add-generic-password -s record-anything -a viewer-cache-key -w "))
+      #expect(line.hasPrefix("add-generic-password -s tacit -a viewer-cache-key -w "))
       #expect(!line.contains("-U"))
       box.storedHex = line.split(separator: " ").last.map { $0.trimmingCharacters(in: .newlines) }
       return (0, "")
@@ -307,7 +307,7 @@ private func decodeClientRequest(
   let secondBytes = second.withUnsafeBytes { Data($0) }
   #expect(firstBytes.count == 32)
   #expect(firstBytes == secondBytes)
-  #expect(box.calls.count == 4) // find(44) -> add(0) -> find(0) -> find(0)
+  #expect(box.calls.count == 5) // find(tacit, 44) -> find(legacy, 44) -> add(0) -> find(0) -> find(0)
 }
 
 // MARK: - 2. 游标推进与 epoch 变化清空

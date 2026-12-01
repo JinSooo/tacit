@@ -200,21 +200,24 @@ test("账号白名单与值格式：未知账号、路径穿越、audio-key-hex 
 
 function fakeSecurity() {
   const items = new Map<string, string>(), calls: { args: string[]; input?: string }[] = [];
+  const key = (service: string, account: string) => `${service}\0${account}`;
   const run: SecurityRun = (args, input) => {
     calls.push({ args, input });
+    const service = args[args.indexOf("-s") + 1] ?? "";
     const account = args[args.indexOf("-a") + 1] ?? "";
     if (args[0] === "find-generic-password") {
-      const v = items.get(account);
+      const v = items.get(key(service, account));
       return v === undefined ? { status: 44, stdout: "" } : { status: 0, stdout: args.includes("-w") ? v + "\n" : "" };
     }
     if (args[0] === "-i") {
-      const m = /^add-generic-password (-U )?-s record-anything -a (\S+) -w "([^"]*)"\n$/.exec(input ?? "");
+      const m = /^add-generic-password (-U )?-s (\S+) -a (\S+) -w "([^"]*)"\n$/.exec(input ?? "");
       if (!m) return { status: 1, stdout: "" };
-      if (!m[1] && items.has(m[2]!)) return { status: 0, stdout: "" }; // -i 的退出码不可靠：重复条目也返回 0
-      items.set(m[2]!, m[3]!);
+      const k = key(m[2]!, m[3]!);
+      if (!m[1] && items.has(k)) return { status: 0, stdout: "" }; // -i 的退出码不可靠：重复条目也返回 0
+      items.set(k, m[4]!);
       return { status: 0, stdout: "" };
     }
-    if (args[0] === "delete-generic-password") return items.delete(account) ? { status: 0, stdout: "" } : { status: 44, stdout: "" };
+    if (args[0] === "delete-generic-password") return items.delete(key(service, account)) ? { status: 0, stdout: "" } : { status: 44, stdout: "" };
     return { status: 1, stdout: "" };
   };
   return { items, calls, run };
@@ -229,17 +232,32 @@ test("keychain 后端：条目名与命令和现有行为一致，密钥只经�
   s.write("audio-key-hex", "ef".repeat(32)); // Mac 模式才有
   s.write("provider:anthropic", PROVIDER_KEY);
   s.write(`relay-space-${SPACE}`, RELAY_TOKEN);
-  expect([...items.keys()].sort()).toEqual(["audio-key-hex", "db-key", "provider:anthropic", `relay-space-${SPACE}`]);
+  expect([...items.keys()].sort()).toEqual(["tacit\0audio-key-hex", "tacit\0db-key", "tacit\0provider:anthropic", `tacit\0relay-space-${SPACE}`]);
   expect(s.read("db-key")).toBe(DB_KEY);
   expect(s.has("provider:anthropic")).toBe(true);
   expect(s.remove("provider:anthropic")).toBe(true);
   expect(s.remove("provider:anthropic")).toBe(false);
   const writes = calls.filter(c => c.args[0] === "-i");
-  expect(writes[0]!.input).toBe(`add-generic-password -U -s record-anything -a db-key -w "${DB_KEY}"\n`);
-  expect(calls.find(c => c.args[0] === "find-generic-password" && c.args.includes("-w"))!.args).toEqual(["find-generic-password", "-s", "record-anything", "-a", "db-key", "-w"]);
+  expect(writes[0]!.input).toBe(`add-generic-password -U -s tacit -a db-key -w "${DB_KEY}"\n`);
+  expect(calls.find(c => c.args[0] === "find-generic-password" && c.args.includes("-w"))!.args).toEqual(["find-generic-password", "-s", "tacit", "-a", "db-key", "-w"]);
   // has 不读出密码。
   expect(calls.filter(c => c.args.includes("provider:anthropic") && c.args[0] === "find-generic-password").some(c => !c.args.includes("-w"))).toBe(true);
   for (const secret of [DB_KEY, PROVIDER_KEY, RELAY_TOKEN, "ef".repeat(32)]) for (const c of calls) expect(c.args.join(" ")).not.toContain(secret);
+});
+
+test("keychain 后端：旧 service record-anything 自动回退读取并复制到 tacit，删除时双向清理", () => {
+  const { items, run } = fakeSecurity();
+  items.set("record-anything\0db-key", DB_KEY);
+  items.set("record-anything\0provider:anthropic", PROVIDER_KEY);
+  const s = keychainStore(run);
+  expect(s.has("db-key")).toBe(true);
+  expect(s.read("db-key")).toBe(DB_KEY);
+  expect(items.get("tacit\0db-key")).toBe(DB_KEY);
+  expect(items.get("record-anything\0db-key")).toBe(DB_KEY);
+  expect(s.create("db-key", "78".repeat(32))).toBe(false);
+  expect(s.remove("provider:anthropic")).toBe(true);
+  expect(items.has("tacit\0provider:anthropic")).toBe(false);
+  expect(items.has("record-anything\0provider:anthropic")).toBe(false);
 });
 
 test("keychain 后端：create 不覆盖已有条目；失败只给固定类别；白名单同样生效", () => {
@@ -247,7 +265,7 @@ test("keychain 后端：create 不覆盖已有条目；失败只给固定类别�
   const s = keychainStore(run);
   expect(s.create("device-key", DEVICE_KEY)).toBe(true);
   expect(s.create("device-key", "78".repeat(32))).toBe(false);
-  expect(items.get("device-key")).toBe(DEVICE_KEY);
+  expect(items.get("tacit\0device-key")).toBe(DEVICE_KEY);
   expect(reason(() => s.read("nope"))).toBe("invalid_account");
   expect(reason(() => s.write("db-key", 'a"b'))).toBe("invalid_value");
   expect(reason(() => keychainStore(() => ({ status: 36, stdout: "" })).read("db-key"))).toBe("keychain_read");

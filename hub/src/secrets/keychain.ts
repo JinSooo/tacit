@@ -5,7 +5,8 @@ import { SecretError } from "./errors.ts";
 import { checkAccount, checkValue } from "./accounts.ts";
 import type { SecretStore } from "./store.ts";
 
-export const KEYCHAIN_SERVICE = "record-anything";
+export const KEYCHAIN_SERVICE = "tacit";
+export const LEGACY_KEYCHAIN_SERVICE = "record-anything";
 const SECURITY = "/usr/bin/security";
 
 /** 执行一次 security；status 为 null 表示没跑起来或超时。测试里换成假的执行器，生产固定用系统自带的。 */
@@ -21,25 +22,35 @@ export const runSystemSecurity: SecurityRun = (args, input) => {
 };
 
 export function keychainStore(run: SecurityRun = runSystemSecurity): SecretStore {
-  const find = (account: string, withPassword: boolean) =>
-    run(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, ...(withPassword ? ["-w"] : [])]);
-  const read = (account: string): string | null => {
-    checkAccount(account, "keychain");
-    const r = find(account, true);
+  const find = (service: string, account: string, withPassword: boolean) =>
+    run(["find-generic-password", "-s", service, "-a", account, ...(withPassword ? ["-w"] : [])]);
+  const readFrom = (service: string, account: string): string | null => {
+    const r = find(service, account, true);
     if (r.error || r.status === null) throw new SecretError(run === runSystemSecurity && process.platform !== "darwin" ? "keychain_unavailable" : "keychain_read");
     if (r.status === 44) return null;
     const value = r.stdout.trim();
     if (r.status !== 0 || !value) throw new SecretError("keychain_read");
     return value;
   };
-  const add = (account: string, value: string, overwrite: boolean) => {
+  const addTo = (service: string, account: string, value: string, overwrite: boolean) => {
     checkAccount(account, "keychain");
     checkValue(account, value);
     // 值已按账号规则限定为不含引号、反斜杠、空白的字符，拼进一行命令不会被截断或注入。
-    const r = run(["-i"], `add-generic-password ${overwrite ? "-U " : ""}-s ${KEYCHAIN_SERVICE} -a ${account} -w "${value}"\n`);
+    const r = run(["-i"], `add-generic-password ${overwrite ? "-U " : ""}-s ${service} -a ${account} -w "${value}"\n`);
     // -i 模式的退出码不可靠（重复条目也可能返回 0），以读回为准。
     if (r.error) return false;
-    try { return read(account) === value; } catch { return false; }
+    try { return readFrom(service, account) === value; } catch { return false; }
+  };
+  const read = (account: string): string | null => {
+    checkAccount(account, "keychain");
+    const current = readFrom(KEYCHAIN_SERVICE, account);
+    if (current !== null) return current;
+    const legacy = readFrom(LEGACY_KEYCHAIN_SERVICE, account);
+    if (legacy !== null) {
+      // 旧 service 读到密钥后尽力复制到新 service，不删旧条目，防止回退或中断时锁库。
+      try { addTo(KEYCHAIN_SERVICE, account, legacy, false); } catch { /* 复制失败不影响返回已读到的旧密钥 */ }
+    }
+    return legacy;
   };
   return {
     backend: "keychain",
@@ -47,22 +58,28 @@ export function keychainStore(run: SecurityRun = runSystemSecurity): SecretStore
     has(account) {
       checkAccount(account, "keychain");
       // 不带 -w：只查条目属性，不读出密码，也不会触发钥匙串授权框。
-      const r = find(account, false);
-      if (r.status === 0 && !r.error) return true;
-      if (r.status === 44) return false;
-      throw new SecretError("keychain_read");
+      for (const service of [KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE]) {
+        const r = find(service, account, false);
+        if (r.status === 0 && !r.error) return true;
+        if (r.status !== 44 || r.error) throw new SecretError("keychain_read");
+      }
+      return false;
     },
-    write(account, value) { if (!add(account, value, true)) throw new SecretError("keychain_write"); },
+    write(account, value) { if (!addTo(KEYCHAIN_SERVICE, account, value, true)) throw new SecretError("keychain_write"); },
     create(account, value) {
       if (read(account) !== null) return false;
-      return add(account, value, false);
+      return addTo(KEYCHAIN_SERVICE, account, value, false);
     },
     remove(account) {
       checkAccount(account, "keychain");
-      const r = run(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account]);
-      if (!r.error && r.status === 0) return true;
-      if (!r.error && r.status === 44) return false;
-      throw new SecretError("keychain_delete");
+      let removed = false;
+      for (const service of [KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE]) {
+        const r = run(["delete-generic-password", "-s", service, "-a", account]);
+        if (!r.error && r.status === 0) { removed = true; continue; }
+        if (!r.error && r.status === 44) continue;
+        throw new SecretError("keychain_delete");
+      }
+      return removed;
     },
   };
 }
@@ -70,12 +87,19 @@ export function keychainStore(run: SecurityRun = runSystemSecurity): SecretStore
 /** 短命钩子可以取消钥匙串读取。秘密只走子进程管道。 */
 export async function readKeychainAsync(account: string, signal: AbortSignal): Promise<string | null> {
   checkAccount(account, "keychain");
-  const { status, stdout } = await runSecurityAsync(
-    ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"], signal,
-  );
-  if (status === 44) return null;
-  if (status !== 0 || !stdout.trim()) throw new SecretError("keychain_read");
-  return stdout.trim();
+  for (const service of [KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE]) {
+    const { status, stdout } = await runSecurityAsync(
+      ["find-generic-password", "-s", service, "-a", account, "-w"], signal,
+    );
+    if (status === 44) continue;
+    if (status !== 0 || !stdout.trim()) throw new SecretError("keychain_read");
+    const value = stdout.trim();
+    if (service === LEGACY_KEYCHAIN_SERVICE) {
+      await createKeychainAsync(account, value, signal).catch(() => {});
+    }
+    return value;
+  }
+  return null;
 }
 
 export async function createKeychainAsync(account: string, value: string, signal: AbortSignal): Promise<void> {

@@ -32,7 +32,7 @@ actor CollectorUpload {
 
   init(config: Config, files: LocalDeviceLink.Files? = nil, keys: LocalDeviceLink.Keys = .keychain,
        session: URLSession = .shared, deviceSession: HostDeviceSession? = nil,
-       log: @escaping @Sendable (String) -> Void = { NSLog("record-anything: %@", $0) },
+       log: @escaping @Sendable (String) -> Void = { NSLog("tacit: %@", $0) },
        onLinked: (@Sendable (LocalDeviceLink) -> Void)? = nil) {
     self.config = config
     let resolvedFiles = files ?? .init(directory: config.dataDir)

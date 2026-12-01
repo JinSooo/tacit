@@ -68,7 +68,7 @@ public struct LocalDeviceLink: Codable, Equatable, Sendable {
     }
 
     public static let keychain = Keys(read: { account in
-      let result = try SecurityCLI.run(["find-generic-password", "-s", "record-anything", "-a", account.rawValue, "-w"])
+      let result = try SecurityCLI.findGenericPassword(account: account.rawValue)
       if result.status == 44 { return nil }
       guard result.status == 0, let raw = DeviceProtocol.hexDecode(result.text), raw.count == 32 else {
         throw Failure.keyUnavailable
@@ -76,7 +76,7 @@ public struct LocalDeviceLink: Codable, Equatable, Sendable {
       return raw
     }, create: { account, raw in
       let hex = DeviceProtocol.hexEncode(raw)
-      let command = try SecurityCLI.addGenericPasswordCommand(service: "record-anything", account: account.rawValue, hexValue: hex)
+      let command = try SecurityCLI.addGenericPasswordCommand(service: SecurityCLI.service, account: account.rawValue, hexValue: hex)
       _ = try SecurityCLI.run(["-i"], stdin: command)
     })
 

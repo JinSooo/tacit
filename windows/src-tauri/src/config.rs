@@ -115,6 +115,22 @@ impl AppPaths {
     }
 }
 
+pub const DATA_DIR_NAME: &str = "tacit";
+pub const LEGACY_DATA_DIR_NAME: &str = "record-anything";
+
+fn resolve_named_data_dir(
+    name: &str,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(base) = local_app_data {
+        if !base.as_os_str().is_empty() {
+            return base.join(name);
+        }
+    }
+    home.unwrap_or_else(|| PathBuf::from(".")).join(name)
+}
+
 pub fn resolve_data_dir(
     ra_data_dir: Option<PathBuf>,
     local_app_data: Option<PathBuf>,
@@ -125,13 +141,41 @@ pub fn resolve_data_dir(
             return dir;
         }
     }
-    if let Some(base) = local_app_data {
-        if !base.as_os_str().is_empty() {
-            return base.join("record-anything");
+    resolve_named_data_dir(DATA_DIR_NAME, local_app_data, home)
+}
+
+pub fn resolve_legacy_data_dir(
+    ra_data_dir: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = ra_data_dir {
+        if !dir.as_os_str().is_empty() {
+            return None;
         }
     }
-    home.unwrap_or_else(|| PathBuf::from("."))
-        .join("record-anything")
+    Some(resolve_named_data_dir(LEGACY_DATA_DIR_NAME, local_app_data, home))
+}
+
+/// Migrates `%LOCALAPPDATA%\record-anything` to `%LOCALAPPDATA%\tacit` before creating
+/// any files in the new directory, when `RA_DATA_DIR` is not explicitly overridden.
+pub fn migrate_legacy_data_dir(
+    ra_data_dir: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> std::io::Result<bool> {
+    let target = resolve_data_dir(ra_data_dir.clone(), local_app_data.clone(), home.clone());
+    let Some(legacy) = resolve_legacy_data_dir(ra_data_dir, local_app_data, home) else {
+        return Ok(false);
+    };
+    if target.exists() || !legacy.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&legacy, &target)?;
+    Ok(true)
 }
 
 pub fn resolve_runtime_dir(env_override: Option<PathBuf>, exe_dir: &Path) -> PathBuf {
@@ -566,5 +610,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_device_id(dir.path()).as_deref(), Some("win-abc12345"));
+    }
+
+    #[test]
+    fn migrates_legacy_record_anything_data_dir_to_tacit() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("record-anything");
+        let target = dir.path().join("tacit");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("history.db"), b"synthetic").unwrap();
+
+        let moved = migrate_legacy_data_dir(None, Some(dir.path().to_path_buf()), None).unwrap();
+        assert!(moved);
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(target.join("history.db")).unwrap(), b"synthetic");
+
+        // Idempotent when already migrated or when RA_DATA_DIR is set.
+        assert!(!migrate_legacy_data_dir(None, Some(dir.path().to_path_buf()), None).unwrap());
+        assert!(
+            !migrate_legacy_data_dir(
+                Some(dir.path().join("override")),
+                Some(dir.path().to_path_buf()),
+                None
+            )
+            .unwrap()
+        );
     }
 }

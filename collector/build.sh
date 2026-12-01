@@ -15,7 +15,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>dev.record-anything.collector</string>
+  <key>CFBundleIdentifier</key><string>top.jinso.tacit</string>
   <key>CFBundleName</key><string>Tacit</string>
   <key>CFBundleDisplayName</key><string>Tacit</string>
   <key>CFBundleExecutable</key><string>Tacit</string>
@@ -28,7 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
   <key>CFBundleURLTypes</key>
   <array><dict>
-    <key>CFBundleURLName</key><string>dev.record-anything.collector.timeline</string>
+    <key>CFBundleURLName</key><string>top.jinso.tacit.timeline</string>
     <key>CFBundleURLSchemes</key><array><string>tacit</string></array>
   </dict></array>
   <key>SUFeedURL</key><string>https://tacit.jinso.top/appcast.xml</string>
@@ -50,7 +50,7 @@ cat > "$WIDGET/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>dev.record-anything.collector.widget</string>
+  <key>CFBundleIdentifier</key><string>top.jinso.tacit.widget</string>
   <key>CFBundleName</key><string>TacitWidget</string>
   <key>CFBundleDisplayName</key><string>Tacit</string>
   <key>CFBundleExecutable</key><string>TacitWidget</string>
@@ -124,20 +124,20 @@ done
 # 与采集端一同签名的后台运行快照。先构建网页，再执行本脚本。
 bun ../scripts/stage-runtime.ts .. "$APP/Contents/Resources/runtime"
 ../scripts/dev-cert.sh
-KC="$HOME/Library/Keychains/ra-dev.keychain-db"
+KC="$HOME/Library/Keychains/tacit-dev.keychain-db"
 for lib in "$APP/Contents/Frameworks/"*.dylib; do
-  codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime "$lib"
+  codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime "$lib"
 done
 # Sparkle 从里往外签：更新时它会核对新应用和旧应用是同一张证书签的。
 for part in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"; do
-  codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime "$part"
+  codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime "$part"
 done
-codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime --entitlements build/bun.entitlements "$RUNTIME_BIN"
+codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements build/bun.entitlements "$RUNTIME_BIN"
 if [ -f "$APP/Contents/MacOS/ra-audio-worker" ]; then
-  codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime --entitlements build/audio.entitlements "$APP/Contents/MacOS/ra-audio-worker"
+  codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements build/audio.entitlements "$APP/Contents/MacOS/ra-audio-worker"
 fi
-codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime --entitlements Widget/Widget.entitlements "$WIDGET"
-codesign --force --keychain "$KC" -s "Record Anything Dev" -o runtime --entitlements build/app.entitlements "$APP"
+codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements Widget/Widget.entitlements "$WIDGET"
+codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements build/app.entitlements "$APP"
 codesign -d -r- "$APP" 2>&1 | grep designated
 codesign --verify --deep --strict "$APP"
 codesign -d --entitlements - "$APP"
@@ -148,7 +148,7 @@ for bin in "$APP" "$APP/Contents/MacOS/ra-audio-worker"; do
     || { echo "$bin 缺少 disable-library-validation 授权，SIP 开着的 Mac 上会打不开" >&2; exit 1; }
 done
 # 回归检查：自带的 Bun 由本应用的证书签名，且重签后仍能运行（JIT 权限生效）。
-codesign -dvv "$RUNTIME_BIN" 2>&1 | grep -q '^Authority=Record Anything Dev$' \
+codesign -dvv "$RUNTIME_BIN" 2>&1 | grep -q '^Authority=Tacit Dev$' \
   || { echo "自带的运行时没有用本应用的证书重签，系统后台提示会显示 Bun 作者的名字" >&2; exit 1; }
 [ "$("$RUNTIME_BIN" -e 'let s = 0; for (let i = 0; i < 1e6; i++) s += i; console.log(s)')" = "499999500000" ] \
   || { echo "重签后的运行时无法运行" >&2; exit 1; }

@@ -49,7 +49,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
   public static var fileURL: URL? {
     guard let home = getpwuid(getuid())?.pointee.pw_dir else { return nil }
     return URL(fileURLWithPath: String(cString: home), isDirectory: true)
-      .appendingPathComponent("Library/Application Support/record-anything/widget/today.json")
+      .appendingPathComponent("Library/Application Support/tacit/widget/today.json")
   }
 
   /// Legacy snapshots always used Chinese. With no snapshot, use the host's published preference or the system.

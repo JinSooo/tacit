@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 85d103e4a92c913297916425534157bd05d05146 -->
+<!-- source: docs/privacy-and-data.md @ 8d367dffce9dc58177fc7e062cdd4e79dcfc761f -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -70,6 +70,6 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 
 ## 本地数据目录与安全反馈
 
-Mac 端的所有数据保存在 `~/Library/Application Support/record-anything/`，不会写入任何源码仓库。
+Mac 端的所有数据保存在 `~/Library/Application Support/tacit/`，不会写入任何源码仓库。
 
 反馈问题时，请使用 **设置 › 维护 › 诊断信息 › 预览并复制…**。诊断信息只包含版本号、各组件状态、计数和固定错误类别，不含记录正文、标题、搜索词、项目名和错误原文。切勿在公开 Issue 或聊天里分享你的数据目录、密钥备份、原始音频或含私人信息的截图。

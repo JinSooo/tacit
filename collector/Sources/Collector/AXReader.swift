@@ -27,7 +27,13 @@ final class AXReader {
   var maxElements = 3000
   var budget: TimeInterval = 0.2
   var maxDepth = 60
+  private let messagingTimeout: Float = 0.25
   private var manualEnabled = Set<pid_t>()
+
+  init() {
+    // 给进程级全局 AX 消息设超时，避免子元素 IPC 或 AXManualAccessibility 卡住默认 6 秒并拖积 captureQueue。
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeout)
+  }
 
   private let textRoles: Set<String> = ["AXStaticText", "AXTextField", "AXHeading", "AXComboBox"]
   private let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
@@ -49,7 +55,9 @@ final class AXReader {
   /// Electron 需要显式打开辅助功能树；每个进程只设一次，反复设置会让前台卡顿。
   func prepare(pid: pid_t) {
     guard !manualEnabled.contains(pid) else { return }
-    AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, messagingTimeout)
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     manualEnabled.insert(pid)
   }
 
@@ -57,7 +65,7 @@ final class AXReader {
     let started = Date()
     prepare(pid: pid)
     let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.25)
+    AXUIElementSetMessagingTimeout(app, messagingTimeout)
     guard let win = element(app, kAXFocusedWindowAttribute) else { return nil }
     let title = string(win, kAXTitleAttribute) ?? ""
     if !includeText || CapturePolicy.shouldSkip(bundleID: "", window: title) {

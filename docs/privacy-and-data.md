@@ -68,6 +68,6 @@ Deleting a record in Tacit permanently deletes its content from the database:
 
 ## Local data location & sharing diagnostics safely
 
-On Mac, Tacit stores its data under `~/Library/Application Support/record-anything/`. Nothing is written into your source repositories.
+On Mac, Tacit stores its data under `~/Library/Application Support/tacit/`. Nothing is written into your source repositories.
 
 When reporting an issue, use **Settings › Maintenance › Diagnostics › Preview and copy…**. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.

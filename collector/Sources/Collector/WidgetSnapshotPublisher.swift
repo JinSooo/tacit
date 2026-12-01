@@ -12,7 +12,7 @@ import CollectorCore
   private let calendar: Calendar
   private let hubRoute: @Sendable () throws -> HubBinding.Route
   private let reloadTimelines: @Sendable () -> Void
-  private let logger = Logger(subsystem: "dev.record-anything.collector", category: "widget")
+  private let logger = Logger(subsystem: LegacyMigration.bundleID, category: "widget")
   private var timer: Timer?
   private var request: Task<Void, Never>?
   private var snapshotRevision = 0

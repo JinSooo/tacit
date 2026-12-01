@@ -3,7 +3,7 @@ import Foundation
 
 enum LocalSwitchJob: String, CaseIterable, Codable {
   case distill, hub
-  var label: String { "dev.record-anything." + rawValue }
+  var label: String { "\(LegacyMigration.launchAgentPrefix)." + rawValue }
 }
 
 struct LocalSwitchSnapshot: Codable, Equatable {

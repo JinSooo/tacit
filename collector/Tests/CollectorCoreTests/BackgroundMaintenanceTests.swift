@@ -18,3 +18,22 @@ import Testing
   release.signal(); maintenance.drain()
   #expect(callback.wait(timeout: .now()+1) == .success)
 }
+
+@Test func drainWithTimeoutReturnsFalseWhileMaintenanceIsBlocked() {
+  let state = DispatchQueue(label: "synthetic-audio-state-timeout"), maintenance = BackgroundMaintenance()
+  let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+  let accepted = maintenance.perform(returningTo: state, operation: {
+    started.signal()
+    _ = release.wait(timeout: .now() + 5)
+    return 1
+  }, completion: { _ in })
+  #expect(accepted)
+  #expect(started.wait(timeout: .now() + 1) == .success)
+
+  let began = Date()
+  #expect(!maintenance.drain(timeout: 0.08))
+  #expect(Date().timeIntervalSince(began) < 0.5)
+
+  release.signal()
+  #expect(maintenance.drain(timeout: 1))
+}

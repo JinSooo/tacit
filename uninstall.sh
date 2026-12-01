@@ -10,10 +10,13 @@ local_text() {
 }
 local_line() { local_text "$1" "$2"; printf '\n'; }
 . "$(dirname "$0")/scripts/mac-app.sh"
-DATA="$HOME/Library/Application Support/record-anything"
+DATA="$HOME/Library/Application Support/tacit"
+LEGACY_DATA="$HOME/Library/Application Support/record-anything"
 AGENTS="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
-launchctl bootout "$DOMAIN/dev.record-anything.collector" 2>/dev/null || true
+for prefix in top.jinso.tacit dev.record-anything; do
+  launchctl bootout "$DOMAIN/$prefix.collector" 2>/dev/null || true
+done
 for root in /Applications "$HOME/Applications"; do
   app="$root/Tacit.app"
   if tacit_owns_bundle "$app"; then
@@ -24,14 +27,17 @@ for root in /Applications "$HOME/Applications"; do
     tacit_stop_processes "$(tacit_processes "$legacy/Contents/MacOS/Collector" "$legacy/Contents/MacOS/ra-audio-worker")"
   fi
 done
-for l in distill hub; do launchctl bootout "$DOMAIN/dev.record-anything.$l" 2>/dev/null || true; done
-for l in collector distill hub; do
-  rm -f "$AGENTS/dev.record-anything.$l.plist"
-  rm -f "$DATA/launch-agents/dev.record-anything.$l.plist"
+for prefix in top.jinso.tacit dev.record-anything; do
+  for l in distill hub; do launchctl bootout "$DOMAIN/$prefix.$l" 2>/dev/null || true; done
+  for l in collector distill hub; do
+    rm -f "$AGENTS/$prefix.$l.plist"
+    rm -f "$DATA/launch-agents/$prefix.$l.plist"
+    rm -f "$LEGACY_DATA/launch-agents/$prefix.$l.plist"
+  done
 done
 # 重新安装时按全新安装重新准备。
-rm -f "$DATA/app-setup.json"
-rm -rf "$DATA/widget"
+rm -f "$DATA/app-setup.json" "$LEGACY_DATA/app-setup.json"
+rm -rf "$DATA/widget" "$LEGACY_DATA/widget"
 for app in "/Applications/Tacit.app" "$HOME/Applications/Tacit.app" \
            "/Applications/Record Anything.app" "$HOME/Applications/Record Anything.app"; do
   if tacit_owns_bundle "$app"; then
@@ -40,6 +46,7 @@ for app in "/Applications/Tacit.app" "$HOME/Applications/Tacit.app" \
     rm -rf "$app"
   fi
 done
+tccutil reset All top.jinso.tacit >/dev/null 2>&1 || true
 tccutil reset All dev.record-anything.collector >/dev/null 2>&1 || true
 local_line "已移除自启、采集端应用和它的系统权限。" "Removed the app, its background jobs, and its system permissions."
 
@@ -47,11 +54,13 @@ printf "$(local_text '同时删除全部数据（%s，含加密音频，和钥�
 read -r answer </dev/tty || answer=""
 case "$answer" in
   y|Y)
-    rm -rf "$DATA"
-    security delete-generic-password -s record-anything -a db-key >/dev/null 2>&1 || true
-    security delete-generic-password -s record-anything -a audio-key >/dev/null 2>&1 || true
-    security delete-generic-password -s record-anything -a audio-key-hex >/dev/null 2>&1 || true
+    rm -rf "$DATA" "$LEGACY_DATA"
+    for svc in tacit record-anything; do
+      security delete-generic-password -s "$svc" -a db-key >/dev/null 2>&1 || true
+      security delete-generic-password -s "$svc" -a audio-key >/dev/null 2>&1 || true
+      security delete-generic-password -s "$svc" -a audio-key-hex >/dev/null 2>&1 || true
+    done
     local_line "数据和密钥已删除。" "Data and keys were deleted." ;;
-  *) local_line "数据保留在 ${DATA}（含语音模型 models/、加密音频 audio/），密钥保留在钥匙串（record-anything / db-key、audio-key-hex）。两者要一起保留，缺一个数据就打不开。" \
-      "Data remains in ${DATA}, including speech models and encrypted audio. Keep the Keychain items record-anything / db-key and audio-key-hex to open your records." ;;
+  *) local_line "数据保留在 ${DATA}（含语音模型 models/、加密音频 audio/），密钥保留在钥匙串（tacit / db-key、audio-key-hex）。两者要一起保留，缺一个数据就打不开。" \
+      "Data remains in ${DATA}, including speech models and encrypted audio. Keep the Keychain items tacit / db-key and audio-key-hex to open your records." ;;
 esac

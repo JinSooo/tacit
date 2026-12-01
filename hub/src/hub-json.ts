@@ -3,9 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { dataDirOf } from "../../packages/platform/paths.ts";
+import { dataDirOf, legacyDataDirOf } from "../../packages/platform/paths.ts";
 
-export { dataDirOf };
+export { dataDirOf, legacyDataDirOf };
 
 export const DEFAULT_PORT = 47823;
 export const DEFAULT_LAN_PORT = 47824;

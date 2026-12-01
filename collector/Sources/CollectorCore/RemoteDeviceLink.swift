@@ -107,20 +107,20 @@ public struct RemoteDeviceLink: Codable, Equatable, Sendable {
     }
 
     public static let keychain = Keys(read: { account in
-      let result = try SecurityCLI.run(["find-generic-password", "-s", "record-anything", "-a", account, "-w"])
+      let result = try SecurityCLI.findGenericPassword(account: account)
       if result.status == 44 { return nil }
       guard result.status == 0 else { throw LocalDeviceLink.Failure.keyUnavailable }
       guard let data = DeviceProtocol.hexDecode(result.text),
             account.hasPrefix("relay-device-") || data.count == 32 else { throw Failure.malformed }
       return data
     }, create: { account, value in
-      let command = try SecurityCLI.addGenericPasswordCommand(service: "record-anything", account: account,
+      let command = try SecurityCLI.addGenericPasswordCommand(service: SecurityCLI.service, account: account,
                                                                hexValue: DeviceProtocol.hexEncode(value),
                                                                replace: account.hasPrefix("relay-device-"))
       _ = try SecurityCLI.run(["-i"], stdin: command)
     }, remove: { account in
-      let result = try SecurityCLI.run(["delete-generic-password", "-s", "record-anything", "-a", account])
-      guard result.status == 0 || result.status == 44 else { throw LocalDeviceLink.Failure.keyUnavailable }
+      let status = try SecurityCLI.deleteGenericPassword(account: account)
+      guard status == 0 || status == 44 else { throw LocalDeviceLink.Failure.keyUnavailable }
     })
   }
 }
@@ -136,7 +136,7 @@ public final class RemoteDeviceAccess: @unchecked Sendable {
   private var sharedSession: RemoteDeviceSession?
   private let lock = NSLock()
   private let keyLoadLock = NSLock()
-  private let keyQueue = DispatchQueue(label: "record-anything.remote-credentials", qos: .utility)
+  private let keyQueue = DispatchQueue(label: "tacit.remote-credentials", qos: .utility)
   private var observed: HubBinding.Route?
   private var revision = UUID()
   private var frozen = false

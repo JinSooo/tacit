@@ -11,7 +11,7 @@ class UninstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             home = root / "home"
-            data = home / "Library/Application Support/record-anything"
+            data = home / "Library/Application Support/tacit"
             widget = data / "widget"
             widget.mkdir(parents=True)
             (widget / "today.json").write_text('{"day":"2026-01-15"}')

@@ -458,12 +458,13 @@ process.exit(Number(process.env.FAKE_CODE ?? 0));
   expect(await chain.remove("anthropic")).toBe(true);
   const calls = readFileSync(log, "utf8").trim().split("\n").map(l => JSON.parse(l) as { args: string[]; stdin: string });
   expect(calls[0]!.args).toEqual(["-i"]);
-  expect(calls[0]!.stdin).toBe(`add-generic-password -U -s record-anything -a provider:openai-compatible -w "${SECRET}"\n`);
-  expect(calls[1]!.args).toEqual(["find-generic-password", "-s", "record-anything", "-a", "provider:anthropic"]);
-  expect(calls[2]!.args).toEqual(["delete-generic-password", "-s", "record-anything", "-a", "provider:anthropic"]);
+  expect(calls[0]!.stdin).toBe(`add-generic-password -U -s tacit -a provider:openai-compatible -w "${SECRET}"\n`);
+  expect(calls[1]!.args).toEqual(["find-generic-password", "-s", "tacit", "-a", "provider:anthropic"]);
+  expect(calls[2]!.args).toEqual(["delete-generic-password", "-s", "tacit", "-a", "provider:anthropic"]);
+  expect(calls[3]!.args).toEqual(["delete-generic-password", "-s", "record-anything", "-a", "provider:anthropic"]);
   for (const c of calls) expect(c.args.join(" ")).not.toContain(SECRET);
   await expect(chain.set("anthropic", 'bad"quote-0123456789')).rejects.toThrow("格式无效");
-  expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(3);
+  expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(4);
 
   process.env.FAKE_CODE = "44";
   try {
