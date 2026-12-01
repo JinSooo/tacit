@@ -194,6 +194,39 @@ class TranscriptDeliveryTest {
         assertTrue(vault.rejectedReasons(true).isEmpty())
     }
 
+    @Test fun ordinaryEditsReachTheirOwnHubWhenAnotherHubHasAPrivateSibling() = isolated {
+        pair(a)
+        val original = transcript("two-holders")
+        assertEquals(listOf(original), batch(a))
+        vault.applyUploadReceipt(a, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(original), batch(b))
+        vault.applyUploadReceipt(b, listOf(original), receipt(1))
+        val privateAtB = correct(original, private = true)
+        assertEquals(listOf(privateAtB), batch(b))
+        vault.applyUploadReceipt(b, listOf(privateAtB), receipt(1))
+
+        vault.saveSyncConnection(null)
+        pair(a)
+        val ordinaryAtA = correct(original)
+        val privateAtA = correct(original, private = true)
+        val followUpAtA = correct(privateAtA)
+        assertEquals(listOf(ordinaryAtA, privateAtA), batch(a))
+        vault.applyUploadReceipt(a, listOf(ordinaryAtA, privateAtA), receipt(2))
+        assertEquals(listOf(followUpAtA), batch(a))
+        vault.applyUploadReceipt(a, listOf(followUpAtA), receipt(1))
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertTrue(batch(b).isEmpty())
+        vault.saveSyncConnection(null)
+        val newHub = SyncDestination("fixture-hub-c", "android-cebagbaf")
+        pair(newHub)
+        assertEquals(0, vault.pendingCount())
+        assertTrue(batch(newHub).isEmpty())
+    }
+
     @Test fun offlineEditsFollowTheirParentThroughAnIntermediatePairing() = isolated {
         pair(a)
         val received = transcript("already-at-a")
