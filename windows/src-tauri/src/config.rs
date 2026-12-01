@@ -428,6 +428,17 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The metadata must come from `symlink_metadata`, so inspection does not follow the entry.
+pub(crate) fn is_redirected(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -74,6 +74,10 @@ pub struct AudioMetadata {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
+    /// The device whose nonempty transcript was accepted by the hub. Older `done`
+    /// entries and duplicate ingest receipts alone do not establish delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transcript_device: Option<String>,
 }
 
 impl AudioMetadata {
@@ -93,6 +97,7 @@ impl AudioMetadata {
             updated_at: t,
             error: None,
             attempts: None,
+            transcript_device: None,
         }
     }
 
@@ -112,6 +117,7 @@ impl AudioMetadata {
         }
         self.error = if next == Failed { error } else { None };
         self.status = next;
+        self.transcript_device = None;
         self.updated_at = iso(at);
         Ok(())
     }
