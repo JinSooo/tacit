@@ -122,10 +122,10 @@ struct RootView: View {
   @ViewBuilder private func destination(_ route: Route, in stack: ViewerStack) -> some View {
     let location = store.readingLocation(for: route, in: stack)
     switch route {
-    case .thread(let id): ThreadPage(id: id, location: location)
+    case .thread(let id): ThreadPage(id: id, store: store, location: location)
     case .project(let id): ProjectPage(id: id, location: location)
     case .threadStory(let id): ThreadStoryPage(id: id, location: location)
-    case .reviewItem(let day, let id): ReviewItemPage(day: day, id: id, location: location)
+    case .reviewItem(let day, let id): ReviewItemPage(store: store, day: day, id: id, location: location)
     case .reviewRecord(let id):
       let state = store.session(in: stack).state(location) { RecordReading() }
       RecordInspector(id: id, reading: state) { _ in

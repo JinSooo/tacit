@@ -598,7 +598,7 @@ private struct ReviewRowStyle: ButtonStyle {
 }
 
 struct ReviewItemPage: View {
-  @Environment(ViewerStore.self) private var store
+  let store: ViewerStore
   let day: Date
   let id: String
   let location: ReadingSession.Location
@@ -658,13 +658,15 @@ struct ReviewItemPage: View {
     .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
   }
 
-  private func load() async {
+  func load() async {
     let revision = store.revision
-    await item.run {
+    let reading = self.reading
+    await reading.item.run {
       let value = try await store.dataSource.diary(day)?.detail?.items?.first { $0.id == id }
       try Task.checkCancellation()
+      guard revision == store.revision else { throw CancellationError() }
+      reading.loadedRevision = revision
       return value
     }
-    if !Task.isCancelled, item.error == nil { reading.loadedRevision = revision }
   }
 }

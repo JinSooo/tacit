@@ -179,7 +179,7 @@ import Testing
   }
 }
 
-final class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
+class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
   static var testsInvalidation: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_INVALIDATION"] == "1" }
   private static let lock = NSLock()
   nonisolated(unsafe) private static var failingContent = false
