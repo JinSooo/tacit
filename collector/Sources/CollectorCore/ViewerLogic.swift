@@ -258,18 +258,60 @@ public struct SearchSnippet: Equatable, Sendable {
   public let match: String
   public let after: String
 
-  /// 不区分大小写找第一个命中；前后各留 radius 个字符，被截断的一侧加省略号。没命中返回 nil。
+  /// 前后各留 radius 个字符，被截断的一侧加省略号。正文没命中时不显示片段。
   public static func make(_ body: String, query: String, radius: Int = 36) -> SearchSnippet? {
-    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !q.isEmpty else { return nil }
-    let text = body.split(whereSeparator: \.isNewline).joined(separator: " ")
-      .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-    guard let r = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
-    let lo = text.index(r.lowerBound, offsetBy: -radius, limitedBy: text.startIndex) ?? text.startIndex
-    let hi = text.index(r.upperBound, offsetBy: radius, limitedBy: text.endIndex) ?? text.endIndex
-    return SearchSnippet(before: (lo > text.startIndex ? "…" : "") + text[lo..<r.lowerBound],
-                         match: String(text[r]),
-                         after: text[r.upperBound..<hi] + (hi < text.endIndex ? "…" : ""))
+    guard let hit = hitRange(in: body, query: query) else { return nil }
+    let left = body[..<hit.lowerBound], right = body[hit.upperBound...]
+    var before = flattened(left)
+    if !before.isEmpty, left.last.map(isSearchSpace) == true { before += " " }
+    var after = flattened(right)
+    if !after.isEmpty, right.first.map(isSearchSpace) == true { after = " " + after }
+    return SearchSnippet(before: (before.count > radius ? "…" : "") + before.suffix(radius),
+                         match: flattened(body[hit]),
+                         after: after.prefix(radius) + (after.count > radius ? "…" : ""))
+  }
+
+  /// Prefer a continuous hit. If the words are separated (or some match only in the title),
+  /// use the first word found in the body. Keep indices in the unmodified text for reading.
+  public static func hitRange(in body: String, query: String) -> Range<String.Index>? {
+    let terms = query.split(whereSeparator: isSearchSpace)
+    guard let first = terms.first else { return nil }
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    let hit = continuousHit(in: body, first: first, rest: terms.dropFirst(), options: options)
+      ?? terms.dropFirst().reduce(body.range(of: first, options: options)) { earliest, term in
+        guard let next = body.range(of: term, options: options),
+              earliest.map({ next.lowerBound < $0.lowerBound }) ?? true else { return earliest }
+        return next
+      }
+    guard let hit else { return nil }
+    return Range((body as NSString).rangeOfComposedCharacterSequences(for: NSRange(hit, in: body)), in: body) ?? hit
+  }
+
+  private static func continuousHit(in body: String, first: Substring, rest: ArraySlice<Substring>,
+                                    options: String.CompareOptions) -> Range<String.Index>? {
+    var start = body.startIndex
+    while let hit = body.range(of: first, options: options, range: start..<body.endIndex) {
+      var end = hit.upperBound
+      var matched = 0
+      for term in rest {
+        let next = body[end...].drop(while: isSearchSpace).startIndex
+        guard next > end, let following = body.range(of: term, options: options.union(.anchored), range: next..<body.endIndex) else { break }
+        end = following.upperBound
+        matched += 1
+      }
+      if matched == rest.count { return hit.lowerBound..<end }
+      start = body.index(after: hit.lowerBound)
+    }
+    return nil
+  }
+
+  // Keep whitespace aligned with the backend's JavaScript query splitting.
+  private static func isSearchSpace(_ character: Character) -> Bool {
+    (character.isWhitespace && character != "\u{85}") || character == "\u{FEFF}"
+  }
+
+  private static func flattened(_ text: Substring) -> String {
+    text.split(whereSeparator: isSearchSpace).joined(separator: " ")
   }
 }
 
