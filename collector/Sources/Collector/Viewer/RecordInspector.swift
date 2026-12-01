@@ -7,15 +7,14 @@ struct RecordInspector: View {
   /// 记录所在的活动段，点了回到那一段。
   struct Back { let title: String; let action: () -> Void }
   let id: String
+  let reading: RecordReading
   var back: Back? = nil
   let onDelete: ([String]) -> Void
   @Environment(ViewerStore.self) private var store
-  @State private var detail: RecordDetail?
-  /// 对话记录所在的整场对话：整理过的原文和总结。
-  @State private var conversation: ConversationDetail?
-  @State private var error: String?
   @State private var reload = 0
-  @State private var showOriginal = false
+
+  private var detail: RecordDetail? { reading.loadedRevision == store.revision ? reading.detail : nil }
+  private var conversation: ConversationDetail? { reading.conversation }
   @State private var correcting = false
   @State private var confirmDelete = false
   @State private var busy = false
@@ -26,10 +25,12 @@ struct RecordInspector: View {
   var body: some View {
     Group {
       if let detail { content(detail) }
-      else if let error { Placeholder(kind: .error(error) { reload += 1 }) }
+      else if let error = reading.error { Placeholder(kind: .error(error) { reload += 1 }) }
       else { Placeholder(kind: .loading) }
     }
-    .task(id: reload) { await load() }
+    .task(id: [reload, store.revision]) {
+      if reading.loadedRevision != store.revision || reload > 0 { await load() }
+    }
     .sheet(isPresented: $correcting) {
       if let detail {
         CorrectionSheet(original: detail.current, originalID: detail.record.id) {
@@ -41,25 +42,28 @@ struct RecordInspector: View {
   }
 
   func load() async {
+    let revision = store.revision
     do {
       let d = try await store.dataSource.record(id)
       // 读不到整场对话时退回显示这条记录的原文，不报错。
       let transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
       try Task.checkCancellation()
+      guard revision == store.revision else { return }
       withAnimation(detail == nil ? Motion.standard : nil) {
-        conversation = transcript
-        detail = d
-        error = nil
+        reading.conversation = transcript
+        reading.detail = d
+        reading.error = nil
+        reading.loadedRevision = revision
       }
     }
     catch is CancellationError {}
     catch {
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, revision == store.revision else { return }
       let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       Motion.animate {
-        detail = nil
-        conversation = nil
-        self.error = message
+        reading.detail = nil
+        reading.conversation = nil
+        reading.error = message
       }
     }
   }
@@ -85,14 +89,14 @@ struct RecordInspector: View {
             PhIcon("note-pencil", size: 14)
             Text(L10n.correctedAt(cur.start))
             Spacer()
-            Button(showOriginal ? L10n.hideOriginal : L10n.showOriginal) { Motion.animate { showOriginal.toggle() } }.buttonStyle(.accentLink)
+            Button(reading.showOriginal ? L10n.hideOriginal : L10n.showOriginal) { Motion.animate { reading.showOriginal.toggle() } }.buttonStyle(.accentLink)
           }
           .font(.system(size: TextSize.body))
           .foregroundStyle(Palette.muted)
         }
         if let c = conversation { ConversationBody(conversation: c) }
         else { RecordBodyText(text: cur.body ?? "", source: r.source) }
-        if showOriginal, cur.id != r.id {
+        if reading.showOriginal, cur.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle()
             RecordBodyText(text: r.body ?? "", source: r.source)
@@ -102,6 +106,7 @@ struct RecordInspector: View {
         contextGrid(r)
       }
       .modifier(ReviewWidth())
+      .rememberReadingPosition(reading.position)
     }
     .background(Palette.paper)
   }

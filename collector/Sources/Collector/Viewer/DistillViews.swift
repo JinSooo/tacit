@@ -93,9 +93,11 @@ struct ThreadLine: View {
 struct ThreadPage: View {
   let id: String
   @Environment(ViewerStore.self) private var store
-  @State private var detail = Loader<EntityDetail>()
-  @State private var evidence = Loader<[Evidence]>()
-  @State private var depth = 1
+  let location: ReadingSession.Location
+  private var reading: TaskReading { store.reading.state(location) { TaskReading() } }
+  private var detail: Loader<EntityDetail> { reading.detail }
+  private var evidence: Loader<[Evidence]> { reading.evidence }
+  private var depth: Int { get { reading.depth } nonmutating set { reading.depth = newValue } }
 
   var body: some View {
     ScrollView {
@@ -107,16 +109,31 @@ struct ThreadPage: View {
       .frame(maxWidth: 860, alignment: .leading)
       .padding(.horizontal, 40).padding(.vertical, 32)
       .frame(maxWidth: .infinity)
+      .rememberReadingPosition(reading.position, ready: reading.loadedRevision == store.revision)
     }
     .background(Palette.paper)
     .navigationTitle(detail.value?.title ?? L10n.task)
     .toolbar { BackButton() }
-    .task(id: store.revision) { await load() }
+    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
     .task(id: depth) { if depth == 2, evidence.value == nil { await loadEvidence() } }
   }
 
-  func load() async { await detail.run { try await store.dataSource.thread(id, level: "detail") } }
-  func loadEvidence() async { await evidence.run { try await store.dataSource.thread(id, level: "evidence").records ?? [] } }
+  func load() async {
+    let revision = store.revision
+    await detail.run {
+      let value = try await store.dataSource.thread(id, level: "detail")
+      try Task.checkCancellation()
+      return value
+    }
+    if !Task.isCancelled { reading.loadedRevision = revision }
+  }
+  func loadEvidence() async {
+    await evidence.run {
+      let result = try await store.dataSource.thread(id, level: "evidence")
+      try Task.checkCancellation()
+      return result.records ?? []
+    }
+  }
 
   func content(_ d: EntityDetail) -> some View {
     VStack(alignment: .leading, spacing: 24) {
@@ -132,7 +149,7 @@ struct ThreadPage: View {
         Text(d.title ?? "").font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink).textSelection(.enabled)
           .lineSpacing(TextSize.serifLineSpacing(TextSize.heading) / 2)
           .fixedSize(horizontal: false, vertical: true)
-        Picker(L10n.level, selection: $depth) {
+        Picker(L10n.level, selection: Binding(get: { depth }, set: { depth = $0 })) {
           Text(L10n.brief).tag(0); Text(L10n.detailed).tag(1); Text(L10n.basedOn).tag(2)
         }
         .pickerStyle(.segmented).labelsHidden().frame(width: 240)

@@ -4,27 +4,11 @@ import CollectorCore
 
 /// 时间线的详细视图：按事项或应用聚合活动，展开后显示原始记录。
 struct HistoryPage<Header: View>: View {
-  private enum Selection: Hashable { case segment(String), record(String) }
-  private struct Activity {
-    let segments: [HistorySegment]
-    let conversations: [ConversationRef]
-    let missing: [HistoryRecord]
-  }
-  private struct LoadKey: Equatable {
-    let refresh: Int
-    let revision: Int
-    let missing: [String]
-  }
+  private typealias LoadKey = HistoryPageReading.LoadKey
 
   @Environment(ViewerStore.self) private var store
-  @State private var activity = Loader<Activity>(animated: true)
-  @State private var loadedKey: LoadKey?
-  @State private var selection: Selection?
-  @State private var expanded: Set<String> = []
+  @Bindable var reading: HistoryPageReading
   @State private var scrollTarget: String?
-  @State private var brush: ClosedRange<Date>?
-  @State private var lane: Lane?
-  @State private var device: String?
   @State private var note = false
 
   let day: Date
@@ -33,6 +17,14 @@ struct HistoryPage<Header: View>: View {
   let dayError: String?
   let refresh: Int
   @ViewBuilder let header: (HistoryDayStats?) -> Header
+
+  private var activity: Loader<HistoryPageReading.Activity> { reading.activity }
+  private var loadedKey: LoadKey? { get { reading.loadedKey } nonmutating set { reading.loadedKey = newValue } }
+  private var selection: HistoryPageReading.Selection? { get { reading.selection } nonmutating set { reading.selection = newValue } }
+  private var expanded: Set<String> { get { reading.expanded } nonmutating set { reading.expanded = newValue } }
+  private var brush: ClosedRange<Date>? { get { reading.brush } nonmutating set { reading.brush = newValue } }
+  private var lane: Lane? { get { reading.lane } nonmutating set { reading.lane = newValue } }
+  private var device: String? { get { reading.device } nonmutating set { reading.device = newValue } }
 
   private var records: [HistoryRecord] { (dayRecords ?? []) + (activity.value?.missing ?? []) }
   private var segments: [HistorySegment] { activity.value?.segments ?? [] }
@@ -87,7 +79,7 @@ struct HistoryPage<Header: View>: View {
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
-        dayList
+        dayList.rememberReadingPosition(reading.position, ready: loadedKey == loadKey || dayError != nil)
       }
       .scrollContentBackground(.hidden)
       .background(Palette.paper)
@@ -98,7 +90,7 @@ struct HistoryPage<Header: View>: View {
       }
     }
     .toolbar { toolbar }
-    .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
+    .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0, !store.settingsPresented { selection = nil } })) {
       inspector
         .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
         // 检查器打开后要有地方关掉它（以前只能按 Esc，2026-11-10 用户报告）。放在检查器自己的工具栏里。
@@ -111,17 +103,20 @@ struct HistoryPage<Header: View>: View {
     }
     .sheet(isPresented: $note) { NoteSheet { store.revision += 1 } }
     .task(id: dayRecords == nil ? nil : loadKey) {
-      guard dayRecords != nil else { return }
+      guard dayRecords != nil, loadKey != loadedKey else { return }
       await loadActivity(loadKey)
     }
     .onChange(of: store.historyFocus, initial: true) { consumeFocus() }
     .onChange(of: dayError) { consumeFocus() }
     // 详情栏打开时列表变窄、行高变了，布局完成后再把选中的行滚回来。
-    .task(id: selection == nil) {
-      guard selection != nil else { return }
-      do { try await Task.sleep(for: .milliseconds(300)) }
-      catch { return }
-      scrollTarget = selectedRowID()
+    .onChange(of: selection == nil) { _, closed in
+      guard !closed else { return }
+      Task {
+        do { try await Task.sleep(for: .milliseconds(300)) }
+        catch { return }
+        guard store.section == .review else { return }
+        scrollTarget = selectedRowID()
+      }
     }
     .onKeyPress(.escape) {
       if selection != nil { selection = nil; return .handled }
@@ -139,7 +134,8 @@ struct HistoryPage<Header: View>: View {
     case .record(let id)?:
       // 从段里点进来的记录可以回到那一段。
       let parent = allBlocks.first { $0.segment.recordIds.contains(id) }
-      RecordInspector(id: id, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }) { _ in
+      let state = reading.inspector.state(.init(subpage: id)) { RecordReading() }
+      RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }) { _ in
         selection = nil
       }
       .id(id)
@@ -166,7 +162,7 @@ struct HistoryPage<Header: View>: View {
       async let missing = store.dataSource.missingRecords(key.missing, from: [])
       let (groups, extras) = try await (grouped, missing)
       try Task.checkCancellation()
-      return Activity(segments: groups.segments, conversations: groups.conversations, missing: extras)
+      return HistoryPageReading.Activity(segments: groups.segments, conversations: groups.conversations, missing: extras)
     }
     guard !Task.isCancelled else { return }
     loadedKey = key
@@ -208,7 +204,7 @@ struct HistoryPage<Header: View>: View {
   private var strataHeader: some View {
     VStack(alignment: .leading, spacing: 8) {
       DayStrata(records: records.filter { HistoryDeviceFilter.matches($0.device, selection: device) }, chapters: DayStrata.chapters(from: diary, on: day), day: day, selected: selectedRecord,
-                brush: $brush, lane: $lane,
+                brush: $reading.brush, lane: $reading.lane,
                 conversationTitles: Dictionary(conversations.flatMap { c in c.title.map { t in c.recordIds.map { ($0, t) } } ?? [] }, uniquingKeysWith: { a, _ in a })) { r in reveal(r.id) }
       if brush != nil || lane != nil {
         HStack(spacing: 8) {
@@ -310,14 +306,14 @@ struct HistoryPage<Header: View>: View {
   private var toolbar: some ToolbarContent {
     ToolbarItemGroup(placement: .primaryAction) {
       Menu {
-        Picker(L10n.source, selection: $lane) {
+        Picker(L10n.source, selection: $reading.lane) {
           Text(L10n.allSources).tag(Lane?.none)
           ForEach(Lane.allCases.filter { l in records.contains { Lane.of($0.source) == l } }, id: \.self) { Text($0.name).tag(Lane?.some($0)) }
         }
         .pickerStyle(.inline)
         let devices = Set(records.map { HistoryDeviceFilter.group($0.device) }).sorted()
         if devices.count > 1 {
-          Picker(L10n.device, selection: $device) {
+          Picker(L10n.device, selection: $reading.device) {
             Text(L10n.allDevices).tag(String?.none)
             ForEach(devices, id: \.self) { Text($0).tag(String?.some($0)) }
           }
@@ -368,6 +364,7 @@ struct RecordRow: View {
   let run: RecordRun?
   let selected: Bool
   let expanded: Bool
+  var search = false
   var snippet: SearchSnippet? = nil
   var nested = false
   var titleOverride: String? = nil
@@ -376,58 +373,121 @@ struct RecordRow: View {
   let action: () -> Void
   @State private var hovering = false
 
+  private var compactTime: Bool { search || alignsTimeLeading }
+  private var timeWidth: CGFloat { compactTime ? TimelineReadingLayout.timeWidth : Self.timeWidth }
+  private var gap: CGFloat { compactTime ? TimelineReadingLayout.gap : 12 }
+  private var markerWidth: CGFloat { compactTime ? TimelineReadingLayout.markerWidth : 26 }
+  private var title: String {
+    titleOverride ?? run?.conversation.map { ConversationText.title($0, source: record.source) }
+      ?? RecordText.title(record, appShown: !nested)
+  }
+
   var body: some View {
     Button(action: action) {
-      HStack(alignment: .center, spacing: 12) {
-        Text(timeText)
-          .font(.system(size: TextSize.caption)).monospacedDigit()
-          .foregroundStyle(Palette.muted)
-          .frame(width: Self.timeWidth, alignment: alignsTimeLeading ? .leading : .trailing)
-          .lineLimit(1)
-        Group {
-          if nested { Circle().fill(Palette.faint).frame(width: 5, height: 5) }
-          else { SourceGlyph(source: record.source, app: record.contextText("app"), size: 22) }
-        }
-        .frame(width: 26)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 8) {
-            Text(titleOverride ?? run?.conversation.map { ConversationText.title($0, source: record.source) } ?? RecordText.title(record, appShown: !nested))
-              .font(.system(size: TextSize.body, weight: nested ? .regular : .medium))
-              .foregroundStyle(nested ? Palette.muted : Palette.ink)
-              .lineLimit(1)
-            badges
-          }
-          if let snippet {
-            (Text(snippet.before) + Text(snippet.match).foregroundStyle(Palette.accent).bold() + Text(snippet.after))
-              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
-          } else if !nested, let sub = subtitle {
-            Text(sub).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
-          }
-        }
-        Spacer(minLength: 8)
-        // 相邻、同标题的几条记录合成了一行（记录本身没合并）。
-        if let run, run.records.count > 1, run.conversation == nil {
-          Text(L10n.shortRecordCount(run.records.count)).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-            .help(L10n.groupedRecords(run.records.count))
-        }
-        if let d = durationText {
-          Text(d).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).frame(minWidth: 52, alignment: .trailing)
-        }
-      }
-      .padding(.vertical, nested ? 4 : 8)
-      .padding(.horizontal, 8)
-      .background(alignment: .leading) {
-        Rectangle().fill(Palette.hairline).frame(width: 1).padding(.leading, 8 + Self.timeWidth + 12 + 12.5)
-      }
-      .background {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(selected ? Palette.accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
-      }
-      .animation(Motion.quick, value: selected)
-      .contentShape(Rectangle())
+      if search { searchResult }
+      else { activityRecord }
     }
     .buttonStyle(.plain)
     .hoverState($hovering)
+  }
+
+  private var activityRecord: some View {
+    HStack(alignment: .center, spacing: gap) {
+      timeColumn
+      Group {
+        if nested { Circle().fill(Palette.faint).frame(width: 5, height: 5) }
+        else { SourceGlyph(source: record.source, app: record.contextText("app"), size: 22) }
+      }
+      .frame(width: markerWidth)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 8) {
+          Text(title)
+            .font(.system(size: TextSize.body, weight: nested ? .regular : .medium))
+            .foregroundStyle(nested ? Palette.muted : Palette.ink)
+            .lineLimit(1)
+          badges
+        }
+        if !nested, let sub = subtitle {
+          Text(sub).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
+        }
+      }
+      Spacer(minLength: 8)
+      // 相邻、同标题的几条记录合成了一行（记录本身没合并）。
+      if let run, run.records.count > 1, run.conversation == nil {
+        Text(L10n.shortRecordCount(run.records.count)).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+          .help(L10n.groupedRecords(run.records.count))
+      }
+      if let d = durationText {
+        Text(d).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).frame(minWidth: 52, alignment: .trailing)
+      }
+    }
+    .padding(.vertical, nested ? 4 : 8)
+    .padding(.horizontal, 8)
+    .background(alignment: .leading) {
+      Rectangle().fill(Palette.hairline).frame(width: 1).padding(.leading, 8 + timeWidth + gap + (markerWidth - 1) / 2)
+    }
+    .background {
+      RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        .fill(selected ? Palette.accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
+    }
+    .animation(Motion.quick, value: selected)
+    .contentShape(Rectangle())
+  }
+
+  private var timeColumn: some View {
+    VStack(alignment: alignsTimeLeading || search ? .leading : .trailing, spacing: 2) {
+      if compactTime {
+        Text(ViewerFormat.clock(record.start))
+        if let end = record.end, ViewerFormat.clock(end) != ViewerFormat.clock(record.start), !nested || record.isSpan {
+          Text("–" + ViewerFormat.clock(end))
+        }
+      } else { Text(timeText) }
+    }
+    .font(.system(size: TextSize.caption).monospacedDigit())
+    .foregroundStyle(Palette.muted)
+    .fixedSize(horizontal: true, vertical: false)
+    .frame(width: timeWidth, alignment: alignsTimeLeading || search ? .leading : .trailing)
+    .lineLimit(1)
+  }
+
+  private var searchResult: some View {
+    HStack(alignment: .top, spacing: gap) {
+      timeColumn.padding(.top, 2)
+      SourceGlyph(source: record.source, app: SourceApplication.bundle(app: record.contextText("app"), source: record.source))
+        .frame(width: markerWidth)
+        .accessibilityLabel(SourceInfo.name(record.source))
+      VStack(alignment: .leading, spacing: 4) {
+        if let snippet {
+          let highlight = Text(snippet.match).foregroundStyle(Palette.accent).bold()
+          Text("\(snippet.before)\(highlight)\(snippet.after)")
+            .font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
+            .lineSpacing(3).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 8) {
+          Text(title).lineLimit(1)
+            .font(.system(size: snippet == nil ? TextSize.body : TextSize.caption, weight: .medium))
+            .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)
+          Spacer(minLength: 0)
+          badges
+          if let durationText {
+            Text(durationText).font(.system(size: TextSize.caption).monospacedDigit())
+              .foregroundStyle(Palette.muted).fixedSize()
+          }
+        }
+        if snippet == nil, let subtitle {
+          Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .multilineTextAlignment(.leading)
+    .padding(.horizontal, TimelineReadingLayout.edge)
+    .padding(.vertical, 10)
+    .background(hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control))
+    .overlay(alignment: .bottom) {
+      Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, TimelineReadingLayout.edge)
+    }
+    .contentShape(Rectangle())
   }
 
   @ViewBuilder var badges: some View {

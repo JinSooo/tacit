@@ -10,12 +10,12 @@ enum TimelineReadingLayout {
   // 与原始记录行共用时间列和轴心，展开后仍是同一条时间线。
   static let width: CGFloat = 800
   static let edge: CGFloat = 8
-  static var timeWidth: CGFloat { RecordRow.timeWidth }
-  static let markerWidth: CGFloat = 26
-  static let gap: CGFloat = 12
+  static var timeWidth: CGFloat { AppLanguage.current == .zh ? 46 : 68 }
+  static let markerWidth: CGFloat = 22
+  static let gap: CGFloat = 8
   static let gutter = gap + markerWidth + gap
-  static var axis: CGFloat { edge + timeWidth + gap + (markerWidth - 1) / 2 }
-  static var contentInset: CGFloat { edge + timeWidth + gutter }
+  static func axis(timeWidth: CGFloat) -> CGFloat { edge + timeWidth + gap + (markerWidth - 1) / 2 }
+  static func contentInset(timeWidth: CGFloat) -> CGFloat { edge + timeWidth + gutter }
 }
 
 struct TimelineSegmentRow: View {
@@ -27,10 +27,13 @@ struct TimelineSegmentRow: View {
   var offersThreadStory = false
   var isDraft = false
   var isOrganizing = false
+  var location = ReadingSession.Location()
   let expanded: Bool
   let onToggle: () -> Void
+  @Environment(ViewerStore.self) private var store
   @State private var hovering = false
 
+  private var timeWidth: CGFloat { showsTitle ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth }
   private var rowPadding: CGFloat { showsTitle ? 12 : 14 }
   private var time: String {
     showsTitle ? item.start.map { ReviewTime.clock($0, on: day) } ?? "" : ReviewTime.range(item, on: day)
@@ -40,14 +43,10 @@ struct TimelineSegmentRow: View {
     VStack(alignment: .leading, spacing: 0) {
       Button { Motion.animate { onToggle() } } label: {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-          HStack(spacing: 4) {
-            Text(time).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-            if isOrganizing {
-              ProgressView().controlSize(.mini).accessibilityLabel(L10n.summarizing).transition(.opacity)
-            }
-          }
-          .frame(width: TimelineReadingLayout.timeWidth, alignment: showsTitle ? .leading : .trailing)
-          .padding(.trailing, TimelineReadingLayout.gutter)
+          Text(time).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: timeWidth, alignment: showsTitle ? .leading : .trailing)
+            .padding(.trailing, TimelineReadingLayout.gutter)
           VStack(alignment: .leading, spacing: 8) {
             if showsTitle {
               // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
@@ -62,13 +61,18 @@ struct TimelineSegmentRow: View {
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
+          if isOrganizing {
+            ProgressView().controlSize(.mini).accessibilityLabel(L10n.summarizing)
+              .padding(.leading, 12).transition(.opacity)
+          }
           DisclosureChevron(expanded: expanded)
-            .opacity(showsTitle && !hovering && !expanded ? 0 : 1)
-            .foregroundStyle(Palette.muted).padding(.leading, 16).accessibilityHidden(true)
+            .foregroundStyle(expanded ? Palette.accent : Palette.muted)
+            .padding(.leading, 12).accessibilityHidden(true)
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .padding(.vertical, rowPadding)
+        .background(hovering ? Palette.fill.opacity(0.6) : .clear)
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
@@ -76,15 +80,17 @@ struct TimelineSegmentRow: View {
       .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
       if expanded {
+        let recordLocation = ReadingSession.Location(path: location.path, subpage: "records/\(location.subpage ?? "")/\(TimelineDay.key(day))/\(item.id)")
+        let state = store.reading.state(recordLocation) { TimelineSegmentRecordsReading() }
         TimelineSegmentRecords(day: day, item: item, dayRecords: records, alignsTimeLeading: showsTitle,
-                               offersThreadStory: offersThreadStory, isDraft: isDraft)
+                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
           .padding(.bottom, 16)
           .transition(.reveal)
       }
     }
     .background(alignment: .leading) {
       Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis)
+        .offset(x: TimelineReadingLayout.axis(timeWidth: timeWidth))
         .accessibilityHidden(true).allowsHitTesting(false)
     }
     .overlay(alignment: .topLeading) {
@@ -94,7 +100,7 @@ struct TimelineSegmentRow: View {
       Circle().fill(isDraft ? Palette.paper : color)
         .overlay(Circle().strokeBorder(color, lineWidth: isDraft ? 1 : 0))
         .frame(width: diameter, height: diameter)
-        .offset(x: TimelineReadingLayout.axis - (diameter - 1) / 2, y: rowPadding + 9.5 - diameter / 2)
+        .offset(x: TimelineReadingLayout.axis(timeWidth: timeWidth) - (diameter - 1) / 2, y: rowPadding + 9.5 - diameter / 2)
         .animation(Motion.standard, value: isDraft)
         .animation(Motion.quick, value: expanded)
       .accessibilityHidden(true).allowsHitTesting(false)
@@ -166,32 +172,43 @@ struct TimelineSegmentRecords: View {
   var alignsTimeLeading = false
   var offersThreadStory = false
   var isDraft = false
+  @Bindable var recordsState: TimelineSegmentRecordsReading
 
   @Environment(ViewerStore.self) private var store
-  @State private var records = Loader<[HistoryRecord]>(animated: true)
-  @State private var showsBackgroundRecords = false
   @State private var correcting = false
   @State private var confirmsDeletion = false
   @State private var deletionMembers: [String]?
   @State private var deleting = false
   @State private var deleteError: String?
 
+  struct LoadKey: Equatable {
+    let ids: [String]?
+    let draft: Bool
+    let revision: Int
+  }
+
+  private var records: Loader<[HistoryRecord]> { recordsState.records }
+  private var loadKey: LoadKey { LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision) }
+  private var contentInset: CGFloat {
+    TimelineReadingLayout.contentInset(timeWidth: alignsTimeLeading ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if let rows = records.value {
+      if recordsState.loadedKey == loadKey, let rows = records.value {
         let groups = ReviewActivity.segmentRecords(rows)
         recordRows(groups.visible, total: rows.count)
         if !groups.collapsed.isEmpty {
-          DisclosureGroup(L10n.backgroundRecordCount(groups.collapsed.count), isExpanded: $showsBackgroundRecords) {
+          DisclosureGroup(L10n.backgroundRecordCount(groups.collapsed.count), isExpanded: $recordsState.showsBackgroundRecords) {
             recordRows(groups.collapsed, total: rows.count)
           }
-          .disclosureGroupStyle(TimelineRecordDisclosureStyle())
+          .disclosureGroupStyle(TimelineRecordDisclosureStyle(contentInset: contentInset))
         }
       } else if let error = records.error {
-        Text(error).foregroundStyle(Palette.attention).padding(.leading, TimelineReadingLayout.contentInset)
-        Button(L10n.retry) { Task { await load() } }.buttonStyle(.accentLink).padding(.leading, TimelineReadingLayout.contentInset)
+        Text(error).foregroundStyle(Palette.attention).padding(.leading, contentInset)
+        Button(L10n.retry) { Task { await load() } }.buttonStyle(.accentLink).padding(.leading, contentInset)
       } else {
-        DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, TimelineReadingLayout.contentInset)
+        DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, contentInset)
       }
       HStack(spacing: 16) {
         if offersThreadStory, let threadId = item.threadId {
@@ -210,13 +227,13 @@ struct TimelineSegmentRecords: View {
           .disabled(deleting || item.recordIds?.isEmpty != false)
         }
       }
-      .padding(.leading, TimelineReadingLayout.contentInset)
+      .padding(.leading, contentInset)
       if let deleteError {
-        Text(deleteError).padding(.leading, TimelineReadingLayout.contentInset).foregroundStyle(Palette.attention)
+        Text(deleteError).padding(.leading, contentInset).foregroundStyle(Palette.attention)
       }
     }
     .font(.system(size: TextSize.caption))
-    .task(id: item.recordIds) { await load() }
+    .task(id: loadKey) { if recordsState.loadedKey != loadKey { await load() } }
     .sheet(isPresented: $correcting) { SegmentCorrectionSheet(day: day, item: item) }
     .confirmationDialog(L10n.deleteThisActivitysRecords, isPresented: $confirmsDeletion, titleVisibility: .visible, presenting: deletionMembers) { members in
       Button(L10n.delete, role: .destructive) { Task { await delete(recordIds: members) } }
@@ -245,6 +262,7 @@ struct TimelineSegmentRecords: View {
   }
 
   private func load() async {
+    let key = loadKey
     await records.run {
       guard let ids = item.recordIds else { return [] }
       let rows: [HistoryRecord]
@@ -256,9 +274,11 @@ struct TimelineSegmentRecords: View {
       } else {
         rows = try await store.dataSource.recordsByIDs(ids)
       }
+      try Task.checkCancellation()
       return rows.filter { !isDraft || $0.sensitivity != "private" }
         .sorted { ($0.start, $0.id) > ($1.start, $1.id) }
     }
+    if !Task.isCancelled, records.error == nil { recordsState.loadedKey = key }
   }
 
   private func delete(recordIds: [String]) async {
@@ -276,6 +296,7 @@ struct TimelineSegmentRecords: View {
 }
 
 private struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
+  let contentInset: CGFloat
   func makeBody(configuration: Configuration) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
@@ -291,7 +312,7 @@ private struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
       }
       .buttonStyle(.plain)
       .accessibilityValue(configuration.isExpanded ? L10n.expanded : L10n.collapsed)
-      .padding(.leading, TimelineReadingLayout.contentInset)
+      .padding(.leading, contentInset)
       if configuration.isExpanded { configuration.content.transition(.reveal) }
     }
   }

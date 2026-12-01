@@ -1,0 +1,243 @@
+import AppKit
+import CoreText
+import Foundation
+import Testing
+@testable import Collector
+@testable import CollectorCore
+
+@MainActor @Test func settingsRoundTripPreservesReaderAndSeparatesItsNavigation() throws {
+  let suite = "test.tacit.reader.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  preferences.set(SettingsGroup.privacy.rawValue, forKey: SettingsGroup.preferenceKey)
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+
+  store.showSettings()
+  #expect(store.readingPage == .review)
+  #expect(store.settingsGroup == .privacy)
+  store.closeSettings()
+
+  let day = try #require(TimelineDay.date("2026-11-17"))
+  store.showDayRecords(day, record: "record-1")
+  let reading = store.reading
+  let dayState = reading.state { ReviewDayReading(day: day) }
+  dayState.expanded = "fixture-segment"
+  dayState.detailed.selection = .record("record-1")
+  dayState.detailed.expanded = ["fixture-segment"]
+  store.path.append(.reviewRecord("record-1"))
+
+  store.showSettings(.models)
+  #expect(store.settingsGroup == .models)
+  #expect(store.path.isEmpty)
+  let readerBinding = store.pathBinding(settings: false)
+  readerBinding.wrappedValue = []  // A late write-back from the removed stack.
+  store.path.append(.runtime)
+  store.closeSettings()
+  #expect(store.path == [.reviewRecord("record-1")])
+  #expect(store.reviewDay == day)
+  #expect(store.timelineDensity == .detailed)
+  #expect(store.historyFocus == "record-1")
+  #expect(store.reading === reading)
+  #expect(dayState.expanded == "fixture-segment")
+  #expect(dayState.detailed.expanded == ["fixture-segment"])
+  #expect(dayState.detailed.selection == .record("record-1"))
+  #expect(preferences.string(forKey: SettingsGroup.preferenceKey) == "models")
+
+  store.section = .search
+  store.timelineSearch = "潮声"
+  let search = store.reading.state { TimelineSearchReading() }
+  search.expanded = "matching-segment"
+  store.showSettings()
+  #expect(store.readingPage == .search)
+  store.closeSettings()
+  #expect(store.timelineSearch == "潮声")
+  #expect(store.reading.state { TimelineSearchReading() } === search)
+  #expect(search.expanded == "matching-segment")
+}
+
+/// Opt-in live AppKit/SwiftUI fixture. Launch from a disposable CFFIXED_USER_HOME.
+/// All Viewer HTTP requests are handled in-process, with writes rejected.
+@MainActor @Test func liveViewerFixture() async throws {
+  let environment = ProcessInfo.processInfo.environment
+  guard environment["TACIT_VIEWER_FIXTURE"] == "1" else { return }
+  let home = try #require(environment["CFFIXED_USER_HOME"])
+  let isolatedHome = URL(fileURLWithPath: home).resolvingSymlinksInPath()
+  try #require(FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == isolatedHome.path)
+  let realHome = try #require(getpwuid(getuid())?.pointee.pw_dir)
+  try #require(URL(fileURLWithPath: String(cString: realHome), isDirectory: true).resolvingSymlinksInPath().path != isolatedHome.path)
+  try #require(!FileManager.default.fileExists(atPath: Config.load().dataDir.path))
+
+  let lang = environment["TACIT_VIEWER_FIXTURE_LANGUAGE"] ?? "zh"
+  let oldArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+  UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+  UserDefaults.standard.setVolatileDomain([LanguagePreference.defaultsKey: lang], forName: UserDefaults.argumentDomain)
+  defer {
+    UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+    UserDefaults.standard.setVolatileDomain(oldArguments, forName: UserDefaults.argumentDomain)
+  }
+
+  let suite = "test.tacit.live-reader.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  preferences.set(SettingsGroup.sources.rawValue, forKey: SettingsGroup.preferenceKey)
+  let remote = try WizardFixture()
+  remote.useRemote()
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+  store.remoteBackend = remote.model() // No lookup of local collection state.
+  store.capture.sources = [
+    .init(id: "screen", title: L10n.text(zh: "屏幕", en: "Screen"), kind: .builtin, enabled: true,
+          permission: .granted, permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false),
+    .init(id: "agent-sessions", title: L10n.text(zh: "AI 会话", en: "AI sessions"), kind: .builtin, enabled: true,
+          permission: .granted, permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false),
+  ]
+
+  let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Phosphor")
+  for font in ["Phosphor.ttf", "Phosphor-Fill.ttf"] {
+    _ = CTFontManagerRegisterFontsForURL(resources.appendingPathComponent(font) as CFURL, .process, nil)
+  }
+  let application = NSApplication.shared
+  application.appearance = NSAppearance(named: environment["TACIT_VIEWER_FIXTURE_DARK"] == "1" ? .darkAqua : .aqua)
+  let viewer = ViewerWindow(store: store)
+  viewer.show(.settings)
+  let window = try #require(application.windows.first { $0.isVisible })
+  window.title = "Tacit Viewer Fixture"
+  if environment["TACIT_VIEWER_FIXTURE_SMALL"] == "1" { window.setContentSize(ViewerWindow.minimumContentSize) }
+  defer { window.close() }
+
+  let timer = Timer.scheduledTimer(withTimeInterval: 240, repeats: false) { _ in
+    MainActor.assumeIsolated { window.close() }
+  }
+  defer { timer.invalidate() }
+  viewer.onClose = {
+    application.stop(nil)
+    if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                      timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+      application.postEvent(event, atStart: true)
+    }
+  }
+
+  // SwiftPM's helper does not start AppKit. Run its event loop outside the
+  // current MainActor job so the Viewer can also run its async tasks.
+  await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+    Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+      MainActor.assumeIsolated { application.run() }
+      done.resume()
+    }
+  }
+}
+
+private final class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
+  static func api() -> HubAPI {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Self.self]
+    return HubAPI(base: { URL(string: "http://tacit-viewer-fixture.invalid")! }, token: { "fictional" },
+                  configuration: configuration, busyRetryDelays: [])
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url else { return }
+    let payload = request.httpMethod == "GET" ? Self.payload(url: url) : nil
+    let status = request.httpMethod != "GET" ? 405 : (payload == nil ? 404 : 200)
+    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    if let payload, let data = try? JSONSerialization.data(withJSONObject: payload) {
+      client?.urlProtocol(self, didLoad: data)
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  private static func localized(_ zh: String, _ en: String) -> String { L10n.text(zh: zh, en: en) }
+  private static var name: String { localized("潮声计划", "Tide Notes") }
+  private static var title: String { localized("初稿访谈", "Draft interview") }
+  private static var overview: String {
+    localized("潮声计划确定先在 Mac 上校对馆员访谈。Jo 会明天补齐 PDF 的字体回退和页码。",
+              "Tide Notes agreed to check the archive interviews on Mac. Jo will confirm the PDF font fallback and page numbers tomorrow.")
+  }
+  private static var quote: String {
+    localized("「先对齐馆员访谈的时间标记。潮声计划的 PDF 先保留 Jo 的批注，等周四查完字体与页码再排第二版。访谈原话要能完整点回去。」",
+              "“First check the timestamps in the archive interview. Keep Jo’s comments on the Tide Notes PDF until Thursday’s font and page review. Each quotation should link back to the original.”")
+  }
+
+  private struct Day {
+    let date: Date
+    var key: String { TimelineDay.key(date) }
+    func at(_ index: Int, extra: Int = 0) -> Date { date.addingTimeInterval(Double(7 * 3600 + index * 1800 + extra)) }
+
+    func record(_ index: Int) -> [String: Any] {
+      ["id": "r-\(key)-\(index)", "source": index % 2 == 0 ? "codex.session" : "manual.note", "device": "fictional-mac",
+       "kind": "span", "t_start": DeviceProtocol.formatRFC3339(at(index)),
+       "t_end": DeviceProtocol.formatRFC3339(at(index, extra: index == 8 ? 0 : 1400)),
+       "title": "\(title) \(index + 1)", "body": "\(quote) \(index + 1)", "sensitivity": "public"]
+    }
+
+    func item(_ index: Int) -> [String: Any] {
+      let row = record(index)
+      return ["id": "s-\(key)-\(index)", "title": "\(name) · \(title) \(index + 1)",
+        "description": overview, "t_start": row["t_start"]!, "t_end": row["t_end"]!,
+        "active_seconds": index == 8 ? 0 : (index == 5 ? 400 : 1400),
+        "sources": [row["source"]!], "record_ids": [row["id"]!],
+        "evidence": [], "project_id": "tide", "thread_id": "interview"]
+    }
+
+    var items: [[String: Any]] { (0..<22).reversed().map(item) }
+    var records: [[String: Any]] { (0..<22).reversed().map(record) }
+  }
+
+  private static func payload(url: URL) -> [String: Any]? {
+    let calendar = Calendar.current
+    let lastDay = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: .now))!
+    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    let from = query.first { $0.name == "from" }?.value.flatMap(ViewerTime.parse)
+    let day = Day(date: calendar.startOfDay(for: from ?? lastDay))
+    let today = Day(date: calendar.startOfDay(for: .now))
+    let key = url.lastPathComponent
+    switch url.path {
+    case "/v1/health": return ["ok": true]
+    case "/v1/status": return ["distill": ["last_ok_at": DeviceProtocol.formatRFC3339(.now)]]
+    case "/v1/pending": return ["pending": []]
+    case "/v1/speakers": return ["speakers": []]
+    case "/v1/projects":
+      return ["projects": [["id": "tide", "name": name, "brief": overview, "confirmed": true]]]
+    case "/v1/projects/tide": return ["id": "tide", "name": name, "brief": overview]
+    case "/v1/projects/tide/context":
+      return ["threads": [["id": "interview", "project_id": "tide", "title": title, "brief": overview,
+        "status": "active", "open": [localized("页码等馆员确认。", "The archivist still needs to confirm the page numbers.")]]]]
+    case "/v1/threads/interview": return ["id": "interview", "title": title, "brief": overview]
+    case "/v1/timeline":
+      let items = query.contains { $0.name == "q" } ? Array(day.items.prefix(2)) : day.items
+      return ["days": [["date": day.key, "items": items]]]
+    case "/v1/days/active": return ["dates": [today.key, day.key]]
+    case "/v1/records":
+      let results = query.first { $0.name == "q" }?.value.map {
+        let term = $0 == "潮声" || $0.lowercased() == "tide"
+        return term ? day.records : []
+      }
+      return ["records": results ?? day.records]
+    case "/v1/history/segments":
+      return ["segments": (0..<22).map { index in
+        let record = day.record(index)
+        return ["id": "g-\(index)", "kind": "app", "start_ms": day.at(index).timeIntervalSince1970 * 1000,
+          "end_ms": day.at(index, extra: 1400).timeIntervalSince1970 * 1000, "active_seconds": 1400,
+          "record_ids": [record["id"]!], "private": 0,
+          "apps": [["source": record["source"]!, "records": 1, "seconds": 1400]]] as [String: Any]
+      }]
+    case let path where path.hasPrefix("/v1/days/"):
+      guard let date = TimelineDay.date(key) else { return nil }
+      let target = Day(date: date)
+      return ["date": key, "detail": ["summary": overview, "items": target.items]]
+    case let path where path.hasPrefix("/v1/records/"):
+      // IDs include the fixture date so the same record opens from search or the timeline.
+      guard key.hasPrefix("r-"), let date = TimelineDay.date(String(key.dropFirst(2).prefix(10))),
+            let index = Int(key.dropFirst(13)), (0..<22).contains(index) else { return nil }
+      return Day(date: date).record(index)
+    case let path where path.hasPrefix("/v1/timeline/record/"):
+      return ["date": String(key.dropFirst(2).prefix(10))]
+    default: return nil
+    }
+  }
+}
