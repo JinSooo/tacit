@@ -246,7 +246,7 @@ private struct ReviewDayContent: View {
     .buttonStyle(.plain)
     .hoverState($hoveringDateTitle)
     .help(L10n.jumpToDate)
-    .accessibilityLabel(L10n.dayHeader(selectedDay))
+    .accessibilityLabel(ReviewDateStamp.accessibilityLabel(selectedDay, today: today))
     .accessibilityHint(L10n.jumpToDate)
     .popover(isPresented: $picking, arrowEdge: .bottom) {
       TimelineCalendarPopover(
@@ -262,19 +262,24 @@ private struct ReviewDayContent: View {
 
   private var dateStamp: SwiftUI.Text {
     guard density == .compact else {
-      return Text(Fmt.date(selectedDay)).font(.serif(TextSize.display))
+      return Text(ViewerFormat.date(selectedDay, now: today)).font(.serif(TextSize.display))
     }
     let numerals = Font.system(size: 46, design: .serif)
     if AppLanguage.current == .zh {
-      let parts = Calendar.current.dateComponents([.month, .day], from: selectedDay)
+      let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
       let units = Font.serif(20)
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
-      return Text("\(month) \(monthUnit) \(day) \(dayUnit)")
+      let monthAndDay = Text("\(month) \(monthUnit) \(day) \(dayUnit)")
+      if let year = parts.year, ReviewDateStamp.showsYear(selectedDay, today: today) {
+        let yearLabel = Text(verbatim: "\(year) 年").font(units)
+        return Text("\(yearLabel) \(monthAndDay)")
+      }
+      return monthAndDay
     }
-    let date = selectedDay.formatted(.dateTime.month(.wide).day().locale(AppLanguage.current.locale()))
-    return Text(date).font(.system(size: 38, design: .serif))
+    return Text(ReviewDateStamp.englishDate(selectedDay, today: today))
+      .font(.system(size: 38, design: .serif))
   }
 
   private var dateControls: some View {
@@ -543,6 +548,28 @@ private struct ReviewDateButtonStyle: ButtonStyle {
   }
 }
 
+enum ReviewDateStamp {
+  static func showsYear(_ date: Date, today: Date, calendar: Calendar = .current) -> Bool {
+    !calendar.isDate(date, equalTo: today, toGranularity: .year)
+  }
+
+  static func englishDate(_ date: Date, today: Date, calendar: Calendar = .current) -> String {
+    let format = DateFormatter()
+    format.locale = AppLanguage.en.locale()
+    format.calendar = calendar
+    format.timeZone = calendar.timeZone
+    format.dateFormat = showsYear(date, today: today, calendar: calendar) ? "MMMM d, yyyy" : "MMMM d"
+    return format.string(from: date)
+  }
+
+  static func accessibilityLabel(_ date: Date, today: Date, calendar: Calendar = .current,
+                                 lang: AppLanguage = .current) -> String {
+    let weekday = ViewerFormat.weekday(date, calendar: calendar, lang: lang)
+    if lang == .en { return "\(weekday), \(englishDate(date, today: today, calendar: calendar))" }
+    return "\(ViewerFormat.date(date, now: today, calendar: calendar, lang: lang)) \(weekday)"
+  }
+}
+
 enum ReviewTime {
   static func clock(_ date: Date, on day: Date) -> String {
     AppLanguage.current == .zh && date == ViewerTime.dayBounds(day).end ? "24:00" : ViewerFormat.clock(date)
@@ -576,7 +603,7 @@ struct ReviewItemPage: View {
   let id: String
   let location: ReadingSession.Location
 
-  private var reading: ReviewItemReading { store.reading.state(location) { ReviewItemReading() } }
+  private var reading: ReviewItemReading { store.session(in: location.stack).state(location) { ReviewItemReading() } }
   private var item: Loader<DayDiary.Item?> { reading.item }
 
   var body: some View {

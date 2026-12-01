@@ -79,6 +79,10 @@ enum Route: Hashable {
   case runtime
 }
 
+enum ViewerStack: Hashable {
+  case reading, settings
+}
+
 @MainActor @Observable final class ViewerStore {
   let api: HubAPI
   let dataSource: any ViewerDataSource
@@ -92,12 +96,13 @@ enum Route: Hashable {
   private var readingPath: [Route] = []
   private var settingsPath: [Route] = []
   private(set) var reading = ReadingSession()
+  private var settingsReading = ReadingSession()
 
   var settingsGroup: SettingsGroup {
     didSet {
       if oldValue != settingsGroup {
         preferences.set(settingsGroup.rawValue, forKey: SettingsGroup.preferenceKey)
-        settingsPath = []
+        resetSettingsDetail()
       }
     }
   }
@@ -115,25 +120,47 @@ enum Route: Hashable {
     }
   }
 
+  private var activeStack: ViewerStack { settingsPresented ? .settings : .reading }
+  var atSettingsRoot: Bool { settingsPath.isEmpty }
+
   var path: [Route] {
-    get { settingsPresented ? settingsPath : readingPath }
-    set {
-      if settingsPresented { settingsPath = newValue }
-      else { setReadingPath(newValue) }
-    }
+    get { path(in: activeStack) }
+    set { setPath(newValue, in: activeStack) }
   }
 
-  func pathBinding(settings: Bool) -> Binding<[Route]> {
-    Binding(get: { settings ? self.settingsPath : self.readingPath }, set: { path in
-      guard self.settingsPresented == settings else { return }
-      if settings { self.settingsPath = path }
-      else { self.setReadingPath(path) }
+  private func path(in stack: ViewerStack) -> [Route] {
+    stack == .settings ? settingsPath : readingPath
+  }
+
+  private func setPath(_ path: [Route], in stack: ViewerStack) {
+    if !path.starts(with: self.path(in: stack)) {
+      session(in: stack).discardDestinations(after: path)
+    }
+    if stack == .settings { settingsPath = path }
+    else { readingPath = path }
+  }
+
+  func pathBinding(for stack: ViewerStack) -> Binding<[Route]> {
+    Binding(get: { self.path(in: stack) }, set: { path in
+      guard self.activeStack == stack else { return }
+      self.setPath(path, in: stack)
     })
   }
 
-  func readingLocation(for route: Route) -> ReadingSession.Location {
-    let path = readingPath.lastIndex(of: route).map { Array(readingPath[...$0]) } ?? [route]
-    return .init(path: path)
+  func session(in stack: ViewerStack) -> ReadingSession {
+    stack == .settings ? settingsReading : reading
+  }
+
+  func readingLocation(for route: Route, in stack: ViewerStack) -> ReadingSession.Location {
+    let path = path(in: stack)
+    let prefix = path.lastIndex(of: route).map { Array(path[...$0]) } ?? [route]
+    return .init(stack: stack, path: prefix)
+  }
+
+  func closeDestination(at location: ReadingSession.Location) {
+    let path = path(in: location.stack)
+    guard !path.isEmpty, path == location.path else { return }
+    setPath(Array(path.dropLast()), in: location.stack)
   }
 
   var settingsReturnTitle: String {
@@ -177,12 +204,16 @@ enum Route: Hashable {
   @ObservationIgnored var catchUpRequestedAt: Date?
   @ObservationIgnored private var sharedRequest = 0
   @ObservationIgnored private var bindingRevision = 0
-  private(set) var cacheGeneration = 0
   /// 进入详细时间线后要定位的原始记录。
   var historyFocus: String?
-  /// 记录被删除、补写或修正后递增，各页据此重新读取。
+  /// Cached content is valid only for this revision. Drop it synchronously,
+  /// including the other stack, before a view can render or start its next read.
   var revision = 0 {
     didSet {
+      guard revision != oldValue else { return }
+      reading = ReadingSession()
+      settingsReading = ReadingSession()
+      historyFocus = nil
       if !suppressRevisionCallback { onRevision?() }
     }
   }
@@ -215,11 +246,7 @@ enum Route: Hashable {
 
   /// 远程下推同步到达后刷新侧栏项目；有删除或重置时递增 revision 触发界面重读（不反触发本地写回调）。
   func applyRemoteSync(reloadViews: Bool) {
-    if reloadViews {
-      suppressRevisionCallback = true
-      revision += 1
-      suppressRevisionCallback = false
-    }
+    if reloadViews { invalidateAfterExternalChange() }
     let binding = bindingRevision
     Task {
       if let latestProjects = try? await dataSource.projects(), binding == bindingRevision {
@@ -234,7 +261,7 @@ enum Route: Hashable {
     remoteBackend?.refreshContext()
     readingPage = .review
     resetReading()
-    settingsPath = []
+    resetSettingsDetail()
     projects = []
     projectToRemove = nil
     removingProject = false
@@ -250,9 +277,7 @@ enum Route: Hashable {
     catchUpRequestedAt = nil
     historyFocus = nil
     activeDaysCache.clear()
-    suppressRevisionCallback = true
-    revision += 1
-    suppressRevisionCallback = false
+    invalidateAfterExternalChange()
   }
 
   func clearViewerCacheState() {
@@ -261,9 +286,15 @@ enum Route: Hashable {
     projects = []
     projectToRemove = nil
     resetReading()
-    settingsPath = []
+    resetSettingsDetail()
     activeDaysCache.clear()
-    cacheGeneration += 1
+    invalidateAfterExternalChange()
+  }
+
+  private func invalidateAfterExternalChange() {
+    suppressRevisionCallback = true
+    revision += 1
+    suppressRevisionCallback = false
   }
 
   func refreshShared() async {
@@ -334,7 +365,7 @@ enum Route: Hashable {
 
   func showReview(_ day: Date? = nil) {
     reviewDay = day.flatMap { Calendar.current.isDateInToday($0) ? nil : Calendar.current.startOfDay(for: $0) }
-    setReadingPath([])
+    setPath([], in: .reading)
     section = .review
     timelinePendingExpanded = false
     historyFocus = nil
@@ -352,25 +383,28 @@ enum Route: Hashable {
   }
 
   func showSettings(_ group: SettingsGroup? = nil) {
-    if let group { settingsGroup = group }
-    settingsPath = []
+    if let group { selectSettingsGroup(group) }
+    else { resetSettingsDetail() }
     settingsPresented = true
   }
 
   func selectSettingsGroup(_ group: SettingsGroup) {
-    settingsPath = []
-    settingsGroup = group
+    if settingsGroup == group {
+      resetSettingsDetail()
+    } else {
+      settingsGroup = group
+    }
   }
 
   func closeSettings() {
     guard settingsPresented else { return }
-    settingsPath = []
+    resetSettingsDetail()
     settingsPresented = false
   }
 
-  private func setReadingPath(_ path: [Route]) {
-    if !path.starts(with: readingPath) { reading.discardDestinations(after: path) }
-    readingPath = path
+  private func resetSettingsDetail() {
+    settingsPath = []
+    settingsReading = ReadingSession()
   }
 
   private func resetReading() {
