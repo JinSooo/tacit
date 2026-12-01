@@ -54,6 +54,10 @@ Records marked **Private**:
 
 ## Deletion, corrections & Run log
 
+### Free up space on this device
+
+In Settings, **Free up space** shows how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
+
 ### True deletion
 
 Deleting a record in Tacit permanently deletes its content from the database:

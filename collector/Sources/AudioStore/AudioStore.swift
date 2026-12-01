@@ -14,6 +14,22 @@ public final class AudioStore {
     try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try rejectLink(root)
   }
+  /// Only for an explicit request to inspect saved audio when the collector has no open store.
+  /// Do not create or migrate a key, or create a directory.
+  public static func openExisting(dataDirectory: URL) throws -> AudioStore? {
+    let root = dataDirectory.appendingPathComponent("audio", isDirectory: true)
+    guard FileManager.default.fileExists(atPath: root.path) else { return nil }
+    guard let key = try readKey(migrate: false) ?? readLegacy().map({ SymmetricKey(data: $0.data) }) else {
+      throw AudioError.keychain(errSecItemNotFound)
+    }
+    return try AudioStore(existingRoot: root, key: key)
+  }
+
+  private init(existingRoot: URL, key: SymmetricKey) throws {
+    root = existingRoot
+    self.key = key
+    try rejectLink(root)
+  }
   private static let service = SecurityCLI.service, legacyService = SecurityCLI.legacyService, account = "audio-key-hex", legacyAccount = "audio-key"
   /// 用系统 security 命令读写（和 hub 的数据库密钥一样）：钥匙串只认 /usr/bin/security，
   /// 自签名的 app 重新构建后不用再授权，也不会因为授权框没人点而卡住录音线程。（2026-11-09 确认）
@@ -32,13 +48,13 @@ public final class AudioStore {
     }
     return stored
   }
-  private static func readKey() throws -> SymmetricKey? {
-    let (status, text) = try SecurityCLI.findGenericPassword(
-      account: account,
-      service: service,
-      legacyService: legacyService,
-      runner: { try security($0, stdin: $1) }
-    )
+  private static func readKey(migrate: Bool = true) throws -> SymmetricKey? {
+    let result = try SecurityCLI.findGenericPassword(account: account, service: service,
+      legacyService: legacyService, runner: { arguments, stdin in
+        guard migrate || stdin == nil else { return (0, "") }
+        return try security(arguments, stdin: stdin)
+      })
+    let (status, text) = result
     if status == 44 { return nil }
     guard status == 0, text.count == 64, text.allSatisfy(\.isHexDigit) else { throw AudioError.keychain(status) }
     var bytes: [UInt8] = []; var i = text.startIndex
@@ -150,6 +166,122 @@ public final class AudioStore {
     let url = try directory(for: meta).appendingPathComponent(file); try rejectLink(url)
     return try AES.GCM.open(AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key)
   }
+
+  public struct SavedAudioPreview: Sendable {
+    fileprivate struct Conversation: Sendable {
+      let directory: URL
+      let metadata: ReclaimableFile
+      let segments: [String: ReclaimableFile]
+      let speakers: ReclaimableFile?
+      let hasSpeakerMapping: Bool
+      let legacyRecordID: String?
+    }
+    fileprivate let root: URL
+    fileprivate let conversations: [String: Conversation]
+    public let unverified: [AudioMetadata]
+    public let awaitingSampleCheck: Bool
+    public var legacyIDs: Set<String> {
+      Set(conversations.compactMap { $0.value.legacyRecordID == nil ? nil : $0.key })
+    }
+    public var bytes: Int64 {
+      conversations.values.flatMap { $0.segments.values }.reduce(0) { $0 + $1.bytes }
+    }
+    public var needsSampleCheck: Bool { conversations.values.contains(where: \.hasSpeakerMapping) }
+  }
+
+  /// Outstanding speaker samples need the original. Without a current hub reply, keep
+  /// any conversations mapped to hub speakers since they can have an outstanding request.
+  public func previewSavedAudio(pendingSamples: Set<String>?, legacyRecords: [String: String] = [:]) throws -> SavedAudioPreview {
+    try rejectLink(root)
+    var selected: [String: SavedAudioPreview.Conversation] = [:]
+    var unverified: [AudioMetadata] = []
+    var awaitingSampleCheck = false
+    for meta in try conversations(readOnly: true) where meta.status == .done {
+      let dir = try directory(for: meta)
+      guard let metadata = try ReclaimableFile.read(dir.appendingPathComponent("meta.json")) else { continue }
+      // Verify the metadata associated with that exact file. It may have changed during inventory.
+      guard try readMetadata(at: dir, readOnly: true) == meta else { continue }
+      var segments: [String: ReclaimableFile] = [:]
+      for name in Set(meta.segments.map(\.file)) {
+        if let file = try ReclaimableFile.read(dir.appendingPathComponent(name)) { segments[name] = file }
+      }
+      guard !segments.isEmpty else { continue }
+      let legacyRecordID = meta.saved_transcript_id == nil ? legacyRecords[meta.id] : nil
+      if meta.saved_transcript_id == nil {
+        unverified.append(meta)
+        guard let legacyRecordID, AudioPolicy.validID(legacyRecordID) else { continue }
+      }
+      let speakers = try ReclaimableFile.read(dir.appendingPathComponent("speakers.json"))
+      let hasSpeakerMapping = try hasSpeakerMapping(meta)
+      if hasSpeakerMapping && pendingSamples == nil { awaitingSampleCheck = true }
+      guard Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping, pendingSamples: pendingSamples) else { continue }
+      selected[meta.id] = .init(directory: dir, metadata: metadata, segments: segments, speakers: speakers,
+                               hasSpeakerMapping: hasSpeakerMapping, legacyRecordID: legacyRecordID)
+    }
+    return SavedAudioPreview(root: root, conversations: selected, unverified: unverified, awaitingSampleCheck: awaitingSampleCheck)
+  }
+
+  /// A worker can also be launched as a separate process. Hold the same lock across
+  /// its reads and unlinking so a surviving process cannot read audio mid-removal.
+  public func lockWorker() throws -> FileHandle {
+    try rejectLink(root)
+    let fd = open(root.appendingPathComponent(".worker.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw AudioError.invalidPath }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { throw AudioError.invalidPath }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw AudioError.busy }
+    return handle
+  }
+
+  public func removeSavedAudio(_ preview: SavedAudioPreview, pendingSamples: Set<String>?,
+                               legacyRecords: [String: String] = [:]) throws -> Int64 {
+    guard preview.root == root else { throw AudioError.invalidPath }
+    guard preview.bytes > 0 else { return 0 }
+    let lease = try lockWorker()
+    defer { try? lease.close() }
+    var removed: Int64 = 0
+    for (id, item) in preview.conversations {
+      let metadataURL = item.directory.appendingPathComponent("meta.json")
+      guard try ReclaimableFile.read(metadataURL) == item.metadata,
+            try ReclaimableFile.read(item.directory.appendingPathComponent("speakers.json")) == item.speakers else { continue }
+      var meta = try readMetadata(at: item.directory, readOnly: true)
+      if let recordID = item.legacyRecordID, legacyRecords[id] == recordID { meta.recordSavedTranscript(recordID) }
+      guard meta.id == id, meta.status == .done, meta.saved_transcript_id != nil,
+            try Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping(meta), pendingSamples: pendingSamples)
+      else { continue }
+      // Fence the worker before deleting any file. Keep all metadata, speaker state and text.
+      let currentFiles = try item.segments.filter { name, identity in
+        try ReclaimableFile.read(item.directory.appendingPathComponent(name)) == identity
+      }
+      guard !currentFiles.isEmpty, currentFiles.count == item.segments.count else { continue }
+      if meta.removing_original_audio != true {
+        try meta.beginOriginalAudioRemoval()
+        try updateMetadata(meta)
+      }
+      for (name, identity) in currentFiles {
+        try fm.removeItem(at: item.directory.appendingPathComponent(name))
+        removed += identity.bytes
+      }
+    }
+    return removed
+  }
+
+  private static func canRemoveSavedAudio(_ meta: AudioMetadata, hasSpeakerMapping: Bool, pendingSamples: Set<String>?) -> Bool {
+    if meta.removing_original_audio == true { return true }
+    if let pendingSamples { return !pendingSamples.contains(meta.id) }
+    return !hasSpeakerMapping
+  }
+
+  private func hasSpeakerMapping(_ meta: AudioMetadata) throws -> Bool {
+    if meta.removing_original_audio == true { return false }
+    let speakers = try directory(for: meta).appendingPathComponent("speakers.json")
+    guard try ReclaimableFile.read(speakers) != nil else { return false }
+    struct SampleMapping: Decodable { let hub: [DeviceJSON] }
+    let mappings = try JSONDecoder().decode(SampleMapping.self, from: readPrivateData(at: speakers, migrate: false))
+    return !mappings.hub.isEmpty
+  }
+
   /// 调用者必须确保 worker 没在处理这些目录；open 对话始终保留。
   @discardableResult public func cleanup(now: Date, retentionDays: Int, purgeBefore: Date? = nil, deleting: [String] = [],
                                          preservingPending: Bool = false) throws -> [String] {

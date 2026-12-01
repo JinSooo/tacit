@@ -13,7 +13,7 @@
 
 use super::codec::{self, CodecError};
 use super::logic::{self, AudioError, AudioMetadata, AudioStatus, Track, UnixSeconds};
-use crate::config::atomic_write;
+use crate::config::{atomic_write, is_redirected};
 use crate::outbox::{default_cipher, OutboxCipher};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -130,7 +130,7 @@ pub struct AudioStore {
 }
 
 fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|m| is_redirected(&m))
 }
 
 fn reject_link(path: &Path) -> Result<(), StoreError> {
@@ -208,6 +208,23 @@ impl AudioStore {
         Ok(Self { root, key })
     }
 
+    /// Maintenance can inspect existing audio while recording is off. It must never
+    /// create a new key, including when an existing store has lost its key.
+    pub(crate) fn open_existing(data_dir: &Path) -> Result<Option<Self>, StoreError> {
+        let root = data_dir.join("audio");
+        match fs::symlink_metadata(&root) {
+            Ok(meta) if meta.is_dir() && !is_redirected(&meta) => {}
+            Ok(_) => return Err(AudioError::InvalidPath.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        if fs::read_dir(&root)?.next().is_none() {
+            return Ok(None);
+        }
+        let key = unseal(&default_cipher(), &fs::read(data_dir.join(KEY_FILE))?)?;
+        Ok(Some(Self { root, key }))
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -257,11 +274,14 @@ impl AudioStore {
         let file = dir.join("meta.json");
         reject_link(&file)?;
         let data = fs::read(&file)?;
-        let plain = match data.strip_prefix(DOC_HEADER) {
-            Some(rest) => open(&self.key, rest, b"meta.json")?,
-            None => data, // legacy / hand-written plain JSON
+        let meta = match data.strip_prefix(DOC_HEADER) {
+            Some(rest) => AudioMetadata::decode(&open(&self.key, rest, b"meta.json")?)?,
+            None => {
+                let mut meta = AudioMetadata::decode(&data)?; // legacy / hand-written JSON
+                meta.transcript_device = None;
+                meta
+            }
         };
-        let meta = AudioMetadata::decode(&plain)?;
         if self.directory(&meta)? != dir {
             return Err(AudioError::InvalidPath.into());
         }

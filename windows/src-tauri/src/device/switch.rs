@@ -1,7 +1,7 @@
 //! Remote backend switch coordinator, resumable history import, backup reconciliation,
 //! and local/remote lifecycle switching (`docs/contracts.md` 6.12).
 
-use crate::config::{atomic_write, read_token, AppPaths};
+use crate::config::{atomic_write, read_device_id, read_token, AppPaths};
 use crate::device::binding::{
     list_retained_remotes, load_device_key, load_relay_token, read_hub_binding, read_remote_link,
     remote_dir, save_device_key, save_relay_token, write_agent_link, write_hub_binding,
@@ -163,6 +163,12 @@ pub struct RemoteCoordinator {
     switch_lock: Mutex<()>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AudioCleanupRoute {
+    pub scope: String,
+    pub device: Option<String>,
+}
+
 impl RemoteCoordinator {
     pub fn new(paths: AppPaths) -> Self {
         let (binding, binding_error) = match read_hub_binding(&paths.data_dir) {
@@ -218,6 +224,52 @@ impl RemoteCoordinator {
         self.projection.read().await.clone()
     }
 
+    pub(crate) async fn viewer_cache_space(&self, reclaim: bool) -> Result<(u64, u64), String> {
+        let _lock = self.switch_lock.lock().await;
+        let unavailable = "local_space_unavailable";
+        if self.binding_error.read().await.as_deref() == Some("binding_corrupt") {
+            return Err(unavailable.into());
+        }
+        let binding = self.binding.read().await;
+        let Some(remote) = binding.active_remote() else {
+            return Ok((0, 0)); // Local routes read directly from the hub database.
+        };
+        let result = match self.projection().await {
+            Some(cache) => cache.file_space(reclaim).await,
+            None => ProjectionCache::inactive_file_space(&self.paths.data_dir, &remote.hub_id, reclaim),
+        };
+        result.map_err(|_| unavailable.into())
+    }
+
+    pub(crate) async fn audio_cleanup_route(&self) -> Result<(tokio::sync::MutexGuard<'_, ()>, AudioCleanupRoute), String> {
+        let lock = self.switch_lock.lock().await;
+        let unavailable = "local_space_unavailable";
+        let directory = &self.paths.data_dir;
+        let binding = read_hub_binding(directory).map_err(|_| unavailable)?;
+        if self.binding_error.read().await.is_some() || binding != *self.binding.read().await {
+            return Err(unavailable.into());
+        }
+        let (hub, device) = match (&binding.phase, binding.active_remote()) {
+            (BindingPhase::Committed, Some(remote)) => {
+                let link = read_remote_link(directory, &remote.hub_id).map_err(|_| unavailable)?;
+                if link.frozen || link.hub_pk != remote.hub_pk { return Err(unavailable.into()); }
+                if let Some(session) = self.session().await {
+                    if session.is_frozen().await || session.device_id().await != link.device_id {
+                        return Err(unavailable.into());
+                    }
+                }
+                (remote.hub_id.as_str(), Some(link.device_id))
+            }
+            (BindingPhase::Local, None) => {
+                let device = directory.join("history.db").is_file().then(|| read_device_id(directory)).flatten();
+                ("local", device)
+            }
+            _ => return Err(unavailable.into()),
+        };
+        let scope = format!("{}/{}/{}", binding.generation, hub, device.as_deref().unwrap_or_default());
+        Ok((lock, AudioCleanupRoute { scope, device }))
+    }
+
     pub async fn set_foreground(&self, visible: bool) {
         self.foreground.store(visible, Ordering::Relaxed);
         if let Some(session) = self.session().await {
@@ -234,6 +286,7 @@ impl RemoteCoordinator {
 
     /// Initialize active remote session & background tasks on app startup if bound to remote.
     pub async fn start_if_remote(self: &Arc<Self>) {
+        let _lock = self.switch_lock.lock().await;
         let binding = self.binding.read().await.clone();
         let Some(remote_ref) = binding.active_remote() else {
             return;
@@ -256,7 +309,9 @@ impl RemoteCoordinator {
         }
         self.import_wake.notify_waiters();
         *self.session.write().await = None;
-        *self.projection.write().await = None;
+        if let Some(projection) = self.projection.write().await.take() {
+            projection.retire().await;
+        }
         self.import_running.store(false, Ordering::SeqCst);
     }
 
@@ -784,6 +839,7 @@ impl RemoteCoordinator {
 
         // Clear remote projection cache before leaving remote mode.
         if let Some(proj) = self.projection().await {
+            proj.retire().await;
             proj.clear_all().await;
         }
         self.stop_remote_runtime().await;

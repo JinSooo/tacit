@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.ReclaimedSpace
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -304,7 +305,46 @@ class RelaySyncTest {
         override fun read(owner: String): JSONObject? = null
         override fun write(owner: String, state: JSONObject) = Unit
         override fun clear() = Unit
+        override fun storedBytes() = 0L
+        override fun discard() = ReclaimedSpace(0)
     }) { today }.apply { bind("test-hub:test-phone") }
+
+    @Test fun discardingCacheInvalidatesOldRepliesWithoutCancellingUploads() {
+        val cache = testCache()
+        val timeline = TimelineSync(cache)
+        val data = JSONObject(saved)
+        val uploadJournal = JSONObject().put("fixture", "pending upload")
+        data.put("relayJournal", uploadJournal)
+        fun pending(nonce: String) = JSONObject().put("nonce", nonce).put("epoch", 0).put("cursor", 0).put("at", now)
+        val pullNonce = id(10)
+        val ackNonce = id(11)
+        val roleNonce = id(12)
+        data.put("relayTimeline", JSONObject().put("box", config.down).put("role", "view")
+            .put("lastPull", now).put("retryAt", now + TIMELINE_RECHECK)
+            .put("pending", JSONObject().put("projection.pull", pending(pullNonce))
+                .put("projection.ack", pending(ackNonce)).put("relay", pending(roleNonce))))
+        assertTrue(RelayTimeline.invalidateAfterDiscard(data))
+        timeline.discard()
+        val relay = RelayTimeline(JSONObject(data.toString()), config.down, cache, timeline, {}, { now })
+        val stalePage = JSONObject().put("status", 200).put("body", JSONObject().put("epoch", 1).put("cursor", 25)
+            .put("more", false).put("reset", false).put("changes", JSONArray()))
+        relay.reply(pullNonce, stalePage, protocol)
+        relay.reply(ackNonce, JSONObject().put("status", 403), protocol)
+        assertEquals(ProjectionCursor(), cache.cursor)
+        assertEquals(setOf(roleNonce), relay.replyIds)
+        assertEquals(uploadJournal.toString(), data.getJSONObject("relayJournal").toString())
+        var requests = 0
+        relay.postDue(protocol) { request ->
+            requests++
+            val plaintext = JSONObject(DeviceEnvelope.open(JSONObject(request.json.toString(Charsets.UTF_8)),
+                DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
+            assertEquals("projection.pull", plaintext.getString("op"))
+            val body = plaintext.getJSONObject("body")
+            assertEquals(0, body.getInt("cursor"))
+            assertEquals(30, body.getInt("window_days"))
+        }
+        assertEquals(1, requests)
+    }
 
     @Test fun pendingBatchesSurviveRestartWithoutRepackingAndExpireWithNewNonce() = runBlocking {
         val batch = listOf("record-1" to JSONObject().put("body", "虚构录音"))

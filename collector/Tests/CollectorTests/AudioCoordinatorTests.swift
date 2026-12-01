@@ -95,3 +95,18 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
     observer.stop()
   }
 }
+
+@Test func savedAudioCleanupPreviewDoesNotOpenStorageWithoutAnExplicitRequest() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), openStore: { _ in
+    Issue.record("Opening maintenance must not open an audio store")
+    throw AudioError.invalidPath
+  })
+  #expect(try await coordinator.reclaimableAudio()?.bytes == 0)
+  #expect(!FileManager.default.fileExists(atPath: root.path))
+  let existing = root.appendingPathComponent("audio")
+  try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+  #expect(try await coordinator.reclaimableAudio() == nil)
+  #expect(try FileManager.default.contentsOfDirectory(atPath: existing.path).isEmpty)
+}

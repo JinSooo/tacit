@@ -194,6 +194,11 @@ export default function App() {
         {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
           query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord} />}
         {route.page === "settings" && <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
+          onViewerCacheCleared={() => {
+            setFocus(undefined);
+            setNavigation({ entries: [] });
+            setProjectRevision(n => n + 1);
+          }}
           setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
           openAuditTarget={async (kind, id) => {
             if (kind === "task") openTask(id, () => {});

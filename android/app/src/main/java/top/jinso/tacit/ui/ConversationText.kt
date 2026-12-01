@@ -98,7 +98,7 @@ internal fun ConversationDetail(
                 if (body.isBlank()) Caption(strings.text(R.string.conversation_no_transcript))
                 else ReadingBody(body, transcript = true)
                 Spacer(Modifier.height(12.dp))
-                DetailLink(strings.quantity(R.plurals.raw_clip_count, current.size, countLabel(current.size)), expanded) { expanded = !expanded }
+                DetailLink(strings.quantity(R.plurals.original_transcript_count, current.size, countLabel(current.size)), expanded) { expanded = !expanded }
                 Reveal(expanded) {
                     current.forEach { (record, _) ->
                         EvidenceRow(format.clock(record.start, seconds = true), firstSentence(record.body).ifBlank { recordTitle(record.title, record.source, strings) },

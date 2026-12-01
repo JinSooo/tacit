@@ -7,6 +7,7 @@ import top.jinso.tacit.sources.Sources
 
 const val AUDIO_SOURCE = Sources.AUDIO
 internal const val SAMPLE_RATE = 16000
+internal const val AUDIO_CLIP_SECONDS = 30
 
 internal data class MacVoiceprint(val vector: FloatArray, val threshold: Double)
 
@@ -80,7 +81,8 @@ internal object AudioPolicy {
         musicActive && outputTypes.none { it in privateOutputs }
     fun candidate(conversations: Int, seconds: Double) = (conversations >= 2 && seconds >= 15) || seconds >= 45
     fun adjacent(previousEnd: Long, nextStart: Long, previousContext: String, context: String) =
-        previousContext == context && nextStart >= previousEnd && nextStart - previousEnd <= 600_000L
+        previousContext == context && nextStart >= previousEnd && nextStart - previousEnd <= CONVERSATION_GAP_MS
+    const val CONVERSATION_GAP_MS = 600_000L
     /**
      * Speech counted as "me" across a conversation must add up to [ME_PRESENT_SECONDS]. On 2026-11-23 a game the user
      * never heard put 11.7 s of short lines on voices matching the Mac voiceprint (center .605, as close as the

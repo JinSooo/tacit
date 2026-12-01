@@ -11,6 +11,13 @@ internal class SamplePlayback {
     val speaker = currentSpeaker.asStateFlow()
     private var active: Request? = null
     private var release: (() -> Unit)? = null
+    private var clipId: String? = null
+
+    @Synchronized fun selectClip(request: Request, id: String) {
+        if (active === request) clipId = id
+    }
+
+    @Synchronized fun playingClip(): String? = clipId
 
     @Synchronized fun toggle(id: String): Request? {
         val alreadyPlaying = active?.speakerId == id
@@ -34,6 +41,7 @@ internal class SamplePlayback {
 
     @Synchronized fun stop() {
         active = null
+        clipId = null
         currentSpeaker.value = null
         val close = release
         release = null

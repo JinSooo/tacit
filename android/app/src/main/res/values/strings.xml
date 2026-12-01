@@ -22,6 +22,17 @@
     <string name="app_name">Tacit</string>
     <string name="audio_processing_failed">Couldn\'t process audio. Check your models and storage, then try again.</string>
     <string name="audio_retention">Audio retention</string>
+    <string name="free_up_space">Free up space</string>
+    <string name="timeline_cache">Timeline cache</string>
+    <string name="timeline_cache_cleanup_hint">Downloads again when this device syncs with the hub.</string>
+    <string name="clear_cache">Clear</string>
+    <string name="transcribed_recordings">Transcribed recordings</string>
+    <string name="audio_cleanup_hint">Removes audio stored on this device and keeps the transcripts.</string>
+    <string name="confirm_audio_cleanup">Delete transcribed audio?</string>
+    <string name="confirm_audio_cleanup_message">This can free up to %1$s. You’ll keep the transcripts, but you can’t recover the original audio.</string>
+    <string name="space_freed">Freed %1$s.</string>
+    <string name="space_partly_freed">Freed %1$s. Some files couldn’t be removed.</string>
+    <string name="no_space_freed">No space was freed.</string>
     <string name="auto_start">Auto-start</string>
     <string name="auto_start_hint">Check auto-start in app info</string>
     <string name="automatic">Automatic</string>
@@ -350,9 +361,9 @@
         <item quantity="one">%1$s more clip skipped because your voice wasn\'t recognized</item>
         <item quantity="other">%1$s more clips skipped because your voice wasn\'t recognized</item>
     </plurals>
-    <plurals name="raw_clip_count">
-        <item quantity="one">%1$s original clip</item>
-        <item quantity="other">%1$s original clips</item>
+    <plurals name="original_transcript_count">
+        <item quantity="one">%1$s original transcript</item>
+        <item quantity="other">%1$s original transcripts</item>
     </plurals>
     <plurals name="record_count">
         <item quantity="one">%1$s record</item>

@@ -516,6 +516,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       return structuredClone(snapshot);
     }
     case "settings_sync_all": return structuredClone(snapshot);
+    case "settings_local_space": return { bytes: 0, freedBytes: 0, incomplete: false };
     case "skip_update":
     case "install_update": return undefined;
     case "check_update": return { configured: true, currentVersion: "0.1.0", available: scenario === "update", version: scenario === "update" ? "0.1.1" : null };

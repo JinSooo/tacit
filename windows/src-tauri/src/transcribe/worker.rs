@@ -492,6 +492,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         }
         let voiceprint = sync.voiceprint.as_ref();
         let mut next = logic::decision(&cache.speakers, voiceprint.map(|v| v.vector.as_slice()), voiceprint.map_or(1.0, |v| v.threshold), meeting);
+        let mut transcript_device = None;
         if let (Decision::Done, Some(voiceprint)) = (next, voiceprint) {
             let candidates = self.bleed_segments(meta, &cache.windows)?;
             let nothing = BTreeSet::new();
@@ -513,6 +514,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 }
                 // Secrets never leave the machine in a record: the same rules as every other source.
                 let record = redact_record(&record);
+                let has_transcript = !record.body.trim().is_empty();
                 let body = json!({ "device": self.device, "records": [record] });
                 if !self.store.exists(meta) {
                     return Err(WorkerError::Gone);
@@ -520,7 +522,13 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 let reply = self.hub.post("/v1/ingest", body).await?;
                 let bytes = serde_json::to_vec(&reply).map_err(|_| WorkerError::Response)?;
                 match DeliveryReceipt::parse(&bytes, 1) {
-                    Some(receipt) if receipt.rejected.is_empty() => {}
+                    Some(receipt) if receipt.rejected.is_empty() => {
+                        // A duplicate may refer to a tombstone. Only a committed insert
+                        // proves that this device's transcript was saved.
+                        if has_transcript && receipt.accepted == 1 {
+                            transcript_device = Some(self.device.clone());
+                        }
+                    }
                     _ => return Err(WorkerError::Response),
                 }
             }
@@ -530,6 +538,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         }
         let mut completed = meta.clone();
         completed.transition(next.status(), now_seconds(), None).map_err(|_| WorkerError::Response)?;
+        completed.transcript_device = transcript_device;
         self.store.update_metadata(&completed)?;
         *meta = completed;
         Ok(())
@@ -678,6 +687,7 @@ mod tests {
     struct FakeHub {
         sync: Value,
         embeddings_reply: Value,
+        duplicate_ingest: bool,
         log: Rc<RefCell<Vec<(String, Value)>>>,
     }
 
@@ -691,6 +701,7 @@ mod tests {
             self.log.borrow_mut().push((path.to_string(), body.clone()));
             Ok(match path {
                 "/v1/audio/embeddings" => self.embeddings_reply.clone(),
+                "/v1/ingest" if self.duplicate_ingest => json!({ "accepted": 0, "duplicates": 1, "rejected": [] }),
                 "/v1/ingest" => json!({ "accepted": 1, "duplicates": 0, "rejected": [] }),
                 _ => json!({}),
             })
@@ -699,6 +710,7 @@ mod tests {
 
     /// Voice A is a constant +0.3 signal, voice B a constant −0.3; the "text" is chosen by the signal.
     struct FakeInference {
+        silence: bool,
         remove_after_transcribing: Option<(usize, std::path::PathBuf)>,
         calls: Rc<RefCell<(usize, usize)>>,
     }
@@ -723,7 +735,9 @@ mod tests {
                 }
             }
             // The loud negative voice says the same words as the positive voice.
-            let text = if samples.iter().sum::<f32>() >= 0.0 || samples[0] < -0.5 { "明天下午三点开会" } else { "好的我会准时到" };
+            let text = if self.silence { "" }
+                else if samples.iter().sum::<f32>() >= 0.0 || samples[0] < -0.5 { "明天下午三点开会" }
+                else { "好的我会准时到" };
             Ok(Recognition { text: text.into(), confidence: Some(0.9), language: Some("zh".into()) })
         }
     }
@@ -765,8 +779,8 @@ mod tests {
         let calls = Rc::new(RefCell::new((0, 0)));
         let w = Worker {
             store: make_store(dir),
-            hub: FakeHub { sync: sync_reply(voiceprint), embeddings_reply: embeddings, log: Rc::clone(&log) },
-            inference: FakeInference { remove_after_transcribing: None, calls: Rc::clone(&calls) },
+            hub: FakeHub { sync: sync_reply(voiceprint), embeddings_reply: embeddings, duplicate_ingest: false, log: Rc::clone(&log) },
+            inference: FakeInference { silence: false, remove_after_transcribing: None, calls: Rc::clone(&calls) },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,
@@ -825,11 +839,34 @@ mod tests {
         assert!(lines[0].contains("我：明天下午三点开会"), "{lines:?}");
         assert!(lines[1].contains("对方：好的我会准时到"), "{lines:?}");
         assert!(record["title"].as_str().unwrap().ends_with("· 我、对方"));
-        assert_eq!(w.store.conversations().unwrap().conversations[0].status, AudioStatus::Done);
+        let saved = w.store.conversations().unwrap().conversations.remove(0);
+        assert_eq!(saved.status, AudioStatus::Done);
+        assert_eq!(saved.transcript_device.as_deref(), Some("win-test0001"));
         // Done conversations are not touched again.
         let (mut again, again_log, _) = worker(dir.path(), true, json!({}));
         again.run().await.unwrap();
         assert!(again_log.borrow().iter().all(|(p, _)| p.starts_with("/v1/audio/sync")));
+    }
+
+    #[tokio::test]
+    async fn local_space_requires_a_nonempty_inserted_transcript() {
+        for (silence, duplicate) in [(true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = make_store(dir.path());
+            let mut meta = add_conversation(&store, ME, now() - 600.0, 0.3, -0.3);
+            meta.meeting_apps.push("zoom.exe".into());
+            store.write_metadata(&meta).unwrap();
+            let (mut worker, log, _) = worker(dir.path(), true, json!({}));
+            worker.inference.silence = silence;
+            worker.hub.duplicate_ingest = duplicate;
+            assert_eq!(worker.run().await.unwrap(), 0);
+            let meta = store.conversations().unwrap().conversations.remove(0);
+            assert_eq!(meta.status, AudioStatus::Done);
+            assert!(meta.transcript_device.is_none());
+            let log = log.borrow();
+            let entry = log.iter().find(|(path, _)| path == "/v1/ingest").unwrap();
+            assert_eq!(entry.1["records"][0]["body"].as_str().unwrap().is_empty(), silence);
+        }
     }
 
     #[tokio::test]
@@ -920,8 +957,8 @@ mod tests {
         for round in 1..=4 {
             let mut w = Worker {
                 store: make_store(dir.path()),
-                hub: Refusing(FakeHub { sync: sync_reply(true), embeddings_reply: json!({}), log: Rc::clone(&log) }),
-                inference: FakeInference { remove_after_transcribing: None, calls: Rc::clone(&calls) },
+                hub: Refusing(FakeHub { sync: sync_reply(true), embeddings_reply: json!({}), duplicate_ingest: false, log: Rc::clone(&log) }),
+                inference: FakeInference { silence: false, remove_after_transcribing: None, calls: Rc::clone(&calls) },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -957,7 +994,7 @@ mod tests {
             let mut w = Worker {
                 store: make_store(dir.path()),
                 hub: Away(status),
-                inference: FakeInference { remove_after_transcribing: None, calls: Rc::default() },
+                inference: FakeInference { silence: false, remove_after_transcribing: None, calls: Rc::default() },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -971,7 +1008,7 @@ mod tests {
         let mut w = Worker {
             store: make_store(dir.path()),
             hub: Away(400),
-            inference: FakeInference { remove_after_transcribing: None, calls: Rc::default() },
+            inference: FakeInference { silence: false, remove_after_transcribing: None, calls: Rc::default() },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,

@@ -5,15 +5,15 @@
 //! On-demand original records (`records.get`) live strictly in a volatile memory LRU cache
 //! and are cleared immediately on `record_gone`, window close, or backend switch.
 
-use crate::config::atomic_write;
+use crate::config::{atomic_write, is_redirected};
 use crate::device::binding::remote_dir;
-use crate::device::session::{DeviceError, DeviceSession, ProjectionPush};
+use crate::device::session::{DeviceError, DeviceReply, DeviceSession, ProjectionPush};
 use crate::outbox::{default_cipher, OutboxCipher};
 use chrono::{Duration as ChronoDuration, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,6 +28,10 @@ const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CacheSnapshot {
+    #[serde(skip)]
+    generation: u64,
+    #[serde(skip)]
+    retired: bool,
     version: u32,
     epoch: u64,
     cursor: u64,
@@ -55,8 +59,7 @@ pub struct ProjectionCache {
 
 impl ProjectionCache {
     pub fn open(data_dir: &Path, hub_id: &str) -> Self {
-        let dir = remote_dir(data_dir, hub_id);
-        let cache_path = dir.join(CACHE_FILE);
+        let cache_path = remote_dir(data_dir, hub_id).join(CACHE_FILE);
         let cipher: Arc<dyn OutboxCipher> = Arc::from(default_cipher());
         let state = load_snapshot(&cache_path, cipher.as_ref()).unwrap_or_else(|| CacheSnapshot {
             version: 1,
@@ -87,23 +90,50 @@ impl ProjectionCache {
     }
 
     pub async fn clear_all(&self) {
-        {
-            let mut state = self.state.write().await;
-            *state = CacheSnapshot {
-                version: 1,
-                ..Default::default()
-            };
-        }
+        let mut state = self.state.write().await;
+        self.reset_locked(&mut state).await;
+    }
+
+    async fn reset_locked(&self, state: &mut CacheSnapshot) {
+        state.reset();
         self.records_lru.lock().await.clear();
         self.synced_once.store(false, Ordering::Relaxed);
         let _ = fs::remove_file(&self.cache_path);
     }
 
-    /// Put an on-demand record into the memory-only LRU (never persisted to disk).
-    pub async fn remember_record(&self, id: String, value: Value) {
+    /// Discard in-flight writes from a runtime that no longer owns this cache file.
+    pub async fn retire(&self) {
+        self.state.write().await.retired = true;
+    }
+
+    pub async fn file_space(&self, reclaim: bool) -> io::Result<(u64, u64)> {
+        let mut state = self.state.write().await;
+        let (remaining, freed) = file_space(&self.cache_path, reclaim)?;
+        if reclaim {
+            state.reset();
+            self.records_lru.lock().await.clear();
+            self.synced_once.store(false, Ordering::Relaxed);
+            drop(state);
+            self.wake_sync();
+        }
+        Ok((remaining, freed))
+    }
+
+    pub fn inactive_file_space(data_dir: &Path, hub_id: &str, reclaim: bool) -> io::Result<(u64, u64)> {
+        file_space(&remote_dir(data_dir, hub_id).join(CACHE_FILE), reclaim)
+    }
+
+    pub async fn generation(&self) -> u64 {
+        self.state.read().await.generation
+    }
+
+    /// Reject responses started before a cache clear or route change, including private reads.
+    pub async fn remember_record(&self, generation: u64, id: String, value: &Value) -> bool {
+        let state = self.state.read().await;
+        if state.retired || state.generation != generation { return false; }
         // Never cache private records across reads.
         if value.get("sensitivity").and_then(Value::as_str) == Some("private") {
-            return;
+            return true;
         }
         let mut lru = self.records_lru.lock().await;
         if lru.len() >= RECORD_LRU_LIMIT {
@@ -122,10 +152,11 @@ impl ProjectionCache {
         lru.insert(
             id,
             MemoryRecord {
-                value,
+                value: value.clone(),
                 stored_at: Instant::now(),
             },
         );
+        true
     }
 
     pub async fn get_cached_record(&self, id: &str) -> Option<Value> {
@@ -183,21 +214,33 @@ impl ProjectionCache {
 
     /// Apply a relay push notification (`projection.delta` / `invalidate` / `hint` / `reset`).
     pub async fn handle_push(&self, push: ProjectionPush) {
+        let mut state = self.state.write().await;
+        if state.retired {
+            return;
+        }
         match push {
             ProjectionPush::Reset(_) => {
-                self.clear_all().await;
+                self.reset_locked(&mut state).await;
                 self.wake_sync();
             }
             ProjectionPush::Invalidate(payload) => {
                 if let Some(items) = payload.get("items").and_then(Value::as_array) {
-                    let mut state = self.state.write().await;
                     let mut lru = self.records_lru.lock().await;
+                    let already_pulled = payload["epoch"].as_u64() == Some(state.epoch)
+                        && payload["to_seq"].as_u64().is_some_and(|seq| seq <= state.cursor);
                     for item in items {
                         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                        remove_entity(&mut state, &mut lru, kind, id);
+                        if !already_pulled || kind == "record_gone" {
+                            remove_entity(&mut state, &mut lru, kind, id);
+                        }
                     }
-                    let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                    if !already_pulled {
+                        state.generation = state.generation.wrapping_add(1);
+                        if state.epoch != 0 {
+                            let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                        }
+                    }
                 }
                 self.wake_sync();
             }
@@ -206,24 +249,26 @@ impl ProjectionCache {
                 let to_seq = payload.get("to_seq").and_then(Value::as_u64).unwrap_or(0);
                 let from_seq = payload.get("from_seq").and_then(Value::as_u64).unwrap_or(0);
                 let more = payload.get("more").and_then(Value::as_bool).unwrap_or(false);
-                let need_pull = {
-                    let mut state = self.state.write().await;
-                    if state.epoch != 0 && state.epoch != epoch {
-                        true
-                    } else if from_seq > state.cursor + 1 {
-                        true
-                    } else {
-                        if let Some(changes) = payload.get("changes").and_then(Value::as_array) {
-                            let mut lru = self.records_lru.lock().await;
-                            apply_changes_locked(&mut state, &mut lru, changes);
-                            state.epoch = epoch;
-                            state.cursor = state.cursor.max(to_seq);
-                            prune_days(&mut state);
-                            let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
-                            self.synced_once.store(true, Ordering::Relaxed);
-                        }
-                        more
+                let need_pull = if state.epoch == 0 || state.epoch != epoch {
+                    // Unsolicited updates cannot establish the baseline after a clear.
+                    true
+                } else if to_seq <= state.cursor {
+                    false
+                } else if from_seq > state.cursor + 1 {
+                    true
+                } else {
+                    if let Some(changes) = payload.get("changes").and_then(Value::as_array) {
+                        let fresh = changes.partition_point(|change| {
+                            change["seq"].as_u64().is_some_and(|seq| seq <= state.cursor)
+                        });
+                        let mut lru = self.records_lru.lock().await;
+                        apply_changes_locked(&mut state, &mut lru, &changes[fresh..]);
+                        state.cursor = to_seq;
+                        prune_days(&mut state);
+                        let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                        self.synced_once.store(true, Ordering::Relaxed);
                     }
+                    more
                 };
                 if need_pull {
                     self.wake_sync();
@@ -237,14 +282,27 @@ impl ProjectionCache {
 
     /// Pull incremental projection updates from the remote Hub and acknowledge them after persisting.
     pub async fn sync_once(&self, session: &DeviceSession) -> Result<(), DeviceError> {
-        let _guard = self.sync_lock.lock().await;
         if session.is_frozen().await {
             return Err(DeviceError::Revoked);
         }
+        self.sync_with(|op, body, timeout| session.send(op, body, timeout)).await
+    }
 
+    async fn sync_with<F>(
+        &self,
+        send: impl Fn(&'static str, Value, Duration) -> F,
+    ) -> Result<(), DeviceError>
+    where
+        F: std::future::Future<Output = Result<DeviceReply, DeviceError>>,
+    {
+        let _guard = self.sync_lock.lock().await;
+        let mut generation = self.state.read().await.generation;
         for _page in 0..40 {
             let (cursor, epoch) = {
                 let s = self.state.read().await;
+                if s.retired || s.generation != generation {
+                    return Ok(());
+                }
                 (s.cursor, s.epoch)
             };
             let mut body = json!({
@@ -257,12 +315,18 @@ impl ProjectionCache {
                 body["window_days"] = json!(DAY_RETENTION_DAYS);
             }
 
-            let reply = session
-                .send("projection.pull", body, Duration::from_secs(25))
-                .await?;
+            let reply = send("projection.pull", body, Duration::from_secs(25)).await?;
+            let mut state = self.state.write().await;
+            if state.retired || state.generation != generation {
+                return Ok(());
+            }
+            if (state.cursor, state.epoch) != (cursor, epoch) {
+                self.wake_sync();
+                return Ok(());
+            }
             if reply.status == 403 {
                 // Demoted to `collect`: clear cached summaries.
-                self.clear_all().await;
+                self.reset_locked(&mut state).await;
                 return Err(DeviceError::PermissionDenied);
             }
             if reply.status != 200 {
@@ -291,16 +355,11 @@ impl ProjectionCache {
                 .unwrap_or(false);
 
             if reset {
-                self.clear_all().await;
+                self.reset_locked(&mut state).await;
+                generation = state.generation;
                 if reply.body.get("kind").and_then(Value::as_str) == Some("projection.reset") {
                     // Former viewer demoted to collect: withdrawal control message requires no ack.
                     return Ok(());
-                }
-                {
-                    let mut state = self.state.write().await;
-                    state.epoch = resp_epoch;
-                    state.cursor = 0;
-                    let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
                 }
                 if more {
                     continue;
@@ -316,7 +375,6 @@ impl ProjectionCache {
                 .unwrap_or_default();
 
             let advanced = {
-                let mut state = self.state.write().await;
                 let mut lru = self.records_lru.lock().await;
                 apply_changes_locked(&mut state, &mut lru, &changes);
                 let changed = resp_epoch != state.epoch
@@ -325,19 +383,21 @@ impl ProjectionCache {
                 state.epoch = resp_epoch;
                 state.cursor = resp_cursor;
                 prune_days(&mut state);
-                let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                if resp_cursor > 0 || !changes.is_empty() {
+                    let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                }
                 self.synced_once.store(true, Ordering::Relaxed);
                 changed
             };
+            drop(state);
 
             if advanced && resp_epoch > 0 {
-                let _ = session
-                    .send(
-                        "projection.ack",
-                        json!({ "epoch": resp_epoch, "cursor": resp_cursor }),
-                        Duration::from_secs(15),
-                    )
-                    .await;
+                let _ = send(
+                    "projection.ack",
+                    json!({ "epoch": resp_epoch, "cursor": resp_cursor }),
+                    Duration::from_secs(15),
+                )
+                .await;
             }
 
             if !more {
@@ -376,6 +436,41 @@ impl ProjectionCache {
                 }
             }
         }
+    }
+}
+
+impl CacheSnapshot {
+    fn reset(&mut self) {
+        *self = Self {
+            version: 1,
+            generation: self.generation.wrapping_add(1),
+            retired: self.retired,
+            ..Default::default()
+        };
+    }
+}
+
+fn file_space(path: &Path, reclaim: bool) -> io::Result<(u64, u64)> {
+    let parent = path.parent().expect("projection cache is in a remote directory");
+    match fs::symlink_metadata(parent) {
+        Ok(info) if info.is_dir() && !is_redirected(&info) => {}
+        Ok(_) => return Err(io::Error::other("invalid cache directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(error) => return Err(error),
+    }
+    let size = match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() && !is_redirected(&info) => info.len(),
+        Ok(_) => return Err(io::Error::other("invalid cache file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(error) => return Err(error),
+    };
+    if !reclaim {
+        return Ok((size, 0));
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok((0, size)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((0, 0)),
+        Err(error) => Err(error),
     }
 }
 
@@ -483,10 +578,15 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn reply(body: Value) -> Result<DeviceReply, DeviceError> {
+        Ok(DeviceReply { status: 200, body, via_relay: false })
+    }
+
     #[tokio::test]
     async fn projection_cache_applies_upserts_deletes_and_persists_encrypted() {
         let dir = tempdir().unwrap();
         let cache = ProjectionCache::open(dir.path(), "hub123");
+        cache.sync_with(|_, _, _| async { reply(json!({ "epoch": 1, "cursor": 0 })) }).await.unwrap();
         let day_key = Local::now().format("%Y-%m-%d").to_string();
         cache
             .handle_push(ProjectionPush::Delta(json!({
@@ -511,7 +611,7 @@ mod tests {
         assert_eq!(reloaded.get_project("p1").await.unwrap()["name"], "示例项目");
 
         // Invalidate removes immediately.
-        reloaded.remember_record("rec1".into(), json!({ "id": "rec1", "body": "hello" })).await;
+        reloaded.remember_record(reloaded.generation().await, "rec1".into(), &json!({ "id": "rec1", "body": "hello" })).await;
         assert!(reloaded.get_cached_record("rec1").await.is_some());
         reloaded
             .handle_push(ProjectionPush::Invalidate(json!({
@@ -523,5 +623,109 @@ mod tests {
             .await;
         assert!(reloaded.get_day(&day_key).await.is_none());
         assert!(reloaded.get_cached_record("rec1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_space_clear_discards_inflight_projection_and_restarts_from_zero() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "hub123");
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let current = json!([
+            { "seq": 1, "kind": "project", "id": "p1", "op": "upsert", "data": { "id": "p1", "name": "Fictional archive" } },
+            { "seq": 2, "kind": "day", "id": day, "op": "upsert", "data": { "date": day, "detail": { "summary": "Fictional day" } } }
+        ]);
+        cache.sync_with(|op, _, _| {
+            let changes = current.clone();
+            async move {
+                if op == "projection.pull" { reply(json!({ "epoch": 1, "cursor": 2, "changes": changes })) }
+                else { reply(json!({ "ok": true })) }
+            }
+        }).await.unwrap();
+        let previous = cache.generation().await;
+        let record = json!({ "id": "rec1", "body": "synthetic transcript" });
+        assert!(cache.remember_record(previous, "rec1".into(), &record).await);
+        let (before, _) = cache.file_space(false).await.unwrap();
+        assert_eq!(cache.get_cached_record("rec1").await.as_ref(), Some(&record));
+        assert!(before > 0);
+        assert!(cache.get_day(&day).await.is_some());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let bytes = fs::read(&cache.cache_path).unwrap();
+            assert!(serde_json::from_slice::<CacheSnapshot>(&bytes).is_err());
+            let held = fs::OpenOptions::new().read(true).share_mode(1).open(&cache.cache_path).unwrap();
+            assert!(cache.file_space(true).await.is_err());
+            assert_eq!(cache.file_space(false).await.unwrap(), (before, 0));
+            assert!(cache.get_day(&day).await.is_some());
+            drop(held);
+        }
+        let sidecar = cache.cache_path.with_file_name("import-state.json");
+        fs::write(&sidecar, b"pending import").unwrap();
+        let other = ProjectionCache::open(dir.path(), "other-hub");
+        save_snapshot(&other.cache_path, other.cipher.as_ref(), &cache.state.read().await.clone()).unwrap();
+
+        let pull_started = Notify::new();
+        let pull_released = Notify::new();
+        let stale = json!({ "epoch": 1, "cursor": 3,
+            "changes": [{ "seq": 3, "kind": "project", "id": "stale", "op": "upsert", "data": { "name": "Stale" } }] });
+        let sync = cache.sync_with(|op, body, _| {
+            let released = &pull_released;
+            let started = &pull_started;
+            let stale = stale.clone();
+            async move {
+                assert_eq!(op, "projection.pull", "the stale response must not be acknowledged");
+                assert_eq!(body["cursor"], 2);
+                started.notify_one();
+                released.notified().await;
+                reply(stale)
+            }
+        });
+        let clear = async {
+            pull_started.notified().await;
+            assert_eq!(cache.file_space(true).await.unwrap(), (0, before));
+            assert!(cache.get_cached_record("rec1").await.is_none());
+            assert!(!cache.remember_record(previous, "rec1".into(), &record).await);
+            assert!(cache.get_cached_record("rec1").await.is_none());
+            tokio::time::timeout(Duration::from_secs(1), cache.wake.notified()).await.expect("clearing wakes the sync loop");
+            pull_released.notify_one();
+        };
+        let (synced, ()) = tokio::join!(sync, clear);
+        synced.unwrap();
+        cache.handle_push(ProjectionPush::Delta(json!({
+            "epoch": 1, "from_seq": 1, "to_seq": 2, "changes": current,
+        }))).await;
+        assert_eq!(cache.file_space(false).await.unwrap(), (0, 0));
+        assert!(cache.get_project("p1").await.is_none());
+        assert!(cache.get_project("stale").await.is_none());
+        assert!(cache.get_day(&day).await.is_none());
+
+        let restarted = ProjectionCache::open(dir.path(), "hub123");
+        let offline = restarted.sync_with(|_, _, _| async { Err(DeviceError::Offline) }).await;
+        assert_eq!(offline, Err(DeviceError::Offline));
+        assert_eq!(restarted.file_space(false).await.unwrap(), (0, 0));
+        assert!(!restarted.has_synced());
+        restarted.sync_with(|op, body, _| {
+            let changes = current.clone();
+            async move {
+                if op == "projection.pull" {
+                    assert_eq!(body["cursor"], 0);
+                    assert_eq!(body["window_days"], DAY_RETENTION_DAYS);
+                    reply(json!({ "epoch": 1, "cursor": 2, "changes": changes }))
+                } else {
+                    assert_eq!(body["cursor"], 2);
+                    reply(json!({ "ok": true }))
+                }
+            }
+        }).await.unwrap();
+        restarted.handle_push(ProjectionPush::Invalidate(json!({
+            "epoch": 1, "to_seq": 2, "items": [{ "kind": "day", "id": day }],
+        }))).await;
+        assert!(restarted.get_project("p1").await.is_some());
+        assert!(restarted.get_day(&day).await.is_some());
+        let (rebuilt, _) = restarted.file_space(false).await.unwrap();
+        assert!(rebuilt > 0);
+        assert_eq!(fs::read(sidecar).unwrap(), b"pending import");
+        assert!(other.file_space(false).await.unwrap().0 > 0);
+        println!("viewer cache: before={before} B, cleared=0 B, offline restart=0 B, online pull cursor=0, rebuilt={rebuilt} B; other hub cache and import state preserved");
     }
 }
