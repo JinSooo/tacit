@@ -87,6 +87,12 @@ struct RootView: View {
       }
       .navigationTitle("")
       .toolbar { BackButton() }
+    case .projectEvidenceRecord(let project, let id):
+      RecordInspector(id: id, pendingProject: project) { _ in
+        if store.path.last == route { store.path.removeLast() }
+      }
+      .navigationTitle("")
+      .toolbar { BackButton() }
     case .runtime: RuntimePage().toolbar { BackButton() }
     }
   }

@@ -123,6 +123,7 @@ export function words(lang: Lang) {
       `${number(count)} more screen and browser ${count === 1 ? "record" : "records"}`,
     ),
     inProgress: text("正在推进", "In progress"),
+    pendingProjectEvidence: text("有更新的原话", "Newer original records"),
     noTasks: text("没有正在推进的事", "No tasks in progress"),
     aiProjectContext: text("AI 工具查项目进展时会看到这些事项。", "AI tools see these tasks when they check project progress."),
     recentProgress: text("最近的进展", "Recent progress"),

@@ -258,6 +258,36 @@ async function registerNavigationTests() {
   });
 
 
+  test("an open project original is withdrawn when the next live read loses access", async () => {
+    const row = { id: "garden-packet", source: "manual.note", t_start: "2026-02-02T12:00:00Z" };
+    const body = "Deliver the new seed trays on Tuesday.";
+    let accessible = true;
+    const list = spyOn(api, "projectEvidence").mockImplementation(async () => accessible ? [row] : []);
+    const detail = spyOn(api, "projectEvidenceRecord").mockImplementation(async () =>
+      accessible ? { ...row, title: "Seed tray delivery", body } : null);
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      const heading = byText(currentPage(container), "h2", "Newer original records");
+      await click(heading?.parentElement?.querySelector("button"));
+      const reader = currentPage(container);
+      expect(detail).toHaveBeenCalledWith("seed-library", row.id);
+      expect(reader.querySelector(".raw-body")?.textContent).toBe(body);
+
+      accessible = false;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(reader.textContent).toContain("Original records are unavailable");
+      expect(reader.textContent).not.toContain(body);
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
+      expect(currentPage(container).textContent).not.toContain("Newer original records");
+    } finally {
+      await unmount();
+      detail.mockRestore();
+      list.mockRestore();
+    }
+  });
+
   test("returning from a project activity's task history keeps the loaded earlier days", async () => {
     const timeline = api.timeline;
     const paged = spyOn(api, "timeline").mockImplementation(async (filter, cursor) => {

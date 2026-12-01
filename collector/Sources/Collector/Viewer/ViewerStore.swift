@@ -76,6 +76,7 @@ enum Route: Hashable {
   case threadStory(String)
   case reviewItem(Date, String)
   case reviewRecord(String)
+  case projectEvidenceRecord(project: String, record: String)
   case runtime
 }
 
@@ -144,6 +145,11 @@ struct HistoryRecordFocus: Equatable {
   var remoteBackend: RemoteBackendSettingsModel?
   var isRemoteBackend: Bool { remoteBackend?.isRemote == true }
   var canManageBackend: Bool { remoteBackend?.canManageBackend ?? true }
+  var canReadLiveProjectEvidence: Bool {
+    // Connection status in Settings is only refreshed while that page is open.
+    // The evidence request checks connectivity itself.
+    remoteBackend?.frozen != true
+  }
 
   init(api: HubAPI, dataSource: (any ViewerDataSource)? = nil, device: String, controls: CaptureControlling?,
        loginStartup: LoginStartup? = nil, agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
