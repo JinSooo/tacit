@@ -94,7 +94,7 @@ struct ThreadPage: View {
   let id: String
   @Environment(ViewerStore.self) private var store
   let location: ReadingSession.Location
-  private var reading: TaskReading { store.reading.state(location) { TaskReading() } }
+  private var reading: TaskReading { store.session(in: location.stack).state(location) { TaskReading() } }
   private var detail: Loader<EntityDetail> { reading.detail }
   private var evidence: Loader<[Evidence]> { reading.evidence }
   private var depth: Int { get { reading.depth } nonmutating set { reading.depth = newValue } }

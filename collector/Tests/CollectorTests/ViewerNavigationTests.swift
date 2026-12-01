@@ -29,7 +29,7 @@ import Testing
   store.showSettings(.models)
   #expect(store.settingsGroup == .models)
   #expect(store.path.isEmpty)
-  let readerBinding = store.pathBinding(settings: false)
+  let readerBinding = store.pathBinding(for: .reading)
   readerBinding.wrappedValue = []  // A late write-back from the removed stack.
   store.path.append(.runtime)
   store.closeSettings()
@@ -56,7 +56,8 @@ import Testing
 }
 
 /// Opt-in live AppKit/SwiftUI fixture. Launch from a disposable CFFIXED_USER_HOME.
-/// All Viewer HTTP requests are handled in-process, with writes rejected.
+/// With TACIT_VIEWER_FIXTURE_INVALIDATION=1, the test menu can simulate
+/// invalidations and DELETE is accepted only for the selected fictional original.
 @MainActor @Test func liveViewerFixture() async throws {
   let environment = ProcessInfo.processInfo.environment
   guard environment["TACIT_VIEWER_FIXTURE"] == "1" else { return }
@@ -100,6 +101,9 @@ import Testing
   application.appearance = NSAppearance(named: environment["TACIT_VIEWER_FIXTURE_DARK"] == "1" ? .darkAqua : .aqua)
   let viewer = ViewerWindow(store: store)
   viewer.show(.settings)
+  let invalidation = ViewerFixtureProtocol.testsInvalidation ? ViewerInvalidationFixture(store: store) : nil
+  invalidation?.installMenu()
+  defer { withExtendedLifetime(invalidation) {} }
   let window = try #require(application.windows.first { $0.isVisible })
   window.title = "Tacit Viewer Fixture"
   if environment["TACIT_VIEWER_FIXTURE_SMALL"] == "1" { window.setContentSize(ViewerWindow.minimumContentSize) }
@@ -127,7 +131,61 @@ import Testing
   }
 }
 
-private final class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
+@MainActor private final class ViewerInvalidationFixture: NSObject {
+  let store: ViewerStore
+  init(store: ViewerStore) { self.store = store }
+
+  func installMenu() {
+    store.onRevision = { [weak store] in print("fixture-local-revision", store?.revision ?? 0) }
+    let parent = NSMenuItem(title: "Fixture", action: nil, keyEquivalent: "")
+    let menu = NSMenu(title: "Fixture")
+    for (title, action) in [
+      ("Open 2025 sample day", #selector(openHistoricalDay)),
+      ("Open sample original in Settings", #selector(openSettingsOriginal)),
+      ("Simulate sync with failed reads", #selector(failReadsAfterSync)),
+      ("Clear Viewer cache state", #selector(clearCache)),
+    ] {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+      item.target = self
+      menu.addItem(item)
+    }
+    parent.submenu = menu
+    NSApp.mainMenu?.addItem(parent)
+  }
+
+  @objc func openHistoricalDay() {
+    guard let day = TimelineDay.date("2025-12-30") else { return }
+    store.showReview(day)
+  }
+
+  @objc func openSettingsOriginal() {
+    guard store.settingsPresented, store.path.last == .runtime else {
+      store.showSettings(.maintenance)
+      return
+    }
+    let date = TimelineDay.key(store.reviewDay ?? .now)
+    store.path.append(.reviewRecord("r-\(date)-21"))
+  }
+
+  @objc func failReadsAfterSync() {
+    ViewerFixtureProtocol.failContentReads()
+    store.applyRemoteSync(reloadViews: true)
+    print("fixture-remote-revision", store.revision)
+  }
+
+  @objc func clearCache() {
+    store.clearViewerCacheState()
+    print("fixture-cache-revision", store.revision)
+  }
+}
+
+final class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
+  static var testsInvalidation: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_INVALIDATION"] == "1" }
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var failingContent = false
+
+  static func failContentReads() { lock.withLock { failingContent = true } }
+
   static func api() -> HubAPI {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Self.self]
@@ -141,8 +199,25 @@ private final class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
 
   override func startLoading() {
     guard let url = request.url else { return }
-    let payload = request.httpMethod == "GET" ? Self.payload(url: url) : nil
-    let status = request.httpMethod != "GET" ? 405 : (payload == nil ? 404 : 200)
+    let status: Int
+    let payload: [String: Any]?
+    switch request.httpMethod {
+    case "DELETE" where Self.testsInvalidation && url.path.hasPrefix("/v1/records/r-")
+      && url.lastPathComponent.hasSuffix("-21"):
+      // Accept only the synthetic record exposed by the test menu. Subsequent
+      // reads deliberately fail while the real Viewer processes the deletion.
+      Self.failContentReads()
+      print("fixture-deleted", url.lastPathComponent)
+      (status, payload) = (200, ["deleted": 1])
+    case "GET" where Self.lock.withLock({ Self.failingContent })
+      && ["/v1/days/", "/v1/history/", "/v1/threads/", "/v1/records", "/v1/timeline"].contains(where: url.path.hasPrefix):
+      (status, payload) = (500, ["error": "fictional reload failed"])
+    case "GET":
+      payload = Self.payload(url: url)
+      status = payload == nil ? 404 : 200
+    default:
+      (status, payload) = (405, nil)
+    }
     let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     if let payload, let data = try? JSONSerialization.data(withJSONObject: payload) {

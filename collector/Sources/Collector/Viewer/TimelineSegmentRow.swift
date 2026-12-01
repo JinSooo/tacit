@@ -80,8 +80,8 @@ struct TimelineSegmentRow: View {
       .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
       if expanded {
-        let recordLocation = ReadingSession.Location(path: location.path, subpage: "records/\(location.subpage ?? "")/\(TimelineDay.key(day))/\(item.id)")
-        let state = store.reading.state(recordLocation) { TimelineSegmentRecordsReading() }
+        let recordLocation = location.child("records/\(location.subpage ?? "")/\(TimelineDay.key(day))/\(item.id)")
+        let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
         TimelineSegmentRecords(day: day, item: item, dayRecords: records, alignsTimeLeading: showsTitle,
                                offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
           .padding(.bottom, 16)

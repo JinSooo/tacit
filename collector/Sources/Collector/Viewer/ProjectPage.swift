@@ -9,7 +9,7 @@ struct ProjectPage: View {
   @State private var loadingMore = false
   @State private var moreError: String?
 
-  private var reading: ProjectReading { store.reading.state(location) { ProjectReading() } }
+  private var reading: ProjectReading { store.session(in: location.stack).state(location) { ProjectReading() } }
   private var context: Loader<[HubThread]> { reading.context }
   private var timeline: Loader<HubAPI.TimelineResult> { reading.timeline }
   private var current: Bool { reading.loadedRevision == store.revision }
