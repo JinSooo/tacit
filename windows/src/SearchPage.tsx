@@ -228,7 +228,7 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
     <span className="search-record-icon"><SourceIcon size={22} app={app} lang={lang} /></span>
     <span className="search-record-content">
       {snippet && <span className="search-record-snippet search-record-hit">
-        {snippet.before}<mark>{snippet.match}</mark>{snippet.after}
+        {snippet.map(({ text, isMatch }, index) => isMatch ? <mark key={index}>{text}</mark> : text)}
       </span>}
       <span className="search-record-heading">
         <strong>{title}</strong>

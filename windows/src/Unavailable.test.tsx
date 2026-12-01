@@ -78,14 +78,36 @@ test("Chinese search highlights the first continuous body match without reading 
   } finally { await view.unmount(); }
 });
 
-test("a multi-term search quotes a body hit when the terms are separated", async () => {
+test("a multi-term search highlights both words when they are separated", async () => {
   records = [original("terms", "花园笔记", "登记表放在温室，第二天搬去借阅台。")];
   const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="借阅台 登记表" setQuery={() => {}} ready />);
   try {
     const row = view.container.querySelector(".search-record");
-    expect(row?.querySelector("mark")?.textContent).toBe("登记表");
+    expect(Array.from(row?.querySelectorAll("mark") ?? [], mark => mark.textContent)).toEqual(["登记表", "借阅台"]);
     expect(row?.querySelector(".search-record-snippet")?.textContent).toBe("登记表放在温室，第二天搬去借阅台。");
+    expect(detailReads).toEqual([]);
     expect(row?.querySelector(".search-record-duration")?.textContent).toBe("3 分钟");
+  } finally { await view.unmount(); }
+});
+
+test("the full phrase anchors the excerpt and accents remain in all its highlights", async () => {
+  const prefix = "前".repeat(24);
+  records = [original("phrase", "Garden note", `Café ${prefix} café   noir, then CAFE\u0301.`)];
+  const view = await render(<SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="cafe noir" setQuery={() => {}} ready />);
+  try {
+    const snippet = view.container.querySelector(".search-record-snippet");
+    expect(snippet?.textContent).toBe(`…${prefix.slice(-17)} café noir, then CAFE\u0301.`);
+    expect(Array.from(snippet?.querySelectorAll("mark") ?? [], mark => mark.textContent)).toEqual(["café noir", "CAFE\u0301"]);
+  } finally { await view.unmount(); }
+});
+
+test("overlapping hits are highlighted once without splitting original text", async () => {
+  records = [original("overlap", "Garden note", "ababa, then aba.")];
+  const view = await render(<SearchPage lang="en" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="aba ab" setQuery={() => {}} ready />);
+  try {
+    const snippet = view.container.querySelector(".search-record-snippet");
+    expect(snippet?.textContent).toBe("ababa, then aba.");
+    expect(Array.from(snippet?.querySelectorAll("mark") ?? [], mark => mark.textContent)).toEqual(["ababa", "aba"]);
   } finally { await view.unmount(); }
 });
 
