@@ -111,8 +111,8 @@ import top.jinso.tacit.ui.components.*
     val connected = current?.name != null && !current.removed
     if (current != null && connected) {
         GroupCard {
-            SettingsRow(current.name.orEmpty(),
-                status = if (current.lastSync == 0L) strings.text(R.string.not_yet_synced) else strings.text(R.string.last_sync_at, format.dateAndClock(current.lastSync)))
+            SettingsRow(strings.text(R.string.last_sync),
+                value = if (current.lastSync == 0L) strings.text(R.string.not_yet_synced) else format.dateAndClock(current.lastSync))
             if (current.pending > 0) {
                 GroupDivider()
                 SettingsRow(strings.text(R.string.pending_upload), value = strings.quantity(R.plurals.record_count, current.pending, countLabel(current.pending)))
@@ -163,6 +163,7 @@ import top.jinso.tacit.ui.components.*
         } else {
             Caption(strings.text(R.string.connection_hint))
         }
+        Caption(strings.text(R.string.pairing_transcript_scope))
         GroupCard {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryButton(strings.text(R.string.connect_scan), {

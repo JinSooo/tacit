@@ -2,15 +2,15 @@ English | [简体中文](zh/android-and-sync.md)
 
 # Android & multi-device sync
 
-Tacit for Android records and transcribes conversations when you are away from your Mac, and syncs end-to-end encrypted records and timelines with your Mac or self-hosted background service.
+Tacit for Android records and transcribes conversations when you are away from your computer, and syncs end-to-end encrypted records and timelines with your Mac, Windows PC, or self-hosted background service.
 
 > [!NOTE]
 > Windows can also join the same background service using an Admin invite. [Tacit for Windows](windows.md)
 
 ## Two ways to use Android
 
-1. **Paired with Mac (or a standalone server)**: Phone recordings and optional summaries upload over encrypted sync. With **View** permission (default for new phones), the Android home screen displays your full multi-source Timeline, Day overview, and today's drafts from the background service—while keeping any unsynced phone recordings visible too.
-2. **Standalone (no Mac required)**: Recordings, transcripts, and keys stay encrypted locally on your phone. You can optionally turn on **Settings › AI summary** and enter any OpenAI-compatible endpoint (HTTPS required for public addresses; local/LAN HTTP allowed) to generate titles, summaries, and key points for each conversation directly on your phone.
+1. **Paired with a computer or standalone server**: Phone recordings and optional summaries upload over encrypted sync. With **View** permission (default for new phones), the Android home screen displays your full multi-source Timeline, Day overview, and today's drafts from the background service—while keeping any unsynced phone recordings visible too.
+2. **Standalone (no computer required)**: Recordings, transcripts, and keys stay encrypted locally on your phone. You can optionally turn on **Settings › AI summary** and enter any OpenAI-compatible endpoint (HTTPS required for public addresses; local/LAN HTTP allowed) to generate titles, summaries, and key points for each conversation directly on your phone.
 
 ## How Android recording works
 
@@ -28,11 +28,11 @@ Android focuses exclusively on capturing spoken conversations when you are away 
 
 All multi-device sync follows a **star topology**: devices sync only with one central background service (a Mac, a Windows PC, or a Docker server), never peer-to-peer. Summaries of cross-source activity (Timeline, Day overview, tasks, projects) are computed only on the background service and pushed down to View/Admin devices; raw record text is fetched on demand when you expand an item.
 
-### Pairing a phone with Mac
+### Pairing a phone with a computer
 
-1. On Mac, open **Settings › Background & connections › Devices** and click **Add phone**. Tacit creates a one-time QR code and invite link valid for 10 minutes (defaulting to **View** permission).
-2. On Android, open **Settings › Connect Mac** and scan the QR code or paste the invite link.
-3. Once paired, Tacit syncs your voiceprint, retention period, recordings, deletions, corrections, and—under View permission—your full Timeline.
+1. In Tacit on your Mac or Windows PC, open **Settings › Background service and connection › Devices › Add device** and select **Phone**. Tacit creates a one-time QR code and invite link valid for 10 minutes (defaulting to **View** permission).
+2. On Android, open **Settings › Connect to a computer** and scan the QR code or paste the invite link.
+3. Once paired, Tacit syncs your voiceprint, retention period, transcripts, deletions, corrections and, with View permission, your full Timeline. Pairing a different computer also sends eligible past transcripts from the phone to that computer. Audio stays on the phone.
 
 ### Permission levels
 
@@ -47,8 +47,8 @@ You can switch a phone between **Collect** and **View** or remove any device fro
 ## How devices connect
 
 - **Local network**. The background service listens on localhost until you create an invite or pair a device. The device port uses HPKE end-to-end encryption and X25519 mutual authentication.
-- **Tailscale**. Connect your phone and Mac to the same Tailscale network, then create an invite on the Mac and scan it as usual. On an already paired phone, you can also enter your Mac’s Tailscale IP and device port under **Settings › Connect to Mac › Mac address**, for example `100.101.102.103:47824`. Sync works over cellular while the Mac is online and the devices are allowed to connect.
-- **Relay mailbox (optional)**. If the Mac is asleep or the phone cannot connect to it directly, the phone can leave encrypted records in the relay mailbox. The Mac picks them up when it is reachable again, and the mailbox deletes the delivered messages.
+- **Tailscale**. Connect your phone and computer to the same Tailscale network, then create an invite on the computer and scan it as usual. On an already paired phone, you can also enter your computer’s Tailscale IP and device port under **Settings › Connect to a computer › Computer address**, for example `100.101.102.103:47824`. Sync works over cellular while the computer is online and the devices are allowed to connect.
+- **Relay mailbox (optional)**. If the computer is asleep or the phone cannot connect to it directly, the phone can leave encrypted records in the relay mailbox. The computer picks them up when it is reachable again, and the mailbox deletes the delivered messages.
   - The public relay requires no account and collects no telemetry, enforced by space/retention/daily request limits.
   - You can run your own relay on Cloudflare Workers or Docker, or turn it off and sync over a reachable address such as a LAN or Tailscale IP. Existing device pairings remain valid. [Relay deployment guide](../relay/README.md)
   - Under **Settings › Background & connections › Relay mailbox**, you can view today's request count and whether the relay is rate-limited.

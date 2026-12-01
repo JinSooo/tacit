@@ -10,6 +10,14 @@ import top.jinso.tacit.sources.Sources
 
 class RecordingNoticeTest {
     private val strings = TestStrings(AppLang.ZH)
+    @Test fun connectionPageUsesThePairedComputerNameInBothLanguages() {
+        for ((language, unpaired) in listOf(AppLang.ZH to "连接电脑", AppLang.EN to "Connect to a computer")) {
+            val labels = TestStrings(language)
+            assertEquals(unpaired, SettingsRoutes.title(SettingsRoutes.MAC, labels))
+            assertEquals("Studio PC", SettingsRoutes.title(SettingsRoutes.MAC, labels, "Studio PC"))
+        }
+    }
+
     @Test fun onlyTheHighestPriorityProblemIsShown() {
         val failure = "暂时无法开启录音，请稍后重试"
         val pause = "手机正在外放声音，暂不录音"
@@ -29,7 +37,7 @@ class RecordingNoticeTest {
         val recording = paused.copy(modelsReady = true, message = null)
         assertTrue(notice(recording)!!.openNotifications)
         assertEquals(
-            RecordingNotice("已在 Mac 上移除，请在 Mac 的 Tacit 里重新添加这台手机", SettingsRoutes.MAC),
+            RecordingNotice("这台手机已被移除，请在电脑的 Tacit 中重新添加", SettingsRoutes.MAC),
             notice(recording, notifications = false),
         )
     }

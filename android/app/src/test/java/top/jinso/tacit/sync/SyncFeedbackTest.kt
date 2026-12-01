@@ -39,9 +39,9 @@ class SyncFeedbackTest {
     @Test fun relayLimitsAndOfflineSyncExplainWhatWillHappen() {
         val cases = mapOf(
             RelayStatus(429) to "中转信箱今日请求已达上限，稍后会自动重试",
-            RelayStatus(507) to "中转信箱空间已满，等 Mac 取走后会自动继续",
-            RelayWaiting() to "正在等待 Mac 响应，稍后会自动同步",
-            MacUnavailable(false) to "暂时连不上 Mac，记录已排队等待同步",
+            RelayStatus(507) to "中转信箱空间已满，等电脑取走后会自动继续",
+            RelayWaiting() to "正在等待电脑响应，稍后会自动同步",
+            MacUnavailable(false) to "暂时连不上电脑，记录已排队等待同步",
         )
         for ((error, text) in cases) {
             val categorized = syncError(error)
@@ -50,6 +50,7 @@ class SyncFeedbackTest {
             assertEquals(categorized, restoreSyncError(text, chinese))
             assertEquals(categorized, restoreSyncError(categorized.name, chinese))
         }
+        assertEquals(SyncError.QUEUED, restoreSyncError("暂时连不上 Mac，记录已排队等待同步", chinese))
         val connectError = syncError(MacUnavailable(true), pairing = true)
         assertEquals(SyncError.NETWORK_MISMATCH, connectError)
         assertEquals("这批同步内容太大，暂时无法同步", chinese.text(syncError(EnvelopeTooLarge()).label))
@@ -61,7 +62,7 @@ class SyncFeedbackTest {
         val limited = syncError(RelayStatus(429), pairing = true)
         assertFalse("自动" in chinese.text(limited.label))
         assertFalse(limited.waiting)
-        assertEquals("Can't reach your Mac. Records are queued for sync.", english.text(SyncError.QUEUED.label))
+        assertEquals("Can't reach your computer. Records are queued for sync.", english.text(SyncError.QUEUED.label))
         assertTrue(syncError(RelayStatus(429)).waiting)
     }
 }
