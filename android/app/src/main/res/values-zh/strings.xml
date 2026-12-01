@@ -10,6 +10,7 @@
     <string name="acceleration_validating">正在验证芯片加速转写</string>
     <string name="activity_notifications">运行通知</string>
     <string name="address_empty_hint">留空自动发现</string>
+    <string name="mac_address_tailscale_hint">使用 Tailscale 时，填 Mac 的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
     <string name="ai_summaries">AI 总结</string>
     <string name="ai_summary_disabled">AI 总结已关闭</string>
     <string name="ai_summary_enabled">AI 总结已开启</string>

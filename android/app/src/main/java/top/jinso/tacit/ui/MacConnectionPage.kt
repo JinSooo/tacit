@@ -247,5 +247,6 @@ private fun MacAddressField(address: String, update: (String) -> Unit, busy: Boo
     val strings = uiStrings()
     OutlinedTextField(address, { update(it.take(512)) }, Modifier.fillMaxWidth(),
         enabled = !busy, label = { Text(strings.text(R.string.mac_address)) }, placeholder = { Text(strings.text(R.string.address_empty_hint)) }, singleLine = true,
+        supportingText = { Text(strings.text(R.string.mac_address_tailscale_hint)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
 }
