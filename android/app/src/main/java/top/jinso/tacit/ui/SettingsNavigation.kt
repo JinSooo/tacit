@@ -9,6 +9,7 @@ internal object SettingsRoutes {
     const val SPEECH = "settings.speech"
     const val SUMMARY = "settings.summary"
     const val RETENTION = "settings.retention"
+    const val FREE_SPACE = "settings.free-space"
     const val BACKGROUND = "settings.background"
 
     fun title(route: String?, strings: UiStrings): String? = when (route) {
@@ -16,6 +17,7 @@ internal object SettingsRoutes {
         SPEECH -> strings.text(R.string.speech_transcription)
         SUMMARY -> strings.text(R.string.ai_summaries)
         RETENTION -> strings.text(R.string.audio_retention)
+        FREE_SPACE -> strings.text(R.string.free_up_space)
         BACKGROUND -> strings.text(R.string.background_operation)
         else -> null
     }

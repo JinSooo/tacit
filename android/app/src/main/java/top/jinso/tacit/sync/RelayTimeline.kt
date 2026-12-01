@@ -46,8 +46,8 @@ internal class RelayTimeline(
         val request = pending.getJSONObject(op)
         val cursor = ProjectionCursor(request.getLong("epoch"), request.getLong("cursor"))
         try {
-            val body = protocol.response(op, message)
             if (request.optBoolean("stale")) return
+            val body = protocol.response(op, message)
             when (op) {
                 "relay" -> role(body.optionalString("role"))
                 "projection.pull" -> if (view && cursor == cache.cursor) {
@@ -164,5 +164,20 @@ internal class RelayTimeline(
     private fun save() {
         connection.put("relayTimeline", state)
         persist()
+    }
+
+    companion object {
+        /** The next round starts cold; keep the non-projection journal and role request intact. */
+        fun invalidateAfterDiscard(connection: JSONObject): Boolean {
+            val state = connection.optJSONObject("relayTimeline") ?: return false
+            val pending = state.optJSONObject("pending")
+            pending?.optJSONObject("projection.pull")?.put("stale", true)
+            pending?.optJSONObject("projection.ack")?.put("stale", true)
+            state.remove("retryAt")
+            state.remove("retries")
+            state.remove("ackRetries")
+            state.put("needsPull", true)
+            return true
+        }
     }
 }

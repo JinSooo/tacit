@@ -10,12 +10,17 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyStore
+import java.util.TreeSet
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import top.jinso.tacit.data.ReclaimedSpace
+import top.jinso.tacit.data.atomicCopyPaths
+import top.jinso.tacit.data.reclaimFiles
+import top.jinso.tacit.data.storedBytes
 
 /**
  * Both PCM and the metadata/voiceprint index are authenticated ciphertext before disk I/O.
@@ -132,7 +137,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
     fun add(samples: ShortArray, start: Long): String {
-        require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * 30)
+        require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         val id = UUID.randomUUID().toString()
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
@@ -156,6 +161,80 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         } finally { bytes.fill(0) }
     }
     override fun exists(id: String) = file(id).isFile
+
+    /** Read the committed files directly. Normal index loading also migrates files and sweeps orphans. */
+    private fun publishedClipIds(protection: AudioCleanupProtection,
+        hasLocalRecord: (String, String) -> Boolean): Set<String> {
+        val head = readCleanupJson(indexFile) ?: return emptySet()
+        val transcripts = head.optJSONArray("transcripts")?.objects().orEmpty().groupBy { it.getString("clipId") }
+        val clips = checkNotNull(dir.list()).mapNotNull { name ->
+            name.removeSuffix(".bak").takeIf { it.endsWith(META) }
+        }.distinct().mapNotNull { readCleanupJson(File(dir, it)) }.associateBy { it.getString("id") }.toMutableMap()
+        // The normal migration prefers the legacy head if the migration was interrupted.
+        head.optJSONArray("clips")?.objects()?.forEach { clips[it.getString("id")] = it }
+        val published = clips.values.filter { clip ->
+            !protection.blocks(clip) && publishedAudioClip(clip, transcripts[clip.getString("id")].orEmpty(), hasLocalRecord)
+        }.mapTo(HashSet()) { it.getString("id") }
+        // Transcription of adjacent clips may still depend on the user's voice in earlier retained PCM.
+        val retainedUnfinished = clips.values.filter { clip ->
+            val id = clip.getString("id")
+            id !in published && atomicCopyPaths(file(id)).any { it.isFile }
+        }
+        val unfinished = retainedUnfinished.mapTo(HashSet()) { it.optString("conversation") }
+        // A captured clip still waiting for analysis may join an existing conversation on its next worker run.
+        val unassigned = retainedUnfinished.filter { microphoneClip(it) && it.optString("conversation").isEmpty() }
+            .mapTo(TreeSet<Long>()) { it.getLong("start") }
+        for (id in published) {
+            val clip = clips.getValue(id)
+            val end = clip.audioEnd()
+            if (unassigned.ceiling(clip.getLong("start"))?.let { it <= end + AudioPolicy.CONVERSATION_GAP_MS } == true) {
+                unfinished += clip.getString("conversation")
+            }
+        }
+        return published.filterTo(HashSet()) { clips.getValue(it).getString("conversation") !in unfinished }
+    }
+
+    fun publishedAudioPreview(protection: AudioCleanupProtection,
+        hasLocalRecord: (String, String) -> Boolean): PublishedAudioPreview {
+        val sizes = publishedClipIds(protection, hasLocalRecord).associateWith { id ->
+            (atomicCopyPaths(file(id)) + atomicCopyPaths(itemFile(id, META))).sumOf { it.storedBytes() }
+        }.filterValues { it > 0 }
+        return PublishedAudioPreview(sizes.keys, sizes.values.sum())
+    }
+
+    fun reclaimPublishedAudio(preview: PublishedAudioPreview, protection: AudioCleanupProtection,
+        hasLocalRecord: (String, String) -> Boolean): ReclaimedSpace {
+        var bytes = 0L
+        var incomplete = false
+        val removed = HashSet<String>()
+        for (id in publishedClipIds(protection, hasLocalRecord).intersect(preview.clipIds)) {
+            val audio = reclaimFiles(atomicCopyPaths(file(id)))
+            bytes += audio.bytes
+            if (audio.incomplete) {
+                incomplete = true
+                continue
+            }
+            removed += id
+            val metadata = reclaimFiles(atomicCopyPaths(itemFile(id, META)))
+            bytes += metadata.bytes
+            incomplete = incomplete || metadata.incomplete
+        }
+        loaded?.let { index ->
+            if (removed.isNotEmpty()) index.put("clips", JSONArray(index.getJSONArray("clips").objects()
+                .filterNot { it.getString("id") in removed }))
+        }
+        return ReclaimedSpace(bytes, incomplete)
+    }
+
+    private fun readCleanupJson(file: File): JSONObject? {
+        val committed = File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile } ?: return null
+        val encrypted = committed.readBytes()
+        // Cleanup reads cannot create a wrapping key even when the directory has been damaged.
+        if (encrypted.firstOrNull() == 2.toByte()) check(File(dir, WRAP).isFile)
+        val plain = decrypt(file, encrypted, migrate = false)
+        return try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+    }
+
     /** Cheap enough for every query: only touches the files of clips that just expired. */
     override fun prune(days: Int) {
         val now = System.currentTimeMillis()
@@ -316,9 +395,11 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         val stream = atomic.startWrite()
         try { stream.write(sealed); atomic.finishWrite(stream) } catch (e: Exception) { atomic.failWrite(stream); throw e }
     }
-    private fun read(file: File, migrate: Boolean = false): ByteArray {
-        val all = AtomicFile(file).readFully()
-        return when (all.firstOrNull()) {
+    private fun read(file: File, migrate: Boolean = false): ByteArray =
+        decrypt(file, AtomicFile(file).readFully(), migrate)
+
+    private fun decrypt(file: File, all: ByteArray, migrate: Boolean): ByteArray =
+        when (all.firstOrNull()) {
             2.toByte() -> openWith(dataKey, all, 2, file.name)
             1.toByte() -> openWith(keystoreKey, all, 1, file.name).also { plain ->
                 // Rewriting costs one in-process encryption; the Keystore decryption above was the slow part.
@@ -326,7 +407,6 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
             }
             else -> throw IllegalArgumentException("Invalid encrypted audio")
         }
-    }
     /** Only the first byte: the check runs over every file, PCM included, before the key exists. */
     private fun version(file: File): Int? = runCatching { file.inputStream().use { it.read() }.takeIf { it >= 0 } }.getOrNull()
     private fun sealWith(key: SecretKey, version: Int, name: String, plain: ByteArray): ByteArray {

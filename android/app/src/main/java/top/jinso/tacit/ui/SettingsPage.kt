@@ -136,6 +136,7 @@ internal fun SettingsPage(
                     SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
                     SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
                     SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
+                    SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                     SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, ::openMicrophone, ::requestNotifications, notify)
                     Sources.AUDIO -> {
                         val granted = health?.microphoneGranted
@@ -208,12 +209,15 @@ private fun SettingsHome(
         SettingsRow(strings.text(R.string.ai_summaries), status = summaryProblem, value = summaryValue.takeIf { summaryProblem == null },
             problem = summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) })
         GroupDivider()
-        SettingsRow(strings.text(R.string.audio_retention), value = format.retentionLabel(macDays ?: app.prefs.retentionDays),
-            onClick = { open(SettingsRoutes.RETENTION) })
-        GroupDivider()
         val problems = health?.let(::backgroundProblemCount) ?: 0
         SettingsRow(strings.text(R.string.background_operation), value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null, problem = problems > 0,
             onClick = { open(SettingsRoutes.BACKGROUND) })
+    }
+    GroupCard {
+        SettingsRow(strings.text(R.string.audio_retention), value = format.retentionLabel(macDays ?: app.prefs.retentionDays),
+            onClick = { open(SettingsRoutes.RETENTION) })
+        GroupDivider()
+        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
     }
     VersionLine(app, resumed)
 }
