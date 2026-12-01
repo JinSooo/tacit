@@ -1,4 +1,4 @@
-<!-- source: README.md @ ea6b5d2729fa4355092d0a4bced2a1210caa63d5 -->
+<!-- source: README.md @ e3f8e29fa13db8b0cf8fd0af2b4f52124be84a2b -->
 
 <p align="center">
   <picture>
@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://github.com/JinSooo/tacit/releases"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Tacit-3b7468?style=flat-square" alt="下载"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B_(arm64)-211f1d?style=flat-square&logo=apple" alt="macOS 14+ arm64">
+  <img src="https://img.shields.io/badge/Windows-10%2F11_(x64)-211f1d?style=flat-square" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Android-9%2B_(arm64)-211f1d?style=flat-square&logo=android" alt="Android 9+ arm64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-211f1d?style=flat-square" alt="MIT"></a>
 </p>
@@ -60,7 +61,7 @@ AI 在仓库里开始干活时，可以先查当前项目的进展：正在推�
 屏幕和浏览器上的文字都能搜到，可以按日期、来源或设备筛选，搜到的结果直接展开原文。
 
 **🎙️ 会议与聊天**
-录音在 Mac 和 Android 本机转写，按场整理出总结和去掉口头禅的原文，只分“我”和“对方”。微信对话默认关闭，开启后按聊天拆成消息。
+录音在 Mac、Windows 和 Android 本机转写，按场整理出总结和去掉口头禅的原文，只分“我”和“对方”。微信对话在 Mac 和 Windows 上默认关闭，开启后按聊天拆成消息。
 
 **📱 Android 随身记录与查看**
 离开电脑时的当面交谈与会议由 Android 端在本地加密录音转写，支持局域网或中转信箱端到端加密同步到 Mac；配对后可在手机上直接回看全天时间线，也可以独立使用并可选开启手机端单场 AI 总结。
@@ -69,7 +70,7 @@ AI 在仓库里开始干活时，可以先查当前项目的进展：正在推�
 Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些事。
 
 **🌐 中文与英文**
-界面与整理结果支持简体中文和英文，全新安装默认跟随系统语言，已有安装升级保持中文；Mac 可在 **设置 › 通用** 中切换，Android 使用系统应用语言设置。
+界面与整理结果支持简体中文和英文，全新安装默认跟随系统语言，已有安装升级保持中文；Mac 和 Windows 可在 **设置 › 通用** 中切换，Android 使用系统应用语言设置。
 
 ## 工作方式
 
@@ -102,6 +103,16 @@ Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些�
 
 想加桌面小组件：在桌面空白处右键，选“编辑小组件”，搜索 Tacit。
 
+### Windows 端
+
+需要 Windows 10 或 11（x64）和 Microsoft Edge WebView2 运行时。安装包已自带本机后台服务及其运行时。
+
+1. 从 [Releases](https://github.com/JinSooo/tacit/releases) 里最新的“Tacit v<版本号> - Windows”（或[官网下载页](https://tacit.jinso.top/zh/download/)）下载 `Tacit-<版本号>-setup.exe`。安装只对当前 Windows 账号生效，无需管理员权限。
+2. 运行安装包。安装包没有 Windows 代码签名，SmartScreen 可能会拦下。确认文件来自 Tacit 的发布页，再按提示点 **更多信息 › 仍要运行**。
+3. 从开始菜单打开 Tacit。时间线打开的同时，Tacit 会创建数据目录、准备加密数据库并启动本机后台服务。按 **准备清单** 到 **设置 › AI 模型** 配置整理模型，再到 **设置 › AI 工具** 连接 AI 工具。关掉窗口后，Tacit 仍在系统托盘运行。
+
+Windows 版目前独立运行，暂不支持和 Mac、手机同步或连接远端后台服务。数据源开关、微信对话、更新和已知限制见 [Windows 版 Tacit](docs/zh/windows.md)。
+
 ### Android 端
 
 需要 arm64 手机，系统 Android 9 或更新。
@@ -123,7 +134,7 @@ Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些�
 
 ## 连接 AI
 
-在 **设置 › AI 工具** 里可一键连接 Claude Code、Codex、Claude Desktop 和 Antigravity；其他支持 MCP 的 AI 工具，在同一页的“其他 AI 工具”里复制标准 MCP 配置填进去即可。连上后，AI 可以查当前项目的进展、查询历史，并在你要求时追加记录。
+Mac 和 Windows 均可在 **设置 › AI 工具** 里一键连接 Claude Code、Codex 和 Claude Desktop（Mac 还支持 Antigravity）；其他支持 MCP 的 AI 工具，在同一页的“其他 AI 工具”里复制标准 MCP 配置填进去即可。连上后，AI 可以查当前项目的进展、查询历史，并在你要求时追加记录。
 
 连上之后，可以直接这样问：
 
@@ -142,24 +153,24 @@ AI 以读取为主，每次读取都留审计记录。往历史里补写内容�
 > [!IMPORTANT]
 > 数据保存在本机，不等于永远不离开本机。用云端模型整理时，相关文字会发给你配置的模型服务；AI 工具查询到的内容也会进入它的会话。Tacit 不收集遥测，也不提供云端托管。
 
-- **加密存储**：数据库、原始音频和待发送记录都加密保存在本机，Mac 密钥在 macOS 钥匙串里，Android 密钥由 Android Keystore 保护。密钥丢了，内容就无法恢复，记得做密钥备份。
+- **加密存储**：数据库、原始音频和待发送记录都加密保存在本机，Mac 密钥在 macOS 钥匙串里，Windows 密钥由 Windows DPAPI 保护，Android 密钥由 Android Keystore 保护。密钥丢了，内容就无法恢复，记得做密钥备份。
 - **不存截图**：截图只在内存里用来识字。原始音频默认保留 7 天，可以改天数；转写出的文字、事项和时间线不受这个期限影响。
-- **录音**：只在本机转写。没有你声音的对话不转写，开会时例外。持续录音与会议转写请自行遵守当地法律法规并提前告知对话方。
+- **录音**：只在本机转写。没有你声音的对话不转写，Mac 和 Windows 开会时例外。持续录音与会议转写请自行遵守当地法律法规并提前告知对话方。
 - **私密内容**：标成 `private` 的记录不参加整理，也不出现在项目进展里；AI 主动查询时仍然能读到。
 - **密钥拦截**：已知格式的密钥和令牌在写入前拦下，从不落盘，但识别不了所有格式的秘密。
-- **检查更新**：Mac 和手机每天读一次官网的 `latest.json`，有新版本时在时间线顶部提示，设置里也能手动检查。这个请求不带 Cookie、不带任何本机信息，官网的托管方能看到请求来自哪个 IP。
+- **检查更新**：Mac、Windows 和手机每天读一次官网的 `latest.json`，有新版本时在时间线顶部提示（Windows 点更新时还会读取 `windows-update.json` 校验签名并安装），设置里也能手动检查。这个请求不带 Cookie、不带任何本机信息，官网的托管方能看到请求来自哪个 IP。
 
 <details>
 <summary>采集过滤和其他细节</summary>
 
-- 屏幕采集跳过 Apple 密码、钥匙串访问、1Password、Bitwarden、LastPass、Dashlane 和 Proton Pass。
+- 屏幕采集跳过主流密码管理器（如 Apple 密码、钥匙串访问、1Password、Bitwarden、LastPass、Dashlane、Proton Pass、KeePass / KeePassXC 等）；Windows 还会跳过密码框，含密码框的窗口不截图识字。
 - 浏览器隐私窗口靠标题识别，部分浏览器或语言可能漏判，处理私密内容前请先暂停记录。
 - 目前不能自定义排除哪些应用。
 - 后台管理、网页和 MCP 只监听本机；配对手机等设备后，才会单独开放加密的局域网设备端口。
 - 配对的设备分采集、查看、管理三级权限，在 **设置 › 后台与连接 › 设备** 里调整和移除；手机可在采集和查看权限间切换，默认查看（不能成为管理）。AI 工具用单独的受限身份，只能查询和追加，不能删除或改设置。其他设备远程删除别处的记录有上限，删得多要回到这台 Mac 上操作。
 - 可以在 **设置 › 后台与连接 › 中转信箱** 填一个自己部署的信箱（`relay/`，支持 Cloudflare Workers 或 Docker），手机不在同一网络、或 Mac 合盖时也能把加密记录送过来。信箱只经手端到端加密内容，看得到传输的时间和大小，看不到明文。
 - 第三方数据源安装入口当前暂时收起；其设计上只能读取你确认过的范围，不能联网、写文件或启动子进程，系统隔离不可用时拒绝运行。
-- 数据在 `~/Library/Application Support/record-anything/`，不会进源码仓库。提交 Issue 时，请不要附上历史正文、密钥、音频或别人的隐私内容。
+- Mac 数据在 `~/Library/Application Support/tacit/`，Windows 数据在 `%LOCALAPPDATA%\tacit`，都不会进源码仓库。提交 Issue 时，请不要附上历史正文、密钥、音频或别人的隐私内容。
 
 </details>
 
@@ -175,7 +186,7 @@ Tacit 不保存截图，也不做画面回放。它关心的是“你做了什�
 <details>
 <summary><b>第一次打开为什么被系统拦下？</b></summary>
 
-安装包用固定的自签名证书签名，没有经过 Apple 公证。放行一次以后，后续升级都用同一张证书，已经授予的系统权限会保留。
+Mac 安装包用固定的自签名证书签名，没有经过 Apple 公证；放行一次以后，后续升级都用同一张证书，已经授予的系统权限会保留。Windows 安装包没有 Windows 代码签名，SmartScreen 可能会拦截提示；确认文件来自 Tacit 发布页后，选择 **更多信息 › 仍要运行** 即可。
 
 </details>
 
@@ -189,7 +200,7 @@ Tacit 不保存截图，也不做画面回放。它关心的是“你做了什�
 <details>
 <summary><b>支持 Intel Mac、Windows 或手机吗？</b></summary>
 
-目前提供 Apple 芯片 Mac 版（macOS 14 或更新），以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与 Mac 加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），arm64 安装包在 Releases 里单独发布（标题带“Android”）。Windows 客户端计划支持（敬请期待），目前可先通过 Docker 在 Windows 上独立部署后台服务；Intel Mac 暂不支持，iOS 仍在调研中。
+目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、[Windows 10 / 11（x64）客户端](docs/zh/windows.md)，以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与 Mac 加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），各端安装包在 Releases 里单独发布。Windows 版目前独立运行，暂不支持跨设备同步；也可通过 Docker 在 Linux 或 Windows 上独立部署后台服务。Intel Mac 暂不支持，iOS 仍在调研中。
 
 </details>
 
@@ -207,14 +218,15 @@ AI 只能读取和追加，不能修改或删除。AI 记错的地方，你可�
 - 全天资源占用和记录准确率仍在持续优化；总结可能遗漏或理解偏差，重要结论请点回原文核对。
 - 第三方插件安装和本地模型独立入口当前暂时收起。
 - 文件类系统权限（如 Safari 历史）与首次打开的系统放行流程，尚需在更多开启 SIP 的全新 Mac 环境中进一步覆盖验证。
+- [Windows 客户端](docs/zh/windows.md)以 x64 安装包（`Tacit-<版本>-setup.exe`）在 Releases 单独发布，目前独立运行，暂时无法和 Mac、手机同步或连接远端后台服务。
 - Android 客户端（含 HPKE 加密配对、局域网与中转信箱同步、可选单场 AI 总结与查看时间线）安装包 `Tacit-<版本>.apk` 在 Releases 里单独发布，只支持 arm64 手机。
 - 后台服务也可单独部署到 Linux 服务器或装了 Docker 的 Windows 电脑（公开镜像 `ghcr.io/jinsooo/tacit-hub`，步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)），这是可选形态：在服务器上用一行命令生成管理邀请链接，再到 Mac 设置的“后台与连接”里点“连接远端后台”粘贴即可切换。
 
 ## 更新与卸载
 
-**更新**：有新版本时，Mac 的时间线顶部会提示“可以更新了”。0.7.5 起点“更新”，Tacit 自己下载、核对、安装并重新打开；0.7.4 及更早的版本要手动一次：下载新版本的 dmg，先从菜单栏右键菜单退出 Tacit，再把新版本拖进“应用程序”替换。Android 端下载新版 apk 直接覆盖安装。两端的数据、设置、系统权限、配对和 AI 工具连接都会保留。
+**更新**：有新版本时，Mac 和 Windows 的时间线顶部会提示“可以更新了”。点“更新”后，Tacit 会自己下载、核对签名、安装并重新打开（Mac 0.7.4 及更早的版本要手动一次：下载新版本的 dmg，先从菜单栏右键菜单退出 Tacit，再把新版本拖进“应用程序”替换）。Android 端下载新版 apk 直接覆盖安装。升级后数据、设置、系统权限、配对和 AI 工具连接都会保留。
 
-**卸载**：在终端运行下面这行，它会问你要不要一并删除数据。
+**卸载**：Mac 端在终端运行下面这行，它会问你要不要一并删除数据。Windows 端在已安装应用列表中找到 Tacit 并选择**卸载**，数据目录（`%LOCALAPPDATA%\tacit`）会保留在电脑上。
 
 ```sh
 sh /Applications/Tacit.app/Contents/Resources/uninstall.sh
@@ -225,6 +237,7 @@ sh /Applications/Tacit.app/Contents/Resources/uninstall.sh
 | 目录 | 内容 |
 | --- | --- |
 | `collector/` | Swift / SwiftUI 菜单栏应用、采集、录音、本地转写和桌面小组件 |
+| `windows/` | Tauri（Rust + React）Windows 桌面应用、采集、录音、本机转写与微信对话读取 |
 | [`hub/`](hub/README.zh-CN.md) | Bun 后台服务、加密数据库、整理任务和 AI 接口（MCP） |
 | `android/` | Kotlin Android 客户端（本机录音转写、可选单场 AI 总结、HPKE 加密同步与时间线查看） |
 | `relay/` | 中转信箱服务，只经手端到端加密密文，支持 Cloudflare Workers 或 Docker（见[部署说明](relay/README.zh-CN.md)） |
@@ -265,7 +278,7 @@ python3 scripts/guarded-run.py --memory-mb 8192 --seconds 900 -- collector/swift
 
 </details>
 
-更多文档：[设计与验收](docs/design.md) · [安装与发布](docs/zh/installation.md) · [接口契约](docs/contracts.md) · [界面规范](docs/ui.md) · [插件开发](docs/zh/plugins.md) · [性能采样](scripts/performance-sampling.md)
+更多文档：[Windows 版指南](docs/zh/windows.md) · [设计与验收](docs/design.md) · [安装与发布](docs/zh/installation.md) · [接口契约](docs/contracts.md) · [界面规范](docs/ui.md) · [插件开发](docs/zh/plugins.md) · [性能采样](scripts/performance-sampling.md)
 
 ## 许可证
 

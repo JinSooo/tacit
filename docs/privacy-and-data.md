@@ -17,26 +17,27 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI models** (Anthropic, OpenAI-compatible API, locally signed-in Claude Code / Codex, or a self-hosted local model). |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
-| **Daily update check** | Metadata only | Mac and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info. The hosting provider can see the requesting IP address. |
+| **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
 
 ## Encryption and key backups
 
 - **Mac**: The SQLCipher database key and local audio/buffer encryption key are stored in **macOS Keychain**. Pending uploads are scrubbed for secrets and encrypted on disk before syncing, then deleted once confirmed by the background service.
+- **Windows**: The SQLCipher database master key, local audio key, and pending upload buffer are protected with **Windows DPAPI** tied to your Windows account.
 - **Android**: The local database uses SQLCipher and audio files use a random data key wrapped by **Android Keystore**.
 - **Standalone server**: An external read-only `master.key` file stored outside the data directory protects `secrets.enc` (which holds the database key, device keys, API keys, and relay tokens).
 
 > [!WARNING]
-> If your encryption key is lost and you do not have a backup, Tacit cannot recover your encrypted database. If the database exists but the Keychain key is missing, Tacit refuses to overwrite it with a new key and prompts you to restore from backup.
+> If your encryption key is lost and you do not have a backup, Tacit cannot recover your encrypted database. If the database exists but its key is missing, Tacit refuses to overwrite it with a new key and prompts you to restore from backup.
 
-Export a key backup from **Settings › Maintenance** on Mac and keep it in a password manager or offline storage separate from your data directory.
+Export a key backup from **Settings › Maintenance** on Mac or Windows and keep it in a password manager or offline storage separate from your data directory.
 
 ## Built-in exclusions, Private records & secret blocking
 
 ### Automatic capture exclusions
 
-- **Password managers**: Screen capture automatically skips Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, and Proton Pass.
+- **Password managers**: Screen capture automatically skips common password managers (such as Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, and on Windows also KeePass, KeePassXC, Enpass, RoboForm, NordPass, and system credential/lock screens). On Windows, Tacit also skips password fields and avoids screenshot text recognition in windows that contain them or in recognized remote desktop and virtual machine windows.
 - **Private browser windows**: Detected by window title. Because browser titles vary across browsers and languages, some private windows may not be detected—pause Tacit manually before handling sensitive information.
-- **Pause anytime**: Use the menu bar left-click panel or shortcut to pause all capture temporarily without changing your per-source toggles.
+- **Pause anytime**: Use the menu bar left-click panel or shortcut on Mac, or the notification area tray icon on Windows, to pause all capture temporarily without changing your per-source toggles.
 - **No custom exclusion list yet**: Built-in filters are documented here; custom per-app exclusion rules are not exposed in settings in the current release.
 
 ### Secret redaction
@@ -68,6 +69,6 @@ Deleting a record in Tacit permanently deletes its content from the database:
 
 ## Local data location & sharing diagnostics safely
 
-On Mac, Tacit stores its data under `~/Library/Application Support/tacit/`. Nothing is written into your source repositories.
+Tacit stores its data under `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit` on Windows. Nothing is written into your source repositories.
 
 When reporting an issue, use **Settings › Maintenance › Diagnostics › Preview and copy…**. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.

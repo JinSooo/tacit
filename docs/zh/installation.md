@@ -1,10 +1,10 @@
-<!-- source: docs/installation.md @ d7dcf375002814aee0f7c78873d1ef46e862b12f -->
+<!-- source: docs/installation.md @ 52e06c59cb2228cea347debcff991b221ea1492c -->
 
 [English](../installation.md) | 简体中文
 
 # 安装、后台服务与发布
 
-新用户先看根目录的 [README](../../README.zh-CN.md)。这里写安装后应用自己做了什么、怎么发布安装包，方便排查。
+新用户先看根目录的 [README](../../README.zh-CN.md)。这里写 Mac 应用安装后自己做了什么，以及 Mac、Windows、Android 安装包怎么发布，方便排查。Windows 桌面端的安装与运行说明见 [Windows 使用说明](windows.md)。
 
 ## 应用包里有什么
 
@@ -65,6 +65,7 @@ Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改
 | 平台 | 版本与链接来源 |
 | --- | --- |
 | Mac | `site/src/latest.json` 提供 `mac.version` 和 Release 页面地址 `mac.url`，下载按钮直接指向这个 Release 上的 `Tacit-<版本号>.dmg`。`site/src/appcast.json` 生成应用内更新读的 `appcast.xml`，版本号必须相同。 |
+| Windows | `site/src/latest.json` 提供 `windows.version` 和 Release 页面地址 `windows.url`，下载按钮直接指向这个 Release 上的 `Tacit-<版本号>-setup.exe`。`site/src/windows-update.json` 提供应用内更新读的签名清单，版本号必须相同。 |
 | Android | 按 `android/app/build.gradle.kts` 的 `versionName` 生成 Android Release tag 和直接下载 `Tacit-<版本号>.apk` 的链接。`site/src/latest.json` 的 `android` 条目只给手机检查更新用，要和 `versionName` 一致。 |
 | Docker | 按 `package.json` 的 `version` 生成后台服务镜像 tag 和带版本的拉取命令。 |
 

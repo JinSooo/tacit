@@ -71,8 +71,9 @@ Open **Search** in the sidebar to find past activities, tasks, projects, and raw
 - Results are grouped by day, with matching activities shown before raw records.
 - Filter by date range, source, or device. Clicking an activity expands it inline; clicking a raw record jumps directly to that day's Detailed view with the record highlighted.
 
-## Menu bar panel and desktop widgets
+## Menu bar panel, system tray, and desktop widgets
 
-- **Menu bar left-click**: Opens a compact panel showing capture status and quick pause, **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window.
-- **Menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
+- **Mac menu bar left-click**: Opens a compact panel showing capture status and quick pause, **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window.
+- **Mac menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
+- **Windows notification area icon**: Click the Tacit icon in the Windows notification area to reopen the window, pause recording, or quit Tacit. Closing the main window leaves Tacit running in the background.
 - **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, Day overview, today's activity bar, and recent activities. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.

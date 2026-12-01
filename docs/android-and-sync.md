@@ -4,6 +4,9 @@ English | [简体中文](zh/android-and-sync.md)
 
 Tacit for Android records and transcribes conversations when you are away from your Mac, and syncs end-to-end encrypted records and timelines with your Mac or self-hosted background service.
 
+> [!NOTE]
+> [Tacit for Windows](windows.md) currently runs standalone and does not sync with Mac, Android, or a remote background service yet.
+
 ## Two ways to use Android
 
 1. **Paired with Mac (or a standalone server)**: Phone recordings and optional summaries upload over encrypted sync. With **View** permission (default for new phones), the Android home screen displays your full multi-source Timeline, Day overview, and today's drafts from the background service—while keeping any unsynced phone recordings visible too.

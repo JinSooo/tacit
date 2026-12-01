@@ -1,4 +1,4 @@
-<!-- source: docs/ai-tools-and-models.md @ de4e520651e6f08eb1eeab498d51841811f3dba7 -->
+<!-- source: docs/ai-tools-and-models.md @ 36f3d97cced69fe19ed15e74c692746ccb5646b9 -->
 
 [English](../ai-tools-and-models.md) | 简体中文
 
@@ -17,12 +17,12 @@ Tacit 提供本地标准 Model Context Protocol（MCP）服务，让 AI 工具�
 
 ### 一键连接
 
-在 Mac 上打开 **设置 › AI 工具**，可一键连接或断开以下经过真机验证的工具：
+打开 **设置 › AI 工具**，可一键连接或断开以下经过真机验证的工具：
 
-- **Claude Code**
-- **Codex**
-- **Claude Desktop**
-- **Antigravity**
+- **Claude Code**（Mac 与 Windows）
+- **Codex**（Mac 与 Windows）
+- **Claude Desktop**（Mac 与 Windows）
+- **Antigravity**（Mac）
 
 连接操作只登记 Tacit 的 MCP 服务（并自动清理旧版 Tacit 曾经写入的会话开始钩子，不碰你自己的其他钩子）。每次修改配置文件都会保留最新一份回滚备份。
 
@@ -65,7 +65,7 @@ AI 工具使用系统自动签发的受限身份连接，只能读取、搜索�
 
 - **Claude Code CLI（`claude -p`）**：借用本机已登录的 Claude Code 账号，Tacit 不读取也不复制其登录令牌。
 - **Codex CLI（`codex exec`）**：借用本机已登录的 Codex 账号。
-- **Anthropic API**：填写 Anthropic API Key（加密存入 macOS 钥匙串，界面只显示“已设置”，从不回显）。
+- **Anthropic API**：填写 Anthropic API Key（在 Mac 存入 macOS 钥匙串，在 Windows 由 Windows DPAPI 保护；界面只显示“已设置”，从不回显）。
 - **OpenAI 兼容接口 / 自定义地址**：支持 OpenAI、各类中转站，或你自己部署的 OpenAI 兼容服务（包括本机 Ollama、LM Studio）。
 
 首次打开且尚未配置模型时，Tacit 会自动探测本机环境：装了 Claude Code 就默认用 Claude Code，只装了 Codex 就自动用 Codex；都没装时在准备清单里直接说明，方便你填 API 或安装 CLI。

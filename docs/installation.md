@@ -2,7 +2,7 @@ English | [简体中文](zh/installation.md)
 
 # Installation, the Background service, and releases
 
-Start with the [README](../README.md) if you're new to Tacit. This guide covers what the app sets up after installation and how installers are built and released.
+Start with the [README](../README.md) if you're new to Tacit. This guide covers what the Mac app sets up after installation and how Mac, Windows, and Android installers are built and released. For Windows desktop installation and runtime details, see the [Windows guide](windows.md).
 
 ## Inside the app bundle
 
@@ -63,6 +63,7 @@ Update the relevant version source and run `bun site/build.ts` for each release.
 | Platform | Source |
 | --- | --- |
 | Mac | `site/src/latest.json` supplies `mac.version` and the `mac.url` release page. Download buttons link straight to `Tacit-<version>.dmg` on that release. `site/src/appcast.json` supplies the in-app update feed `appcast.xml` and must name the same version. |
+| Windows | `site/src/latest.json` supplies `windows.version` and the `windows.url` release page. Download buttons link straight to `Tacit-<version>-setup.exe` on that release. `site/src/windows-update.json` supplies the signed in-app updater manifest and must name the same version. |
 | Android | `versionName` in `android/app/build.gradle.kts` determines the Android release tag and the direct `Tacit-<version>.apk` download link. The `android` entry in `site/src/latest.json` feeds the phone's update check and must match `versionName`. |
 | Docker | `version` in `package.json` determines the Background service image tag and versioned pull command. |
 

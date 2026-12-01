@@ -65,7 +65,7 @@
             </div>
             <div>
               <dt>Windows</dt>
-              <dd>x64</dd>
+              <dd>Windows 10 / 11 · x64</dd>
             </div>
             <div>
               <dt>Android</dt>
@@ -75,7 +75,7 @@
               <dt>Docker 服务端</dt>
               <dd>linux/amd64 · linux/arm64</dd>
             </div>
-            <div>
+            <div class="download-summary-release">
               <dt>当前版本</dt>
               <dd>{{RELEASE_SUMMARY}}</dd>
             </div>
@@ -138,19 +138,40 @@
           <div class="download-card-head">
             <div class="download-card-title-group">
               <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
                 <h2 class="title">Windows</h2>
                 <span class="device-badge" data-device-badge="windows">当前设备</span>
               </div>
-              <p class="caption num">x64 · v{{WINDOWS_VERSION}}</p>
+              <p class="caption num">Windows 10 或 11（x64）· WebView2 · 发布版 windows-v{{WINDOWS_VERSION}}</p>
             </div>
             <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+              <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
               下载 Tacit-{{WINDOWS_VERSION}}-setup.exe
             </a>
           </div>
 
-          <div class="download-card-body"><p class="prose">下载并运行安装程序。若 SmartScreen 提示，请核对文件来源，再选择「更多信息 › 仍要运行」。</p></div>
+          <div class="download-card-body">
+            <h3 class="download-subhead">首次安装与打开</h3>
+            <ol class="download-steps" role="list">
+              <li>
+                <strong>运行安装程序</strong>
+                <p>打开下载的 <code>Tacit-{{WINDOWS_VERSION}}-setup.exe</code>。安装只对当前 Windows 账号生效，无需管理员权限，安装包已自带本机后台服务与运行时。</p>
+              </li>
+              <li id="download-windows-open">
+                <strong>放行 SmartScreen 提示</strong>
+                <p>安装包没有 Windows 代码签名，SmartScreen 可能会拦下。确认文件来自 Tacit 发布页后，点击<strong>更多信息 › 仍要运行</strong>。</p>
+              </li>
+              <li>
+                <strong>从开始菜单打开 Tacit</strong>
+                <p>时间线打开的同时，Tacit 会准备加密数据库和本机后台服务。按准备清单配置整理模型并连接 AI 工具；关掉窗口后 Tacit 会留在系统托盘继续运行。Windows 版目前独立运行，暂不支持跨设备同步。</p>
+              </li>
+            </ol>
+            <p class="download-card-links caption">
+              <a class="link" href="../docs/windows/">Windows 版使用指南</a>
+              <a class="link" href="../docs/faq/">产品常见问题</a>
+              <a class="link" href="../docs/troubleshooting/">常见问题排查</a>
+            </p>
+          </div>
         </article>
 
         <article class="download-card" id="download-android" data-device-card="android">
@@ -197,7 +218,7 @@
           </div>
 
           <div class="download-card-body">
-            <p class="prose">后台服务默认在 Mac 本机运行，不需要额外服务器。如果希望多台设备共用一个 24 小时在线的加密后台，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上拉取官方镜像运行。</p>
+            <p class="prose">后台服务默认随 Mac 或 Windows 客户端在本机运行，不需要额外服务器。如果希望在 Mac 与 Android 等多台设备间共用一个 24 小时在线的加密后台，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上拉取官方镜像运行。</p>
             <div class="download-command">
               <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
               <button class="download-copy" type="button" aria-label="复制 Docker 拉取命令"

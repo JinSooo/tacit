@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 8d367dffce9dc58177fc7e062cdd4e79dcfc761f -->
+<!-- source: docs/privacy-and-data.md @ 89cde223b599a9d8437641820ca8126ce701095c -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -19,26 +19,27 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 | **整理模型请求** | 取决于所选模型 | 发往你在 **设置 › AI 模型** 配置的服务（Anthropic、OpenAI 兼容接口、本机已登录的 Claude Code / Codex，或自部署本地模型）。 |
 | **AI 工具查询（MCP）** | 取决于所用工具 | `project`、`search`、`timeline`、`get` 返回的记录会进入该 AI 工具的对话上下文。 |
 | **中转信箱（可选）** | 传输中端到端加密 | 只经手 HPKE 端到端加密信封，取完即删。信箱能看到传输时间和大小，看不到明文；可自部署或关闭。 |
-| **每日检查更新** | 仅元信息 | Mac 和 Android 每天读一次 `https://tacit.jinso.top/latest.json`，不带 Cookie 或设备标识，托管方能看到请求 IP。 |
+| **每日检查更新** | 仅元信息 | Mac、Windows 和 Android 每天读一次 `https://tacit.jinso.top/latest.json`，不带 Cookie 或设备标识（Windows 点更新时还会读取 `windows-update.json` 校验签名并安装），托管方能看到请求 IP。 |
 
 ## 加密存储与密钥备份
 
 - **Mac**：SQLCipher 数据库密钥以及本地音频/待发队列加密密钥保存在 **macOS 钥匙串** 中。待发送记录会先做密钥拦截并用音频密钥加密落盘，后台确认接收后立即删除。
+- **Windows**：SQLCipher 数据库根密钥、本地音频密钥和待发队列由绑定当前 Windows 账号的 **Windows DPAPI** 保护。
 - **Android**：本地库使用 SQLCipher 加密，音频文件使用随机数据密钥加密并由 **Android Keystore** 保护。
 - **独立服务端**：数据目录外的只读 `master.key` 根密钥文件加密保护 `secrets.enc`（内存放数据库密钥、设备密钥、API Key 与信箱令牌）。
 
 > [!WARNING]
-> 如果加密密钥丢失且没有备份，Tacit 无法恢复你的加密数据库。如果数据库文件仍在但钥匙串里找不到密钥，Tacit 会拒绝新建密钥覆盖，并提示你通过密钥备份恢复。
+> 如果加密密钥丢失且没有备份，Tacit 无法恢复你的加密数据库。如果数据库文件仍在但找不到对应密钥，Tacit 会拒绝新建密钥覆盖，并提示你通过密钥备份恢复。
 
-请在 Mac 上打开 **设置 › 维护** 导出密钥备份，存放在密码管理器或离线介质中，并与数据目录分开保管。
+请在 Mac 或 Windows 上打开 **设置 › 维护** 导出密钥备份，存放在密码管理器或离线介质中，并与数据目录分开保管。
 
 ## 内置排除、私密记录与密钥拦截
 
 ### 自动排除采集
 
-- **密码管理器**：屏幕采集默认跳过 Apple 密码、钥匙串访问、1Password、Bitwarden、LastPass、Dashlane 和 Proton Pass。
+- **密码管理器**：屏幕采集默认跳过主流密码管理器（如 Apple 密码、钥匙串访问、1Password、Bitwarden、LastPass、Dashlane、Proton Pass，Windows 上还包括 KeePass、KeePassXC、Enpass、RoboForm、NordPass 与系统凭据/锁屏界面）。Windows 还会跳过密码框，含密码框的窗口和识别出的远程桌面、虚拟机窗口均不截图识字。
 - **浏览器隐私窗口**：通过窗口标题识别；不同浏览器或语言下可能存在漏判，处理敏感信息前请手动暂停记录。
-- **随时暂停**：通过菜单栏左键面板或快捷键可以随时全局暂停所有采集，不会改动单个数据源的开关状态。
+- **随时暂停**：在 Mac 可通过菜单栏左键面板或快捷键、在 Windows 可通过系统托盘图标随时全局暂停所有采集，不会改动单个数据源的开关状态。
 - **自定义排除列表**：内置过滤规则如上所列，当前版本暂未开放按应用自定义排除入口。
 
 ### 写入前拦截密钥
@@ -70,6 +71,6 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 
 ## 本地数据目录与安全反馈
 
-Mac 端的所有数据保存在 `~/Library/Application Support/tacit/`，不会写入任何源码仓库。
+Tacit 在 Mac 端把数据保存在 `~/Library/Application Support/tacit/`，在 Windows 端保存在 `%LOCALAPPDATA%\tacit`，不会写入任何源码仓库。
 
 反馈问题时，请使用 **设置 › 维护 › 诊断信息 › 预览并复制…**。诊断信息只包含版本号、各组件状态、计数和固定错误类别，不含记录正文、标题、搜索词、项目名和错误原文。切勿在公开 Issue 或聊天里分享你的数据目录、密钥备份、原始音频或含私人信息的截图。

@@ -40,6 +40,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     const expectedFiles = [
       "index.html",
       "latest.json",
+      "windows-update.json",
       "robots.txt",
       "llms.txt",
       "llms-full.txt",
@@ -70,7 +71,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(11);
+    expect(result.docCount).toBe(12);
     expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
   });
 
@@ -127,6 +128,9 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain('href="docs/faq/"');
       expect(html).toContain('href="docs/server-deployment/"');
       expect(html).toContain('href="download/#download-open"');
+      expect(html).toContain('href="download/#download-windows-open"');
+      expect(html).toContain('href="docs/windows/"');
+      expect(html).toContain('data-platform-req="windows"');
       expect(html).not.toContain("https://github.com/JinSooo/tacit/blob/main/docs/server-deployment.md");
     }
   });
@@ -136,6 +140,8 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/download/index.html`), "utf8");
       expect(html).toContain(`data-platform-target="windows" href="${versions.windows.download}"`);
+      expect(html).toContain(`Tacit-${versions.windows.version}-setup.exe`);
+      expect(html).toContain('href="../docs/windows/"');
       expect(html).toContain(`href="${versions.mac.download}"`);
       expect(versions.mac.download).toBe(`https://github.com/JinSooo/tacit/releases/download/mac-v${versions.mac.version}/Tacit-${versions.mac.version}.dmg`);
       expect(html).toContain(`Tacit-${versions.mac.version}.dmg`);
@@ -219,8 +225,10 @@ describe("site/build.ts 多页官网与文档站构建", () => {
 
     expect(rootLlms).toBe(enLlms);
     expect(rootLlms).toStartWith("# Tacit\n");
+    expect(rootLlms).toContain(`Windows v${readReleaseVersions(repoRoot).windows.version}`);
     expect(rootLlms).toContain("## Optional");
     expect(zhLlms).toStartWith("# Tacit\n");
+    expect(zhLlms).toContain(`Windows v${readReleaseVersions(repoRoot).windows.version}`);
     expect(zhLlms).toContain("## Optional");
     expect(zhLlms).not.toMatch(/中枢|提炼|线程|注入|档位|OCR/);
 
