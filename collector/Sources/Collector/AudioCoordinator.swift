@@ -810,17 +810,22 @@ final class AudioCoordinator: @unchecked Sendable {
       let paired = try LocalDeviceLink.Files(directory: config.dataDir).collector()?.device_id
       devices = Set([config.device, paired].compactMap { $0 })
     }
-    let dates = candidates.compactMap { AudioPolicy.date($0.t_start) }
-    guard let from = dates.min(), let to = dates.max() else { return [:] }
+    let starts = candidates.compactMap { meta in
+      AudioPolicy.date(meta.t_start).map { (instant: $0, text: meta.t_start) }
+    }
+    guard let from = starts.min(by: { $0.instant < $1.instant }),
+          let to = starts.max(by: { $0.instant < $1.instant }) else { return [:] }
     let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var verified: [String: String] = [:]
     for device in devices.sorted() {
+      if verified.count == byID.count { break }
+      var seenCursors = Set<String>()
       var cursor: String?
-      for _ in 0..<30 {
+      let query = HubAPI.RecordQuery(source: "mac.audio", device: device, from: from.text,
+                                     to: to.text, limit: 100, body: true)
+      while true {
         try Task.checkCancellation()
         guard try config.hubRoute() == route else { throw HubBinding.Failure.changed }
-        let query = HubAPI.RecordQuery(source: "mac.audio", device: device, from: LocalTime.iso(from),
-                                       to: LocalTime.iso(to), limit: 100, body: true)
         let page = try await api.records(query, cursor: cursor, useDevice: route.remote != nil)
         guard try config.hubRoute() == route else { throw HubBinding.Failure.changed }
         for record in page.records {
@@ -828,7 +833,7 @@ final class AudioCoordinator: @unchecked Sendable {
                 Self.matchesTranscript(record, to: meta) else { continue }
           verified[ref] = record.id
         }
-        guard let next = page.nextCursor, next != cursor, verified.count < candidates.count else { break }
+        guard verified.count < byID.count, let next = page.nextCursor, seenCursors.insert(next).inserted else { break }
         cursor = next
       }
     }
