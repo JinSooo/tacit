@@ -521,13 +521,45 @@ private extension RelayFixture {
       name: "relay-delivery-\(route.generation).enc", route: route, deviceID: link.device_id)
   }
 
-  func waitForDelivery(op: String) async throws -> RemoteRelayJournal.Delivery {
+  func waitForDelivery(op: String, excluding nonce: String? = nil) async throws -> RemoteRelayJournal.Delivery {
     for _ in 0..<200 {
-      if let entry = try journal().deliveries.first(where: { $0.operation == op }) { return entry }
+      if let entry = try journal().deliveries.first(where: { $0.operation == op && $0.nonce != nonce }) { return entry }
       try await Task.sleep(for: .milliseconds(10))
     }
     throw RemoteDeviceSession.Failure.awaitingReceipt
   }
+}
+
+@Test(arguments: ["project.evidence", "project.evidence.get"])
+func projectEvidenceOverRelayChecksAgainAfterAnUnclaimedReply(op: String) async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  var body: [String: DeviceJSON] = ["project_id": .string("garden")]
+  if op == "project.evidence.get" { body["record_id"] = .string("01JC8K2M4N6P8Q0R2S4T6V8W0X") }
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+  let fingerprint = Data(SHA256.hash(data: Data(op.utf8) + Data([0]) + (try encoder.encode(body))))
+  let oldNonce = try DeviceEnvelope.randomNonce()
+  var old = RemoteRelayJournal.Delivery(nonce: oldNonce, operation: op, recordIDs: [], mailbox: RemoteRelayMailbox(f.first),
+    createdAt: f.state.now, capture: false, fingerprint: fingerprint, putConfirmed: true)
+  old.reply = try f.wire(["status": .int(200), "body": .object(["result": .string("previously visible")])], id: oldNonce)
+  var journal = try f.journal()
+  journal.deliveries = [old]
+  let key = try f.access.relayJournalKey(for: f.route, link: f.link, revision: f.access.credentialRevision(for: f.route))
+  try journal.save(key: key, in: f.directory.appendingPathComponent("remote-\(f.link.hub_id)"),
+                   name: "relay-delivery-\(f.route.generation).enc")
+
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let fetch = Task { try await client.send(op: op, body: body, timeout: 3) }
+  defer { fetch.cancel() }
+  let fresh = try await f.waitForDelivery(op: op, excluding: oldNonce)
+  await session.runPump()
+  await f.firstBox.deliver(id: fresh.nonce, wire: try f.wire(
+    ["status": .int(200), "body": .object(["result": .string("withdrawn")])], id: fresh.nonce))
+  await session.runPump()
+  #expect(try await fetch.value.body["result"] == .string("withdrawn"))
+  #expect(try f.journal().deliveries.isEmpty)
 }
 
 @Test func relayRegressionDeliversFreshPageForTheSameCursor() async throws {
