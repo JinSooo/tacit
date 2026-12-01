@@ -1,10 +1,10 @@
-<!-- source: docs/server-deployment.md @ 51e0d779429a240546fe8c480218eddcde37f587 -->
+<!-- source: docs/server-deployment.md @ c8365c8d9a677f2c96eba7daca62e07ebf867fdc -->
 
 [English](../server-deployment.md) | 简体中文
 
 # Tacit 中枢服务端独立部署指南
 
-本文档说明如何把 Tacit 中枢（Hub）单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Android 等设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)（[Windows 桌面客户端](windows.md)目前独立运行，暂不支持连接远端后台服务）。
+本文档说明如何把 Tacit 中枢（Hub）单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Windows 和 Android 设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)。要把 Windows 桌面客户端连到这台服务器，见 [Windows 配对指南](windows.md)。
 
 独立部署模式下（`RA_HUB_MODE=server`，非 macOS 系统默认启用）：
 

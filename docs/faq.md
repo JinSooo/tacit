@@ -110,9 +110,9 @@ No. AI tools connect with a restricted identity that can only read, search, andâ
 ### Which platforms are supported?
 
 - **Mac**: Apple silicon Macs running macOS 14 or later.
-- **Windows**: Windows 10 or 11 (x64) with Microsoft Edge WebView2 Runtime. Currently runs standalone without cross-device sync or remote background service connections. See [Tacit for Windows](windows.md).
+- **Windows**: Windows 10 or 11 (x64) with Microsoft Edge WebView2 Runtime. You can host the shared timeline on this PC or connect it to an existing Background service. See [Tacit for Windows](windows.md).
 - **Android**: arm64 phones running Android 9 or later.
-- **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop (for Mac and Android).
+- **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop (for Mac, Windows, and Android).
 - **Unsupported / exploring**: Intel Macs are not supported. iOS is still being explored.
 
 ### Can I use the Android app without a Mac?
@@ -130,7 +130,7 @@ Tacit is local-first, not air-gapped. Specifically, data leaves your device only
 
 1. **Summary model calls**: When using a cloud API or cloud-backed CLI for summaries, the text needed for summarization is sent to your configured provider.
 2. **AI tool queries**: Records retrieved by an AI tool through MCP enter that tool's conversation context.
-3. **Relay mailbox (optional)**: When syncing across networks via a relay mailbox, only end-to-end encrypted ciphertext passes through the relay (the relay can see timing and payload size, never plaintext). You can self-host the relay or turn it off to use local network sync only.
+3. **Device sync (optional)**. Paired devices can exchange end-to-end encrypted records directly over the local network or Tailscale. If you enable a relay mailbox, it handles only ciphertext and can see delivery times and message sizes. You can self-host the mailbox or turn it off.
 4. **Update check**: Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers (Windows also fetches `windows-update.json` when installing a signed update). The static host can see the requesting IP address.
 
 See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and deletion behavior.
