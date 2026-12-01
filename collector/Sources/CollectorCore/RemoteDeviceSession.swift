@@ -470,8 +470,9 @@ public actor RemoteDeviceSession {
     let mailbox = RemoteRelayMailbox(config)
     // Only a relay caller can resume an outstanding relay RPC.
     let freshRead = writeGate?.isPaused == true && Self.allowedDuringPause(op)
+    let liveEvidence = Self.isProjectEvidenceRead(op)
     let existing = journal?.deliveries.first {
-      !freshRead && !$0.capture && !$0.abandoned && !$0.queueConfirmed && $0.operation == op &&
+      !freshRead && !liveEvidence && !$0.capture && !$0.abandoned && !$0.queueConfirmed && $0.operation == op &&
         ($0.fingerprint == fingerprint || op == "ingest" && !ids.isEmpty && ids == $0.recordIDs)
     }
     let nonce: String
@@ -481,7 +482,7 @@ public actor RemoteDeviceSession {
       let wire = try await reply(for: nonce, operation: op, timeout: timeout ?? 35)
       return DeviceTransportResponse(statusCode: 200, body: wire, authenticatedNonce: nonce)
     } catch {
-      if op == "status.get", body["read_nonce"] != nil { try? discard(nonce) }
+      if liveEvidence || (op == "status.get" && body["read_nonce"] != nil) { try? discard(nonce) }
       throw error
     }
   }
@@ -607,6 +608,10 @@ public actor RemoteDeviceSession {
     self.key = key
     journal = try RemoteRelayJournal.load(key: key, in: directory, name: journalName, route: route, deviceID: link.device_id)
     do {
+      // These reads belonged to the previous session. Recheck the hub before showing its original records.
+      for old in journal?.deliveries.filter({ Self.isProjectEvidenceRead($0.operation) }) ?? [] {
+        try discard(old.nonce)
+      }
       if journal?.configured == false, let bootstrap = try link.relay(in: access.dataDirectory) {
         let config = try await access.withCredentials { [link] in
           try bootstrap.config(deviceID: link.device_id, keys: access.keys)
@@ -766,11 +771,15 @@ public actor RemoteDeviceSession {
     }
   }
 
+  private static func isProjectEvidenceRead(_ op: String) -> Bool {
+    op == "project.evidence" || op == "project.evidence.get"
+  }
+
   private static func relayAllowed(_ op: String) -> Bool {
     ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "history.segments",
      "conversations.detail", "timeline.query", "timeline.locate"].contains(op)
-      || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
+      || isProjectEvidenceRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 
   private static func canReseal(_ op: String) -> Bool {
@@ -822,7 +831,7 @@ public actor RemoteDeviceSession {
       for entry in stale { try discard(entry.nonce) }
     }
     if let existing = journal?.deliveries.first(where: {
-      !freshRead && !$0.abandoned && !$0.queueConfirmed && $0.capture == capture && $0.fingerprint == fingerprint
+      !freshRead && !Self.isProjectEvidenceRead(op) && !$0.abandoned && !$0.queueConfirmed && $0.capture == capture && $0.fingerprint == fingerprint
     }) {
       return existing.nonce
     }

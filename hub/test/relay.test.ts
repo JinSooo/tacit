@@ -622,6 +622,9 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     const date = localDateString(Date.parse(hub.time()) - 2 * dayMs);
     const record = fixture({ source: "manual.note", title: "等待撤回的苗床", body: "清点种植架完成。", t_start: date + "T08:00:00Z" });
     hub.db.ingest([record]);
+    store.upsertProject({ id: "garden", name: "试验苗圃", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
+    projectionThread(store, "relay-evidence", [record]);
+    store.setState("digest:relay-evidence", { frames: [], brief_frames: [], records: 0 });
     projectionDay(store, date, [record]);
     const pushed = async (kind: string, timeout?: number) => await eventually(async () => {
       for (const message of await list(config)) {
@@ -637,15 +640,21 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
 
     const readId = await submit(config, viewer, "records.get", { ids: [record.id] }, hub.time());
     expect((await reply<{ records: { body: string }[] }>(viewer, config, readId)).body.records[0]?.body).toBe(record.body);
+    const project = { project_id: "garden" };
+    const evidenceList = await submit(config, viewer, "project.evidence", project, hub.time());
+    expect((await reply(viewer, config, evidenceList)).body).toMatchObject({ records: [{ id: record.id }] });
+    const evidenceRecord = await submit(config, viewer, "project.evidence.get", { ...project, record_id: record.id }, hub.time());
+    expect((await reply(viewer, config, evidenceRecord)).body).toMatchObject({ records: [{ body: record.body }] });
     expect(hub.db.delete(record.id)).toBe(true);
     const withdrawal = await pushed("projection.invalidate");
     expect(withdrawal.value.items).toContainEqual({ kind: "record_gone", id: record.id });
     expect(JSON.stringify(withdrawal.value)).not.toContain(record.body);
     expect((await remote(config, config.down, "GET", delta.message.id)).status).toBe(404);
-    expect((await remote(config, config.down, "GET", readId)).status).toBe(404);
+    for (const id of [readId, evidenceList, evidenceRecord]) {
+      expect((await remote(config, config.down, "GET", id)).status).toBe(404);
+    }
     expect(await list(config)).toEqual([withdrawal.message]);
 
-    store.upsertProject({ id: "garden", name: "试验苗圃", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
     const publicRows = Array.from({ length: 12 }, (_, index) => fixture({ source: "manual.note", t_start: date + "T10:00:00Z", title: `苗床编号 ${index}` }));
     hub.db.ingest(publicRows);
     const writeMany = hub.db.db.transaction(() => {
