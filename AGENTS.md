@@ -6,9 +6,9 @@
 
 ## Git 提交约定
 
-- 标题用 `type: 摘要`，需要标明模块时用 `type(scope): 摘要`。类型用小写英文，半角冒号后留一个空格。新功能用 `feat`，修复用 `fix`，文档用 `docs`，重构用 `refactor`，测试用 `test`。
-- 摘要用动词写清改动对象和结果，例如 `feat: 支持按项目筛选时间线` 或 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
-- 正文说明如何验证、如何回滚。中文难以说清时，标题和正文统一用英文。
+- 所有提交的标题和正文统一用英文。标题用 `type: summary`，需要标明模块时用 `type(scope): summary`。类型用小写英文，半角冒号后留一个空格。新功能用 `feat`，修复用 `fix`，文档用 `docs`，重构用 `refactor`，测试用 `test`。
+- 摘要用动词写清改动对象和结果，例如 `feat: filter the timeline by project` 或 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
+- 正文说明如何验证、如何回滚。
 
 ## 产品规则（已和用户确认）
 
