@@ -21,7 +21,7 @@ struct Config {
       return args[i + 1]
     }
     let home = FileManager.default.homeDirectoryForCurrentUser
-    let dataDir = URL(fileURLWithPath: arg("--data-dir") ?? home.appendingPathComponent("Library/Application Support/record-anything").path)
+    let dataDir = URL(fileURLWithPath: arg("--data-dir") ?? home.appendingPathComponent("Library/Application Support/\(LegacyMigration.dataDirName)").path)
     var file: [String: Any] = [:]
     if let d = try? Data(contentsOf: dataDir.appendingPathComponent("collector.json")),
        let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { file = j }
@@ -102,7 +102,7 @@ final class HubClient: @unchecked Sendable {
   var outboxStatus: OutboxStatus { lock.lock(); defer { lock.unlock() }; return diskStatus }
   var queuePeak: Int { lock.lock(); defer { lock.unlock() }; return peak }
   private var pendingWrites = 0
-  private let io = DispatchQueue(label: "record-anything.outbox", qos: .utility)
+  private let io = DispatchQueue(label: "tacit.outbox", qos: .utility)
   var lastError: String? { deliveryIssue.message }
   var deliveryIssue: (message: String?, category: UploadResponseFailure.Category?) {
     lock.withLock {
@@ -263,7 +263,7 @@ final class HubClient: @unchecked Sendable {
         }
         // 明确拒收只记数量，不把中枢返回的正文写入日志。
         let bad = receipt.rejected.count
-        if bad > 0 { NSLog("record-anything: hub 拒收 %d 条", bad) }
+        if bad > 0 { NSLog("tacit: hub 拒收 %d 条", bad) }
         finish(on: route, error: nil, done: (delivery.route, Set(records.map(\.id)), records.count - bad, bad))
       } catch DeviceClientError.hubBusy, DeviceClientError.operationError(_, 503, _), DeviceClientError.plaintextError(503, _) {
         finish(on: route, error: nil, done: nil, status: 503)
@@ -544,7 +544,7 @@ final class PluginScheduler {
   private var current: String?
   private var regularQueued = false
   private let lock = NSLock()
-  private let jobs = DispatchQueue(label: "record-anything.plugins", qos: .utility)
+  private let jobs = DispatchQueue(label: "tacit.plugins", qos: .utility)
   private let deviceSession: HostDeviceSession?
   private let writeGate: RemoteSwitchWriteGate?
 

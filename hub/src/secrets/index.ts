@@ -10,7 +10,7 @@ import { dpapiStore, type DpapiRun } from "./dpapi.ts";
 
 export { SecretError, type SecretCode, type SecretReason } from "./errors.ts";
 export { PROVIDER_KEY_PATTERN, checkAccount, checkValue, providerAccount, relayAccount } from "./accounts.ts";
-export { keychainStore, runSystemSecurity, KEYCHAIN_SERVICE, type SecurityRun } from "./keychain.ts";
+export { keychainStore, runSystemSecurity, KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, type SecurityRun } from "./keychain.ts";
 export { sealedFileStore, SECRETS_FILE, type SealedFileOptions } from "./sealed-file.ts";
 export type { SecretStore } from "./store.ts";
 

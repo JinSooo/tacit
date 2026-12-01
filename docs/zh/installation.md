@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 44a1f189d15a34f6f4599663052b76f63c898f8a -->
+<!-- source: docs/installation.md @ d7dcf375002814aee0f7c78873d1ef46e862b12f -->
 
 [English](../installation.md) | 简体中文
 
@@ -26,11 +26,11 @@
 每次从“应用程序”打开，应用都在后台运行一次 `bun runtime/hub/src/cli.ts setup --app <应用路径>`，输出写到 `logs/setup.log`（`hub/src/setup.ts`）：
 
 - 应用路径或构建号与 `app-setup.json` 记录的不同（首次打开、升级）时完整准备：创建数据目录，在钥匙串里创建或读取数据库密钥并试开数据库，更新 `collector.json`，并将已连接的 Claude Code、Codex 迁到新路径。
-- 写三个 LaunchAgent：`dev.record-anything.hub`、`dev.record-anything.distill` 和 `dev.record-anything.collector`。内容有变化或刚完整准备过时，重启后台服务和整理，等后台健康检查通过；没有变化时什么都不做。
+- 写三个 LaunchAgent：`top.jinso.tacit.hub`、`top.jinso.tacit.distill` 和 `top.jinso.tacit.collector`。内容有变化或刚完整准备过时，重启后台服务和整理，等后台健康检查通过；没有变化时什么都不做。
 - 后台服务和整理的 PATH 先取用户登录 shell 的 PATH，再补常见位置，用来找到本机已登录的 `codex`、`claude`。优先用稳定的同名入口，CLI 升级只改链接目标时不用重新准备。后来才装 CLI 的，重新打开 Tacit 即可。
 - 关闭登录启动时，启动项保存在数据目录的 `launch-agents/`，升级沿用这个选择。
 
-整理每 15 分钟处理一轮，异常退出后由 launchd 重新拉起，重启间隔至少 60 秒，以后台、低优先级 I/O 和 Nice 10 运行。日志在 `~/Library/Application Support/record-anything/logs/`。模型配置位于数据目录的 `models.json`；文件不存在时默认使用本机已登录的 Claude CLI（minute 用 haiku，hour、day 用 sonnet）；如果这台 Mac 上只装了 Codex 没有装 Claude Code，准备阶段会自动改用 Codex。CLI 的登录由各自管理，Tacit 不读取它们的令牌。
+整理每 15 分钟处理一轮，异常退出后由 launchd 重新拉起，重启间隔至少 60 秒，以后台、低优先级 I/O 和 Nice 10 运行。日志在 `~/Library/Application Support/tacit/logs/`。模型配置位于数据目录的 `models.json`；文件不存在时默认使用本机已登录的 Claude CLI（minute 用 haiku，hour、day 用 sonnet）；如果这台 Mac 上只装了 Codex 没有装 Claude Code，准备阶段会自动改用 Codex。CLI 的登录由各自管理，Tacit 不读取它们的令牌。
 
 后台联网（调用模型、下载语音模型、中转同步）会自动使用 macOS 的 HTTP/HTTPS 系统代理，不需要在终端里另设代理。PAC 自动代理暂不支持，遇到时请在代理软件里改用“系统代理/全局”或 TUN 模式。
 
@@ -52,7 +52,7 @@
 
 从“应用程序”打开 Tacit 后，在桌面空白处右键选择“编辑小组件”，搜索 Tacit 并添加“Tacit 时间线”。点击小组件应打开当日时间线。主程序在启动、唤醒、记录变更和每 10 分钟检查一次当天整理结果，变化时刷新小组件。
 
-主程序把中号和大号小组件所需的当天概述、活动时段和最近几段（大号展示四至五段）写到 `~/Library/Application Support/record-anything/widget/today.json`。该目录只给小组件沙盒授予只读访问。跨天后小组件切到新的一天，主程序在零点或重新运行时移除旧文件。卸载时即使保留历史记录也会清理该目录。
+主程序把中号和大号小组件所需的当天概述、活动时段和最近几段（大号展示四至五段）写到 `~/Library/Application Support/tacit/widget/today.json`。该目录只给小组件沙盒授予只读访问。跨天后小组件切到新的一天，主程序在零点或重新运行时移除旧文件。卸载时即使保留历史记录也会清理该目录。
 
 在开启 SIP 的全新机器上验证小组件时，建议首次打开后生成当天整理再从图库添加小组件，确认首次添加与后续刷新均不弹出“访问其他 App 的数据”授权，显示的内容与当天时间线一致，并核对点击跳转和跨天清理。
 

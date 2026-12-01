@@ -1011,7 +1011,7 @@ extension RemotePairing {
     if let old = transaction.oldDeviceID { try keys.remove(RemoteDeviceLink.Relay.account(deviceID: old)) }
     try BindingFile.remove(RemoteRelayJournal.name(for: transaction.prepared.previous.route), in: directory)
     if transaction.unreadableMailboxJournal {
-      NSLog("record-anything: 旧身份的信箱日志无法解密，投递结局未知。")
+      NSLog("tacit: 旧身份的信箱日志无法解密，投递结局未知。")
     }
     try BindingFile.remove(RemoteDeviceAccess.rejectionMarker, in: directory)
     try BindingFile.remove(Self.cleanupRequired, in: directory)

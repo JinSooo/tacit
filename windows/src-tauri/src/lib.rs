@@ -502,6 +502,11 @@ pub fn run() {
             transcribe::audio_voice_resolved,
         ])
         .setup(|app| {
+            crate::config::migrate_legacy_data_dir(
+                std::env::var_os("RA_DATA_DIR").map(std::path::PathBuf::from),
+                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
+                std::env::var_os("HOME").map(std::path::PathBuf::from),
+            )?;
             let paths = AppPaths::resolve();
             let _ = std::fs::create_dir_all(&paths.data_dir);
             updater::start(app.handle(), &paths.data_dir);

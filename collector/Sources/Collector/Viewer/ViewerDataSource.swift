@@ -504,7 +504,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   private let onUpdateCallback: (@Sendable (ProjectionSyncResult) async -> Void)?
   private let onWipeCallback: (@Sendable (ProjectionWipeReason) async -> Void)?
 
-  private let bindingQueue = DispatchQueue(label: "record-anything.viewer-binding", qos: .utility)
+  private let bindingQueue = DispatchQueue(label: "tacit.viewer-binding", qos: .utility)
   private let displayLock = NSLock()
   private let refreshGate = NSLock()
   private var refreshQueued = false // Protected by refreshGate.

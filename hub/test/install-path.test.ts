@@ -26,6 +26,9 @@ test.skipIf(process.platform !== "darwin")("旧应用在用户应用目录时原
     expect(location.stdout.trim()).toBe(user);
     expect(run('tacit_check_destination "$1"', foreign).status).toBe(1);
     expect(run('tacit_check_destination "$1"', desired).status).toBe(0);
+    const current = join(root, "Current.app");
+    writeBundle(current, "top.jinso.tacit");
+    expect(run('tacit_owns_bundle "$1"', current).status).toBe(0);
     symlinkSync(installed, desired);
     expect(run('tacit_check_destination "$1"', desired).status).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }

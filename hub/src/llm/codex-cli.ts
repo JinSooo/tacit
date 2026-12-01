@@ -165,7 +165,7 @@ export async function codexCLI(ctx: BackendContext): Promise<unknown> {
   if (status === "none") loginRequired(ctx);
   const https = status === "chatgpt";
   const trimmed = await cachedCatalog(ctx);
-  const dir = await mkdtemp(join(tmpdir(), "record-anything-llm-"));
+  const dir = await mkdtemp(join(tmpdir(), "tacit-llm-"));
   try {
     const schema = join(dir, "schema.json"), output = join(dir, "result.json"), instructions = join(dir, "instructions.md"), models = join(dir, "models.json");
     await writeFile(schema, JSON.stringify(ctx.req.schema), { mode: 0o600 });

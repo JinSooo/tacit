@@ -76,7 +76,7 @@ private struct DayWidgetEntryView: View {
 
 @main struct TacitWidget: Widget {
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: "dev.record-anything.collector.timeline", provider: DayProvider()) { entry in
+    StaticConfiguration(kind: "top.jinso.tacit.timeline", provider: DayProvider()) { entry in
       DayWidgetEntryView(entry: entry)
     }
     .configurationDisplayName(L10n.text(zh: "Tacit 时间线", en: "Tacit timeline", lang: widgetLanguage))

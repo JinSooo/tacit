@@ -7,7 +7,7 @@ import CollectorCore
 /// 菜单栏采集端。所有读取都在这里做，hub 只接收数据。
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// 第二个实例启动时发这个通知，请已在运行的采集端打开窗口。
-  static let showWindowNotification = "dev.record-anything.collector.show-window"
+  static let showWindowNotification = "\(LegacyMigration.bundleID).show-window"
   let config: Config
 
   init(config: Config) { self.config = config }
@@ -294,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   lazy var wechat = WeChatCollector(device: config.device, ocr: ocr, send: { [weak self] in self?.hub.enqueue($0) })
   let ax = AXReader()
   let ocr = OCRReader()
-  let captureQueue = DispatchQueue(label: "record-anything.capture", qos: .utility)
+  let captureQueue = DispatchQueue(label: "tacit.capture", qos: .utility)
 
   var statusItem: NSStatusItem?
   let statusMenu = NSMenu()
@@ -371,7 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       var recoveryMessage: String?
       do { try await self.remoteSwitch.recover() }
       catch {
-        NSLog("record-anything: %@", error.localizedDescription)
+        NSLog("tacit: %@", error.localizedDescription)
         recoveryMessage = RemoteBackendSettingsModel.message(for: error, fallback: L10n.Settings.recoverSwitchFailed)
       }
       guard !self.terminating else { return }
@@ -974,6 +974,19 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-icon"), i + 1 < Comman
     fileNames: priorFiles, defaultsKeys: Set(priorDefaults.keys)))
 }
 
+let explicitDataDir: String? = {
+  let args = CommandLine.arguments
+  guard let i = args.firstIndex(of: "--data-dir"), i + 1 < args.count else { return nil }
+  return args[i + 1]
+}()
+do {
+  try LegacyMigration.migrateDataDirectoryIfNeeded(explicitDataDir: explicitDataDir)
+} catch {
+  NSLog("tacit: 迁移旧数据目录失败：%@", String(describing: error))
+  exit(1)
+}
+LegacyMigration.migrateUserDefaultsIfNeeded()
+
 let config = Config.load()
 // The source installer prepares the Hub before launching the collector.
 if CommandLine.arguments.contains("--initialize-language") {
@@ -982,7 +995,9 @@ if CommandLine.arguments.contains("--initialize-language") {
 }
 guard MainActor.assumeIsolated({ AppSetup.checkPlacement() }) else { exit(0) }
 let logFile = config.dataDir.appendingPathComponent("logs/collector.log")
-let launchedByAgent = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"]?.hasPrefix("dev.record-anything.") == true
+let xpcService = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"]
+let launchedByAgent = xpcService?.hasPrefix("\(LegacyMigration.launchAgentPrefix).") == true
+  || xpcService?.hasPrefix("\(LegacyMigration.legacyLaunchAgentPrefix).") == true
 let launchSource: DiagnosticLog.LaunchSource = launchedByAgent || DiagnosticLog.isFile(logFile, on: STDERR_FILENO)
   ? .launchd : Bundle.main.bundleURL.pathExtension == "app" ? .finder : .unknown
 do { try DiagnosticLog.redirectIfNeeded(to: logFile) }

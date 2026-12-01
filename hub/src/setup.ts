@@ -3,13 +3,13 @@ import { cliText } from "../../packages/i18n/cli.ts";
 import { readHubBinding } from "./hub-binding.ts";
 // 应用自己完成安装后的准备：数据目录与密钥、AI 工具连接路径、后台服务的启动配置。
 // 安装包首次打开、升级后打开，以及源码安装的 install.sh 都走这里；重复运行只改有变化的部分。
-import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { dataDirOf, resolveLanBinding, resolvePort, writeHubPort } from "./hub-json.ts";
+import { dataDirOf, legacyDataDirOf, resolveLanBinding, resolvePort, writeHubPort } from "./hub-json.ts";
 import { initializeCodexConfig } from "./llm/config.ts";
 import { findWindowsCommand } from "./llm/windows-command.ts";
 import { SHELL_ENV } from "./llm/process.ts";
@@ -23,7 +23,12 @@ import type { OpenSecretStoreOptions } from "./secrets/index.ts";
 const REMOVED_SETTINGS = ["git", "shell", "files", "clipboard", "calendar"].map(s => `source.${s}.enabled`).concat("files.directories");
 export const JOBS = ["hub", "distill", "collector"] as const;
 type Job = typeof JOBS[number];
-const label = (job: Job) => `dev.record-anything.${job}`;
+export const LABEL_PREFIX = "top.jinso.tacit";
+export const LEGACY_LABEL_PREFIX = "dev.record-anything";
+const BUNDLE_ID = "top.jinso.tacit";
+const LEGACY_BUNDLE_ID = "dev.record-anything.collector";
+const label = (job: Job) => `${LABEL_PREFIX}.${job}`;
+const legacyLabel = (job: Job) => `${LEGACY_LABEL_PREFIX}.${job}`;
 // 会话读取器从采集端进程继承这些目录。
 const SESSION_PATH_VARS = new Set(["CODEBUDDY_CONFIG_DIR", "COPILOT_HOME", "FACTORY_HOME_OVERRIDE", "GEMINI_CLI_HOME", "QWEN_HOME"]);
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -292,6 +297,18 @@ export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: bool
     throw new SetupError("bundle_incomplete", t("Tacit 安装包不完整", "The Tacit installation is incomplete"));
   }
   const data = dataDirOf(env, platform, home), stampFile = join(data, "app-setup.json");
+  const legacyData = legacyDataDirOf(env, platform, home);
+  if (legacyData && !existsSync(data) && existsSync(legacyData)) {
+    try {
+      mkdirSync(dirname(data), { recursive: true });
+      renameSync(legacyData, data);
+    } catch {
+      throw new SetupError("database", t(
+        "无法迁移旧数据目录。请先退出旧版 Tacit 后再试。",
+        "Could not migrate the previous data folder. Quit the earlier version of Tacit and try again.",
+      ));
+    }
+  }
   const collector = join(data, "collector.json"), previousCollector = readJSON(collector);
   const previous = readJSON(stampFile) as Stamp | null;
   const distill = !o.noDistill && (o.install || previous?.distill !== false);
@@ -338,8 +355,8 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
   const t = (zh: string, en: string) => cliText(zh, en, lang);
   const runtime = join(o.app, "Contents/Resources/runtime"), bun = join(o.app, "Contents/Helpers/Tacit");
   if (!existsSync(join(runtime, "hub/src/cli.ts")) || !executable(bun)) throw new SetupError("bundle_incomplete", t("Tacit 安装包不完整", "The Tacit installation is incomplete"));
-  const data = dataDirOf(env);
-  const { remote } = readHubBinding(data);
+  const data = dataDirOf(env, process.platform, home);
+  const legacyData = legacyDataDirOf(env, process.platform, home);
   const runLaunchctl = (args: string[]): { status: number; stderr: string } => {
     if (o.launchctl) {
       const result = o.launchctl(args);
@@ -350,6 +367,26 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
   };
   const launchctl = (args: string[]) => runLaunchctl(args).status;
   const domain = `gui/${process.getuid?.() ?? 0}`;
+  const wait = o.wait ?? (ms => Bun.sleep(ms));
+  const unloadLabel = async (serviceLabel: string) => {
+    launchctl(["bootout", `${domain}/${serviceLabel}`]);
+    for (let i = 0; i < 40 && launchctl(["print", `${domain}/${serviceLabel}`]) === 0; i++) await wait(250);
+  };
+  let migratedLegacyData = false;
+  if (legacyData && !existsSync(data) && existsSync(legacyData)) {
+    for (const job of ["collector", "distill", "hub"] as const) await unloadLabel(legacyLabel(job));
+    try {
+      mkdirSync(dirname(data), { recursive: true });
+      renameSync(legacyData, data);
+      migratedLegacyData = true;
+    } catch {
+      throw new SetupError("database", t(
+        "无法迁移旧数据目录。请先退出旧版 Tacit 后再试。",
+        "Could not migrate the previous data folder. Quit the earlier version of Tacit and try again.",
+      ));
+    }
+  }
+  const { remote } = readHubBinding(data);
   const version = (o.version ?? (app => {
     const r = spawnSync("/usr/bin/plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", join(app, "Contents/Info.plist")], { encoding: "utf8" });
     return r.status === 0 ? r.stdout.trim() : "";
@@ -396,14 +433,29 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     }
     catch { log(t("AI 工具连接没有迁移，请在 设置 › AI 工具 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI tools.")); }
     (o.dropRemovedSettings ?? (() => {
-      for (const key of REMOVED_SETTINGS) spawnSync("/usr/bin/defaults", ["delete", "dev.record-anything.collector", key], { stdio: "ignore" });
+      for (const id of [BUNDLE_ID, LEGACY_BUNDLE_ID]) {
+        for (const key of REMOVED_SETTINGS) spawnSync("/usr/bin/defaults", ["delete", id, key], { stdio: "ignore" });
+      }
     }))();
   }
 
-  // 关闭登录启动时定义保存在数据目录；升级沿用这个选择。
+  // 关闭登录启动时定义保存在数据目录；升级沿用这个选择（含从旧标签 dev.record-anything.* 迁移）。
   const manual = join(data, "launch-agents");
-  const agents = existsSync(join(manual, `${label("collector")}.plist`)) ? manual : join(home, "Library/LaunchAgents");
+  const agents = existsSync(join(manual, `${label("collector")}.plist`))
+    || existsSync(join(manual, `${legacyLabel("collector")}.plist`))
+    ? manual : join(home, "Library/LaunchAgents");
   mkdirSync(agents, { recursive: true });
+  // 清理旧版 dev.record-anything.* 后台任务，避免新旧两套并行运行。
+  for (const job of remote ? ["collector"] as const : (["collector", "distill", "hub"] as const)) {
+    const old = legacyLabel(job);
+    const oldAgent = join(home, "Library/LaunchAgents", `${old}.plist`);
+    const oldManual = join(manual, `${old}.plist`);
+    if (existsSync(oldAgent) || existsSync(oldManual) || migratedLegacyData) {
+      if (launchctl(["print", `${domain}/${old}`]) === 0) await unloadLabel(old);
+      rmSync(oldAgent, { force: true });
+      rmSync(oldManual, { force: true });
+    }
+  }
   // 终端里运行 install.sh 和从 Finder 打开应用得到同一个 PATH：都先看登录 shell 的 PATH。
   const { PATH: shellPath = "", ...shellVars } = (o.shellEnv ?? loginShellEnv)();
   const search = [...shellPath.split(":").filter(Boolean), ...(env.PATH ?? "").split(":").filter(Boolean)];
@@ -437,13 +489,9 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     if (before !== text) { writeFileSync(file, text); changed.add(job); }
   }
 
-  const wait = o.wait ?? (ms => Bun.sleep(ms));
   const loaded = (job: Job) => launchctl(["print", `${domain}/${label(job)}`]) === 0;
   // bootout 返回时旧任务可能还没退完，紧接着 bootstrap 会失败、任务就此没有加载（2026-11-19 升级实测）。
-  const unload = async (job: Job) => {
-    launchctl(["bootout", `${domain}/${label(job)}`]);
-    for (let i = 0; i < 40 && loaded(job); i++) await wait(250);
-  };
+  const unload = async (job: Job) => unloadLabel(label(job));
   const load = async (job: Job) => {
     let enabled = false;
     for (let i = 0; i < 5; i++) {

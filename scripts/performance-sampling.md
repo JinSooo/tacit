@@ -3,7 +3,7 @@
 这是可选的独立诊断脚本，用于正常使用时的 CPU 和模型用量验收，不改应用的采集或整理节奏。
 
 - `performance-sample.py` 每 5 秒读取 macOS 进程计数和键鼠空闲时间，每 5 分钟调用 `performance-usage.ts` 只读查询模型计量列。
-- 数据在 `~/Library/Application Support/record-anything/performance/`，目录 0700、文件 0600。不记录 History、提示词、转写正文、进程命令参数或密钥。
+- 数据在 `~/Library/Application Support/tacit/performance/`，目录 0700、文件 0600。不记录 History、提示词、转写正文、进程命令参数或密钥。
 - 按运行机器的本地自然日分文件。`sessions.jsonl` 留开始/停止时间；`errors.jsonl` 只留错误类型。
 - 中途启动或做过主动导入、批量重整理的日期不作为正常使用日样本。
 
@@ -31,14 +31,14 @@ CPU 按单核计算，分母为有效采样间隔中 `mach_absolute_time` 的增
 
 ## 后台任务
 
-直接运行 `python3 scripts/performance-sample.py` 开始采样，按 Ctrl+C 停止。若自行注册独立用户 LaunchAgent `dev.record-anything.performance`，登录后会继续运行，关闭终端不会停止；不会自动通知或发送统计数据。
+直接运行 `python3 scripts/performance-sample.py` 开始采样，按 Ctrl+C 停止。若自行注册独立用户 LaunchAgent `top.jinso.tacit.performance`，登录后会继续运行，关闭终端不会停止；不会自动通知或发送统计数据。
 
 停止当前采样：
 
 ```sh
-launchctl bootout "gui/$(id -u)/dev.record-anything.performance"
+launchctl bootout "gui/$(id -u)/top.jinso.tacit.performance"
 ```
 
-此命令停止本次登录会话的任务。若不希望以后登录再启动，将 `~/Library/LaunchAgents/dev.record-anything.performance.plist` 移出 LaunchAgents；历史采样文件仍保留。主应用的安装与卸载脚本不管理这个独立诊断任务。
+此命令停止本次登录会话的任务。若不希望以后登录再启动，将 `~/Library/LaunchAgents/top.jinso.tacit.performance.plist` 移出 LaunchAgents；历史采样文件仍保留。主应用的安装与卸载脚本不管理这个独立诊断任务。
 
 验证脚本：`/usr/bin/python3 scripts/test_performance_sample.py`。Python 和 Bun 均使用机器上已有的运行环境，无新增依赖。

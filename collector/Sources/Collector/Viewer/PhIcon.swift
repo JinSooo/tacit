@@ -18,7 +18,7 @@ enum Phosphor {
         let e = error?.takeRetainedValue()
         // 重复注册（同一进程再调一次）不算失败。
         if let e, CFErrorGetCode(e) == CTFontManagerError.alreadyRegistered.rawValue { continue }
-        NSLog("record-anything: 注册图标字体失败 \(url.path)：\(e.map { String(describing: $0) } ?? "未知错误")")
+        NSLog("tacit: 注册图标字体失败 \(url.path)：\(e.map { String(describing: $0) } ?? "未知错误")")
       }
     }
   }

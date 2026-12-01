@@ -2,8 +2,10 @@
 # 安装和卸载只处理本应用在两个标准安装位置的包及进程。
 
 tacit_owns_bundle() {
-  [ -d "$1" ] && [ ! -L "$1" ] &&
-    [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" = dev.record-anything.collector ]
+  [ -d "$1" ] && [ ! -L "$1" ] && {
+    bundle_id="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)"
+    [ "$bundle_id" = top.jinso.tacit ] || [ "$bundle_id" = dev.record-anything.collector ]
+  }
 }
 
 tacit_install_dir() {

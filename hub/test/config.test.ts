@@ -41,13 +41,13 @@ test("钥匙串返回 44 时，主库或迁移备份存在就不新建密钥", (
     const backup = `${ctx.file}.migration-v11.bak`;
     renameSync(ctx.file, backup);
     expect(() => loadConfig(env, store)).toThrow(expect.objectContaining({ code: "db_key_missing" }));
-    expect(calls).toEqual(["find-generic-password", "find-generic-password"]);
+    expect(calls).toEqual(["find-generic-password", "find-generic-password", "find-generic-password", "find-generic-password"]);
     rmSync(backup);
     const key = loadConfig(env, store).dbKey;
     expect(key).toMatch(/^[0-9a-f]{64}$/);
-    // 查（不存在）→ 创建前再查 → 经 stdin 写入 → 读回确认；密钥只出现在标准输入，不在进程参数里。
-    expect(calls.slice(2)).toEqual(["find-generic-password", "find-generic-password", "-i", "find-generic-password"]);
-    expect(stdins[4]).toBe(`add-generic-password -s record-anything -a db-key -w "${key}"\n`);
+    // 查新旧 service（均不存在）→ 创建前再查新旧 service → 经 stdin 写入 → 读回确认；密钥只出现在标准输入，不在进程参数里。
+    expect(calls.slice(4)).toEqual(["find-generic-password", "find-generic-password", "find-generic-password", "find-generic-password", "-i", "find-generic-password"]);
+    expect(stdins[8]).toBe(`add-generic-password -s tacit -a db-key -w "${key}"\n`);
     expect(loadConfig(env, store).dbKey).toBe(key);
   } finally { ctx.cleanup(); }
 });

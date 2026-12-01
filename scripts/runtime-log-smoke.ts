@@ -26,7 +26,8 @@ try {
   if (live) {
     if (process.env.RA_DB_KEY) key = process.env.RA_DB_KEY;
     else {
-      const found = spawnSync("/usr/bin/security",["find-generic-password","-s","record-anything","-a","db-key","-w"],{encoding:"utf8"});
+      const findKey = (service: string) => spawnSync("/usr/bin/security",["find-generic-password","-s",service,"-a","db-key","-w"],{encoding:"utf8"});
+      const found = (() => { const r = findKey("tacit"); return r.status === 0 && r.stdout.trim() ? r : findKey("record-anything"); })();
       if (found.status !== 0 || !found.stdout.trim()) throw new Error("无法只读获取现有密钥");
       key = found.stdout.trim();
     }

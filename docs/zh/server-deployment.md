@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ 4b8025c0929d0486b01816e00591fe60b5604b71 -->
+<!-- source: docs/server-deployment.md @ da59ac8430c0b8cd60685efb24c825ba252a498a -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -169,7 +169,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
 2. **停止旧 Mac 中枢**，避免拷贝期间写入导致数据库不一致：
    - 在旧 Mac 上退出 Tacit 或停止对应后台服务（确认已没有 `hub` / `distill` 进程在读写 `history.db`）。
 3. **拷贝 `history.db` 到服务器数据目录**：
-   - 将旧 Mac 的 `~/Library/Application Support/record-anything/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
+   - 将旧 Mac 的 `~/Library/Application Support/tacit/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
    - 如果此前已在 Mac 上配置过 API 模型，也可以按需把 `models.json` 拷过去（确保其中只使用 `anthropic` 或 `openai-compatible`，不含 `claude-cli`/`codex-cli`）。
 4. **把原 `db-key` 导入服务器 `secrets.enc`**（经标准输入传入，不落命令行参数，也不会回显）：
    ```bash

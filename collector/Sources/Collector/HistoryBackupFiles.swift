@@ -60,7 +60,7 @@ struct FrozenHistoryCommands {
   let directory: URL
   let environment: [String: String]?
   let entry: String
-  private let queue = DispatchQueue(label: "record-anything.history-commands", qos: .utility)
+  private let queue = DispatchQueue(label: "tacit.history-commands", qos: .utility)
 
   init(runtime: String, bun: String, directory: URL, environment: [String: String]? = nil, entry: String? = nil) {
     self.runtime = runtime

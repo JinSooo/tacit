@@ -267,7 +267,7 @@ func vendorInferenceBenchmark() throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["RA_ECHO_PROBE"] != nil, "需指定对话 id"))
 func echoProbe() throws {
   let env = ProcessInfo.processInfo.environment
-  let root = URL(fileURLWithPath: env["RA_DATA_DIR"] ?? (NSHomeDirectory() + "/Library/Application Support/record-anything"))
+  let root = URL(fileURLWithPath: env["RA_DATA_DIR"] ?? (NSHomeDirectory() + "/Library/Application Support/tacit"))
   let store = try AudioStore(dataDirectory: root)
   let models = try Models(directory: root.appendingPathComponent("models"))
   guard let meta = try store.conversations().first(where: { $0.id == env["RA_ECHO_PROBE"] }) else { Issue.record("找不到对话"); return }
@@ -287,7 +287,7 @@ func echoProbe() throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["RA_BLEED_PROBE"] != nil, "需指定对话 id"))
 func bleedProbe() throws {
   let env = ProcessInfo.processInfo.environment
-  let root = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/record-anything")
+  let root = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/tacit")
   let store = try AudioStore(dataDirectory: root)
   let models = try Models(directory: root.appendingPathComponent("models"))
   for id in env["RA_BLEED_PROBE"]!.split(separator: ",").map(String.init) {
@@ -317,7 +317,7 @@ func bleedProbe() throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["RA_CLUSTER_PROBE"] != nil, "需指定对话 id"))
 func clusterProbe() throws {
   let env = ProcessInfo.processInfo.environment
-  let root = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/record-anything")
+  let root = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/tacit")
   let store = try AudioStore(dataDirectory: root)
   let worker = Worker(store: store, hub: FakeHub(), device: "probe") { try Models(directory: root.appendingPathComponent("models")) }
   let me = env["RA_ME_VECTOR"].map { $0.split(separator: ",").compactMap { Float($0) } }

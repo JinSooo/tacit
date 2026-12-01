@@ -6,7 +6,7 @@ import AudioStore
 /// 音频状态只在 queue 上修改；菜单通过快照读取，不阻塞录音。
 final class AudioCoordinator: @unchecked Sendable {
   let config: Config
-  private let queue = DispatchQueue(label: "record-anything.audio", qos: .utility)
+  private let queue = DispatchQueue(label: "tacit.audio", qos: .utility)
   // 每批缓冲约 512ms；留约 10 秒余量，偶尔的磁盘或设备操作不会让整路录音停掉，又能限制真跟不上时的内存。
   private let slots = DispatchSemaphore(value: 20)
   private let snapshotLock = NSLock()
