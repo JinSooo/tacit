@@ -767,9 +767,8 @@ final class AudioCoordinator: @unchecked Sendable {
           }
           guard !shuttingDown, worker == nil else { throw AudioError.busy }
           if preview.needsSampleCheck { pendingSampleRefs = refreshed }
-          let requests = pendingSampleRefs
           let started = performMaintenance(operation: {
-            try storage.removeSavedAudio(preview, pendingSamples: requests, legacyRecords: history)
+            try storage.removeSavedAudio(preview, pendingSamples: refreshed, legacyRecords: history)
           }, completion: { result in
             continuation.resume(with: result)
           })
