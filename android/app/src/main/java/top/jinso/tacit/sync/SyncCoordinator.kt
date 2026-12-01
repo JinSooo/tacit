@@ -24,6 +24,8 @@ import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.data.Keys
 import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.sources.Sources
 import java.io.IOException
 import java.time.Instant
@@ -91,7 +93,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             }, rateLimit = relayBackoff, pendingRelay = pending?.relay, relayRequest = {
                 RelayPairRequest(invite, keys, phoneName).also { pendingPair = PendingPair(invite, keys, it) }
             }, onRelayWaiting = onRelayWaiting) { paired, origin ->
-                vault.saveSyncConnection(JSONObject().put("device", paired.id).put("hub", invite.hubId)
+                vault.pairSyncConnection(JSONObject().put("device", paired.id).put("hub", invite.hubId)
                     .put("name", invite.macName).put("hubKey", invite.publicKey).put("private", wrapped)
                     .put("public", public)
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
@@ -169,13 +171,14 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 }
                 return@withLock
             }
-            val device = data.getString("device")
+            val destination = requireNotNull(data.liveDestination())
+            val device = destination.device
             val keys = restoreKeys(data)
             val hubKey = data.getString("hubKey")
             val protocol = DeviceMessages(hubKey, keys, device)
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
-                canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.wire(id) != null } })
+                canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.canRetryUpload(destination, id) } })
             val startingRelay = journal.active
             if (!foregroundRecovery) {
                 for (retired in journal.retired().filter { it != startingRelay }) {
@@ -218,9 +221,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 }
                 if (wait > 0 && !recovered) return@withLock
                 data.put("last", origin)
-                pullFromMac(data, client::send)
-                sendDirect(device, client, journal)
-                syncSummaries(System.currentTimeMillis(), client::send)
+                pullFromMac(data, destination, client::send)
+                sendDirect(destination, client, journal)
+                syncSummaries(destination, System.currentTimeMillis(), client::send)
             } else {
                 if (journal.disabled) timeline.clear()
                 if (wait > 0) return@withLock
@@ -232,9 +235,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     if (journal.active != config) throw RelayWaiting()
                     // Deposit queued writes before making a pull that needs the Mac to be awake.
                     relay.resumeWrites()
-                    sendThroughRelay(device, protocol, journal, mailbox, relay)
-                    pullFromMac(data, relay::send)
-                    syncSummaries(journal.roundTime(), relay::send, relay = true)
+                    sendThroughRelay(destination, protocol, journal, mailbox, relay)
+                    pullFromMac(data, destination, relay::send)
+                    syncSummaries(destination, journal.roundTime(), relay::send, relay = true)
                     journal.finishRound()
                 }
             }
@@ -437,9 +440,11 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }, data.getString("device"))
 
     private fun applyRelayReceipt(data: JSONObject, delivery: RelayJournal.Delivery, reply: JSONObject) {
+        val destination = data.liveDestination() ?: return
+        if (!vault.isActive(destination)) return
         when (delivery.op) {
-            "ingest" -> vault.applyReceipt(delivery.ids, uploadReceipt(reply, delivery.ids.size))
-            "delete" -> confirmDeletes(delivery.ids, reply)
+            "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply)
+            "delete" -> confirmDeletes(destination, delivery.ids, reply)
         }
         data.put("lastSync", System.currentTimeMillis())
     }
@@ -498,14 +503,14 @@ internal class SyncCoordinator(private val app: TacitApp) {
         return role
     }
 
-    private suspend fun pullFromMac(data: JSONObject, send: suspend (String, JSONObject) -> JSONObject) {
+    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject) {
         val runtime by lazy { AudioRuntime.get(app) }
         pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }) { page ->
             val audioDeletes = page.filterIsInstance<RecordChange.Delete>()
                 .filter { it.source == Sources.AUDIO }
                 .map { AudioRecordDeletion(it.id, it.ref) }
-            if (audioDeletes.isEmpty()) vault.applyChanges(page)
-            else runtime.applyRecordDeletions(audioDeletes) { vault.applyChanges(page) }
+            if (audioDeletes.isEmpty()) vault.applyChanges(destination, page)
+            else runtime.applyRecordDeletions(audioDeletes) { vault.applyChanges(destination, page) }
         }
         // Fetch policy before audio backfill.
         val audio = AudioSync.parse(send("audio.sync", JSONObject()))
@@ -518,25 +523,25 @@ internal class SyncCoordinator(private val app: TacitApp) {
         check(send("audio.sync.ack", audio.ack()).get("acknowledged") == true)
     }
 
-    private fun sendDirect(device: String, client: DeviceClient, journal: RelayJournal) {
+    private fun sendDirect(destination: SyncDestination, client: DeviceClient, journal: RelayJournal) {
         while (true) {
-            val ids = vault.pendingDeletes(journal.inFlight("delete") + journal.inFlight("ingest"))
+            val ids = vault.pendingDeletes(destination, journal.inFlight("delete") + journal.inFlight("ingest"))
             if (ids.isEmpty()) break
-            confirmDeletes(ids, client.send("delete", deleteBody(ids)))
+            confirmDeletes(destination, ids, client.send("delete", deleteBody(ids)))
         }
         while (true) {
-            val batch = vault.uploadBatch(device, journal.inFlight("ingest"))
+            val batch = vault.uploadBatch(destination, journal.inFlight("ingest"))
             if (batch.isEmpty()) break
-            val receipt = uploadReceipt(client.send("ingest", JSONObject().put("records", JSONArray(batch.map { it.second }))), batch.size)
-            vault.applyReceipt(batch.map { it.first }, receipt)
+            val receipt = client.send("ingest", JSONObject().put("records", JSONArray(batch.map { it.second })))
+            vault.applyUploadReceipt(destination, batch.map { it.first }, receipt)
         }
     }
 
     private suspend fun sendThroughRelay(
-        device: String, protocol: DeviceMessages, journal: RelayJournal, mailbox: RelayMailbox, relay: RelayExchange,
+        destination: SyncDestination, protocol: DeviceMessages, journal: RelayJournal, mailbox: RelayMailbox, relay: RelayExchange,
     ) {
         while (true) {
-            val ids = vault.pendingDeletes(journal.inFlight("delete") + journal.inFlight("ingest"))
+            val ids = vault.pendingDeletes(destination, journal.inFlight("delete") + journal.inFlight("ingest"))
             if (ids.isEmpty()) break
             var count = ids.size
             while (true) {
@@ -553,7 +558,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val oversized = mutableSetOf<String>()
         var messageLimit: Int? = null
         while (true) {
-            val batch = vault.uploadBatch(device, journal.inFlight("ingest") + oversized)
+            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + oversized)
             if (batch.isEmpty()) break
             val limit = messageLimit ?: mailbox.messageBytes.also { messageLimit = it }
             val upload = relayUpload(protocol, batch, limit)
@@ -573,31 +578,26 @@ internal class SyncCoordinator(private val app: TacitApp) {
 
     private fun deleteBody(ids: List<String>) = JSONObject().put("ids", JSONArray(ids))
 
-    private fun confirmDeletes(ids: List<String>, reply: JSONObject) {
+    private fun confirmDeletes(destination: SyncDestination, ids: List<String>, reply: JSONObject) {
         require(reply.integer("deleted") in 0..ids.size.toLong())
+        if (!vault.isActive(destination)) return
         withdrawTimelineRecords(ids.toSet())
-        vault.confirmDeletes(ids)
+        vault.confirmDeletes(destination, ids)
     }
 
     private suspend fun syncSummaries(
-        now: Long, send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
+        destination: SyncDestination, now: Long, send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
     ) {
         // Older Macs do not have these operations. A mailbox transport failure still ends the round.
         try {
-            val summarizing = vault.summaryModel()?.optBoolean("enabled") == true
-            val unsent = vault.unsentSummaries()
-            val reply = send("conversations.put", JSONObject().put("summarizing", summarizing).put("summaries", JSONArray(unsent.map { s ->
-                JSONObject().put("id", s.id).put("record_ids", JSONArray(s.recordIds)).put("title", s.title)
-                    .put("summary", s.summary).put("points", JSONArray(s.points))
-            })))
-            vault.markSummariesSent(reply.getJSONArray("saved").strings(), reply.getJSONArray("stale").strings())
+            vault.pushOwnSummaries(destination, send)
         } catch (error: Exception) {
             if (!ignoreSummaryError(error, relay)) throw error
         }
         try {
             val from = now - SUMMARY_WINDOW
             val got = send("conversations", JSONObject().put("from", from).put("to", now))
-            vault.saveMacSummaries(from, now, got.getJSONArray("conversations"))
+            vault.saveMacSummaries(destination, from, now, got.getJSONArray("conversations"))
         } catch (error: Exception) {
             if (!ignoreSummaryError(error, relay)) throw error
         }

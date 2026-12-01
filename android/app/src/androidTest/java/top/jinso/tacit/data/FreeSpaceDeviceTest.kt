@@ -81,7 +81,7 @@ class FreeSpaceDeviceTest {
         fun size(id: String) = files(id).sumOf { it.length() }
         fun footprint() = dir.listFiles().orEmpty().filter(File::isFile).associate { it.name to it.length() }
         try {
-            vault.saveSyncConnection(JSONObject().put("hub", "fixture-hub").put("device", "fixture-phone"))
+            vault.pairSyncConnection(JSONObject().put("hub", "fixture-hub").put("device", "fixture-phone"))
             val eligible = clip(old, "complete").clipId()
             val record = publish(store.clips().single { it.clipId() == eligible })
             val eligible2 = clip(old + 1_000, "complete-2", size = 2400)
@@ -174,7 +174,7 @@ class FreeSpaceDeviceTest {
             assertEquals(protectedBefore, protected.associateWith { id -> files(id).associate { it.name to it.readBytes().toList() } })
             assertEquals(beforeWire, vault.wire(record))
             assertEquals(ownSummary, vault.ownSummaries().single())
-            assertTrue(vault.uploadBatch("fixture-phone").any { it.first == record })
+            assertTrue(vault.uploadBatch(SyncDestination("fixture-hub", "fixture-phone")).any { it.first == record })
             assertTrue(vault.list(query = "fictional museum").any { it.id == record })
             assertFalse(beforeHistory.toString(Charsets.ISO_8859_1).contains("fictional museum"))
             val reopened = EncryptedAudioStore(context)
