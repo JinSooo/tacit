@@ -43,21 +43,64 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             present
         }
         if (!hasCaptureScope) db.execSQL("ALTER TABLE records ADD COLUMN capture_scope INTEGER NOT NULL DEFAULT 0")
-        // NULL send state identifies pre-sync and newly captured records awaiting eligibility checks.
         transaction {
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_connection (slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+            // Local-only, remote and legacy terminal states have no authenticated destination.
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_records (id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT)")
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_deletes (id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS record_deliveries (hub TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, PRIMARY KEY(hub,id))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS record_deliveries_by_id ON record_deliveries(id)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS summary_deliveries (hub TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(hub,id))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS summary_deliveries_by_id ON summary_deliveries(id)")
+            // These tables stay local. The old sent column has no destination and is ignored.
+            db.execSQL("CREATE TABLE IF NOT EXISTS own_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS mac_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL)")
+            migrateDeliveryScope()
         }
         // 0.3 的手机端整理已撤下，派生文本不再展示，也不再维护：升级时直接删掉。
         db.execSQL("DROP TABLE IF EXISTS summary_sources")
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
-        // What the Mac wrote about this phone's own conversations; a cache the next sync replaces.
-        db.execSQL("CREATE TABLE IF NOT EXISTS mac_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL)")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
-        // Summaries this phone wrote itself. sent: 0 waiting for the Mac, 1 adopted, 2 the Mac split the conversation differently.
-        db.execSQL("CREATE TABLE IF NOT EXISTS own_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)")
+    }
+
+    private fun migrateDeliveryScope() {
+        val migrated = db.rawQuery("SELECT 1 FROM pragma_table_info('records') WHERE name='sync_replay'", emptyArray<String>())
+            .use { it.moveToFirst() }
+        if (migrated) return
+        db.execSQL("ALTER TABLE records ADD COLUMN sync_replay INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE records ADD COLUMN sync_hub TEXT")
+        db.execSQL(
+            """WITH RECURSIVE local_audio(id) AS (
+                 SELECT id FROM records WHERE source=? AND capture_scope>=? AND ref IS NOT NULL AND trim(body)<>''
+                   AND json_extract(wire,'$.device')=? AND json_extract(wire,'$.capture.method')='asr'
+                 UNION
+                 SELECT r.id FROM records r JOIN local_audio a ON r.corrects=a.id
+                   WHERE r.source=? AND json_extract(r.wire,'$.device')=?
+                     AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')
+               ) UPDATE records SET sync_replay=1 WHERE id IN (SELECT id FROM local_audio)""",
+            arrayOf<Any>(Sources.AUDIO, CHAT_AND_MICROPHONE_SCOPE, prefs.device, Sources.CORRECTION, prefs.device),
+        )
+        val connection = syncConnection()
+        connection?.optionalString("hub")?.let(::bindUnassignedRecords)
+        // An old cache or queued summary may have relied on another hub's global receipt.
+        db.delete("mac_summaries", null, null)
+        val journal = connection?.optJSONObject("relayJournal") ?: return
+        for (nonce in journal.keys().asSequence().toList()) {
+            val entry = journal.getJSONObject(nonce)
+            when (entry.optString("op")) {
+                "conversations.put", "conversations" -> journal.remove(nonce)
+                "ingest" -> {
+                    val target = connection.liveDestination() ?: continue
+                    val ids = entry.getJSONArray("ids")
+                    for (i in 0 until ids.length()) {
+                        val id = ids.getString(i)
+                        if (syncState(id) == null && uploadableWire(id) != null) trackRecordAttempt(target, id)
+                    }
+                }
+            }
+        }
+        writeSyncConnection(connection)
     }
 
     @Synchronized internal fun summaryModel(): JSONObject? =
@@ -74,22 +117,42 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     @Synchronized internal fun saveOwnSummary(s: ConversationSummary) {
         transaction {
             // A conversation that grew or shrank replaces the summary of its old shape.
-            for (id in s.recordIds) db.execSQL("DELETE FROM own_summaries WHERE instr(record_ids, ?)>0", arrayOf("\"$id\""))
-            db.execSQL("INSERT OR REPLACE INTO own_summaries VALUES(?,?,?,?,?,?,?,0)", arrayOf(s.id, JSONArray(s.recordIds).toString(),
+            for (id in s.recordIds) deleteOwnSummariesForRecord(id)
+            db.delete("summary_deliveries", "id=?", arrayOf(s.id))
+            db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points) VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(s.id, JSONArray(s.recordIds).toString(),
                 s.start, s.end, s.title, s.summary, JSONArray(s.points).toString()))
         }
         changes.value++
-        if (syncConnection()?.optBoolean("removed") == false) onSendableChange()
+        if (syncConnection().liveDestination() != null) onSendableChange()
     }
 
     /** Own summaries the Mac has not adopted yet, once every record in them has reached the Mac. */
-    @Synchronized internal fun unsentSummaries(): List<ConversationSummary> = summaryRows("own_summaries", "WHERE sent=0").filter { s ->
-        s.recordIds.all { id -> syncState(id) == "confirmed" }
-    }.take(50)
+    @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
+        if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
+        return summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
+            .asSequence().filter { s -> s.recordIds.isNotEmpty() && s.recordIds.all { id ->
+                deliveryState(destination, id) == "confirmed" && !hasForeignCorrection(id, destination.hub)
+            } }.take(50).toList()
+    }
 
-    @Synchronized internal fun markSummariesSent(saved: List<String>, stale: List<String>) = transaction {
-        saved.forEach { db.execSQL("UPDATE own_summaries SET sent=1 WHERE id=?", arrayOf(it)) }
-        stale.forEach { db.execSQL("UPDATE own_summaries SET sent=2 WHERE id=?", arrayOf(it)) }
+    // The phone's summarizer can use corrections pulled from its hub as input.
+    private fun hasForeignCorrection(id: String, hub: String): Boolean = db.rawQuery(
+        """WITH RECURSIVE tree(id) AS (
+             SELECT id FROM records WHERE corrects=?
+             UNION SELECT r.id FROM records r JOIN tree t ON r.corrects=t.id
+           ) SELECT 1 FROM tree t JOIN records r USING(id) JOIN sync_records s USING(id)
+             WHERE s.state='remote' AND r.sync_hub IS NOT ? LIMIT 1""",
+        arrayOf(id, hub),
+    ).use { it.moveToFirst() }
+
+    @Synchronized internal fun markSummariesSent(destination: SyncDestination, sent: List<ConversationSummary>, processed: Set<String>) {
+        if (!isActive(destination)) return
+        transaction {
+            for (summary in sent) {
+                if (summary.id !in processed || summaryRows("own_summaries", "WHERE id=?", arrayOf(summary.id)).singleOrNull() != summary) continue
+                db.execSQL("INSERT OR IGNORE INTO summary_deliveries VALUES(?,?)", arrayOf(destination.hub, summary.id))
+            }
+        }
     }
 
     /** What the list and detail show: the phone's own summary first, the Mac's for conversations the phone did not write. */
@@ -99,8 +162,8 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         return own + macSummaries().filter { m -> m.recordIds.none(covered::contains) }
     }
 
-    private fun summaryRows(table: String, where: String): List<ConversationSummary> =
-        db.rawQuery("SELECT id,record_ids,start,end,title,summary,points FROM $table $where ORDER BY start", emptyArray<String>()).use { c ->
+    private fun summaryRows(table: String, where: String, args: Array<String> = emptyArray()): List<ConversationSummary> =
+        db.rawQuery("SELECT id,record_ids,start,end,title,summary,points FROM $table $where ORDER BY start", args).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val ids = JSONArray(c.getString(1)); val points = JSONArray(c.getString(6))
@@ -111,7 +174,8 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         }
 
     /** Replaces every cached summary in [from]..[to] with what the Mac returned for that window. */
-    @Synchronized internal fun saveMacSummaries(from: Long, to: Long, list: JSONArray) {
+    @Synchronized internal fun saveMacSummaries(destination: SyncDestination, from: Long, to: Long, list: JSONArray) {
+        if (!isActive(destination)) return
         val rows = (0 until list.length()).map(list::getJSONObject)
         transaction {
             db.execSQL("DELETE FROM mac_summaries WHERE end>=? AND start<=?", arrayOf(from, to))
@@ -157,18 +221,27 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         app?.let { wire.put("context", JSONObject().put("app", it.text)) }
         ref?.let { wire.put("source_ref", it) }
         draft.corrects?.let { wire.put("corrects", it) }
+        val connection = syncConnection()
+        val replay = when (draft.source) {
+            Sources.AUDIO -> draft.method == "asr" && ref != null && body.text.isNotBlank()
+            Sources.CORRECTION -> db.rawQuery("SELECT sync_replay FROM records WHERE id=?", arrayOf(requireNotNull(draft.corrects)))
+                .use { it.moveToFirst() && it.getInt(0) == 1 }
+            else -> false
+        }
         val values = ContentValues().apply {
             put("id",id); put("source",draft.source); put("ref",ref); put("title",title.text); put("body",body.text)
             put("start",draft.start); put("end",draft.end); put("app",app?.text); put("sensitivity",sensitivity)
             put("corrects",draft.corrects); put("redactions",redactions); put("wire",wire.toString())
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
+            put("sync_replay", if (replay) 1 else 0)
+            if (!replay) put("sync_hub", connection?.optionalString("hub"))
         }
         val row = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
         if (row == -1L) return ref?.let {
             db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
         }
         changes.value++
-        if (draft.source in Sources.UPLOADABLE && syncConnection()?.optBoolean("removed") == false) onSendableChange()
+        if (draft.source in Sources.UPLOADABLE && connection.liveDestination() != null) onSendableChange()
         return id
     }
     @Synchronized fun list(query: String = "", source: String? = null, limit: Int = 500, from: Long? = null, until: Long? = null): List<HistoryRecord> {
@@ -201,15 +274,25 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */
-    @Synchronized fun uploadableWire(id: String): String? {
+    @Synchronized fun uploadableWire(id: String): String? = uploadableWire(id, null, false)
+
+    private fun uploadableWire(id: String, destination: SyncDestination?, replayLegacy: Boolean): String? {
         var current: String? = id
         val seen = mutableSetOf<String>()
         while (current != null) {
             if (!seen.add(current) || hasTombstone("id:" + current)) return null
+            val state = syncState(current)
+            if (state == "remote" || state == "local") return null
             val (source, parent, scope) = db.rawQuery(
-                "SELECT source,corrects,capture_scope FROM records WHERE id=?", arrayOf(current),
+                "SELECT source,corrects,capture_scope,sync_hub,sync_replay FROM records WHERE id=? AND json_extract(wire,'$.device')=?",
+                arrayOf(current, prefs.device),
             ).use { c ->
                 if (!c.moveToFirst()) return null
+                if (destination != null) {
+                    val boundHub = c.getString(3)
+                    if (boundHub != null && boundHub != destination.hub) return null
+                    if (state != null && !(replayLegacy && c.getInt(4) == 1)) return null
+                }
                 Triple(c.getString(0), c.getString(1), c.getInt(2))
             }
             if (source !in Sources.UPLOADABLE) return null
@@ -222,19 +305,24 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     }
 
     @Synchronized fun delete(id: String): Int {
-        val enqueue = syncConnection()?.optBoolean("removed") == false
-        val count = transaction { deleteTree(id, enqueue) }
+        val connection = syncConnection()
+        val destination = connection.liveDestination()
+        val legacyPairing = connection?.optBoolean("replayLegacy") == false
+        val count = transaction { deleteTree(id, destination, legacyPairing) }
         db.execSQL("VACUUM")
         changes.value++
-        if (enqueue && count != 0) onSendableChange()
+        if (destination != null && count != 0) onSendableChange()
         return count
     }
 
-    private fun deleteTree(id: String, enqueue: Boolean): Int {
+    private fun deleteTree(id: String, destination: SyncDestination?, legacyPairing: Boolean = false): Int {
         val ids = listOf(id) + corrections(id).map { it.id }
-        // Evaluate eligibility before deleting the parent of a correction.
-        if (enqueue) for (target in ids) {
-            if (uploadableWire(target) != null && syncState(target) !in setOf("rejected", "remote", "local")) {
+        // Only the current paired device can delete its uploads, including writes that are awaiting a reply.
+        if (destination != null) for (target in ids) {
+            val delivery = deliveryState(destination, target)
+            // The existing pairing can still ask the hub to delete its own IDs from before delivery tracking.
+            val mayExistOnLegacyPairing = legacyPairing && delivery == null && syncState(target) != "rejected" && uploadableWire(target) != null
+            if (delivery == "sending" || delivery == "confirmed" || mayExistOnLegacyPairing) {
                 db.execSQL("INSERT OR IGNORE INTO sync_deletes(id) VALUES(?)", arrayOf(target))
             }
         }
@@ -245,13 +333,20 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 if (c.moveToFirst() && !c.isNull(1)) tombstone(c.getString(0) + ":" + c.getString(1))
             }
             db.delete("sync_records", "id=?", arrayOf(target))
-            if (!enqueue) db.delete("sync_deletes", "id=?", arrayOf(target))
+            db.delete("record_deliveries", "id=?", arrayOf(target))
+            if (destination == null) db.delete("sync_deletes", "id=?", arrayOf(target))
             // A summary of a conversation that lost a record is wrong now; the phone rewrites it from what is left.
-            db.execSQL("DELETE FROM own_summaries WHERE instr(record_ids, ?)>0", arrayOf("\"$target\""))
+            deleteOwnSummariesForRecord(target)
             db.execSQL("DELETE FROM mac_summaries WHERE instr(record_ids, ?)>0", arrayOf("\"$target\""))
             count += db.delete("records", "id=?", arrayOf(target))
         }
         return count
+    }
+
+    private fun deleteOwnSummariesForRecord(id: String) {
+        val token = "\"$id\""
+        db.execSQL("DELETE FROM summary_deliveries WHERE id IN (SELECT id FROM own_summaries WHERE instr(record_ids,?)>0)", arrayOf(token))
+        db.execSQL("DELETE FROM own_summaries WHERE instr(record_ids,?)>0", arrayOf(token))
     }
 
     internal fun audioSourceRef(clipId: String): String = hash(prefs.device + ":" + Sources.AUDIO + ":audio:" + clipId)
@@ -290,55 +385,94 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
 
     internal fun macAudioPolicy(): JSONObject? = syncConnection()?.optJSONObject("audio")
 
+    @Synchronized internal fun pairSyncConnection(data: JSONObject) {
+        val before = syncConnection()
+        check(before.liveDestination() == null)
+        check(data.liveDestination() != null)
+        storeSyncConnection(before, data.put("replayLegacy", true))
+    }
+
     @Synchronized internal fun saveSyncConnection(data: JSONObject?) {
         val before = syncConnection()
+        if (data != null && before.liveDestination()?.let { it == data.pairedDestination() } != true) return
+        storeSyncConnection(before, data)
+    }
+
+    private fun storeSyncConnection(before: JSONObject?, data: JSONObject?) {
         transaction {
-            if (data == null || data.optString("device") != before?.optString("device")) {
+            val destination = data.liveDestination()
+            if (destination != before.liveDestination()) {
                 db.delete("sync_deletes", null, null)
-                // A new Mac has none of the phone's summaries yet.
-                db.execSQL("UPDATE own_summaries SET sent=0")
+                db.delete("mac_summaries", null, null)
+                destination?.let { bindUnassignedRecords(it.hub) }
             }
-            if (data == null) { db.delete("sync_connection", null, null); db.delete("mac_summaries", null, null) }
-            else db.execSQL("INSERT OR REPLACE INTO sync_connection VALUES(1,?)", arrayOf(data.toString()))
+            writeSyncConnection(data)
         }
         syncChanges.value++
         if (syncContentChanged(before, data)) changes.value++
     }
+
+    private fun writeSyncConnection(data: JSONObject?) {
+        if (data == null) db.delete("sync_connection", null, null)
+        else db.execSQL("INSERT OR REPLACE INTO sync_connection VALUES(1,?)", arrayOf(data.toString()))
+    }
+
+    private fun bindUnassignedRecords(hub: String) {
+        db.execSQL("""UPDATE records SET sync_hub=? WHERE sync_replay=0 AND sync_hub IS NULL
+            AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id AND s.state='remote')""", arrayOf(hub))
+    }
+
+    @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
 
     private fun syncState(id: String): String? =
         db.rawQuery("SELECT state FROM sync_records WHERE id=?", arrayOf(id)).use {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
-    private fun pendingIds(limit: Int, excluded: Set<String> = emptySet()): List<String> {
+    private fun pendingIds(destination: SyncDestination, replayLegacy: Boolean, limit: Int, excluded: Set<String> = emptySet()): List<String> {
         val sources = Sources.UPLOADABLE
         val placeholders = sources.joinToString(",") { "?" }
         return db.rawQuery(
-            """SELECT records.id FROM records LEFT JOIN sync_records USING(id)
-               WHERE sync_records.id IS NULL AND source IN ($placeholders)
-               AND records.id NOT IN (SELECT value FROM json_each(?))
-               ORDER BY records.rowid LIMIT ?""",
-            (sources.toList() + JSONArray(excluded).toString() + limit.toString()).toTypedArray(),
+            """SELECT r.id FROM records r LEFT JOIN sync_records s ON s.id=r.id
+               LEFT JOIN record_deliveries d ON d.id=r.id AND d.hub=?
+               WHERE (s.id IS NULL OR (?='1' AND r.sync_replay=1 AND s.state IN ('confirmed','rejected')))
+               AND (r.sync_hub IS NULL OR r.sync_hub=?) AND (d.id IS NULL OR d.state='sending')
+               AND r.source IN ($placeholders) AND r.id NOT IN (SELECT value FROM json_each(?))
+               ORDER BY r.rowid LIMIT ?""",
+            (listOf(destination.hub, if (replayLegacy) "1" else "0", destination.hub) + sources +
+                JSONArray(excluded).toString() + limit.toString()).toTypedArray(),
         ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
     }
 
     @Synchronized internal fun buildUploadBatch(
-        excluded: Set<String>, bodyBudget: Int, encode: (String) -> JSONObject,
+        destination: SyncDestination, excluded: Set<String>, bodyBudget: Int, encode: (String) -> JSONObject,
+    ): List<Pair<String, JSONObject>> {
+        val connection = syncConnection() ?: return emptyList()
+        if (connection.liveDestination() != destination) return emptyList()
+        val batch = prepareUploadBatch(destination, connection.optBoolean("replayLegacy"), excluded, bodyBudget, encode)
+        transaction { batch.forEach { trackRecordAttempt(destination, it.first) } }
+        return batch
+    }
+
+    private fun prepareUploadBatch(
+        destination: SyncDestination, replayLegacy: Boolean, excluded: Set<String>, bodyBudget: Int, encode: (String) -> JSONObject,
     ): List<Pair<String, JSONObject>> = buildList {
         var bytes = 0
+        val skipped = excluded.toMutableSet()
         while (size < 200) {
-            val candidates = pendingIds(200, excluded).filter { candidate -> none { it.first == candidate } }
+            val candidates = pendingIds(destination, replayLegacy, 200, skipped)
             if (candidates.isEmpty()) break
             for (id in candidates) {
-                val wire = uploadableWire(id)
+                skipped += id
+                val wire = uploadableWire(id, destination, replayLegacy)
                 if (wire == null) {
-                    setSyncState(id, "local")
+                    if (uploadableWire(id) == null) setSyncState(id, "local")
                     continue
                 }
                 val copy = encode(wire)
                 val length = copy.toString().toByteArray().size + 1
                 if (length > bodyBudget) {
-                    setSyncState(id, "rejected", RECORD_TOO_LARGE)
+                    setDeliveryState(destination, id, "rejected", RECORD_TOO_LARGE)
                     continue
                 }
                 if (bytes + length > bodyBudget) return@buildList
@@ -353,50 +487,84 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         db.execSQL("INSERT OR REPLACE INTO sync_records VALUES(?,?,?)", arrayOf(id, state, reason))
     }
 
-    @Synchronized internal fun applyReceipt(ids: List<String>, rejected: Map<Int, String>) {
+    private fun deliveryState(destination: SyncDestination, id: String): String? = db.rawQuery(
+        "SELECT state FROM record_deliveries WHERE hub=? AND device=? AND id=?", arrayOf(destination.hub, destination.device, id),
+    ).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    private fun trackRecordAttempt(destination: SyncDestination, id: String) {
+        db.execSQL(
+            """INSERT INTO record_deliveries VALUES(?,?,?,'sending',NULL)
+               ON CONFLICT(hub,id) DO UPDATE SET device=excluded.device
+               WHERE state='sending' AND device<>excluded.device""",
+            arrayOf(destination.hub, id, destination.device),
+        )
+    }
+
+    private fun setDeliveryState(destination: SyncDestination, id: String, state: String, reason: String? = null) {
+        db.execSQL("INSERT OR REPLACE INTO record_deliveries VALUES(?,?,?,?,?)", arrayOf(destination.hub, id, destination.device, state, reason))
+    }
+
+    @Synchronized internal fun applyReceipt(destination: SyncDestination, ids: List<String>, rejected: Map<Int, String>) {
+        if (!isActive(destination)) return
         transaction {
             ids.forEachIndexed { position, id ->
-                if (wire(id) != null) {
+                if (deliveryState(destination, id) == "sending") {
                     val reason = rejected[position]
-                    setSyncState(id, if (reason == null) "confirmed" else "rejected", reason)
+                    setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", reason)
                 }
             }
         }
         changes.value++
     }
 
-    @Synchronized internal fun pendingDeletes(excluded: Set<String> = emptySet()): List<String> =
-        db.rawQuery("SELECT id FROM sync_deletes WHERE id NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 100",
+    @Synchronized internal fun pendingDeletes(destination: SyncDestination, excluded: Set<String> = emptySet()): List<String> =
+        if (!isActive(destination)) emptyList() else db.rawQuery("SELECT id FROM sync_deletes WHERE id NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 100",
             arrayOf(JSONArray(excluded).toString())).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
 
-    @Synchronized internal fun confirmDeletes(ids: List<String>) = transaction {
-        ids.forEach { db.delete("sync_deletes", "id=?", arrayOf(it)) }
+    @Synchronized internal fun confirmDeletes(destination: SyncDestination, ids: List<String>) {
+        if (!isActive(destination)) return
+        transaction { ids.forEach { db.delete("sync_deletes", "id=?", arrayOf(it)) } }
     }
 
-    @Synchronized internal fun pendingCount(): Int = pendingIds(-1).count { uploadableWire(it) != null }
+    @Synchronized internal fun pendingCount(): Int {
+        val connection = syncConnection() ?: return 0
+        val destination = connection.liveDestination() ?: return 0
+        val replayLegacy = connection.optBoolean("replayLegacy")
+        return pendingIds(destination, replayLegacy, -1).count { uploadableWire(it, destination, replayLegacy) != null }
+    }
 
-    @Synchronized internal fun rejectedReasons(includeReasons: Boolean): Map<String, Int> = db.rawQuery(
-        if (includeReasons) "SELECT reason,count(*) FROM sync_records WHERE state='rejected' GROUP BY reason ORDER BY count(*) DESC"
-        else "SELECT '',count(*) FROM sync_records WHERE state='rejected'",
-        emptyArray<String>(),
-    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+    @Synchronized internal fun canRetryUpload(destination: SyncDestination, id: String): Boolean {
+        val connection = syncConnection() ?: return false
+        return connection.liveDestination() == destination && deliveryState(destination, id) == "sending" &&
+            uploadableWire(id, destination, connection.optBoolean("replayLegacy")) != null
+    }
 
-    @Synchronized internal fun applyChanges(page: List<RecordChange>) {
+    @Synchronized internal fun rejectedReasons(includeReasons: Boolean): Map<String, Int> {
+        val hub = syncConnection().liveDestination()?.hub ?: return emptyMap()
+        return db.rawQuery(
+            if (includeReasons) "SELECT reason,count(*) FROM record_deliveries WHERE hub=? AND state='rejected' GROUP BY reason ORDER BY count(*) DESC"
+            else "SELECT '',count(*) FROM record_deliveries WHERE hub=? AND state='rejected'",
+            arrayOf(hub),
+        ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+    }
+
+    @Synchronized internal fun applyChanges(destination: SyncDestination, page: List<RecordChange>) {
+        if (!isActive(destination)) return
         transaction {
             for (change in page) when (change) {
                 is RecordChange.Delete -> {
                     if (change.source != null && change.ref != null) tombstone(change.source + ":" + change.ref)
-                    deleteTree(change.id, enqueue = false)
+                    deleteTree(change.id, null)
                 }
-                is RecordChange.Correction -> insertRemoteCorrection(change.record)
+                is RecordChange.Correction -> insertRemoteCorrection(destination, change.record)
             }
         }
         if (page.isNotEmpty()) changes.value++
     }
 
-    private fun insertRemoteCorrection(record: JSONObject) {
+    private fun insertRemoteCorrection(destination: SyncDestination, record: JSONObject) {
         val id = record.getString("id")
         val parent = record.getString("corrects")
         if (wire(id) != null || hasTombstone("id:" + id) || hasTombstone("id:" + parent)) return
@@ -416,6 +584,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             put("corrects", parent)
             put("redactions", record.optInt("redactions"))
             put("wire", record.toString())
+            put("sync_hub", destination.hub)
         }
         db.insertOrThrow("records", null, values)
         setSyncState(id, "remote")
@@ -435,12 +604,25 @@ internal sealed interface RecordChange {
 
 internal const val RECORD_TOO_LARGE = "record_too_large"
 
+/** Delivery history belongs to the hub. Only its currently paired device may send or apply replies. */
+internal data class SyncDestination(val hub: String, val device: String)
+
+internal fun JSONObject?.liveDestination(): SyncDestination? {
+    if (this == null || optBoolean("removed")) return null
+    return pairedDestination()
+}
+
+private fun JSONObject.pairedDestination(): SyncDestination? {
+    return SyncDestination(optionalString("hub") ?: return null, optionalString("device") ?: return null)
+}
+
 /** A conversation summary of this phone's records, written by the phone itself or by the Mac. */
 internal data class ConversationSummary(val id: String, val recordIds: List<String>, val start: Long, val end: Long,
     val title: String, val summary: String, val points: List<String>)
 
 /** Whether a sync-connection save changes anything record pages show; see [Vault.syncChanges]. */
 internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolean =
-    (before == null) != (after == null) || before?.optString("device") != after?.optString("device") ||
+    (before == null) != (after == null) || before.liveDestination() != after.liveDestination() ||
+        before?.optString("device") != after?.optString("device") ||
         before?.optBoolean("removed") != after?.optBoolean("removed") ||
         before?.optJSONObject("audio")?.toString() != after?.optJSONObject("audio")?.toString()
