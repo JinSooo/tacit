@@ -17,6 +17,8 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
         cache.clear()
     }
 
+    fun discard() = cache.discard().also { if (!it.incomplete) confirmed = null }
+
     fun role(value: String?): Boolean {
         if (value == "view") return true
         clear()
