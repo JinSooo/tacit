@@ -262,7 +262,6 @@ private func locateBun() -> String? {
     await transport.waitUntilReadHeld()
     await transport.setOffline(true)
     let sidecars = ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: old.cache.databaseURL.path + $0) }
-    for file in sidecars { try Data(repeating: 1, count: 16_384).write(to: file) }
 
     let before = try await adaptive.reclaimableCacheBytes()
     let invalidated = LockedValue(false)
@@ -273,7 +272,8 @@ private func locateBun() -> String? {
     let next = try #require(adaptive.activeSync)
     #expect(invalidated.get())
     #expect(next !== old)
-    #expect(before >= 65_536 && removed == before && after == 0)
+    // A live SQLite connection may checkpoint between the estimate and the action.
+    #expect(before >= 65_536 && removed >= 65_536 && after == 0)
     #expect(old.rawCache.count == 0)
     #expect(try next.cache.cursor() == .zero)
     #expect(try next.cache.count() == 0)
@@ -282,7 +282,7 @@ private func locateBun() -> String? {
     }
     #expect(try String(contentsOf: language, encoding: .utf8) == "en")
     #expect(try String(contentsOf: outbox, encoding: .utf8) == "pending fixture")
-    print("Viewer cache allocated bytes: \(before) -> \(after), released \(removed); SQLite, journal, WAL, SHM and widget files removed")
+    print("Viewer cache allocated bytes: \(before) -> \(after), released \(removed); database and widget files removed")
 
     await transport.setOffline(false)
     _ = try await next.pullToLatest()
@@ -304,8 +304,12 @@ private func locateBun() -> String? {
     #expect(!FileManager.default.fileExists(atPath: cache.databaseURL.path))
     #expect(try String(contentsOf: sidecar, encoding: .utf8) == "fixture text")
     try FileManager.default.removeItem(at: sidecar)
-    try Data(repeating: 5, count: 32_768).write(to: sidecar)
-    #expect(try ProjectionCache.clearLocalCache(in: dir, widgetSnapshotURL: nil) > 0)
+    let sidecars = ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: cache.databaseURL.path + $0) }
+    for file in sidecars { try Data(repeating: 5, count: 32_768).write(to: file) }
+    let expected = try sidecars.compactMap { try ReclaimableFile.read($0)?.bytes }.reduce(0, +)
+    #expect(expected > 0)
+    #expect(try ProjectionCache.reclaimableBytes(in: dir, widgetSnapshotURL: nil) == expected)
+    #expect(try ProjectionCache.clearLocalCache(in: dir, widgetSnapshotURL: nil) == expected)
     #expect(try ProjectionCache.reclaimableBytes(in: dir, widgetSnapshotURL: nil) == 0)
     #expect(try String(contentsOf: protectedFile, encoding: .utf8) == "fixture text")
   }
@@ -314,9 +318,11 @@ private func locateBun() -> String? {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = try AudioStore(dataDirectory: dir, key: SymmetricKey(size: .bits256))
-    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let startText = "2026-12-01T08:00:00.500Z"
+    let start = try #require(AudioPolicy.date(startText))
     let end = start.addingTimeInterval(2)
     var legacy = AudioMetadata(start: start)
+    legacy.t_start = startText
     legacy.t_end = LocalTime.iso(end)
     legacy.segments = [.init(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)]
     try legacy.transition(to: .closed, at: end)
@@ -330,19 +336,26 @@ private func locateBun() -> String? {
     let cursors = LockedList<String>()
     let ref = legacy.id
     let recordID = ULID.make()
+    let lastPage = 32
     StubURLProtocol.handler = { request in
       let url = try #require(request.url)
       #expect(url.path == "/v1/records" && request.httpMethod == "GET")
       let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
       #expect(query.contains(URLQueryItem(name: "device", value: "mac-owned")))
       #expect(query.contains(URLQueryItem(name: "body", value: "1")))
+      for bound in ["from", "to"] {
+        let value = query.first(where: { $0.name == bound })?.value
+        #expect(AudioPolicy.date(value) == start)
+      }
       let cursor = query.first(where: { $0.name == "cursor" })?.value
-      cursors.append(cursor ?? "first")
+      let page = cursor.flatMap(Int.init) ?? 1
+      cursors.append(String(page))
       let row: [String: Any] = [
-        "id": recordID, "source_ref": ref, "source": "mac.audio", "device": cursor == nil ? "other-mac" : "mac-owned",
-        "t_start": LocalTime.iso(start), "t_end": LocalTime.iso(end), "body": hasText.get() ? "[08:00:00] 我：合成文字" : "",
+        "id": recordID, "source_ref": ref, "source": "mac.audio", "device": page == lastPage ? "mac-owned" : "other-mac",
+        "t_start": startText, "t_end": LocalTime.iso(end), "body": hasText.get() ? "[08:00:00] 我：合成文字" : "",
       ]
-      return (200, try JSONSerialization.data(withJSONObject: ["records": [row], "next_cursor": cursor == nil ? "second" as Any : NSNull()]))
+      let next: Any = page < lastPage ? String(page + 1) as Any : NSNull()
+      return (200, try JSONSerialization.data(withJSONObject: ["records": [row], "next_cursor": next]))
     }
     defer { StubURLProtocol.handler = nil }
     let config = URLSessionConfiguration.ephemeral
@@ -355,7 +368,7 @@ private func locateBun() -> String? {
     let checkedResult = try await owner.reclaimableAudio(checkingHistoryWith: api)
     let checked = try #require(checkedResult)
     #expect(checked.bytes > 0)
-    #expect(cursors.snapshot == ["first", "second"])
+    #expect(cursors.snapshot == (1...lastPage).map(String.init))
     hasText.set(false)
     #expect(try await owner.clearSavedAudio(checked, api: api) == 0)
     #expect(try store.readSegment("mic-0001.enc", meta: legacy).count == 16_384)
