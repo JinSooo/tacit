@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { api, type AudioSelection, type LocalSpace, type LocalSpaceKind } from "./api";
 import { SettingsFreeSpace } from "./SettingsFreeSpace";
-import { byText, click, installDom, removeDom, render, settle } from "./testing";
+import { byText, click, deferred, installDom, removeDom, render, settle } from "./testing";
 
 beforeAll(installDom);
 afterAll(removeDom);
@@ -75,6 +75,39 @@ test("replacement files need a fresh confirmation and its updated size", async (
     await click(audio);
     expect(view.container.querySelector("dialog")?.textContent).toContain("2 kB");
     expect(local).toHaveBeenLastCalledWith("originalAudio", true, { scope: "fixture-pairing", files: ["previous"] });
+  } finally {
+    await view.unmount();
+    api.localSpace = original;
+  }
+});
+
+test("a failed retry after partial cleanup waits for a fresh size before allowing confirmation", async () => {
+  const original = api.localSpace;
+  const fresh = deferred<LocalSpace>();
+  const audioSpace = mock(() => fresh.promise)
+    .mockResolvedValueOnce(space(1_000, 0, false, ["first", "remaining"]))
+    .mockResolvedValueOnce(space(400, 600, true, ["remaining"]))
+    .mockRejectedValueOnce("local_space_busy");
+  api.localSpace = kind => kind === "viewerCache" ? Promise.resolve(space(0)) : audioSpace();
+  const view = await render(<SettingsFreeSpace lang="en" onViewerCacheCleared={() => {}} />);
+  try {
+    const audio = byText(view.container, "button", "Delete originals…") as HTMLButtonElement;
+    const submit = async () => {
+      await click(audio);
+      await click(byText(view.container.querySelector("dialog")!, "button", "Delete originals"));
+    };
+    await submit();
+    expect(view.container.textContent).toContain("400 byte");
+    await submit();
+    expect(view.container.querySelector("[role=alert]")?.textContent).toContain("being processed");
+    expect(view.container.textContent).not.toContain("1 kB");
+    expect(view.container.textContent).toContain("Calculating…");
+    expect(audio.disabled).toBe(true);
+    fresh.resolve(space(250, 0, false, ["remaining"]));
+    await settle();
+    expect(audio.disabled).toBe(false);
+    await click(audio);
+    expect(view.container.querySelector("dialog")?.textContent).toContain("250 byte");
   } finally {
     await view.unmount();
     api.localSpace = original;

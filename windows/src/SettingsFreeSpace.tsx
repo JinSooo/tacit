@@ -28,7 +28,7 @@ function SpaceRow({ lang, kind, onCleared }: { lang: Lang; kind: LocalSpaceKind;
   const [confirm, setConfirm] = useState<LocalSpace>();
   const [failure, setFailure] = useState<string>();
   const [result, setResult] = useState<LocalSpace>();
-  const { data, error: readError } = useResource(kind, loadSpace[kind], 0, true, revision);
+  const { data, error: readError } = useResource(`${kind}:${revision}`, loadSpace[kind]);
   const preview = result ?? data;
   const bytes = preview?.bytes;
   const size = (value: number) => formatBytes(value, lang);
