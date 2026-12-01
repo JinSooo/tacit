@@ -15,6 +15,10 @@ final class WeChatCollector {
   private let ocr: OCRReader
   private let send: ([Record]) -> Void
   private let queue = DispatchQueue(label: "tacit.wechat", qos: .utility)
+  private let activityLock = NSLock()
+  private var active = false
+  private var generation = 0
+  private var captureTask: Task<Void, Never>?
   // 以下只在 queue 上读写。
   private var seen: [String] = []
   private var seenSet: Set<String> = []
@@ -32,26 +36,48 @@ final class WeChatCollector {
     self.device = device; self.ocr = ocr; self.send = send
   }
 
+  func setActive(_ value: Bool) {
+    activityLock.withLock {
+      guard active != value else { return }
+      active = value
+      generation += 1
+      if !active {
+        captureTask?.cancel()
+        captureTask = nil
+      }
+    }
+  }
+
   /// 在主线程调用（采集节拍里，微信在前台时）。
   func poll(pid: pid_t, frame: CGRect?) {
+    let generation = activityLock.withLock { self.generation }
     queue.async { [self] in
-      guard !running, Date().timeIntervalSince(lastRun) >= Self.interval, ocr.granted else { return }
+      activityLock.lock()
+      defer { activityLock.unlock() }
+      guard active, self.generation == generation, !running,
+            Date().timeIntervalSince(lastRun) >= Self.interval, ocr.granted else { return }
       running = true; lastRun = Date()
-      ocr.recognizeLines(pid: pid, frame: frame, windowRank: WeChatLayout.windowRank) { [self] lines, size, _, image in
+      captureTask = ocr.recognizeLines(pid: pid, frame: frame, windowRank: WeChatLayout.windowRank) { [self] lines, size, _, image in
         queue.async { [self] in
           defer { running = false }
+          guard activityLock.withLock({ active && self.generation == generation }) else { return }
           let now = Date()
           let complete = image.map { WeChatShortBubbleOCR.supplement(lines, image: $0, size: size) } ?? lines
-          guard size.width > 0, let view = WeChatLayout.parse(complete, width: size.width, height: size.height, image: image) else {
-            // 不是聊天界面、没有新消息时不写状态（不写 0 条，也不把旧结果配上这次的时间）。
-            DispatchQueue.main.async { self.last = now; self.lastSummary = "" }
-            return
-          }
-          let fresh = records(view, now: now)
+          let view = size.width > 0 ? WeChatLayout.parse(complete, width: size.width, height: size.height, image: image) : nil
+          // 停用或暂停后丢弃仍在识字的帧，重开也不会把上一轮补发。
+          activityLock.lock()
+          defer { activityLock.unlock() }
+          guard active, self.generation == generation else { return }
+          captureTask = nil
+          let fresh = view.map { records($0, now: now) } ?? []
           if !fresh.isEmpty { send(fresh) }
           DispatchQueue.main.async {
-            self.last = now
-            self.lastSummary = fresh.isEmpty ? "" : "“\(view.chat)”新增 \(fresh.count) 条"
+            self.activityLock.withLock {
+              guard self.active, self.generation == generation else { return }
+              self.last = now
+              if let view, !fresh.isEmpty { self.lastSummary = "“\(view.chat)”新增 \(fresh.count) 条" }
+              else { self.lastSummary = "" }
+            }
           }
         }
       }

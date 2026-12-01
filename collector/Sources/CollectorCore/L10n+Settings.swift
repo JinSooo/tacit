@@ -251,15 +251,23 @@ public extension L10n {
 
     // MARK: - Source extensions
 
+    public static var addSource: String { L10n.text(zh: "添加数据源", en: "Add Source") }
+    public static var addLocalPlugin: String { L10n.text(zh: "从本地目录安装插件…", en: "Install Plugin from a Folder…") }
     public static var installSource: String { L10n.text(zh: "安装数据源", en: "Install source") }
     public static var updateSource: String { L10n.text(zh: "更新数据源", en: "Update source") }
     public static var pluginPermissionNote: String { L10n.text(zh: "安装后默认停用。插件只能读取下列获准范围，不能联网、修改文件或启动其他程序；记录入库前仍会过滤黑名单与密钥。", en: "Plugins start disabled and can only read approved data. Tacit still filters blocked content and secrets before saving.") }
     public static var chooseAgain: String { L10n.text(zh: "重新选择", en: "Choose again") }
     public static var confirmPluginUpdate: String { L10n.text(zh: "确认更新并停用", en: "Confirm update and disable") }
     public static var confirmPluginInstall: String { L10n.text(zh: "确认权限并安装", en: "Confirm permissions and install") }
-    public static var pluginManifestNote: String { L10n.text(zh: "选择带有 plugin.json 清单的目录，或填写 Git 仓库地址。这里只读取清单，不会运行插件。", en: "Choose a folder containing plugin.json or enter a Git repository URL to preview its manifest.") }
-    public static var pluginLocation: String { L10n.text(zh: "本地目录或 https://、ssh:// Git 地址", en: "Local folder or Git URL using HTTPS or SSH") }
+    public static var pluginManifestNote: String { L10n.text(zh: "选择包含 plugin.json 的本地目录，先预览权限和配置。", en: "Choose a local folder containing plugin.json to preview its permissions and settings.") }
     public static var chooseLocalFolder: String { L10n.text(zh: "选择本地目录…", en: "Choose local folder…") }
+    public static func choosePluginReadPath(directory: Bool, label: String? = nil) -> String {
+      if let label {
+        return directory ? L10n.text(zh: "为\(label)选择文件夹", en: "Choose a folder for \(label)")
+                         : L10n.text(zh: "为\(label)选择文件", en: "Choose a file for \(label)")
+      }
+      return directory ? L10n.text(zh: "选择文件夹…", en: "Choose Folder…") : L10n.text(zh: "选择文件…", en: "Choose File…")
+    }
     public static var previewPermissions: String { L10n.text(zh: "预览权限与配置", en: "Preview permissions and configuration") }
     public static var processing: String { L10n.text(zh: "正在处理…", en: "Processing…") }
     public static var pluginPurpose: String { L10n.text(zh: "插件用途说明", en: "Plugin purpose") }
@@ -283,6 +291,7 @@ public extension L10n {
     public static var uninstallKeepRecords: String { L10n.text(zh: "卸载，保留记录", en: "Uninstall and keep records") }
     public static var uninstallDeleteRecords: String { L10n.text(zh: "卸载并删除它的全部记录", en: "Uninstall and delete all its records") }
     public static var pluginDeleteNote: String { L10n.text(zh: "插件会先停用。删除记录不能恢复，相关事项与总结会按剩余记录重新整理。", en: "The plugin is disabled first. Deleting its records is permanent, and affected summaries are rebuilt from the remaining records.") }
+    public static var pluginDeletionNeedsLocalBackend: String { L10n.text(zh: "远端模式下可以卸载这个插件，已保存的记录会保留。", en: "You can uninstall this plugin in remote mode and keep its saved records.") }
     public static var pluginInstalled: String { L10n.text(zh: "已安装，确认配置后可开启。", en: "Installed. Confirm the configuration before enabling it.") }
     public static var pluginSaved: String { L10n.text(zh: "已保存，下次运行时生效。", en: "Saved. Changes apply on the next run.") }
     public static var pluginDeleted: String { L10n.text(zh: "已卸载并删除相关记录。", en: "Uninstalled and deleted its records.") }

@@ -77,7 +77,7 @@ public enum ReviewActivity {
     let enabled = Set(sources.lazy.filter(\.enabled).map(\.id))
     return records.filter { record in
       if let id = AgentTools.session(source: record.source) == nil ? collectorID[record.source] : "agent-sessions" {
-        return DataSourceCatalog.isVisible(id) && enabled.contains(id)
+        return enabled.contains(id)
       }
       // 已安装的插件与旧记录用 plugin.ext_... 命名，开关用 ext-...。
       if record.source.hasPrefix("plugin.ext_") {
