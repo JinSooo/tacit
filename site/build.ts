@@ -99,6 +99,13 @@ export function readAppcast(baseRepoRoot: string, versions: ReleaseVersions): Ap
 }
 
 export function renderAppcast(entry: AppcastEntry, versions: ReleaseVersions): string {
+  // Mac 0.8.0 changed bundle ID and signing identity. Older copies need the DMG.
+  const manualUpgrade = Bun.semver.order(entry.version, "0.8.0") >= 0
+    ? `\n      <link>${escapeHtml(versions.mac.url)}</link>
+      <sparkle:informationalUpdate>
+        <sparkle:belowVersion>0.8.0</sparkle:belowVersion>
+      </sparkle:informationalUpdate>`
+    : "";
   // Tacit 的 CFBundleVersion 是提交号，应用里用自己的比较器按这里的 sparkle:version（短版本号）比新旧。
   return `<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -108,7 +115,7 @@ export function renderAppcast(entry: AppcastEntry, versions: ReleaseVersions): s
       <title>Tacit ${escapeHtml(entry.version)}</title>
       <sparkle:version>${escapeHtml(entry.version)}</sparkle:version>
       <sparkle:shortVersionString>${escapeHtml(entry.version)}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>${manualUpgrade}
       <enclosure url="${escapeHtml(versions.mac.download)}" length="${entry.length}" type="application/octet-stream" sparkle:edSignature="${escapeHtml(entry.edSignature)}"/>
     </item>
   </channel>

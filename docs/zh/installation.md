@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 52e06c59cb2228cea347debcff991b221ea1492c -->
+<!-- source: docs/installation.md @ 15e5390ec0d59171019efee185921d50d0d8d710 -->
 
 [English](../installation.md) | 简体中文
 
@@ -105,6 +105,8 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
    推送 `mac-v<版本号>` tag 会触发 `.github/workflows/hub-image.yml`，把同一份后台代码的服务端镜像推到 `ghcr.io/jinsooo/tacit-hub:<版本号>` 和 `:latest`；在 Actions 里确认它跑通。
 4. 安装包上传到 Release 后运行 `bun scripts/publish-mac-update.ts`：它确认安装包已经能下载，再把 `site/src/latest.json` 的 `mac` 条目和 `site/src/appcast.json` 改成新版本。提交后构建并部署官网（步骤见[官网说明](../../site/README.zh-CN.md)）。
    已安装的 Tacit 每天读一次 `https://tacit.jinso.top/latest.json`，比自己新就在时间线顶部提示“可以更新了”；设置“通用”的版本行也能手动检查。请求不带 Cookie 和本机信息，失败时不提示。点“更新”交给 [Sparkle](https://sparkle-project.org)：它读 `appcast.xml`，下载安装包，用应用里的公钥核对签名，替换应用并重新打开。0.7.4 及更早的版本没有 Sparkle，仍然打开下载。
+
+从 0.7.10 或更早版本首次升级到 0.8.0 或以上版本时，请下载 DMG，退出 Tacit，再替换「应用程序」里的旧版。重新打开后，按提示重新授予用到的采集权限。之后可以继续在应用内更新。
 
 ### Windows 发版步骤
 
