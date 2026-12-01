@@ -17,3 +17,22 @@ test("the selected older project stays in view and exposes its pending confirmat
     await ui.unmount();
   }
 });
+
+test("the settings toolbar leaves space above and below its full-size sidebar button", async () => {
+  const styles = document.createElement("style");
+  styles.textContent = await Bun.file(new URL("./styles.css", import.meta.url)).text();
+  document.head.append(styles);
+  const ui = await render(<div className="shell"><Sidebar route={{ page: "settings" }} projects={[]}
+    lang="zh" collapsed={false} go={() => {}} toggle={() => {}} remove={() => {}} pause={() => {}} /></div>);
+  try {
+    const toolbar = ui.container.querySelector(".window-toolbar")!;
+    const button = getComputedStyle(toolbar.querySelector("button")!);
+    const toolbarHeight = parseFloat(getComputedStyle(toolbar.parentElement!).gridTemplateRows);
+    expect(toolbar.querySelector("h1")?.textContent).toBe("设置");
+    expect(parseFloat(button.blockSize)).toBeGreaterThanOrEqual(32);
+    expect(toolbarHeight - parseFloat(button.blockSize)).toBeGreaterThanOrEqual(12);
+  } finally {
+    styles.remove();
+    await ui.unmount();
+  }
+});
