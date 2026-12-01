@@ -1,7 +1,7 @@
 //! Window bridge between the React UI and either the local Hub (loopback HTTP + admin token)
 //! or a paired remote Hub (encrypted Device Protocol v1 + encrypted ProjectionCache).
 
-use crate::audio::SavedTranscript;
+use crate::audio::{PendingSamples, SavedTranscript};
 use crate::config::{read_device_id, read_token};
 use crate::device::pairing::ParsedInvitation;
 use crate::device::projection::ProjectionCache;
@@ -148,6 +148,23 @@ async fn local_request(
         Value::String(String::from_utf8_lossy(&bytes).into_owned())
     };
     Ok(HubResponse { status, body })
+}
+
+pub(crate) async fn pending_audio_samples(state: &AppState) -> Option<PendingSamples> {
+    let (device, reply) = if state.remote.is_remote().await {
+        let session = state.remote.session().await?;
+        if session.channel().await == SessionChannel::Offline { return None; }
+        let reply = session.send("audio.sync", json!({}), Duration::from_secs(8)).await.ok()?;
+        (session.device_id().await, (reply.status == 200).then_some(reply.body)?)
+    } else {
+        let device = read_device_id(&state.paths.data_dir)?;
+        let query = BTreeMap::from([("device".into(), device.clone())]);
+        let reply = local_request(state, Method::GET, "/v1/audio/sync", Some(query), None).await.ok()?;
+        (device, (reply.status == 200).then_some(reply.body)?)
+    };
+    let ids = reply["sample_requests"].as_array()?.iter()
+        .map(|r| r["conversation_ref"].as_str().map(str::to_owned)).collect::<Option<_>>()?;
+    Some(PendingSamples { device, ids })
 }
 
 /// Verify older windows.audio records through the existing read paths. Bypass the
@@ -770,6 +787,7 @@ async fn fetch_remote_record(
     id: &str,
     include_private: bool,
 ) -> Result<HubResponse, String> {
+    let generation = proj.generation().await;
     let mut assembled: Option<Value> = None;
     let mut cursor: Option<String> = None;
     // A valid 200,000-code-point body may take more than 20 pages when JSON escaping expands it.
@@ -825,7 +843,9 @@ async fn fetch_remote_record(
     }
     match assembled {
         Some(record) => {
-            proj.remember_record(id.to_string(), record.clone()).await;
+            if !proj.remember_record(generation, id.to_string(), &record).await {
+                return Err("background_unavailable".into());
+            }
             Ok(HubResponse {
                 status: 200,
                 body: record,

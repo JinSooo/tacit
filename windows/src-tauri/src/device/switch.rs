@@ -163,6 +163,12 @@ pub struct RemoteCoordinator {
     switch_lock: Mutex<()>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AudioCleanupRoute {
+    pub scope: String,
+    pub device: Option<String>,
+}
+
 impl RemoteCoordinator {
     pub fn new(paths: AppPaths) -> Self {
         let (binding, binding_error) = match read_hub_binding(&paths.data_dir) {
@@ -235,18 +241,33 @@ impl RemoteCoordinator {
         result.map_err(|_| unavailable.into())
     }
 
-    pub(crate) async fn local_audio_devices(&self) -> Vec<String> {
-        let _lock = self.switch_lock.lock().await;
+    pub(crate) async fn audio_cleanup_route(&self) -> Result<(tokio::sync::MutexGuard<'_, ()>, AudioCleanupRoute), String> {
+        let lock = self.switch_lock.lock().await;
+        let unavailable = "local_space_unavailable";
         let directory = &self.paths.data_dir;
-        let mut devices: Vec<_> = list_retained_remotes(directory, None)
-            .into_iter()
-            .map(|link| link.device_id)
-            .collect();
-        // A local receipt still counts after pairing while that hub's history is retained.
-        if directory.join("history.db").is_file() {
-            devices.extend(read_device_id(directory));
+        let binding = read_hub_binding(directory).map_err(|_| unavailable)?;
+        if self.binding_error.read().await.is_some() || binding != *self.binding.read().await {
+            return Err(unavailable.into());
         }
-        devices
+        let (hub, device) = match (&binding.phase, binding.active_remote()) {
+            (BindingPhase::Committed, Some(remote)) => {
+                let link = read_remote_link(directory, &remote.hub_id).map_err(|_| unavailable)?;
+                if link.frozen || link.hub_pk != remote.hub_pk { return Err(unavailable.into()); }
+                if let Some(session) = self.session().await {
+                    if session.is_frozen().await || session.device_id().await != link.device_id {
+                        return Err(unavailable.into());
+                    }
+                }
+                (remote.hub_id.as_str(), Some(link.device_id))
+            }
+            (BindingPhase::Local, None) => {
+                let device = directory.join("history.db").is_file().then(|| read_device_id(directory)).flatten();
+                ("local", device)
+            }
+            _ => return Err(unavailable.into()),
+        };
+        let scope = format!("{}/{}/{}", binding.generation, hub, device.as_deref().unwrap_or_default());
+        Ok((lock, AudioCleanupRoute { scope, device }))
     }
 
     pub async fn set_foreground(&self, visible: bool) {

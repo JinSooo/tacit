@@ -111,7 +111,10 @@ impl ProjectionCache {
         let (remaining, freed) = file_space(&self.cache_path, reclaim)?;
         if reclaim {
             state.reset();
+            self.records_lru.lock().await.clear();
             self.synced_once.store(false, Ordering::Relaxed);
+            drop(state);
+            self.wake_sync();
         }
         Ok((remaining, freed))
     }
@@ -120,11 +123,17 @@ impl ProjectionCache {
         file_space(&remote_dir(data_dir, hub_id).join(CACHE_FILE), reclaim)
     }
 
-    /// Put an on-demand record into the memory-only LRU (never persisted to disk).
-    pub async fn remember_record(&self, id: String, value: Value) {
+    pub async fn generation(&self) -> u64 {
+        self.state.read().await.generation
+    }
+
+    /// Reject responses started before a cache clear or route change, including private reads.
+    pub async fn remember_record(&self, generation: u64, id: String, value: &Value) -> bool {
+        let state = self.state.read().await;
+        if state.retired || state.generation != generation { return false; }
         // Never cache private records across reads.
         if value.get("sensitivity").and_then(Value::as_str) == Some("private") {
-            return;
+            return true;
         }
         let mut lru = self.records_lru.lock().await;
         if lru.len() >= RECORD_LRU_LIMIT {
@@ -143,10 +152,11 @@ impl ProjectionCache {
         lru.insert(
             id,
             MemoryRecord {
-                value,
+                value: value.clone(),
                 stored_at: Instant::now(),
             },
         );
+        true
     }
 
     pub async fn get_cached_record(&self, id: &str) -> Option<Value> {
@@ -601,7 +611,7 @@ mod tests {
         assert_eq!(reloaded.get_project("p1").await.unwrap()["name"], "示例项目");
 
         // Invalidate removes immediately.
-        reloaded.remember_record("rec1".into(), json!({ "id": "rec1", "body": "hello" })).await;
+        reloaded.remember_record(reloaded.generation().await, "rec1".into(), &json!({ "id": "rec1", "body": "hello" })).await;
         assert!(reloaded.get_cached_record("rec1").await.is_some());
         reloaded
             .handle_push(ProjectionPush::Invalidate(json!({
@@ -631,14 +641,18 @@ mod tests {
                 else { reply(json!({ "ok": true })) }
             }
         }).await.unwrap();
+        let previous = cache.generation().await;
+        let record = json!({ "id": "rec1", "body": "synthetic transcript" });
+        assert!(cache.remember_record(previous, "rec1".into(), &record).await);
         let (before, _) = cache.file_space(false).await.unwrap();
+        assert_eq!(cache.get_cached_record("rec1").await.as_ref(), Some(&record));
         assert!(before > 0);
         assert!(cache.get_day(&day).await.is_some());
-        let bytes = fs::read(&cache.cache_path).unwrap();
-        assert!(serde_json::from_slice::<CacheSnapshot>(&bytes).is_err());
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
+            let bytes = fs::read(&cache.cache_path).unwrap();
+            assert!(serde_json::from_slice::<CacheSnapshot>(&bytes).is_err());
             let held = fs::OpenOptions::new().read(true).share_mode(1).open(&cache.cache_path).unwrap();
             assert!(cache.file_space(true).await.is_err());
             assert_eq!(cache.file_space(false).await.unwrap(), (before, 0));
@@ -669,6 +683,10 @@ mod tests {
         let clear = async {
             pull_started.notified().await;
             assert_eq!(cache.file_space(true).await.unwrap(), (0, before));
+            assert!(cache.get_cached_record("rec1").await.is_none());
+            assert!(!cache.remember_record(previous, "rec1".into(), &record).await);
+            assert!(cache.get_cached_record("rec1").await.is_none());
+            tokio::time::timeout(Duration::from_secs(1), cache.wake.notified()).await.expect("clearing wakes the sync loop");
             pull_released.notify_one();
         };
         let (synced, ()) = tokio::join!(sync, clear);

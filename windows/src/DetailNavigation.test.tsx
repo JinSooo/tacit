@@ -30,6 +30,33 @@ async function registerNavigationTests() {
     return view;
   }
 
+  test("clearing the viewer cache immediately removes sidebar projects while the next read is pending", async () => {
+    const loadProjects = api.projects;
+    let cleared = false;
+    let finishRead!: (projects: Awaited<ReturnType<typeof loadProjects>>) => void;
+    const rebuilding = new Promise<Awaited<ReturnType<typeof loadProjects>>>(resolve => { finishRead = resolve; });
+    const projects = spyOn(api, "projects").mockImplementation(() => cleared ? rebuilding : loadProjects());
+    const space = spyOn(api, "localSpace").mockImplementation(async (kind, reclaim) => {
+      if (kind === "viewerCache" && reclaim) cleared = true;
+      return { bytes: kind === "viewerCache" && !cleared ? 512 : 0, freedBytes: reclaim ? 512 : 0, incomplete: false };
+    });
+    const view = await mount();
+    try {
+      expect(view.container.querySelector(".project-nav")?.textContent).toContain("Seed Library");
+      await click(view.container.querySelector('button[aria-label="Settings"]'));
+      await click(byText(view.container, "button", "Maintenance"));
+      await click(byText(view.container, "button", "Clear cache"));
+      expect(cleared).toBe(true);
+      expect(projects.mock.calls.length).toBeGreaterThan(1);
+      expect(view.container.querySelector(".project-nav")).toBeNull();
+    } finally {
+      finishRead([]);
+      await view.unmount();
+      space.mockRestore();
+      projects.mockRestore();
+    }
+  });
+
   async function enterText(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
     // happy-dom does not deliver the native input event to React's change plugin.
     const key = Object.keys(input).find(name => name.startsWith("__reactProps"))!;

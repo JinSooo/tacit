@@ -13,8 +13,8 @@ import type { OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }: {
-  lang: Lang; snapshot?: StatusSnapshot; update: (value: StatusSnapshot) => void; openAuditTarget: OpenAuditTarget;
+export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget, onViewerCacheCleared }: {
+  lang: Lang; snapshot?: StatusSnapshot; update: (value: StatusSnapshot) => void; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
 }) {
   const t = settingsWords(lang);
   const { l } = t;
@@ -118,7 +118,7 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget }:
         <input type="date" aria-label={l("结束日期", "End date")} value={to} min={from} max={today} onChange={event => setTo(event.target.value)} />
       </Row>
     </Section>
-    <SettingsFreeSpace lang={lang} />
+    <SettingsFreeSpace key={snapshot?.remote?.generation ?? 0} lang={lang} onViewerCacheCleared={onViewerCacheCleared} />
     <Section title={l("数据与备份", "Data and backups")} footer={l(
       "请把密钥存进密码管理器，和数据备份分开保存。",
       "Save the key in a password manager, separate from your data backup.",

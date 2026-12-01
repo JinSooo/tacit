@@ -11,40 +11,43 @@ const loadSpace = {
   originalAudio: () => api.localSpace("originalAudio"),
 };
 
-export function SettingsFreeSpace({ lang }: { lang: Lang }) {
+export function SettingsFreeSpace({ lang, onViewerCacheCleared }: { lang: Lang; onViewerCacheCleared: () => void }) {
   const { l } = settingsWords(lang);
   return <Section title={l("清理空间", "Free up space")}>
-    <SpaceRow lang={lang} kind="viewerCache" />
+    <SpaceRow lang={lang} kind="viewerCache" onCleared={onViewerCacheCleared} />
     <SpaceRow lang={lang} kind="originalAudio" />
   </Section>;
 }
 
-function SpaceRow({ lang, kind }: { lang: Lang; kind: LocalSpaceKind }) {
+function SpaceRow({ lang, kind, onCleared }: { lang: Lang; kind: LocalSpaceKind; onCleared?: () => void }) {
   const t = settingsWords(lang);
   const { l } = t;
   const audio = kind === "originalAudio";
   const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<LocalSpace>();
   const [failure, setFailure] = useState<string>();
   const [result, setResult] = useState<LocalSpace>();
   const { data, error: readError } = useResource(kind, loadSpace[kind], 0, true, revision);
-  const bytes = result?.bytes ?? data?.bytes;
+  const preview = result ?? data;
+  const bytes = preview?.bytes;
   const size = (value: number) => formatBytes(value, lang);
   const title = audio ? l("本机录音原音", "Original audio on this PC") : l("时间线和项目缓存", "Timeline and project cache");
   const clearCache = l("清除缓存", "Clear cache");
   const deleteAudio = l("删除原音", "Delete originals");
 
-  async function run() {
-    setConfirm(false);
+  async function run(confirmed?: LocalSpace) {
+    setConfirm(undefined);
     setBusy(true);
     setFailure(undefined);
     setResult(undefined);
     try {
-      setResult(await api.localSpace(kind, true));
+      setResult(confirmed ? await api.localSpace(kind, true, confirmed.selection) : await api.localSpace(kind, true));
+      onCleared?.();
     } catch (error) {
       setFailure(error === "local_space_busy"
         ? l("录音正在处理，请稍后再试。", "Recording files are being processed. Try again shortly.")
+        : error === "local_space_changed" ? l("可清理的录音已变化，请重新核对。", "The available recordings have changed. Check the new size.")
         : l("清理未完成，请重试。", "Cleanup did not finish. Try again."));
       refresh(value => value + 1);
     } finally {
@@ -52,7 +55,10 @@ function SpaceRow({ lang, kind }: { lang: Lang; kind: LocalSpaceKind }) {
     }
   }
 
-  const freed = result && l(`已释放 ${size(result.freedBytes)}。`, `Freed ${size(result.freedBytes)}.`);
+  const freed = result && (audio && !result.freedBytes && !result.incomplete
+    ? result.bytes ? l("可清理的录音已变化，请重新核对大小。", "The available recordings have changed. Check the new size.")
+      : l("重新核对后，没有可以删除的录音。", "No recordings are currently eligible for removal.")
+    : l(`已释放 ${size(result.freedBytes)}。`, `Freed ${size(result.freedBytes)}.`));
   return <>
     <Row title={title} detail={<>
       {audio
@@ -69,13 +75,13 @@ function SpaceRow({ lang, kind }: { lang: Lang; kind: LocalSpaceKind }) {
       {readError
         ? <button type="button" className="text-button" onClick={() => refresh(value => value + 1)}>{l("重试", "Retry")}</button>
         : <button type="button" className={`text-button${audio ? " attention" : ""}`} disabled={busy || !bytes}
-          onClick={() => audio ? setConfirm(true) : void run()}>{audio ? `${deleteAudio}…` : clearCache}</button>}
+          onClick={() => audio ? setConfirm(preview) : void run()}>{audio ? `${deleteAudio}…` : clearCache}</button>}
     </Row>
-    {confirm && <ConfirmDialog title={l("删除这台电脑上的录音原音？", "Delete original audio from this PC?")} close={() => setConfirm(false)}>
-      <p>{l("删除后无法恢复原音。已保存的转写文字会保留。", "The original audio will be permanently deleted. Saved transcripts will remain.")}</p>
+    {confirm && <ConfirmDialog title={l("删除这台电脑上的录音原音？", "Delete original audio from this PC?")} close={() => setConfirm(undefined)}>
+      <p>{l(`将永久删除 ${size(confirm.bytes)} 的本机原音。已保存的转写文字会保留。`, `This will permanently delete ${size(confirm.bytes)} of local audio. Saved transcripts will remain.`)}</p>
       <div className="dialog-actions">
-        <button type="button" autoFocus className="text-button neutral" onClick={() => setConfirm(false)}>{l("取消", "Cancel")}</button>
-        <button type="button" className="text-button attention" onClick={() => void run()}>{deleteAudio}</button>
+        <button type="button" autoFocus className="text-button neutral" onClick={() => setConfirm(undefined)}>{l("取消", "Cancel")}</button>
+        <button type="button" className="text-button attention" onClick={() => void run(confirm)}>{deleteAudio}</button>
       </div>
     </ConfirmDialog>}
   </>;
