@@ -18,11 +18,14 @@ mock.module("./api", () => ({
 }));
 const { Sources } = await import("./SettingsSources");
 
-type Overrides = { screen?: boolean; ocr?: boolean; language?: StatusSnapshot["screen"]["ocrLanguage"]; paused?: boolean };
+type Overrides = { screen?: boolean; ocr?: boolean; language?: StatusSnapshot["screen"]["ocrLanguage"]; paused?: boolean; wechat?: boolean; wechatAdded?: boolean };
 let overrides: Overrides = {};
 const snapshot = (): StatusSnapshot => ({
   lang: "en", paused: overrides.paused ?? false, hub: { state: "running" },
-  settings: { agentSessions: true, browser: true, screen: overrides.screen ?? true, ocr: overrides.ocr ?? true, audio: true, wechat: false },
+  settings: {
+    agentSessions: true, browser: true, screen: overrides.screen ?? true, ocr: overrides.ocr ?? true, audio: true,
+    wechat: overrides.wechat ?? false, wechatAdded: overrides.wechatAdded ?? false,
+  },
   wechat: { added: 0 },
   agentSessions: { running: false }, browser: { running: false },
   screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: overrides.language ?? "chinese" },
@@ -101,30 +104,46 @@ test("Screen text with another recognizer reports missing Chinese and opens lang
 });
 
 
-test("WeChat conversations is off by default and displays the mock read status after enabling", async () => {
+test("WeChat is added and enabled on demand and stays in Sources after turning it off and reopening", async () => {
   const { mockCommand } = await import("./mock");
-  const initial = mockCommand("get_status") as StatusSnapshot;
   applyMockSource = true;
   function MockSources() {
-    const [current, update] = useState(initial);
+    const [current, update] = useState(() => mockCommand("get_status") as StatusSnapshot);
     return <Sources lang="en" snapshot={current} update={update} />;
   }
 
-  const view = await render(<MockSources />);
+  let view = await render(<MockSources />);
   try {
     const title = "WeChat conversations";
-    const wechatRow = row(view.container, title);
-    expect(wechatRow.closest("section")?.querySelector("h2")?.textContent).toBe("Conversations");
-    const toggle = wechatRow.querySelector("[role=switch]")!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(wechatRow.textContent).toContain("Off");
-
-    await click(toggle);
+    expect(row(view.container, title)).toBeUndefined();
+    await click(byText(view.container, "button", "Add data source"));
+    expect(view.container.querySelector(".settings-source-heading h2")?.textContent).toBe("Add data source");
+    expect([...view.container.querySelectorAll(".row")].map(item => item.querySelector(".row-text")?.firstChild?.textContent)).toEqual([title]);
+    await click(byText(view.container, "button", "All sources"));
+    expect(calls.sources).toEqual([]);
+    expect(row(view.container, title)).toBeUndefined();
+    await click(byText(view.container, "button", "Add data source"));
+    await click(byText(view.container, "button", "Add and turn on"));
     await settle();
     expect(calls.sources).toEqual([["wechat", true]]);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    let wechatRow = row(view.container, title);
+    expect(wechatRow.closest("section")?.querySelector("h2")?.textContent).toBe("Conversations");
+    expect(wechatRow.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true");
     expect(wechatRow.textContent).toContain("2 new messages read");
-    await click(view.container.querySelector(`button[aria-label="${title}"]:not([role="switch"])`));
+    expect(byText(view.container, "button", "Add data source")).toBeUndefined();
+
+    await click(wechatRow.querySelector("[role=switch]"));
+    await view.unmount();
+    view = await render(<MockSources />);
+    wechatRow = row(view.container, title);
+    expect(wechatRow.textContent).toContain("Off");
+    expect(wechatRow.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("false");
+    expect(byText(view.container, "button", "Add data source")).toBeUndefined();
+    await click(wechatRow.querySelector(".settings-source-link"));
+    await click(row(view.container, title).querySelector("[role=switch]"));
+    await settle();
+    expect(calls.sources).toEqual([["wechat", true], ["wechat", false], ["wechat", true]]);
     expect(view.container.textContent).toContain("Last read");
     expect(view.container.querySelector("[role=status]")?.textContent).toBe("2 new messages read");
   } finally {
@@ -132,4 +151,13 @@ test("WeChat conversations is off by default and displays the mock read status a
     applyMockSource = false;
     await view.unmount();
   }
+});
+
+test("an enabled WeChat source is shown directly in the Chinese list", async () => {
+  overrides = { wechat: true, wechatAdded: true };
+  const view = await render(<Sources lang="zh" snapshot={snapshot()} update={() => {}} />);
+  expect(row(view.container, "微信对话").querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true");
+  expect(view.container.textContent).toContain("等待在微信中打开聊天");
+  expect(byText(view.container, "button", "添加数据源")).toBeUndefined();
+  await view.unmount();
 });

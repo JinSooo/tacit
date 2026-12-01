@@ -8,7 +8,7 @@ import { byText, click, installDom, removeDom, render } from "./testing";
 
 const active: StatusSnapshot = {
   lang: "en", paused: false, pausedUntil: null, hub: { state: "running" },
-  settings: { agentSessions: true, browser: false, screen: false, ocr: true, audio: false, wechat: false },
+  settings: { agentSessions: true, browser: false, screen: false, ocr: true, audio: false, wechat: false, wechatAdded: false },
   agentSessions: { running: false }, browser: { running: false }, wechat: { added: 0 },
   screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: "chinese" },
   audio: { state: "off", today: 0, pending: 0, unreadable: 0 },
