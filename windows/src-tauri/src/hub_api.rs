@@ -1,10 +1,11 @@
 //! Window bridge between the React UI and either the local Hub (loopback HTTP + admin token)
 //! or a paired remote Hub (encrypted Device Protocol v1 + encrypted ProjectionCache).
 
+use crate::audio::SavedTranscript;
 use crate::config::{read_device_id, read_token};
 use crate::device::pairing::ParsedInvitation;
 use crate::device::projection::ProjectionCache;
-use crate::device::session::{DeviceError, DeviceSession};
+use crate::device::session::{DeviceError, DeviceSession, SessionChannel};
 use crate::device::switch::{CheckedTarget, RemoteBackendSnapshot, SwitchPreview};
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
@@ -12,7 +13,7 @@ use chrono::{DateTime, Local, Utc};
 use reqwest::{Client, Method};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -78,7 +79,7 @@ async fn request(
     method: Method,
     path: &str,
     query: Option<BTreeMap<String, String>>,
-    mut body: Option<Value>,
+    body: Option<Value>,
 ) -> Result<HubResponse, String> {
     if !valid_path(path) {
         return Err("invalid_api_path".into());
@@ -86,7 +87,16 @@ async fn request(
     if state.remote.is_remote().await {
         return remote_request(state, method, path, query.as_ref(), body).await;
     }
+    local_request(state, method, path, query, body).await
+}
 
+async fn local_request(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    query: Option<BTreeMap<String, String>>,
+    mut body: Option<Value>,
+) -> Result<HubResponse, String> {
     static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -138,6 +148,65 @@ async fn request(
         Value::String(String::from_utf8_lossy(&bytes).into_owned())
     };
     Ok(HubResponse { status, body })
+}
+
+/// Verify older windows.audio records through the existing read paths. Bypass the
+/// viewer LRU so an already deleted record cannot serve as delivery evidence.
+pub(crate) async fn saved_audio_transcripts(
+    state: &Arc<AppState>,
+    ids: Vec<&str>,
+) -> HashMap<String, SavedTranscript> {
+    let mut confirmed = HashMap::new();
+    if ids.is_empty() {
+        return confirmed;
+    }
+    if state.remote.is_remote().await {
+        let Some(session) = state.remote.session().await else { return confirmed };
+        if session.channel().await == SessionChannel::Offline || session.role().await == "collect" {
+            return confirmed;
+        }
+        let include_private = session.is_direct().await && session.role().await == "admin";
+        for ids in ids.chunks(50) {
+            let mut body = json!({ "ids": ids });
+            if include_private {
+                body["include_private"] = Value::Bool(true);
+            }
+            loop {
+                let Ok(reply) = session.send("records.get", body.clone(), Duration::from_secs(8)).await else {
+                    return confirmed;
+                };
+                if reply.status != 200 {
+                    return confirmed;
+                }
+                if let Some(records) = reply.body["records"].as_array() {
+                    confirmed.extend(records.iter().filter_map(SavedTranscript::from_record));
+                }
+                let Some(cursor) = reply.body["next_cursor"].as_str() else { break };
+                if body["cursor"].as_str() == Some(cursor) {
+                    break;
+                }
+                body["cursor"] = json!(cursor);
+            }
+        }
+    } else if state.hub.ready_port().is_some() {
+        for ids in ids.chunks(8) {
+            let mut batch = tokio::task::JoinSet::new();
+            for &id in ids {
+                let state = Arc::clone(state);
+                let path = format!("/v1/records/{id}");
+                batch.spawn(async move { local_request(&state, Method::GET, &path, None, None).await });
+            }
+            while let Some(result) = batch.join_next().await {
+                if let Ok(Ok(HubResponse { status: 200, body })) = result {
+                    confirmed.extend(SavedTranscript::from_record(&body));
+                }
+            }
+            if state.remote.is_remote().await || state.hub.ready_port().is_none() {
+                break;
+            }
+        }
+    }
+    confirmed
 }
 
 async fn local_agents_cli(state: &AppState, args: &[&str]) -> Result<HubResponse, String> {
