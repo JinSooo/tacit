@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import CollectorCore
@@ -28,7 +29,7 @@ private let sidebar: [OCRLine] = [
     line("我发的消息", 880, 966, 493, h: 17),
     line("图里的小字", 753, 923, 520, h: 8),
     line("输入框草稿", 306, 504, 592, h: 18),
-    line("Send", 987, 1018, 731, h: 13),
+    line("行", 955, 970, 625), line("Send", 987, 1018, 731, h: 13),
   ]
   let view = try #require(WeChatLayout.parse(lines, width: W, height: H))
   #expect(view.chat == "合成项目群")
@@ -37,6 +38,7 @@ private let sidebar: [OCRLine] = [
     WeChatMessage(sender: "合成乙", fromMe: false, text: "第一行\n第二行", shownTime: "17:00"),
     WeChatMessage(sender: "合成甲", fromMe: false, text: "工具栏收起后和菜单栏融合", shownTime: "17:00"),
     WeChatMessage(sender: nil, fromMe: true, text: "我发的消息", shownTime: "17:00"),
+    WeChatMessage(sender: nil, fromMe: true, text: "行", shownTime: "17:00"),
   ])
   // 通用 OCR 去掉会话列表：这次归错就是因为列表里别的群的预览（"交开投…"）混进了正文。
   #expect(!WeChatLayout.chatAreaLines(lines, width: W).contains { $0.text.contains("交开投") })
@@ -82,6 +84,7 @@ private let sidebar: [OCRLine] = [
   #expect(WeChatLayout.looksLikeTime("11月3日 09:57"))
   #expect(WeChatLayout.resolve("2025/12/31 23:00", now: now, calendar: cal) == cal.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 23)))
   #expect(WeChatLayout.resolve("17:30", now: now, calendar: cal) == nil)   // 还没到的时刻
+  #expect(WeChatLayout.resolve("02/30 09:57", now: now, calendar: cal) == nil)
   #expect(WeChatLayout.resolve("11/03", now: now, calendar: cal) == nil)   // 只有日期
 }
 
@@ -202,4 +205,42 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   let view = try #require(WeChatLayout.parse(lines, width: W, height: H))
   #expect(!view.messages.contains { $0.text.contains(payload) || $0.text.contains(continued) })
   #expect(view.messages.map(\.text) == ["[已脱敏:私钥]", "另一条普通消息"])
+}
+
+@Test func weChatCrossChecksTheGroupWithOnlyTheHighlightedSidebarRow() throws {
+  let context = try #require(CGContext(data: nil, width: Int(W), height: Int(H), bitsPerComponent: 8,
+    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  context.setFillColor(gray: 0.2, alpha: 1)
+  context.fill(CGRect(x: 0, y: 0, width: W, height: H))
+  context.setFillColor(red: 0.05, green: 0.65, blue: 0.36, alpha: 1)
+  context.fill(CGRect(x: 60, y: H - 180, width: 230, height: 55))
+  let image = try #require(context.makeImage())
+  func read(_ selected: String, timeY: Double = 135) throws -> WeChatView {
+    let rows = [line("合成海鸟", 118, 210, 69), line("09:15", 247, 279, 70, h: 12),
+                line(selected, 118, 211, 133), line("08:20", 247, 279, timeY, h: 12),
+                line("合成海岛", 118, 210, 156),
+                line("别的群", 118, 190, 219), line("08:11", 247, 279, 220, h: 12),
+                line("合成海乌（8）", 304, 440, 19, h: 18)]
+    return try #require(WeChatLayout.parse(rows, width: W, height: H, image: image))
+  }
+  let checked = try read("合成海岛")
+  #expect(checked.chat == "合成海岛" && checked.sidebarName)
+  for unusable in ["合成海…", "其他频道", "合成海..."] {
+    #expect(try read(unusable).chat == "合成海乌")
+  }
+  #expect(try read("合成海岛", timeY: 205).chat == "合成海乌")
+
+  var names = ChatNameResolver()
+  for _ in 0..<3 { _ = names.resolve(view("合成海乌", ["展板明天上午送到"], group: true)) }
+  var correct = view(checked.chat, ["展板明天上午送到"], group: true)
+  correct.sidebarName = checked.sidebarName
+  #expect(names.resolve(correct).chat == checked.chat)
+  #expect(names.resolve(view("合成海乌", ["另一条消息"], group: true)).chat == checked.chat)
+}
+
+@Test func weChatJoinsDateAndTimeReadAsSeparateBoxesOnOneLine() throws {
+  let rows = [line("示例同事", 305, 365, 18), line("16:40", 676, 710, 85),
+              line("Yesterday", 623, 673, 86), line("样品已送达", 371, 460, 130)]
+  let chat = try #require(WeChatLayout.parse(rows, width: W, height: H))
+  #expect(chat.messages.map(\.shownTime) == ["Yesterday 16:40"])
 }

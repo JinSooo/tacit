@@ -3,8 +3,9 @@ import Foundation
 /// 截图识字常把同一个聊天名读错一两个字（“童文科”读成“重文科”“菫文科”），每种读法都会被当成一个新聊天，
 /// 去重指纹又带着聊天名，同一条消息就被存好几遍（2026-11-26 真实数据：一个聊天 14 天里名字 10 分钟内来回变了 133 次）。
 /// 同一条消息（是不是自己发的、规整后的内容、上方的时间分隔都相同）先后出现在两个只差一两个字的名字下，就认定是同一个聊天，
-/// 统一用读到次数最多的写法。只在内存里，不落盘；重启后从头数，跨重启的旧写法由中枢按同样规则合并。
+/// 优先用选中会话行核对过的写法，其次用读到次数最多的写法。只在内存里，不落盘；重启后从头数，跨重启的旧写法由中枢按同样规则合并。
 public struct ChatNameResolver {
+  private var sidebarVotes: [String: Int] = [:]
   private var clusterOfName: [String: Int] = [:]
   /// 每组里各写法读到的次数，和第一次读到的先后（次数相同时用先读到的）。
   private var votes: [[String: Int]] = []
@@ -43,7 +44,15 @@ public struct ChatNameResolver {
       for old in ownerOrder.prefix(1000) { owner.removeValue(forKey: old) }
       ownerOrder.removeFirst(1000)
     }
-    let best = spellings[id].max { votes[id][$0]! < votes[id][$1]! || (votes[id][$0]! == votes[id][$1]! && spellings[id].firstIndex(of: $0)! > spellings[id].firstIndex(of: $1)!) }
+    if view.sidebarName { sidebarVotes[view.chat, default: 0] += 1 }
+    // 相同票数时保留先看到的写法。
+    let best = spellings[id].reduce(nil as String?) { best, name in
+      guard let best else { return name }
+      func rank(_ spelling: String) -> (Int, Int) {
+        (sidebarVotes[spelling, default: 0], votes[id][spelling, default: 0])
+      }
+      return rank(name) > rank(best) ? name : best
+    }
     return (best ?? view.chat, id)
   }
 
