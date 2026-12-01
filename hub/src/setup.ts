@@ -151,7 +151,7 @@ export interface SetupOptions {
   distill?: boolean;
   home?: string;
   env?: NodeJS.ProcessEnv;
-  launchctl?: (args: string[]) => number;
+  launchctl?: (args: string[]) => number | { status: number; stderr?: string };
   healthy?: (port: number) => Promise<boolean>;
   probePort?: typeof probePort;
   wait?: (ms: number) => Promise<void>;
@@ -340,7 +340,15 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
   if (!existsSync(join(runtime, "hub/src/cli.ts")) || !executable(bun)) throw new SetupError("bundle_incomplete", t("Tacit 安装包不完整", "The Tacit installation is incomplete"));
   const data = dataDirOf(env);
   const { remote } = readHubBinding(data);
-  const launchctl = o.launchctl ?? ((args: string[]) => spawnSync("/bin/launchctl", args, { stdio: "ignore" }).status ?? 1);
+  const runLaunchctl = (args: string[]): { status: number; stderr: string } => {
+    if (o.launchctl) {
+      const result = o.launchctl(args);
+      return typeof result === "number" ? { status: result, stderr: "" } : { status: result.status, stderr: result.stderr ?? "" };
+    }
+    const result = spawnSync("/bin/launchctl", args, { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+    return { status: result.status ?? 1, stderr: (result.stderr ?? "").trim() };
+  };
+  const launchctl = (args: string[]) => runLaunchctl(args).status;
   const domain = `gui/${process.getuid?.() ?? 0}`;
   const version = (o.version ?? (app => {
     const r = spawnSync("/usr/bin/plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", join(app, "Contents/Info.plist")], { encoding: "utf8" });
@@ -437,11 +445,22 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     for (let i = 0; i < 40 && loaded(job); i++) await wait(250);
   };
   const load = async (job: Job) => {
+    let enabled = false;
     for (let i = 0; i < 5; i++) {
-      const status = launchctl(["bootstrap", domain, join(agents, `${label(job)}.plist`)]);
+      const { status, stderr } = runLaunchctl(["bootstrap", domain, join(agents, `${label(job)}.plist`)]);
       if (status === 0) return;
-      log(t(`后台任务 ${label(job)} 加载返回 launchctl 退出码 ${status}（第 ${i + 1} 次）`, `launchctl exited with code ${status} while loading ${label(job)} (attempt ${i + 1})`));
+      const detail = stderr ? ` (${stderr.replace(/\s+/g, " ")})` : "";
+      log(t(`后台任务 ${label(job)} 加载返回 launchctl 退出码 ${status}（第 ${i + 1} 次）${detail}`, `launchctl exited with code ${status} while loading ${label(job)} (attempt ${i + 1})${detail}`));
       if (loaded(job)) return;
+      if (!enabled) {
+        enabled = true;
+        // 系统设置（BTM）已允许但 launchd 的 disabled 覆盖表残留禁用时，bootstrap 会反复退 5；清除该覆盖后重试。
+        const enableResult = runLaunchctl(["enable", `${domain}/${label(job)}`]);
+        if (enableResult.status !== 0) {
+          const enableDetail = enableResult.stderr ? ` (${enableResult.stderr.replace(/\s+/g, " ")})` : "";
+          log(t(`清除后台任务 ${label(job)} 禁用标记返回 launchctl 退出码 ${enableResult.status}${enableDetail}`, `launchctl enable exited with code ${enableResult.status} for ${label(job)}${enableDetail}`));
+        }
+      }
       await wait(1000);
     }
     throw new SetupError("background_blocked", t(`后台任务 ${label(job)} 没能加载，请重新打开 Tacit`, `Could not load ${label(job)}. Reopen Tacit.`));

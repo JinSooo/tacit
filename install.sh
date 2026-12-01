@@ -100,6 +100,7 @@ restore_install() {
     loaded=0
     for retry in 1 2 3 4 5; do
       if launchctl bootstrap "$DOMAIN" "$plist" >/dev/null 2>&1; then loaded=1; break; fi
+      if [ "$retry" = 1 ]; then launchctl enable "$target" >/dev/null 2>&1 || true; fi
       sleep 1
     done
     if [ "$loaded" = 0 ]; then

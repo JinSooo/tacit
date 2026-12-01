@@ -335,9 +335,14 @@ struct LaunchdRemoteSwitchServices: RemoteSwitchServices {
 
   private func load(_ job: LocalSwitchJob, definition: URL) async throws {
     guard try await state(job) == nil else { return }
-    let result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
+    var result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
     if result.status != 0 {
-      guard Self.samePath(try await state(job)?.path, definition) else { throw Failure.servicesUnavailable }
+      if Self.samePath(try await state(job)?.path, definition) { return }
+      _ = try await command("/bin/launchctl", ["enable", "\(domain)/\(job.label)"])
+      result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
+      if result.status != 0 {
+        guard Self.samePath(try await state(job)?.path, definition) else { throw Failure.servicesUnavailable }
+      }
     }
   }
 

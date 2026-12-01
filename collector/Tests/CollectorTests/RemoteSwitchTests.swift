@@ -724,6 +724,8 @@ private final class FakeSwitchLaunchd {
     case "bootout":
       registered.removeValue(forKey: job)
       return .init(status: 0, stdout: "")
+    case "enable":
+      return .init(status: 0, stdout: "")
     case "bootstrap":
       let isStaged = last == staged.path
       if !isStaged && failFormalBootstrap { return .init(status: 5, stdout: "") }

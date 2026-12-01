@@ -91,6 +91,56 @@ import Testing
   #expect(calls.map(\.first) == ["print"])
 }
 
+@Test func launchctlEnablesDisabledJobsBeforeRetryingBootstrap() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let startup = LoginStartup(home: root, dataDir: root.appendingPathComponent("data"))
+  try FileManager.default.createDirectory(at: startup.agents, withIntermediateDirectories: true)
+  for job in LoginStartup.jobs { try Data("definition".utf8).write(to: startup.file(job, enabled: true)) }
+
+  let labelOf: (String?) -> String = { arg in
+    let base = URL(fileURLWithPath: arg ?? "").lastPathComponent
+    return base.hasSuffix(".plist") ? String(base.dropLast(".plist".count)) : base
+  }
+  var disabled: Set<String> = ["dev.record-anything.collector", "dev.record-anything.distill"]
+  var loaded: Set<String> = []
+  var standbyCalls: [[String]] = []
+  startup.ensureCollectorStandby { args in
+    standbyCalls.append(args)
+    let label = labelOf(args.last)
+    switch args.first {
+    case "print": return loaded.contains(label) ? (0, "state = running") : (113, "")
+    case "enable": disabled.remove(label); return (0, "")
+    case "bootstrap":
+      if disabled.contains(label) { return (5, "") }
+      loaded.insert(label)
+      return (0, "")
+    default: return (0, "")
+    }
+  }
+  #expect(loaded.contains("dev.record-anything.collector"))
+  #expect(standbyCalls.map(\.first) == ["print", "bootstrap", "enable", "bootstrap"])
+
+  var serviceCalls: [[String]] = []
+  startup.startServices { args in
+    serviceCalls.append(args)
+    let label = labelOf(args.last)
+    switch args.first {
+    case "print": return loaded.contains(label) ? 0 : 113
+    case "enable": disabled.remove(label); return 0
+    case "bootstrap":
+      if disabled.contains(label) { return 5 }
+      loaded.insert(label)
+      return 0
+    default: return 0
+    }
+  }
+  #expect(loaded.contains("dev.record-anything.hub"))
+  #expect(loaded.contains("dev.record-anything.distill"))
+  #expect(serviceCalls.filter { $0.first == "enable" }.count == 1)
+  #expect(serviceCalls.first { $0.first == "enable" }?.last?.hasSuffix("/dev.record-anything.distill") == true)
+}
+
 @Test func cleanQuitMarkerRoundTrips() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
