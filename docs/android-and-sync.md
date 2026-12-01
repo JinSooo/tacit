@@ -32,7 +32,7 @@ All multi-device sync follows a **star topology**: devices sync only with one ce
 
 1. In Tacit on your Mac or Windows PC, open **Settings › Background service and connection › Devices › Add device** and select **Phone**. Tacit creates a one-time QR code and invite link valid for 10 minutes (defaulting to **View** permission).
 2. On Android, open **Settings › Connect to a computer** and scan the QR code or paste the invite link.
-3. Once paired, Tacit syncs your voiceprint, retention period, transcripts, deletions, corrections and, with View permission, your full Timeline. Pairing a different computer also sends eligible past transcripts from the phone to that computer. Audio stays on the phone.
+3. Once paired, Tacit syncs your voiceprint, retention period, transcripts, deletions, corrections and, with View permission, your full Timeline. When you switch computers, the new computer also receives eligible past transcripts from this phone. A transcript with a private original or correction stays within its original pairing. Earlier computers keep the transcripts they received. Audio stays on the phone.
 
 ### Permission levels
 

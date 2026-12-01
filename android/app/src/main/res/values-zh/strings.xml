@@ -52,7 +52,7 @@
     <string name="connect_scan">扫码连接</string>
     <string name="connecting_mac">正在连接电脑…</string>
     <string name="connection_hint">在电脑的 Tacit 里打开“设置 › 后台与连接 › 设备”，获取二维码或邀请链接。</string>
-    <string name="pairing_transcript_scope">配对后，手机会把仍可同步的旧转写和新转写发给这台电脑，原录音留在手机。</string>
+    <string name="pairing_transcript_scope">新转写会同步到这台电脑。换电脑时也会补发可同步的非私密旧转写。原录音留在手机，之前的电脑保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
     <string name="conversation_no_transcript">这场对话没有可显示的完整转写。</string>
