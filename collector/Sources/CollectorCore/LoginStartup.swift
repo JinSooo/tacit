@@ -20,7 +20,7 @@ public struct LoginStartup {
     manual = dataDir.appendingPathComponent("launch-agents")
   }
   public func file(_ job: String, enabled: Bool) -> URL {
-    (enabled ? agents : manual).appendingPathComponent("dev.record-anything.\(job).plist")
+    (enabled ? agents : manual).appendingPathComponent("\(LegacyMigration.launchAgentPrefix).\(job).plist")
   }
   private var relevantJobs: [String] {
     (try? HubBinding.read(from: dataDir).route.remote) != nil ? ["collector"] : Self.jobs
@@ -72,8 +72,12 @@ public struct LoginStartup {
       let definition = file(job, enabled: true)
       let url = fm.fileExists(atPath: definition.path) ? definition : file(job, enabled: false)
       guard fm.fileExists(atPath: url.path) else { continue }
-      if launchctl(["print", "\(domain)/dev.record-anything.\(job)"]) != 0 {
-        _ = launchctl(["bootstrap", domain, url.path])
+      let target = "\(domain)/\(LegacyMigration.launchAgentPrefix).\(job)"
+      if launchctl(["print", target]) != 0 {
+        if launchctl(["bootstrap", domain, url.path]) != 0 {
+          _ = launchctl(["enable", target])
+          _ = launchctl(["bootstrap", domain, url.path])
+        }
       }
     }
   }
@@ -85,10 +89,14 @@ public struct LoginStartup {
     let definition = file("collector", enabled: true)
     guard fm.fileExists(atPath: definition.path) else { return }
     let launchctl = override ?? self.launchctlOutput
-    let target = "gui/\(getuid())/dev.record-anything.collector"
+    let domain = "gui/\(getuid())"
+    let target = "\(domain)/\(LegacyMigration.launchAgentPrefix).collector"
     let (status, description) = launchctl(["print", target])
     if status != 0 {
-      _ = launchctl(["bootstrap", "gui/\(getuid())", definition.path])
+      if launchctl(["bootstrap", domain, definition.path]).0 != 0 {
+        _ = launchctl(["enable", target])
+        _ = launchctl(["bootstrap", domain, definition.path])
+      }
     } else if !description.contains("state = running") {
       _ = launchctl(["kickstart", target])
     }

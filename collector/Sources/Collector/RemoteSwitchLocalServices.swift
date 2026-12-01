@@ -102,7 +102,7 @@ struct LaunchdRemoteSwitchServices: RemoteSwitchServices {
   private let probe: Probe
   private let pidIsRunning: (Int32) -> Bool
   private let verificationTimeout: TimeInterval
-  private let processQueue = DispatchQueue(label: "record-anything.switch-process", qos: .utility)
+  private let processQueue = DispatchQueue(label: "tacit.switch-process", qos: .utility)
 
   init(config: Config, startup: LoginStartup, execute: @escaping Command = LaunchdRemoteSwitchServices.runProcess,
        probe: @escaping Probe = { try await LocalDeviceLink.request($0) },
@@ -335,9 +335,14 @@ struct LaunchdRemoteSwitchServices: RemoteSwitchServices {
 
   private func load(_ job: LocalSwitchJob, definition: URL) async throws {
     guard try await state(job) == nil else { return }
-    let result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
+    var result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
     if result.status != 0 {
-      guard Self.samePath(try await state(job)?.path, definition) else { throw Failure.servicesUnavailable }
+      if Self.samePath(try await state(job)?.path, definition) { return }
+      _ = try await command("/bin/launchctl", ["enable", "\(domain)/\(job.label)"])
+      result = try await command("/bin/launchctl", ["bootstrap", domain, definition.path])
+      if result.status != 0 {
+        guard Self.samePath(try await state(job)?.path, definition) else { throw Failure.servicesUnavailable }
+      }
     }
   }
 

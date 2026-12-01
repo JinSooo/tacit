@@ -153,9 +153,19 @@ export function readKey(provider: Provider): Promise<string> {
       () => { throw new Error(`无法读取 ${account} 的密钥`); });
   }
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", account, "-w"], { timeout: 10_000, windowsHide: true }, (error, stdout) => {
-      if (error || !stdout.trim()) reject(new Error(`无法从钥匙串读取 ${account}`));
-      else resolve(stdout.trim());
+    const find = (service: string) => new Promise<string | null>((res, rej) => {
+      execFile("/usr/bin/security", ["find-generic-password", "-s", service, "-a", account, "-w"], { timeout: 10_000, windowsHide: true }, (error, stdout) => {
+        if (!error && stdout.trim()) return res(stdout.trim());
+        if ((error as { code?: unknown } | null)?.code === 44) return res(null);
+        rej(error ?? new Error("empty"));
+      });
     });
+    find("tacit")
+      .then(value => value ?? find("record-anything"))
+      .then(value => {
+        if (!value) reject(new Error(`无法从钥匙串读取 ${account}`));
+        else resolve(value);
+      })
+      .catch(() => reject(new Error(`无法从钥匙串读取 ${account}`)));
   });
 }

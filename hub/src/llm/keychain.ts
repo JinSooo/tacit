@@ -1,8 +1,8 @@
 import { type KeyProvider } from "../../../packages/model-settings/index.ts";
-// 模型提供方 API key 的钥匙串读写。和 readKey 同一位置：service record-anything、account provider:<名字>。
+// 模型提供方 API key 的钥匙串读写。和 readKey 同一位置：service tacit（兼容旧 service record-anything）、account provider:<名字>。
 // 只经 /usr/bin/security（AGENTS.md）；key 不进命令行参数、日志、错误信息或文件。
 import { spawn } from "node:child_process";
-import { PROVIDER_KEY_PATTERN, defaultSecretStore, providerAccount, secretBackendOf, type SecretStore } from "../secrets/index.ts";
+import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, PROVIDER_KEY_PATTERN, defaultSecretStore, providerAccount, secretBackendOf, type SecretStore } from "../secrets/index.ts";
 
 export interface Keychain {
   has(provider: KeyProvider): Promise<boolean>;
@@ -12,7 +12,8 @@ export interface Keychain {
 }
 
 const SECURITY = "/usr/bin/security";
-const SERVICE = "record-anything";
+const SERVICE = KEYCHAIN_SERVICE;
+const LEGACY_SERVICE = LEGACY_KEYCHAIN_SERVICE;
 /** security -i 按双引号解析一行命令，引号和反斜杠无法原样写入（2026-11-10 实测）；API key 本来也只用可见 ASCII。 */
 export const KEY_PATTERN = PROVIDER_KEY_PATTERN;
 
@@ -34,10 +35,12 @@ export function securityKeychain(command = SECURITY): Keychain {
   return {
   async has(provider) {
     // 不带 -w：只查条目属性，不读出密码，也不会触发钥匙串授权框。
-    const code = await run_(["find-generic-password", "-s", SERVICE, "-a", providerAccount(provider)]);
-    if (code === 0) return true;
-    if (code === 44) return false;
-    throw new Error("无法查询钥匙串");
+    for (const service of [SERVICE, LEGACY_SERVICE]) {
+      const code = await run_(["find-generic-password", "-s", service, "-a", providerAccount(provider)]);
+      if (code === 0) return true;
+      if (code !== 44) throw new Error("无法查询钥匙串");
+    }
+    return false;
   },
   async set(provider, key) {
     if (!KEY_PATTERN.test(key)) throw new Error("API key 格式无效");
@@ -46,10 +49,14 @@ export function securityKeychain(command = SECURITY): Keychain {
     if (code !== 0) throw new Error("写入钥匙串失败");
   },
   async remove(provider) {
-    const code = await run_(["delete-generic-password", "-s", SERVICE, "-a", providerAccount(provider)]);
-    if (code === 0) return true;
-    if (code === 44) return false;
-    throw new Error("删除钥匙串条目失败");
+    let removed = false;
+    for (const service of [SERVICE, LEGACY_SERVICE]) {
+      const code = await run_(["delete-generic-password", "-s", service, "-a", providerAccount(provider)]);
+      if (code === 0) { removed = true; continue; }
+      if (code === 44) continue;
+      throw new Error("删除钥匙串条目失败");
+    }
+    return removed;
   },
   };
 }

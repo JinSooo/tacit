@@ -10,12 +10,12 @@ import { base32 } from "../src/devices/envelope.ts";
 test.skipIf(process.platform === "win32")("源码升级准备失败时恢复旧包和原先运行的任务，成功时删除旧包备份", () => {
   const root = mkdtempSync(join(tmpdir(), "tacit-install-test-"));
   const home = join(root, "isolated-home"), state = join(root, "state"), bin = join(root, "bin");
-  const data = join(home, "Library/Application Support/record-anything");
+  const data = join(home, "Library/Application Support/tacit");
   const agents = join(home, "Library/LaunchAgents"), manual = join(data, "launch-agents");
   const apps = join(home, "Applications"), app = join(apps, "Tacit.app");
   const staged = join(root, "collector/build/Tacit.app/Contents/Helpers");
   const executable = (file: string, body: string) => writeFileSync(file, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o755 });
-  const label = (job: string) => `dev.record-anything.${job}`;
+  const label = (job: string) => `top.jinso.tacit.${job}`;
   const plist = (dir: string, job: string) => join(dir, label(job) + ".plist");
   try {
     for (const dir of [bin, state, app, agents, manual, staged, join(root, "scripts")]) mkdirSync(dir, { recursive: true });
@@ -45,8 +45,8 @@ esac
 test -f "$HOME/Applications/Tacit.app/new"
 for job in hub distill collector; do
   if [ -f "$TEST_DATA/hub-binding.json" ] && [ "$job" != collector ]; then continue; fi
-  printf new > "$TEST_DATA/launch-agents/dev.record-anything.$job.plist"
-  launchctl bootstrap ignored "$TEST_DATA/launch-agents/dev.record-anything.$job.plist"
+  printf new > "$TEST_DATA/launch-agents/top.jinso.tacit.$job.plist"
+  launchctl bootstrap ignored "$TEST_DATA/launch-agents/top.jinso.tacit.$job.plist"
 done
 printf new > "$TEST_DATA/collector.json"
 printf new > "$TEST_DATA/app-setup.json"

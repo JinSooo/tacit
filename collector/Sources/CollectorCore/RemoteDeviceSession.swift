@@ -621,7 +621,7 @@ public actor RemoteDeviceSession {
     if mailboxServices.automatic {
       let monitor = NWPathMonitor()
       monitor.pathUpdateHandler = { [weak self] _ in Task { await self?.networkChanged() } }
-      monitor.start(queue: DispatchQueue(label: "record-anything.remote-network"))
+      monitor.start(queue: DispatchQueue(label: "tacit.remote-network"))
       self.monitor = monitor
     }
     wakeMailbox()

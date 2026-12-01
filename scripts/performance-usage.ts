@@ -7,8 +7,9 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
-const root = process.argv[2] ?? join(homedir(), "Library/Application Support/record-anything");
-const result = spawnSync("/usr/bin/security", ["find-generic-password", "-s", "record-anything", "-a", "db-key", "-w"], { encoding: "utf8" });
+const root = process.argv[2] ?? join(homedir(), "Library/Application Support/tacit");
+const findKey = (service: string) => spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-a", "db-key", "-w"], { encoding: "utf8" });
+const result = (() => { const r = findKey("tacit"); return r.status === 0 && r.stdout.trim() ? r : findKey("record-anything"); })();
 if (result.status !== 0 || !result.stdout.trim()) throw new Error("database key unavailable");
 const db = new Database(join(root, "history.db"), { readonly: true });
 try {

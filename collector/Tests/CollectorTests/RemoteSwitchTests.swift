@@ -700,7 +700,7 @@ private final class FakeSwitchLaunchd {
     startup = LoginStartup(home: directory, dataDir: directory)
   }
 
-  var staged: URL { directory.appendingPathComponent("dev.record-anything.hub.switch-back.plist") }
+  var staged: URL { directory.appendingPathComponent("top.jinso.tacit.hub.switch-back.plist") }
   var database: URL { directory.appendingPathComponent("history.db") }
 
   func execute(_ executable: String, _ args: [String], _ timeout: TimeInterval)
@@ -720,9 +720,11 @@ private final class FakeSwitchLaunchd {
     switch args.first {
     case "print":
       if let definition = registered[job] { return .init(status: 0, stdout: "path = \(definition)\npid = 2468\n") }
-      return .init(status: last.hasPrefix("gui/") && !job.hasPrefix("dev.") ? 0 : 113, stdout: "")
+      return .init(status: last.hasPrefix("gui/") && last.split(separator: "/").count == 2 ? 0 : 113, stdout: "")
     case "bootout":
       registered.removeValue(forKey: job)
+      return .init(status: 0, stdout: "")
+    case "enable":
       return .init(status: 0, stdout: "")
     case "bootstrap":
       let isStaged = last == staged.path
@@ -767,10 +769,10 @@ private final class FakeSwitchLaunchd {
     try FileManager.default.createDirectory(at: startup.agents, withIntermediateDirectories: true)
     for job in LoginStartup.jobs {
       let path = startup.file(job, enabled: true)
-      let plist = try PropertyListSerialization.data(fromPropertyList: ["Label": "dev.record-anything." + job],
+      let plist = try PropertyListSerialization.data(fromPropertyList: ["Label": "top.jinso.tacit." + job],
                                                      format: .xml, options: 0)
       try plist.write(to: path)
-      if job != "collector" { registered["dev.record-anything." + job] = path.path }
+      if job != "collector" { registered["top.jinso.tacit." + job] = path.path }
     }
     try Data([1]).write(to: database)
     try Data("test-token".utf8).write(to: directory.appendingPathComponent("token"))

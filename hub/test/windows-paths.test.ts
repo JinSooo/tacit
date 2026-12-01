@@ -14,9 +14,9 @@ test("Windows resolves the data directory from the override, LocalAppData, or th
   const home = win32.join("C:\\", "Users", "Example");
   const local = win32.join("D:\\", "Local Data");
   expect(dataDirOf({ RA_DATA_DIR: "override", LOCALAPPDATA: local }, "win32", home)).toBe("override");
-  expect(dataDirOf({ LocalAppData: local }, "win32", home)).toBe(win32.join(local, "record-anything"));
-  expect(dataDirOf({}, "win32", home)).toBe(win32.join(home, "AppData", "Local", "record-anything"));
-  expect(dataDirOf({}, "darwin", home)).toBe(join(home, "Library", "Application Support", "record-anything"));
+  expect(dataDirOf({ LocalAppData: local }, "win32", home)).toBe(win32.join(local, "tacit"));
+  expect(dataDirOf({}, "win32", home)).toBe(win32.join(home, "AppData", "Local", "tacit"));
+  expect(dataDirOf({}, "darwin", home)).toBe(join(home, "Library", "Application Support", "tacit"));
 });
 
 test("Windows system executables resolve without searching the working directory or PATH", () => {

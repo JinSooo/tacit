@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
+import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
 import { verifyDbKey } from "./db.ts";
 import { dataDirOf } from "./hub-json.ts";
 import { DPAPI_FILE, dpapiStoreForVerifiedDbRecovery, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
@@ -17,8 +17,10 @@ export const KEY_ACCOUNTS = [
 export type ReadKey = (account: string) => { status: number | null; value: string };
 
 export const readKeychain: ReadKey = account => {
-  const r = runSystemSecurity(["find-generic-password", "-s", "record-anything", "-a", account, "-w"]);
-  return { status: r.status, value: r.stdout.trim() };
+  const current = runSystemSecurity(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"]);
+  if (current.status !== 44) return { status: current.status, value: current.stdout.trim() };
+  const legacy = runSystemSecurity(["find-generic-password", "-s", LEGACY_KEYCHAIN_SERVICE, "-a", account, "-w"]);
+  return { status: legacy.status, value: legacy.stdout.trim() };
 };
 
 /** 输出可直接执行的恢复命令；只在用户明确运行 `keys export` 时打印到终端，不写文件。 */
@@ -26,7 +28,7 @@ export function exportKeys(read: ReadKey = readKeychain, today = new Date()): { 
   const lines = [
     `# Tacit 密钥备份（${today.toLocaleDateString("sv-SE")}）`,
     "# 存进密码管理器，不要存成普通文件，也不要发给别人。",
-    "# 恢复：先把数据目录拷回 ~/Library/Application Support/record-anything/，",
+    "# 恢复：先把数据目录拷回 ~/Library/Application Support/tacit/，",
     "# 再在终端运行下面几行，最后安装并打开 Tacit。顺序不能反，否则会生成新密钥。",
   ];
   const missing: string[] = [];
@@ -34,7 +36,7 @@ export function exportKeys(read: ReadKey = readKeychain, today = new Date()): { 
     const { status, value } = read(account);
     if (account === DEVICE_KEY_ACCOUNT && status === 44) continue;
     // 密钥是十六进制；其他内容不拼进命令，避免引号注入。
-    if (status === 0 && (account === DEVICE_KEY_ACCOUNT ? /^[0-9a-f]{64}$/i : /^[0-9a-f]{32,128}$/i).test(value)) lines.push(`security add-generic-password -U -s record-anything -a ${account} -w '${value}'`);
+    if (status === 0 && (account === DEVICE_KEY_ACCOUNT ? /^[0-9a-f]{64}$/i : /^[0-9a-f]{32,128}$/i).test(value)) lines.push(`security add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${account} -w '${value}'`);
     else { missing.push(label); lines.push(`# ${label}密钥（${account}）：钥匙串里没有或读取失败${status === 44 ? "（还没生成）" : ""}`); }
   }
   return { text: lines.join("\n"), missing };

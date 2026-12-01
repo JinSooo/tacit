@@ -33,7 +33,7 @@ final class Microphone {
     private(set) var actualDevice: AudioDeviceID?
     private var io: AudioDeviceIOProcID?
     private var started = false
-    private let queue = DispatchQueue(label: "record-anything.audio.microphone")
+    private let queue = DispatchQueue(label: "tacit.audio.microphone")
     private var batcher = PCMBatcher()
     init(buffer: CaptureBuffer, device: AudioDeviceID) { self.buffer = buffer; self.device = device }
 
@@ -85,7 +85,7 @@ final class SystemTap {
     var started = false
     let buffer: CaptureBuffer
     init(buffer: CaptureBuffer) { self.buffer = buffer }
-    let queue = DispatchQueue(label: "record-anything.audio.tap")
+    let queue = DispatchQueue(label: "tacit.audio.tap")
     private var batcher = PCMBatcher()
     func start() throws {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])

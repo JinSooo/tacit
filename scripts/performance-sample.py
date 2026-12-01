@@ -179,7 +179,7 @@ def roots():
     found = {}
     for line in result.stdout.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] in {"dev.record-anything." + n for n in ("collector", "hub", "distill")}:
+        if len(parts) == 3 and parts[2] in {"top.jinso.tacit." + n for n in ("collector", "hub", "distill")}:
             found[parts[2].rsplit(".", 1)[1]] = int(parts[0]) if parts[0].isdigit() else None
     return found
 
@@ -401,7 +401,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", metavar="YYYY-MM-DD")
     args = parser.parse_args()
-    data_dir = Path.home() / "Library/Application Support/record-anything"
+    data_dir = Path.home() / "Library/Application Support/tacit"
     directory = data_dir / "performance"
     os.umask(0o077); directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.report:
