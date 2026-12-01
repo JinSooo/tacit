@@ -824,7 +824,7 @@ CREATE TABLE project_context_cache (
 | `timeline.locate` | `{ record_id }` | 同 `GET /v1/timeline/record/:id` | 搜索结果定位到时间线段 |
 
 - `records.get` 同一个 ID 可能跨页重复出现，`body_range: { start, end, total }` 按 Unicode 码点计算。要求带修正时，后续条目可只含原 ID 和 `corrections` 数组；同一修正也可分页。翻页过程中遇到撤下或修正，旧游标返回 409 并从头读。私密项只给请求中的 ID 和 `redacted_private: true`。`records.get`、`records.list`、`history.segments` 和 `conversations.detail` 只有管理设备能在直连或本机快路指定 `include_private: true`。查看设备显式请求或经信箱显式请求都返回 403。允许的请求在内存中读取原文，私密内容不进入投影、回执或缓存表。
-- `records.list` 默认在过滤与搜索阶段排除有效版本为私密的记录，按原接口游标、响应体积分页。单条正文超出该传输模式上限时标 `body_truncated`，可用 `records.get` 续读正文。默认情况下，混合私密的一整场录音详情返回 404，经授权指定 `include_private: true` 后可读取整场。分段与查询接口如单组不可分页且超出响应体积，返回 413，可缩小日期范围或改用逐条读取。
+- `records.list` 默认在过滤与搜索阶段排除有效版本为私密的记录，按原接口游标、响应体积分页。单条正文超出该传输模式上限时标 `body_truncated`，可用 `records.get` 续读正文。此时带 `q` 且请求正文的搜索，在正文有命中且空间放得下时附上 `search_snippet: { before, match, after }`，沿用同一可见性筛选。默认情况下，混合私密的一整场录音详情返回 404，经授权指定 `include_private: true` 后可读取整场。分段与查询接口如单组不可分页且超出响应体积，返回 413，可缩小日期范围或改用逐条读取。
 - 仅经信箱可达时，客户端照常发往 `up` 并在 `down` 等回复（超时 20 秒），界面显示加载态；断网时提示“当前离线，无法读取原文”，已缓存的整理结果照常可读。
 
 #### 6.9.4 删除和修正的失效链路

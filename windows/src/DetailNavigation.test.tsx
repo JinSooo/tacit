@@ -222,7 +222,9 @@ async function registerNavigationTests() {
     const earlier = { ...original, id: "earlier-garden-note", corrects: original.id, source: "manual.correction",
       t_start: "2026-02-02T09:30:00", body: "·\n".repeat(45) + example.body };
     const latest = { ...earlier, id: "latest-garden-note", t_start: "2026-02-02T10:00:00", body: "Maple and Violet moved to a separate folder." };
-    const search = spyOn(api, "searchRecords").mockResolvedValue({ records: [earlier], next_cursor: null });
+    const search = spyOn(api, "searchRecords").mockResolvedValue({
+      records: [{ ...earlier, body: undefined, search_snippet: example.snippet ?? undefined }], next_cursor: null,
+    });
     const location = spyOn(api, "timelineLocation").mockResolvedValue({ date: "2026-02-02", segment_id: null });
     const record = spyOn(api, "record").mockResolvedValue({ ...original, corrections: [earlier, latest] });
     const day = spyOn(api, "dayRecords").mockResolvedValue([original]);

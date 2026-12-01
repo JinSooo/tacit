@@ -116,7 +116,7 @@ struct TimelineSearchPage: View {
                 }
               }
               ForEach(records[date] ?? []) { record in
-                let snippet = SearchSnippet.make(record.body ?? "", query: result.query)
+                let snippet = record.searchSnippet ?? SearchSnippet.make(record.body ?? "", query: result.query)
                 RecordRow(record: record, run: nil, selected: false, expanded: false,
                           snippet: snippet) {
                   let focus = RecordSearchFocus(version: record.id, query: result.query)

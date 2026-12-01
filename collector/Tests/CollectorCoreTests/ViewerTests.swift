@@ -334,6 +334,16 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(SearchSnippet.make("abc", query: "z") == nil)
 }
 
+@Test func searchSnippetSurvivesRemoteBodyLimit() throws {
+  let json = #"""
+  {"id":"garden-note","source":"manual.note","t_start":"2026-02-02T09:00:00Z","body_truncated":true,
+   "search_snippet":{"before":"…The ","match":"Maple","after":" sketch is ready."}}
+  """#
+  let row = try HubJSON.decoder().decode(HistoryRecord.self, from: Data(json.utf8))
+  #expect(row.body == nil)
+  #expect(row.searchSnippet == SearchSnippet(before: "…The ", match: "Maple", after: " sketch is ready."))
+}
+
 @Test func searchSnippetAndRawLocationMatchSharedFixtures() throws {
   struct Example: Decodable {
     struct Snippet: Decodable { let before: String; let match: String; let after: String }
