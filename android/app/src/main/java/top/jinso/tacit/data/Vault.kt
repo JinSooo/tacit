@@ -256,6 +256,15 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
 
     internal fun audioSourceRef(clipId: String): String = hash(prefs.device + ":" + Sources.AUDIO + ":audio:" + clipId)
 
+    /** Publication must be present in this phone's encrypted History, independently of the audio ledger. */
+    @Synchronized internal fun hasLocalAudioTranscript(clipId: String, recordId: String): Boolean =
+        db.rawQuery("SELECT body,wire FROM records WHERE id=? AND source=? AND ref=?",
+            arrayOf(recordId, Sources.AUDIO, audioSourceRef(clipId))).use { row ->
+            row.moveToFirst() && row.getString(0).isNotBlank() && JSONObject(row.getString(1)).let { wire ->
+                wire.optString("device") == prefs.device && wire.optJSONObject("capture")?.optString("method") == "asr"
+            }
+        }
+
     private fun hasTombstone(key: String): Boolean =
         db.rawQuery("SELECT 1 FROM tombstones WHERE hash=?", arrayOf(hash(key))).use { it.moveToFirst() }
 

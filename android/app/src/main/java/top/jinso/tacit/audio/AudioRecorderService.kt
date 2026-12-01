@@ -74,7 +74,7 @@ class AudioRecorderService : Service() {
         var input: AudioRecord? = null
         var callback: AudioManager.AudioRecordingCallback? = null
         val silence = CaptureSilenceGate()
-        val segment = ShortArray(SAMPLE_RATE * 30)
+        val segment = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         val block = ShortArray(1600)
         var used = 0; var start = System.currentTimeMillis()
         var needsTimestamp = true
