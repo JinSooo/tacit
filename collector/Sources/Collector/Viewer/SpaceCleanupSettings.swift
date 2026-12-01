@@ -48,7 +48,7 @@ struct SpaceCleanupSettings: View {
         .alert(L10n.Settings.confirmSavedAudioRemoval, isPresented: $showAudioConfirmation, presenting: audio) { preview in
           Button(L10n.Settings.delete, role: .destructive) { Task { await clearAudio(preview) } }
           Button(L10n.cancel, role: .cancel) {}
-        } message: { _ in Text(L10n.Settings.savedAudioRemovalNote) }
+        } message: { preview in Text(L10n.Settings.savedAudioRemovalNote(Self.formatted(preview.bytes))) }
       }
       if let audioFeedback { SettingsMessage(text: audioFeedback.text, warning: audioFeedback.warning) }
     } header: { Text(L10n.Settings.spaceCleanup) }
@@ -71,10 +71,7 @@ struct SpaceCleanupSettings: View {
   }
 
   private static func formatted(_ bytes: Int64) -> String {
-    let format = ByteCountFormatter()
-    format.countStyle = .file
-    format.allowsNonnumericFormatting = false
-    return format.string(fromByteCount: bytes)
+    bytes.formatted(.byteCount(style: .file, spellsOutZero: false).locale(AppLanguage.current.locale()))
   }
 
   private func loadCache() async {
