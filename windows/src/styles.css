@@ -84,10 +84,9 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .muted { color: var(--muted); }
 .mono-numbers { font-variant-numeric: tabular-nums; }
 
-.shell { --toolbar-height: 28px; height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--toolbar-height) minmax(0, 1fr); overflow: hidden; }
-.window-toolbar { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; padding-inline: 8px; background: var(--sidebar); }
-.window-toolbar .icon-button { block-size: var(--toolbar-height); }
-.window-toolbar h1 { font-family: inherit; font-size: 15px; font-weight: 600; }
+.shell { --toolbar-height: 44px; height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--toolbar-height) minmax(0, 1fr); overflow: hidden; }
+.window-toolbar { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; padding-inline: 12px; background: var(--sidebar); }
+.window-toolbar h1 { font-family: inherit; font-size: var(--title); font-weight: 600; }
 .sidebar {
   grid-area: 1 / 1 / 3 / 2;
   width: 228px;
