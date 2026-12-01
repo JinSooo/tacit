@@ -79,6 +79,16 @@ enum Route: Hashable {
   case runtime
 }
 
+struct RecordSearchFocus: Hashable {
+  let version: String
+  let query: String
+}
+
+struct HistoryRecordFocus: Equatable {
+  let record: String
+  let search: RecordSearchFocus?
+}
+
 @MainActor @Observable final class ViewerStore {
   let api: HubAPI
   let dataSource: any ViewerDataSource
@@ -116,7 +126,7 @@ enum Route: Hashable {
   @ObservationIgnored private var bindingRevision = 0
   private(set) var cacheGeneration = 0
   /// 进入详细时间线后要定位的原始记录。
-  var historyFocus: String?
+  var historyFocus: HistoryRecordFocus?
   /// 记录被删除、补写或修正后递增，各页据此重新读取。
   var revision = 0 {
     didSet {
@@ -269,10 +279,10 @@ enum Route: Hashable {
     timelinePendingExpanded = !pending.isEmpty
   }
 
-  func showDayRecords(_ day: Date, record: String? = nil) {
+  func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {
     showReview(day)
     timelineDensity = .detailed
-    historyFocus = record
+    historyFocus = record.map { HistoryRecordFocus(record: $0, search: search) }
   }
 
   func showSettings() {
