@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-/// 设置页按分组导航（AGENTS.md 2026-11-10）：左边是分组，右边是该组的内容。
+/// Settings categories are selected in the main window sidebar.
 enum SettingsGroup: String, CaseIterable, Identifiable {
   case general, sources, models, agents, hub, privacy, maintenance
+  static let preferenceKey = "settings.group"
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -32,44 +33,31 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 
 struct SettingsPage: View {
   @Environment(ViewerStore.self) private var store
-  @AppStorage("settings.group") private var group: SettingsGroup = .general
-
   var body: some View {
-    HStack(spacing: 0) {
-      List(selection: Binding(get: { group }, set: { if let g = $0 { group = g } })) {
-        ForEach(SettingsGroup.allCases) { g in
-          Label { Text(g.title) } icon: { PhIcon(g.icon, size: 16).frame(width: 18) }.tag(g)
+    Group {
+      switch store.settingsGroup {
+      case .general: GeneralSettingsView()
+      case .sources: SourcesSettingsView()
+      case .models:
+        if store.canManageBackend {
+          ModelSettingsView().id(store.remoteBackend?.context.binding.route)
+        } else {
+          directConnectionRequired(RemoteBackendSettingsModel.modelsNotice)
         }
-      }
-      .listStyle(.sidebar)
-      .scrollContentBackground(.hidden)
-      .frame(width: 180)
-      Divider()
-      Group {
-        switch group {
-        case .general: GeneralSettingsView()
-        case .sources: SourcesSettingsView()
-        case .models:
-          if store.canManageBackend {
-            ModelSettingsView().id(store.remoteBackend?.context.binding.route)
-          } else {
-            directConnectionRequired(RemoteBackendSettingsModel.modelsNotice)
-          }
-        case .agents:
-          if store.canManageBackend {
-            AgentSettingsView().id(store.remoteBackend?.context.binding.route)
-          } else {
-            directConnectionRequired(L10n.Settings.agentDirectNotice)
-          }
-        case .hub: HubSettingsView { group = .models }
-        case .privacy: PrivacySettingsView()
-        case .maintenance: MaintenanceSettingsView()
+      case .agents:
+        if store.canManageBackend {
+          AgentSettingsView().id(store.remoteBackend?.context.binding.route)
+        } else {
+          directConnectionRequired(L10n.Settings.agentDirectNotice)
         }
+      case .hub: HubSettingsView { store.settingsGroup = .models }
+      case .privacy: PrivacySettingsView()
+      case .maintenance: MaintenanceSettingsView()
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.paper)
-    .navigationTitle(L10n.Settings.settings)
+    .navigationTitle(store.settingsGroup.title)
     .task(id: store.remoteBackend?.context.binding.route) {
       guard let model = store.remoteBackend, model.isRemote else { return }
       while !Task.isCancelled {
@@ -83,7 +71,7 @@ struct SettingsPage: View {
     SettingsForm {
       Section {
         SettingsMessage(text: message, warning: false)
-        Button(L10n.Settings.openBackendSettings) { group = .hub }
+        Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
       }
     }
     .tint(Palette.accent)

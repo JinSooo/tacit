@@ -440,19 +440,13 @@ struct HourBar: View {
 enum ActiveTime {
   /// 并集时长：重叠的时段只算一次；给了 range 时只算落在其中的部分。
   static func seconds(_ rows: [HistoryRecord], within range: ClosedRange<Date>? = nil) -> TimeInterval {
-    let spans = rows.compactMap { r -> (Date, Date)? in
-      guard var e = r.end else { return nil }
-      var s = r.start
-      if let range { s = max(s, range.lowerBound); e = min(e, range.upperBound) }
-      return e > s ? (s, e) : nil
-    }.sorted { $0.0 < $1.0 }
-    var total: TimeInterval = 0, cur: (Date, Date)?
-    for s in spans {
-      if let c = cur, s.0 <= c.1 { cur = (c.0, max(c.1, s.1)) }
-      else { if let c = cur { total += c.1.timeIntervalSince(c.0) }; cur = s }
+    let spans = rows.compactMap { record -> DateInterval? in
+      guard let end = record.end else { return nil }
+      let from = max(record.start, range?.lowerBound ?? record.start)
+      let to = min(end, range?.upperBound ?? end)
+      return to > from ? DateInterval(start: from, end: to) : nil
     }
-    if let c = cur { total += c.1.timeIntervalSince(c.0) }
-    return total
+    return TimelineActivity.union(spans).reduce(0) { $0 + $1.duration }
   }
 }
 

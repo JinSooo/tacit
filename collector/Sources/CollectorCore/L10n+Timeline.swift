@@ -1,6 +1,10 @@
 import Foundation
 
 public extension L10n {
+  static func returnToPage(_ page: String) -> String { text(zh: "返回\(page)", en: "Back to \(page)") }
+  static var confirmedActivityPeriods: String { text(zh: "当天已确认的活动时段", en: "Confirmed activity periods") }
+  static func activityPeriod(from: String, to: String) -> String { text(zh: "\(from) 至 \(to)", en: "\(from) to \(to)") }
+  static var settingsCategories: String { text(zh: "设置分类", en: "Settings categories") }
   static var hideSidebar: String { text(zh: "隐藏侧栏", en: "Hide sidebar") }
   static var showSidebar: String { text(zh: "显示侧栏", en: "Show sidebar") }
   static var remove: String { text(zh: "移除", en: "Remove") }

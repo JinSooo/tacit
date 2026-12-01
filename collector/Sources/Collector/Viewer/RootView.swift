@@ -14,18 +14,26 @@ struct RootView: View {
   private var sidebarAction: String { sidebarVisible ? L10n.hideSidebar : L10n.showSidebar }
 
   var body: some View {
-    @Bindable var store = store
-    let section = store.section
     NavigationSplitView(columnVisibility: columnVisibility) {
       Sidebar()
         .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
     } detail: {
-      NavigationStack(path: $store.path) {
-        page(section).id(section == .settings ? 0 : store.cacheGeneration)
-          .toolbar { sidebarToggle }
-          .navigationDestination(for: Route.self) { route in
-            destination(route).toolbar { sidebarToggle }
-          }
+      if store.settingsPresented {
+        NavigationStack(path: store.pathBinding(settings: true)) {
+          SettingsPage()
+            .toolbar { sidebarToggle; compactSettingsNavigation }
+            .navigationDestination(for: Route.self) { route in
+              destination(route).toolbar { sidebarToggle; compactSettingsNavigation }
+            }
+        }
+      } else {
+        NavigationStack(path: store.pathBinding(settings: false)) {
+          page(store.readingPage).id(store.cacheGeneration)
+            .toolbar { sidebarToggle }
+            .navigationDestination(for: Route.self) { route in
+              destination(route).toolbar { sidebarToggle }
+            }
+        }
       }
     }
     .toolbar(removing: .sidebarToggle)
@@ -66,23 +74,47 @@ struct RootView: View {
     }
   }
 
+  @ToolbarContentBuilder private var compactSettingsNavigation: some ToolbarContent {
+    ToolbarItem(placement: .navigation) {
+      if !sidebarVisible { SettingsReturnButton() }
+    }
+    ToolbarItem(placement: .primaryAction) {
+      if !sidebarVisible {
+        Menu {
+          ForEach(SettingsGroup.allCases) { group in
+            Button { store.selectSettingsGroup(group) } label: {
+              if group == store.settingsGroup { Label(group.title, systemImage: "checkmark") }
+              else { Text(group.title) }
+            }
+          }
+        } label: {
+          PhIcon("list-bullets", size: PhIcon.toolbar)
+        }
+        .help(L10n.settingsCategories).accessibilityLabel(L10n.settingsCategories)
+        .accessibilityValue(store.settingsGroup.title)
+      }
+    }
+  }
+
   @ViewBuilder private func page(_ section: Page) -> some View {
     switch section {
     case .review: ReviewPage()
     case .search: TimelineSearchPage()
-    case .settings: SettingsPage()
+    case .settings: EmptyView()
     case .project(let id): ProjectPage(id: id).id(id)
     }
   }
 
   @ViewBuilder private func destination(_ route: Route) -> some View {
+    let location = store.readingLocation(for: route)
     switch route {
-    case .thread(let id): ThreadPage(id: id)
-    case .project(let id): ProjectPage(id: id)
-    case .threadStory(let id): ThreadStoryPage(id: id)
-    case .reviewItem(let day, let id): ReviewItemPage(day: day, id: id)
+    case .thread(let id): ThreadPage(id: id, location: location)
+    case .project(let id): ProjectPage(id: id, location: location)
+    case .threadStory(let id): ThreadStoryPage(id: id, location: location)
+    case .reviewItem(let day, let id): ReviewItemPage(day: day, id: id, location: location)
     case .reviewRecord(let id):
-      RecordInspector(id: id) { _ in
+      let state = store.reading.state(location) { RecordReading() }
+      RecordInspector(id: id, reading: state) { _ in
         if store.path.last == .reviewRecord(id) { store.path.removeLast() }
       }
       .navigationTitle("")
@@ -98,8 +130,38 @@ struct Sidebar: View {
   @State private var olderExpanded = false
 
   var body: some View {
+    Group {
+      if store.settingsPresented { settingsNavigation }
+      else { readingNavigation }
+    }
+    .listStyle(.sidebar)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      VStack(alignment: .leading, spacing: 8) {
+        if let error = store.projectRemovalError {
+          Text(error).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
+            .padding(.horizontal, 12)
+            .transition(.notice)
+        }
+        CaptureFooter()
+      }
+      .animation(Motion.standard, value: store.projectRemovalError)
+    }
+  }
+
+  private var settingsNavigation: some View {
+    List(selection: Binding(get: { store.settingsGroup }, set: { if let group = $0 { store.selectSettingsGroup(group) } })) {
+      Section { SettingsReturnButton() }
+      Section {
+        ForEach(SettingsGroup.allCases) { group in
+          SidebarLabel(title: group.title, icon: group.icon, lines: 2).tag(group)
+        }
+      }
+    }
+  }
+
+  private var readingNavigation: some View {
     let (recent, older) = Project.byRecency(store.projects, now: .now)
-    List(selection: Binding(get: { store.section }, set: { if let s = $0 { store.section = s } })) {
+    return List(selection: Binding(get: { store.readingPage }, set: { if let s = $0, !store.settingsPresented { store.section = s } })) {
       Section {
         SidebarLabel(title: L10n.timeline, icon: "clock-counter-clockwise").tag(Page.review)
         SidebarLabel(title: L10n.search, icon: "magnifying-glass").tag(Page.search)
@@ -125,18 +187,6 @@ struct Sidebar: View {
         }
       }
     }
-    .listStyle(.sidebar)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(alignment: .leading, spacing: 8) {
-        if let error = store.projectRemovalError {
-          Text(error).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
-            .padding(.horizontal, 12)
-            .transition(.notice)
-        }
-        CaptureFooter()
-      }
-      .animation(Motion.standard, value: store.projectRemovalError)
-    }
   }
 
   // 还没确认的项目用虚线文件夹，和待确认里"新项目"同一个图标。
@@ -151,15 +201,30 @@ struct Sidebar: View {
   }
 }
 
+private struct SettingsReturnButton: View {
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    Button(action: store.closeSettings) {
+      SidebarLabel(title: L10n.returnToPage(store.settingsReturnTitle), icon: "caret-left", lines: 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(L10n.returnToPage(store.settingsReturnTitle))
+  }
+}
+
 /// 侧栏默认图标偏大，压到和正文差不多的视觉重量。
 struct SidebarLabel: View {
   let title: String
   let icon: String
+  var lines = 1
   var body: some View {
     Label {
-      Text(title).lineLimit(1)
+      Text(title).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
     } icon: {
-      PhIcon(icon, size: 16).frame(width: 16)
+      PhIcon(icon, size: 16).foregroundStyle(Palette.muted).frame(width: 16)
     }
   }
 }
@@ -196,7 +261,7 @@ struct CaptureFooter: View {
     .animation(Motion.standard, value: c.state)
     .animation(Motion.standard, value: title)
     .animation(Motion.standard, value: subtitle)
-    .animation(Motion.quick, value: store.section == .settings)
+    .animation(Motion.quick, value: store.settingsPresented)
   }
 
   private var statusLabel: some View {
@@ -218,11 +283,18 @@ struct CaptureFooter: View {
     }
   }
 
+  private var settingsAction: String {
+    store.settingsPresented ? L10n.returnToPage(store.settingsReturnTitle) : L10n.Menu.settings
+  }
+
   private var settingsButton: some View {
-    Button { store.showSettings() } label: { PhIcon("gear-six", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
+    Button {
+      if store.settingsPresented { store.closeSettings() }
+      else { store.showSettings() }
+    } label: { PhIcon("gear-six", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
       .buttonStyle(.plain)
-      .foregroundStyle(store.section == .settings ? Palette.accent : Palette.muted)
-      .help(L10n.Menu.settings).accessibilityLabel(L10n.Menu.settings)
+      .foregroundStyle(store.settingsPresented ? Palette.accent : Palette.muted)
+      .help(settingsAction).accessibilityLabel(settingsAction)
   }
 
   @ViewBuilder var control: some View {

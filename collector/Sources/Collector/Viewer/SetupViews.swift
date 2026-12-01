@@ -439,8 +439,7 @@ struct SetupChecklist: View {
   }
 
   func open(_ group: SettingsGroup) {
-    UserDefaults.standard.set(group.rawValue, forKey: "settings.group")
-    store.showSettings()
+    store.showSettings(group)
   }
 
   func step<Action: View>(done: Bool, title: String, detail: String?, @ViewBuilder action: () -> Action) -> some View {

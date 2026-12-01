@@ -5,7 +5,7 @@ import Testing
 @testable import Collector
 @testable import CollectorCore
 
-@MainActor private final class WizardFixture {
+@MainActor final class WizardFixture {
   let identity: HubBinding.Remote
   let link: RemoteDeviceLink
   var context = RemoteBackendSettingsModel.Context()
