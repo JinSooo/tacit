@@ -13,8 +13,8 @@ import type { OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget, onViewerCacheCleared }: {
-  lang: Lang; snapshot?: StatusSnapshot; update: (value: StatusSnapshot) => void; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
+export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openAuditTarget, onViewerCacheCleared }: {
+  lang: Lang; snapshot?: StatusSnapshot; viewerEpoch: number; update: (value: StatusSnapshot) => void; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
 }) {
   const t = settingsWords(lang);
   const { l } = t;
@@ -64,7 +64,7 @@ export function SettingsMaintenance({ lang, snapshot, update, openAuditTarget, o
     });
   }
 
-  if (logs) return <SettingsRunLog lang={lang} ready={ready} back={() => setLogs(false)} openAuditTarget={openAuditTarget} />;
+  if (logs) return <SettingsRunLog key={viewerEpoch} lang={lang} ready={ready} back={() => setLogs(false)} openAuditTarget={openAuditTarget} />;
   return <>
     <Section>
       <Row title={t.runLog}><button type="button" className="text-button" onClick={() => setLogs(true)}>{l("打开", "Open")}</button></Row>

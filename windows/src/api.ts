@@ -47,10 +47,12 @@ export async function hubRequest<T>(
 
 type AuditTarget = { kind: "task" | "project" | "record"; title: string; id: string };
 
-export async function auditTarget(id: string): Promise<AuditTarget | null> {
+export async function auditTarget(id: string, signal: AbortSignal): Promise<AuditTarget | null> {
   const task = await hubRequest<{ title: string } | null>(entry("/v1/threads", id), { missing: null });
+  signal.throwIfAborted();
   if (task) return { kind: "task", title: task.title, id };
   const project = await hubRequest<{ name: string } | null>(entry("/v1/projects", id), { missing: null });
+  signal.throwIfAborted();
   if (project) return { kind: "project", title: project.name, id };
   const record = await hubRequest<{ title: string } | null>(entry("/v1/records", id), { missing: null });
   return record ? { kind: "record", title: record.title, id } : null;

@@ -18,10 +18,10 @@ import { SettingsPrivacy } from "./SettingsPrivacy";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, panel, select, openAuditTarget, onViewerCacheCleared }: {
+export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, panel, select, viewerEpoch, openAuditTarget, onViewerCacheCleared }: {
   snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
   setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
-  panel: Panel; select: (panel: Panel) => void; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
+  panel: Panel; select: (panel: Panel) => void; viewerEpoch: number; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
 }) {
   const ready = snapshot?.hub.state === "running";
   return <section className="reading-column settings-page" aria-label={settingsPanelTitle(panel, lang)}>
@@ -32,7 +32,7 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
     {panel === "agents" && <Agents lang={lang} ready={ready} snapshot={snapshot} />}
     {panel === "privacy" && <SettingsPrivacy lang={lang} snapshot={snapshot}
       setPause={async action => update(await api.setRecordingPause(action))} />}
-    {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} onViewerCacheCleared={onViewerCacheCleared} />}
+    {panel === "maintenance" && <SettingsMaintenance viewerEpoch={viewerEpoch} lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} onViewerCacheCleared={onViewerCacheCleared} />}
     {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => select("models")} />}
   </section>;
 }
