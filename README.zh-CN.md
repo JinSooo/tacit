@@ -1,4 +1,4 @@
-<!-- source: README.md @ 4f668bef120170ff68164b9eb6b8722e397de0fe -->
+<!-- source: README.md @ dabab7030cc95937f6484a3f4948a4f85b792be8 -->
 
 <p align="center">
   <picture>
@@ -111,7 +111,7 @@ Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些�
 2. 运行安装包。安装包没有 Windows 代码签名，SmartScreen 可能会拦下。确认文件来自 Tacit 的发布页，再按提示点 **更多信息 › 仍要运行**。
 3. 从开始菜单打开 Tacit。时间线打开的同时，Tacit 会创建数据目录、准备加密数据库并启动本机后台服务。按 **准备清单** 到 **设置 › AI 模型** 配置整理模型，再到 **设置 › AI 工具** 连接 AI 工具。关掉窗口后，Tacit 仍在系统托盘运行。
 
-Windows 版目前独立运行，暂不支持和 Mac、手机同步或连接远端后台服务。数据源开关、微信对话、更新和已知限制见 [Windows 版 Tacit](docs/zh/windows.md)。
+Windows 电脑可以为其他设备提供后台，也可以用管理邀请加入已有后台。配对、数据源、微信对话和更新的操作见 [Windows 版 Tacit](docs/zh/windows.md)。
 
 ### Android 端
 
@@ -200,7 +200,7 @@ Mac 安装包用固定的自签名证书签名，没有经过 Apple 公证；放
 <details>
 <summary><b>支持 Intel Mac、Windows 或手机吗？</b></summary>
 
-目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、[Windows 10 / 11（x64）客户端](docs/zh/windows.md)，以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与 Mac 加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），各端安装包在 Releases 里单独发布。Windows 版目前独立运行，暂不支持跨设备同步；也可通过 Docker 在 Linux 或 Windows 上独立部署后台服务。Intel Mac 暂不支持，iOS 仍在调研中。
+目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、[Windows 10 / 11（x64）客户端](docs/zh/windows.md)，以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与 Mac 加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），各端安装包在 Releases 里单独发布。也可通过 Docker 在 Linux 或 Windows 上独立部署后台服务。Intel Mac 暂不支持，iOS 仍在调研中。
 
 </details>
 
@@ -218,7 +218,7 @@ AI 只能读取和追加，不能修改或删除。AI 记错的地方，你可�
 - 全天资源占用和记录准确率仍在持续优化；总结可能遗漏或理解偏差，重要结论请点回原文核对。
 - 第三方插件安装和本地模型独立入口当前暂时收起。
 - 文件类系统权限（如 Safari 历史）与首次打开的系统放行流程，尚需在更多开启 SIP 的全新 Mac 环境中进一步覆盖验证。
-- [Windows 客户端](docs/zh/windows.md)以 x64 安装包（`Tacit-<版本>-setup.exe`）在 Releases 单独发布，目前独立运行，暂时无法和 Mac、手机同步或连接远端后台服务。
+- [Windows 客户端](docs/zh/windows.md)以 x64 安装包（`Tacit-<版本>-setup.exe`）在 Releases 单独发布。
 - Android 客户端（含 HPKE 加密配对、局域网与中转信箱同步、可选单场 AI 总结与查看时间线）安装包 `Tacit-<版本>.apk` 在 Releases 里单独发布，只支持 arm64 手机。
 - 后台服务也可单独部署到 Linux 服务器或装了 Docker 的 Windows 电脑（公开镜像 `ghcr.io/jinsooo/tacit-hub`，步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)），这是可选形态：在服务器上用一行命令生成管理邀请链接，再到 Mac 设置的“后台与连接”里点“连接远端后台”粘贴即可切换。
 
