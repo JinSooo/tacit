@@ -51,3 +51,47 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   #expect(all.first { $0.status == .closed }?.segments.count == 1)
   #expect(all.first { $0.status == .open }?.segments.count == 2)
 }
+
+@Test func shutdownDoesNotHangWhenAudioQueueIsBlocked() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let entered = DispatchSemaphore(value: 0)
+  let release = DispatchSemaphore(value: 0)
+  let coordinator = AudioCoordinator(
+    config: Config(dataDir: root, bun: ""),
+    openStore: { dir in
+      entered.signal()
+      _ = release.wait(timeout: .now() + 5)
+      return try AudioStore(dataDirectory: dir, key: SymmetricKey(size: .bits256))
+    }
+  )
+
+  coordinator.update(enabled: true)
+  #expect(entered.wait(timeout: .now() + 2) == .success)
+
+  let started = Date()
+  let finishedCleanly = coordinator.shutdown(timeout: 0.15)
+  #expect(!finishedCleanly)
+  #expect(Date().timeIntervalSince(started) < 0.8)
+
+  release.signal()
+}
+
+@Test func shutdownCompletesCleanlyWhenIdle() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store))
+  #expect(coordinator.shutdown(timeout: 1.0))
+}
+
+@Test func microphoneDeviceObserverStopsSafelyWhenCalledOnCallbackQueue() throws {
+  let queue = DispatchQueue(label: "test.audio.device-observer")
+  let observer = MicrophoneDeviceObserver(queue: queue) {}
+  try queue.sync {
+    try observer.observe(systemDefault: false)
+    observer.stop()
+  }
+}

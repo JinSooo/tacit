@@ -4,13 +4,17 @@ import CollectorCore
 import AudioStore
 
 /// 音频状态只在 queue 上修改；菜单通过快照读取，不阻塞录音。
-final class AudioCoordinator {
+final class AudioCoordinator: @unchecked Sendable {
   let config: Config
   private let queue = DispatchQueue(label: "record-anything.audio", qos: .utility)
   // 每批缓冲约 512ms；留约 10 秒余量，偶尔的磁盘或设备操作不会让整路录音停掉，又能限制真跟不上时的内存。
   private let slots = DispatchSemaphore(value: 20)
   private let snapshotLock = NSLock()
   private var snapshot: [String] = []
+  private var shuttingDownState = false
+  private var activeDeviceObserver: MicrophoneDeviceObserver?
+  private var trackedWorker: Process?
+  private var isShuttingDown: Bool { snapshotLock.withLock { shuttingDownState } }
   private var store: AudioStore?
   private var audioRoute: HubBinding.Route?
   private var mic: Microphone?
@@ -21,8 +25,16 @@ final class AudioCoordinator {
   private var micStatus = "麦克风未录音"
   private var micFailure: String?
   private var lastMicStart = Date.distantPast
-  private lazy var deviceObserver = MicrophoneDeviceObserver(queue: queue) { [weak self] in
-    self?.devicesChanged()
+  private func ensureDeviceObserver() -> MicrophoneDeviceObserver? {
+    snapshotLock.withLock {
+      guard !shuttingDownState else { return nil }
+      if let existing = activeDeviceObserver { return existing }
+      let created = MicrophoneDeviceObserver(queue: queue) { [weak self] in
+        self?.devicesChanged()
+      }
+      activeDeviceObserver = created
+      return created
+    }
   }
   private var tapStop: (() -> Void)?
   private var pipelines: [AudioTrack: AudioPipeline] = [:]
@@ -103,6 +115,7 @@ final class AudioCoordinator {
     snapshotLock.lock(); quietLevels.observe(dbfs: dbfs, duration: duration); snapshotLock.unlock()
   }
   func update(enabled: Bool) {
+    guard !isShuttingDown else { return }
     queue.async { [self] in
       guard !shuttingDown else { return }
       let now = Date()
@@ -205,10 +218,9 @@ final class AudioCoordinator {
   }
 
   func isSettledForSwitch() async -> Bool {
-    nonisolated(unsafe) let coordinator = self
-    return await withCheckedContinuation { continuation in
-      queue.async {
-        continuation.resume(returning: !coordinator.syncing && coordinator.worker == nil && !coordinator.maintenance.isRunning)
+    await withCheckedContinuation { continuation in
+      queue.async { [self] in
+        continuation.resume(returning: !syncing && worker == nil && !maintenance.isRunning)
       }
     }
   }
@@ -230,18 +242,59 @@ final class AudioCoordinator {
   }
 
   private var healthLastFrame: Date?
-  func shutdown() {
-    queue.sync {
-      shuttingDown = true; enabled = false; deviceObserver.stop(); stop()
-      if let worker, worker.isRunning {
-        worker.terminate()
-        let deadline = Date().addingTimeInterval(3)
-        while worker.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
+
+  /// 在有限时间内停止录音、设备监听、转写子进程和后台盘点，避免 CoreAudio 或磁盘扫描把主线程无限卡死在退出路径。
+  @discardableResult
+  func shutdown(timeout: TimeInterval = 2.5) -> Bool {
+    let deadline = Date().addingTimeInterval(max(0, timeout))
+    let observer = snapshotLock.withLock { () -> MicrophoneDeviceObserver? in
+      shuttingDownState = true
+      let current = activeDeviceObserver
+      activeDeviceObserver = nil
+      return current
+    }
+    var observerDone: DispatchSemaphore?
+    if let observer {
+      let done = DispatchSemaphore(value: 0)
+      observerDone = done
+      // 不在 AudioCoordinator.queue 也不在主线程上同步移除监听，防止 CoreAudio HAL 死锁或卡死拖住退出。
+      DispatchQueue.global(qos: .userInitiated).async {
+        observer.stop()
+        done.signal()
       }
     }
-    maintenance.drain()
-    queue.sync {}
+
+    let stopped = DispatchSemaphore(value: 0)
+    queue.async { [self] in
+      shuttingDown = true
+      enabled = false
+      stop()
+      terminateProcess(worker, until: deadline)
+      stopped.signal()
+    }
+    let stoppedInTime = stopped.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success
+    if !stoppedInTime {
+      let activeWorker = snapshotLock.withLock { trackedWorker }
+      terminateProcess(activeWorker, until: Date().addingTimeInterval(0.2))
+      return false
+    }
+
+    guard maintenance.drain(timeout: max(0, deadline.timeIntervalSinceNow)) else { return false }
+
+    let drained = DispatchSemaphore(value: 0)
+    queue.async { drained.signal() }
+    let drainedInTime = drained.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success
+    if let observerDone {
+      _ = observerDone.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow))
+    }
+    return drainedInTime
+  }
+
+  private func terminateProcess(_ process: Process?, until deadline: Date) {
+    guard let process, process.isRunning else { return }
+    process.terminate()
+    while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
   }
   private func start() {
     lastStart = Date()
@@ -306,18 +359,21 @@ final class AudioCoordinator {
     }
   }
   func selectMicrophone(_ setting: String) {
+    guard !isShuttingDown else { return }
     queue.async { [self] in
+      guard !shuttingDown else { return }
       UserDefaults.standard.set(setting, forKey: "micDevice")
       micSetting = setting
       if enabled && tapStop != nil { rebuildMicrophone() }
       else {
-        do { try deviceObserver.observe(systemDefault: micSetting == "system") }
+        do { try ensureDeviceObserver()?.observe(systemDefault: micSetting == "system") }
         catch { micFailure = "无法监听麦克风设备的变化。" }
       }
       publish()
     }
   }
   private func devicesChanged() {
+    guard !shuttingDown, !isShuttingDown else { return }
     do {
       let devices = try MicrophoneDevices.inputs()
       let defaultDevice = micSetting == "system" ? MicrophoneDevices.defaultInput() : nil
@@ -336,7 +392,7 @@ final class AudioCoordinator {
   private func rebuildMicrophone() {
     stopMicrophone(); lastMicStart = Date(); micFailure = nil
     do {
-      try deviceObserver.observe(systemDefault: micSetting == "system")
+      try ensureDeviceObserver()?.observe(systemDefault: micSetting == "system")
       inputDevices = try MicrophoneDevices.inputs()
       defaultInput = micSetting == "system" ? MicrophoneDevices.defaultInput() : nil
       let selection = MicrophoneSelection.resolve(devices: inputDevices.map(\.descriptor), setting: micSetting)
@@ -584,12 +640,16 @@ final class AudioCoordinator {
       }
       self?.queue.async { [weak self] in
         guard let self else { return }
-        self.worker = nil; self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
+        self.worker = nil
+        self.snapshotLock.withLock { if self.trackedWorker === p { self.trackedWorker = nil } }
+        self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
         if crashed { self.workerCrashedAt = Date() }
       }
     }
     do {
-      try process.run(); worker = process; lastWorker = Date(); voiceChanged = false
+      try process.run(); worker = process
+      snapshotLock.withLock { trackedWorker = process }
+      lastWorker = Date(); voiceChanged = false
       if let proxy = proxyPipes {
         try? proxy.input.fileHandleForReading.close()
         try? proxy.output.fileHandleForWriting.close()

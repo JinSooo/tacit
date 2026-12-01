@@ -74,34 +74,48 @@ enum MicrophoneDevices {
   }
 }
 
-/// 添加和移除使用同一个 block / queue；回调在音频协调队列上执行。
-final class MicrophoneDeviceObserver {
-  private let queue: DispatchQueue
+/// 添加和移除使用同一个 block / listenerQueue；回调异步转交到音频协调队列，
+/// 避免在音频队列自身内调用 AudioObjectRemovePropertyListenerBlock 时与 CoreAudio HAL 发生死锁。
+final class MicrophoneDeviceObserver: @unchecked Sendable {
+  private let listenerQueue = DispatchQueue(label: "record-anything.audio.device-listener", qos: .utility)
+  private let stateLock = NSLock()
   private let listener: AudioObjectPropertyListenerBlock
   private var selectors: [AudioObjectPropertySelector] = []
-  init(queue: DispatchQueue, changed: @escaping () -> Void) {
-    self.queue = queue
-    listener = { _, _ in changed() }
+  private var stopped = false
+
+  init(queue: DispatchQueue, changed: @escaping @Sendable () -> Void) {
+    listener = { _, _ in
+      queue.async { changed() }
+    }
   }
+
   func observe(systemDefault: Bool) throws {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    guard !stopped else { return }
     let wanted = [kAudioHardwarePropertyDevices] + (systemDefault ? [kAudioHardwarePropertyDefaultInputDevice] : [])
     for selector in selectors where !wanted.contains(selector) {
       var a = MicrophoneDevices.property(selector)
-      try check(AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, queue, listener), "取消输入设备监听")
+      try check(AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, listenerQueue, listener), "取消输入设备监听")
       selectors.removeAll { $0 == selector }
     }
     for selector in wanted where !selectors.contains(selector) {
       var a = MicrophoneDevices.property(selector)
-      try check(AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, queue, listener), "监听输入设备变化")
+      try check(AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, listenerQueue, listener), "监听输入设备变化")
       selectors.append(selector)
     }
   }
+
   func stop() {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    stopped = true
     for selector in selectors {
       var a = MicrophoneDevices.property(selector)
-      AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, queue, listener)
+      AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, listenerQueue, listener)
     }
     selectors = []
   }
+
   deinit { stop() }
 }
