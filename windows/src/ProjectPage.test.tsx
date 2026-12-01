@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
-import type { TimelinePage } from "./backendTypes";
+import type { ProjectEvidence, TimelinePage } from "./backendTypes";
 import { byText, click, deferred, installDom, removeDom, render, settle } from "./testing";
+import { act } from "react";
 
 const item = (id: string, title: string, start: string) => ({
   id, title, t_start: start, t_end: start, active_seconds: 60, sources: ["codex.session"], record_ids: ["r-" + id],
@@ -9,12 +10,14 @@ const newest: TimelinePage = { days: [{ date: "2026-01-12", items: [item("a", "P
 
 const calls = { timeline: [] as (string | null | undefined)[], deleted: 0 };
 let responses: { first: () => Promise<TimelinePage>; older: () => Promise<TimelinePage> };
+let evidence: () => Promise<ProjectEvidence[]>;
 
 mock.module("./api", () => ({
   native: false,
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     projectContext: async () => [],
+    projectEvidence: () => evidence(),
     timeline: (_filter: unknown, before?: string | null) => {
       calls.timeline.push(before);
       return before ? responses.older() : responses.first();
@@ -26,8 +29,11 @@ mock.module("./api", () => ({
 }));
 const { ProjectPage } = await import("./ProjectPage");
 
-const project = { id: "p1", name: "Seed Library" };
-const mount = () => render(<ProjectPage project={project as never} lang="en" collapsed={false} openTask={() => {}} openRecord={() => {}} openTaskDetail={() => {}} />);
+const project = { id: "p1", name: "Seed Library", brief: "The seed swap opens Friday." };
+const page = (openEvidence = (_project: string, _record: string) => {}, evidenceReady = true) =>
+  <ProjectPage project={project as never} lang="en" collapsed={false} openTask={() => {}} openRecord={() => {}}
+    openTaskDetail={() => {}} openEvidence={openEvidence} evidenceReady={evidenceReady} />;
+const mount = () => render(page());
 
 async function deleteFirstActivity(container: HTMLElement) {
   await click(container.querySelector(".activity-button"));
@@ -42,6 +48,40 @@ afterAll(removeDom);
 beforeEach(() => {
   calls.timeline = [];
   calls.deleted = 0;
+  evidence = async () => [];
+});
+
+test("newer originals stay beside the old summary and open the intended scoped reader", async () => {
+  responses = { first: async () => newest, older: async () => newest };
+  evidence = async () => [{ id: "meeting", source: "mac.audio", t_start: "2026-01-12T10:00:00" }];
+  const opened: string[][] = [];
+  const { container, unmount } = await render(page((...entry) => opened.push(entry)));
+  const section = () => byText(container, "h2", "Newer original records")?.parentElement;
+  expect(container.textContent).toContain("The seed swap opens Friday.");
+  expect(section()).toBeDefined();
+  await click(section()?.querySelector("button"));
+  expect(opened).toEqual([["p1", "meeting"]]);
+
+  await act(async () => {
+    evidence = async () => [];
+    window.dispatchEvent(new window.Event("focus"));
+  });
+  expect(section()).toBeUndefined();
+  await unmount();
+});
+
+test("a failed refresh withdraws the project evidence link even with a previously loaded result", async () => {
+  responses = { first: async () => newest, older: async () => newest };
+  evidence = async () => [{ id: "meeting", source: "mac.audio", t_start: "2026-01-12T10:00:00" }];
+  const { container, unmount } = await mount();
+  expect(container.textContent).toContain("Newer original records");
+  await act(async () => {
+    evidence = async () => { throw new Error("offline"); };
+    window.dispatchEvent(new window.Event("focus"));
+  });
+  expect(container.textContent).not.toContain("Newer original records");
+  expect(container.textContent).toContain("The seed swap opens Friday.");
+  await unmount();
 });
 
 test("a slow 'load earlier' response never writes the pre-delete list back", async () => {

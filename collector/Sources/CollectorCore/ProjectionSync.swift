@@ -1385,23 +1385,29 @@ public actor ProjectionSync {
   public func getRecords(
     ids: [String],
     includeCorrections: Bool = false,
-    includePrivate: Bool = false
+    includePrivate: Bool = false,
+    pendingProject: String? = nil
   ) async throws -> RawRecordsGetResult {
     _ = try await verifyHubIdentity()
     let uniqueIDs = Array(NSOrderedSet(array: ids).compactMap { $0 as? String })
     guard !uniqueIDs.isEmpty, uniqueIDs.count <= 50 else {
       throw DeviceClientError.invalidRequest("ids 必须是 1–50 个记录 ID")
     }
+    if pendingProject != nil && uniqueIDs.count != 1 {
+      throw DeviceClientError.invalidRequest("项目原文每次只读取一条")
+    }
 
     while true {
       try Task.checkCancellation()
-      if let result = try await readRecords(uniqueIDs, includeCorrections: includeCorrections, includePrivate: includePrivate) {
+      if let result = try await readRecords(uniqueIDs, includeCorrections: includeCorrections,
+                                            includePrivate: includePrivate, pendingProject: pendingProject) {
         return result
       }
     }
   }
 
-  private func readRecords(_ uniqueIDs: [String], includeCorrections: Bool, includePrivate: Bool) async throws -> RawRecordsGetResult? {
+  private func readRecords(_ uniqueIDs: [String], includeCorrections: Bool, includePrivate: Bool,
+                           pendingProject: String?) async throws -> RawRecordsGetResult? {
     let revision = correctionRevision
     let decoder = JSONDecoder()
     let encoder = JSONEncoder()
@@ -1411,7 +1417,7 @@ public actor ProjectionSync {
     var toFetch: [String] = []
     for id in uniqueIDs {
       let cacheKey = Self.recordCacheKey(id: id, includeCorrections: includeCorrections, includePrivate: includePrivate)
-      if let cachedData = rawCache.get(cacheKey),
+      if pendingProject == nil, let cachedData = rawCache.get(cacheKey),
          let decoded = try? decoder.decode(DeviceJSON.self, from: cachedData) {
         resolved[id] = decoded
       } else {
@@ -1436,6 +1442,7 @@ public actor ProjectionSync {
       var restartForConflict = false
 
       while true {
+        let op: String
         var reqBody: [String: DeviceJSON] = [
           "ids": .array(toFetch.map { .string($0) }),
         ]
@@ -1445,13 +1452,19 @@ public actor ProjectionSync {
         if includePrivate {
           reqBody["include_private"] = .bool(true)
         }
+        if let pendingProject {
+          op = "project.evidence.get"
+          reqBody = ["project_id": .string(pendingProject), "record_id": .string(toFetch[0])]
+        } else {
+          op = "records.get"
+        }
         if let cursor {
           reqBody["cursor"] = .string(cursor)
         }
 
         let page: RecordsGetPageWire
         do {
-          page = try await client.send(op: "records.get", body: reqBody, as: RecordsGetPageWire.self)
+          page = try await client.send(op: op, body: reqBody, as: RecordsGetPageWire.self)
         } catch let error as DeviceClientError {
           if case .deviceRemoved = error {
             try await wipeAll(reason: .deviceRemoved)
@@ -1516,7 +1529,7 @@ public actor ProjectionSync {
         }
         let value = DeviceJSON.object(obj)
         fetched[id] = value
-        if let encoded = try? encoder.encode(value) {
+        if pendingProject == nil, let encoded = try? encoder.encode(value) {
           rawCache.set(
             Self.recordCacheKey(id: id, includeCorrections: includeCorrections, includePrivate: includePrivate),
             data: encoded,
@@ -1535,6 +1548,11 @@ public actor ProjectionSync {
   /// 按需调用 `records.list`，结果缓存在内存 LRU（任一 `record_gone` 到达时失效）。`useCache` 为 false 时跳过内存读写（用于实时列表）。
   public func listRecords(_ params: [String: DeviceJSON] = [:], useCache: Bool = true) async throws -> DeviceResponsePayload {
     try await cachedRead(op: "records.list", body: params, invalidateOnAnyRecordGone: true, useCache: useCache)
+  }
+
+  public func projectEvidence(_ project: String) async throws -> DeviceResponsePayload {
+    try await cachedRead(op: "project.evidence", body: ["project_id": .string(project)],
+                         invalidateOnAnyRecordGone: true, useCache: false)
   }
 
   /// 按需调用 `history.segments`，结果缓存在内存 LRU。
@@ -1630,7 +1648,7 @@ public actor ProjectionSync {
         throw error
       }
       try validateCacheWrite()
-    } while op == "conversations.detail" && revision != correctionRevision
+    } while (op == "conversations.detail" || op == "project.evidence") && revision != correctionRevision
     if useCache {
       var recordIDs = extraRecordIDs
       if let ids = payload.body["record_ids"]?.arrayValue {

@@ -287,6 +287,8 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 | GET | `/v1/timeline?q&before&limit` | 段标题和修正后的描述匹配所有关键词，按天倒序分页 |
 | GET | `/v1/timeline/record/:id` | `{ date, segment_id }`，定位记录所属的段。原文有但未入段时返回原始日期和空段 ID |
 | GET | `/v1/projects/:id/context` | `{ threads }`，按项目进展（MCP `project`）的规则和预算选出的事项简略版，每项含 `open: string[]`，与项目进展使用相同的最新两条有效未决文字及 60 码点截断，不记 Agent 审计 |
+| GET | `/v1/projects/:id/pending-evidence` | `{ records: [{ id, source, t_start }] }`，桌面项目页实时读取最近至多三条尚未进入事项简略版的公开工作记录。依据已确认项目归属及事项整理检查点，兼容未记录 `brief_frames` 的旧检查点。列表不含标题和正文；无符合条件的公开记录或无此项目时返回空列表 |
+| GET | `/v1/projects/:id/pending-evidence/:recordId` | 复核该记录仍在项目的实时待整理列表中，成功后返回与单条原文相同的结构，只含公开版本。记录已删除、转私密或已退出列表时返回 404 |
 | PATCH | `/v1/days/:date/segments/:id` | `{ description }` 替换描述，返回 `{ item }` |
 | DELETE | `/v1/days/:date/segments/:id` | `{ record_ids }` 确认待删成员。成员变化返回 409，成功返回 `{ deleted }` |
 | GET | `/v1/pending` | 当前待确认项。既有的事项完成提问保留在库中 |
@@ -763,6 +765,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - `day`：下推前复核段成员、引用和润色使用过的记录。自由文本不能按引用拆开，存在私密或缺失依据时整段撤下。概述要求输入均可下推。旧回顾没有逐段模型输入时，以整次回顾的已知输入为准。只下推非私密的未入时间线记录：计数 `omitted_count` 和 ID 列表 `omitted_record_ids`（只有 ID，不含正文）。
 - `thread` 与 `project`：全私密事项或没有可核验公开依据的事项只发撤下变更。混合事项保留中性标题与证据全部公开的有效事实，撤下摘要、详细版与覆盖私密记录的时长等字段。含此类事项的项目也撤下自由文本，已确认的项目可保留用户确认的项目元数据。
 - `project_context`：沿用 4.6 的预算和排序，排除生活事项和无法公开整段文字的事项。不下发被移除项目的路径。中枢缓存查看端的事项摘要，依赖变动在同事务中清除缓存。Agent 设备直连拉取时实时附上可用 `agent.get` 读取的待整理依据。
+- 桌面项目页的“有更新的原话”使用实时 `project.evidence`，列表与按需原文都不进离线投影和原文 LRU。中枢无法确认时收起入口，已同步的项目与事项摘要照常可读。实时读取不调用模型，也不使用或改变 Agent 的预算。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
 - `day.drafts`：仅对中枢本地今天生成；为避免采集高频入库触发刷屏，入库引发的草稿下推合并节流（默认每 30 秒最多发出一次），润色完成、删除和修正立即发出。
 
@@ -821,6 +824,8 @@ CREATE TABLE project_context_cache (
 | `conversations.detail` | `{ record_id, include_private? }` | 同 `GET /v1/conversations/:id` | 展开一场录音的总结与整理后原文 |
 | `timeline.query` | `{ project_id?, thread_id?, q?, before?, limit? }` | 同 `GET /v1/timeline` | 项目页“加载更早”或超出本地 90 天窗口的历史段 |
 | `timeline.locate` | `{ record_id }` | 同 `GET /v1/timeline/record/:id` | 搜索结果定位到时间线段 |
+| `project.evidence` | `{ project_id }` | 同 `GET /v1/projects/:id/pending-evidence` | Mac / Windows 项目页实时读取待整理的公开原文入口 |
+| `project.evidence.get` | `{ project_id, record_id, cursor? }` | 同 `records.get` 的码点分页 | 点开时及续页前复核记录仍在实时列表中；缺失、退出列表或转私密返回 404，只返回公开版本 |
 
 - `records.get` 同一个 ID 可能跨页重复出现，`body_range: { start, end, total }` 按 Unicode 码点计算。要求带修正时，后续条目可只含原 ID 和 `corrections` 数组；同一修正也可分页。翻页过程中遇到撤下或修正，旧游标返回 409 并从头读。私密项只给请求中的 ID 和 `redacted_private: true`。`records.get`、`records.list`、`history.segments` 和 `conversations.detail` 只有管理设备能在直连或本机快路指定 `include_private: true`。查看设备显式请求或经信箱显式请求都返回 403。允许的请求在内存中读取原文，私密内容不进入投影、回执或缓存表。
 - `records.list` 默认在过滤与搜索阶段排除有效版本为私密的记录，按原接口游标、响应体积分页。单条正文超出该传输模式上限时标 `body_truncated`，可用 `records.get` 续读正文。默认情况下，混合私密的一整场录音详情返回 404，经授权指定 `include_private: true` 后可读取整场。分段与查询接口如单组不可分页且超出响应体积，返回 413，可缩小日期范围或改用逐条读取。
@@ -1036,6 +1041,7 @@ CREATE TABLE project_context_cache (
 | 上传/删除/修正**本设备**记录（`ingest`、`delete` 限本设备、`sync*`、`audio.*`、`conversations*`、`collector.status`、`relay`） | 允许 | 允许 | 允许 | 禁止 |
 | 拉取整理结果（`projection.pull/ack`、`events.subscribe`） | 禁止 | 允许（全部非私密实体） | 允许（全部非私密实体） | 仅 `project_context` |
 | 按需读取非私密原文与搜索（`records.get/list`、`history.segments`、`conversations.detail`、`timeline.*`） | 禁止 | 允许（不含 `private` 正文） | 允许 | 禁止（走 `agent.*`） |
+| 按需读取项目页待整理原文（`project.evidence`、`project.evidence.get`） | 禁止 | 允许（仅公开记录及公开修正） | 允许（仅公开记录及公开修正） | 禁止（走 `agent.*`） |
 | 按需读取 `private` 原文（`records.get/list`、`history.segments`、`conversations.detail` 的 `include_private: true`） | 禁止 | 禁止显式请求 | 直连与本机快路允许，经信箱禁止 | 禁止（MCP `agent.get/search` 沿用 4.6） |
 | AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起，AI 查询可读私密原文） | 允许 | 允许 |
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |

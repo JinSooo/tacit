@@ -8,6 +8,7 @@ struct RecordInspector: View {
   struct Back { let title: String; let action: () -> Void }
   let id: String
   var back: Back? = nil
+  var pendingProject: String? = nil
   let onDelete: ([String]) -> Void
   @Environment(ViewerStore.self) private var store
   @State private var detail: RecordDetail?
@@ -25,11 +26,20 @@ struct RecordInspector: View {
 
   var body: some View {
     Group {
-      if let detail { content(detail) }
+      if pendingProject != nil && !store.canReadLiveProjectEvidence { Placeholder(kind: .empty("file-text", L10n.recordNotFound)) }
+      else if let detail { content(detail) }
       else if let error { Placeholder(kind: .error(error) { reload += 1 }) }
       else { Placeholder(kind: .loading) }
     }
-    .task(id: reload) { await load() }
+    .task(id: [reload, pendingProject == nil ? 0 : store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0]) {
+      guard pendingProject != nil else { await load(); return }
+      detail = nil
+      guard store.canReadLiveProjectEvidence else { return }
+      while !Task.isCancelled {
+        await load()
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
     .sheet(isPresented: $correcting) {
       if let detail {
         CorrectionSheet(original: detail.current, originalID: detail.record.id) {
@@ -42,9 +52,16 @@ struct RecordInspector: View {
 
   func load() async {
     do {
-      let d = try await store.dataSource.record(id)
-      // 读不到整场对话时退回显示这条记录的原文，不报错。
-      let transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+      let d: RecordDetail
+      let transcript: ConversationDetail?
+      if let pendingProject {
+        d = try await store.dataSource.projectEvidenceRecord(id, project: pendingProject)
+        transcript = nil
+      } else {
+        d = try await store.dataSource.record(id)
+        // 读不到整场对话时退回显示这条记录的原文，不报错。
+        transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+      }
       try Task.checkCancellation()
       withAnimation(detail == nil ? Motion.standard : nil) {
         conversation = transcript
@@ -204,7 +221,9 @@ struct RecordInspector: View {
   func actions(_ d: RecordDetail) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 16) {
-        Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+        if pendingProject == nil {
+          Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+        }
         Button {
           NSPasteboard.general.clearContents()
           let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
@@ -221,9 +240,11 @@ struct RecordInspector: View {
           }
         }
         Spacer()
-        Button(L10n.delete) { confirmDelete = true }
-          .buttonStyle(RecordActionStyle(attention: true))
-          .disabled(busy)
+        if pendingProject == nil {
+          Button(L10n.delete) { confirmDelete = true }
+            .buttonStyle(RecordActionStyle(attention: true))
+            .disabled(busy)
+        }
       }
       .buttonStyle(RecordActionStyle())
       if let deleteError {

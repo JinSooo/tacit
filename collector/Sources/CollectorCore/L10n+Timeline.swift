@@ -89,6 +89,7 @@ public extension L10n {
   static var zoomToSelection: String { text(zh: "放大到选区", en: "Zoom to selection") }
   static var showWholeDay: String { text(zh: "看整天", en: "Show whole day") }
   static var inProgress: String { text(zh: "正在推进", en: "In progress") }
+  static var pendingProjectEvidence: String { text(zh: "有更新的原话", en: "Newer original records") }
   static var recentProgress: String { text(zh: "最近的进展", en: "Recent progress") }
   static var more: String { text(zh: "更多", en: "More") }
   static var noTasksInProgress: String { text(zh: "现在没有正在推进的事。", en: "No tasks in progress.") }
