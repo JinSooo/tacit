@@ -16,6 +16,7 @@ import CollectorCore
   private var timer: Timer?
   private var request: Task<Void, Never>?
   private var snapshotRevision = 0
+  private var cleaningCache = false
   private var language = AppLanguage.current
 
   init(
@@ -105,6 +106,7 @@ import CollectorCore
   }
 
   func refresh(invalidate: Bool = false) {
+    guard !cleaningCache else { return }
     request?.cancel()
     timer?.invalidate()
     let now = clock()
@@ -121,6 +123,7 @@ import CollectorCore
 
   /// 执行一次小组件快照生成或跨天清理（供定时刷新及单测直接调用）。
   func refreshNow(invalidate: Bool = false, at referenceNow: Date? = nil) async {
+    guard !cleaningCache else { return }
     guard let route = try? hubRoute() else { removeSnapshot(); return }
     let revision = snapshotRevision
     let now = referenceNow ?? clock()
@@ -157,7 +160,19 @@ import CollectorCore
   func clearSnapshot() {
     snapshotRevision += 1
     request?.cancel()
-    removeSnapshot()
+    if !cleaningCache { removeSnapshot() }
+  }
+
+  func beginCacheCleanup() {
+    cleaningCache = true
+    stop()
+    snapshotRevision += 1
+  }
+
+  func endCacheCleanup() {
+    cleaningCache = false
+    reloadTimelines()
+    refresh()
   }
 
   func stop() {

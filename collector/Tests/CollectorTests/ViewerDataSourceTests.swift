@@ -1,4 +1,5 @@
 import AppKit
+import AudioStore
 import CollectorCore
 import CryptoKit
 import Foundation
@@ -106,6 +107,8 @@ private actor CorrectionTestTransport: DeviceTransport {
   private var holdNextRead = false
   private var heldRead: CheckedContinuation<Void, Never>?
   private var waitingForRead: CheckedContinuation<Void, Never>?
+  private var offline = false
+  private(set) var pullCursors: [Int64] = []
 
   init(hubKey: Curve25519.KeyAgreement.PrivateKey, deviceKey: Curve25519.KeyAgreement.PublicKey) {
     self.hubKey = hubKey
@@ -113,6 +116,7 @@ private actor CorrectionTestTransport: DeviceTransport {
   }
 
   func holdNextRecordRead() { holdNextRead = true }
+  func setOffline(_ offline: Bool) { self.offline = offline }
 
   func waitUntilReadHeld() async {
     if heldRead != nil { return }
@@ -125,12 +129,14 @@ private actor CorrectionTestTransport: DeviceTransport {
   }
 
   func send(_ request: SealedDeviceRequest) async throws -> DeviceTransportResponse {
+    if offline { throw DeviceClientError.transportError("synthetic offline", code: .notConnectedToInternet) }
     let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: request.wireData)
     let plain = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: hubKey, senderPublicKey: deviceKey)
     let req = try JSONDecoder().decode(DecodedDeviceRequest.self, from: plain)
     let body: [String: DeviceJSON]
     switch req.op {
     case "projection.pull":
+      if case .int(let cursor) = req.body["cursor"] { pullCursors.append(cursor) }
       body = ["epoch": .int(1), "reset": .bool(false), "cursor": .int(0), "more": .bool(false),
               "server_time": .string(Self.start), "changes": .array([])]
     case "projection.ack":
@@ -205,6 +211,159 @@ private func locateBun() -> String? {
 // MARK: - 单测与等价性测试
 
 @Suite(.serialized) struct ViewerDataSourceTests {
+
+  @Test func spaceCleanupFencesLiveCacheAndRefillsFromZero() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let origin = URL(string: "http://127.0.0.1:47913")!
+    let hubKey = Curve25519.KeyAgreement.PrivateKey()
+    let macKey = Curve25519.KeyAgreement.PrivateKey()
+    let files = LocalDeviceLink.Files(directory: dir)
+    try files.write(.collector, JSONSerialization.data(withJSONObject: [
+      "hub_id": DeviceProtocol.hubID(for: hubKey.publicKey),
+      "hub_pk": DeviceEnvelope.publicKeyBase64URL(hubKey.publicKey),
+      "device_id": "mac-abcd2345", "mode": "local", "addrs": [origin.absoluteString], "relay": NSNull(),
+    ]))
+    let widget = dir.appendingPathComponent("widget/today.json")
+    let icons = WidgetSnapshot.iconDirectory(for: widget)
+    try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
+    let icon = icons.appendingPathComponent(String(repeating: "a", count: 64) + ".png")
+    let language = WidgetSnapshot.languageURL(for: widget)
+    let outbox = dir.appendingPathComponent("outbox-fixture")
+    try Data("en".utf8).write(to: language)
+    try Data("pending fixture".utf8).write(to: outbox)
+
+    let transport = CorrectionTestTransport(hubKey: hubKey, deviceKey: macKey.publicKey)
+    let api = HubAPI(base: { origin }, token: { nil })
+    let adaptive = AdaptiveViewerDataSource(
+      http: HTTPViewerDataSource(api: api), dataDir: dir, originProvider: { origin }, widgetSnapshotURL: widget, files: files,
+      sessionFactory: { link, _, onWipe, onUpdate in
+        let client = try DeviceClient(hubPublicKeyBase64URL: link.hub_pk, deviceID: link.device_id,
+          keyStore: InMemoryDeviceKeyStore(rawRepresentation: macKey.rawRepresentation), transport: transport)
+        let cache = try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: widget,
+                                        keyProvider: InMemoryProjectionCacheKeyProvider(), openImmediately: false)
+        return ProjectionSync(client: client, cache: cache, foregroundPollInterval: 600, backgroundPollInterval: 600,
+                              onWipe: onWipe, onUpdate: onUpdate)
+      })
+    defer { adaptive.stop() }
+    try #require(await adaptive.activateIfLinked())
+    let old = try #require(adaptive.activeSync)
+    await old.stop()
+    let hubID = await old.client.hubID
+    _ = try old.cache.applyPage(.init(epoch: 1, reset: false, changes: [
+      .init(seq: 71, op: .upsert, kind: .project, id: "cached-project", rev: 1, data: .string(String(repeating: "z", count: 65_536))),
+    ], cursor: 71, more: false, serverTime: CorrectionTestTransport.start), hubID: hubID)
+    old.rawCache.set("fixture-query", data: Data("cached read".utf8))
+    for file in [widget, icon] {
+      try Data(repeating: 1, count: 16_384).write(to: file)
+    }
+    await transport.holdNextRecordRead()
+    let held = Task { try await old.getRecords(ids: [CorrectionTestTransport.originalID]) }
+    await transport.waitUntilReadHeld()
+    await transport.setOffline(true)
+    let sidecars = ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: old.cache.databaseURL.path + $0) }
+    for file in sidecars { try Data(repeating: 1, count: 16_384).write(to: file) }
+
+    let before = try await adaptive.reclaimableCacheBytes()
+    let invalidated = LockedValue(false)
+    let removed = try await adaptive.clearLocalCache { invalidated.set(true) }
+    await transport.releaseRead()
+    await #expect(throws: HubBinding.Failure.self) { try await held.value }
+    let after = try await adaptive.reclaimableCacheBytes()
+    let next = try #require(adaptive.activeSync)
+    #expect(invalidated.get())
+    #expect(next !== old)
+    #expect(before >= 65_536 && removed == before && after == 0)
+    #expect(old.rawCache.count == 0)
+    #expect(try next.cache.cursor() == .zero)
+    #expect(try next.cache.count() == 0)
+    for file in sidecars + [widget, icon, old.cache.databaseURL] {
+      #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+    #expect(try String(contentsOf: language, encoding: .utf8) == "en")
+    #expect(try String(contentsOf: outbox, encoding: .utf8) == "pending fixture")
+    print("Viewer cache allocated bytes: \(before) -> \(after), released \(removed); SQLite, journal, WAL, SHM and widget files removed")
+
+    await transport.setOffline(false)
+    _ = try await next.pullToLatest()
+    #expect(await transport.pullCursors.last == 0)
+    #expect(try next.cache.cursor().epoch == 1)
+  }
+
+  @Test func spaceCleanupRetriesAfterOrphanedSidecar() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+    try cache.reset(toEpoch: 3, hubID: "fixture")
+    cache.retire()
+    let protectedFile = dir.appendingPathComponent("protected")
+    let sidecar = URL(fileURLWithPath: cache.databaseURL.path + "-wal")
+    try Data("fixture text".utf8).write(to: protectedFile)
+    try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: protectedFile)
+    #expect(throws: (any Error).self) { try ProjectionCache.clearLocalCache(in: dir, widgetSnapshotURL: nil) }
+    #expect(!FileManager.default.fileExists(atPath: cache.databaseURL.path))
+    #expect(try String(contentsOf: sidecar, encoding: .utf8) == "fixture text")
+    try FileManager.default.removeItem(at: sidecar)
+    try Data(repeating: 5, count: 32_768).write(to: sidecar)
+    #expect(try ProjectionCache.clearLocalCache(in: dir, widgetSnapshotURL: nil) > 0)
+    #expect(try ProjectionCache.reclaimableBytes(in: dir, widgetSnapshotURL: nil) == 0)
+    #expect(try String(contentsOf: protectedFile, encoding: .utf8) == "fixture text")
+  }
+
+  @Test func savedAudioCleanupChecksLegacyTranscriptAcrossPagesAndRevalidates() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try AudioStore(dataDirectory: dir, key: SymmetricKey(size: .bits256))
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let end = start.addingTimeInterval(2)
+    var legacy = AudioMetadata(start: start)
+    legacy.t_end = LocalTime.iso(end)
+    legacy.segments = [.init(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)]
+    try legacy.transition(to: .closed, at: end)
+    try legacy.transition(to: .done, at: end)
+    try store.writeSegment(Data(repeating: 4, count: 16_384), file: "mic-0001.enc", meta: legacy)
+    try store.writeMetadata(legacy)
+    let root = Config(dataDir: dir, device: "mac-owned", bun: "")
+    let owner = AudioCoordinator(config: root, initialStorage: (.local, store))
+    let origin = URL(string: "http://127.0.0.1:47913")!
+    let hasText = LockedValue(true)
+    let cursors = LockedList<String>()
+    let ref = legacy.id
+    let recordID = ULID.make()
+    StubURLProtocol.handler = { request in
+      let url = try #require(request.url)
+      #expect(url.path == "/v1/records" && request.httpMethod == "GET")
+      let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+      #expect(query.contains(URLQueryItem(name: "device", value: "mac-owned")))
+      #expect(query.contains(URLQueryItem(name: "body", value: "1")))
+      let cursor = query.first(where: { $0.name == "cursor" })?.value
+      cursors.append(cursor ?? "first")
+      let row: [String: Any] = [
+        "id": recordID, "source_ref": ref, "source": "mac.audio", "device": cursor == nil ? "other-mac" : "mac-owned",
+        "t_start": LocalTime.iso(start), "t_end": LocalTime.iso(end), "body": hasText.get() ? "[08:00:00] 我：合成文字" : "",
+      ]
+      return (200, try JSONSerialization.data(withJSONObject: ["records": [row], "next_cursor": cursor == nil ? "second" as Any : NSNull()]))
+    }
+    defer { StubURLProtocol.handler = nil }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    let api = HubAPI(base: { origin }, token: { "fixture-token" }, configuration: config)
+
+    let initialResult = try await owner.reclaimableAudio()
+    let initial = try #require(initialResult)
+    #expect(initial.bytes == 0 && initial.needsCheck && cursors.snapshot.isEmpty)
+    let checkedResult = try await owner.reclaimableAudio(checkingHistoryWith: api)
+    let checked = try #require(checkedResult)
+    #expect(checked.bytes > 0)
+    #expect(cursors.snapshot == ["first", "second"])
+    hasText.set(false)
+    #expect(try await owner.clearSavedAudio(checked, api: api) == 0)
+    #expect(try store.readSegment("mic-0001.enc", meta: legacy).count == 16_384)
+    hasText.set(true)
+    #expect(try await owner.clearSavedAudio(checked, api: api) == checked.bytes)
+    #expect(try await owner.reclaimableAudio()?.bytes == 0)
+    #expect(try store.readMetadata(at: store.directory(for: legacy)).saved_transcript_id == recordID)
+  }
 
   @Test func savingCorrectionRefreshesOpenRecordAndConversation() async throws {
     let dir = try makeTempDir()

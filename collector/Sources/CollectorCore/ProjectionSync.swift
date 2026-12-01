@@ -989,7 +989,7 @@ public actor ProjectionSync {
       try await wipeAll(reason: .hubChanged(expected: client.hubID, actual: observedHubID))
       return true
     }
-    let wiped = try cache.ensureHubID(client.hubID)
+    let wiped = try cache.ensureHubID(client.hubID, createIfMissing: false)
     if wiped {
       rawCache.clear()
       await onWipe?(.hubChanged(expected: client.hubID, actual: client.hubID))
@@ -1279,7 +1279,7 @@ public actor ProjectionSync {
   // MARK: - 后台运行循环（直连订阅 + 断线退回前后台轮询）
 
   public func start() async {
-    guard loopTask == nil else { return }
+    guard loopTask == nil, (try? cache.checkActive()) != nil else { return }
     if let deviceSession {
       await deviceSession.setProjectionConsumer { [weak self] push in
         guard let self else { throw CancellationError() }
@@ -1287,6 +1287,7 @@ public actor ProjectionSync {
         await self.notifyPushUpdate(result)
       }
     }
+    guard (try? cache.checkActive()) != nil else { return }
     loopTask = Task { [weak self] in
       guard let self else { return }
       await self.runLoop()

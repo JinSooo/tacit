@@ -459,6 +459,9 @@ struct MaintenanceSettingsView: View {
     let c = store.capture
     let remote = store.isRemoteBackend
     SettingsForm {
+      if let delegate = store.controls as? AppDelegate {
+        SpaceCleanupSettings(delegate: delegate, route: store.remoteBackend?.context.binding.route)
+      }
       Section {
         SettingsRow(L10n.Settings.runLog) {
           Button(L10n.Settings.open) { store.path.append(.runtime) }

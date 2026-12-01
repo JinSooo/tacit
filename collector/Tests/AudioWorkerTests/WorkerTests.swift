@@ -24,6 +24,7 @@ final class FakeHub: HubTransport {
   var reject = false
   var duplicate = false
   var ingestOverride: [String: Any]?
+  var onIngest: (([[String: Any]]) throws -> Void)?
   var paths: [String] = []
   var records: [[String: Any]] = []
   var requests: [[String: Any]] = []
@@ -47,7 +48,9 @@ final class FakeHub: HubTransport {
       #expect(speakers.allSatisfy { ($0["centroid"] as? [Double])?.count == 512 })
       reply = ["speakers": speakers.map { ["local": $0["local"]!, "speaker_id": "speaker-test", "label": "说话人 A", "is_me": true] }]
     } else if path == "/v1/ingest" {
-      records += json["records"] as! [[String: Any]]
+      let batch = json["records"] as! [[String: Any]]
+      try onIngest?(batch)
+      records += batch
       reply = ingestOverride ?? ["accepted": reject || duplicate ? 0 : 1, "duplicates": duplicate ? 1 : 0, "rejected": reject ? [["index": 0, "errors": ["synthetic rejection"]]] : []]
     } else if path == "/v1/audio/lines" {
       lineUploads.append(json)
@@ -79,6 +82,111 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   return (root, store, meta)
 }
 
+@Test func savedAudioCleanupRemovesOnlyProvenOriginalFiles() async throws {
+  let step = 2.0 * Double.pi * 440.0 / 16_000.0
+  let samples = (0..<96_000).map { Float(sin(Double($0) * step) * 0.2) }
+  let (root, store, accepted) = try fixture([samples], encode: { _ in Data(repeating: 7, count: 65_536) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  let textFile = root.appendingPathComponent("transcripts.json")
+  hub.onIngest = { try JSONSerialization.data(withJSONObject: $0).write(to: textFile, options: .atomic) }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in samples }) { models }
+  let originalFile = try store.directory(for: accepted).appendingPathComponent(accepted.segments[0].file)
+  let originalSize = try ReclaimableFile.read(originalFile)
+  let bytes = try #require(originalSize).bytes
+  #expect(try await worker.run() == 0)
+  let savedText = try Data(contentsOf: textFile)
+  let transcript = try #require(hub.records.first?["body"] as? String)
+  #expect(transcript.contains("合成测试文字"))
+  let stored = try store.readMetadata(at: store.directory(for: accepted))
+  #expect(stored.saved_transcript_id == (hub.records.first?["id"] as? String))
+  let samplePlan = try store.previewSavedAudio(pendingSamples: [accepted.id])
+  #expect(samplePlan.bytes == 0)
+  let plan = try store.previewSavedAudio(pendingSamples: [])
+  #expect(plan.bytes == bytes)
+
+  func additional(_ status: AudioStatus, in target: AudioStore) throws -> AudioMetadata {
+    let start = Date().addingTimeInterval(-120)
+    var meta = AudioMetadata(start: start)
+    let end = start.addingTimeInterval(1)
+    meta.segments = [AudioSegment(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)]
+    if status != .open {
+      meta.t_end = LocalTime.iso(end)
+      try meta.transition(to: .closed, at: end)
+      if status != .closed { try meta.transition(to: status, at: end, error: status == .failed ? "fixture" : nil) }
+    }
+    try target.writeSegment(Data(repeating: 3, count: 8_192), file: "mic-0001.enc", meta: meta)
+    try target.writeMetadata(meta)
+    return meta
+  }
+
+  let other = try AudioStore(dataDirectory: root.appendingPathComponent("second-device"), key: SymmetricKey(size: .bits256))
+  var otherDone = try additional(.done, in: other)
+  otherDone.recordSavedTranscript(ULID.make())
+  try other.updateMetadata(otherDone)
+  let protected = try [AudioStatus.open, .closed, .failed, .waiting_me, .skipped, .done].map { try additional($0, in: store) }
+  var finishedAfterPreview = try additional(.done, in: store)
+  finishedAfterPreview.recordSavedTranscript(ULID.make())
+  try store.updateMetadata(finishedAfterPreview)
+  let before = try store.previewSavedAudio(pendingSamples: []).bytes
+
+  let busy = try store.lockWorker()
+  #expect(throws: AudioError.self) { try store.removeSavedAudio(plan, pendingSamples: []) }
+  try busy.close()
+  #expect(try store.removeSavedAudio(plan, pendingSamples: [accepted.id]) == 0)
+  #expect(try store.removeSavedAudio(plan, pendingSamples: []) == bytes)
+  #expect(try store.removeSavedAudio(plan, pendingSamples: []) == 0)
+  #expect(try ReclaimableFile.read(originalFile) == nil)
+  #expect(try store.readMetadata(at: store.directory(for: accepted)).removing_original_audio == true)
+  #expect(try store.readPrivateData(at: store.directory(for: accepted).appendingPathComponent("speakers.json")).count > 0)
+  #expect(hub.records.first?["body"] as? String == transcript)
+  #expect(try Data(contentsOf: textFile) == savedText)
+  for meta in protected + [finishedAfterPreview] {
+    #expect(try store.readSegment("mic-0001.enc", meta: meta).count == 8_192)
+  }
+  #expect(try other.readSegment("mic-0001.enc", meta: otherDone).count == 8_192)
+  let after = try store.previewSavedAudio(pendingSamples: []).bytes
+  #expect(before - after == bytes)
+  print("Saved audio allocated bytes: \(before) -> \(after), released \(bytes); transcript, six protected states, new completion and second device retained")
+}
+
+@Test func savedAudioCleanupKeepsEmptyMeetingAndSkipsWorkerForRemovedAudio() async throws {
+  let step = 2.0 * Double.pi * 440.0 / 16_000.0
+  let samples = (0..<96_000).map { Float(sin(Double($0) * step) * 0.2) }
+  let (root, store, meeting) = try fixture([samples], meetings: ["test.meeting"], encode: { _ in Data([1, 2, 3]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.text = { _ in "" }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in samples }) { models }
+  #expect(try await worker.run() == 0)
+  let empty = try store.readMetadata(at: store.directory(for: meeting))
+  #expect(empty.status == .done)
+  #expect(hub.records.first?["body"] as? String == "")
+  #expect(empty.saved_transcript_id == nil)
+  #expect(try store.previewSavedAudio(pendingSamples: []).bytes == 0)
+
+  let (otherRoot, otherStore, original) = try fixture([samples, samples], meetings: ["test.meeting"], encode: { _ in Data([1, 2, 3]) })
+  defer { try? FileManager.default.removeItem(at: otherRoot) }
+  let otherHub = FakeHub()
+  models.text = { _ in "合成测试文字" }
+  let otherWorker = Worker(store: otherStore, hub: otherHub, device: "mac-test", decode: { _ in samples }) { models }
+  #expect(try await otherWorker.run() == 0)
+  let originalDir = try otherStore.directory(for: original)
+  var partial = try otherStore.readMetadata(at: originalDir)
+  // Simulate interruption after the durable marker and first unlink.
+  try partial.beginOriginalAudioRemoval()
+  try otherStore.updateMetadata(partial)
+  try FileManager.default.removeItem(at: originalDir.appendingPathComponent(original.segments[0].file))
+  let plan = try otherStore.previewSavedAudio(pendingSamples: [])
+  #expect(try otherStore.removeSavedAudio(plan, pendingSamples: []) > 0)
+  #expect(try ReclaimableFile.read(originalDir.appendingPathComponent(original.segments[1].file)) == nil)
+  otherHub.requests = [["id": "sample-test", "speaker_id": "speaker-test", "local": "S1", "conversation_ref": original.id]]
+  let transcriptions = models.transcriptions
+  #expect(try await otherWorker.run() == 0)
+  #expect(otherHub.lineUploads.isEmpty && otherHub.samples.isEmpty && models.transcriptions == transcriptions)
+  #expect(try otherStore.previewSavedAudio(pendingSamples: []).bytes == 0)
+}
+
 @Test func workerWaitingRetryDuplicateSamplesAndSkipped() async throws {
   let step = 2.0 * Double.pi * 440.0 / 16000.0
   let synthetic: [Float] = (0..<96000).map { Float(sin(Double($0) * step) * 0.2) }
@@ -98,6 +206,7 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   hub.reject = false; hub.duplicate = true
   hub.requests = [["id": "request-test", "speaker_id": "speaker-test", "local": "S1", "conversation_ref": meta.id]]
   #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.saved_transcript_id == nil)
   #expect(try store.conversations().first?.status == .done)
   #expect(!hub.samples.isEmpty)
   let clips = hub.samples[0]["clips"] as! [[String: String]]

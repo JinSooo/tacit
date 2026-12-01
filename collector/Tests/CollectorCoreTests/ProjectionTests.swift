@@ -1239,6 +1239,25 @@ private func decodeClientRequest(
     #expect(!text.contains(deleteRecordID))
   }
 
+  // The same paired device can rebuild from zero even after acknowledging a higher cursor.
+  let expectedProjects = try cache.list(kind: .project)
+  cache.retire()
+  sync.rawCache.retire()
+  let cleared = try ProjectionCache.clearLocalCache(in: tempDir, widgetSnapshotURL: widgetURL)
+  #expect(cleared > 0)
+  #expect(try ProjectionCache.reclaimableBytes(in: tempDir, widgetSnapshotURL: widgetURL) == 0)
+  let fresh = try ProjectionCache(dataDirectory: tempDir, widgetSnapshotURL: widgetURL,
+                                  keyProvider: InMemoryProjectionCacheKeyProvider(), openImmediately: false)
+  #expect(try fresh.cursor() == .zero)
+  let rebuilt = ProjectionSync(client: client, cache: fresh)
+  try await rebuilt.ensureInitialSync()
+  let rebuiltProjects = try fresh.list(kind: .project)
+  #expect(rebuiltProjects.map(\.id) == expectedProjects.map(\.id))
+  #expect(try rebuiltProjects.map { try $0.decodeJSON() } == expectedProjects.map { try $0.decodeJSON() })
+  #expect(try fresh.get(kind: .thread, id: deletedThreadID) == nil)
+  #expect(try fresh.cursor().seq >= afterDelete.cursor.seq)
+  print("[E2E] Cleared \(cleared) allocated bytes, rebuilt \(expectedProjects.count) projects from the same hub")
+
   print(
     "[E2E OK] device=\(paired.deviceID) hub=\(paired.hubID) "
       + "counts(day=\(actualDays),project=\(actualProjects),thread=\(actualThreads),project_context=\(actualContexts),now=\(actualNow)) "
