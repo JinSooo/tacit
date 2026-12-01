@@ -109,6 +109,8 @@ After publishing, read back the public title and body. Check both language secti
 4. Once the installer is on the release, run `bun scripts/publish-mac-update.ts`. It confirms the installer is downloadable and sets the `mac` entry in `site/src/latest.json` and `site/src/appcast.json` to the new version. Commit, then build and deploy the website. See the [site README](../site/README.md).
    Tacit checks `https://tacit.jinso.top/latest.json` daily and shows Update available on the Timeline if the published version is newer. The version row in Settings › General also checks on demand. The request includes no cookies or device details. Failed checks stay quiet. Update hands off to [Sparkle](https://sparkle-project.org), which reads `appcast.xml`, downloads the installer, checks it against the public key in the app, replaces the app, and relaunches it. Tacit 0.7.4 and earlier lack Sparkle and still open the download.
 
+From 0.7.10 or earlier, the first upgrade to 0.8.0 or later requires the DMG. Quit Tacit, replace it in Applications, and grant the collection permissions you use again when prompted. In-app updates resume after that.
+
 ### Windows release steps
 
 1. Set the same version in `windows/src-tauri/tauri.conf.json`, `windows/package.json`, and the `[package]` section of `windows/src-tauri/Cargo.toml`. Commit and tag `windows-v<version>`.

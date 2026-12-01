@@ -12,6 +12,7 @@ import {
   extractSearchEntries,
   prepareDocMarkdownForLlm,
   readReleaseVersions,
+  renderAppcast,
   renderDocMarkdown,
   resolveDocSource,
   resolveServeTarget,
@@ -155,6 +156,17 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain('aria-current="page"');
       expect(html).not.toMatch(/\{\{[A-Z0-9_]+\}\}/);
     }
+  });
+
+  test("Sparkle sends users crossing the Mac signing change to the manual upgrade instructions", () => {
+    const versions = readReleaseVersions(repoRoot);
+    const entry = { version: "0.8.1", length: 1024, edSignature: "example" };
+    const mac = { version: entry.version, tag: "mac-v0.8.1", url: "https://example.org/release", download: "https://example.org/Tacit.dmg" };
+    const feed = renderAppcast(entry, { ...versions, mac });
+    expect(feed).toContain(`<link>${mac.url}</link>`);
+    expect(feed).toMatch(/<sparkle:informationalUpdate>\s*<sparkle:belowVersion>0\.8\.0<\/sparkle:belowVersion>\s*<\/sparkle:informationalUpdate>/);
+    expect(feed).toContain(`<enclosure url="${mac.download}"`);
+    expect(renderAppcast({ ...entry, version: "0.7.10" }, versions)).not.toContain("<sparkle:informationalUpdate>");
   });
 
   test("两端版本号独立变更时 applyReleaseTokens 正确生成各自链接与摘要", () => {
