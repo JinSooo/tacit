@@ -227,15 +227,16 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
     </span>
     <span className="search-record-icon"><SourceIcon size={22} app={app} lang={lang} /></span>
     <span className="search-record-content">
+      {snippet && <span className="search-record-snippet search-record-hit">
+        {snippet.before}<mark>{snippet.match}</mark>{snippet.after}
+      </span>}
       <span className="search-record-heading">
         <strong>{title}</strong>
         {record.capture?.method === "ocr" && <span>{t.searchScreenText}</span>}
         {(record.sensitivity === "redacted" || (record.redactions ?? 0) > 0) && <span>{t.searchSecretsHidden}</span>}
         {record.sensitivity === "private" && <LockSimpleIcon size={12} role="img" aria-label={t.searchPrivateRecord} />}
       </span>
-      {snippet ? <span className="search-record-snippet search-record-hit">
-        {snippet.before}<mark>{snippet.match}</mark>{snippet.after}
-      </span> : place && <span className="search-record-snippet">{place}</span>}
+      {!snippet && place && <span className="search-record-snippet">{place}</span>}
     </span>
   </button>;
 }
