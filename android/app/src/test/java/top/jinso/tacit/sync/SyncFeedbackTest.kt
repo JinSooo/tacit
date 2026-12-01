@@ -20,6 +20,7 @@ class SyncFeedbackTest {
             "/t_end must match format date-time" to 2,
             "/source 不支持此设备来源" to 1,
             "/device 必须与配对设备一致" to 1,
+            "/corrects 必须指向本设备的记录" to 1,
             "/source_ref 重读外部存储的来源必须提供稳定键" to 1,
             "/body must be string" to 1,
             "/ must have required property 'source'；/device 必须与配对设备一致；/source 不支持此设备来源" to 1,
@@ -30,6 +31,7 @@ class SyncFeedbackTest {
             "单条内容过长" to 3,
             "时间格式异常" to 3,
             "设备身份不匹配" to 2,
+            "只能修改当前配对上传的原记录" to 1,
             "其他格式问题" to 2,
             "来源不支持" to 1,
         ), categories.mapKeys { chinese.text(it.key) })

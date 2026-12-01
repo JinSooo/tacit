@@ -289,7 +289,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 if (destination != null) {
                     val boundHub = c.getString(3)
                     if (boundHub != destination.hub) {
-                        if (boundHub != null && c.getInt(4) == 0) return null
+                        if (c.getInt(4) == 0) return null
                         fromOtherHubs += current
                     }
                     if (state != null && !(replayLegacy && c.getInt(4) == 1)) return null
@@ -303,9 +303,9 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             if (source == Sources.AUDIO && destination != null) {
                 val privateHubs = privateVersionHubs(current)
                 if (privateHubs.isNotEmpty()) {
-                    if (privateHubs.any { it != destination.hub }) return null
-                    // Only send a new local edit on a private chain if its foreign parents are already owned here.
-                    if (fromOtherHubs.any { it == id || deliveryState(destination, it) != "confirmed" }) return null
+                    if (fromOtherHubs.any { it == id || !hubReceived(destination.hub, it) }) return null
+                    // A private sibling at another hub blocks replay, but this hub may still receive its own private edit.
+                    if (privateHubs.any { it != destination.hub } && !privateEditForHolder(id, destination.hub)) return null
                 }
             }
             current = parent
@@ -317,6 +317,12 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         "$RECORD_VERSIONS SELECT DISTINCT sync_hub FROM records JOIN tree USING(id) WHERE sensitivity='private'",
         arrayOf(root),
     ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+
+    private fun privateEditForHolder(id: String, hub: String): Boolean = db.rawQuery(
+        """SELECT 1 FROM records edit JOIN record_deliveries parent ON parent.id=edit.corrects AND parent.hub=edit.sync_hub
+           WHERE edit.id=? AND edit.sync_hub=? AND edit.sensitivity='private' AND parent.state='confirmed'""",
+        arrayOf(id, hub),
+    ).use { it.moveToFirst() }
 
     @Synchronized fun delete(id: String): Int {
         val connection = syncConnection()
@@ -432,10 +438,17 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     }
 
     private fun bindUnassignedRecords(hub: String) {
-        // A terminal legacy receipt has no authenticated origin. Only first deliveries acquire a home hub here.
-        db.execSQL("""UPDATE records SET sync_hub=? WHERE sync_hub IS NULL
-            AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id)
-            AND NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=records.id)""", arrayOf(hub))
+        // New originals use the selected hub. Offline edits follow their parent, including edits of edits.
+        // An unknown legacy receipt does not establish a parent destination.
+        db.execSQL("""WITH RECURSIVE waiting(id,corrects) AS (
+                SELECT id,corrects FROM records WHERE sync_hub IS NULL
+                AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id)
+                AND NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=records.id)
+            ), assigned(id,hub) AS (
+                SELECT w.id,coalesce(p.sync_hub,?) FROM waiting w LEFT JOIN records p ON p.id=w.corrects
+                WHERE w.corrects IS NULL OR p.sync_hub IS NOT NULL
+                UNION ALL SELECT w.id,a.hub FROM waiting w JOIN assigned a ON w.corrects=a.id
+            ) UPDATE records SET sync_hub=a.hub FROM assigned a WHERE records.id=a.id""", arrayOf(hub))
     }
 
     @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
@@ -507,6 +520,11 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         "SELECT state FROM record_deliveries WHERE hub=? AND device=? AND id=?", arrayOf(destination.hub, destination.device, id),
     ).use { if (it.moveToFirst()) it.getString(0) else null }
 
+    // A receipt proves the computer has a copy. The hub separately authorizes edits under the current device ID.
+    private fun hubReceived(hub: String, id: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM record_deliveries WHERE hub=? AND id=? AND state='confirmed'", arrayOf(hub, id),
+    ).use { it.moveToFirst() }
+
     private fun trackRecordAttempt(destination: SyncDestination, id: String) {
         db.execSQL(
             """INSERT INTO record_deliveries VALUES(?,?,?,'sending',NULL)
@@ -527,6 +545,8 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 if (deliveryState(destination, id) == "sending") {
                     val reason = rejected[position]
                     setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", reason)
+                    if (reason == null) db.execSQL("UPDATE records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
+                        arrayOf(destination.hub, id))
                 }
             }
         }

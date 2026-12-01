@@ -34,6 +34,8 @@ All multi-device sync follows a **star topology**: devices sync only with one ce
 2. On Android, open **Settings › Connect to a computer** and scan the QR code or paste the invite link.
 3. Once paired, Tacit syncs your voiceprint, retention period, transcripts, deletions, corrections and, with View permission, your full Timeline. When you switch computers, the new computer also receives eligible past transcripts from this phone. A transcript with a private original or correction stays within its original pairing. Earlier computers keep the transcripts they received. Audio stays on the phone.
 
+Pairing again gives the phone a new device identity. To correct a record uploaded under an earlier pairing, open the original in Tacit on the computer that received it.
+
 ### Permission levels
 
 | Level | Who can hold it | What it can do |
