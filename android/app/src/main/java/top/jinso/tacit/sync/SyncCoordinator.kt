@@ -49,6 +49,18 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private var timelineWorkerScheduled = false
     val timelineSnapshots = timelineCache.snapshots
 
+    suspend fun timelineCacheUsage() = withContext(Dispatchers.IO) { timelineCache.usage() }
+
+    suspend fun discardTimelineCache() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val connection = vault.syncConnection()
+            if (connection != null && RelayTimeline.invalidateAfterDiscard(connection)) {
+                vault.saveSyncConnection(connection)
+            }
+            timeline.discard()
+        }
+    }
+
     suspend fun status(includeReasons: Boolean): MacStatus = withContext(Dispatchers.IO) {
         val data = vault.syncConnection()
         MacStatus(data?.optionalString("name"), data?.optString("manual").orEmpty(),

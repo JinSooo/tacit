@@ -78,6 +78,16 @@ class AudioController internal constructor(
     internal fun storageUsage(): CompletableFuture<AudioStorageUsage> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.storageUsage() }
     }
+    internal fun publishedAudioPreview() = runtime.read {
+        synchronized(runtime.lock) {
+            runtime.store.publishedAudioPreview(runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
+        }
+    }
+    internal fun reclaimPublishedAudio(preview: PublishedAudioPreview) = runtime.change {
+        synchronized(runtime.lock) {
+            runtime.store.reclaimPublishedAudio(preview, runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
+        }
+    }
     fun listClips(): CompletableFuture<List<AudioClip>> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.listClips() }
     }
@@ -160,6 +170,7 @@ class AudioController internal constructor(
         return runtime.read {
             val pcm = synchronized(runtime.lock) {
                 val span = requireNotNull(runtime.sample(id)) { "试听已过保留期" }
+                runtime.playback.selectClip(request, span.first)
                 val all = runtime.store.pcm(span.first)
                 try { all.copyOfRange(span.second, span.third) } finally { all.fill(0f) }
             }
@@ -172,6 +183,7 @@ class AudioController internal constructor(
         return runtime.read {
             val pcm = synchronized(runtime.lock) {
                 val span = requireNotNull(runtime.conversationSample(conversationId)) { "试听已过保留期" }
+                runtime.playback.selectClip(request, span.first)
                 val all = runtime.store.pcm(span.first)
                 try { all.copyOfRange(span.second, span.third) } finally { all.fill(0f) }
             }
@@ -192,6 +204,15 @@ internal class AudioRuntime private constructor(val context: Context) {
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
     fun retentionDays(): Int = macPolicy()?.getInt("retention_days") ?: app.prefs.retentionDays
+
+    /** Called under [lock]; the capture buffer may still join the last conversation. */
+    fun cleanupProtection() = AudioCleanupProtection(
+        activeSince = if (recording || requested) {
+            System.currentTimeMillis() - AudioPolicy.CONVERSATION_GAP_MS - AUDIO_CLIP_SECONDS * 1000L
+        } else null,
+        playingClip = playback.playingClip(),
+        busyConversations = manualTranscriptions.value.keys + pendingDeletes,
+    )
     private fun macPolicy() = app.vault.macAudioPolicy()
     /** Caller holds [lock]. */
     fun macVoiceprint() = macPolicy()?.optJSONObject("voiceprint")?.voiceprint()
