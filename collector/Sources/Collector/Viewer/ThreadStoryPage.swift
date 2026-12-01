@@ -4,30 +4,32 @@ import CollectorCore
 struct ThreadStoryPage: View {
   let id: String
   @Environment(ViewerStore.self) private var store
-  @State private var title = Loader<String>(animated: true)
-  @State private var loadedRevision: Int?
+  let location: ReadingSession.Location
+  private var reading: StoryReading { store.reading.state(location) { StoryReading() } }
+  private var title: Loader<String> { reading.title }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
-        if loadedRevision == store.revision, let error = title.error {
+        if reading.loadedRevision == store.revision, let error = title.error {
           Placeholder(kind: .error(error) { Task { await load() } })
-        } else if loadedRevision == store.revision, let name = title.value {
+        } else if reading.loadedRevision == store.revision, let name = title.value {
           Text(name)
             .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
             .accessibilityAddTraits(.isHeader)
-          StoryUpdates(threadId: id)
+          StoryUpdates(threadId: id, location: location)
         } else {
           DelayedProgress(label: L10n.loadingTaskHistory)
         }
       }
       .modifier(ReviewWidth())
+      .rememberReadingPosition(reading.position, ready: reading.loadedRevision == store.revision)
     }
     .background(Palette.paper)
     .navigationTitle("")
     .modifier(QuietPageTitle())
     .toolbar { BackButton() }
-    .task(id: store.revision) { await load() }
+    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
   }
 
   private func load() async {
@@ -38,8 +40,8 @@ struct ThreadStoryPage: View {
       guard revision == store.revision else { throw CancellationError() }
       return thread.title ?? L10n.taskHistory
     }
-    if !Task.isCancelled, revision == store.revision, loadedRevision != revision {
-      Motion.animate { loadedRevision = revision }
+    if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
+      Motion.animate { reading.loadedRevision = revision }
     }
   }
 }
@@ -59,15 +61,17 @@ struct TimelineDayHeading: View {
 struct StoryUpdates: View {
   let threadId: String
   @Environment(ViewerStore.self) private var store
-  @State private var story = Loader<[HubAPI.TimelineResult.Day]>(animated: true)
-  @State private var loadedRevision: Int?
-  @State private var expandedRecord: String?
+  var location = ReadingSession.Location()
+  private var reading: StoryUpdatesReading {
+    store.reading.state(.init(path: location.path, subpage: "story/\(threadId)")) { StoryUpdatesReading() }
+  }
+  private var story: Loader<[HubAPI.TimelineResult.Day]> { reading.story }
 
   var body: some View {
     Group {
-      if loadedRevision == store.revision, let error = story.error {
+      if reading.loadedRevision == store.revision, let error = story.error {
         Placeholder(kind: .error(error) { Task { await load() } })
-      } else if loadedRevision == store.revision, let days = story.value {
+      } else if reading.loadedRevision == store.revision, let days = story.value {
         if days.isEmpty {
           Text(L10n.noHistoryToShowForThisTask)
             .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
@@ -78,7 +82,7 @@ struct StoryUpdates: View {
         DelayedProgress(label: L10n.loadingTaskHistory)
       }
     }
-    .task(id: store.revision) { await load() }
+    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
   }
 
   private func updates(_ days: [HubAPI.TimelineResult.Day]) -> some View {
@@ -92,8 +96,9 @@ struct StoryUpdates: View {
               ForEach(group.items.reversed()) { item in
                 let key = "\(group.date)/\(item.id)"
                 TimelineSegmentRow(day: day, item: item,
-                                   expanded: expandedRecord == key) {
-                  expandedRecord = expandedRecord == key ? nil : key
+                                   location: .init(path: location.path, subpage: "story/\(threadId)"),
+                                   expanded: reading.expandedRecord == key) {
+                  reading.expandedRecord = reading.expandedRecord == key ? nil : key
                 }
               }
             }
@@ -117,8 +122,8 @@ struct StoryUpdates: View {
       } while before != nil
       return days
     }
-    if !Task.isCancelled, revision == store.revision, loadedRevision != revision {
-      Motion.animate { loadedRevision = revision }
+    if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
+      Motion.animate { reading.loadedRevision = revision }
     }
   }
 }

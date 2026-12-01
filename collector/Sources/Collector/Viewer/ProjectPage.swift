@@ -3,20 +3,16 @@ import CollectorCore
 
 struct ProjectPage: View {
   let id: String
+  var location = ReadingSession.Location()
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
-  @State private var overview: (revision: Int, brief: String)?
-  @State private var context = Loader<[HubThread]>(animated: true)
-  @State private var timeline = Loader<HubAPI.TimelineResult>(animated: true)
-  @State private var expandedThread: String?
-  @State private var loadedMore = false
-  @State private var expandedSegment: String?
   @State private var loadingMore = false
   @State private var moreError: String?
-  @State private var loadedRevision: Int?
-  @State private var contextRevision: Int?
 
-  private var current: Bool { loadedRevision == store.revision }
+  private var reading: ProjectReading { store.reading.state(location) { ProjectReading() } }
+  private var context: Loader<[HubThread]> { reading.context }
+  private var timeline: Loader<HubAPI.TimelineResult> { reading.timeline }
+  private var current: Bool { reading.loadedRevision == store.revision }
 
   var body: some View {
     ScrollView {
@@ -36,7 +32,8 @@ struct ProjectPage: View {
           results
         }
       }
-      .modifier(ReviewWidth())
+      .modifier(TimelineReadingWidth())
+      .rememberReadingPosition(reading.position, ready: current && reading.contextRevision == store.revision)
     }
     .background(Palette.paper)
     .navigationTitle("")
@@ -58,12 +55,14 @@ struct ProjectPage: View {
     }
     .task(id: store.revision) {
       // 数据变化时列表回到第一页，定时重读也随之恢复。
-      loadedMore = false
-      await load()
+      if !current {
+        reading.loadedMore = false
+        await load()
+      }
       // 加载过更早的日期就不再定时重读，免得把已展开的旧日期收回去。
       while !Task.isCancelled {
         await WindowVisibility.pause(.seconds(180))
-        if !loadedMore { await load() }
+        if !Task.isCancelled, !reading.loadedMore { await load() }
       }
     }
   }
@@ -71,7 +70,7 @@ struct ProjectPage: View {
   @ViewBuilder private var projectOverview: some View {
     // 侧栏里选中的项目已经写着名字；侧栏收起时页面自己写出来。
     let showsName = store.section != .project(id) || !sidebarVisible
-    let brief = overview?.revision == store.revision ? overview?.brief : nil
+    let brief = reading.overview?.revision == store.revision ? reading.overview?.brief : nil
     if showsName || brief != nil {
       VStack(alignment: .leading, spacing: 8) {
         if showsName {
@@ -96,17 +95,17 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private var ongoingWork: some View {
-    if contextRevision == store.revision, let error = context.error {
+    if reading.contextRevision == store.revision, let error = context.error {
       Placeholder(kind: .error(error) { Task { await loadContext() } })
-    } else if contextRevision == store.revision, let list = context.value {
+    } else if reading.contextRevision == store.revision, let list = context.value {
       if list.isEmpty {
         Text(L10n.noTasksInProgress)
           .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(list) { thread in
-            ProjectContextRow(thread: thread, expanded: expandedThread == thread.id) {
-              expandedThread = expandedThread == thread.id ? nil : thread.id
+            ProjectContextRow(thread: thread, location: location, expanded: reading.expandedThread == thread.id) {
+              reading.expandedThread = reading.expandedThread == thread.id ? nil : thread.id
             }
           }
         }
@@ -135,9 +134,9 @@ struct ProjectPage: View {
                 VStack(spacing: 0) {
                   ForEach(group.items) { item in
                     let key = "\(group.date)/\(item.id)"
-                    TimelineSegmentRow(day: day, item: item, offersThreadStory: true,
-                                       expanded: expandedSegment == key) {
-                      expandedSegment = expandedSegment == key ? nil : key
+                    TimelineSegmentRow(day: day, item: item, offersThreadStory: true, location: location,
+                                       expanded: reading.expandedSegment == key) {
+                      reading.expandedSegment = reading.expandedSegment == key ? nil : key
                     }
                   }
                 }
@@ -167,7 +166,7 @@ struct ProjectPage: View {
     let project = try? await store.dataSource.project(id, level: "detail")
     guard !Task.isCancelled, revision == store.revision else { return }
     let brief = project?.brief?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    overview = brief.isEmpty ? nil : (revision, brief)
+    reading.overview = brief.isEmpty ? nil : (revision, brief)
   }
 
   private func loadContext() async {
@@ -178,8 +177,8 @@ struct ProjectPage: View {
       guard revision == store.revision else { throw CancellationError() }
       return threads
     }
-    if !Task.isCancelled, revision == store.revision, contextRevision != revision {
-      Motion.animate { contextRevision = revision }
+    if !Task.isCancelled, revision == store.revision, reading.contextRevision != revision {
+      Motion.animate { reading.contextRevision = revision }
     }
   }
 
@@ -193,12 +192,14 @@ struct ProjectPage: View {
       guard revision == store.revision else { throw CancellationError() }
       return page
     }
-    if !Task.isCancelled, revision == store.revision, loadedRevision != revision {
-      Motion.animate { loadedRevision = revision }
+    if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
+      Motion.animate { reading.loadedRevision = revision }
     }
   }
 
   private func loadMore(before: String) async {
+    let reading = self.reading
+    let timeline = reading.timeline
     guard !loadingMore, let previous = timeline.value else { return }
     loadingMore = true
     moreError = nil
@@ -206,10 +207,10 @@ struct ProjectPage: View {
     let revision = store.revision
     do {
       let page = try await store.dataSource.timeline(projectId: id, before: before)
-      guard !Task.isCancelled, revision == store.revision, timeline.value?.nextCursor == before else { return }
+      guard !Task.isCancelled, !store.settingsPresented, revision == store.revision, timeline.value?.nextCursor == before else { return }
       // 更早的日期接在下面淡入，已读到的部分不动。
       Motion.animate { timeline.value = HubAPI.TimelineResult(days: previous.days + page.days, nextCursor: page.nextCursor) }
-      loadedMore = true
+      reading.loadedMore = true
     } catch is CancellationError {
     } catch {
       guard revision == store.revision else { return }
@@ -220,6 +221,7 @@ struct ProjectPage: View {
 
 private struct ProjectContextRow: View {
   let thread: HubThread
+  let location: ReadingSession.Location
   let expanded: Bool
   let onToggle: () -> Void
   @Environment(ViewerStore.self) private var store
@@ -236,17 +238,22 @@ private struct ProjectContextRow: View {
               Text(brief).font(.system(size: TextSize.body)).foregroundStyle(Palette.readingBody)
                 .lineSpacing(TextSize.lineSpacing(TextSize.body))
             }
-            ForEach(Array((thread.open ?? []).prefix(2).enumerated()), id: \.offset) { _, fact in
-              HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("•").accessibilityHidden(true)
-                Text(fact)
+            if let open = thread.open, !open.isEmpty {
+              VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(open.prefix(2).enumerated()), id: \.offset) { _, fact in
+                  Label {
+                    Text(fact)
+                  } icon: {
+                    PhIcon("circle-dashed", size: 12).accessibilityHidden(true)
+                  }
+                }
               }
-              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).padding(.top, 3)
             }
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          DisclosureChevron(expanded: expanded).foregroundStyle(Palette.muted)
+          DisclosureChevron(expanded: expanded).foregroundStyle(expanded ? Palette.accent : Palette.muted)
         }
         .multilineTextAlignment(.leading).padding(.vertical, 12)
         .background(Palette.fill.opacity(hovering ? 1 : 0))
@@ -258,7 +265,7 @@ private struct ProjectContextRow: View {
       .accessibilityHint(expanded ? L10n.collapseTaskHistory : L10n.expandTaskHistory)
       if expanded {
         VStack(alignment: .leading, spacing: 8) {
-          StoryUpdates(threadId: thread.id)
+          StoryUpdates(threadId: thread.id, location: location)
           Button(L10n.whatAIRemembers) { store.path.append(.thread(thread.id)) }
             .buttonStyle(.accentLink).font(.system(size: TextSize.caption))
         }
