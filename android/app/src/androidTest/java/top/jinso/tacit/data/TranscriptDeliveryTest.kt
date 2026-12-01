@@ -121,6 +121,88 @@ class TranscriptDeliveryTest {
         assertTrue(batch(b).isEmpty())
     }
 
+    @Test fun changingComputersKeepsPrivateTranscriptFamiliesAndTheirSummariesAtTheirSource() = isolated {
+        pair(a)
+        val share = transcript("public-control")
+        val privateRoot = transcript("private-at-capture", private = true)
+        val markedOnPhone = transcript("marked-on-phone")
+        val markedOnDesktop = transcript("marked-on-desktop")
+        val localVersion = correct(markedOnDesktop)
+        val localPrivate = correct(markedOnPhone, private = true)
+        val atA = batch(a)
+        assertEquals(listOf(share, privateRoot, markedOnPhone, markedOnDesktop, localVersion, localPrivate), atA)
+        vault.applyUploadReceipt(a, atA, receipt(atA.size))
+        val desktopPrivate = remoteCorrection(localVersion).put("sensitivity", "private")
+        vault.applyChanges(a, listOf(RecordChange.Correction(desktopPrivate)))
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        vault.saveOwnSummary(summary(markedOnPhone))
+        assertTrue(push(a).isEmpty())
+        vault.saveSyncConnection(null)
+        pair(b)
+        reopen()
+        assertEquals(1, vault.pendingCount())
+        assertEquals(listOf(share), batch(b))
+        assertFalse(vault.canRetryUpload(b, markedOnDesktop))
+        assertTrue(push(b).isEmpty())
+        assertEquals("private", vault.get(privateRoot)?.sensitivity)
+        assertEquals("private", vault.get(desktopPrivate.getString("id"))?.sensitivity)
+    }
+
+    @Test fun aPrivateEditCanReachItsComputerOnceThatComputerHasTheOriginal() = isolated {
+        pair(a)
+        val id = transcript("in-flight")
+        assertEquals(listOf(id), batch(a))
+        vault.applyUploadReceipt(a, listOf(id), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(id), batch(b))
+        val edit = correct(id, private = true)
+        assertFalse(vault.canRetryUpload(b, id))
+        assertTrue(batch(b).isEmpty())
+        vault.applyUploadReceipt(b, listOf(id), receipt(1))
+        assertEquals(listOf(edit), batch(b))
+        vault.saveOwnSummary(summary(id))
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        assertTrue(push(b).isEmpty())
+    }
+
+    @Test fun upgradeKeepsLegacyPrivateReceiptsAndUnattributedPrivacyEditsOffANewHub() = isolated {
+        pair(a)
+        val plain = transcript("legacy-public-control")
+        val privateRoot = transcript("legacy-private", private = true)
+        val changed = transcript("legacy-changed-on-a")
+        val edit = remoteCorrection(changed).put("sensitivity", "private")
+        vault.applyChanges(a, listOf(RecordChange.Correction(edit)))
+        oldSchema {
+            for (id in listOf(plain, privateRoot, changed))
+                execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(id))
+        }
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(1, vault.pendingCount())
+        assertEquals(listOf(plain), batch(b))
+    }
+
+    @Test fun recordsCreatedAfterRemovalWaitForTheNextPairingEvenDuringUpgrade() = isolated {
+        pair(a)
+        val assignedToA = note("Already waiting at A")
+        vault.saveSyncConnection(connection(a).put("removed", true))
+        val offline = note("Created while removed")
+        val edit = correct(offline)
+        pair(b)
+        assertEquals(listOf(offline, edit), batch(b))
+        assertNotNull(vault.get(assignedToA))
+
+        vault.saveSyncConnection(connection(b).put("removed", true))
+        val beforeUpgrade = note("Created offline before upgrade")
+        oldSchema {
+            for (id in listOf(assignedToA, offline, edit))
+                execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(id))
+        }
+        pair(aNew)
+        assertEquals(listOf(beforeUpgrade), batch(aNew))
+    }
+
     @Test fun oldPairedVaultDoesNotGuessWhichHubSentLegacyReceipts() = isolated {
         pair(b)
         val old = transcript("legacy-confirmed")
@@ -267,11 +349,11 @@ class TranscriptDeliveryTest {
         fun pair(destination: SyncDestination, config: RelayConfig? = null) =
             vault.pairSyncConnection(connection(destination).put("relay", config?.json()))
         fun batch(destination: SyncDestination) = vault.uploadBatch(destination).map { it.first }
-        fun transcript(label: String) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", "The museum is open: $label",
-            sourceRef = "audio:$label", method = "asr")))
+        fun transcript(label: String, private: Boolean = false) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", "The museum is open: $label",
+            sourceRef = "audio:$label", method = "asr", private = private)))
         fun note(body: String) = requireNotNull(vault.ingest(Draft(Sources.NOTE, "Fixture", body, method = "manual")))
-        fun correct(parent: String) = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Phone correction",
-            method = "manual", corrects = parent)))
+        fun correct(parent: String, private: Boolean = false) = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Phone correction",
+            method = "manual", corrects = parent, private = private)))
         fun remoteCorrection(parent: String) = JSONObject(vault.wire(parent)!!).apply {
             put("id", Ids.next()).put("corrects", parent).put("source", Sources.CORRECTION)
                 .put("device", "mac-fixture").put("body", "Desktop-only correction")
