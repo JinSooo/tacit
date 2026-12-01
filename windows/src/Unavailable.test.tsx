@@ -90,7 +90,7 @@ test("a record result locates the original, while a cleared search ignores a pen
     const findRow = () => view.container.querySelector(".search-record");
     await click(findRow());
     expect(locations).toEqual(["correction"]);
-    expect(jumps).toEqual([{ day: "2026-02-01", record: "original" }]);
+    expect(jumps).toEqual([{ day: "2026-02-01", record: "original", search: { version: "correction", query: "登记表" } }]);
     const late = deferred<Awaited<ReturnType<typeof locate>>>();
     locate = () => late.promise;
     await click(findRow());

@@ -128,7 +128,7 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     try {
       const location = await api.timelineLocation(record.id);
       if (results.current && !results.current.closest("[inert]")) {
-        open({ day: location.date, record: record.corrects || record.id });
+        open({ day: location.date, record: record.corrects || record.id, search: { version: record.id, query } });
       }
     } catch {
       setFailed(true);
