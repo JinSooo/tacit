@@ -1,0 +1,51 @@
+[
+  {
+    "name": "separated words in reverse query order",
+    "query": "violet\tmaple",
+    "body": "File the Maple sketch.\n\nThe Violet poster goes upstairs.",
+    "snippet": { "before": "File the ", "match": "Maple", "after": " sketch. The Violet poster goes upst…" },
+    "rawMatch": "Maple",
+    "line": 1
+  },
+  {
+    "name": "prefer a continuous match after an isolated word",
+    "query": "maple  violet",
+    "body": "Maple alone.\nKeep Maple\t\nViolet together.",
+    "snippet": { "before": "Maple alone. Keep ", "match": "Maple Violet", "after": " together." },
+    "rawMatch": "Maple\t\nViolet",
+    "line": 2
+  },
+  {
+    "name": "single word with original Unicode spelling",
+    "query": "CAFE",
+    "body": "🧑🏽‍🌾 Note: Café is open.",
+    "snippet": { "before": "🧑🏽‍🌾 Note: ", "match": "Café", "after": " is open." },
+    "rawMatch": "Café",
+    "line": 1
+  },
+  {
+    "name": "literal punctuation within a keyword",
+    "query": "GARDEN.PLAN",
+    "body": "Skip GardenXPlan.\nOpen garden.plan.",
+    "snippet": { "before": "Skip GardenXPlan. Open ", "match": "garden.plan", "after": "." },
+    "rawMatch": "garden.plan",
+    "line": 2
+  },
+  {
+    "name": "one term only in title, a body hit after line 40",
+    "query": "登记册\u3000青鹭",
+    "body": "今天把青鹭画在标牌上。",
+    "prefixLines": 45,
+    "snippet": { "before": "… · · · · · · · · · · · · · · · · 今天把", "match": "青鹭", "after": "画在标牌上。" },
+    "rawMatch": "青鹭",
+    "line": 46
+  },
+  {
+    "name": "title-only result",
+    "query": "登记册",
+    "body": "没有正文命中的标题结果。",
+    "snippet": null,
+    "rawMatch": null,
+    "line": null
+  }
+]
