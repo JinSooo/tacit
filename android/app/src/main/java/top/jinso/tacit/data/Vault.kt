@@ -304,8 +304,8 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 val privateHubs = privateVersionHubs(current)
                 if (privateHubs.isNotEmpty()) {
                     if (fromOtherHubs.any { it == id || !hubReceived(destination.hub, it) }) return null
-                    // A private sibling at another hub blocks replay, but this hub may still receive its own private edit.
-                    if (privateHubs.any { it != destination.hub } && !privateEditForHolder(id, destination.hub)) return null
+                    // With a private version elsewhere, only send this hub's own edits to parents it has confirmed.
+                    if (privateHubs.any { it != destination.hub } && !hubReceivedEditParent(destination.hub, id)) return null
                 }
             }
             current = parent
@@ -318,9 +318,9 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         arrayOf(root),
     ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
 
-    private fun privateEditForHolder(id: String, hub: String): Boolean = db.rawQuery(
+    private fun hubReceivedEditParent(hub: String, id: String): Boolean = db.rawQuery(
         """SELECT 1 FROM records edit JOIN record_deliveries parent ON parent.id=edit.corrects AND parent.hub=edit.sync_hub
-           WHERE edit.id=? AND edit.sync_hub=? AND edit.sensitivity='private' AND parent.state='confirmed'""",
+           WHERE edit.id=? AND edit.sync_hub=? AND parent.state='confirmed'""",
         arrayOf(id, hub),
     ).use { it.moveToFirst() }
 
