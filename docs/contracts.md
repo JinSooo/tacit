@@ -32,7 +32,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 
 ### 1.1 微信消息记录
 
-读窗口（`mac.wechat`，`capture.method = "ocr"`）和其他聊天导入插件（source 用插件自己的名字）都按这个形状产出，按会话归到同一个片段（中枢按 `context.chat` 切片）：
+Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。中枢按 `context.chat` 归组。导入其他应用的聊天记录时使用下一节的通用约定。
 
 - `kind = "event"`；`t_start` 是消息时间。读窗口只能看到界面上的时间分隔（"15:33""昨天 15:33""11/03 09:57"），无法确定日期和时刻，或与下方消息的时间顺序冲突时暂不采集；再次看到完整的分隔后再记。
 - `context.app = "com.tencent.xinWeChat"`，`context.chat` = 会话名（群名去掉"（人数）"）。
@@ -52,7 +52,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 - `context.chat` = 非空会话名（字符串）；`context.app` 可选（填来源应用或平台标识）。
 - `context.extra.from_me` = 整数 `1`（自己发出）或 `0`（对方发出）；中枢按 `context.chat` 与 `from_me IN (0, 1)` 识别聊天主体证据并区分本人发言权重。
 - `context.extra.sender` = 发送人称呼；可选 `context.extra.group` = `0` / `1`。
-- `title` = 一行标题（如 `会话名 · 发送人`，不超过 200 字）；`body` = 该条消息原话正文；`sensitivity = "normal"`。
+- `title` = 一行标题（如 `会话名 · 发送人`，不超过 200 字）；`body` = 该条消息原话正文。普通消息的 `sensitivity` 填 `normal`，私密消息填 `private`，沿用记录的隐私规则。
 
 ## 2. 插件协议
 
