@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CaretRightIcon, ClockCounterClockwiseIcon, DotsThreeIcon, FolderIcon, FolderDashedIcon, GearSixIcon, MagnifyingGlassIcon, PauseCircleIcon, PlayCircleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import type { Project, StatusSnapshot } from "./backendTypes";
+import { enabledSourceCount } from "./captureSources";
 import { formatTime, type Lang } from "./i18n";
+import type { Panel } from "./SettingsLayout";
 import type { RecordingPauseAction } from "./settingsTypes";
 import { settingsWords, words } from "./words";
 
 export type Route =
-  | { page: "timeline" | "search" | "settings" }
+  | { page: "timeline" | "search" }
+  | { page: "settings"; panel?: Panel }
   | { page: "project"; id: string }
   | { page: "task"; id: string };
 
@@ -51,7 +54,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
   const recent = projects.filter(project => (project.last_ms ?? 0) >= since);
   const older = projects.filter(project => (project.last_ms ?? 0) < since);
   const earlierOpen = earlierExpanded || older.some(project => route.page === "project" && project.id === route.id);
-  const sourceCount = snapshot ? Object.entries(snapshot.settings).filter(([source, enabled]) => enabled && (source !== "ocr" || snapshot.settings.screen)).length : 0;
+  const sourceCount = enabledSourceCount(snapshot?.settings);
   const allOff = sourceCount === 0;
   const statusDetail = snapshot?.hub.state === "failed" ? t.hubUnavailable
     : snapshot?.paused ? undefined : t.enabledSources(sourceCount);
