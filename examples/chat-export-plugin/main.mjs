@@ -115,7 +115,7 @@ if (bytes.length > MAX_EXPORT_BYTES) throw new Error("Expected a chat export fil
 
 // An exporter may still be writing the last line. Leave it for the next run.
 const complete = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
-const lines = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(complete).split("\n");
+const lines = new TextDecoder("utf-8", { fatal: true }).decode(complete).split("\n");
 lines.pop();
 
 const cursor = readCursor(values.state);

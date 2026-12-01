@@ -97,7 +97,7 @@ enum Route: Hashable {
   var speakers: [Speaker] = []
   var sharedError: String?
   var capture = CaptureSnapshot()
-  let extensions = ExtensionSettings()
+  private(set) var extensions = ExtensionSettings()
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
@@ -171,6 +171,7 @@ enum Route: Hashable {
     pending = []
     speakers = []
     sharedError = nil
+    extensions = ExtensionSettings()
     reviewDay = nil
     timelineSearch = ""
     timelinePendingExpanded = false

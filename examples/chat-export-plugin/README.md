@@ -12,7 +12,7 @@ bun --no-env-file examples/chat-export-plugin/sample.mjs > "$sample_dir/chat.jso
 printf '%s\n' "$sample_dir/chat.jsonl"
 ```
 
-The manifest ID is `ext-chat-export` and every record uses `plugin.ext_chat_export`. For local-directory installation on Mac, select the `examples/chat-export-plugin` directory and set `path` to the printed full file path. The current app hides the install control. The [developer CLI guide](../../docs/plugins.md#minimal-manifest) describes how to prepare and install a local directory.
+On Mac, open **Settings › Sources › Add Source › Install Plugin from a Folder…**. Choose `examples/chat-export-plugin`, then select the printed export file in the permissions preview. Install the source, enable it and click **Run**. Search for `蓝莓探针` or expand the conversation named `月球菜园` on today's Timeline. The manifest ID is `ext-chat-export` and the record source is `plugin.ext_chat_export`. See the [plugin guide](../../docs/plugins.md) for updates and replay commands.
 
 You can also run the example directly to see its output. The last line contains the checkpoint that Tacit would save.
 

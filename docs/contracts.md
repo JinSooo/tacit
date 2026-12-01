@@ -61,7 +61,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 插件是一个可执行程序（内置插件放在 `plugins/<名字>/`，第三方本地插件放在任意本地目录，均用 Bun 运行），**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin` / `hub plugin-run`）定时调用。
 
 ```
-<plugin> --device <设备名> [--state <state.json>] [--since <RFC3339>]
+<plugin> --device <设备ID> [--state <state.json>] [--since <RFC3339>]
 ```
 
 - **stdout**：每行一个 JSON，两种：
@@ -73,7 +73,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 - 首次运行（没有 state）默认只回溯 7 天，`--since` 可覆盖。已有 state 时再传 `--since` 表示从该时刻起重新读取（采集端的"重新导入最近 7 天""导入全部历史"）：插件忽略增量游标重读该时刻之后的数据，已入库的靠 `source_ref` 去重，输出的 checkpoint 不能把游标倒退。没有历史可回溯的插件（shell 只读缓冲）由采集端不传 `--since`。
 - 第三方插件不联网、不调模型、不写任何文件、不启动子进程，由 macOS 沙箱强制；明确读取范围见 plugins.md。内置插件可在 `os.tmpdir()` 临时复制数据库或暂存加密的会话消息，在退出前清理；也可以在数据目录的 `buffer/` 下把自己的缓冲文件改名"领走"（例如 `shell.jsonl` → `shell.<ULID>.pending.jsonl`）。
 - **缓冲文件的清理**：第三方插件不得发出非空 `release`，不能借宿主删除文件。内置插件的 runner 只在插件 exit 0、全部批次被 hub 接收、state 已落盘之后，才删除 `release` 里的文件。路径解析后必须位于 `<数据目录>/buffer/` 之内，否则拒绝删除并报错。失败时这些文件保留，下次重读，靠 `source_ref` 去重。这样缓冲里的明文最多留到下一次成功运行。
-- **runner 两种模式**：`hub run-plugin` 默认直接写库（开发用）；加 `--hub <url>` 时经 `POST /v1/ingest` 交给运行中的 hub，token 取数据目录的 `token` 文件。Mac 采集端用 HTTP 模式，以子进程方式运行 runner，这样插件继承采集端的系统权限，数据库仍只由 hub 打开。
+- Mac 采集端在同机模式用 `--hub <url>` 把记录送到后台的 `POST /v1/ingest`，在远端模式用 `--transport stdio` 交给设备通道。已安装的第三方插件由 `plugin-run` 在沙箱中执行，管理令牌由宿主持有。开发用的 `run-plugin` 也支持直接写入测试库。
 - 内置插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块，还可用 `packages/i18n` 读取命令行语言并输出对应文案。第三方本地插件不依赖主仓库，只使用 Bun / Node 内置模块（其余代码随插件打包）。
 
 ## 3. Hub 接口
