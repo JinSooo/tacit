@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type State } from "./main.ts";
+import { sessionDirectories } from "./adapter-fixture.ts";
 
 const base = Date.parse("2026-11-07T10:00:00Z");
 const minute = 60_000;
@@ -15,9 +16,8 @@ afterEach(() => { for (const dir of temporary.splice(0)) fs.rmSync(dir, { recurs
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-antigravity-test-"));
   temporary.push(root);
-  const antigravityDir = path.join(root, "gemini");
-  const claudeDir = path.join(root, "claude");
-  const codexDir = path.join(root, "codex");
+  const directories = sessionDirectories(root);
+  const { antigravityDir, claudeDir, codexDir } = directories;
   const data = (app = "antigravity") => path.join(antigravityDir, app);
   const logs = (id: string, app?: string) => path.join(data(app), "brain", id, ".system_generated", "logs");
   const write = (file: string, events: unknown[], mtime = base, append = false) => {
@@ -52,7 +52,7 @@ function setup() {
     const records: RecordV1[] = [];
     const warnings: { unrecognized?: number; damaged?: number }[] = [];
     const next = await collect({
-      device: "mac", claudeDir, codexDir, antigravityDir, now, state,
+      device: "mac", ...directories, now, state,
       onRecord: record => { records.push(record); },
       onWarning: () => {}, onDiagnostics: diagnostic => { warnings.push(diagnostic); },
     });

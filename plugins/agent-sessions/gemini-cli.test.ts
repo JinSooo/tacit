@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type State } from "./main.ts";
+import { sessionDirectories } from "./adapter-fixture.ts";
 import { geminiCli } from "./adapters/gemini-cli.ts";
 
 const base = Date.parse("2026-11-27T02:00:00Z");
@@ -12,9 +13,8 @@ const date = (minute: number) => new Date(base + minute * 60_000).toISOString();
 test("Gemini CLI 只读主会话，续用旧 checkpoint 并按字节导入新增消息", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-gemini-test-"));
   try {
-    const geminiDir = path.join(root, "gemini");
-    const claudeDir = path.join(root, "claude");
-    const codexDir = path.join(root, "codex");
+    const directories = sessionDirectories(root);
+    const { geminiDir, claudeDir } = directories;
     const claude = path.join(claudeDir, "projects/demo/old.jsonl");
     const transcript = "session-2026-11-27T02-15-a1b2c3d4.jsonl";
     const write = (file: string, events: unknown[], append = false) => {
@@ -26,7 +26,7 @@ test("Gemini CLI 只读主会话，续用旧 checkpoint 并按字节导入新增
       const records: RecordV1[] = [];
       const warnings: string[] = [];
       const next = await collect({
-        device: "test", now: base + minute * 60_000, state, claudeDir, codexDir, geminiDir, antigravityDir: root,
+        device: "test", now: base + minute * 60_000, state, ...directories,
         onRecord: record => { records.push(record); }, onWarning: warning => { warnings.push(warning); },
       });
       return { records, warnings, state: next };

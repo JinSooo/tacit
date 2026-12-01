@@ -3,9 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type Options, type State } from "./main.ts";
+import type { SessionDirectories } from "./adapters/types.ts";
 
 export const base = Date.parse("2026-11-27T02:00:00Z");
 export const at = (minute: number) => new Date(base + minute * 60_000).toISOString();
+
+// Every adapter needs an explicit fixture path, including ones the test does not populate.
+export function sessionDirectories(root: string): Required<SessionDirectories> {
+  return {
+    claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"),
+    antigravityDir: path.join(root, "antigravity"), geminiDir: path.join(root, "gemini"),
+    factoryDir: path.join(root, "factory"), copilotDir: path.join(root, "copilot"),
+    codebuddyDir: path.join(root, "codebuddy"), workbuddyDir: path.join(root, "workbuddy"),
+    qwenDir: path.join(root, "qwen"), opencodeDir: path.join(root, "opencode"),
+  };
+}
 
 export function sessionFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-session-fixture-"));
@@ -23,11 +35,7 @@ export function sessionFixture() {
     const diagnostics: { unrecognized?: number; damaged?: number }[] = [];
     const next = await collect({
       device: "mac", now: base + 50 * 60_000, state, since: undefined,
-      claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), antigravityDir: path.join(root, "gemini"),
-      factoryDir: path.join(root, "factory"),
-      copilotDir: path.join(root, "copilot"),
-      codebuddyDir: path.join(root, "codebuddy"),
-      workbuddyDir: path.join(root, "workbuddy"),
+      ...sessionDirectories(root),
       ...options,
       onRecord: record => { records.push(record); },
       onWarning: () => {},
