@@ -11,7 +11,8 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
-export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean }
+export interface AudioSelection { scope: string; files: string[] }
+export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
 export const native = isTauri();
@@ -84,7 +85,8 @@ export const api = {
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
   importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
-  localSpace: (kind: LocalSpaceKind, reclaim = false) => command<LocalSpace>("settings_local_space", { kind, reclaim }),
+  localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
+    command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
   exportKeys: () => command<string>("settings_export_keys"),
   openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),

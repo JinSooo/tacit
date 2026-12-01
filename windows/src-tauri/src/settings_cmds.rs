@@ -17,11 +17,18 @@ pub(crate) enum LocalSpaceKind {
     OriginalAudio,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ConfirmedAudioFiles {
+    scope: String,
+    files: std::collections::HashSet<String>,
+}
+
 #[tauri::command]
 pub(crate) async fn settings_local_space(
     state: State<'_, Arc<AppState>>,
     kind: LocalSpaceKind,
     reclaim: bool,
+    selection: Option<ConfirmedAudioFiles>,
 ) -> Result<Value, String> {
     match kind {
         LocalSpaceKind::ViewerCache => {
@@ -29,17 +36,28 @@ pub(crate) async fn settings_local_space(
             Ok(json!({ "bytes": bytes, "freedBytes": freed_bytes, "incomplete": false }))
         }
         LocalSpaceKind::OriginalAudio => {
-            let devices = state.remote.local_audio_devices().await;
-            let candidates = state.audio.local_originals(devices.clone()).await?;
+            let route = state.remote.audio_cleanup_route().await?.1;
+            if reclaim && selection.as_ref().map(|s| &s.scope) != Some(&route.scope) {
+                return Err("local_space_changed".into());
+            }
+            let devices = route.device.as_slice();
+            let candidates = state.audio.local_originals(devices.to_vec()).await?;
             let confirmed =
                 crate::hub_api::saved_audio_transcripts(state.inner(), candidates.unverified_ids()).await;
+            let samples = if candidates.needs_sample_check() {
+                crate::hub_api::pending_audio_samples(state.inner()).await
+            } else { None };
+            // Network checks may take time. Reacquire the route and keep it through the final scan and unlink.
+            let (_switch_lock, current) = state.remote.audio_cleanup_route().await?;
+            if current != route { return Err("local_space_changed".into()); }
             let result = if reclaim {
-                let current_devices = state.remote.local_audio_devices().await;
-                state.audio.reclaim_originals(current_devices, confirmed).await?
+                let selected = selection.ok_or("local_space_changed")?;
+                state.audio.reclaim_originals(devices.to_vec(), confirmed, samples, selected.files).await?
             } else {
-                candidates.space(&devices, &confirmed)
+                candidates.space(devices, &confirmed, samples.as_ref())
             };
-            Ok(json!(result))
+            Ok(json!({ "bytes": result.bytes, "freedBytes": result.freed_bytes, "incomplete": result.incomplete,
+                       "selection": { "scope": route.scope, "files": result.file_tokens } }))
         }
     }
 }

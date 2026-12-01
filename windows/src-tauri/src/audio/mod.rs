@@ -27,7 +27,7 @@ pub mod vad;
 pub mod wasapi;
 
 pub use recorder::AudioSnapshot;
-pub(crate) use reclaim::{OriginalAudioCandidates, OriginalAudioSpace, SavedTranscript};
+pub(crate) use reclaim::{OriginalAudioCandidates, OriginalAudioSpace, PendingSamples, SavedTranscript};
 pub use store::{decode_segment, load_or_create_key, AudioStore};
 
 use crate::config::{atomic_write, AppPaths};
@@ -219,10 +219,12 @@ impl AudioService {
         &self,
         devices: Vec<String>,
         confirmed: std::collections::HashMap<String, SavedTranscript>,
+        samples: Option<PendingSamples>,
+        selected: std::collections::HashSet<String>,
     ) -> Result<OriginalAudioSpace, String> {
         let data_dir = self.data_dir.clone();
         let transcribe = self.transcribe.clone();
-        tokio::task::spawn_blocking(move || reclaim::reclaim(&data_dir, &transcribe, &devices, &confirmed))
+        tokio::task::spawn_blocking(move || reclaim::reclaim(&data_dir, &transcribe, &devices, &confirmed, samples.as_ref(), &selected))
             .await
             .map_err(|_| "local_space_unavailable".to_string())?
     }
