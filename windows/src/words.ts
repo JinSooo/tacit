@@ -11,6 +11,7 @@ export function words(lang: Lang) {
     clearSearch: text("清除搜索", "Clear search"),
     searching: text("正在搜索…", "Searching…"),
     noResults: text("没有找到匹配的活动或记录。", "No matching activities or records."),
+    rangeEnd: (end: string) => text(`至 ${end}`, `to ${end}`),
     searchScreenText: text("截图识字", "Screen text"),
     searchSecretsHidden: text("已隐去密钥", "Secrets hidden"),
     searchPrivateRecord: text("私密记录", "Private record"),

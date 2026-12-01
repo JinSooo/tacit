@@ -76,6 +76,12 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
         { title: t.desktopEvents, ids: ["browser", "screen", "ocr"] },
       ];
       return <>
+        <header className="settings-page-heading settings-source-list-heading">
+          <h1>{t.sources}</h1>
+          {snapshot && !wechatAdded && <button type="button" className="text-button" disabled={busy} onClick={() => choose("add")}>
+            <Plus size={14} aria-hidden="true" /> {t.addSource}
+          </button>}
+        </header>
         {groups.map(({ title, ids }) => <Section title={title} key={title}>{ids.filter(id => id !== "wechat" || wechatAdded).map(id => {
           const current = status(id);
           return <Row key={id} title={<button type="button" className="settings-source-link" aria-label={titles[id]} aria-description={current.summary} onClick={() => choose(id)}>
@@ -86,9 +92,6 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
             <CaretRight size={14} aria-hidden="true" />
           </button>}>{toggle(id, current.enabled)}</Row>;
         })}</Section>)}
-        {snapshot && !wechatAdded && <button type="button" className="text-button" disabled={busy} onClick={() => choose("add")}>
-          <Plus size={14} aria-hidden="true" /> {t.addSource}
-        </button>}
       </>;
     }
 

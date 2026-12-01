@@ -1,14 +1,16 @@
 const characters = new Intl.Segmenter();
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
 
-/** First continuous body match, with up to 36 characters of original text on each side. */
+/** Prefer an exact phrase, then the first body hit for any of the search terms. */
 export function searchSnippet(body: string | undefined, query: string) {
-  const needle = fold(query.trim());
+  const needle = fold(query.trim().replace(/\s+/gu, " "));
   if (!body || !needle) return;
   const text = body.replace(/\s+/gu, " ").trim();
   const folded = fold(text);
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const hit = new RegExp(literal, "iu").exec(folded);
+  const terms = literal.split(" ").filter(Boolean).sort((a, b) => b.length - a.length);
+  const hit = new RegExp(literal, "iu").exec(folded)
+    ?? (terms.length > 1 ? new RegExp(terms.join("|"), "iu").exec(folded) : null);
   if (!hit) return;
 
   let start = hit.index;
@@ -33,8 +35,8 @@ export function searchSnippet(body: string | undefined, query: string) {
   end = last.index + last.segment.length;
   let lo = start;
   let hi = end;
-  for (let i = 0; i < 36 && lo > 0; i++) lo = segments.containing(lo - 1)!.index;
-  for (let i = 0; i < 36 && hi < text.length; i++) hi += segments.containing(hi)!.segment.length;
+  for (let i = 0; i < 18 && lo > 0; i++) lo = segments.containing(lo - 1)!.index;
+  for (let i = 0; i < 112 && hi < text.length; i++) hi += segments.containing(hi)!.segment.length;
   return {
     before: (lo > 0 ? "…" : "") + text.slice(lo, start),
     match: text.slice(start, end),

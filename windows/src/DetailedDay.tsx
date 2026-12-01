@@ -10,6 +10,7 @@ import { formatTime, type Lang } from "./i18n";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { RecordInspector } from "./RecordInspector";
+import { unionRanges } from "./timeRanges";
 import { words } from "./words";
 
 interface Block {
@@ -80,18 +81,8 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
   return blocks.sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
 }
 
-function unionDuration(records: RecordSummary[], [from, to]: TimeRange) {
-  const intervals = records.map(recordRange).sort((a, b) => a[0] - b[0]);
-  let end = from;
-  let total = 0;
-  for (const [start, stop] of intervals) {
-    const next = Math.min(to, stop);
-    if (next > end) {
-      total += Math.max(0, next - Math.max(start, end));
-      end = next;
-    }
-  }
-  return total;
+function unionDuration(records: RecordSummary[], domain: TimeRange) {
+  return unionRanges(records.map(recordRange), domain).reduce((total, [start, end]) => total + end - start, 0);
 }
 
 export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed, header }: {

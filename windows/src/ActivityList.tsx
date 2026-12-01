@@ -1,9 +1,9 @@
-import { useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
 import { formatReadingDate, localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
+import { useDisclosure } from "./ReaderState";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
 
@@ -13,11 +13,11 @@ export function DayHeading({ day, lang, showWeekday = false }: { day: string; la
   return <h2 className="day-heading"><time dateTime={day}>{formatReadingDate(date, lang)}{weekday && ` ${weekday}`}</time></h2>;
 }
 
-export function DayActivities({ day, items, lang, projects, changed, openRecord, openTask, jump }: {
-  day: string; items: TimelineItem[]; lang: Lang; projects?: Project[];
+export function DayActivities({ scope, day, items, lang, projects, changed, openRecord, openTask, jump }: {
+  scope: string; day: string; items: TimelineItem[]; lang: Lang; projects?: Project[];
   changed: () => void; openRecord: OpenRecord; openTask?: (id: string, changed: () => void) => void; jump?: (id: string) => void;
 }) {
-  const [expanded, setExpanded] = useState<string>();
+  const [expanded, setExpanded] = useDisclosure<string | undefined>(`activities:${scope}:${day}`, undefined);
   return <ol className="activities">
     {items.map(item => <ActivityRow key={item.id} item={item} lang={lang} open={expanded === item.id}
       project={projects?.find(project => project.id === item.project_id)?.name}

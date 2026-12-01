@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { act, useState } from "react";
 import type { StatusSnapshot } from "./backendTypes";
-import { SettingsLayout } from "./SettingsLayout";
+import { rememberSettingsPanel, SettingsNavigation, settingsPanel, type Panel } from "./SettingsLayout";
 import { SettingsPrivacy } from "./SettingsPrivacy";
 import type { RecordingPauseAction } from "./settingsTypes";
 import { byText, click, installDom, removeDom, render } from "./testing";
@@ -25,17 +25,24 @@ beforeEach(() => {
 });
 
 test("settings uses Mac group order and reopens the selected group", async () => {
-  const view = await render(<SettingsLayout lang="en" initialPanel="privacy">{panel => panel}</SettingsLayout>);
+  function Categories({ initial }: { initial?: Panel }) {
+    const [panel, select] = useState(() => settingsPanel(initial));
+    return <SettingsNavigation lang="en" panel={panel} back={() => {}} select={next => {
+      rememberSettingsPanel(next);
+      select(next);
+    }} />;
+  }
+  const view = await render(<Categories initial="privacy" />);
   const buttons = [...view.container.querySelectorAll(".settings-groups button")];
   expect(buttons.map(button => button.textContent)).toEqual([
-    "General", "Sources", "AI models", "AI tools", "Background service and connection", "Privacy", "Maintenance",
+    "Back", "General", "Sources", "AI models", "AI tools", "Background service and connection", "Privacy", "Maintenance",
   ]);
   expect(buttons.every(button => button.querySelector('svg[aria-hidden="true"]'))).toBe(true);
-  await click(buttons[2]);
-  expect(buttons[2].getAttribute("aria-current")).toBe("page");
+  await click(buttons[3]);
+  expect(buttons[3].getAttribute("aria-current")).toBe("page");
   await view.unmount();
 
-  const reopened = await render(<SettingsLayout lang="en">{panel => panel}</SettingsLayout>);
+  const reopened = await render(<Categories />);
   expect(reopened.container.querySelector(".settings-groups [aria-current=page]")?.textContent).toBe("AI models");
   await reopened.unmount();
 });
