@@ -140,7 +140,7 @@ function ReadLog({ lang, read, open, openAuditTarget }: {
 
 function AuditTargetLink({ id, lang, open }: { id: string; lang: Lang; open: OpenAuditTarget }) {
   const t = settingsWords(lang);
-  const load = useCallback(() => auditTarget(id), [id]);
+  const load = useCallback((signal: AbortSignal) => auditTarget(id, signal), [id]);
   const { data, error } = useResource(id, load);
   const [failed, setFailed] = useState(false);
   if (error || failed) return <SettingsError lang={lang} />;

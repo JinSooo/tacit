@@ -1,4 +1,4 @@
-import { Activity, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CaretLeftIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
@@ -41,6 +41,9 @@ export default function App() {
     () => directSettings ? { panel: settingsPanel(directPanel), readerDepth: 0 } : undefined,
   );
   const [readerRevision, setReaderRevision] = useState(0);
+  const [readerEpoch, setReaderEpoch] = useState(0);
+  const activeReaderEpoch = useRef(0);
+  const bindingGeneration = useRef<number>(undefined);
   const workspace = useRef<HTMLElement>(null);
   const settingsLayer = useRef<HTMLDivElement>(null);
   const settingsOrigin = useRef<{ trigger?: HTMLElement; scrolls: Map<string, number> }>(undefined);
@@ -74,7 +77,7 @@ export default function App() {
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
   const remoteGen = snapshot?.remote?.generation ?? 0;
-  const projectResource = useResource(`projects:${remoteGen}:${projectRevision}:${readerRevision}`, api.projects, 15_000, hubReady && !settings);
+  const projectResource = useResource(`projects:${remoteGen}:${readerEpoch}:${projectRevision}:${readerRevision}`, api.projects, 15_000, hubReady && !settings);
   const projectList = projectResource.data;
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
@@ -87,6 +90,35 @@ export default function App() {
   const readerEntries = entries.slice(0, readerDepth);
   const settingsEntries = entries.slice(readerDepth);
   const currentDetail = (settings ? settingsEntries : readerEntries).at(-1);
+
+  const resetReader = useCallback(() => {
+    // A new scope forgets IDs and navigation, as well as the content read with those IDs.
+    setReaderEpoch(++activeReaderEpoch.current);
+    settingsOrigin.current = undefined;
+    returningProject.current = undefined;
+    const nextDay = toDayKey();
+    setToday(nextDay);
+    setDay(nextDay);
+    setRoute({ page: "timeline" });
+    setFocus(undefined);
+    setSearchQuery("");
+    setNavigation({ entries: [] });
+    setSettings(previous => previous && { ...previous, readerDepth: 0 });
+    setRemoved(new Set());
+    setProjectToRemove(undefined);
+    setIsRemoving(false);
+    setRemoveError(false);
+  }, []);
+
+  const applySnapshot = useCallback((value: StatusSnapshot) => {
+    const next = value.remote?.generation ?? 0;
+    const previous = bindingGeneration.current;
+    // Polls and command replies can complete after a newer status event.
+    if (previous !== undefined && next < previous) return;
+    if (previous !== undefined && next !== previous) resetReader();
+    bindingGeneration.current = next;
+    setSnapshot(value);
+  }, [resetReader]);
 
   useEffect(() => {
     if (projectList) returningProject.current = undefined;
@@ -158,17 +190,17 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
-    if (status.data) setSnapshot(status.data);
-  }, [status.data]);
+    if (status.data) applySnapshot(status.data);
+  }, [status.data, applySnapshot]);
 
   useEffect(() => {
     let active = true;
-    const stop = api.onStatus(value => { if (active) setSnapshot(value); });
+    const stop = api.onStatus(value => { if (active) applySnapshot(value); });
     return () => {
       active = false;
       void stop.then(unlisten => unlisten()).catch(() => {});
     };
-  }, []);
+  }, [applySnapshot]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -195,17 +227,19 @@ export default function App() {
   async function removeProject() {
     if (!projectToRemove || isRemoving) return;
     const id = projectToRemove.id;
+    const epoch = activeReaderEpoch.current;
     setIsRemoving(true);
     setRemoveError(false);
     try {
       await api.removeProject(id);
+      if (epoch !== activeReaderEpoch.current) return;
       setRemoved(previous => new Set([...previous, id]));
       if (route.page === "project" && route.id === id) go({ page: "timeline" });
       setProjectToRemove(undefined);
     } catch {
-      setRemoveError(true);
+      if (epoch === activeReaderEpoch.current) setRemoveError(true);
     } finally {
-      setIsRemoving(false);
+      if (epoch === activeReaderEpoch.current) setIsRemoving(false);
     }
   }
 
@@ -292,7 +326,7 @@ export default function App() {
   }
 
   return <div className="shell">
-    <Sidebar route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
+    <Sidebar key={readerEpoch} route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
       settings={settings && { panel: settings.panel, select: selectSettings, back: closeSettings }}
       backButton={currentDetail && <button key={currentDetail.key} type="button" className="icon-button"
         autoFocus aria-label={t.back} title={t.back} onClick={() => closeDetail(currentDetail)}>
@@ -300,10 +334,10 @@ export default function App() {
       </button>} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
       pause={action => {
         setError(false);
-        void api.setRecordingPause(action).then(setSnapshot).catch(() => setError(true));
+        void api.setRecordingPause(action).then(applySnapshot).catch(() => setError(true));
       }} />
-    <main className="workspace reader-workspace" ref={workspace} key={route.page} aria-label={!settings && !entries.length && route.page === "search" ? t.search : undefined}>
-      <ReaderState key={projectId ?? route.page} version={`${remoteGen}:${readerRevision}`}>
+    <main className="workspace reader-workspace" ref={workspace} aria-label={!settings && !entries.length && route.page === "search" ? t.search : undefined}>
+      <ReaderState key={`${readerEpoch}:${route.page}:${projectId ?? ""}`} version={`${remoteGen}:${readerRevision}`}>
         <Activity mode={settings ? "hidden" : "visible"}>
           <div className="reader-layer" data-reader-layer="origin" inert={Boolean(settings || readerDepth)}>
             <div className="reader-content">
@@ -321,23 +355,21 @@ export default function App() {
         </Activity>
       </ReaderState>
       {settings && <>
-        <div className="reader-layer" key={settings.panel} ref={settingsLayer} inert={settingsEntries.length > 0}>
+        <div className="reader-layer" key={settings.panel === "maintenance" ? `maintenance:${remoteGen}` : settings.panel} ref={settingsLayer} inert={settingsEntries.length > 0}>
           <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
-            panel={settings.panel} select={selectSettings}
+            panel={settings.panel} select={selectSettings} viewerEpoch={readerEpoch}
             onViewerCacheCleared={() => {
-              setFocus(undefined);
-              setNavigation({ entries: [] });
-              setSettings(previous => previous && { ...previous, readerDepth: 0 });
-              setProjectRevision(n => n + 1);
+              if (readerEpoch === activeReaderEpoch.current) resetReader();
             }}
-            setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={setSnapshot}
+            setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={applySnapshot}
             openAuditTarget={async (kind, id) => {
+              if (readerEpoch !== activeReaderEpoch.current) return;
               if (kind === "task") openTask(id, () => {});
               else if (kind === "project") go({ page: "project", id });
               else {
                 const origin = settingsLayer.current;
                 const location = await api.timelineLocation(id);
-                if (origin?.isConnected) openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
+                if (readerEpoch === activeReaderEpoch.current && origin?.isConnected) openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
               }
             }} />
         </div>

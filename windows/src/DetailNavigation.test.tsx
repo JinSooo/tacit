@@ -70,6 +70,142 @@ async function registerNavigationTests() {
     return container.querySelector(".reader-layer:not([inert])") ?? container.querySelector("main")!;
   }
 
+  async function mockBindingStatus() {
+    const local = await api.status();
+    let notify!: Parameters<typeof api.onStatus>[0];
+    const subscription = spyOn(api, "onStatus").mockImplementation(async apply => {
+      notify = apply;
+      return () => {};
+    });
+    return {
+      restore: () => subscription.mockRestore(),
+      emit: (generation: number) => act(async () => notify({
+        ...local, remote: { ...local.remote!, mode: generation ? "remote" : "local", generation },
+      })),
+    };
+  }
+
+  test("a backend change during settings forgets the old search and ignores a late reply", async () => {
+    const binding = await mockBindingStatus();
+    const searchRecords = api.searchRecords;
+    const late = deferred<Awaited<ReturnType<typeof searchRecords>>>();
+    const oldResult = await searchRecords("seed exchange");
+    const reads = spyOn(api, "searchRecords").mockImplementation((query, cursor) =>
+      query === "seed exchange" ? late.promise : searchRecords(query, cursor));
+    const { container, unmount } = await mount();
+    try {
+      const search = () => byText(container, ".navigation button", "Search");
+      await click(search());
+      await enterText(currentPage(container).querySelector("input[type=search]")!, "seed exchange");
+      await settle(260);
+      expect(reads.mock.calls.map(([query]) => query)).toEqual(["seed exchange"]);
+      await click(container.querySelector(".settings-entry"));
+      await binding.emit(1);
+      await click(container.querySelector(".settings-back"));
+
+      expect(currentPage(container).querySelector(".timeline")).not.toBeNull();
+      await click(search());
+      const input = currentPage(container).querySelector<HTMLInputElement>("input[type=search]")!;
+      expect(input.value).toBe("");
+      late.resolve(oldResult);
+      await binding.emit(0); // An older status can arrive after the new binding is active.
+      expect(currentPage(container).querySelector("input[type=search]")).toBe(input);
+      expect(currentPage(container).querySelector(".search-record")).toBeNull();
+      expect(reads.mock.calls.map(([query]) => query)).toEqual(["seed exchange"]);
+    } finally { late.resolve(oldResult); reads.mockRestore(); binding.restore(); await unmount(); }
+  });
+
+  test("a backend change discards open record navigation even when the new backend has the same record ID", async () => {
+    const binding = await mockBindingStatus();
+    const read = api.record;
+    const late = deferred<Awaited<ReturnType<typeof read>>>();
+    let waitForOldRead = false;
+    const records = spyOn(api, "record").mockImplementation(id => waitForOldRead ? late.promise : read(id));
+    const { container, unmount } = await mount();
+    try {
+      const origin = currentPage(container);
+      await click(byText(origin, ".activity-button", "Settled the seed exchange"));
+      const row = origin.querySelector(".record-row");
+      const readCount = records.mock.calls.length;
+      waitForOldRead = true;
+      await click(row);
+      expect(currentPage(container).querySelector(".record-page")).not.toBeNull();
+      expect(records.mock.calls).toHaveLength(readCount + 1);
+      const oldID = records.mock.calls.at(-1)![0];
+      await click(container.querySelector(".settings-entry"));
+      await binding.emit(1);
+      waitForOldRead = false;
+      await click(container.querySelector(".settings-back"));
+      // Simulate an old correction reply that would otherwise cause a second lookup on the new backend.
+      const original = await read(oldID);
+      late.resolve({ ...original!, id: oldID, source: "manual.correction", corrects: "old-backend-original", title: "Old reply" });
+      await settle();
+
+      expect(currentPage(container).querySelector(".timeline")).not.toBeNull();
+      expect(container.querySelector(".record-page")).toBeNull();
+      expect(records.mock.calls).toHaveLength(readCount + 1);
+      await click(byText(currentPage(container), ".activity-button", "Settled the seed exchange"));
+      await click(currentPage(container).querySelector(".record-row"));
+      expect(records.mock.calls.at(-1)?.[0]).toBe(oldID);
+      expect(currentPage(container).querySelector(".record-page h2")?.textContent).toBe(original?.title);
+    } finally { late.resolve(null); records.mockRestore(); binding.restore(); await unmount(); }
+  });
+
+  test("a reused project ID does not restore an old project route or accept its late context", async () => {
+    const binding = await mockBindingStatus();
+    const projectContext = api.projectContext;
+    const late = deferred<Awaited<ReturnType<typeof projectContext>>>();
+    let switching = false;
+    const contexts = spyOn(api, "projectContext").mockImplementation(id => switching ? projectContext(id) : late.promise);
+    const { container, unmount } = await mount();
+    try {
+      const project = () => byText(container, ".project-nav", "Seed Library");
+      await click(project());
+      const id = contexts.mock.calls[0][0];
+      expect(currentPage(container).querySelector(".project-view")).not.toBeNull();
+      await click(container.querySelector(".settings-entry"));
+      await binding.emit(1);
+      switching = true;
+      await click(container.querySelector(".settings-back"));
+      expect(currentPage(container).querySelector(".timeline")).not.toBeNull();
+      expect(contexts.mock.calls.map(([projectId]) => projectId)).toEqual([id]);
+      await click(project());
+      expect(contexts.mock.calls.map(([projectId]) => projectId)).toEqual([id, id]);
+      late.resolve([{ id: "old-task", title: "Old backend task" }]);
+      await settle();
+      expect(currentPage(container).querySelector(".project-task")?.textContent).toContain("Prepare the spring seed exchange");
+      expect(currentPage(container).textContent).not.toContain("Old backend task");
+    } finally { late.resolve([]); contexts.mockRestore(); binding.restore(); await unmount(); }
+  });
+
+  test("clearing the viewer cache discards detailed selection, expansions and saved scroll", async () => {
+    const records = spyOn(api, "record");
+    const space = spyOn(api, "localSpace").mockImplementation(async (kind, reclaim) => ({
+      bytes: kind === "viewerCache" && !reclaim ? 512 : 0, freedBytes: reclaim ? 512 : 0, incomplete: false,
+    }));
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".density button", "Detailed"));
+      await click(container.querySelector(".history-segment-row"));
+      await click(container.querySelector(".history-member-row"));
+      const origin = currentPage(container);
+      expect(origin.querySelector(".history-inspector h2")).not.toBeNull();
+      origin.scrollTop = 75;
+      const readCount = records.mock.calls.length;
+      await click(container.querySelector(".settings-entry"));
+      await click(byText(container, "button", "Maintenance"));
+      await click(byText(container, "button", "Clear cache"));
+      expect(space.mock.calls).toContainEqual(["viewerCache", true]);
+      await click(container.querySelector(".settings-back"));
+      const fresh = currentPage(container);
+      expect(fresh.querySelector(".timeline.is-detailed")).not.toBeNull();
+      expect(Boolean(fresh.querySelector(".history-inspector"))).toBe(false);
+      expect(fresh.querySelector(".history-segment-row[aria-expanded=true]")).toBeNull();
+      expect(fresh.scrollTop).toBe(0);
+      expect(records.mock.calls).toHaveLength(readCount);
+    } finally { records.mockRestore(); space.mockRestore(); await unmount(); }
+  });
+
   test("settings replace sidebar navigation and stop timeline polling until a fresh read", async () => {
     const day = api.day;
     const next = deferred<Awaited<ReturnType<typeof day>>>();

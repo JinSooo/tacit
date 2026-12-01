@@ -20,8 +20,9 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
 }) {
   const t = words(lang);
   const [revision, setRevision] = useState(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal: AbortSignal) => {
     const result = await api.record(id);
+    signal.throwIfAborted();
     // A correction can itself be reached from a record list. Edit its original, as in search.
     if (result?.source === "manual.correction" && result.corrects) return api.record(result.corrects);
     return result;
