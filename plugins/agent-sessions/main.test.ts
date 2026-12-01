@@ -5,6 +5,7 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { collect, type State } from "./main.ts";
+import { sessionDirectories } from "./adapter-fixture.ts";
 import { cleanUserText, injectionRules, injectedBlockRules } from "../../packages/record/session-text.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
@@ -13,8 +14,12 @@ const temporary: string[] = [];
 const base = Date.parse("2026-11-07T10:00:00Z");
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-agent-test-")); temporary.push(root);
-  const claudeDir = path.join(root, "claude"); const codexDir = path.join(root, "codex");
-  const antigravityDir = path.join(root, "gemini");
+  const directories = sessionDirectories(root);
+  const { claudeDir, codexDir } = directories;
+  const overrides = Object.fromEntries(Object.entries(directories).map(([key, value]) => [
+    `RA_${key.replace(/Dir$/, "").toUpperCase()}_DIR`, value,
+  ]));
+  const env = { ...process.env, ...overrides, RA_DATA_DIR: root };
   const project = path.join(root, "project"); fs.mkdirSync(path.join(project, ".git"), { recursive: true });
   const cwd = path.join(project, "src"); fs.mkdirSync(cwd);
   const file = (provider: "claude" | "codex", name = "session.jsonl") => {
@@ -24,10 +29,10 @@ function setup() {
   const write = (target: string, events: unknown[], mtime = base) => { fs.writeFileSync(target, events.map(e => JSON.stringify(e)).join("\n") + "\n"); fs.utimesSync(target, mtime / 1000, mtime / 1000); };
   const run = async (now = base + 3_600_000, state?: State, since?: number) => {
     const records: RecordV1[] = [];
-    const next = await collect({ device: "mac", claudeDir, codexDir, antigravityDir, now, state, since, onRecord(record) { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); } });
+    const next = await collect({ device: "mac", ...directories, now, state, since, onRecord(record) { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); } });
     return { records, state: next };
   };
-  return { root, cwd, project, claudeDir, codexDir, antigravityDir, file, write, run };
+  return { root, cwd, project, directories, env, file, write, run };
 }
 function claude(role: string, text: unknown, time = base + 60_000, extra = {}) {
   return { type: role, sessionId: "claude-session", timestamp: new Date(time).toISOString(), message: { role, content: typeof text === "string" ? [{ type: "text", text }] : text }, ...extra };
@@ -44,7 +49,7 @@ test("distill-work 目录下的会话不输出", async () => {
   s.write(s.file("claude"), [claude("user", "提炼调用的合成提示词", base + 60_000, { cwd: work })]);
   s.write(s.file("codex", "rollout-x.jsonl"), [meta(path.join(work, "sub")), codex("user", "提炼调用的合成提示词")]);
   const records: RecordV1[] = [];
-  await collect({ device: "mac", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir, now: base + 3_600_000, excludeDirs: [work], onRecord: r => { records.push(r); } });
+  await collect({ device: "mac", ...s.directories, now: base + 3_600_000, excludeDirs: [work], onRecord: r => { records.push(r); } });
   expect(records).toHaveLength(0);
 });
 
@@ -130,7 +135,7 @@ test("增量只读追加字节；同桶追加使用 #2，新桶单独输出，�
   const fd = fs.openSync(file, "r+"); fs.writeSync(fd, "!", 0, "utf8"); fs.closeSync(fd);
   fs.appendFileSync(file, [claude("user", "迟到消息", base + 120_000), claude("assistant", "下一桶", base + 3_660_000)].map(e => JSON.stringify(e)).join("\n") + "\n");
   const diagnostics: string[] = []; const records: RecordV1[] = [];
-  const next = await collect({ device: "mac", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir, now: base + 3 * 3_600_000, state: first.state, onWarning: warning => diagnostics.push(warning), onRecord: record => { expect(validateRecord(record).ok).toBe(true); records.push(record); } });
+  const next = await collect({ device: "mac", ...s.directories, now: base + 3 * 3_600_000, state: first.state, onWarning: warning => diagnostics.push(warning), onRecord: record => { expect(validateRecord(record).ok).toBe(true); records.push(record); } });
   const second = { state: next, records }; expect(second.records).toHaveLength(2); expect(diagnostics).toHaveLength(0);
   expect(second.records[0]!.source_ref).toBe(first.records[0]!.source_ref + "#2");
   expect(second.records[0]!.body).toBe("[我] 迟到消息"); expect(second.records[1]!.body).toBe("[AI] 下一桶");
@@ -171,7 +176,7 @@ test("已有 state 时 --since 重新读取：补出首次窗口外的旧会话�
 });
 
 test("压缩归档、迁移去重、重跑和 AI 四千字截断", async () => {
-  const s = setup(); const archive = path.join(s.codexDir, "archived_sessions/session.jsonl.zst"); fs.mkdirSync(path.dirname(archive), { recursive: true });
+  const s = setup(); const archive = path.join(s.directories.codexDir, "archived_sessions/session.jsonl.zst"); fs.mkdirSync(path.dirname(archive), { recursive: true });
   const events = [meta(s.cwd), codex("user", "压缩请求"), codex("assistant", "答".repeat(4001), base + 120_000)];
   fs.writeFileSync(archive, zstdCompressSync(Buffer.from(events.map(e => JSON.stringify(e)).join("\n"))));
   const first = (await s.run(base + 10 * 60_000)); expect(first.records).toHaveLength(0);
@@ -193,7 +198,7 @@ test("CLI 输出协议，state 只读，错误不泄露日志", async () => {
   s.write(s.file("claude"), [claude("user", "CLI 合成消息", at)], at);
   const since = new Date(at - 60_000).toISOString();
   const args = [process.execPath, path.join(import.meta.dir, "main.ts"), "--device", "mac", "--since", since];
-  const env = { ...process.env, HOME: s.root, USERPROFILE: s.root, LOCALAPPDATA: s.root, APPDATA: s.root, RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir };
+  const { env } = s;
   const result = Bun.spawnSync(args, { env }); expect(result.exitCode).toBe(0);
   const output = result.stdout.toString().trim().split("\n").map(line => JSON.parse(line));
   expect(output.at(-1).type).toBe("checkpoint"); expect(output[0].type).toBe("record"); expect(validateRecord(output[0].record).ok).toBe(true);
@@ -254,12 +259,12 @@ test("损坏行累计一条诊断，跳过后正常输出 checkpoint，半行仍
   const initial = JSON.stringify(claude("user", "有效消息"));
   const partial = JSON.stringify(claude("user", "下次完整消息", base + 120000));
   fs.writeFileSync(file, `损坏内容\n${initial}\n{"type":"user",}\n${partial.slice(0, 50)}`);
-  const state = await collect({ device: "mac", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir, now: base + 7_200_000, onWarning: text => warnings.push(text), onRecord: record => { records.push(record); } });
+  const state = await collect({ device: "mac", ...s.directories, now: base + 7_200_000, onWarning: text => warnings.push(text), onRecord: record => { records.push(record); } });
   expect(warnings).toEqual(["跳过 2 行损坏数据"]); expect(records.map(r => r.body)).toEqual(["[我] 有效消息"]);
   const offset = state.files[file]!.offset;
   fs.appendFileSync(file, partial.slice(50) + "\n");
   const next = await s.run(base + 7_200_000, state); expect(next.records[0]!.body).toBe("[我] 下次完整消息"); expect(next.state.files[file]!.offset).toBeGreaterThan(offset);
-  const cli = Bun.spawnSync(["bun", path.join(import.meta.dir, "main.ts"), "--device", "mac"], { env: { ...process.env, LC_ALL: "zh_CN.UTF-8", RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir } });
+  const cli = Bun.spawnSync(["bun", path.join(import.meta.dir, "main.ts"), "--device", "mac"], { env: { ...s.env, LC_ALL: "zh_CN.UTF-8" } });
   expect(cli.exitCode).toBe(0); expect(cli.stderr.toString().trim()).toBe("跳过 2 行损坏数据");
   expect(JSON.parse(cli.stdout.toString().trim().split("\n").at(-1)!)).toMatchObject({ type: "checkpoint", sessionWarnings: { damaged: 2 } });
 });
@@ -290,7 +295,7 @@ test("八天后清理已输出桶哈希和休眠会话，保留文件偏移与 c
   const resumed = await s.run(now, pruned.state); expect(resumed.records.map(r => r.body)).toEqual(["[我] 休眠后新消息"]); expect(resumed.records[0]!.context?.cwd).toBe(s.cwd);
   expect(resumed.records[0]!.context?.repo).toBe(s.project); expect(resumed.records[0]!.source_ref).toStartWith("codex-session#");
   // 归档在去重窗口外出现，只重读近期消息，旧消息不会复活。
-  const archive = path.join(s.codexDir, "archived_sessions/moved.jsonl.zst"); fs.mkdirSync(path.dirname(archive), { recursive: true }); fs.writeFileSync(archive, zstdCompressSync(fs.readFileSync(file))); fs.unlinkSync(file);
+  const archive = path.join(s.directories.codexDir, "archived_sessions/moved.jsonl.zst"); fs.mkdirSync(path.dirname(archive), { recursive: true }); fs.writeFileSync(archive, zstdCompressSync(fs.readFileSync(file))); fs.unlinkSync(file);
   const moved = await s.run(now, resumed.state); expect(moved.records).toHaveLength(0); expect(moved.state.files[file]).toBeUndefined();
 });
 
@@ -342,7 +347,7 @@ test("超预算的乱序小时桶按一次性排序分条，重跑的标识和�
     Bun.gc(true);
     const baselineKiB = process.resourceUsage().maxRSS;
     const options = {
-      device: "mac", claudeDir: ${JSON.stringify(s.claudeDir)}, codexDir: ${JSON.stringify(s.codexDir)},
+      device: "mac", ...${JSON.stringify(s.directories)},
       now: ${base + 7_200_000}, excludeDirs: [],
     };
     async function scan() {
@@ -360,7 +365,7 @@ test("超预算的乱序小时桶按一次性排序分条，重跑的标识和�
     await collect({ ...options, state: first.state, since: ${base - 1}, onRecord() { throw new Error("成功后重扫重复输出"); } });
     console.log(JSON.stringify({ count: first.count, digest: first.digest, retryDigest: retry.digest, peakKiB }));
   `);
-  const result = Bun.spawnSync([process.execPath, worker], { env: { ...process.env, TMPDIR: s.root, RA_ANTIGRAVITY_DIR: s.antigravityDir } });
+  const result = Bun.spawnSync([process.execPath, worker], { env: { ...s.env, TMPDIR: s.root } });
   expect(result.exitCode).toBe(0);
   const stats = JSON.parse(result.stdout.toString());
   expect(stats).toMatchObject({ count, digest: expected, retryDigest: expected });
@@ -399,7 +404,7 @@ test("单文件格式变化告警；未知事件、角色、时刻及正文均�
   ];
   s.write(s.file("claude"), Array.from({ length: 20 }, (_, i) => unknown[i % unknown.length]), at);
   s.write(s.file("claude", "ordinary.jsonl"), Array.from({ length: 55 }, () => claude("user", "可见消息", at)), at);
-  const env = { ...process.env, LC_ALL: "en_US.UTF-8", RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir, RA_DATA_DIR: s.root };
+  const env = { ...s.env, LC_ALL: "en_US.UTF-8" };
   const result = Bun.spawnSync([process.execPath, path.join(import.meta.dir, "main.ts"), "--device", "mac"], { env });
   expect(result.exitCode).toBe(0);
   const lines = result.stdout.toString().trim().split("\n").map(line => JSON.parse(line));
@@ -425,7 +430,7 @@ test("整轮告警要求至少 50 行且严格过半，已知工具和被过滤�
       s.write(file, [...Array.from({ length: good }, (_, i) => known[i % known.length]),
         ...Array.from({ length: bad - (i === files.length - 1 && reduceLast ? 1 : 0) }, (_, i) => unknown[i % unknown.length])]);
     }
-    await collect({ device: "mac", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir, now: base + 7_200_000, onWarning: warning => warnings.push(warning) });
+    await collect({ device: "mac", ...s.directories, now: base + 7_200_000, onWarning: warning => warnings.push(warning) });
     return warnings;
   };
   expect(await run(0, 30)).toEqual([]);
@@ -446,7 +451,7 @@ test("runner 将诊断计数交给采集端，checkpoint 保存和去重照常",
   fs.appendFileSync(file, "{损坏的合成日志}\n");
   const db = new HubDB(path.join(s.root, "synthetic-history.db"), "synthetic-db-key-0123456789");
   const command = [process.execPath, path.join(import.meta.dir, "main.ts")];
-  const env = { ...process.env, LC_ALL: "zh_CN.UTF-8", RA_CLAUDE_DIR: s.claudeDir, RA_CODEX_DIR: s.codexDir, RA_ANTIGRAVITY_DIR: s.antigravityDir, RA_DATA_DIR: s.root };
+  const env = { ...s.env, LC_ALL: "zh_CN.UTF-8" };
   const run = () => runPlugin({ db, dataDir: s.root, name: "agent-sessions", command, env });
   try {
     const first = await run();
@@ -487,7 +492,7 @@ test("Windows Codex cwd 找到仓库并按大小写无关的目录边界排除�
   ]);
   const records: RecordV1[] = [];
   await collect({
-    device: "win-fixture", platform: "win32", claudeDir: s.claudeDir, codexDir: s.codexDir, antigravityDir: s.antigravityDir,
+    device: "win-fixture", platform: "win32", ...s.directories,
     now: base + 3_600_000, excludeDirs: ["D:\\data\\distill-work"],
     pathExists: file => file.toLowerCase() === "d:\\projects\\pengzhou\\.git",
     onRecord: record => { records.push(record); },
