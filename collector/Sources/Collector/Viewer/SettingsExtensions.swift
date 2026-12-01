@@ -5,10 +5,10 @@ import SwiftUI
 struct ExtensionInstallView: View {
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
-  @State private var source = ""
   @State private var values: [String: PluginValue] = [:]
   @State private var invalidNumbers = Set<String>()
   let updating: ExtensionPlugin?
+  var onInstall: ((String) -> Void)? = nil
   private var sheetHeight: CGFloat {
     guard let preview = store.extensions.preview else { return 270 }
     let fields = preview.manifest.config.count
@@ -30,29 +30,35 @@ struct ExtensionInstallView: View {
               if let previous = preview.previousRevision { Text(L10n.Settings.revision(previous, previous: true)).textSelection(.enabled).font(.system(size: TextSize.caption)) }
             }
             PluginPermissions(manifest: preview.manifest, values: values)
-            PluginFields(manifest: preview.manifest, values: $values, invalidNumbers: $invalidNumbers)
+            PluginFields(manifest: preview.manifest, values: $values, invalidNumbers: $invalidNumbers).id(preview.ticket)
             Note(L10n.Settings.pluginPermissionNote)
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
         HStack {
-          Button(L10n.Settings.chooseAgain) { Task { _ = await model.send(PluginRequest(action: "discard", ticket: preview.ticket), store: store) } }.disabled(model.busy)
+          if updating == nil {
+            Button(L10n.Settings.chooseAgain) { Task { _ = await model.send(PluginRequest(action: "discard", ticket: preview.ticket), store: store) } }.disabled(model.busy)
+          }
           Spacer()
           Button(preview.updating ? L10n.Settings.confirmPluginUpdate : L10n.Settings.confirmPluginInstall) {
             Task {
               let request = PluginRequest(action: "install", id: preview.manifest.id, ticket: preview.ticket, values: values)
-              if await model.send(request, store: store) != nil { dismiss() }
+              if let plugin = await model.send(request, store: store)?.plugin {
+                onInstall?(plugin.id)
+                dismiss()
+              }
             }
           }.buttonStyle(.borderedProminent).disabled(model.busy || !invalidNumbers.isEmpty)
         }
       } else {
-        Text(L10n.Settings.pluginManifestNote)
-          .foregroundStyle(Palette.muted)
-        TextField(L10n.Settings.pluginLocation, text: $source).textFieldStyle(.roundedBorder).disabled(updating != nil)
-        HStack {
-          if updating == nil { Button(L10n.Settings.chooseLocalFolder) { chooseFolder() } }
-          Spacer()
-          Button(L10n.Settings.previewPermissions) { Task { _ = await model.send(PluginRequest(action: "prepare", source: source, id: updating?.id), store: store) } }
-            .buttonStyle(.borderedProminent).disabled(model.busy || source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        if let updating {
+          SettingsRow(L10n.Settings.installOrigin) { Text(updating.origin).textSelection(.enabled) }
+          Button(L10n.Settings.previewPermissions) { prepare(updating.origin) }
+            .buttonStyle(.borderedProminent).disabled(model.busy)
+        } else {
+          Text(L10n.Settings.pluginManifestNote).foregroundStyle(Palette.muted)
+          Button(L10n.Settings.chooseLocalFolder) {
+            PluginPathPicker.choose(directory: true) { prepare($0.path) }
+          }.buttonStyle(.borderedProminent).disabled(model.busy)
         }
       }
       if model.busy { ProgressView(L10n.Settings.processing).controlSize(.small) }
@@ -64,13 +70,28 @@ struct ExtensionInstallView: View {
     .onDisappear {
       if let p = model.preview, !model.busy { Task { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) } }
     }
-    .onAppear { source = updating?.origin ?? ""; model.error = nil }
     .onChange(of: model.preview?.ticket) { _, _ in values = model.preview?.values ?? [:]; invalidNumbers = [] }
   }
-  func chooseFolder() {
-    let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
-    let handler: (NSApplication.ModalResponse) -> Void = { response in if response == .OK { source = panel.url?.path ?? "" } }
-    if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: handler) } else { panel.begin(completionHandler: handler) }
+
+  private func prepare(_ source: String) {
+    Task { _ = await store.extensions.send(PluginRequest(action: "prepare", source: source, id: updating?.id), store: store) }
+  }
+}
+
+@MainActor private enum PluginPathPicker {
+  static func choose(directory: Bool, select: @escaping (URL) -> Void) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = directory
+    panel.canChooseFiles = !directory
+    panel.allowsMultipleSelection = false
+    let handler: (NSApplication.ModalResponse) -> Void = { response in
+      if response == .OK, let url = panel.url { select(url) }
+    }
+    if let window = NSApp.keyWindow, !window.isSheet {
+      panel.beginSheetModal(for: window, completionHandler: handler)
+    } else {
+      handler(panel.runModal())
+    }
   }
 }
 
@@ -119,6 +140,12 @@ struct PluginFields: View {
                   else { invalidNumbers.insert(field.key) }
                 } else { values[field.key] = .string(text) }
               })).textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel(field.label).frame(maxWidth: 280)
+              let directory = manifest.access?.readDirectories?.contains(field.key) == true
+              if directory || manifest.access?.readFiles?.contains(field.key) == true {
+                Button(L10n.Settings.choosePluginReadPath(directory: directory)) {
+                  PluginPathPicker.choose(directory: directory) { values[field.key] = .string($0.path) }
+                }.accessibilityLabel(L10n.Settings.choosePluginReadPath(directory: directory, label: field.label))
+              }
             }
             if invalidNumbers.contains(field.key) { Text(L10n.Settings.invalidNumber).foregroundStyle(Palette.attention) }
           }
@@ -168,9 +195,13 @@ struct ExtensionDetailSettings: View {
     .sheet(isPresented: $update) { ExtensionInstallView(updating: plugin).environment(store) }
     .confirmationDialog(L10n.Settings.uninstallQuestion(plugin.manifest.name), isPresented: $uninstall) {
       Button(L10n.Settings.uninstallKeepRecords) { remove(false) }
-      Button(L10n.Settings.uninstallDeleteRecords, role: .destructive) { remove(true) }
+      if store.capture.canDeleteExtensionRecords {
+        Button(L10n.Settings.uninstallDeleteRecords, role: .destructive) { remove(true) }
+      }
       Button(L10n.Settings.cancel, role: .cancel) {}
-    } message: { Text(L10n.Settings.pluginDeleteNote) }
+    } message: {
+      Text(store.capture.canDeleteExtensionRecords ? L10n.Settings.pluginDeleteNote : L10n.Settings.pluginDeletionNeedsLocalBackend)
+    }
   }
   func remove(_ records: Bool) { Task { _ = await store.extensions.send(PluginRequest(action: "uninstall", id: plugin.id, deleteRecords: records), store: store) } }
 }

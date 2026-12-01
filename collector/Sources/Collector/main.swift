@@ -350,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// 维护任务（同步、导入）的进行状态，只在主线程读写。
   var jobs: [MaintenanceTask: CaptureSnapshot.Job] = [:]
   var managingPlugins = Set<String>()
+  private var installedExtensions: [ExtensionPlugin] = []
 
   // 只计数，不含任何内容；写到 collector-status.json 便于排查和验收。
   var stats: [String: Int] = ["ticks": 0, "scanMsTotal": 0, "scanMsMax": 0, "truncated": 0,
@@ -522,6 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s.permissionCheck = { ocr.granted ? .granted : .denied }
       s.request = { ocr.requestAccess(); if !ocr.granted { SystemPermissions.openPrivacyPane("Privacy_ScreenCapture") } }
       s.onEnable = { _ in if !ocr.granted { ocr.requestAccess() } }
+      s.onApply = wechat.setActive
       s.last = { wechat.last }
       s.describe = { (wechat.lastSummary, true) }
     })
@@ -709,7 +711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 和主窗口底部一致：暂停优先，其次缺权限，数据源全关时写“未在记录”。
     if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
     else if missingAX { state = L10n.text(zh: "需要辅助功能权限", en: "Accessibility permission required") }
-    else if !sources.statuses().contains(where: { DataSourceCatalog.isVisible($0.id) && $0.enabled }) { state = L10n.text(zh: "未在记录", en: "Not recording") }
+    else if !sources.sources.contains(where: { enabled($0.descriptor.id) }) { state = L10n.text(zh: "未在记录", en: "Not recording") }
     else { state = L10n.text(zh: "正在记录", en: "Recording") }
     menu.addItem(disabled(state))
     let pending = hub.pendingCount
@@ -747,7 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         grant.representedObject = s.id; target.addItem(grant)
       }
     }
-    let statuses = sources.statuses().filter { DataSourceCatalog.isVisible($0.id) }
+    let statuses = sources.statuses()
     for s in statuses where s.kind == .builtin {
       sourceItems(s, into: menu)
       if s.id == "audio" {
@@ -758,7 +760,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // AI 会话、浏览器和其他数据源放在一起，不另立“插件”子菜单；用户不需要知道哪个是插件。
     if !plugins.available { menu.addItem(disabled(L10n.Menu.installationIncomplete)) }
     for s in statuses where s.kind == .plugin { sourceItems(s, into: menu) }
-    let runAll = item(L10n.text(zh: "同步 AI 会话和浏览器", en: "Sync AI sessions and browser activity"), #selector(runPlugins)); runAll.isEnabled = plugins.available
+    let runAll = item(L10n.text(zh: "同步 AI 会话和浏览器等来源", en: "Sync AI sessions, browser activity, and extensions"), #selector(runPlugins)); runAll.isEnabled = plugins.available
     menu.addItem(runAll)
     menu.addItem(.separator())
     menu.addItem(item(L10n.text(zh: "退出", en: "Quit"), #selector(quit)))
@@ -829,13 +831,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   @objc func requestSourcePermission(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
-    sources.source(id)?.requestPermission()
+    sources.requestPermission(id)
   }
   @objc func selectMicrophone(_ sender: NSMenuItem) {
     guard let setting = sender.representedObject as? String else { return }
     audio.selectMicrophone(setting)
   }
-  @objc func runPlugins() { plugins.run(plugins.plugins.filter(DataSourceCatalog.isVisible), since: nil) }
+  @objc func runPlugins() { plugins.runAll() }
   @objc func openHistory() { MainActor.assumeIsolated { viewer.show() } }
   @objc func quit() {
     guard !terminating else { return }
@@ -1046,16 +1048,21 @@ extension AppDelegate: CaptureControlling {
       sources.register(source)
       source.apply(active: !paused && enabled(plugin.id))
     }
+    installedExtensions = installed
   }
   @MainActor func pluginCommand(_ request: PluginRequest) async throws -> PluginResponse {
+    if request.needsLocalBackend && !config.allowsLocalHub {
+      throw HubError(message: L10n.Settings.pluginDeletionNeedsLocalBackend, status: 0)
+    }
     // 管理和采集共用串行队列：先停用，再等待已运行的进程退出，避免更新/删除时还在写记录。
     let managed = ["install", "uninstall"].contains(request.action) ? request.id : nil
     if let id = managed { managingPlugins.insert(id); setSource(id, false) }
     defer { if let id = managed { managingPlugins.remove(id) } }
     let result = try await plugins.manage(request)
-    if result.error == nil && ["install", "uninstall"].contains(request.action) {
-      if let id = result.plugin?.id { toggles.setEnabled(id, false) }
+    if result.error == nil && ["install", "uninstall", "configure"].contains(request.action) {
+      if request.action == "install", let id = result.plugin?.id { toggles.setEnabled(id, false) }
       reloadExtensions()
+      updateIcon()
     }
     return result
   }
@@ -1067,6 +1074,8 @@ extension AppDelegate: CaptureControlling {
     c.sent = hub.sent
     c.hubError = hub.lastError
     c.sources = sources.statuses()
+    c.installedExtensions = installedExtensions
+    c.canDeleteExtensionRecords = config.allowsLocalHub
     c.audio = enabled("audio") ? audio.status() : []
     c.microphone = microphoneSetting
     c.microphones = microphoneChoices(setting: c.microphone)
@@ -1082,8 +1091,9 @@ extension AppDelegate: CaptureControlling {
     case .resume: resume()
     case .requestAX: requestAX()
     case .setSource(let id, let on): setSource(id, on)
-    case .requestPermission(let id): sources.source(id)?.requestPermission()
-    case .runSource(let id): sources.source(id)?.runNow()
+    case .requestPermission(let id): sources.requestPermission(id)
+    case .runSource(let id): sources.runNow(id, paused: paused)
+    case .refreshExtensions: if managingPlugins.isEmpty { reloadExtensions() }
     case .maintenance(let task): runMaintenance(task)
     case .selectMicrophone(let setting): audio.selectMicrophone(setting)
     }

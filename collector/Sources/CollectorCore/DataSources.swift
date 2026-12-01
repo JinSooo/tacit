@@ -34,12 +34,11 @@ public enum DataSourceCatalog {
     .init(id: "screen", title: "屏幕文字"),
     .init(id: "ocr", title: "截图识字", defaultsKey: "ocrEnabled", defaultEnabled: false),
     .init(id: "audio", title: "录音", defaultsKey: "recordingEnabled"),
-    // 读微信窗口的聊天区拆成消息，默认关闭（AGENTS.md 2026-11-10）。
+    // 微信随包提供，添加前默认关闭。
     .init(id: "wechat", title: "微信对话", defaultEnabled: false),
     .init(id: "agent-sessions", title: "AI 会话", kind: .plugin),
     .init(id: "browser", title: "浏览器", kind: .plugin),
   ]
-  public static func isVisible(_ id: String) -> Bool { !id.hasPrefix("ext-") }
   public static var plugins: [DataSourceDescriptor] { all.filter { $0.kind == .plugin } }
   public static func descriptor(_ id: String) -> DataSourceDescriptor? { all.first { $0.id == id } }
 }
@@ -59,8 +58,15 @@ public final class MemorySettings: SettingsStore {
 }
 
 public struct SourceToggles {
+  private static let wechatAddedKey = "source.wechat.added"
   public let store: SettingsStore
   public init(store: SettingsStore) { self.store = store }
+
+  public func isAdded(_ id: String) -> Bool {
+    // 升级前已开启微信的用户视为已添加。旧版只写过关闭的用户仍从添加入口启用。
+    id != "wechat" || isEnabled(id) || store.object(forKey: Self.wechatAddedKey) as? Bool == true
+  }
+
   public func isEnabled(_ id: String) -> Bool {
     guard let d = DataSourceCatalog.descriptor(id) else { return id.hasPrefix("ext-") && (store.object(forKey: "source.\(id).enabled") as? Bool ?? false) }
     return store.object(forKey: d.defaultsKey) as? Bool ?? d.defaultEnabled
@@ -69,6 +75,7 @@ public struct SourceToggles {
     guard let d = DataSourceCatalog.descriptor(id) else {
       if id.hasPrefix("ext-") { store.set(on, forKey: "source.\(id).enabled") }; return
     }
+    if id == "wechat" && (on || isEnabled(id)) { store.set(true, forKey: Self.wechatAddedKey) }
     store.set(on, forKey: d.defaultsKey)
   }
 }
