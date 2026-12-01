@@ -15,12 +15,12 @@ Tacit exposes a local Model Context Protocol (MCP) server so AI tools can query 
 
 ### One-click connection
 
-Open **Settings › AI tools** on Mac to connect or disconnect these tested tools with one click:
+Open **Settings › AI tools** to connect or disconnect tested tools with one click:
 
-- **Claude Code**
-- **Codex**
-- **Claude Desktop**
-- **Antigravity**
+- **Claude Code** (Mac & Windows)
+- **Codex** (Mac & Windows)
+- **Claude Desktop** (Mac & Windows)
+- **Antigravity** (Mac)
 
 Connecting registers Tacit's MCP server only (and removes any legacy session-start hooks left by older Tacit versions without touching your other hooks). Every config edit keeps one rollback backup.
 
@@ -61,12 +61,12 @@ Open **Settings › AI models** to choose which model Tacit uses to summarize yo
 
 ### Supported providers
 
-- **Claude Code CLI (`claude -p`)**: Uses the Claude Code account already signed in on your Mac. Tacit never reads or copies its login token.
-- **Codex CLI (`codex exec`)**: Uses the Codex account already signed in on your Mac.
-- **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain; never echoed back in the UI).
+- **Claude Code CLI (`claude -p`)**: Uses the Claude Code account already signed in on your computer. Tacit never reads or copies its login token.
+- **Codex CLI (`codex exec`)**: Uses the Codex account already signed in on your computer.
+- **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain on Mac or protected with Windows DPAPI on Windows; never echoed back in the UI).
 - **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
 
-On first launch, if no model is configured yet, Tacit automatically checks your Mac and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
+On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
 
 ### Unified vs. per-task model setup
 

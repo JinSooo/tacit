@@ -11,7 +11,7 @@
       </details>
       <details>
         <summary>第一次打开为什么被系统拦下？</summary>
-        <p>安装包用固定的自签名证书签名，未经过 Apple 公证。<a class="link" href="download/#download-open">首次放行</a>后，后续升级沿用同一张证书，已授予的系统权限会保留。</p>
+        <p>Mac 安装包用固定的自签名证书签名，未经过 Apple 公证，<a class="link" href="download/#download-open">首次放行</a>后后续升级会保留已授予的系统权限。Windows 安装包没有代码签名，可能触发 SmartScreen，核对来源后按提示选<a class="link" href="download/#download-windows-open">更多信息 › 仍要运行</a>即可。</p>
       </details>
       <details>
         <summary>可以用自己部署的模型吗？</summary>
@@ -19,7 +19,7 @@
       </details>
       <details>
         <summary>支持 Intel Mac、Windows 或手机吗？</summary>
-        <p>目前提供 Apple 芯片 Mac 版（macOS 14 或更新）与 arm64 Android 客户端（Android 9 或更新）。Android 端支持本机录音转写、局域网或中转信箱加密同步、在手机上查看全天时间线，也可独立使用并可选手机端单场 AI 总结。现已提供 Windows x64 客户端，也可通过 Docker 在 Windows 或 Linux 服务器上<a class="link" href="docs/server-deployment/">独立部署后台服务</a>；Intel Mac 暂不支持，iOS 仍在调研中。</p>
+        <p>目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、<a class="link" href="docs/windows/">Windows 10 / 11（x64）客户端</a>与 arm64 Android 客户端（Android 9 或更新）。Windows 版目前独立运行，暂不支持跨设备同步；Android 端支持本机录音转写、与 Mac 加密同步并在手机上查看时间线，也可独立使用。也可通过 Docker 在 Linux 或 Windows 上<a class="link" href="docs/server-deployment/">独立部署后台服务</a>。Intel Mac 暂不支持，iOS 仍在调研中。</p>
       </details>
       <details>
         <summary>AI 会不会把我的记录改乱？</summary>
@@ -31,11 +31,11 @@
       </details>
       <details>
         <summary>支持哪些 AI 工具？</summary>
-        <p>后台提供标准 MCP 接口，任何支持 MCP 的 AI 工具都可以接入查询历史与追加记录；Claude Code、Codex、Claude Desktop 和 Antigravity 额外支持设置里一键连接，AI 开始干活时可以先查当前项目的进展。整理用的模型可以单独选，支持 Anthropic、OpenAI 兼容接口、自定义服务地址，以及本机已登录的 Claude Code 或 Codex。</p>
+        <p>后台提供标准 MCP 接口，任何支持 MCP 的 AI 工具都可以接入查询历史与追加记录；Mac 和 Windows 均支持在设置里一键连接 Claude Code、Codex 和 Claude Desktop（Mac 还支持 Antigravity），AI 开始干活时可以先查当前项目的进展。整理用的模型可以单独选，支持 Anthropic、OpenAI 兼容接口、自定义服务地址，以及本机已登录的 Claude Code 或 Codex。</p>
       </details>
       <details>
         <summary>可以记录微信对话吗？</summary>
-        <p>可以。微信对话是 Mac 端的可选数据源，默认关闭。开启后，Tacit 通过读取微信主窗口把对话拆成消息，从不解密本地聊天库。</p>
+        <p>可以。微信对话是 Mac 和 Windows 端的可选数据源，默认关闭。开启后，Tacit 通过读取前台微信聊天窗口把对话拆成消息，从不解密本地聊天库。</p>
       </details>
     </div>
 

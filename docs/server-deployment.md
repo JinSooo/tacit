@@ -2,7 +2,7 @@ English | [简体中文](zh/server-deployment.md)
 
 # Run the Tacit Background service on a server
 
-You can run the Tacit Background service on an always-on Linux server or a computer with Docker. Mac and Android devices connect over an encrypted protocol. For Windows, see [section 7](#7-windows-with-docker-desktop).
+You can run the Tacit Background service on an always-on Linux server or a computer with Docker. Mac and Android devices connect over an encrypted protocol. To run the Docker service on a Windows PC, see [section 7](#7-windows-with-docker-desktop). (The [Windows desktop client](windows.md) currently runs standalone and cannot connect to a remote Background service yet.)
 
 Server mode uses `RA_HUB_MODE=server` and is the default on systems other than macOS.
 

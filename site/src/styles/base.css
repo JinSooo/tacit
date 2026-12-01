@@ -302,18 +302,19 @@ html[data-platform="other"] [data-platform-single] [data-platform-cta="other"] {
   margin-block: 10px 6px;
   color: var(--reading);
 }
-html[data-platform="windows"] .platform-note[data-platform-note="windows"],
 html[data-platform="ios"] .platform-note[data-platform-note="ios"] {
   display: block;
 }
 [data-platform-req="android"],
+[data-platform-req="windows"],
 html[data-platform="android"] [data-platform-req="mac"],
-html[data-platform="windows"] [data-platform-req],
+html[data-platform="windows"] [data-platform-req="mac"],
 html[data-platform="ios"] [data-platform-req],
 html[data-platform="other"] [data-platform-req] {
   display: none;
 }
-html[data-platform="android"] [data-platform-req="android"] {
+html[data-platform="android"] [data-platform-req="android"],
+html[data-platform="windows"] [data-platform-req="windows"] {
   display: block;
 }
 

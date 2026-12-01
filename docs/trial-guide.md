@@ -2,7 +2,7 @@ English | [简体中文](zh/trial-guide.md)
 
 # Trying Tacit
 
-This guide takes about five minutes to read before you install.
+This guide takes about five minutes to read before you install on Mac. Using Windows? See [Tacit for Windows](windows.md).
 
 ## What Tacit does
 

@@ -77,6 +77,10 @@
   border-top: 1px solid var(--line);
 }
 
+.download-summary-release {
+  grid-column: 1 / -1;
+}
+
 .download-summary dt {
   color: var(--ink);
   font-weight: 600;
@@ -289,7 +293,7 @@ html[data-platform="ios"] .device-badge[data-device-badge="ios"] {
 
 .planned-list {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px 32px;
   margin-top: 20px;
   padding-top: 20px;

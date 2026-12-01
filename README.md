@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/JinSooo/tacit/releases"><img src="https://img.shields.io/badge/Download-Tacit-3b7468?style=flat-square" alt="Download Tacit"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B_(arm64)-211f1d?style=flat-square&logo=apple" alt="macOS 14+ arm64">
+  <img src="https://img.shields.io/badge/Windows-10%2F11_(x64)-211f1d?style=flat-square" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Android-9%2B_(arm64)-211f1d?style=flat-square&logo=android" alt="Android 9+ arm64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-211f1d?style=flat-square" alt="MIT"></a>
 </p>
@@ -63,7 +64,7 @@ Search Screen text and browser records. Filter by date, source, or device and op
 
 ### Meetings and chats
 
-Mac and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is off by default. Once enabled, it saves chats as individual messages.
+Mac, Windows, and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is off by default on Mac and Windows; once enabled, it saves chats as individual messages.
 
 ### Record and read on Android
 
@@ -75,7 +76,7 @@ Medium and large widgets on Mac show recent activities at a glance.
 
 ### English and Chinese
 
-Both the interface and generated summaries support English and Simplified Chinese. Fresh installs follow your system language, and existing installs keep Chinese on upgrade. Switch on Mac in **Settings › General**, or on Android through system per-app language settings.
+Both the interface and generated summaries support English and Simplified Chinese. Fresh installs follow your system language, and existing installs keep Chinese on upgrade. Switch on Mac or Windows in **Settings › General**, or on Android through system per-app language settings.
 
 ## How it works
 
@@ -108,6 +109,16 @@ See the [trial guide](docs/trial-guide.md) for a first-run walkthrough or [troub
 
 To add a desktop widget, right-click the desktop, choose **Edit Widgets**, and search for Tacit.
 
+### Windows
+
+Tacit requires Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime. The installer includes the local Background service and its runtime.
+
+1. Download `Tacit-<version>-setup.exe` from the latest `Tacit v<version> - Windows` entry in [Releases](https://github.com/JinSooo/tacit/releases) (or the [download page](https://tacit.jinso.top/en/download/)). It installs for your Windows account without administrator rights.
+2. Run the installer. Because it has no Windows code signature, SmartScreen may block it. Check that the file came from the Tacit release, then choose **More info › Run anyway** if prompted.
+3. Open Tacit from Start. The Timeline opens while Tacit creates its data folder, prepares the encrypted database, and starts the local Background service. Follow the **Setup checklist** to configure a summary model in **Settings › AI models** and connect AI tools in **Settings › AI tools**. Closing the window leaves Tacit running in the notification area.
+
+Currently Windows runs standalone without cross-device sync or remote Background service connections. See [Tacit for Windows](docs/windows.md) for source toggles, WeChat capture, updates, and known limitations.
+
 ### Android
 
 Tacit requires an arm64 phone running Android 9 or later.
@@ -129,7 +140,7 @@ The Mac app runs its Background service locally by default. If you want it to ru
 
 ## Connect AI tools
 
-Connect Claude Code, Codex, Claude Desktop, or Antigravity in **Settings › AI tools**. For any other MCP-compatible AI tool, copy the standard MCP configuration from **Other AI tools** on the same page. Connected tools can check the current Project's progress, search records, and append records when you ask.
+Connect Claude Code, Codex, or Claude Desktop in **Settings › AI tools** on Mac and Windows (Antigravity also supports one-click connect on Mac). For any other MCP-compatible AI tool, copy the standard MCP configuration from **Other AI tools** on the same page. Connected tools can check the current Project's progress, search records, and append records when you ask.
 
 For example, you can ask:
 
@@ -141,31 +152,31 @@ Save the decision from this conversation to my records.
 
 Tacit logs each read. An AI tool can append a record only when you ask it to, and Tacit screens the text for secrets before saving. Existing records stay intact.
 
-Choose your Summary model separately from the AI tools you connect. Tacit supports Anthropic, OpenAI-compatible APIs, custom endpoints, and the Claude Code or Codex CLI signed in on your Mac.
+Choose your Summary model separately from the AI tools you connect. Tacit supports Anthropic, OpenAI-compatible APIs, custom endpoints, and the Claude Code or Codex CLI signed in on your computer.
 
 ## Data and privacy
 
 > [!IMPORTANT]
 > When you choose a cloud model, Tacit sends the text needed for the summary to that provider. Records retrieved by an AI tool become part of that tool's session. Tacit collects no telemetry and offers no hosted Background service.
 
-- **Encrypted storage.** The database, original audio, and outgoing records are encrypted at rest. macOS Keychain or Android Keystore protects the keys. Keep a key backup. Losing the keys makes the data unreadable.
+- **Encrypted storage.** The database, original audio, and outgoing records are encrypted at rest. macOS Keychain, Windows DPAPI, or Android Keystore protects the keys. Keep a key backup. Losing the keys makes the data unreadable.
 - **Screenshots and audio.** Tacit discards screenshots after extracting text in memory. You can change the default seven-day audio retention period. Transcripts, Tasks, and the Timeline are kept separately.
-- **Recording.** Transcription runs on the device by default. Tacit transcribes conversations that contain your voice, with an exception for meetings on Mac. Follow local recording laws and tell people before recording.
+- **Recording.** Transcription runs on the device by default. Tacit transcribes conversations that contain your voice, with an exception for meetings on Mac and Windows. Follow local recording laws and tell people before recording.
 - **Private records.** Tacit excludes `private` records from summaries and Project progress by default. AI tools can still retrieve them through a direct query.
 - **Secret filtering.** Tacit blocks known key and token formats before writing records. Some secret formats may go undetected.
-- **Update checks.** The Mac and Android apps read the website's `latest.json` once a day and show Update available on the Timeline when a new version is available. You can also check from Settings. The request contains no cookies or device details. The website host can see the source IP address.
+- **Update checks.** The Mac, Windows, and Android apps read the website's `latest.json` once a day and show Update available on the Timeline when a new version is available (Windows also reads `windows-update.json` when installing a signed update). You can also check from Settings. The request contains no cookies or device details. The website host can see the source IP address.
 
 <details>
 <summary>Capture filters and other details</summary>
 
-- Screen capture skips Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, and Proton Pass.
+- Screen capture skips common password managers (such as Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, and KeePass/KeePassXC) and, on Windows, password fields and screenshot OCR in windows that contain them.
 - Tacit detects private browser windows by title. Some browsers or languages may be missed. Pause recording before handling sensitive material.
 - App exclusions are built in. Custom exclusions are currently unavailable.
 - In local mode, management, Web view, and MCP listen on localhost. Pairing a device opens a separate encrypted device port.
 - Manage Collect, View, and Admin permissions under **Settings › Background service and connection › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
 - Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Background service and connection › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
 - Installation of third-party Sources is currently unavailable from Settings. The plugin design limits access to approved paths, blocks network access, writes, and subprocesses, and requires a working sandbox.
-- Data is stored in `~/Library/Application Support/record-anything/`, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
+- Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>
 
@@ -179,23 +190,23 @@ Tacit discards screenshots and keeps searchable text. For a summary of what you 
 </details>
 
 <details>
-<summary><b>Why does macOS block the first launch?</b></summary>
+<summary><b>Why does macOS or Windows warn on first launch?</b></summary>
 
-Tacit is signed with a consistent self-signed certificate and has no Apple notarization. Once you allow it to open, upgrades signed with the same certificate retain the system permissions you granted.
+On Mac, Tacit is signed with a consistent self-signed certificate and has no Apple notarization. Once you allow it to open, upgrades signed with the same certificate retain the system permissions you granted. On Windows, the installer has no Windows code signature, so SmartScreen may prompt; verify the file came from the Tacit release and choose **More info › Run anyway**.
 
 </details>
 
 <details>
 <summary><b>Can I use my own model endpoint?</b></summary>
 
-For summaries, choose any OpenAI-compatible endpoint, including a self-hosted one. You can also use your Mac's existing Claude Code or Codex sign-in. Transcription runs on the device by default.
+For summaries, choose any OpenAI-compatible endpoint, including a self-hosted one. You can also use your computer's existing Claude Code or Codex sign-in. Transcription runs on the device by default.
 
 </details>
 
 <details>
 <summary><b>Which devices are supported?</b></summary>
 
-There are installers for Apple silicon Macs running macOS 14 or later and [arm64 Android phones](android/README.md) running Android 9 or later. A Windows client is planned. For now, Windows can host the Background service through Docker. Intel Macs are unsupported and iOS is still being explored.
+There are installers for Apple silicon Macs running macOS 14 or later, [Windows 10 or 11 (x64)](docs/windows.md), and [arm64 Android phones](android/README.md) running Android 9 or later. The Windows app currently runs standalone without cross-device sync. You can also host the Background service with Docker on Linux or Windows. Intel Macs are unsupported and iOS is still being explored.
 
 </details>
 
@@ -211,13 +222,14 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 - Capture accuracy and all-day resource use are still being improved. Summaries may miss details or misread what happened. Open the records behind important conclusions to check them.
 - Third-party plugin installation and the dedicated local model controls are currently unavailable.
 - File access permissions, including Safari history, and the first-launch approval flow need further verification on fresh Macs with System Integrity Protection enabled.
+- The [Windows client](docs/windows.md) is released separately as an x64 installer and currently runs standalone without syncing to a Mac, phone, or remote Background service.
 - The Android client is released separately as an arm64 APK. The Background service also has an optional [standalone Docker deployment](docs/server-deployment.md).
 
 ## Update or uninstall
 
-**Update.** The Mac Timeline shows Update available when there's a new version. From 0.7.5 on, click Update and Tacit downloads, verifies, and installs it, then reopens itself. On 0.7.4 or earlier, download the new DMG once, quit Tacit from the menu bar's right-click menu, and replace the app in Applications. On Android, install the new APK over the existing app. Upgrades retain data, settings, permissions, paired devices, and AI tool connections.
+**Update.** On Mac and Windows, the Timeline shows Update available when there's a new version. Click Update and Tacit downloads, verifies its signature, installs it, and reopens itself (on Mac 0.7.4 or earlier, download the new DMG once, quit Tacit from the menu bar's right-click menu, and replace the app in Applications). On Android, install the new APK over the existing app. Upgrades retain data, settings, permissions, paired devices, and AI tool connections.
 
-**Uninstall.** Run the following command in Terminal. It asks whether to delete your data as well.
+**Uninstall.** On Mac, run the following command in Terminal (it asks whether to delete your data as well). On Windows, uninstall Tacit from the Windows list of installed apps; your data folder (`%LOCALAPPDATA%\tacit`) stays on your PC.
 
 ```sh
 sh /Applications/Tacit.app/Contents/Resources/uninstall.sh
@@ -228,6 +240,7 @@ sh /Applications/Tacit.app/Contents/Resources/uninstall.sh
 | Directory | Contents |
 | --- | --- |
 | `collector/` | Swift and SwiftUI menu bar app, capture, recording, on-device transcription, and widgets |
+| `windows/` | Tauri (Rust + React) Windows desktop app, capture, recording, on-device transcription, and WeChat reader |
 | [`hub/`](hub/README.md) | Bun Background service, encrypted database, summary jobs, and MCP |
 | [`android/`](android/README.md) | Kotlin client for recording, transcription, optional conversation summaries, HPKE sync, and Timeline viewing |
 | [`relay/`](relay/README.md) | Relay mailbox for Cloudflare Workers or Docker |
@@ -268,6 +281,7 @@ Tests use synthetic records and temporary data directories. `./install.sh` chang
 
 </details>
 
+- [Tacit for Windows](docs/windows.md)
 - [Installation and releases](docs/installation.md)
 - [Source plugins](docs/plugins.md)
 - Chinese reference docs for [design](docs/design.md), [API contracts](docs/contracts.md), [UI](docs/ui.md), and [performance sampling](scripts/performance-sampling.md)

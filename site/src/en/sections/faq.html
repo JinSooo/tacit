@@ -10,8 +10,8 @@
         <p>Tacit keeps no screenshots or video to replay. Screen records provide app names, titles and time spent. Tacit summarizes what you did and decided from AI sessions, chats and recordings, with links to the original records.</p>
       </details>
       <details>
-        <summary>Why does macOS block Tacit the first time?</summary>
-        <p>Tacit uses a self-signed certificate without Apple notarization. <a class="link" href="download/#download-open">Allow Tacit to open once</a>. Updates use the same certificate and keep the permissions you granted.</p>
+        <summary>Why does macOS or Windows warn on first launch?</summary>
+        <p>On Mac, Tacit uses a fixed self-signed certificate without Apple notarization—<a class="link" href="download/#download-open">allow it to open once</a>, and future updates keep your granted permissions. On Windows, the installer has no Windows code signature, so SmartScreen may prompt; check the file source and choose <a class="link" href="download/#download-windows-open">More info › Run anyway</a>.</p>
       </details>
       <details>
         <summary>Can I run my own model?</summary>
@@ -19,7 +19,7 @@
       </details>
       <details>
         <summary>Which devices can run Tacit?</summary>
-        <p>Tacit runs on Apple silicon Macs with macOS 14 or later and arm64 phones with Android 9 or later. Android records and transcribes audio on the phone. Pair it for encrypted sync over your local network or the relay mailbox and view the full timeline. You can also use it on its own with optional conversation summaries. Tacit also runs on Windows x64. You can <a class="link" href="docs/server-deployment/">run the background service</a> with Docker on Windows or Linux today. Intel Macs are unsupported. iOS is still being explored.</p>
+        <p>Tacit runs on Apple silicon Macs (macOS 14 or later), Windows 10 or 11 (x64), and arm64 phones (Android 9 or later). <a class="link" href="docs/windows/">Tacit for Windows</a> currently runs standalone without cross-device sync. Android records and transcribes on the phone, syncs with Mac via local network or relay mailbox, or works on its own. You can also <a class="link" href="docs/server-deployment/">run the background service</a> with Docker on Linux or Windows. Intel Macs are unsupported and iOS is still being explored.</p>
       </details>
       <details>
         <summary>Can AI tools change my records?</summary>
@@ -31,11 +31,11 @@
       </details>
       <details>
         <summary>Which AI tools can connect?</summary>
-        <p>Any AI tool with MCP support can search or add records. Claude Code, Codex, Claude Desktop, and Antigravity connect from settings, and AI tools can check current project progress before they start. Choose a separate summary model from Anthropic, an OpenAI-compatible endpoint, a custom service, or your signed-in Claude Code or Codex.</p>
+        <p>Any AI tool with MCP support can search or add records. Claude Code, Codex, and Claude Desktop connect from settings on Mac and Windows (Antigravity also has one-click connect on Mac), and AI tools can check current project progress before they start. Choose a separate summary model from Anthropic, an OpenAI-compatible endpoint, a custom service, or your signed-in Claude Code or Codex.</p>
       </details>
       <details>
         <summary>Can Tacit record WeChat conversations?</summary>
-        <p>Yes. WeChat is an optional macOS source and is off by default. When enabled, Tacit reads the WeChat window and separates the conversation into messages.</p>
+        <p>Yes. WeChat is an optional source on Mac and Windows, off by default. When enabled, Tacit reads the open WeChat window and separates the conversation into messages without decrypting WeChat’s local database.</p>
       </details>
     </div>
 

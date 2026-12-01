@@ -2,7 +2,7 @@ English | [简体中文](zh/sources-and-recording.md)
 
 # Sources & recording
 
-Tacit collects from multiple built-in sources on Mac and Android. Each source can be enabled or disabled independently under **Settings › Sources**—when a source is off, Tacit does not read it or request its permissions.
+Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources**—when a source is off, Tacit does not read it or request its permissions.
 
 ## Source roles
 
@@ -43,10 +43,10 @@ How session capture works:
 
 ## Recording & local transcription
 
-Tacit records and transcribes conversations locally on both Mac and Android.
+Tacit records and transcribes conversations locally on Mac, Windows, and Android.
 
 > [!IMPORTANT]
-> Recording is enabled by default on Mac. Follow applicable local laws and inform participants before recording in-person conversations or meetings. You can turn it off anytime in **Settings › Sources › Recording**.
+> Recording is enabled by default on Mac and Windows. Follow applicable local laws and inform participants before recording in-person conversations or meetings. You can turn it off anytime in **Settings › Sources › Recording**.
 
 ### Confirming your voice
 
@@ -58,7 +58,7 @@ Tacit only asks you to confirm **your own voice** once—no enrollment script is
 
 ### When audio is transcribed
 
-- **On Mac**: Conversations without your voice are not transcribed and never leave the device, **except** when a supported meeting app is actively using the microphone. Supported meeting apps include Zoom, Microsoft Teams, Google Meet desktop apps, Feishu/Lark, WeChat, DingTalk, QQ, Telegram, WeCom, Slack, Discord, and Webex (web browsers are not treated as meeting apps). Outside meetings, system audio is used strictly for echo cancellation so music or videos playing on your Mac are not transcribed.
+- **On Mac and Windows**: Conversations without your voice are not transcribed and never leave the device, **except** when a supported meeting app is actively using the microphone. Supported meeting apps include Zoom, Microsoft Teams, Google Meet desktop apps, Feishu/Lark, WeChat, DingTalk, QQ, Telegram, WeCom, Slack, Discord, and Webex (web browsers are not treated as meeting apps). Outside meetings, system audio is used strictly for echo cancellation so music or videos playing on your computer are not transcribed. (Recording on Windows has had limited testing on physical devices; see [Tacit for Windows](windows.md).)
 - **On Android**: Only microphone audio is recorded (never system audio, no meeting-app exception). Recording pauses automatically whenever the phone plays audio through its own speakers, and continues when using headphones or Bluetooth. A local music classifier (`ced-tiny`) skips singing and music, and a conversation is transcribed only when your confirmed voice totals at least 20 seconds.
 
 ### Microphone selection on Mac
@@ -79,18 +79,18 @@ On first use, Tacit downloads about 270 MB of local speech models (voice activit
 
 If you prefer a cloud transcription API instead of local models, you can configure one in **Settings › Sources › Recording** (off by default). When enabled, audio to be transcribed is sent directly from that device to your configured transcription endpoint; the background service still never receives raw audio.
 
-## WeChat conversations (Mac, optional)
+## WeChat conversations (Mac & Windows, optional)
 
-**WeChat conversations** is an optional Mac source, **off by default**.
+**WeChat conversations** is an optional source on Mac and Windows, **off by default**.
 
-- When turned on, Tacit reads the active main WeChat window via Accessibility and screen text and separates conversations into individual messages. It never decrypts WeChat's local database.
+- When turned on, Tacit reads visible messages from the open foreground WeChat window via accessibility and screen text and separates conversations into individual messages. It never decrypts WeChat's local database.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
-- If screen text occasionally misreads one or two characters of a chat name, Tacit automatically merges matching messages under the same conversation and ignores pop-up image viewers.
+- Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. On Mac, Tacit also merges chat names if screen text occasionally misreads one or two characters. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 
 ## Screen, Screen text & Browser
 
 - **Screen**: Records the active app, window title, and duration. Brief switches to another window lasting under 15 seconds stay merged into the original activity.
-- **Screen text**: Extracts readable text from the active window so you can search for things you saw later. Screenshots stay in memory only and are never written to disk.
-- **Browser**: Records visited pages and titles, merging consecutive visits to the same site into one record. Reading Safari history on macOS requires optional **Full Disk Access** (macOS prompts you to reopen Tacit when granted); if you don't need Safari history, you can skip Full Disk Access or disable the Browser source.
+- **Screen text**: Extracts readable text from the active window so you can search for things you saw later. Screenshots stay in memory only and are never written to disk. On Windows, recognizing Chinese from screenshots requires Windows' Simplified Chinese text-recognition language pack (open **Settings › Sources › Screen text › Open language settings**), and Tacit also downloads a small local model in the background to improve lines containing Latin letters.
+- **Browser**: Records visited pages and titles, merging consecutive visits to the same site into one record. On Mac, reading Safari history requires optional **Full Disk Access** (macOS prompts you to reopen Tacit when granted); if you don't need Safari history, you can skip Full Disk Access or disable the Browser source. On Windows, Tacit reads local browsing history from Chrome, Edge, Brave, and Firefox.
 
 For password manager exclusions and privacy controls, see [Privacy & data](privacy-and-data.md).

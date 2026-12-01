@@ -18,15 +18,16 @@ The build writes to `site/dist/`. Every page inlines shared styles, scripts, and
 | --- | --- | --- |
 | `/` | `index.html` | JavaScript reads the saved `tacit-lang` preference in `localStorage` or uses the browser language. Languages starting with `zh` go to `/zh/`, and all others go to `/en/`. The redirect keeps the query and fragment. With JavaScript disabled, a meta refresh goes to `/en/`. Configure a redirect at the hosting layer if you need to retain the query and fragment without JavaScript. |
 | `/en/`, `/zh/` | `en/index.html`, `zh/index.html` | Product homepages. The hero and closing section show one primary download for the visitor's device and link to downloads for all platforms. |
-| `/en/download/`, `/zh/download/` | `en/download/index.html`, `zh/download/index.html` | Download pages for Mac, Android, and the standalone Docker service, plus planned platforms. The Mac instructions include three first-launch steps and a command you can copy. |
+| `/en/download/`, `/zh/download/` | `en/download/index.html`, `zh/download/index.html` | Download pages for Mac, Windows, Android, and the standalone Docker service, plus planned platforms. Mac and Windows include first-launch setup steps. |
 | `/en/docs/`, `/zh/docs/` | `en/docs/index.html`, `zh/docs/index.html` | Grouped documentation indexes with client-side keyword search. |
-| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | Guides built from Markdown in `docs/` covering getting started, product guides, product FAQ, troubleshooting, server deployment, installation, and plugins. |
+| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | Guides built from Markdown in `docs/` covering getting started, Windows, product guides, product FAQ, troubleshooting, server deployment, installation, and plugins. |
 | `/en/docs/<slug>.md`, `/zh/docs/<slug>.md` | `en/docs/<slug>.md`, `zh/docs/<slug>.md` | Clean Markdown version of each guide with preambles stripped and relative links resolved to absolute URLs for AI assistants and direct copying. |
 | `/en/docs/search-index.json`, `/zh/docs/search-index.json` | `en/docs/search-index.json`, `zh/docs/search-index.json` | Static search index generated at build time for zero-dependency docs search. |
 | `/llms.txt`, `/llms-full.txt` | `llms.txt`, `llms-full.txt` | Root `llms.txt` index (English default) and single-file full documentation bundle for LLMs and AI agents. |
 | `/en/llms.txt`, `/en/llms-full.txt`, `/zh/llms.txt`, `/zh/llms-full.txt` | `en/llms*.txt`, `zh/llms*.txt` | Locale-specific `llms.txt` indexes and full documentation bundles for English and Chinese. |
 | `/robots.txt` | `robots.txt` | Crawler rules allowing indexing and pointing to `llms.txt`. |
-| `/latest.json` | `latest.json` | A copy of `site/src/latest.json` for the Mac and Android apps' daily update checks. |
+| `/latest.json` | `latest.json` | A copy of `site/src/latest.json` for the Mac, Windows, and Android apps' daily update checks. |
+| `/windows-update.json` | `windows-update.json` | A copy of `site/src/windows-update.json` for signed Windows in-app updates. |
 
 Each locale under `site/src/en/` and `site/src/zh/` has a homepage shell (`index.html`), sections (`sections/*.html`), a download page (`download.html`), and a shared fragment (`day-overview.html`). The build expands `<!-- include: path -->` directives. Paths are relative to the file containing the directive.
 
@@ -68,8 +69,8 @@ The site looks like a sheet of paper that keeps filling in as the day goes on. T
 
 - Use short sentences in both languages. Say what Tacit does and how it works. Use sentence case in English and give Latin serif fonts priority in narrative headings and the Day overview.
 - Follow the English UI terms in [section 1 of the UI specification](../docs/ui.md), including Task, Summarize, Session context, AI tools, Timeline, Activity, and Based on. Keep internal implementation terms out of interface copy.
-- State the supported platforms accurately. Tacit runs on Apple silicon Macs with macOS 14 or later and arm64 Android phones with Android 9 or later. A cloud Summary model receives the text it needs. Tacit collects no telemetry. A Windows client is planned, Intel Macs are unsupported, and iOS is under exploration.
-- The build fills and validates version and download placeholders on the homepages and download pages. It reads Mac from `site/src/latest.json`, Android from `android/app/build.gradle.kts`, and the Docker service from `package.json`. Update the relevant version source at release time and run `bun site/build.ts`.
+- State the supported platforms accurately. Tacit runs on Apple silicon Macs with macOS 14 or later, Windows 10 or 11 (x64, standalone), and arm64 Android phones with Android 9 or later. A cloud Summary model receives the text it needs. Tacit collects no telemetry. Intel Macs are unsupported, and iOS is under exploration.
+- The build fills and validates version and download placeholders on the homepages and download pages. It reads Mac and Windows from `site/src/latest.json`, Android from `android/app/build.gradle.kts`, and the Docker service from `package.json`. Update the relevant version source at release time and run `bun site/build.ts`.
 
 ## Verification
 

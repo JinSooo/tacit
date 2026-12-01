@@ -57,10 +57,10 @@ Activities where you actively speak or type—such as running two AI coding sess
 
 Tacit supports English and Simplified Chinese. Fresh installs follow your system language (upgrades from earlier Chinese versions stay in Chinese).
 
-- **Mac**: Change the language in **Settings › General** (Follow system, 中文, or English).
+- **Mac & Windows**: Change the language in **Settings › General** (Follow system, 中文, or English).
 - **Android**: Change the app language in Android system settings.
 
-New summaries follow the resolved language of your Mac admin device (or `TACIT_LANGUAGE` on a standalone server). Switching language affects future summaries only; it does not rewrite earlier days, and original quotes, file paths, names, project names, and chat names remain in their original language.
+New summaries follow the resolved language of your Mac or Windows device (or `TACIT_LANGUAGE` on a standalone server). Switching language affects future summaries only; it does not rewrite earlier days, and original quotes, file paths, names, project names, and chat names remain in their original language.
 
 ## Recording & sources
 
@@ -72,14 +72,14 @@ No by default. Each device transcribes its own audio locally using on-device spe
 
 Tacit filters out audio that does not involve you:
 
-- **On Mac**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. Outside meetings, system audio is only used to cancel echo from speakers so music or video playback is not transcribed.
+- **On Mac and Windows**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. Outside meetings, system audio is only used to cancel echo from speakers so music or video playback is not transcribed.
 - **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and a conversation is only transcribed and uploaded when your confirmed voice totals at least 20 seconds.
 
 See [Sources & recording](sources-and-recording.md) for the full list of meeting apps and voice confirmation rules.
 
 ### Can I disable specific sources like recording, WeChat, or browser history?
 
-Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is off by default. You can also pause all recording temporarily from the menu bar.
+Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is off by default. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
 
 ### Why does recording download ~270 MB of models on first use?
 
@@ -92,7 +92,7 @@ Voice activity detection, speaker separation, and speech-to-text run locally on 
 Tacit separates **reading sessions into your Timeline** from **letting AI tools query Tacit over MCP**:
 
 - **Session readers (into Timeline)**: Claude Code, Codex, Antigravity, OpenCode, CodeBuddy, WorkBuddy, Copilot CLI, Droid, Qwen Code, and Gemini CLI.
-- **One-click MCP connection**: Claude Code, Codex, Claude Desktop, and Antigravity in **Settings › AI tools**.
+- **One-click MCP connection**: Claude Code, Codex, and Claude Desktop in **Settings › AI tools** on Mac and Windows (Antigravity also supports one-click connect on Mac).
 - **Any other MCP tool** (such as Cursor or Kimi CLI): Copy the standard MCP configuration from **Other AI tools** in **Settings › AI tools**.
 
 See [AI tools & models](ai-tools-and-models.md) for setup details and available MCP tools.
@@ -110,17 +110,19 @@ No. AI tools connect with a restricted identity that can only read, search, and�
 ### Which platforms are supported?
 
 - **Mac**: Apple silicon Macs running macOS 14 or later.
+- **Windows**: Windows 10 or 11 (x64) with Microsoft Edge WebView2 Runtime. Currently runs standalone without cross-device sync or remote background service connections. See [Tacit for Windows](windows.md).
 - **Android**: arm64 phones running Android 9 or later.
-- **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop.
-- **Planned / unsupported**: A native Windows desktop app is planned. Intel Macs are not supported. iOS is still being explored.
+- **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop (for Mac and Android).
+- **Unsupported / exploring**: Intel Macs are not supported. iOS is still being explored.
 
 ### Can I use the Android app without a Mac?
 
 Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › AI summary** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
 
-### Why does macOS block Tacit on first launch?
+### Why does macOS or Windows block Tacit on first launch?
 
-Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). Every update uses the same certificate, so macOS keeps all permissions you already granted and won't ask again.
+- **On Mac**: Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). Every update uses the same certificate, so macOS keeps all permissions you already granted and won't ask again.
+- **On Windows**: The installer has no Windows code signature, so SmartScreen may block it. Verify the file came from the Tacit release and choose **More info › Run anyway**.
 
 ### What data can leave my device?
 
@@ -129,11 +131,11 @@ Tacit is local-first, not air-gapped. Specifically, data leaves your device only
 1. **Summary model calls**: When using a cloud API or cloud-backed CLI for summaries, the text needed for summarization is sent to your configured provider.
 2. **AI tool queries**: Records retrieved by an AI tool through MCP enter that tool's conversation context.
 3. **Relay mailbox (optional)**: When syncing across networks via a relay mailbox, only end-to-end encrypted ciphertext passes through the relay (the relay can see timing and payload size, never plaintext). You can self-host the relay or turn it off to use local network sync only.
-4. **Update check**: Mac and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers. The static host can see the requesting IP address.
+4. **Update check**: Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers (Windows also fetches `windows-update.json` when installing a signed update). The static host can see the requesting IP address.
 
 See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and deletion behavior.
 
 ### What happens when I delete a record, or if I lose my encryption key?
 
 - **Deleting a record** removes the original content from the database, leaves a content-free tombstone so re-imports won't bring it back, immediately withdraws affected summaries and Run log bodies, and propagates the deletion to paired devices.
-- **Losing your key**: Database and audio keys are stored in macOS Keychain (or Android Keystore). Export a key backup from **Settings › Maintenance** and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.
+- **Losing your key**: Database and audio keys are stored in macOS Keychain, Windows DPAPI, or Android Keystore. Export a key backup from **Settings › Maintenance** and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.

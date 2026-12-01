@@ -65,7 +65,7 @@
             </div>
             <div>
               <dt>Windows</dt>
-              <dd>x64</dd>
+              <dd>Windows 10/11 · x64</dd>
             </div>
             <div>
               <dt>Android</dt>
@@ -75,7 +75,7 @@
               <dt>Docker server</dt>
               <dd>linux/amd64 · linux/arm64</dd>
             </div>
-            <div>
+            <div class="download-summary-release">
               <dt>Current release</dt>
               <dd>{{RELEASE_SUMMARY}}</dd>
             </div>
@@ -138,19 +138,40 @@
           <div class="download-card-head">
             <div class="download-card-title-group">
               <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
                 <h2 class="title">Windows</h2>
                 <span class="device-badge" data-device-badge="windows">Recommended for this device</span>
               </div>
-              <p class="caption num">x64 · v{{WINDOWS_VERSION}}</p>
+              <p class="caption num">Windows 10 or 11 (x64) · WebView2 · Release windows-v{{WINDOWS_VERSION}}</p>
             </div>
             <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
+              <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
               Download Tacit-{{WINDOWS_VERSION}}-setup.exe
             </a>
           </div>
 
-          <div class="download-card-body"><p class="prose">Download and run the installer. If SmartScreen appears, check the file source, then choose More info › Run anyway.</p></div>
+          <div class="download-card-body">
+            <h3 class="download-subhead">First-time setup on Windows</h3>
+            <ol class="download-steps" role="list">
+              <li>
+                <strong>Run the installer</strong>
+                <p>Open <code>Tacit-{{WINDOWS_VERSION}}-setup.exe</code>. It installs for your Windows account without administrator rights and includes the local background service and runtime.</p>
+              </li>
+              <li id="download-windows-open">
+                <strong>Allow SmartScreen once</strong>
+                <p>Because the installer has no Windows code signature, SmartScreen may block it. Confirm the file came from the Tacit release, then choose <strong>More info › Run anyway</strong>.</p>
+              </li>
+              <li>
+                <strong>Open Tacit from Start</strong>
+                <p>The Timeline opens while Tacit prepares the encrypted database and local background service. Follow the setup checklist to configure a summary model and connect AI tools. Closing the window keeps Tacit running in the notification area. Currently Windows runs standalone without cross-device sync.</p>
+              </li>
+            </ol>
+            <p class="download-card-links caption">
+              <a class="link" href="../docs/windows/">Tacit for Windows guide</a>
+              <a class="link" href="../docs/faq/">Product FAQ</a>
+              <a class="link" href="../docs/troubleshooting/">Troubleshooting</a>
+            </p>
+          </div>
         </article>
 
         <article class="download-card" id="download-android" data-device-card="android">
@@ -197,7 +218,7 @@
           </div>
 
           <div class="download-card-body">
-            <p class="prose">The background service runs locally on your Mac by default, so no server is required. To keep an always-on encrypted background service shared across devices, pull the official container image on a Linux server or a Windows PC with Docker Desktop.</p>
+            <p class="prose">The background service runs locally on your Mac or Windows PC by default, so no server is required. To keep an always-on encrypted background service shared across Mac and Android devices, pull the official container image on a Linux server or a Windows PC with Docker Desktop.</p>
             <div class="download-command">
               <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
               <button class="download-copy" type="button" aria-label="Copy Docker pull command"

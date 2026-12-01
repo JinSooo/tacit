@@ -1,10 +1,13 @@
-<!-- source: docs/android-and-sync.md @ b44e523b18cbfe794bad7cc6ada129d7bff91008 -->
+<!-- source: docs/android-and-sync.md @ b52433928a8679680d95fa3809f2b27ab6de03ae -->
 
 [English](../android-and-sync.md) | 简体中文
 
 # Android 与多设备同步
 
 Tacit Android 端用于在离开电脑时录下并转写你的对话，并通过端到端加密协议与 Mac 或独立部署的后台服务同步记录与时间线。
+
+> [!NOTE]
+> [Windows 版 Tacit](windows.md) 目前独立运行，暂时无法和 Mac、Android 同步，也不能连接远端后台服务。
 
 ## Android 的两种用法
 

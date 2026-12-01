@@ -1,10 +1,10 @@
-<!-- source: docs/trial-guide.md @ 4b5aedb9e9ab3fe5c39473fb36ed54b9bf080303 -->
+<!-- source: docs/trial-guide.md @ 69263904ddafd56e7e314c9e9d1315a8b7e139b7 -->
 
 [English](../trial-guide.md) | 简体中文
 
 # 试用说明
 
-这份说明发给来试用 Tacit 的朋友，装之前读一遍就行，5 分钟。
+这份说明发给来试用 Tacit 的朋友，在 Mac 上装之前读一遍就行，5 分钟。如果你在 Windows 电脑上安装，请直接看[Windows 版 Tacit](windows.md)。
 
 ## 它会做什么
 

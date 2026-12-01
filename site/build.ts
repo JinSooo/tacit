@@ -11,6 +11,7 @@ export type Locale = "en" | "zh";
 export type DocGroupId = "start" | "guides" | "help" | "advanced";
 export type DocSlug =
   | "trial-guide"
+  | "windows"
   | "timeline-and-projects"
   | "sources-and-recording"
   | "ai-tools-and-models"
@@ -193,8 +194,8 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
     id: "start",
     title: { en: "Getting started", zh: "入门" },
     description: {
-      en: "Install Tacit on Mac, finish first-launch setup, and learn the essentials in five minutes.",
-      zh: "5 分钟了解 Tacit 的安装、首次放行、系统授权与基础配置。",
+      en: "Install Tacit on Mac or Windows, finish first-launch setup, and learn the essentials.",
+      zh: "了解 Tacit 在 Mac 和 Windows 上的安装、首次放行、权限与基础配置。",
     },
   },
   {
@@ -231,6 +232,15 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "A 5-minute walkthrough covering installation, macOS permissions, summary models, and connecting your AI tools.",
       zh: "装之前花 5 分钟了解 Tacit 做什么、怎么安装、首次授权与连接 AI 工具。",
+    },
+  },
+  {
+    slug: "windows",
+    group: "start",
+    navTitle: { en: "Tacit for Windows", zh: "Windows 版 Tacit" },
+    summary: {
+      en: "Install on Windows 10 or 11 (x64), choose sources, enable WeChat capture, connect AI tools, update, and review limitations.",
+      zh: "在 Windows 10 或 11（x64）上安装、配置数据源与微信对话、连接 AI 工具、更新及已知限制。",
     },
   },
   {
@@ -970,8 +980,8 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> 本地优先的每日时间线与 AI 工具上下文层。Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并通过 MCP 让任意 AI 工具按需查询上下文。",
         "",
-        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、arm64 Android（Android 9 及以上）、Docker 独立部署后台服务（linux/amd64、linux/arm64）。提供 Windows x64 客户端，Intel Mac 暂不支持，iOS 仍在调研中。`,
-        `当前版本：Mac v${versions.mac.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
+        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
+        `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
         "MCP 工具：`project`、`now`、`search`、`timeline`、`get`、`history_append`。",
         `完整单文件中文文档：${SITE_ORIGIN}/zh/llms-full.txt · 英文版索引：${SITE_ORIGIN}/llms.txt`,
       ]
@@ -980,8 +990,8 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> Local-first daily timeline and MCP context layer for AI tools. Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
         "",
-        "Platforms: Apple silicon Mac (macOS 14+), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). A Windows x64 client is available; Intel Macs are unsupported; iOS is under exploration.",
-        `Current releases: Mac v${versions.mac.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
+        "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
+        `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
         "MCP tools: `project`, `now`, `search`, `timeline`, `get`, `history_append`.",
         `Full single-file documentation: ${SITE_ORIGIN}/llms-full.txt · Chinese index: ${SITE_ORIGIN}/zh/llms.txt`,
       ];
@@ -1000,7 +1010,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
       `- [英文 llms.txt](${SITE_ORIGIN}/llms.txt): 英文主文档索引。`,
       `- [完整英文文档（单文件）](${SITE_ORIGIN}/llms-full.txt): 全部 ${DOCS.length} 篇英文指南合并版。`,
       `- [中文官网首页](${SITE_ORIGIN}/zh/): 产品介绍与交互示例。`,
-      `- [下载页](${SITE_ORIGIN}/zh/download/): Mac DMG、Android APK 与 Docker 安装说明。`,
+      `- [下载页](${SITE_ORIGIN}/zh/download/): Mac DMG、Windows 安装包、Android APK 与 Docker 安装说明。`,
       `- [网页版文档中心](${SITE_ORIGIN}/zh/docs/): 带站内搜索的 HTML 文档站。`,
       `- [GitHub 仓库](https://github.com/JinSooo/tacit): 源代码、Issue 与 MIT 许可证。`,
       `- [发布记录](https://github.com/JinSooo/tacit/releases): 历史版本与安装包。`,
@@ -1011,7 +1021,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
       `- [Chinese llms.txt](${SITE_ORIGIN}/zh/llms.txt): Chinese documentation index for LLMs.`,
       `- [Full Chinese documentation (single file)](${SITE_ORIGIN}/zh/llms-full.txt): All ${DOCS.length} Chinese guides concatenated in clean Markdown.`,
       `- [Homepage](${SITE_ORIGIN}/en/): Product overview and interactive examples.`,
-      `- [Download page](${SITE_ORIGIN}/en/download/): Direct Mac DMG, Android APK, and Docker setup instructions.`,
+      `- [Download page](${SITE_ORIGIN}/en/download/): Direct Mac DMG, Windows installer, Android APK, and Docker setup instructions.`,
       `- [Web documentation](${SITE_ORIGIN}/en/docs/): HTML documentation site with client-side search.`,
       `- [GitHub repository](https://github.com/JinSooo/tacit): Source code, issue tracker, and MIT license.`,
       `- [Releases](https://github.com/JinSooo/tacit/releases): Version history and release artifacts.`,
@@ -1037,7 +1047,7 @@ export function renderLlmsFullTxt(
         `- 官网：${SITE_ORIGIN}/zh/`,
         `- 文档索引：${llmsIndexUrl}`,
         `- 英文完整文档：${SITE_ORIGIN}/llms-full.txt`,
-        `- 当前版本：Mac v${versions.mac.version} · Android v${versions.android.version} · Docker 后台服务 v${versions.hub.version}`,
+        `- 当前版本：Mac v${versions.mac.version} · Windows v${versions.windows.version} · Android v${versions.android.version} · Docker 后台服务 v${versions.hub.version}`,
         `- 仓库：https://github.com/JinSooo/tacit`,
       ]
     : [
@@ -1048,7 +1058,7 @@ export function renderLlmsFullTxt(
         `- Website: ${SITE_ORIGIN}/en/`,
         `- Index: ${llmsIndexUrl}`,
         `- Chinese full documentation: ${SITE_ORIGIN}/zh/llms-full.txt`,
-        `- Current releases: Mac v${versions.mac.version} · Android v${versions.android.version} · Docker service v${versions.hub.version}`,
+        `- Current releases: Mac v${versions.mac.version} · Windows v${versions.windows.version} · Android v${versions.android.version} · Docker service v${versions.hub.version}`,
         `- Repository: https://github.com/JinSooo/tacit`,
       ];
 
@@ -1400,8 +1410,8 @@ function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
   const pageTitle = isZh ? "文档" : "Documentation";
   const description = isZh
-    ? "Tacit 使用文档：快速上手、时间线与项目、数据源与录音、AI 工具与模型、Android 同步、隐私安全、产品常见问题与部署排障。"
-    : "Tacit documentation: getting started, timeline & projects, sources & recording, AI tools & models, Android sync, privacy, product FAQ, troubleshooting, and server deployment.";
+    ? "Tacit 使用文档：Mac 与 Windows 快速上手、时间线与项目、数据源与录音、AI 工具与模型、Android 同步、隐私安全、产品常见问题与部署排障。"
+    : "Tacit documentation: getting started on Mac and Windows, timeline & projects, sources & recording, AI tools & models, Android sync, privacy, product FAQ, troubleshooting, and server deployment.";
   const lead = isZh
     ? "了解 Tacit 的工作方式、常见产品疑问、多设备同步与隐私边界，或直接搜索你想找的主题。"
     : "Learn how Tacit works, find answers to common product questions, set up AI tools and sync, or search across every guide.";
