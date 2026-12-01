@@ -239,6 +239,8 @@ export const settingsWords = (lang: Lang) => {
     result: l("运行结果", "Result"),
     conversations: l("对话", "Conversations"),
     desktopEvents: l("电脑上的活动", "Activity on this computer"),
+    addSource: l("添加数据源", "Add data source"),
+    addAndEnableSource: l("添加并开启", "Add and turn on"),
     supportedTools: l("可读取的工具", "Supported tools"),
     screenFirst: l("要先打开“前台应用与窗口”", "Turn on Active apps and windows first"),
     wechatLastRead: l("上次读取", "Last read"),

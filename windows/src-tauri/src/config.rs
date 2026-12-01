@@ -20,6 +20,8 @@ pub struct CollectorSettings {
     pub ocr: bool,
     pub audio: bool,
     pub wechat: bool,
+    /// Keep the source in Settings after the user turns it off.
+    pub wechat_added: bool,
     pub autostart_initialized: bool,
 }
 
@@ -32,6 +34,7 @@ impl Default for CollectorSettings {
             ocr: true,
             audio: true,
             wechat: false,
+            wechat_added: false,
             autostart_initialized: false,
         }
     }
@@ -295,10 +298,13 @@ pub fn read_device_id(data_dir: &Path) -> Option<String> {
 
 pub fn load_collector_settings(data_dir: &Path) -> CollectorSettings {
     let path = data_dir.join("windows-collector.json");
-    fs::read_to_string(path)
+    let mut settings: CollectorSettings = fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // An enabled source was already opted in before the add flow existed.
+    settings.wechat_added |= settings.wechat;
+    settings
 }
 
 pub fn save_collector_settings(data_dir: &Path, settings: &CollectorSettings) -> std::io::Result<()> {
@@ -336,7 +342,10 @@ pub async fn update_source_enabled_serialized(
         "screen" => updated.screen = enabled,
         "ocr" => updated.ocr = enabled,
         "audio" => updated.audio = enabled,
-        "wechat" => updated.wechat = enabled,
+        "wechat" => {
+            updated.wechat = enabled;
+            updated.wechat_added |= enabled;
+        }
         _ => return Err("unknown source".to_string()),
     }
     // Publish only after the change is saved, so a failed opt-in never starts capture.
@@ -475,6 +484,7 @@ mod tests {
             ocr: false,
             audio: false,
             wechat: true,
+            wechat_added: true,
             autostart_initialized: true,
         };
         save_collector_settings(dir.path(), &updated).unwrap();
@@ -528,6 +538,7 @@ mod tests {
             ocr: true,
             audio: true,
             wechat: false,
+            wechat_added: false,
             autostart_initialized: false,
         };
         assert_eq!(settings.read().await.clone(), expected);
@@ -580,9 +591,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wechat_opt_in_is_persisted_by_its_own_toggle() {
+    async fn wechat_stays_added_after_disabling_and_reloading() {
         let dir = tempdir().unwrap();
-        let settings = RwLock::new(CollectorSettings::default());
+        let fresh = load_collector_settings(dir.path());
+        assert!(!fresh.wechat && !fresh.wechat_added);
+        let settings = RwLock::new(fresh);
+        let write_lock = AsyncMutex::new(());
+        let screen = AtomicBool::new(true);
+        let ocr = AtomicBool::new(true);
+        for enabled in [true, false, true] {
+            let updated = update_source_enabled_serialized(
+                dir.path(),
+                &settings,
+                &write_lock,
+                &screen,
+                &ocr,
+                "wechat",
+                enabled,
+            )
+            .await
+            .unwrap();
+            assert_eq!(updated.wechat, enabled);
+            assert!(updated.wechat_added && updated.screen && updated.ocr);
+            assert_eq!(*settings.read().await, updated);
+            let reloaded = load_collector_settings(dir.path());
+            assert_eq!(reloaded, updated);
+            *settings.write().await = reloaded;
+        }
+    }
+
+    #[tokio::test]
+    async fn only_enabled_legacy_wechat_is_already_added() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("windows-collector.json");
+        fs::write(&path, r#"{"wechat":false}"#).unwrap();
+        let disabled = load_collector_settings(dir.path());
+        assert!(!disabled.wechat && !disabled.wechat_added);
+
+        fs::write(&path, r#"{"wechat":true}"#).unwrap();
+        let enabled = load_collector_settings(dir.path());
+        assert!(enabled.wechat && enabled.wechat_added);
+        // Turning off the migrated source must remember it was added.
+        let settings = RwLock::new(enabled);
         let write_lock = AsyncMutex::new(());
         let screen = AtomicBool::new(true);
         let ocr = AtomicBool::new(true);
@@ -593,12 +643,11 @@ mod tests {
             &screen,
             &ocr,
             "wechat",
-            true,
+            false,
         )
         .await
         .unwrap();
-        assert!(updated.wechat && updated.screen && updated.ocr);
-        assert_eq!(*settings.read().await, updated);
+        assert!(!updated.wechat && updated.wechat_added);
         assert_eq!(load_collector_settings(dir.path()), updated);
     }
 
