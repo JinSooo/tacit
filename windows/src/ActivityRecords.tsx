@@ -6,7 +6,7 @@ import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes"
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isConversation } from "./ConversationDetail";
 import { formatTime, type Lang } from "./i18n";
-import type { SearchHitRange } from "./searchSnippet";
+import type { SearchHitRange } from "../../packages/record/search-snippet";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
 import { DelayedMessage } from "./DelayedMessage";
 import { useResource } from "./useResource";

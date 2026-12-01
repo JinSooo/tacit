@@ -3,10 +3,7 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
 const escapeLiteral = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const flatten = (text: string) => text.replace(/\s+/gu, " ");
 
-export interface RecordSearchFocus {
-  version: string;
-  query: string;
-}
+export interface RecordSearchSnippet { before: string; match: string; after: string }
 
 export interface SearchHitRange { start: number; end: number }
 
@@ -44,7 +41,7 @@ export function searchHitRange(text: string, query: string): SearchHitRange | un
   return { start, end };
 }
 
-export function searchSnippet(body: string | undefined, query: string) {
+export function searchSnippet(body: string | undefined, query: string): RecordSearchSnippet | undefined {
   if (!body) return;
   const hit = searchHitRange(body, query);
   if (!hit) return;

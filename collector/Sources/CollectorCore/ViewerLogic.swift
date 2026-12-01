@@ -253,7 +253,7 @@ public enum RecentRuns {
 }
 
 /// 搜索结果里命中位置附近的一段正文，压成一行。
-public struct SearchSnippet: Equatable, Sendable {
+public struct SearchSnippet: Decodable, Hashable, Sendable {
   public let before: String
   public let match: String
   public let after: String

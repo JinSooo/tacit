@@ -12,6 +12,7 @@ import { startServer } from "../src/server.ts";
 import { ulid, validateRecord } from "../../packages/record/index.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
+import { Projection } from "../src/devices/projection.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
@@ -1170,6 +1171,30 @@ test("私密原文仅对直连管理设备显式开放，整理投影依旧隔�
     const cached = hub.db.db.prepare("SELECT payload FROM project_context_cache UNION ALL SELECT result FROM relay_receipts").all();
     expect(JSON.stringify(cached)).not.toContain(marker);
   } finally { await hub.dispose(); }
+});
+
+test("oversized remote search results include a matching passage only from a visible requested body", () => {
+  const h = setup();
+  try {
+    const longBody = "Notes from the garden tour. ".repeat(450);
+    const record = fixture({ title: "Garden archive", body: longBody + "The Maple sketch is ready. Violet is next." });
+    const hidden = fixture({ title: "Private note", body: record.body + " Hidden greenhouse.", sensitivity: "private" });
+    expect(h.db.ingest([record, hidden]).accepted).toBe(2);
+    const projection = new Projection(h.db, Date.now());
+    const max = 4096;
+    const list = (q: string, body: boolean) => projection.read("records.list", { q, body }, max);
+    const page = list("violet maple", true);
+    expect(page).toMatchObject({ records: [{ id: record.id, body_truncated: true,
+      search_snippet: { match: "Maple", after: " sketch is ready. Violet is next." } }], next_cursor: null });
+    const json = JSON.stringify(page);
+    expect(Buffer.byteLength(json)).toBeLessThan(max);
+    expect(json).not.toContain('"body":');
+    expect(json).not.toContain(hidden.id);
+    expect(JSON.stringify(list("violet maple", false))).not.toContain("search_snippet");
+    expect(list("archive", true)).toMatchObject({ records: [{ id: record.id, body_truncated: true }] });
+    expect(JSON.stringify(list("archive", true))).not.toContain("search_snippet");
+    expect(JSON.stringify(list("", true))).not.toContain("search_snippet");
+  } finally { h.cleanup(); }
 });
 
 test("设备操作 days.active 遵守私密边界与权限控制，并与本机 HTTP 口径一致", async () => {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { searchSnippet } from "../../../packages/record/search-snippet.ts";
 import { AgentReads } from "../agent.ts";
 import { conversationDetail } from "../conversations.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
@@ -421,9 +422,12 @@ export class Projection {
       const { media: _media, ...record } = row;
       let candidate = record;
       if (bytes(record) + 1 > budget) {
-        const { body: _body, ...metadata } = record;
-        candidate = { ...metadata, ...{ body_truncated: true } };
-        if (bytes(candidate) + 1 > budget) throw new WireError(413, "记录元数据超过响应上限");
+        const { body: original, ...metadata } = record;
+        const truncated = { ...metadata, body_truncated: true };
+        if (bytes(truncated) + 1 > budget) throw new WireError(413, "记录元数据超过响应上限");
+        const snippet = searchSnippet(original, p.get("q") ?? "");
+        const preview = { ...truncated, search_snippet: snippet };
+        candidate = snippet && bytes(preview) + 1 <= budget ? preview : truncated;
       }
       const size = bytes(candidate) + 1;
       if (used + size > budget) {

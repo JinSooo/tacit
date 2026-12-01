@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { CaretDownIcon, CaretRightIcon, ClockIcon, FolderIcon, FunnelSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { durationText } from "./ActivityRecords";
-import type { DayChapter, HistoryGroups, HistorySegment, RecordSummary } from "./backendTypes";
+import type { DayChapter, HistoryGroups, HistorySegment, RecordSearchFocus, RecordSummary } from "./backendTypes";
 import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane, type TimeRange } from "./DayLanes";
 import { localDay, shiftDay } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
@@ -10,7 +10,6 @@ import { formatTime, type Lang } from "./i18n";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { RecordInspector } from "./RecordInspector";
-import type { RecordSearchFocus } from "./searchSnippet";
 import { words } from "./words";
 
 interface Block {

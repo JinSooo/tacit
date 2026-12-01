@@ -7,7 +7,7 @@ import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backe
 import { toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
-import { searchSnippet } from "./searchSnippet";
+import { searchSnippet } from "../../packages/record/search-snippet";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -30,8 +30,8 @@ async function search(q: string, previous?: SearchResults) {
   }));
   return {
     days: [...(previous?.days ?? []), ...(activity?.days ?? [])],
-    records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, ...record }) => ({
-      ...record, snippet: searchSnippet(body, q),
+    records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, search_snippet, ...record }) => ({
+      ...record, snippet: search_snippet ?? searchSnippet(body, q),
     }))],
     activityCursor: activity?.next_cursor,
     recordCursor: original?.next_cursor,

@@ -51,6 +51,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let tStart: String
   public let tEnd: String?
   public let title: String
+  public let searchSnippet: SearchSnippet?
   public let body: String?
   public let context: [String: JSONValue]?
   public let capture: Capture?
@@ -61,7 +62,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, searchSnippet, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -73,6 +74,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
     tStart = try c.decode(String.self, forKey: .tStart)
     tEnd = try c.decodeIfPresent(String.self, forKey: .tEnd)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    searchSnippet = try c.decodeIfPresent(SearchSnippet.self, forKey: .searchSnippet)
     body = try c.decodeIfPresent(String.self, forKey: .body)
     context = try c.decodeIfPresent([String: JSONValue].self, forKey: .context)
     capture = try c.decodeIfPresent(Capture.self, forKey: .capture)

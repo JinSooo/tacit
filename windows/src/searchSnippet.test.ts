@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import examples from "../../schema/fixtures/record-search-hits.json";
-import { searchHitRange, searchSnippet } from "./searchSnippet";
+import { searchHitRange, searchSnippet } from "../../packages/record/search-snippet";
 
 for (const example of examples) {
   test(`record search: ${example.name}`, () => {

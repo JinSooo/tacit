@@ -1,6 +1,5 @@
 // Wire projections from hub/src/distill/store.ts and hub/src/distill/day-review.ts.
 // Importing those .ts sources pulls the Bun/Node service into the standalone WebView type check.
-import type { RecordSearchFocus } from "./searchSnippet";
 
 export interface Project {
   confirmed?: boolean | 0 | 1;
@@ -177,6 +176,11 @@ export interface TimelineDay {
 export interface TimelinePage {
   days: TimelineDay[];
   next_cursor: string | null;
+}
+
+export interface RecordSearchFocus {
+  version: string;
+  query: string;
 }
 
 export interface TimelineFocus {
