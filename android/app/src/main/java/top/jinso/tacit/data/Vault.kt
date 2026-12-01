@@ -72,17 +72,17 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         db.execSQL("ALTER TABLE records ADD COLUMN sync_hub TEXT")
         db.execSQL(
             """WITH RECURSIVE local_audio(id) AS (
-                 SELECT id FROM records WHERE source=? AND capture_scope>=? AND ref IS NOT NULL AND trim(body)<>''
+                 SELECT id FROM records WHERE source=? AND capture_scope>=? AND ref IS NOT NULL AND trim(body)<>'' AND sensitivity<>'private'
                    AND json_extract(wire,'$.device')=? AND json_extract(wire,'$.capture.method')='asr'
                  UNION
                  SELECT r.id FROM records r JOIN local_audio a ON r.corrects=a.id
-                   WHERE r.source=? AND json_extract(r.wire,'$.device')=?
+                   WHERE r.source=? AND json_extract(r.wire,'$.device')=? AND r.sensitivity<>'private'
                      AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')
                ) UPDATE records SET sync_replay=1 WHERE id IN (SELECT id FROM local_audio)""",
             arrayOf<Any>(Sources.AUDIO, CHAT_AND_MICROPHONE_SCOPE, prefs.device, Sources.CORRECTION, prefs.device),
         )
         val connection = syncConnection()
-        connection?.optionalString("hub")?.let(::bindUnassignedRecords)
+        connection.liveDestination()?.hub?.let(::bindUnassignedRecords)
         // An old cache or queued summary may have relied on another hub's global receipt.
         db.delete("mac_summaries", null, null)
         val journal = connection?.optJSONObject("relayJournal") ?: return
@@ -131,17 +131,14 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
         return summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
             .asSequence().filter { s -> s.recordIds.isNotEmpty() && s.recordIds.all { id ->
-                deliveryState(destination, id) == "confirmed" && !hasForeignCorrection(id, destination.hub)
+                deliveryState(destination, id) == "confirmed" && !hasRestrictedSummaryInput(id, destination.hub)
             } }.take(50).toList()
     }
 
-    // The phone's summarizer can use corrections pulled from its hub as input.
-    private fun hasForeignCorrection(id: String, hub: String): Boolean = db.rawQuery(
-        """WITH RECURSIVE tree(id) AS (
-             SELECT id FROM records WHERE corrects=?
-             UNION SELECT r.id FROM records r JOIN tree t ON r.corrects=t.id
-           ) SELECT 1 FROM tree t JOIN records r USING(id) JOIN sync_records s USING(id)
-             WHERE s.state='remote' AND r.sync_hub IS NOT ? LIMIT 1""",
+    // A cached summary can predate a privacy correction or contain wording pulled from another hub.
+    private fun hasRestrictedSummaryInput(id: String, hub: String): Boolean = db.rawQuery(
+        """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
+             WHERE r.sensitivity='private' OR (s.state='remote' AND r.sync_hub IS NOT ?) LIMIT 1""",
         arrayOf(id, hub),
     ).use { it.moveToFirst() }
 
@@ -222,7 +219,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         ref?.let { wire.put("source_ref", it) }
         draft.corrects?.let { wire.put("corrects", it) }
         val connection = syncConnection()
-        val replay = when (draft.source) {
+        val replay = !draft.private && when (draft.source) {
             Sources.AUDIO -> draft.method == "asr" && ref != null && body.text.isNotBlank()
             Sources.CORRECTION -> db.rawQuery("SELECT sync_replay FROM records WHERE id=?", arrayOf(requireNotNull(draft.corrects)))
                 .use { it.moveToFirst() && it.getInt(0) == 1 }
@@ -234,7 +231,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             put("corrects",draft.corrects); put("redactions",redactions); put("wire",wire.toString())
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
             put("sync_replay", if (replay) 1 else 0)
-            if (!replay) put("sync_hub", connection?.optionalString("hub"))
+            put("sync_hub", connection.liveDestination()?.hub)
         }
         val row = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
         if (row == -1L) return ref?.let {
@@ -279,6 +276,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     private fun uploadableWire(id: String, destination: SyncDestination?, replayLegacy: Boolean): String? {
         var current: String? = id
         val seen = mutableSetOf<String>()
+        val fromOtherHubs = mutableListOf<String>()
         while (current != null) {
             if (!seen.add(current) || hasTombstone("id:" + current)) return null
             val state = syncState(current)
@@ -290,7 +288,10 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 if (!c.moveToFirst()) return null
                 if (destination != null) {
                     val boundHub = c.getString(3)
-                    if (boundHub != null && boundHub != destination.hub) return null
+                    if (boundHub != destination.hub) {
+                        if (boundHub != null && c.getInt(4) == 0) return null
+                        fromOtherHubs += current
+                    }
                     if (state != null && !(replayLegacy && c.getInt(4) == 1)) return null
                 }
                 Triple(c.getString(0), c.getString(1), c.getInt(2))
@@ -299,10 +300,23 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             // 0.3 used the same source IDs for general notifications and imported/meeting audio.
             if ((source == Sources.AUDIO || source == Sources.NOTIFICATION) && scope < CHAT_AND_MICROPHONE_SCOPE) return null
             if ((source == Sources.CORRECTION) != (parent != null)) return null
+            if (source == Sources.AUDIO && destination != null) {
+                val privateHubs = privateVersionHubs(current)
+                if (privateHubs.isNotEmpty()) {
+                    if (privateHubs.any { it != destination.hub }) return null
+                    // Only send a new local edit on a private chain if its foreign parents are already owned here.
+                    if (fromOtherHubs.any { it == id || deliveryState(destination, it) != "confirmed" }) return null
+                }
+            }
             current = parent
         }
         return wire(id)
     }
+
+    private fun privateVersionHubs(root: String): Set<String?> = db.rawQuery(
+        "$RECORD_VERSIONS SELECT DISTINCT sync_hub FROM records JOIN tree USING(id) WHERE sensitivity='private'",
+        arrayOf(root),
+    ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
 
     @Synchronized fun delete(id: String): Int {
         val connection = syncConnection()
@@ -418,8 +432,10 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     }
 
     private fun bindUnassignedRecords(hub: String) {
-        db.execSQL("""UPDATE records SET sync_hub=? WHERE sync_replay=0 AND sync_hub IS NULL
-            AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id AND s.state='remote')""", arrayOf(hub))
+        // A terminal legacy receipt has no authenticated origin. Only first deliveries acquire a home hub here.
+        db.execSQL("""UPDATE records SET sync_hub=? WHERE sync_hub IS NULL
+            AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id)
+            AND NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=records.id)""", arrayOf(hub))
     }
 
     @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
@@ -436,7 +452,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             """SELECT r.id FROM records r LEFT JOIN sync_records s ON s.id=r.id
                LEFT JOIN record_deliveries d ON d.id=r.id AND d.hub=?
                WHERE (s.id IS NULL OR (?='1' AND r.sync_replay=1 AND s.state IN ('confirmed','rejected')))
-               AND (r.sync_hub IS NULL OR r.sync_hub=?) AND (d.id IS NULL OR d.state='sending')
+               AND (r.sync_replay=1 OR r.sync_hub IS NULL OR r.sync_hub=?) AND (d.id IS NULL OR d.state='sending')
                AND r.source IN ($placeholders) AND r.id NOT IN (SELECT value FROM json_each(?))
                ORDER BY r.rowid LIMIT ?""",
             (listOf(destination.hub, if (replayLegacy) "1" else "0", destination.hub) + sources +
@@ -591,7 +607,13 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
     }
 
     @Synchronized fun close() { db.close() }
-    private companion object { const val CHAT_AND_MICROPHONE_SCOPE = 1 }
+    private companion object {
+        const val CHAT_AND_MICROPHONE_SCOPE = 1
+        const val RECORD_VERSIONS = """WITH RECURSIVE tree(id) AS (
+            SELECT id FROM records WHERE id=?
+            UNION SELECT r.id FROM records r JOIN tree t ON r.corrects=t.id
+        )"""
+    }
 
     private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }

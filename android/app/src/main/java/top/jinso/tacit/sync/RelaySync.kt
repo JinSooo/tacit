@@ -3,6 +3,7 @@ package top.jinso.tacit.sync
 import top.jinso.tacit.core.optionalString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 internal const val DELIVERY_TTL = 86_400_000L
 private const val REPLY_WAIT = 20_000L
@@ -68,9 +69,9 @@ internal class RelayJournal(
         return retired.keys().asSequence().map { RelayConfig.parse(retired.getJSONObject(it)) }.toList()
     }
 
-    fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?) {
+    fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null) {
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
-            .put("cursor", cursor).put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
+            .put("cursor", cursor).put("bodyHash", bodyHash).put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
         save()
     }
 
@@ -97,11 +98,17 @@ internal class RelayJournal(
         save()
     }
 
-    fun request(box: String, op: String, cursor: Long?): String? =
-        deliveries().firstOrNull {
+    fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null): String? {
+        val nonce = deliveries().firstOrNull {
             val entry = entries.getJSONObject(it.nonce)
             it.box == box && it.op == op && (if (cursor == null) entry.isNull("cursor") else entry.getLong("cursor") == cursor)
-        }?.nonce
+        }?.nonce ?: return null
+        if (bodyHash != null && entries.getJSONObject(nonce).optionalString("bodyHash") != bodyHash) {
+            remove(nonce)
+            return null
+        }
+        return nonce
+    }
 
     fun reply(nonce: String): JSONObject? = entries.optJSONObject(nonce)?.optJSONObject("reply")
 
@@ -231,9 +238,12 @@ internal class RelayExchange(
         val cursor = body.optLong("cursor").takeIf { body.has("cursor") }
         val box = mailbox.config.down
         if (op == "sync.ack" && cursor != null) journal.appliedPage(box, cursor)
-        val id = journal.request(box, op, cursor) ?: run {
+        // Privacy edits or a disabled summary model can withdraw a previously queued summary.
+        val bodyHash = if (op == "conversations.put")
+            MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url() else null
+        val id = journal.request(box, op, cursor, bodyHash) ?: run {
             if (journal.hasUnanswered(box, op)) throw RelayWaiting()
-            submit(protocol.request(op, body), op, emptyList(), cursor)
+            submit(protocol.request(op, body), op, emptyList(), cursor, bodyHash)
         }
         val existing = journal.reply(id)
         if (existing != null) return protocol.response(op, existing)
@@ -274,10 +284,10 @@ internal class RelayExchange(
         return protocol.response(op, receive(id))
     }
 
-    private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?): String {
+    private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null): String {
         if (request.json.size > mailbox.messageBytes) throw EnvelopeTooLarge()
         // Record the nonce first so a crash or an ambiguous HTTP failure cannot cause immediate duplicate uploads.
-        journal.track(mailbox.config.down, request, op, ids, cursor)
+        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash)
         post(request, fresh = true)
         return request.nonce
     }
