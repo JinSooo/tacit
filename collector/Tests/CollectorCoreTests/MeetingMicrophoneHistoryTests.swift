@@ -5,7 +5,7 @@ import Testing
 @Test func idleMeetingAppsDoNotTriggerException() {
   var history = MeetingMicrophoneHistory()
   // 合成场景：微信、飞书常开，但当前只有非会议软件在使用麦克风。
-  history.observe(inputBundles: ["dev.synthetic.recorder", "dev.record-anything.collector"], at: t0)
+  history.observe(inputBundles: ["dev.synthetic.recorder", "top.jinso.tacit"], at: t0)
   #expect(history.apps(since: t0, through: t0.addingTimeInterval(3)).isEmpty)
   history.observe(inputBundles: ["com.tencent.xinWeChat", "dev.synthetic.recorder"], at: t0.addingTimeInterval(3))
   #expect(history.apps(since: t0, through: t0.addingTimeInterval(3)) == ["com.tencent.xinWeChat"])

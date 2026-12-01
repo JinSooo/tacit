@@ -14,40 +14,48 @@ public final class AudioStore {
     try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try rejectLink(root)
   }
-  private static let service = "record-anything", account = "audio-key-hex", legacyAccount = "audio-key"
+  private static let service = SecurityCLI.service, legacyService = SecurityCLI.legacyService, account = "audio-key-hex", legacyAccount = "audio-key"
   /// 用系统 security 命令读写（和 hub 的数据库密钥一样）：钥匙串只认 /usr/bin/security，
   /// 自签名的 app 重新构建后不用再授权，也不会因为授权框没人点而卡住录音线程。（2026-11-09 确认）
   public static func loadKey() throws -> SymmetricKey {
     if let key = try readKey() { return key }
     // 旧版用 SecItem 存二进制密钥，只认具体构建：迁移一次（这次会弹授权框），之后只用 security。
     let legacy = try readLegacy()
-    let key = legacy.map { SymmetricKey(data: $0) } ?? SymmetricKey(size: .bits256)
+    let key = legacy.map { SymmetricKey(data: $0.data) } ?? SymmetricKey(size: .bits256)
     let hex = key.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
     // 经 `security -i` 从标准输入写入，密钥不进进程参数；退出码不可靠，以读回为准。
     let added = try security(["-i"], stdin: SecurityCLI.addGenericPasswordCommand(service: service, account: account, hexValue: hex)).status
     guard let stored = try readKey() else { throw AudioError.keychain(added == 0 ? -3 : added) }
     let same = stored.withUnsafeBytes { a in key.withUnsafeBytes { b in a.elementsEqual(b) } }
-    if legacy != nil && same {
-      SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: legacyAccount] as CFDictionary)
+    if let legacy, same {
+      SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacy.service, kSecAttrAccount as String: legacyAccount] as CFDictionary)
     }
     return stored
   }
   private static func readKey() throws -> SymmetricKey? {
-    let (status, text) = try security(["find-generic-password", "-s", service, "-a", account, "-w"])
+    let (status, text) = try SecurityCLI.findGenericPassword(
+      account: account,
+      service: service,
+      legacyService: legacyService,
+      runner: { try security($0, stdin: $1) }
+    )
     if status == 44 { return nil }
     guard status == 0, text.count == 64, text.allSatisfy(\.isHexDigit) else { throw AudioError.keychain(status) }
     var bytes: [UInt8] = []; var i = text.startIndex
     while i < text.endIndex { let j = text.index(i, offsetBy: 2); bytes.append(UInt8(text[i..<j], radix: 16)!); i = j }
     return SymmetricKey(data: bytes)
   }
-  private static func readLegacy() throws -> Data? {
-    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-      kSecAttrAccount as String: legacyAccount, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-    var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = result as? Data, data.count == 32 else { throw AudioError.keychain(status) }
-    return data
+  private static func readLegacy() throws -> (service: String, data: Data)? {
+    for candidate in [service, legacyService] {
+      let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: candidate,
+        kSecAttrAccount as String: legacyAccount, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+      var result: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &result)
+      if status == errSecItemNotFound { continue }
+      guard status == errSecSuccess, let data = result as? Data, data.count == 32 else { throw AudioError.keychain(status) }
+      return (candidate, data)
+    }
+    return nil
   }
   /// 10 秒没返回就放弃，交给调用方报错并稍后重试，不无限等待。
   private static func security(_ arguments: [String], stdin: Data? = nil) throws -> (status: Int32, text: String) {

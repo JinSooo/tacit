@@ -20,7 +20,7 @@ public struct LoginStartup {
     manual = dataDir.appendingPathComponent("launch-agents")
   }
   public func file(_ job: String, enabled: Bool) -> URL {
-    (enabled ? agents : manual).appendingPathComponent("dev.record-anything.\(job).plist")
+    (enabled ? agents : manual).appendingPathComponent("\(LegacyMigration.launchAgentPrefix).\(job).plist")
   }
   private var relevantJobs: [String] {
     (try? HubBinding.read(from: dataDir).route.remote) != nil ? ["collector"] : Self.jobs
@@ -72,7 +72,7 @@ public struct LoginStartup {
       let definition = file(job, enabled: true)
       let url = fm.fileExists(atPath: definition.path) ? definition : file(job, enabled: false)
       guard fm.fileExists(atPath: url.path) else { continue }
-      let target = "\(domain)/dev.record-anything.\(job)"
+      let target = "\(domain)/\(LegacyMigration.launchAgentPrefix).\(job)"
       if launchctl(["print", target]) != 0 {
         if launchctl(["bootstrap", domain, url.path]) != 0 {
           _ = launchctl(["enable", target])
@@ -90,7 +90,7 @@ public struct LoginStartup {
     guard fm.fileExists(atPath: definition.path) else { return }
     let launchctl = override ?? self.launchctlOutput
     let domain = "gui/\(getuid())"
-    let target = "\(domain)/dev.record-anything.collector"
+    let target = "\(domain)/\(LegacyMigration.launchAgentPrefix).collector"
     let (status, description) = launchctl(["print", target])
     if status != 0 {
       if launchctl(["bootstrap", domain, definition.path]).0 != 0 {

@@ -265,24 +265,27 @@ public final class InMemoryProjectionCacheKeyProvider: ProjectionCacheKeyProvide
   }
 }
 
-/// 钥匙串密钥提供者：service `record-anything`、account `viewer-cache-key`，仅经 `/usr/bin/security` 读写。
+/// 钥匙串密钥提供者：service `tacit`（兼容旧 `record-anything`）、account `viewer-cache-key`，仅经 `/usr/bin/security` 读写。
 public struct KeychainProjectionCacheKeyProvider: ProjectionCacheKeyProvider, Sendable {
-  public static let service = "record-anything"
+  public static let service = SecurityCLI.service
   public static let account = "viewer-cache-key"
 
   /// 参数和可选标准输入；写入经 `security -i` 走标准输入，密钥不进进程参数。
   public typealias SecurityRunner = @Sendable ([String], Data?) throws -> (status: Int32, text: String)
 
   private let service: String
+  private let legacyService: String?
   private let account: String
   private let runSecurity: SecurityRunner
 
   public init(
     service: String = KeychainProjectionCacheKeyProvider.service,
+    legacyService: String? = SecurityCLI.legacyService,
     account: String = KeychainProjectionCacheKeyProvider.account,
     runSecurity: @escaping SecurityRunner = { try KeychainProjectionCacheKeyProvider.systemSecurity($0, stdin: $1) }
   ) {
     self.service = service
+    self.legacyService = legacyService
     self.account = account
     self.runSecurity = runSecurity
   }
@@ -302,7 +305,12 @@ public struct KeychainProjectionCacheKeyProvider: ProjectionCacheKeyProvider, Se
   }
 
   private func readKey() throws -> SymmetricKey? {
-    let (status, text) = try runSecurity(["find-generic-password", "-s", service, "-a", account, "-w"], nil)
+    let (status, text) = try SecurityCLI.findGenericPassword(
+      account: account,
+      service: service,
+      legacyService: service == Self.service ? legacyService : nil,
+      runner: runSecurity
+    )
     if status == 44 { return nil }
     guard status == 0,
           text.count == 64,

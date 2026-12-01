@@ -32,7 +32,7 @@ public actor HostDeviceSession {
     keys: LocalDeviceLink.Keys = .keychain,
     session: URLSession? = nil,
     requestTimeout: TimeInterval = 30,
-    log: @escaping @Sendable (String) -> Void = { NSLog("record-anything: %@", $0) },
+    log: @escaping @Sendable (String) -> Void = { NSLog("tacit: %@", $0) },
     remoteAccess: RemoteDeviceAccess? = nil,
     transport: RemoteDeviceAccess.TransportFactory? = nil
   ) {

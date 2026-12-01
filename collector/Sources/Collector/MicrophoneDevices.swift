@@ -77,7 +77,7 @@ enum MicrophoneDevices {
 /// 添加和移除使用同一个 block / listenerQueue；回调异步转交到音频协调队列，
 /// 避免在音频队列自身内调用 AudioObjectRemovePropertyListenerBlock 时与 CoreAudio HAL 发生死锁。
 final class MicrophoneDeviceObserver: @unchecked Sendable {
-  private let listenerQueue = DispatchQueue(label: "record-anything.audio.device-listener", qos: .utility)
+  private let listenerQueue = DispatchQueue(label: "tacit.audio.device-listener", qos: .utility)
   private let stateLock = NSLock()
   private let listener: AudioObjectPropertyListenerBlock
   private var selectors: [AudioObjectPropertySelector] = []

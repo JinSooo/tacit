@@ -4,7 +4,7 @@ import Darwin
 /// 退出兜底看门狗：在独立后台队列计时，即使主线程卡死或 exit(0) 的静态析构阻塞，
 /// 到时仍会执行退路（默认 `_exit(0)`，避免菜单栏图标常驻转圈且不触发 launchd 重启）。
 public final class TerminationWatchdog: @unchecked Sendable {
-  private let queue = DispatchQueue(label: "record-anything.termination-watchdog", qos: .userInitiated)
+  private let queue = DispatchQueue(label: "tacit.termination-watchdog", qos: .userInitiated)
   private let lock = NSLock()
   private var timer: DispatchSourceTimer?
   private var armed = false
@@ -41,7 +41,7 @@ public final class TerminationWatchdog: @unchecked Sendable {
 /// launchd 的 SIGTERM 在独立队列接收后交回目标队列复用 AppKit 的正常退出收尾；
 /// 即使主线程已卡死，仍可在超时后走兜底退出。
 public final class TerminationSignal: @unchecked Sendable {
-  private let signalQueue = DispatchQueue(label: "record-anything.termination-signal", qos: .userInitiated)
+  private let signalQueue = DispatchQueue(label: "tacit.termination-signal", qos: .userInitiated)
   private let source: DispatchSourceSignal
   private let watchdog = TerminationWatchdog()
 

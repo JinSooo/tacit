@@ -102,7 +102,7 @@ import Testing
     let base = URL(fileURLWithPath: arg ?? "").lastPathComponent
     return base.hasSuffix(".plist") ? String(base.dropLast(".plist".count)) : base
   }
-  var disabled: Set<String> = ["dev.record-anything.collector", "dev.record-anything.distill"]
+  var disabled: Set<String> = ["top.jinso.tacit.collector", "top.jinso.tacit.distill"]
   var loaded: Set<String> = []
   var standbyCalls: [[String]] = []
   startup.ensureCollectorStandby { args in
@@ -118,7 +118,7 @@ import Testing
     default: return (0, "")
     }
   }
-  #expect(loaded.contains("dev.record-anything.collector"))
+  #expect(loaded.contains("top.jinso.tacit.collector"))
   #expect(standbyCalls.map(\.first) == ["print", "bootstrap", "enable", "bootstrap"])
 
   var serviceCalls: [[String]] = []
@@ -135,10 +135,10 @@ import Testing
     default: return 0
     }
   }
-  #expect(loaded.contains("dev.record-anything.hub"))
-  #expect(loaded.contains("dev.record-anything.distill"))
+  #expect(loaded.contains("top.jinso.tacit.hub"))
+  #expect(loaded.contains("top.jinso.tacit.distill"))
   #expect(serviceCalls.filter { $0.first == "enable" }.count == 1)
-  #expect(serviceCalls.first { $0.first == "enable" }?.last?.hasSuffix("/dev.record-anything.distill") == true)
+  #expect(serviceCalls.first { $0.first == "enable" }?.last?.hasSuffix("/top.jinso.tacit.distill") == true)
 }
 
 @Test func cleanQuitMarkerRoundTrips() throws {

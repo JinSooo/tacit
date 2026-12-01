@@ -1,3 +1,4 @@
+import CollectorCore
 import CoreAudio
 import Foundation
 
@@ -35,7 +36,7 @@ func microphoneInputBundles() -> Set<String> {
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
     guard AudioObjectGetPropertyData(process, &property, 0, nil, &size, &value) == noErr,
           let bundle = value?.takeRetainedValue() as String?,
-          !bundle.isEmpty, bundle != "dev.record-anything.collector" else { continue }
+          !bundle.isEmpty, bundle != LegacyMigration.bundleID, bundle != LegacyMigration.legacyBundleID else { continue }
     bundles.insert(bundle)
   }
   return bundles

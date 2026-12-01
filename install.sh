@@ -12,7 +12,8 @@ local_text() {
 local_line() { local_text "$1" "$2"; printf '\n'; }
 REPO="$(cd "$(dirname "$0")" && pwd)"
 . "$REPO/scripts/mac-app.sh"
-DATA="${RA_DATA_DIR-$HOME/Library/Application Support/record-anything}"
+DATA="${RA_DATA_DIR-$HOME/Library/Application Support/tacit}"
+LEGACY_DATA="$HOME/Library/Application Support/record-anything"
 APP_DIR="$(tacit_install_dir /Applications "$HOME/Applications")"
 APP="$APP_DIR/Tacit.app"
 LEGACY="$APP_DIR/Record Anything.app"
@@ -21,7 +22,7 @@ DOMAIN="gui/$(id -u)"
 step() { printf '\n== %s\n' "$1"; }
 
 job_plist() {
-  printf 'dev.record-anything.%s.plist\n' "$1"
+  printf 'top.jinso.tacit.%s.plist\n' "$1"
 }
 
 snapshot_services() {
@@ -35,7 +36,7 @@ snapshot_services() {
     if [ -f "$DATA/launch-agents/$file" ]; then
       cp -p "$DATA/launch-agents/$file" "$staging/launch-agents/$file"
     fi
-    if launchctl print "$DOMAIN/dev.record-anything.$job" >/dev/null 2>&1; then
+    if launchctl print "$DOMAIN/top.jinso.tacit.$job" >/dev/null 2>&1; then
       printf '%s\n' "$job" >> "$staging/loaded-jobs"
     fi
   done
@@ -62,10 +63,10 @@ restore_install() {
   fi
   if [ "$setup_started" = 1 ]; then
     for job in collector distill hub; do
-      launchctl bootout "$DOMAIN/dev.record-anything.$job" >/dev/null 2>&1 || true
+      launchctl bootout "$DOMAIN/top.jinso.tacit.$job" >/dev/null 2>&1 || true
     done
     for job in collector distill hub; do
-      target="$DOMAIN/dev.record-anything.$job"
+      target="$DOMAIN/top.jinso.tacit.$job"
       for retry in 1 2 3 4 5; do
         launchctl print "$target" >/dev/null 2>&1 || break
         sleep 1
@@ -92,7 +93,7 @@ restore_install() {
   fi
   while IFS= read -r job; do
     if [ "$rollback_remote" = true ] && [ "$job" != collector ]; then continue; fi
-    target="$DOMAIN/dev.record-anything.$job"
+    target="$DOMAIN/top.jinso.tacit.$job"
     file="$(job_plist "$job")"
     plist="$HOME/Library/LaunchAgents/$file"
     if [ -f "$DATA/launch-agents/$file" ]; then plist="$DATA/launch-agents/$file"; fi
@@ -192,10 +193,17 @@ switching=1
 step "$(local_text "停止旧进程" "Stop previous processes")"
 # 先让采集端完成收尾；它退出前后台服务必须继续接收最后一批记录。
 COLLECTOR_PIDS="$(tacit_processes "$APP/Contents/MacOS/Tacit" "$legacy_exec")"
+launchctl bootout "$DOMAIN/top.jinso.tacit.collector" 2>/dev/null || true
 launchctl bootout "$DOMAIN/dev.record-anything.collector" 2>/dev/null || true
 tacit_stop_processes "$COLLECTOR_PIDS"
 tacit_stop_processes "$(tacit_processes "$APP/Contents/MacOS/ra-audio-worker" "$legacy_worker")"
-for l in distill hub; do launchctl bootout "$DOMAIN/dev.record-anything.$l" 2>/dev/null || true; done
+for l in distill hub; do
+  launchctl bootout "$DOMAIN/top.jinso.tacit.$l" 2>/dev/null || true
+  launchctl bootout "$DOMAIN/dev.record-anything.$l" 2>/dev/null || true
+done
+if [ -z "${RA_DATA_DIR+x}" ] && [ ! -e "$DATA" ] && [ -d "$LEGACY_DATA" ]; then
+  mv "$LEGACY_DATA" "$DATA"
+fi
 
 step "$(local_text "安装采集端到 $APP" "Install the recorder at $APP")"
 tacit_check_destination "$APP"

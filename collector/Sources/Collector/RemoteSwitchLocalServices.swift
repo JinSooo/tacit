@@ -102,7 +102,7 @@ struct LaunchdRemoteSwitchServices: RemoteSwitchServices {
   private let probe: Probe
   private let pidIsRunning: (Int32) -> Bool
   private let verificationTimeout: TimeInterval
-  private let processQueue = DispatchQueue(label: "record-anything.switch-process", qos: .utility)
+  private let processQueue = DispatchQueue(label: "tacit.switch-process", qos: .utility)
 
   init(config: Config, startup: LoginStartup, execute: @escaping Command = LaunchdRemoteSwitchServices.runProcess,
        probe: @escaping Probe = { try await LocalDeviceLink.request($0) },

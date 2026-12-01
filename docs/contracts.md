@@ -122,7 +122,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 | PUT | `/v1/settings/models` | `{ tiers: { minute, hour, day } }`，每档 `{ provider, model, base_url?, reasoning_effort? }` | 同 GET。三档都要给，规则和读取 `models.json` 相同（`validateTiers`）；原子写回，下一次模型调用生效 |
 | POST | `/v1/settings/models/local` | `{ base_url }`，无凭证、查询参数和片段的本机 HTTP(S) 地址 | `{ models: string[] }`，通过兼容接口 `/models` 读取、去重和排序；空数组表示服务正常但没有模型。5 秒超时，不发送 key，不跟随重定向；连接或响应异常 503。需要与其他设置接口相同的鉴权 |
 | POST | `/v1/settings/models/test` | `{ tier, config? }`；`config` 是一档未保存的配置，不给就用已保存的 | `{ ok, ms, provider, model, error }`。最小提示调用一次，要求返回 `ok=true`，只验证连接与输出格式，超时 60 秒，`error` 已脱敏、≤300 字；不写 `llm_usage`。同一时间只跑一个，否则 409 |
-| PUT | `/v1/settings/keys/:provider` | `{ key }`，8–1024 个可见 ASCII，不含空格、`"`、`\` | `{ provider, set: true }`；写钥匙串 service `record-anything`、account `provider:<provider>`（已有则覆盖） |
+| PUT | `/v1/settings/keys/:provider` | `{ key }`，8–1024 个可见 ASCII，不含空格、`"`、`\` | `{ provider, set: true }`；写钥匙串 service `tacit`、account `provider:<provider>`（已有则覆盖；兼容读取旧 `record-anything`） |
 | DELETE | `/v1/settings/keys/:provider` | — | `{ provider, deleted }`；`deleted` 为删除前是否存在 |
 | GET | `/v1/settings/general` | — | `{ inject_tokens, ask_done_days, archive_days, timeline_polish, timeline_overview, daily_token_limit, language, defaults, ranges, model_usage }` |
 | PUT | `/v1/settings/general` | 七个设置字段中任意几项 | 同 GET。空请求、未知字段及非法值返回 400，整份不写 |
@@ -243,7 +243,7 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 - Mac `collector-status.json` 新增 `hubBusy`（启动以来收到的 503 响应次数）和 `queuePeak`（启动以来内存队列实际保留条数的峰值，不超过容量），初值均为 0，重启归零。
 - 状态接口 `GET /v1/status` 的 `llm_today` 保留 `total`、`by_tier`，新增 `by_task`：每项含 `task`、`calls`、`ok`、`failed`、`input_tokens`、`output_tokens`、`ms`。旧调用及未传任务名的调用归入 `task: null`；未知 token 用量仍为 null，统计日期与原档位统计一致。
 - `llm_today.used_tokens` 是今天已知的整理输入和输出 token 合计，`llm_today.token_limit` 是上限，`null` 表示不限。达到上限时，`distill.cooldown` 为 `{ kind: "budget", until }`，到期时间为本地次日 0 点。调高到已用量之上或取消上限后立即解除用量冷却，提供商冷却继续按原到期时间判断。
-- 配置 `<数据目录>/models.json`：`{ "tiers": { "minute": { "provider": "claude-cli", "model": "haiku" }, … } }`。provider 有 `claude-cli`、`codex-cli`、`anthropic`、`openai-compatible`（`base_url`）。API key 存在钥匙串（service `record-anything`，account `provider:<名字>`）或服务端 `secrets.enc`，不写进明文配置文件。未配置 `models.json` 时，Mac 端代码默认使用 `claude-cli`（haiku / sonnet），独立服务端模式不回退 CLI。
+- 配置 `<数据目录>/models.json`：`{ "tiers": { "minute": { "provider": "claude-cli", "model": "haiku" }, … } }`。provider 有 `claude-cli`、`codex-cli`、`anthropic`、`openai-compatible`（`base_url`）。API key 存在钥匙串（service `tacit`，兼容旧 `record-anything`，account `provider:<名字>`）或服务端 `secrets.enc`，不写进明文配置文件。未配置 `models.json` 时，Mac 端代码默认使用 `claude-cli`（haiku / sonnet），独立服务端模式不回退 CLI。
 - **CLI 后端必须做到**：
   - 不保存会话：`claude -p --no-session-persistence`、`codex exec --ephemeral`；
   - 在 `<数据目录>/distill-work` 里运行（agent-sessions 插件会排除这个目录，双重保险）；
@@ -425,14 +425,14 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
   sys-0001.enc …
 ```
 
-- 密钥：钥匙串 service `record-anything`、account `audio-key-hex`，32 字节的十六进制，首次使用时生成。只通过 `/usr/bin/security` 读写（和 hub 的 `db-key` 一样），10 秒超时；写入经 `security -i` 从标准输入传命令，密钥不出现在进程参数里，以读回为准（`CollectorCore/SecurityCLI.swift`，查看缓存的 `viewer-cache-key` 同样）；旧版 account `audio-key`（SecItem 存的二进制）在第一次读取时迁移过来并删除。安全边界：由于采用 `/usr/bin/security` 避免自签名重装反复弹窗，同用户下其他本机进程也可调用该工具读取这些条目，这不构成本机同用户恶意程序的权限隔离。
+- 密钥：钥匙串 service `tacit`（兼容旧 `record-anything`）、account `audio-key-hex`，32 字节的十六进制，首次使用时生成。只通过 `/usr/bin/security` 读写（和 hub 的 `db-key` 一样），10 秒超时；写入经 `security -i` 从标准输入传命令，密钥不出现在进程参数里，以读回为准（`CollectorCore/SecurityCLI.swift`，查看缓存的 `viewer-cache-key` 同样）；旧版 account `audio-key`（SecItem 存的二进制）在第一次读取时迁移过来并删除。安全边界：由于采用 `/usr/bin/security` 避免自签名重装反复弹窗，同用户下其他本机进程也可调用该工具读取这些条目，这不构成本机同用户恶意程序的权限隔离。
 - `meta.json`：`{ id, t_start, t_end（未结束为 null）, segments: [{ file, track: "mic"|"sys", t_start, t_end, dbfs }], meeting_apps: [bundle id], status, updated_at }`。
   - `status`：`open`（还在录）→ `closed`（等转写进程）→ `waiting_me`（还没有"我"的声纹，只留本机）/ `skipped`（判定没有"我"，不留记录）/ `done`（已写 History）/ `failed`（附 `error`，下次重试，最多 3 次）。
   - `meeting_apps`：对话期间**正在用麦克风**的会议软件（腾讯会议、飞书、Zoom、Teams、FaceTime、微信；用 Core Audio 进程对象的 `kAudioProcessPropertyIsRunningInput` 判断，只开着不算），用于"有会就保留"例外。（2026-11-09 真机验证：微信通话、腾讯会议都能识别）日历例外（2026-11-09 补上）已随日历来源在 2026-11-22 撤下，旧元数据里的 `com.apple.iCal` 仍按会议处理。转写进程的判断逻辑不变。
 - 写文件先写临时文件再改名；meta.json 只由当时持有该对话的一方写（采集端写 `open`/`closed`，之后由转写进程写）。
 - 清理：`t_end` 早于"现在 − 保留天数"的对话目录整体删除，不管状态。一键清理删掉 `t_end` 早于清理时刻的全部目录（还在录的不删）。删除用普通删除，不另外覆写。
 - 麦克风权限检查：录音开着、连续 10 分钟麦克风这路 < −70 dBFS 时，菜单显示"麦克风可能没有权限"。
-- Windows（2026-11-29）：目录结构、`meta.json` 字段和状态流转相同，来源 `windows.audio`，数据目录 `%LOCALAPPDATA%\record-anything`。不同之处：
+- Windows（2026-11-29）：目录结构、`meta.json` 字段和状态流转相同，来源 `windows.audio`，数据目录 `%LOCALAPPDATA%\tacit`。不同之处：
   - 段文件是 16 kHz 单声道 16 位 FLAC（纯 Rust 编解码），整段 AES-256-GCM，`nonce(12) ‖ 密文 ‖ tag(16)`；
   - `meta.json` 和 Mac 一样整份加密（`RAAE1` 头加 GCM，AAD 为 `meta.json`），读取时也认明文；
   - 音频密钥 32 字节随机，DPAPI（当前用户）封在 `<数据目录>/audio-key.dpapi`；
@@ -558,7 +558,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 ### 6.1 加密与身份
 
 - HPKE（RFC 9180）：DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM。中枢用 `@hpke/core` + `@hpke/dhkem-x25519`，Android 用 BouncyCastle `org.bouncycastle.crypto.hpke.HPKE`；两端共用 `schema/fixtures/device-envelope.json` 的互通向量（中枢生成，Android 单测必须能解开并按相同输入复现密文以外的全部字段）。`hub` 和 `device` 含固定身份、`private_key_hex`（32 字节私钥的十六进制）和无填充的 `public_key_base64url`。`pairing` 和 `sync` 各含 `request` 与 `response`，两者均包含 `mode`、UTF-8 字符串 `info_utf8`、`aad_utf8`、逐字节比对的 `plaintext_json_utf8` 和线上 `envelope`。可将 `ephemeral_ikm_hex` 解码为字节并传入 RFC 9180 的 `DeriveKeyPair` 以复现封装密钥。用 `bun hub/test/generate-device-fixture.ts` 重新生成。
-- 中枢长期密钥对：私钥 32 字节十六进制存钥匙串 service `record-anything`、account `device-key`（经 `/usr/bin/security`，同现有密钥）；首次创建配对时生成，`hub_id` = 公钥 SHA-256 前 16 字节的 base32 小写。丢失后所有设备需重新配对。用新密钥创建邀请时撤销旧设备的配对和待下发变更，已入库的记录保留。
+- 中枢长期密钥对：私钥 32 字节十六进制存钥匙串 service `tacit`（兼容旧 `record-anything`）、account `device-key`（经 `/usr/bin/security`，同现有密钥）；首次创建配对时生成，`hub_id` = 公钥 SHA-256 前 16 字节的 base32 小写。丢失后所有设备需重新配对。用新密钥创建邀请时撤销旧设备的配对和待下发变更，已入库的记录保留。
 - 设备密钥对：手机本地生成 X25519，私钥用 Android Keystore 包裹的 AES 密钥加密后存本地；只把公钥交给中枢。
 - `device_id` 由中枢在配对时分配：`android-` + 8 位 base32 小写。之后该设备上传的记录 `device` 一律是它；手机在发送时把本机记录的 `device` 改写为这个值（本地库里的原值不改）。
 
@@ -651,7 +651,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 #### 6.8.2 空间、信箱和令牌
 
-- **空间**：一个中枢在一个信箱服务上占一个空间，不用注册账号。中枢第一次连上时调用 `POST /v1/spaces` 自动开通，拿到空间编号和空间令牌。空间令牌只有中枢持有，存钥匙串 service `record-anything`、account `relay-space-<空间编号>`，换信箱期间新旧空间各自持有令牌。空间令牌能在自己的空间里建删信箱、签发和吊销设备令牌，碰不到别的空间。
+- **空间**：一个中枢在一个信箱服务上占一个空间，不用注册账号。中枢第一次连上时调用 `POST /v1/spaces` 自动开通，拿到空间编号和空间令牌。空间令牌只有中枢持有，存钥匙串 service `tacit`（兼容旧 `record-anything`）、account `relay-space-<空间编号>`，换信箱期间新旧空间各自持有令牌。空间令牌能在自己的空间里建删信箱、签发和吊销设备令牌，碰不到别的空间。
 - 自部署时可以设环境变量 `TACIT_RELAY_CREATE_CODE`，开通空间必须带上这个码，陌生人就开不了；公共信箱不设码，按 6.8.4 限流。
 - **信箱**：每台设备在空间里有两个信箱，上行 `up`（设备写，中枢读、删）和下行 `down`（中枢写，设备读、删）。信箱名是中枢生成的 16 字节随机数 base64url，不含 `device_id` 和设备名。每个配对邀请另有一对临时信箱 `pair-up`、`pair-down`，邀请作废、过期或经直连用完时删除。经信箱配对的回复要留到设备从 `pair-down` 取走并删除，最晚留到邀请过期。
 - **设备令牌**：中枢为每台设备签发，只能写自己的 `up`、读删自己的 `down`。配对邀请的临时令牌只能写 `pair-up`、读删 `pair-down`，和邀请同时失效。
@@ -856,7 +856,7 @@ CREATE TABLE project_context_cache (
 
 #### 6.9.6 设备端缓存的保留与清理
 
-- **存储位置与加密**：Mac 查看端在 `<数据目录>/viewer-cache.db` 存放本地缓存（目录 `0700`、文件 `0600`、拒绝符号链接、`PRAGMA secure_delete = ON`、`PRAGMA auto_vacuum = INCREMENTAL`）。底层使用系统 SQLite（`SQLite3`）加逐行 `CryptoKit` AES-256-GCM 加密实体正文（`kind` 和 `entity_id` 明文用于索引与保留清理，AAD 绑定 `kind` 与 `entity_id` 防止整行调换），密钥（32 字节）经 `/usr/bin/security` 存钥匙串（service `record-anything`、account `viewer-cache-key`）。不引入 SQLCipher（原因：Mac 端没有 SQLCipher 依赖，为一份可重建的投影缓存不值得引入第三方 C 库）。
+- **存储位置与加密**：Mac 查看端在 `<数据目录>/viewer-cache.db` 存放本地缓存（目录 `0700`、文件 `0600`、拒绝符号链接、`PRAGMA secure_delete = ON`、`PRAGMA auto_vacuum = INCREMENTAL`）。底层使用系统 SQLite（`SQLite3`）加逐行 `CryptoKit` AES-256-GCM 加密实体正文（`kind` 和 `entity_id` 明文用于索引与保留清理，AAD 绑定 `kind` 与 `entity_id` 防止整行调换），密钥（32 字节）经 `/usr/bin/security` 存钥匙串（service `tacit`、account `viewer-cache-key`，兼容旧 `record-anything`）。不引入 SQLCipher（原因：Mac 端没有 SQLCipher 依赖，为一份可重建的投影缓存不值得引入第三方 C 库）。
 - **保留规则**：
   - `day`：默认保留最近 **90 天**；超过 90 天的日期按需通过 `timeline.query` 读取，只留内存。
   - `project`、`project_context`、`now`：保留全部未删除项；`thread` 保留全部 `active` / `paused` 及近 30 天更新的 `archived` 项。
@@ -872,7 +872,7 @@ CREATE TABLE project_context_cache (
 
 #### 6.9.7 实现说明与边界
 
-- 缓存加密采用系统 `SQLite3` + 每行 `AES.GCM`（AAD 绑定 `kind` + `entity_id`），`kind` 与 `entity_id` 明文存储以支持按天清理和索引，密钥存钥匙串 `record-anything` / `viewer-cache-key`。
+- 缓存加密采用系统 `SQLite3` + 每行 `AES.GCM`（AAD 绑定 `kind` + `entity_id`），`kind` 与 `entity_id` 明文存储以支持按天清理和索引，密钥存钥匙串 `tacit` / `viewer-cache-key`（兼容旧 `record-anything`）。
 - 下推 `day` 实体不含旧字段 `detail.timeline`（章节）；Mac 查看端在解码本地 `day` 缓存时按 `detail.items` 自动合成章节供详细档时间轴使用，“未入时间线”逐条标记按下推的 `omitted_record_ids` 显示。
 - 开放区间或覆盖当前时刻的 `records.list` 查询绕过 10 分钟内存 LRU 缓存，避免新采集记录滞后展示；单条原文（`records.get`）与历史日期列表照常使用内存 LRU，锁屏与关窗时清空。
 - 事项 `level=evidence` 层与超过 30 天已从本地缓存清理的归档事项详情按需走中枢读取；删除发生时处于离线状态的查看端在重连前仍会暂时显示旧缓存，重连后优先应用失效通知。
@@ -903,9 +903,9 @@ CREATE TABLE project_context_cache (
 
 - **统一设备传输层（`CollectorCore/DeviceClient.swift`）**：
   - 基于 macOS 14+ 原生 `CryptoKit.HPKE` 实现 6.1/6.2（DHKEM X25519 / HKDF-SHA256 / AES-128-GCM），单测必须通过 `schema/fixtures/device-envelope.json` 互通向量。
-  - Mac 设备私钥存钥匙串（service `record-anything`、account `mac-device-key`，经 `/usr/bin/security -i` 从标准输入写入），以读回结果确认。连接元数据存 `<数据目录>/collector-link.json`，本机格式为 `{ hub_id, hub_pk, device_id, mode: "local", addrs: [endpoint 的 origin], relay: null }`。连接文件不含密钥或令牌，详见 6.10.6。
+  - Mac 设备私钥存钥匙串（service `tacit`、account `mac-device-key`，经 `/usr/bin/security -i` 从标准输入写入，兼容读取旧 `record-anything`），以读回结果确认。连接元数据存 `<数据目录>/collector-link.json`，本机格式为 `{ hub_id, hub_pk, device_id, mode: "local", addrs: [endpoint 的 origin], relay: null }`。连接文件不含密钥或令牌，详见 6.10.6。
 - **采集上传（`HubClient`）**：本机连接文件可用时，经 `DeviceClient` 向当前端口的 `POST /v1/device` 发送 `ingest`。只在发送副本上填中枢分配的 `mac-<id>`，保留记录 ID、加密待发送副本和既有入库记录。没有可用连接文件时沿用持管理令牌的 `POST /v1/ingest`。每批最多 200 条、编码后的请求体最多 4 MiB（设备请求按加密前的 `body` 计算）。只有完整有效的回执才确认并删除待发送副本。设备端点返回 HTTP 401 时，撤下 `collector-link.json`，同批改用旧接口重试，下一次应用启动才重新登记。
-- **后续传输**：信箱上传尚未接入，计划每批不超过 640 KiB。设备的信箱令牌计划使用钥匙串 `record-anything` 服务下的 `relay-device-<device_id>` 账户，无头编码机用同名的 `0600` 文件。换信箱时收到 `relay.moved` 原位覆盖。
+- **后续传输**：信箱上传尚未接入，计划每批不超过 640 KiB。设备的信箱令牌使用钥匙串 `tacit` 服务下的 `relay-device-<device_id>` 账户（兼容读取旧 `record-anything`），无头编码机用同名的 `0600` 文件。换信箱时收到 `relay.moved` 原位覆盖。
 - **外部插件（`PluginScheduler` + `hub/src/run-plugin.ts`，已实施）**：
   - `run-plugin` 与 `plugin-run` 新增 `--transport stdio` 与 `--device <id>` 参数，不能与 `--hub` / `--token-file` 同用，也不读取本机 `token` 文件。有 `collector-link.json` 时，宿主 `Tacit.app` 以 `--transport stdio --device <mac-id>` 启动插件 runner，无连接文件时沿用 `--hub` 旧路径。
   - 传输格式为逐行 UTF-8 JSONL（单批最多 200 条且编码体积不超过 4 MiB）：runner 向 stdout 输出 `{"type":"ingest","id":<序号>,"records":[...]}`，宿主核对来源白名单（禁止 `manual.*`，内置/扩展插件限定自身来源）并将每条记录的 `device` 设为已登记的 `mac-<id>`，经 `DeviceClient` 发 `ingest`、用 `DeliveryReceipt` 校验回执后，向 runner 的 stdin 回写 `{"type":"ingest_result","id":<序号>,"ok":true,"result":<IngestResult>}` 或失败时的 `{"type":"ingest_result","id":<序号>,"ok":false,"status":<码>,"error":"<固定类别>"}`。
@@ -987,7 +987,7 @@ CREATE TABLE project_context_cache (
 
 **MCP 主动查询**（含 `project`）。每次直连请求限时 10 秒，查询与追加均使用实时结果。连不上时提示“当前无法连接 Tacit 中枢”。旧 HTTP 回退见 6.10.6，信箱传输待实现。
 
-**本机缓存格式**。根目录为数据目录下的 `agent-context-cache/`，每个 `<hub_id>-<device_id>/` 子目录有 `<project_id>.enc` 和 `audit/<entry_id>.enc`。文件为 `0x01 | 12 字节随机 nonce | 16 字节 GCM tag | 密文`，以独立的 32 字节 AES-256-GCM 密钥加密。AAD 是 UTF-8 的 `tacit:agent-context:v1:<hub_id>-<device_id>:<相对文件名>`。项目文件明文结构为 `{ project_id, text, cache: { keys, ignored_repos, result_ids, synced_at } }`，审计文件为一条 `entries` 元数据。Mac 的密钥放在钥匙串 `record-anything` 服务下，账户 `agent-context-cache-key`，其他系统用数据目录下同名的 `0600` 文件。密钥按 64 位十六进制字符保存。
+**本机缓存格式**。根目录为数据目录下的 `agent-context-cache/`，每个 `<hub_id>-<device_id>/` 子目录有 `<project_id>.enc` 和 `audit/<entry_id>.enc`。文件为 `0x01 | 12 字节随机 nonce | 16 字节 GCM tag | 密文`，以独立的 32 字节 AES-256-GCM 密钥加密。AAD 是 UTF-8 的 `tacit:agent-context:v1:<hub_id>-<device_id>:<相对文件名>`。项目文件明文结构为 `{ project_id, text, cache: { keys, ignored_repos, result_ids, synced_at } }`，审计文件为一条 `entries` 元数据。Mac 的密钥放在钥匙串 `tacit` 服务下（兼容读取旧 `record-anything`），账户 `agent-context-cache-key`，其他系统用数据目录下同名的 `0600` 文件。密钥按 64 位十六进制字符保存。
 
 #### 6.10.6 本机登记与迁移期间老版本共存
 
@@ -1002,7 +1002,7 @@ CREATE TABLE project_context_cache (
 - `local-bootstrap` 同一事务创建 `mac-<id>`（`admin`）和 `agent-<id>`（`agent`）。两行均为 `local_only=1`。若 `agent_pk` 已属于一台本机 Agent（`platform=agent`、`role=agent`、`local_only=1`），且没有 Mac 的 `bootstrap_agent_id` 指向它，新的 `mac_pk` 可创建 Mac 并与该 Agent 关联。同一对公钥重试时返回已登记的两台设备 ID。其余单边匹配、不同登记或公钥已由其他设备占用返回 409。
 - `local-agent` 单独创建本机 Agent，供 `agents install --yes` 在 Tacit.app 尚未登记时使用。已登记的本机 Agent 公钥（包括双登记里的 Agent）返回原 ID，其他设备的公钥返回 409。写入 `security_audit` 的事件为 `device.local_register`，包含创建和冲突结果。
 - 无效 JSON、公钥编码错误或不可用的 X25519 公钥返回 400，缺失或无效令牌返回 401，受限令牌或本机监听上用 `localhost` Host 返回 403，其他 Host 返回 421。局域网监听上的登记路径返回 404。中枢忙时返回 503。
-- agent-cli 在数据目录中读取 `agent-link.json`，JSON 为 `{ hub_id, hub_pk, device_id, address }`，`address` 是 `endpoint` 的 origin，不含路径。Agent 私钥是 32 字节十六进制值。macOS 经系统 `/usr/bin/security -i` 从标准输入写入服务 `record-anything`、账户 `agent-device-key`，其他系统写数据目录下同名 `0600` 文件。文件中没有管理令牌。正式安装 Claude Code 或 Codex 接入时，如果没有连接文件，先登记再写工具配置。预览和卸载只处理工具配置。
+- agent-cli 在数据目录中读取 `agent-link.json`，JSON 为 `{ hub_id, hub_pk, device_id, address }`，`address` 是 `endpoint` 的 origin，不含路径。Agent 私钥是 32 字节十六进制值。macOS 经系统 `/usr/bin/security -i` 从标准输入写入服务 `tacit`、账户 `agent-device-key`（兼容读取旧 `record-anything`），其他系统写数据目录下同名 `0600` 文件。文件中没有管理令牌。正式安装 Claude Code 或 Codex 接入时，如果没有连接文件，先登记再写工具配置。预览和卸载只处理工具配置。
 - 已登记的 Claude Code / Codex 新进程走设备协议。没有连接文件的进程、仍运行的旧版 MCP 以及 Claude Desktop 沿用 4.6 的 `agent-token` 路径。旧版采集端和本机网页继续使用原 HTTP 接口。
 - Tacit.app 启动后，有本地管理令牌且尚无 `collector-link.json` 时，先检查本机中枢健康，再读取已存的两把私钥；缺哪一把就生成、写入并读回确认。已单独登记的 Agent 和中途退出留下的私钥都可复用。登记成功时先原子写入 `agent-link.json`，再原子建立 `collector-link.json`（格式见 6.10.3）。两份文件权限均为 `0600`，拒绝符号链接。中枢未就绪或返回 503 时稍后重试，期间沿用旧上传接口。409 时只记固定类别 `key_conflict`，保留钥匙串和既有文件，本次运行继续走旧接口。
 
@@ -1048,7 +1048,7 @@ CREATE TABLE project_context_cache (
   - 接口（同步）：`read(account)`（不存在返回 `null`，读不出来抛错）、`has`、`write`（覆盖）、`create`（只在不存在时写入，返回是否由本次创建）、`remove`。失败一律抛 `SecretError`，只带固定类别（`reason`）和启动诊断用的 `code`：根密钥与 `secrets.enc` 的问题为 `master_key_unreadable`，其余为 `secret_unreadable` / `secret_write_failed` / `secret_invalid`；消息不含密钥、账号名或路径。
   - 账号名白名单：`db-key`、`device-key`、`provider:<小写名称>`、`relay-space-<22 位空间编号>`，以及仅 `keychain` 后端可用的 `agent-device-key`、`agent-context-cache-key`、`audio-key-hex`（音频密钥只属于 Mac 采集端和本机钥匙串，`sealed-file` 一律拒绝）。其他名字、路径穿越写法一律拒绝；写入时再按账号检查值的格式（十六进制密钥、可见 ASCII 的 API key、信箱令牌）。
   - **后端选择**：环境变量 `RA_SECRET_BACKEND=keychain|sealed-file`；不设时 macOS 用 `keychain`，其他系统用 `sealed-file`，写错值直接报错。
-  - **`keychain`（Mac 默认）**：行为不变，只经 `/usr/bin/security`，service `record-anything`，账号名同上；写入走 `security -i` 从标准输入读命令，密钥不出现在进程参数里，以读回为准确认（`-i` 的退出码不可靠）；`create` 不带 `-U`，不会覆盖已有条目（数据库密钥、设备密钥靠它防并发覆盖）。
+  - **`keychain`（Mac 默认）**：只经 `/usr/bin/security`，service `tacit`（读时回退旧 `record-anything` 并尽力复制到 `tacit`、不删旧条目，删除时双删），账号名同上；写入走 `security -i` 从标准输入读命令，密钥不出现在进程参数里，以读回为准确认（`-i` 的退出码不可靠）；`create` 不带 `-U`，不会覆盖已有条目（数据库密钥、设备密钥靠它防并发覆盖）。
   - **`sealed-file`（服务器）**：
     - 根密钥 32 字节，来自数据目录**之外**的文件（`RA_MASTER_KEY_FILE`，必须绝对路径，如 Docker secret `/run/secrets/tacit_master_key` 或 systemd `LoadCredential`）。内容为 64 位十六进制（可带换行）或 32 字节原始内容。启动硬校验：必须是普通文件；权限不能有组或其他用户位（只允许 `0400`/`0600`）；字面路径和解开符号链接后的真实路径都不能落在 `RA_DATA_DIR` 内。仅开发测试允许 `RA_MASTER_KEY`（64 位十六进制），使用时向标准错误输出一行告警（不含密钥）。两者都没有则失败，**根密钥永远由运维提供，中枢不会生成**。
     - 其余全部密钥合并成一份内容，经 HKDF-SHA256（信息串 `tacit-hub/secrets.enc/v1`）从根密钥派生出文件密钥，用 AES-256-GCM 整份加密，保存在 `<数据目录>/secrets.enc`（`0600`）。文件格式：4 字节头 `TSE1`（同时作 AEAD 附加认证数据）+ 12 字节随机数 + 密文 + 16 字节认证标签；明文是 `{"v":1,"entries":{账号:值}}`，账号名和条目数量也不外露。（与最初草案“按条目名分别派生子密钥”的出入：整份加密能在条目为空时也验出错的根密钥，且不暴露信箱空间编号等条目名；仍满足运行期远程更新模型 API Key、动态轮换信箱令牌。）
@@ -1114,7 +1114,7 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 #### 6.12.2 切换边界：服务、连接和密钥
 
 - **一个切换提交点**：持久化本机配置和切换阶段，先准备远端凭据及配对回执；切换时暂停旧目标的写入入口，等待可确认的在途请求、持久化其余待发和插件进度、检查旧库快照，然后原子发布带版本的活动绑定。启动时由该绑定恢复，未到提交点继续本机，已提交则继续远端和导入。请求、出队、界面刷新都带绑定代次，旧请求迟到的回执只结算自己的目标，不能改新目标队列或缓存。录音、采集、插件采集状态和本地权限沿用原设置；交接期间继续收集到加密队列，不双写两个库。配对完成但还未提交时可取消；提交后走切回流程。
-- **本机服务**：停止 `dev.record-anything.distill`，再停止 `dev.record-anything.hub`，等退出并确认旧库可安全关闭；冻结原加密库，检查 WAL/checkpoint 或使用一致性快照机制。发现库仍有外部写入或快照校验失败时，停在本机连接并恢复原任务。保存两个任务的定义、登录启动和整理启用状态，远端模式从登录启动目录撤出这两个定义并 `bootout`，保留采集任务。停掉本机 Bonjour 广播；远端模式禁止把服务器地址发布成这台 Mac 的地址。安装升级与登录启动入口识别活动绑定，升级或重登时不会恢复本机后台，也不初始化或升级封存库。
+- **本机服务**：停止 `top.jinso.tacit.distill`，再停止 `top.jinso.tacit.hub`，等退出并确认旧库可安全关闭；冻结原加密库，检查 WAL/checkpoint 或使用一致性快照机制。发现库仍有外部写入或快照校验失败时，停在本机连接并恢复原任务。保存两个任务的定义、登录启动和整理启用状态，远端模式从登录启动目录撤出这两个定义并 `bootout`，保留采集任务。停掉本机 Bonjour 广播；远端模式禁止把服务器地址发布成这台 Mac 的地址。安装升级与登录启动入口识别活动绑定，升级或重登时不会恢复本机后台，也不初始化或升级封存库。
 - **连接文件**：保留原本机 `collector-link.json` 和 `agent-link.json` 的连接定义以及凭据引用，分别准备远端版本。两份文件通过同一活动绑定选择，避免读到一半切换；公开元数据含 `mode`、`hub_id`、`hub_pk`、`device_id` 和地址，文件不含令牌。旧格式继续视为本机；远端凭据缺失、被移除、钥匙串锁住或服务离线时保留待发并提示，禁止用本机 HTTP 或本机管理令牌回退。远端改地址以同一公钥重新验证，身份变更必须重新配对。
 - **钥匙串**：现有本机 `db-key`、`device-key`、Mac 与 Agent 私钥、模型密钥留给本机模式。每个远端绑定使用独立 Mac 和 Agent 私钥，按后台及身份命名空间存钥匙串；信箱令牌同样存钥匙串，参考 `relay-device-<device_id>`。音频原件、音频密钥和本机转写模型留在设备；换后台不重置采集权限。本版不跨后台搬运声纹、试听样本和未处理的旧录音状态，远端缺声纹时明确引导「确认我的声音」，保留本机音频及原保留期；远端的试听、补转写或清理命令只处理它有权关联的本机素材。
 - **查看窗口**：停旧 `ProjectionSync` 和事件订阅，清除 `viewer-cache.db`、内存原文/页面状态与小组件快照，再按新身份拉取。暂无数据时显示「正在同步时间线…」，信箱可用时走 6.9 的下推；离线只显示该后台已经确认的缓存。私密原文仍只允许管理设备直连且仅留内存，经信箱禁止读取私密。

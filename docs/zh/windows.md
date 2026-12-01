@@ -1,4 +1,4 @@
-<!-- source: docs/windows.md @ 649274ec2d572c9229aa5b6721572d27d1c16b2f -->
+<!-- source: docs/windows.md @ c5790d94122d1ee976c9c02a0c71beafe188b578 -->
 
 [English](../windows.md) | 简体中文
 
@@ -55,7 +55,7 @@ Tacit 在运行时每天检查新版本，也可以到 **设置 › 通用 › �
 
 ## 查找数据或卸载
 
-Tacit 把记录、设置和本机音频存放在 `%LOCALAPPDATA%\record-anything`。把路径粘贴到文件资源管理器的地址栏就能打开。
+Tacit 把记录、设置和本机音频存放在 `%LOCALAPPDATA%\tacit`。把路径粘贴到文件资源管理器的地址栏就能打开。
 
 要卸载，在 Windows 的已安装应用列表中找到 Tacit 并选择**卸载**。卸载会移除程序、随包运行时和登录启动项。数据目录保留在这台电脑上。
 
@@ -64,4 +64,4 @@ Tacit 把记录、设置和本机音频存放在 `%LOCALAPPDATA%\record-anything
 - Windows 版独立运行，暂时无法和 Mac、手机同步，也不能连接远端 Tacit 后台服务。
 - 从截图识别中文需要安装 Windows 的简体中文识字语言包。可以从 **设置 › 数据源 › 截图识字 › 打开语言设置** 前往安装。没有中文包时，系统装有英文识字语言就会用英文。
 - 录音功能的真机验证范围有限。如果遇到问题，请反馈 Tacit 版本、问题发生时间，以及 **设置 › 数据源 › 录音** 里显示的状态。
-- 已在微信 4.2.1.10、150% 缩放下验证单聊的收发气泡位置。群聊昵称位置尚未在 Windows 真机验证。本机识字模型（`PP-OCRv6_small`，自动下载到 `%LOCALAPPDATA%\record-anything\models\ocr`）尚未就绪时，Windows 简体中文识字引擎识别绿色气泡里的英文词仍可能拆词或误认字符。
+- 已在微信 4.2.1.10、150% 缩放下验证单聊的收发气泡位置。群聊昵称位置尚未在 Windows 真机验证。本机识字模型（`PP-OCRv6_small`，自动下载到 `%LOCALAPPDATA%\tacit\models\ocr`）尚未就绪时，Windows 简体中文识字引擎识别绿色气泡里的英文词仍可能拆词或误认字符。

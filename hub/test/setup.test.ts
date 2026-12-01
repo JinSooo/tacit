@@ -91,8 +91,8 @@ test.skipIf(process.platform === "win32")("首次打开完整准备；之后打�
   try {
     expect(await f.run()).toEqual({ full: true, restarted: true });
     expect(f.events).toEqual(["init", "relocate", "frozen", "health"]);
-    for (const job of ["hub", "distill", "collector"]) expect(existsSync(join(f.agents, `dev.record-anything.${job}.plist`))).toBe(true);
-    expect(f.calls.filter(c => c.startsWith("bootstrap")).map(c => c.split("/").pop())).toEqual(["dev.record-anything.hub.plist", "dev.record-anything.distill.plist"]);
+    for (const job of ["hub", "distill", "collector"]) expect(existsSync(join(f.agents, `top.jinso.tacit.${job}.plist`))).toBe(true);
+    expect(f.calls.filter(c => c.startsWith("bootstrap")).map(c => c.split("/").pop())).toEqual(["top.jinso.tacit.hub.plist", "top.jinso.tacit.distill.plist"]);
     expect(JSON.parse(readFileSync(join(f.data, "collector.json"), "utf8")).bun).toBe(join(f.app, "Contents/Helpers/Tacit"));
 
     f.calls.length = 0; f.events.length = 0;
@@ -121,16 +121,16 @@ test.skipIf(process.platform === "win32")("沿用关闭登录启动的选择和�
   try {
     const manual = join(f.data, "launch-agents");
     mkdirSync(manual, { recursive: true });
-    writeFileSync(join(manual, "dev.record-anything.collector.plist"), "old");
+    writeFileSync(join(manual, "top.jinso.tacit.collector.plist"), "old");
     await f.run({ install: true, distill: false });
-    expect(existsSync(join(f.agents, "dev.record-anything.hub.plist"))).toBe(false);
-    expect(existsSync(join(manual, "dev.record-anything.hub.plist"))).toBe(true);
-    expect(existsSync(join(manual, "dev.record-anything.distill.plist"))).toBe(false);
+    expect(existsSync(join(f.agents, "top.jinso.tacit.hub.plist"))).toBe(false);
+    expect(existsSync(join(manual, "top.jinso.tacit.hub.plist"))).toBe(true);
+    expect(existsSync(join(manual, "top.jinso.tacit.distill.plist"))).toBe(false);
     // 源码安装同时启动采集端。
-    expect(f.calls.at(-1)).toContain("dev.record-anything.collector.plist");
+    expect(f.calls.at(-1)).toContain("top.jinso.tacit.collector.plist");
     // 之后从应用打开不会把整理加回来。
     await f.run();
-    expect(existsSync(join(manual, "dev.record-anything.distill.plist"))).toBe(false);
+    expect(existsSync(join(manual, "top.jinso.tacit.distill.plist"))).toBe(false);
   } finally { f.cleanup(); }
 });
 
@@ -150,7 +150,7 @@ test.skipIf(process.platform === "win32")("后台在运行时重新准备：等�
     await f.run();
     f.setVersion("v2");
     const running = new Set(["hub", "distill"]), tearingDown = new Map<string, number>();
-    const job = (target: string) => target.split("dev.record-anything.")[1]!.replace(".plist", "");
+    const job = (target: string) => target.split("top.jinso.tacit.")[1]!.replace(".plist", "");
     const launchctl = (args: string[]) => {
       const name = job(args.at(-1)!);
       if (args[0] === "print") {
@@ -168,8 +168,8 @@ test.skipIf(process.platform === "win32")("后台在运行时重新准备：等�
     chmodSync(setupLog, 0o644);
     await expect(f.run({ install: true, log: line => logs.push(line),
       launchctl: args => args[0] === "bootstrap" ? 5 : args[0] === "print" ? 1 : 0,
-    })).rejects.toThrow("dev.record-anything.hub 没能加载");
-    expect(logs.filter(line => line.includes("dev.record-anything.hub") && line.includes("launchctl 退出码 5"))).toHaveLength(5);
+    })).rejects.toThrow("top.jinso.tacit.hub 没能加载");
+    expect(logs.filter(line => line.includes("top.jinso.tacit.hub") && line.includes("launchctl 退出码 5"))).toHaveLength(5);
     expect(statSync(setupLog).mode & 0o777).toBe(0o600);
   } finally { f.cleanup(); }
 });
@@ -185,7 +185,7 @@ test.skipIf(process.platform === "win32")("已提交的远端绑定在安装和�
     }), { mode: 0o600 });
     const manual = join(f.data, "launch-agents");
     mkdirSync(manual, { recursive: true });
-    const hub = join(manual, "dev.record-anything.hub.plist"), db = join(f.data, "history.db");
+    const hub = join(manual, "top.jinso.tacit.hub.plist"), db = join(f.data, "history.db");
     writeFileSync(hub, "原本机后台任务");
     writeFileSync(db, "合成封存库");
     writeFileSync(join(f.data, "app-setup.json"), JSON.stringify({ app: f.app, version: "old", distill: true }));
@@ -193,8 +193,8 @@ test.skipIf(process.platform === "win32")("已提交的远端绑定在安装和�
     expect(await f.run({ install: true, distill: false })).toEqual({ full: true, restarted: false });
     expect(f.events).toEqual(["relocate", "frozen"]);
     expect(f.calls).toHaveLength(1);
-    expect(f.calls[0]).toEndWith("dev.record-anything.collector.plist");
-    expect(readdirSync(f.agents)).toEqual(["dev.record-anything.collector.plist"]);
+    expect(f.calls[0]).toEndWith("top.jinso.tacit.collector.plist");
+    expect(readdirSync(f.agents)).toEqual(["top.jinso.tacit.collector.plist"]);
     expect(readFileSync(hub, "utf8")).toBe("原本机后台任务");
     expect(readFileSync(db, "utf8")).toBe("合成封存库");
     expect(JSON.parse(readFileSync(join(f.data, "app-setup.json"), "utf8")).distill).toBe(true);
@@ -366,7 +366,7 @@ test.skipIf(process.platform === "win32")("会话读取目录只传给采集端�
     expect(shellEnv).toEqual(paths);
     await f.run({ shellEnv: () => shellEnv });
     for (const job of ["collector", "hub", "distill"]) {
-      const config = readFileSync(join(f.agents, `dev.record-anything.${job}.plist`), "utf8");
+      const config = readFileSync(join(f.agents, `top.jinso.tacit.${job}.plist`), "utf8");
       for (const [key, value] of Object.entries(paths)) {
         const entry = `<key>${key}</key><string>${value.replaceAll("&", "&amp;")}</string>`;
         if (job === "collector") expect(config).toContain(entry);
@@ -401,7 +401,7 @@ test.skipIf(process.platform === "win32")("normal startup restarts an already re
     let loaded = true, restarts = 0;
     const setConflict = () => writeFileSync(marker, JSON.stringify({ code: "port_in_use" }));
     const launchctl = (args: string[]) => {
-      const hub = args.at(-1)?.includes("dev.record-anything.hub");
+      const hub = args.at(-1)?.includes("top.jinso.tacit.hub");
       if (args[0] === "print") return hub && loaded ? 0 : 1;
       if (hub && args[0] === "bootout") loaded = false;
       if (hub && args[0] === "bootstrap") {
@@ -453,7 +453,7 @@ test.skipIf(process.platform === "win32")("后台任务在 launchd 中残留 dis
     const disabled = new Set(["distill"]);
     const loaded = new Set<string>();
     const calls: string[] = [], logs: string[] = [];
-    const jobOf = (arg: string) => arg.split("dev.record-anything.")[1]!.replace(".plist", "");
+    const jobOf = (arg: string) => arg.split("top.jinso.tacit.")[1]!.replace(".plist", "");
     const launchctl = (args: string[]) => {
       calls.push(args.join(" "));
       const name = jobOf(args.at(-1)!);
@@ -470,8 +470,8 @@ test.skipIf(process.platform === "win32")("后台任务在 launchd 中残留 dis
     await f.run({ launchctl, log: line => logs.push(line) });
     expect([...loaded].sort()).toEqual(["distill", "hub"]);
     expect(calls.filter(c => c.startsWith("enable "))).toHaveLength(1);
-    expect(calls.find(c => c.startsWith("enable "))).toEndWith("/dev.record-anything.distill");
-    expect(logs.some(line => line.includes("dev.record-anything.distill") && line.includes("Bootstrap failed: 5: Input/output error"))).toBe(true);
+    expect(calls.find(c => c.startsWith("enable "))).toEndWith("/top.jinso.tacit.distill");
+    expect(logs.some(line => line.includes("top.jinso.tacit.distill") && line.includes("Bootstrap failed: 5: Input/output error"))).toBe(true);
     expect(existsSync(join(f.data, "app-setup.json"))).toBe(true);
 
     // 真正被系统阻止时，只尝试一次 enable，不无限放大重试调用，并照常报 background_blocked。
@@ -485,6 +485,41 @@ test.skipIf(process.platform === "win32")("后台任务在 launchd 中残留 dis
         return 0;
       },
     })).rejects.toMatchObject({ reason: "background_blocked" });
-    expect(blockedCalls.filter(c => c.startsWith("enable ") && c.endsWith("/dev.record-anything.hub"))).toHaveLength(1);
+    expect(blockedCalls.filter(c => c.startsWith("enable ") && c.endsWith("/top.jinso.tacit.hub"))).toHaveLength(1);
+  } finally { f.cleanup(); }
+});
+
+test.skipIf(process.platform === "win32")("升级迁移旧数据目录 record-anything 与旧 LaunchAgent，并保留关闭登录启动选择", async () => {
+  const f = fixture();
+  try {
+    const legacyData = join(f.home, "Library/Application Support/record-anything");
+    const nextData = join(f.home, "Library/Application Support/tacit");
+    const legacyManual = join(legacyData, "launch-agents");
+    mkdirSync(legacyManual, { recursive: true });
+    writeFileSync(join(legacyData, "history.db"), "synthetic-db");
+    for (const job of ["hub", "distill", "collector"]) {
+      writeFileSync(join(legacyManual, `dev.record-anything.${job}.plist`), "old");
+    }
+    const running = new Set(["dev.record-anything.hub", "dev.record-anything.distill", "dev.record-anything.collector"]);
+    const calls: string[] = [];
+    const launchctl = (args: string[]) => {
+      calls.push(args.join(" "));
+      const target = (args.at(-1) ?? "").split("/").pop()!.replace(".plist", "");
+      if (args[0] === "print") return running.has(target) ? 0 : 113;
+      if (args[0] === "bootout") { running.delete(target); return 0; }
+      if (args[0] === "bootstrap") { running.add(target); return 0; }
+      return 0;
+    };
+    await f.run({ env: { PATH: "/usr/bin:/bin" }, launchctl });
+    expect(existsSync(legacyData)).toBe(false);
+    expect(readFileSync(join(nextData, "history.db"), "utf8")).toBe("synthetic-db");
+    // 原先关闭登录启动（manual 目录有旧 collector plist），迁移后继续留在 manual 目录，并清掉旧标签 plist。
+    expect(readdirSync(join(nextData, "launch-agents")).sort()).toEqual([
+      "top.jinso.tacit.collector.plist",
+      "top.jinso.tacit.distill.plist",
+      "top.jinso.tacit.hub.plist",
+    ]);
+    expect([...running].sort()).toEqual(["top.jinso.tacit.distill", "top.jinso.tacit.hub"]);
+    expect(calls.some(c => c.includes("bootout") && c.includes("dev.record-anything.hub"))).toBe(true);
   } finally { f.cleanup(); }
 });

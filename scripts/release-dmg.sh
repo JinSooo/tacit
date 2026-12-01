@@ -1,6 +1,6 @@
 #!/bin/sh
 # 构建发布用的 Mac 安装包 dist/Tacit-<版本>.dmg。只在干净工作区、打了 mac-v<版本> tag 的提交上运行，
-# 用本机固定的 “Record Anything Dev” 证书签名：换证书会让已安装用户升级后丢失系统权限，所以缺证书时直接失败，不新建。
+# 用本机固定的 “Tacit Dev” 证书签名：换证书会让已安装用户升级后丢失系统权限，所以缺证书时直接失败，不新建。
 set -eu
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
@@ -9,8 +9,8 @@ VERSION="$(bun -e 'console.log(require("./package.json").version)')"
 git tag --points-at HEAD | grep -qx "mac-v$VERSION" || { echo "当前提交没有 mac-v$VERSION 这个 tag" >&2; exit 1; }
 grep -q "CFBundleShortVersionString</key><string>$VERSION<" collector/build.sh || { echo "collector/build.sh 的版本号不是 $VERSION" >&2; exit 1; }
 grep -q "version: \"$VERSION\"" hub/src/agent-cli/mcp.ts || { echo "MCP serverInfo 的版本号不是 $VERSION" >&2; exit 1; }
-security find-certificate -c "Record Anything Dev" "$HOME/Library/Keychains/ra-dev.keychain-db" >/dev/null 2>&1 \
-  || { echo "缺少发布签名证书 Record Anything Dev（~/Library/Keychains/ra-dev.keychain-db）" >&2; exit 1; }
+security find-certificate -c "Tacit Dev" "$HOME/Library/Keychains/tacit-dev.keychain-db" >/dev/null 2>&1 \
+  || { echo "缺少发布签名证书 Tacit Dev（~/Library/Keychains/tacit-dev.keychain-db）" >&2; exit 1; }
 # 应用内更新只接受用这把钥匙签过的安装包；丢了它，已装用户就收不到应用内更新。
 UPDATE_KEY="$HOME/.config/tacit/sparkle-ed25519.key"
 [ -f "$UPDATE_KEY" ] || { echo "缺少应用内更新签名钥匙 $UPDATE_KEY（备份在“Tacit 签名钥匙备份”）" >&2; exit 1; }

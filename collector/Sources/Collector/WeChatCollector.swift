@@ -14,7 +14,7 @@ final class WeChatCollector {
   private let device: String
   private let ocr: OCRReader
   private let send: ([Record]) -> Void
-  private let queue = DispatchQueue(label: "record-anything.wechat", qos: .utility)
+  private let queue = DispatchQueue(label: "tacit.wechat", qos: .utility)
   // 以下只在 queue 上读写。
   private var seen: [String] = []
   private var seenSet: Set<String> = []
