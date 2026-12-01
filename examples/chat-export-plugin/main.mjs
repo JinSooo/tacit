@@ -76,7 +76,7 @@ function ulid() {
   return prefix + Array.from(randomBytes(16), (byte) => alphabet[byte % 32]).join("");
 }
 
-function toRecord(message, device) {
+function toRecord(message, device, timeMs) {
   const sender = message.from_me === 1 ? "我" : message.sender;
   return {
     id: ulid(),
@@ -85,7 +85,7 @@ function toRecord(message, device) {
     source: SOURCE,
     source_ref: `chat:${message.chat_id}:${message.message_id}`,
     kind: "event",
-    t_start: message.time,
+    t_start: new Date(timeMs).toISOString(),
     title: `Paper Kite Chat · ${message.chat} · ${sender}`,
     body: message.text,
     context: {
@@ -135,7 +135,7 @@ for (let index = startLine; index < lines.length; index++) {
   if (!lines[index].trim()) continue;
   const { message, timeMs } = parseMessage(lines[index], index + 1);
   if (timeMs >= cutoff) {
-    records.push(toRecord(message, device));
+    records.push(toRecord(message, device, timeMs));
   } else if (previous && index >= savedLines) {
     // A forced replay can exclude an unseen append. Let the next ordinary run read it.
     nextLine = Math.min(nextLine, index);

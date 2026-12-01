@@ -22,8 +22,9 @@ test.skipIf(process.platform !== "darwin")("a local chat plugin imports incremen
     const now = Date.now();
     const start = localDayStartAt(now);
     const chat = "合成灯塔展览";
+    const firstMessageTime = new Date(start + 8 * 3_600_000).toISOString().replace(".000Z", ".0000000000+08:00");
     const messages = [
-      { message_id: "m1", time: new Date(start).toISOString(), sender: "我", from_me: 1, text: "蓝色展板已经挂好，可以验收。" },
+      { message_id: "m1", time: firstMessageTime, sender: "我", from_me: 1, text: "蓝色展板已经挂好，可以验收。" },
       { message_id: "m2", time: new Date(Math.min(start + 1000, now)).toISOString(), sender: "林舟", from_me: 0, text: "我刚检查过蓝色展板，位置合适。" },
       { message_id: "m3", time: new Date(Math.min(start + 2000, now)).toISOString(), sender: "林舟", from_me: 0, text: "灯塔海报也已印好。" },
     ];
@@ -67,6 +68,7 @@ test.skipIf(process.platform !== "darwin")("a local chat plugin imports incremen
     for (const message of messages) {
       expect(records.find(record => record.body === message.text)).toMatchObject({
         context: { chat, extra: { from_me: message.from_me, sender: message.sender } },
+        t_start: new Date(message.time).toISOString(),
         source_ref: `chat:lighthouse:${message.message_id}`,
       });
     }

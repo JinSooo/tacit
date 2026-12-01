@@ -35,7 +35,7 @@ The first run emits `m1` and `m2`. Reusing its checkpoint before appending emits
 
 ## Export format
 
-Each newline-terminated row is a JSON object with these fields. Use LF or CRLF and UTF-8 without a byte order mark.
+Each newline-terminated row is a JSON object with these fields. LF and CRLF line endings are accepted, and a leading UTF-8 byte order mark is optional.
 
 | Field | Value |
 | --- | --- |
@@ -50,6 +50,6 @@ Each newline-terminated row is a JSON object with these fields. Use LF or CRLF a
 
 IDs use 1–64 ASCII letters, digits, underscores, or hyphens. Keep display names on one line, within 80 UTF-16 code units, with no surrounding whitespace. Messages are limited to 200,000 UTF-16 code units and the export to 1 MiB. Use uppercase `T` and `Z` in timestamps and regular seconds from 00 through 59. Blank rows are skipped.
 
-The plugin reports the conversation in `context.chat` and stores the sender in `context.extra.sender` using `我` for your own messages. It copies the message time to `t_start` and the original text to `body`. A reference such as `chat:moon-garden:m1` stays the same when the export is copied or replayed. Message identity depends on these two export IDs.
+The plugin reports the conversation in `context.chat` and stores the sender in `context.extra.sender` using `我` for your own messages. It writes the message time to `t_start` in UTC with millisecond precision and the original text to `body`. A reference such as `chat:moon-garden:m1` stays the same when the export is copied or replayed. Message identity depends on these two export IDs.
 
 Append new rows after the existing ones and end each row with a newline. The cursor tracks the selected path and the number of complete rows read. An unfinished last row waits for a newline on the next run. Invalid JSON or message fields in a complete row cause the run to fail with its line number. The example reads one small, append-only file. Use a new path for a replacement export, retaining the original IDs for any repeated messages. Use `--since` to choose how far back to import a replacement or replay an older history.
