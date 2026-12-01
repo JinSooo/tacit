@@ -23,4 +23,12 @@ public final class BackgroundMaintenance {
   }
   /// 只能在 returningTo 队列外调用；随后让该队列处理完成回调。
   public func drain() { work.sync {} }
+
+  /// 在指定时间内等待当前后台维护完成；超时后返回 false，不阻塞退出。
+  @discardableResult
+  public func drain(timeout: TimeInterval) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    work.async { done.signal() }
+    return done.wait(timeout: .now() + max(0, timeout)) == .success
+  }
 }

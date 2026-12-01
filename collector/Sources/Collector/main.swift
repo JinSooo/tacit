@@ -277,7 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @MainActor private func resetViewerForBindingChange() {
     guard !terminating else { return }
     widgetPublisher?.clearSnapshot()
-    panel.close()
+    loadedPanel?.close()
     viewer.store.resetForBindingChange()
     // Replace the root to discard view-local loaders and expanded raw records.
     viewer.replaceRoot()
@@ -296,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let ocr = OCRReader()
   let captureQueue = DispatchQueue(label: "record-anything.capture", qos: .utility)
 
-  var statusItem: NSStatusItem!
+  var statusItem: NSStatusItem?
   let statusMenu = NSMenu()
   @MainActor private var languageSyncTask: Task<Void, Never>?
   @MainActor private var syncedLanguage: AppLanguage?
@@ -318,22 +318,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if LanguageStore.shared.resolved != language { self.syncLanguageIfNeeded() }
     }
   }
-  lazy var panel: StatusPanel = MainActor.assumeIsolated {
+  @MainActor private var loadedPanel: StatusPanel?
+  @MainActor var panel: StatusPanel {
+    if let loadedPanel { return loadedPanel }
     let p = StatusPanel(store: viewer.store) { [weak self] page in self?.viewer.show(page) }
     p.onVisibilityChange = { [weak self] visible in
       guard let self else { return }
       if !visible && !WindowVisibility.visible { self.viewerDataSource.clearMemory() }
       self.updateSyncForeground()
     }
+    loadedPanel = p
     return p
   }
 
   @MainActor private func updateSyncForeground() {
-    viewerDataSource.setForeground(WindowVisibility.visible || panel.isShown)
+    viewerDataSource.setForeground(WindowVisibility.visible || loadedPanel?.isShown == true)
   }
   var timers: [Timer] = []
   var terminationSignal: TerminationSignal?
+  let terminationWatchdog = TerminationWatchdog()
   var terminating = false
+  private let lifecycleLock = NSLock()
+  private var terminatingFlag = false
+  private var captureInFlight = false
+  private var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
   var pausedUntil: Date?
   var ocrSchedule = OCRSchedule()
   // 以下只在主线程读写，给"上次运行"用。
@@ -351,7 +359,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func enabled(_ id: String) -> Bool { toggles.isEnabled(id) }
 
   func applicationDidFinishLaunching(_ n: Notification) {
-    terminationSignal = TerminationSignal { NSApp.terminate(nil) }
+    let dataDir = config.dataDir
+    terminationSignal = TerminationSignal(fallbackTimeout: 4.5, fallback: {
+      CleanQuitMarker.mark(in: dataDir)
+      _exit(0)
+    }) {
+      NSApp.terminate(nil)
+    }
     Task { @MainActor [weak self] in
       guard let self else { return }
       var recoveryMessage: String?
@@ -379,12 +393,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     Task { try? await pairing.cleanupExpiredPreparations() }
     hub.flush()
     Task { @MainActor [weak self] in await self?.historyImporter.tick() }
-    statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    statusItem = item
     // 左键弹面板，右键（或按住 control 点）弹菜单。菜单不常驻在 statusItem 上，否则左键也会弹菜单。
     statusMenu.delegate = self
-    statusItem.button?.target = self
-    statusItem.button?.action = #selector(statusClicked(_:))
-    statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    item.button?.target = self
+    item.button?.action = #selector(statusClicked(_:))
+    item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     LanguageStore.shared.onResolvedChange = { [weak self] language in
       guard let self, !self.terminating else { return }
       self.viewer.rebuildMenu()
@@ -530,18 +545,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func applicationWillTerminate(_ n: Notification) {
     guard !terminating else { return }
     terminating = true
+    lifecycleLock.withLock { terminatingFlag = true }
     CleanQuitMarker.mark(in: config.dataDir)
+    // 兜底硬退出：即便系统音频、AX 或 exit(0) 里的动态库静态析构卡住，也在限定时间后直接退出，不留转圈图标。
+    terminationWatchdog.arm(after: 4.5)
     MainActor.assumeIsolated {
+      loadedPanel?.close()
+      if let item = statusItem {
+        NSStatusBar.system.removeStatusItem(item)
+        statusItem = nil
+      }
       widgetPublisher?.stop()
       deviceDiscovery.update(nil)
     }
     viewerDataSource.stop()
     timers.forEach { $0.invalidate() }
-    audio.shutdown()
-    captureQueue.sync { emit(segmenter.flush()) }
-    let deadline = Date().addingTimeInterval(3)
+    audio.shutdown(timeout: 2.0)
+    let flushedCapture = DispatchSemaphore(value: 0)
+    captureQueue.async { [self] in
+      emit(segmenter.flush())
+      flushedCapture.signal()
+    }
+    _ = flushedCapture.wait(timeout: .now() + 0.5)
+    let deadline = Date().addingTimeInterval(1.5)
     hub.flush()
-    while hub.pendingCount > 0 && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+    while hub.pendingCount > 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
   }
 
   // MARK: 屏幕
@@ -577,7 +605,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let ocrOn = enabled("ocr")
     let keepText = ScreenTextPolicy.keepsText(bundleID: bundle)
 
+    let shouldQueue = lifecycleLock.withLock { () -> Bool in
+      guard !terminatingFlag, !captureInFlight else { return false }
+      captureInFlight = true
+      return true
+    }
+    guard shouldQueue else { return }
+
     captureQueue.async { [self] in
+      defer { lifecycleLock.withLock { captureInFlight = false } }
+      guard !isTerminating else { return }
       if CapturePolicy.shouldSkip(bundleID: bundle, window: "") {
         stats["skippedPolicy", default: 0] += 1
         emit(segmenter.flush()); return
@@ -651,10 +688,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc func statusClicked(_ sender: NSStatusBarButton) {
+    guard !terminating, let statusItem else { return }
     let event = NSApp.currentEvent
     MainActor.assumeIsolated {
       if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-        panel.close()
+        loadedPanel?.close()
         statusItem.menu = statusMenu
         sender.performClick(nil)
         statusItem.menu = nil
@@ -799,7 +837,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   @objc func runPlugins() { plugins.run(plugins.plugins.filter(DataSourceCatalog.isVisible), since: nil) }
   @objc func openHistory() { MainActor.assumeIsolated { viewer.show() } }
-  @objc func quit() { NSApp.terminate(nil) }
+  @objc func quit() {
+    guard !terminating else { return }
+    // 先让右键菜单从 sender.performClick(nil) 返回并收起图标高亮，再进入终止收尾。
+    DispatchQueue.main.async { NSApp.terminate(nil) }
+  }
 
   // MARK: 维护
 
@@ -837,6 +879,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var statusReporting = false
 
   func writeStatus(forceReport: Bool = false) {
+    guard !terminating else { return }
     MainActor.assumeIsolated {
       syncLanguageIfNeeded()
       if config.allowsLocalHub { deviceDiscovery.refreshIfDue(api: api) }
@@ -844,6 +887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     let enabledSources = Dictionary(uniqueKeysWithValues: DataSourceCatalog.all.map { ($0.id, enabled($0.id)) })
     captureQueue.async { [self] in
+      guard !isTerminating else { return }
       let nowDate = Date()
       let timeText = LocalTime.iso(nowDate)
       let outbox = hub.outboxStatus
