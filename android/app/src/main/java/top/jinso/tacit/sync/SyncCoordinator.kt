@@ -656,10 +656,12 @@ internal enum class SyncError(val label: Int, val waiting: Boolean = false) {
     RETRY(R.string.sync_retry),
 }
 
-internal fun restoreSyncError(stored: String, chinese: top.jinso.tacit.i18n.UiStrings): SyncError =
-    SyncError.entries.firstOrNull { it.name == stored }
-        ?: SyncError.entries.firstOrNull { chinese.text(it.label) == stored }
-        ?: SyncError.RETRY
+internal fun restoreSyncError(stored: String, chinese: top.jinso.tacit.i18n.UiStrings): SyncError {
+    SyncError.entries.firstOrNull { it.name == stored }?.let { return it }
+    // Older versions saved the Chinese message, before the pairing UI supported any computer.
+    val label = stored.replace(Regex(" ?Mac ?"), "电脑")
+    return SyncError.entries.firstOrNull { chinese.text(it.label) == label } ?: SyncError.RETRY
+}
 
 internal fun syncError(error: Throwable, pairing: Boolean = false): SyncError = when {
     error is InviteExpired || (error is DeviceStatus && error.operation == "pair" && error.status == 403) ->

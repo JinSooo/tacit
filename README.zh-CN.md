@@ -1,4 +1,4 @@
-<!-- source: README.md @ 67932e289f45a8433453ada161c7291e6909df42 -->
+<!-- source: README.md @ 35725837bb27edb07c3f09584cde35308b00d8bf -->
 
 <p align="center">
   <picture>
@@ -119,8 +119,8 @@ Windows 电脑可以为其他设备提供后台，也可以用管理邀请加入
 
 1. 从 [Releases](https://github.com/JinSooo/tacit/releases) 里最新的“Tacit v<版本号> - Android”下载 `Tacit-<版本号>.apk` 并安装。
 2. 首次打开点“开启”授权麦克风并开始录音；在 **设置 › 语音转写** 下载本机语音模型，并试听确认一次“这是我”。
-3. **配合 Mac 使用**：在 Mac 的 **设置 › 后台与连接 › 设备** 生成配对二维码，在手机 **设置 › 连接 Mac** 扫码配对，即可加密同步录音并在手机上查看全天时间线（离家时也可经中转信箱同步）。
-4. **单独使用**：不连接 Mac 时，录音和转写保存在手机加密库中，也可在 **设置 › AI 总结** 可选配置 OpenAI 兼容接口为单场对话生成总结。更多说明见 [android/README.zh-CN.md](android/README.zh-CN.md)。
+3. **配合电脑使用**：在 Mac 或 Windows 版 Tacit 的 **设置 › 后台与连接 › 设备** 生成配对二维码，在手机 **设置 › 连接电脑** 扫码配对，即可加密同步转写并在手机上查看全天时间线（离家时也可经中转信箱同步）。
+4. **单独使用**：不连接电脑时，录音和转写保存在手机加密库中，也可在 **设置 › AI 总结** 可选配置 OpenAI 兼容接口为单场对话生成总结。更多说明见 [android/README.zh-CN.md](android/README.zh-CN.md)。
 
 <details>
 <summary><b>进阶：独立部署后台服务（Docker，可选）</b></summary>

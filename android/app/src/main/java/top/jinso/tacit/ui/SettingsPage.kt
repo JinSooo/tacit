@@ -117,7 +117,8 @@ internal fun SettingsPage(
         setRoute(parent)
         parent = null
     }
-    val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else SettingsRoutes.title(selected, strings) ?: strings.text(R.string.settings)
+    val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
+        SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
     Column(Modifier.fillMaxSize().imePadding()) {
         PageBar(title, onBack = { if (selected != null) back() else onClose() })
@@ -195,7 +196,8 @@ private fun SettingsHome(
             mac.name == null -> strings.text(R.string.not_connected)
             else -> mac.name
         }
-        SettingsRow(strings.text(R.string.connect_mac), value = macValue, problem = mac?.removed == true,
+        val connectionLabel = if (mac?.name != null && !mac.removed) R.string.connected_computer else R.string.connect_mac
+        SettingsRow(strings.text(connectionLabel), value = macValue, problem = mac?.removed == true,
             onClick = { open(SettingsRoutes.MAC) })
         GroupDivider()
         SettingsRow(strings.text(R.string.speech_transcription), value = if (ready == false) strings.text(R.string.models_not_ready) else null, problem = ready == false,

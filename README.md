@@ -125,7 +125,7 @@ Tacit requires an arm64 phone running Android 9 or later.
 
 1. Download `Tacit-<version>.apk` from the latest `Tacit v<version> - Android` entry in [Releases](https://github.com/JinSooo/tacit/releases) and install it.
 2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Transcription**, then listen to a sample and confirm your voice once.
-3. **With a Mac.** Create an invite QR code in **Settings › Background service and connection › Devices** on the Mac. Scan it under **Settings › Connect to Mac** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
+3. **With a computer.** Create an invite QR code in **Settings › Background service and connection › Devices** on your Mac or Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
 4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › AI summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
 
 <details>

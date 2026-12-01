@@ -363,7 +363,7 @@ public extension L10n {
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
     public static var macInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 的“设置 → 后台与连接 → 连接远端后台”里粘贴。", en: "Copy the invite link, then paste it under Settings → Background service and connection → Connect to a remote service on the other Mac.") }
-    public static var scanQRCode: String { L10n.text(zh: "在手机 Tacit 的“设置 → 连接 Mac”里扫描二维码，或复制下方邀请链接。", en: "Scan this QR code in Tacit on your phone under Settings → Connect to Mac, or copy the invite link below.") }
+    public static var scanQRCode: String { L10n.text(zh: "在手机 Tacit 的“设置 → 连接电脑”里扫描二维码，或复制下方邀请链接。", en: "Scan this QR code in Tacit on your phone under Settings → Connect to a computer, or copy the invite link below.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
     public static var copyInviteLink: String { L10n.text(zh: "复制邀请链接", en: "Copy invite link") }
