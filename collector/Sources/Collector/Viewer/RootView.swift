@@ -19,19 +19,24 @@ struct RootView: View {
         .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
     } detail: {
       if store.settingsPresented {
-        NavigationStack(path: store.pathBinding(settings: true)) {
+        NavigationStack(path: store.pathBinding(for: .settings)) {
           SettingsPage()
             .toolbar { sidebarToggle; compactSettingsNavigation }
             .navigationDestination(for: Route.self) { route in
-              destination(route).toolbar { sidebarToggle; compactSettingsNavigation }
+              destination(route, in: .settings)
+                .id(store.revision)
+                .toolbar { sidebarToggle; compactSettingsNavigation }
             }
         }
       } else {
-        NavigationStack(path: store.pathBinding(settings: false)) {
-          page(store.readingPage).id(store.cacheGeneration)
-            .toolbar { sidebarToggle }
+        NavigationStack(path: store.pathBinding(for: .reading)) {
+          // Remount view-local loaders, sheets and inspectors with the new session.
+          page(store.readingPage).id(store.revision)
+            .toolbar { sidebarToggle; compactReadingNavigation }
             .navigationDestination(for: Route.self) { route in
-              destination(route).toolbar { sidebarToggle }
+              destination(route, in: .reading)
+                .id(store.revision)
+                .toolbar { sidebarToggle; compactReadingNavigation }
             }
         }
       }
@@ -74,9 +79,18 @@ struct RootView: View {
     }
   }
 
+  private var compactReadingNavigation: some ToolbarContent {
+    ToolbarItem(placement: .primaryAction) {
+      if !sidebarVisible {
+        Button { store.showSettings() } label: { PhIcon("gear-six", size: PhIcon.toolbar) }
+          .help(L10n.Menu.settings).accessibilityLabel(L10n.Menu.settings)
+      }
+    }
+  }
+
   @ToolbarContentBuilder private var compactSettingsNavigation: some ToolbarContent {
     ToolbarItem(placement: .navigation) {
-      if !sidebarVisible { SettingsReturnButton() }
+      if !sidebarVisible, store.atSettingsRoot { SettingsReturnButton() }
     }
     ToolbarItem(placement: .primaryAction) {
       if !sidebarVisible {
@@ -105,17 +119,17 @@ struct RootView: View {
     }
   }
 
-  @ViewBuilder private func destination(_ route: Route) -> some View {
-    let location = store.readingLocation(for: route)
+  @ViewBuilder private func destination(_ route: Route, in stack: ViewerStack) -> some View {
+    let location = store.readingLocation(for: route, in: stack)
     switch route {
     case .thread(let id): ThreadPage(id: id, location: location)
     case .project(let id): ProjectPage(id: id, location: location)
     case .threadStory(let id): ThreadStoryPage(id: id, location: location)
     case .reviewItem(let day, let id): ReviewItemPage(day: day, id: id, location: location)
     case .reviewRecord(let id):
-      let state = store.reading.state(location) { RecordReading() }
+      let state = store.session(in: stack).state(location) { RecordReading() }
       RecordInspector(id: id, reading: state) { _ in
-        if store.path.last == .reviewRecord(id) { store.path.removeLast() }
+        store.closeDestination(at: location)
       }
       .navigationTitle("")
       .toolbar { BackButton() }

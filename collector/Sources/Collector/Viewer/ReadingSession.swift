@@ -16,8 +16,13 @@ import enum CollectorCore.Lane
 /// loaded content in memory so its views and their tasks can actually disappear.
 @MainActor final class ReadingSession {
   struct Location: Hashable {
+    var stack: ViewerStack = .reading
     var path: [Route] = []
     var subpage: String? = nil
+
+    func child(_ subpage: String) -> Self {
+      .init(stack: stack, path: path, subpage: subpage)
+    }
   }
 
   private struct Key: Hashable {
@@ -41,7 +46,9 @@ import enum CollectorCore.Lane
 
 /// Use the clip view to store an exact reading offset on macOS 14 as well as newer systems.
 @MainActor final class ReadingPosition {
-  fileprivate var offset: CGFloat?
+  fileprivate(set) var offset: CGFloat?
+
+  init(offset: CGFloat? = nil) { self.offset = offset }
 }
 
 extension View {
@@ -55,7 +62,7 @@ extension View {
   }
 }
 
-private struct ReadingPositionProbe: NSViewRepresentable {
+struct ReadingPositionProbe: NSViewRepresentable {
   let position: ReadingPosition
   let ready: Bool
 
@@ -67,12 +74,14 @@ private struct ReadingPositionProbe: NSViewRepresentable {
     private var position: ReadingPosition?
     private var ready = false
     private var restoring: CGFloat?
+    private var restorationTimeout: Task<Void, Never>?
     private var scheduled = false
     private weak var scrollView: NSScrollView?
     private var observations: [NSObjectProtocol] = []
 
     func configure(_ position: ReadingPosition, ready: Bool) {
       if self.position !== position {
+        stopRestoring()
         self.position = position
         restoring = position.offset
       }
@@ -90,6 +99,8 @@ private struct ReadingPositionProbe: NSViewRepresentable {
       observations.forEach(NotificationCenter.default.removeObserver)
       observations = []
       scrollView = nil
+      restorationTimeout?.cancel()
+      restorationTimeout = nil
     }
 
     private func schedule() {
@@ -110,6 +121,9 @@ private struct ReadingPositionProbe: NSViewRepresentable {
         let clip = scroll.contentView
         clip.postsBoundsChangedNotifications = true
         observe(NSView.boundsDidChangeNotification, object: clip) { $0.boundsChanged() }
+        observe(NSScrollView.willStartLiveScrollNotification, object: scroll) { $0.keepCurrentPosition() }
+        // A legacy mouse may send only didLiveScroll.
+        observe(NSScrollView.didLiveScrollNotification, object: scroll) { $0.keepCurrentPosition() }
         if let document = scroll.documentView {
           document.postsFrameChangedNotifications = true
           observe(NSView.frameDidChangeNotification, object: document) { $0.schedule() }
@@ -127,18 +141,48 @@ private struct ReadingPositionProbe: NSViewRepresentable {
     }
 
     private func boundsChanged() {
-      guard ready, restoring == nil, let clip = scrollView?.contentView else { return }
-      position?.offset = clip.bounds.minY
+      guard ready, let clip = scrollView?.contentView else { return }
+      if restoring == nil { position?.offset = clip.bounds.minY }
+      else { schedule() }
+    }
+
+    private func keepCurrentPosition() {
+      stopRestoring()
+      if let clip = scrollView?.contentView { position?.offset = clip.bounds.minY }
     }
 
     private func restore() {
-      guard ready, let restoring, let scroll = scrollView else { return }
+      guard ready, let target = restoring, let scroll = scrollView else { return }
       let clip = scroll.contentView
       var bounds = clip.bounds
-      bounds.origin.y = restoring
-      clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-      scroll.reflectScrolledClipView(clip)
-      self.restoring = nil
+      bounds.origin.y = target
+      let allowed = clip.constrainBoundsRect(bounds).origin
+      if abs(allowed.y - target) < 1 {
+        clip.scroll(to: allowed)
+        scroll.reflectScrolledClipView(clip)
+        if abs(clip.bounds.minY - target) < 1 {
+          position?.offset = clip.bounds.minY
+          stopRestoring()
+          return
+        }
+      }
+
+      // Lazy content can briefly be too short. Wait for layout to make the
+      // target reachable without scrolling part-way or writing the clamp back.
+      // If the content really did shrink, keep the new position after it settles.
+      if restorationTimeout == nil {
+        restorationTimeout = Task { [weak self] in
+          do { try await Task.sleep(for: .seconds(2)) }
+          catch { return }
+          self?.keepCurrentPosition()
+        }
+      }
+    }
+
+    private func stopRestoring() {
+      restoring = nil
+      restorationTimeout?.cancel()
+      restorationTimeout = nil
     }
   }
 }
