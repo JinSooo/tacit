@@ -444,3 +444,47 @@ test.skipIf(process.platform === "win32")("a slow but registered hub without a p
     expect(existsSync(join(f.data, "hub.json")) ? JSON.parse(readFileSync(join(f.data, "hub.json"), "utf8")).port : undefined).toBeUndefined();
   } finally { f.cleanup(); }
 });
+
+// 回归（2026-12-01）：系统设置已允许后台运行，但 launchd 的 disabled 覆盖表把 distill 标成 disabled 时，
+// bootstrap 反复返回退出码 5；应记录 launchctl stderr、清除禁用标记一次并重试加载成功。
+test.skipIf(process.platform === "win32")("后台任务在 launchd 中残留 disabled 时记录 stderr、执行 enable 并重试加载", async () => {
+  const f = fixture();
+  try {
+    const disabled = new Set(["distill"]);
+    const loaded = new Set<string>();
+    const calls: string[] = [], logs: string[] = [];
+    const jobOf = (arg: string) => arg.split("dev.record-anything.")[1]!.replace(".plist", "");
+    const launchctl = (args: string[]) => {
+      calls.push(args.join(" "));
+      const name = jobOf(args.at(-1)!);
+      if (args[0] === "print") return loaded.has(name) ? 0 : 113;
+      if (args[0] === "bootout") { loaded.delete(name); return 0; }
+      if (args[0] === "enable") { disabled.delete(name); return 0; }
+      if (args[0] === "bootstrap") {
+        if (disabled.has(name)) return { status: 5, stderr: "Bootstrap failed: 5: Input/output error\n" };
+        loaded.add(name);
+        return 0;
+      }
+      return 0;
+    };
+    await f.run({ launchctl, log: line => logs.push(line) });
+    expect([...loaded].sort()).toEqual(["distill", "hub"]);
+    expect(calls.filter(c => c.startsWith("enable "))).toHaveLength(1);
+    expect(calls.find(c => c.startsWith("enable "))).toEndWith("/dev.record-anything.distill");
+    expect(logs.some(line => line.includes("dev.record-anything.distill") && line.includes("Bootstrap failed: 5: Input/output error"))).toBe(true);
+    expect(existsSync(join(f.data, "app-setup.json"))).toBe(true);
+
+    // 真正被系统阻止时，只尝试一次 enable，不无限放大重试调用，并照常报 background_blocked。
+    const blockedCalls: string[] = [];
+    await expect(f.run({
+      retry: true,
+      launchctl: args => {
+        blockedCalls.push(args.join(" "));
+        if (args[0] === "print") return 113;
+        if (args[0] === "bootstrap") return { status: 5, stderr: "Bootstrap failed: 5: Input/output error" };
+        return 0;
+      },
+    })).rejects.toMatchObject({ reason: "background_blocked" });
+    expect(blockedCalls.filter(c => c.startsWith("enable ") && c.endsWith("/dev.record-anything.hub"))).toHaveLength(1);
+  } finally { f.cleanup(); }
+});
