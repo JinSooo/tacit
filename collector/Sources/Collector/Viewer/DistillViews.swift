@@ -92,7 +92,7 @@ struct ThreadLine: View {
 
 struct ThreadPage: View {
   let id: String
-  @Environment(ViewerStore.self) private var store
+  let store: ViewerStore
   let location: ReadingSession.Location
   private var reading: TaskReading { store.session(in: location.stack).state(location) { TaskReading() } }
   private var detail: Loader<EntityDetail> { reading.detail }
@@ -120,12 +120,14 @@ struct ThreadPage: View {
 
   func load() async {
     let revision = store.revision
-    await detail.run {
+    let reading = self.reading
+    await reading.detail.run {
       let value = try await store.dataSource.thread(id, level: "detail")
       try Task.checkCancellation()
+      guard revision == store.revision else { throw CancellationError() }
+      reading.loadedRevision = revision
       return value
     }
-    if !Task.isCancelled { reading.loadedRevision = revision }
   }
   func loadEvidence() async {
     await evidence.run {

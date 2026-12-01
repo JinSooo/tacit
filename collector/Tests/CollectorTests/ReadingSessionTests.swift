@@ -3,6 +3,63 @@ import Testing
 @testable import Collector
 @testable import CollectorCore
 
+private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var next: (@Sendable (HeldDetailRequest) -> Void)?
+
+  static func interceptNext(_ action: @escaping @Sendable (HeldDetailRequest) -> Void) {
+    lock.withLock { next = action }
+  }
+
+  override func startLoading() {
+    let action = Self.lock.withLock {
+      defer { Self.next = nil }
+      return Self.next
+    }
+    if let action { action(self) } else { super.startLoading() }
+  }
+
+  func reply() { super.startLoading() }
+}
+
+@MainActor @Test func macLateDetailRetryPreservesTheNewlyLoadedRevision() async throws {
+  let suite = "test.tacit.detail-retries.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: HeldDetailRequest.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = try #require(TimelineDay.date("2025-12-30"))
+  let diary = try await store.dataSource.diary(day)
+  let item = try #require(diary?.detail?.items?.first)
+  let itemLocation = ReadingSession.Location(path: [.reviewItem(day, item.id)])
+  let taskLocation = ReadingSession.Location(path: [.thread("interview")])
+  let itemPage = ReviewItemPage(store: store, day: day, id: item.id, location: itemLocation)
+  let taskPage = ThreadPage(id: "interview", store: store, location: taskLocation)
+
+  func check(_ load: @escaping @MainActor () async -> Void, loaded: () -> Int?, hasContent: () -> Bool) async {
+    HeldDetailRequest.interceptNext { $0.client?.urlProtocol($0, didFailWithError: URLError(.badServerResponse)) }
+    await load()
+    #expect(loaded() == nil)
+
+    let (requests, pending) = AsyncStream<HeldDetailRequest>.makeStream()
+    HeldDetailRequest.interceptNext { pending.yield($0); pending.finish() }
+    let retry = Task { await load() }
+    for await delayed in requests {
+      store.revision += 1
+      await load()
+      #expect(hasContent())
+      #expect(loaded() == store.revision)
+      delayed.reply()
+    }
+    await retry.value
+    #expect(loaded() == store.revision)
+  }
+
+  func taskState() -> TaskReading { store.reading.state(taskLocation) { TaskReading() } }
+  await check(taskPage.load, loaded: { taskState().loadedRevision }, hasContent: { taskState().detail.value != nil })
+  func itemState() -> ReviewItemReading { store.reading.state(itemLocation) { ReviewItemReading() } }
+  await check(itemPage.load, loaded: { itemState().loadedRevision }, hasContent: { (itemState().item.value ?? nil)?.id == item.id })
+}
+
 @MainActor @Test func macDataRevisionDiscardsBothReadersBeforeReload() async throws {
   let suite = "test.tacit.reader-revision.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))
