@@ -10,6 +10,40 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tokio::process::Command;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LocalSpaceKind {
+    ViewerCache,
+    OriginalAudio,
+}
+
+#[tauri::command]
+pub(crate) async fn settings_local_space(
+    state: State<'_, Arc<AppState>>,
+    kind: LocalSpaceKind,
+    reclaim: bool,
+) -> Result<Value, String> {
+    match kind {
+        LocalSpaceKind::ViewerCache => {
+            let (bytes, freed_bytes) = state.remote.viewer_cache_space(reclaim).await?;
+            Ok(json!({ "bytes": bytes, "freedBytes": freed_bytes, "incomplete": false }))
+        }
+        LocalSpaceKind::OriginalAudio => {
+            let devices = state.remote.local_audio_devices().await;
+            let candidates = state.audio.local_originals(devices.clone()).await?;
+            let confirmed =
+                crate::hub_api::saved_audio_transcripts(state.inner(), candidates.unverified_ids()).await;
+            let result = if reclaim {
+                let current_devices = state.remote.local_audio_devices().await;
+                state.audio.reclaim_originals(current_devices, confirmed).await?
+            } else {
+                candidates.space(&devices, &confirmed)
+            };
+            Ok(json!(result))
+        }
+    }
+}
+
 pub(crate) fn language_preference(paths: &AppPaths) -> String {
     crate::locale::preference(&paths.data_dir)
         .map_or("auto", |lang| lang.code())

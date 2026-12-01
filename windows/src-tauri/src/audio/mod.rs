@@ -16,6 +16,7 @@ pub mod host;
 pub mod logic;
 pub mod models;
 pub mod recorder;
+mod reclaim;
 pub mod resample;
 pub mod store;
 pub mod sync;
@@ -26,6 +27,7 @@ pub mod vad;
 pub mod wasapi;
 
 pub use recorder::AudioSnapshot;
+pub(crate) use reclaim::{OriginalAudioCandidates, OriginalAudioSpace, SavedTranscript};
 pub use store::{decode_segment, load_or_create_key, AudioStore};
 
 use crate::config::{atomic_write, AppPaths};
@@ -201,6 +203,28 @@ impl AudioService {
 
     pub fn snapshot(&self) -> AudioSnapshot {
         self.shared.snapshot.lock().unwrap().clone()
+    }
+
+    pub(crate) async fn local_originals(
+        &self,
+        devices: Vec<String>,
+    ) -> Result<OriginalAudioCandidates, String> {
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || reclaim::scan(&data_dir, &devices))
+            .await
+            .map_err(|_| "local_space_unavailable".to_string())?
+    }
+
+    pub(crate) async fn reclaim_originals(
+        &self,
+        devices: Vec<String>,
+        confirmed: std::collections::HashMap<String, SavedTranscript>,
+    ) -> Result<OriginalAudioSpace, String> {
+        let data_dir = self.data_dir.clone();
+        let transcribe = self.transcribe.clone();
+        tokio::task::spawn_blocking(move || reclaim::reclaim(&data_dir, &transcribe, &devices, &confirmed))
+            .await
+            .map_err(|_| "local_space_unavailable".to_string())?
     }
 
     pub fn set_enabled(&self, enabled: bool) {
