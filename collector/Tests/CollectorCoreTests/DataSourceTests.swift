@@ -42,15 +42,14 @@ import Testing
   #expect(!reloaded.isEnabled("unknown"))
 }
 
-@Test func cleanInstallEnablesPrimarySourcesAndHidesExtensions() {
+@Test func cleanInstallEnablesPrimarySourcesWithoutAddingWeChat() {
   let toggles = SourceToggles(store: MemorySettings())
   #expect(DataSourceCatalog.all.filter { toggles.isEnabled($0.id) }.map(\.id) == [
     "screen", "audio", "agent-sessions", "browser",
   ])
-  #expect(DataSourceCatalog.all.filter { DataSourceCatalog.isVisible($0.id) }.map(\.id) == [
-    "screen", "ocr", "audio", "wechat", "agent-sessions", "browser",
+  #expect(DataSourceCatalog.all.filter { toggles.isAdded($0.id) }.map(\.id) == [
+    "screen", "ocr", "audio", "agent-sessions", "browser",
   ])
-  #expect(!DataSourceCatalog.isVisible("ext-example"))
 }
 
 /// 记录每个数据源被调用了什么，验证停用的不启动、不申请权限。
@@ -68,6 +67,41 @@ private final class Probe {
       if runnable { s.run = { [unowned self] in self.events.append("\(id).run") } }
     }
   }
+}
+
+@Test(arguments: [nil, false, true] as [Bool?]) func weChatStaysAddedAfterFirstEnable(legacyEnabled: Bool?) {
+  let settings = MemorySettings()
+  settings.set(legacyEnabled, forKey: "source.wechat.enabled")
+  let registry = DataSourceRegistry(toggles: SourceToggles(store: settings))
+  let probe = Probe()
+  registry.register(probe.source("wechat", permission: .denied))
+  registry.launch(paused: false)
+
+  if legacyEnabled == true {
+    #expect(registry.statuses().first?.enabled == true)
+    #expect(probe.events == ["wechat.enable(false)", "wechat.start"])
+  } else {
+    #expect(registry.statuses().isEmpty)
+    registry.requestPermission("wechat")
+    #expect(probe.permissionChecks == 0)
+    #expect(probe.events == ["wechat.stop"])
+    registry.setEnabled("wechat", true, paused: false)
+    #expect(registry.statuses().first?.enabled == true)
+    #expect(probe.events.suffix(2) == ["wechat.enable(true)", "wechat.start"])
+  }
+
+  registry.setEnabled("wechat", false, paused: false)
+  let reopened = DataSourceRegistry(toggles: SourceToggles(store: settings))
+  reopened.register(probe.source("wechat", permission: .denied))
+  reopened.launch(paused: false)
+  #expect(reopened.statuses().first?.enabled == false)
+  let checked = probe.permissionChecks
+  reopened.requestPermission("wechat")
+  #expect(probe.permissionChecks == checked)
+  #expect(!probe.events.contains("wechat.request"))
+  reopened.setEnabled("wechat", true, paused: false)
+  #expect(reopened.statuses().first?.enabled == true)
+  #expect(probe.events.suffix(2) == ["wechat.enable(true)", "wechat.start"])
 }
 
 @Test func registryStartsOnlyEnabledSourcesAndHonorsPause() {
