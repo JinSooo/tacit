@@ -32,7 +32,7 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 
 ### 1.1 微信消息记录
 
-读窗口（`mac.wechat`，`capture.method = "ocr"`）和其他聊天导入插件（source 用插件自己的名字）都按这个形状产出，按会话归到同一个片段（中枢按 `context.chat` 切片）：
+Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。中枢按 `context.chat` 归组。导入其他应用的聊天记录时使用下一节的通用约定。
 
 - `kind = "event"`；`t_start` 是消息时间。读窗口只能看到界面上的时间分隔（"15:33""昨天 15:33""11/03 09:57"），无法确定日期和时刻，或与下方消息的时间顺序冲突时暂不采集；再次看到完整的分隔后再记。
 - `context.app = "com.tencent.xinWeChat"`，`context.chat` = 会话名（群名去掉"（人数）"）。
@@ -44,14 +44,24 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 - 读窗口和导入插件的同一条消息暂不跨来源去重（时间精度不同），后续按会话、发送人、内容、时间就近匹配。
 - Windows（2026-11-29）：读窗口的来源是 `windows.wechat`，形状和上面完全相同，`context.app` 也写 `com.tencent.xinWeChat`（不写程序名），这样两台电脑读到的同一个聊天在中枢是一个聊天；中枢的聊天名合并、时间线分段和重复消息折叠对两个来源一视同仁。
 
+### 1.2 通用聊天导入约定（第三方插件）
+
+从聊天导出文件导入消息的第三方插件（`source = "plugin.ext_…"`，`capture.method = "file"`）沿用以下最小字段，即可进入时间线分段、当日整理、决策依据与搜索：
+
+- `kind = "event"`，`t_start` 为带时区的 RFC 3339 消息时间；`source_ref` 为每条消息的稳定键，保证重复导入不产生重复记录。
+- `context.chat` = 非空会话名（字符串）；`context.app` 可选（填来源应用或平台标识）。
+- `context.extra.from_me` = 整数 `1`（自己发出）或 `0`（对方发出）；中枢按 `context.chat` 与 `from_me IN (0, 1)` 识别聊天主体证据并区分本人发言权重。
+- `context.extra.sender` = 发送人称呼；可选 `context.extra.group` = `0` / `1`。
+- `title` = 一行标题（如 `会话名 · 发送人`，不超过 200 字）；`body` = 该条消息原话正文。普通消息的 `sensitivity` 填 `normal`，私密消息填 `private`，沿用记录的隐私规则。
+
 ## 2. 插件协议
 
-第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 设置页从清单生成配置表单，安装和更新确认后均停用，由用户开启。
+第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 设置页通过 **添加数据源 › 从本地目录安装插件…** 从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
 
-插件是一个可执行程序（v1 用 Bun + TS 写，放在 `plugins/<名字>/`），**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin`）定时调用。
+插件是一个可执行程序（内置插件放在 `plugins/<名字>/`，第三方本地插件放在任意本地目录，均用 Bun 运行），**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin` / `hub plugin-run`）定时调用。
 
 ```
-<plugin> --device <设备名> [--state <state.json>] [--since <RFC3339>]
+<plugin> --device <设备ID> [--state <state.json>] [--since <RFC3339>]
 ```
 
 - **stdout**：每行一个 JSON，两种：
@@ -63,8 +73,8 @@ AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用�
 - 首次运行（没有 state）默认只回溯 7 天，`--since` 可覆盖。已有 state 时再传 `--since` 表示从该时刻起重新读取（采集端的"重新导入最近 7 天""导入全部历史"）：插件忽略增量游标重读该时刻之后的数据，已入库的靠 `source_ref` 去重，输出的 checkpoint 不能把游标倒退。没有历史可回溯的插件（shell 只读缓冲）由采集端不传 `--since`。
 - 第三方插件不联网、不调模型、不写任何文件、不启动子进程，由 macOS 沙箱强制；明确读取范围见 plugins.md。内置插件可在 `os.tmpdir()` 临时复制数据库或暂存加密的会话消息，在退出前清理；也可以在数据目录的 `buffer/` 下把自己的缓冲文件改名"领走"（例如 `shell.jsonl` → `shell.<ULID>.pending.jsonl`）。
 - **缓冲文件的清理**：第三方插件不得发出非空 `release`，不能借宿主删除文件。内置插件的 runner 只在插件 exit 0、全部批次被 hub 接收、state 已落盘之后，才删除 `release` 里的文件。路径解析后必须位于 `<数据目录>/buffer/` 之内，否则拒绝删除并报错。失败时这些文件保留，下次重读，靠 `source_ref` 去重。这样缓冲里的明文最多留到下一次成功运行。
-- **runner 两种模式**：`hub run-plugin` 默认直接写库（开发用）；加 `--hub <url>` 时经 `POST /v1/ingest` 交给运行中的 hub，token 取数据目录的 `token` 文件。Mac 采集端用 HTTP 模式，以子进程方式运行 runner，这样插件继承采集端的系统权限，数据库仍只由 hub 打开。
-- 插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块。内置插件还可用 `packages/i18n` 读取命令行语言并输出对应文案。
+- Mac 采集端在同机模式用 `--hub <url>` 把记录送到后台的 `POST /v1/ingest`，在远端模式用 `--transport stdio` 交给设备通道。已安装的第三方插件由 `plugin-run` 在沙箱中执行，管理令牌由宿主持有。开发用的 `run-plugin` 也支持直接写入测试库。
+- 内置插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块，还可用 `packages/i18n` 读取命令行语言并输出对应文案。第三方本地插件不依赖主仓库，只使用 Bun / Node 内置模块（其余代码随插件打包）。
 
 ## 3. Hub 接口
 

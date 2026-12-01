@@ -40,12 +40,13 @@ struct ExtensionPreview: Codable, Identifiable {
 struct PluginRequest: Encodable {
   let action: String
   var source: String?; var id: String?; var ticket: String?; var values: [String: PluginValue]?; var deleteRecords: Bool?; var hub: String?
+
+  var needsLocalBackend: Bool { action == "uninstall" && deleteRecords == true }
 }
 struct PluginResponse: Decodable {
   var plugins: [ExtensionPlugin]?; var preview: ExtensionPreview?; var plugin: ExtensionPlugin?; var deleted: Int?; var error: String?
 }
 @MainActor @Observable final class ExtensionSettings {
-  var plugins: [ExtensionPlugin] = []
   var preview: ExtensionPreview?
   var busy = false
   var error: String?
@@ -53,20 +54,23 @@ struct PluginResponse: Decodable {
   func send(_ request: PluginRequest, store: ViewerStore) async -> PluginResponse? {
     guard !busy, let controls = store.controls else { return nil }
     busy = true; error = nil; message = nil
-    defer { busy = false }
+    defer { busy = false; store.refreshCapture() }
     do {
       let result = try await controls.pluginCommand(request)
+      guard store.extensions === self else {
+        if let preview = result.preview {
+          _ = try? await controls.pluginCommand(PluginRequest(action: "discard", ticket: preview.ticket))
+        }
+        return nil
+      }
       if let error = result.error { throw HubError(serviceMessage: error, status: 0) }
-      if let plugins = result.plugins { self.plugins = plugins }
       if let preview = result.preview { self.preview = preview }
-      if let plugin = result.plugin {
-        plugins.removeAll { $0.id == plugin.id }; plugins.append(plugin)
+      if result.plugin != nil {
         if request.action == "install" { preview = nil; message = L10n.Settings.pluginInstalled }
         else { message = L10n.Settings.pluginSaved }
       }
-      if request.action == "uninstall" { plugins.removeAll { $0.id == request.id }; message = request.deleteRecords == true ? L10n.Settings.pluginDeleted : L10n.Settings.pluginUninstalled }
+      if request.action == "uninstall" { message = request.deleteRecords == true ? L10n.Settings.pluginDeleted : L10n.Settings.pluginUninstalled }
       if request.action == "discard" { preview = nil }
-      store.capture = controls.captureSnapshot()
       return result
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.pluginOperationFailed); return nil }
   }

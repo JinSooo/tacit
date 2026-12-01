@@ -489,8 +489,8 @@ final class HubClient: @unchecked Sendable {
 
 }
 
-/// 定时运行外部插件。插件是采集端的子进程，继承采集端的系统权限（实验 0-C）；
-/// runner 以 HTTP 模式把记录交给 hub，数据库只由 hub 打开。
+/// 定时运行内置和已安装的插件。第三方插件由 runner 在只读沙箱内启动。
+/// runner 通过本地 HTTP 或设备通道把记录交给 hub，数据库只由 hub 打开。
 /// 所有运行排在一个串行队列里：常规增量、单个"立即运行"和维护导入互不并发，同一插件不会同时跑两份。
 final class PluginScheduler {
   struct Outcome { let ok: Bool; let accepted: Int; let text: String; let at: Date }
@@ -507,12 +507,19 @@ final class PluginScheduler {
     let root = config.dataDir.appendingPathComponent("extensions")
     return ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
       .filter { $0.lastPathComponent.hasPrefix("ext-") }
-      .compactMap { url in guard let data = try? Data(contentsOf: url.appendingPathComponent("installed.json")) else { return nil }; return try? JSONDecoder().decode(ExtensionPlugin.self, from: data) }
+      .compactMap { url in
+        guard let data = try? Data(contentsOf: url.appendingPathComponent("installed.json")),
+              let plugin = try? JSONDecoder().decode(ExtensionPlugin.self, from: data),
+              plugin.id == url.lastPathComponent else { return nil }
+        return plugin
+      }
       .sorted { $0.id < $1.id }
   }
   func manage(_ request: PluginRequest) async throws -> PluginResponse {
     let config = self.config
-    guard config.allowsLocalHub else { throw HubError(message: L10n.Settings.localBackendRequired, status: 0) }
+    if request.action == "prepare", request.id == nil, request.source?.hasPrefix("/") != true {
+      throw HubError(message: L10n.Settings.pluginManifestNote, status: 0)
+    }
     let writeGate = self.writeGate
     let queue = ["install", "configure", "uninstall"].contains(request.action) ? jobs : DispatchQueue.global(qos: .utility)
     return try await withCheckedThrowingContinuation { continuation in
@@ -520,13 +527,16 @@ final class PluginScheduler {
         do {
           try writeGate?.begin()
           defer { writeGate?.end() }
-          guard config.allowsLocalHub else { throw HubError(message: L10n.Settings.localBackendRequired, status: 0) }
+          if request.needsLocalBackend && !config.allowsLocalHub {
+            throw HubError(message: L10n.Settings.pluginDeletionNeedsLocalBackend, status: 0)
+          }
           guard let repo = config.repo else { throw HubError(message: L10n.Settings.installFolderMissing, status: 0) }
           let p = Process(), output = Pipe(), input = Pipe()
           p.executableURL = URL(fileURLWithPath: config.bun)
           p.arguments = ["\(repo)/hub/src/cli.ts", "plugins"]
           var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; p.environment = env
-          var command = request; command.hub = config.hubURL.absoluteString
+          var command = request
+          command.hub = request.needsLocalBackend ? config.hubURL.absoluteString : nil
           let data = try JSONEncoder().encode(command)
           p.standardOutput = output; p.standardInput = input; p.standardError = FileHandle.nullDevice
           try p.run()

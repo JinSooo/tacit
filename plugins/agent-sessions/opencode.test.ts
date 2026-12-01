@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type State } from "./main.ts";
+import { sessionDirectories } from "./adapter-fixture.ts";
 
 const base = Date.parse("2026-11-27T02:00:00Z");
 const at = (minute: number) => base + minute * 60_000;
@@ -13,13 +14,13 @@ const cwd = "/synthetic/demo";
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-opencode-test-"));
   const file = path.join(root, "opencode.db");
-  const claudeDir = path.join(root, "claude");
+  const directories = { ...sessionDirectories(root), opencodeDir: root };
+  const { claudeDir } = directories;
   const run = async (state?: State, minute = 30) => {
     const records: RecordV1[] = [];
     const warnings: string[] = [];
     const next = await collect({
-      device: "test", now: at(minute), state, opencodeDir: root, claudeDir, codexDir: root,
-      antigravityDir: root, geminiDir: root, qwenDir: root,
+      device: "test", now: at(minute), state, ...directories,
       onRecord: record => { records.push(record); }, onWarning: warning => { warnings.push(warning); },
     });
     return { records, warnings, state: next };
@@ -36,7 +37,7 @@ function setup() {
     db.run("INSERT INTO session VALUES ('ses-main', NULL, ?, ?), ('ses-child', 'ses-main', ?, ?)", [cwd, at(20), cwd, at(20)]);
     return db;
   };
-  return { root, file, run, database, claudeDir };
+  return { root, file, run, database, claudeDir, directories };
 }
 
 function message(db: Database, id: string, minute: number, role: string, data = {}, session = "ses-main", updated = at(minute)) {
@@ -193,8 +194,8 @@ test("OpenCode 用 --since 重扫遇到历史未完成消息时，增量游标�
     message(db, "msg-crashed", 2, "assistant");
     const records: RecordV1[] = [];
     const rescanned = await collect({
-      device: "test", now: at(32), state: first.state, since: at(0), opencodeDir: s.root, claudeDir: s.claudeDir, codexDir: s.root,
-      antigravityDir: s.root, geminiDir: s.root, qwenDir: s.root, onRecord: record => { records.push(record); }, onWarning: () => {},
+      device: "test", now: at(32), state: first.state, since: at(0), ...s.directories,
+      onRecord: record => { records.push(record); }, onWarning: () => {},
     });
     expect(rescanned.databases?.[s.file]?.updated).toBe(at(20));
   } finally {
