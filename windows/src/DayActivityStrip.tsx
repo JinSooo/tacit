@@ -22,7 +22,8 @@ export function DayActivityStrip({ day, items, lang }: { day: string; items: Tim
   const from = ranges[0][0];
   const to = ranges.at(-1)![1];
   const percent = (ms: number) => 100 * ms / (to - from) + "%";
-  const time = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
+  const time = (ms: number) => lang === "zh" && ms === endOfDay
+    ? "24:00" : formatTime(new Date(ms).toISOString(), lang);
   const ticks: number[] = [];
   for (let at = startOfDay + Math.ceil((from - startOfDay) / hour) * hour; at < to; at += hour) {
     if (at > from) ticks.push(at);

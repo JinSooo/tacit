@@ -27,3 +27,13 @@ test("simple activity strip merges overlaps and leaves gaps, sparse spans and ev
     expect(parseFloat(bars[1].style.left)).toBeCloseTo(93.75);
   } finally { await view.unmount(); }
 });
+
+test("a late activity ends at 24:00 on the selected Chinese diary day", async () => {
+  const late = { ...item("late", "23:50:00", "23:50:00", 20 * 60), t_end: "2026-12-01T00:10:00" };
+  const view = await render(<DayActivityStrip day={day} lang="zh" items={[late]} />);
+  try {
+    const strip = view.container.querySelector(".day-activity-strip")!;
+    expect(strip.querySelector("b")?.title).toBe("23:50–24:00");
+    expect(strip.getAttribute("aria-label")).toContain("23:50–24:00");
+  } finally { await view.unmount(); }
+});
