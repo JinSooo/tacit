@@ -59,6 +59,7 @@ public extension L10n {
   static var devicePermissionsChanged: String { text(zh: "另一台设备修改了设备权限", en: "Another device changed device permissions") }
   static var modelKeyChanged: String { text(zh: "另一台设备修改了 AI 模型的密钥", en: "Another device changed an AI model key") }
   static var acknowledgeFailed: String { text(zh: "暂时无法确认，请重试。", en: "Couldn't acknowledge. Try again.") }
+  static var viewDevices: String { text(zh: "查看设备", en: "View devices") }
   static var gotIt: String { text(zh: "知道了", en: "Got it") }
   static var searchTimelineAndRecords: String { text(zh: "搜索时间线和记录", en: "Search timeline and records") }
   static var clearSearch: String { text(zh: "清除搜索", en: "Clear search") }
