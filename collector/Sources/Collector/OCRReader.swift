@@ -19,10 +19,12 @@ final class OCRReader {
 
   /// 同上，带每行在窗口里的位置（点，左上为原点）和窗口尺寸，给按版面拆分的读取用（微信）。
   /// windowRank 按窗口标题挑窗口：返回 nil 的不读，数字小的优先，同级再按位置或大小挑。
-  func recognizeLines(pid: pid_t, frame: CGRect?, windowRank: ((String) -> Int?)? = nil, completion: @escaping (_ lines: [OCRLine], _ window: CGSize, _ ms: Int, _ image: CGImage?) -> Void) {
+  @discardableResult
+  func recognizeLines(pid: pid_t, frame: CGRect?, windowRank: ((String) -> Int?)? = nil, completion: @escaping (_ lines: [OCRLine], _ window: CGSize, _ ms: Int, _ image: CGImage?) -> Void) -> Task<Void, Never> {
     let started = Date()
-    Task.detached(priority: .utility) {
+    return Task.detached(priority: .utility) {
       do {
+        try Task.checkCancellation()
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let candidates = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 80 }
         // 不知道窗口位置时取最大的那个（主窗口），不取图片查看器、小浮窗。
@@ -40,7 +42,9 @@ final class OCRReader {
         cfg.width = Int(win.frame.width * scale)
         cfg.height = Int(win.frame.height * scale)
         cfg.showsCursor = false
+        try Task.checkCancellation()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        try Task.checkCancellation()
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]

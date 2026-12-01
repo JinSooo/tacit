@@ -356,7 +356,7 @@ export interface StatusSnapshot {
   pausedUntil?: string | null;
   hub: { state: "starting" | "running" } | { state: "failed"; message: string };
   remote?: RemoteBackendSnapshot;
-  settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean; wechat: boolean };
+  settings: { agentSessions: boolean; browser: boolean; screen: boolean; ocr: boolean; audio: boolean; wechat: boolean; wechatAdded: boolean };
   agentSessions: SourceRun;
   browser: SourceRun;
   screen: ScreenRun;

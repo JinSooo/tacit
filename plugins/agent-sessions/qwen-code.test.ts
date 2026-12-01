@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type State } from "./main.ts";
+import { sessionDirectories } from "./adapter-fixture.ts";
 
 const base = Date.parse("2026-11-27T02:00:00Z");
 const date = (minute: number) => new Date(base + minute * 60_000).toISOString();
@@ -11,9 +12,8 @@ const date = (minute: number) => new Date(base + minute * 60_000).toISOString();
 test("Qwen Code 只读有逐条时间的真实对话，沿用旧 checkpoint 和增量偏移", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-qwen-test-"));
   try {
-    const qwenDir = path.join(root, "qwen");
-    const claudeDir = path.join(root, "claude");
-    const codexDir = path.join(root, "codex");
+    const directories = sessionDirectories(root);
+    const { qwenDir, claudeDir } = directories;
     const write = (file: string, events: unknown[], append = false) => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, events.map(event => JSON.stringify(event)).join("\n") + "\n", { flag: append ? "a" : "w" });
@@ -22,7 +22,7 @@ test("Qwen Code 只读有逐条时间的真实对话，沿用旧 checkpoint 和�
     const run = async (state?: State, minute = 29) => {
       const records: RecordV1[] = [];
       const next = await collect({
-        device: "test", now: base + minute * 60_000, state, qwenDir, claudeDir, codexDir, antigravityDir: root, geminiDir: root,
+        device: "test", now: base + minute * 60_000, state, ...directories,
         onRecord: record => { records.push(record); },
         onWarning: warning => { throw new Error(warning); },
       });

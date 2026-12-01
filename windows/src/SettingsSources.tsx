@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CaretLeft, CaretRight } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Plus } from "@phosphor-icons/react";
 import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
 import { api } from "./api";
 import { audioWords } from "./audioWords";
@@ -13,8 +13,9 @@ const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", scre
 export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
   const t = settingsWords(lang);
   const s = stringsFor(lang);
-  const [source, choose] = useState<Source>();
+  const [page, choose] = useState<Source | "add">();
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
+  const wechatAdded = snapshot?.settings.wechatAdded ?? false;
   const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio, wechat: s.wechat };
   const a = audioWords(lang);
   const notes = {
@@ -69,31 +70,52 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
       return <Switch label={titles[id]} checked={enabled ?? false} disabled={busy || !snapshot}
         change={() => void run(async () => update(await api.source(id, !enabled)))} />;
     }
-    if (!source) {
+    if (!page) {
       const groups: { title: string; ids: Source[] }[] = [
         { title: t.conversations, ids: ["agent-sessions", "wechat", "audio"] },
         { title: t.desktopEvents, ids: ["browser", "screen", "ocr"] },
       ];
-      return groups.map(({ title, ids }) => <Section title={title} key={title}>{ids.map(id => {
-        const current = status(id);
-        return <Row key={id} title={<button type="button" className="settings-source-link" aria-label={titles[id]} aria-description={current.summary} onClick={() => choose(id)}>
-          <span className="settings-source-label">{titles[id]}
-            {current.summary && <span className={current.error ? "row-sub attention" : "row-sub"}>{current.summary}</span>}
-          </span>
-          {current.time && <span className="row-sub">{current.time}</span>}
-          <CaretRight size={14} aria-hidden="true" />
-        </button>}>{toggle(id, current.enabled)}</Row>;
-      })}</Section>);
+      return <>
+        {groups.map(({ title, ids }) => <Section title={title} key={title}>{ids.filter(id => id !== "wechat" || wechatAdded).map(id => {
+          const current = status(id);
+          return <Row key={id} title={<button type="button" className="settings-source-link" aria-label={titles[id]} aria-description={current.summary} onClick={() => choose(id)}>
+            <span className="settings-source-label">{titles[id]}
+              {current.summary && <span className={current.error ? "row-sub attention" : "row-sub"}>{current.summary}</span>}
+            </span>
+            {current.time && <span className="row-sub">{current.time}</span>}
+            <CaretRight size={14} aria-hidden="true" />
+          </button>}>{toggle(id, current.enabled)}</Row>;
+        })}</Section>)}
+        {snapshot && !wechatAdded && <button type="button" className="text-button" disabled={busy} onClick={() => choose("add")}>
+          <Plus size={14} aria-hidden="true" /> {t.addSource}
+        </button>}
+      </>;
     }
 
+    const adding = page === "add";
+    const heading = <div className="settings-source-heading">
+      <button type="button" className="text-button neutral" disabled={adding && busy} onClick={() => choose(undefined)}>
+        <CaretLeft size={12} aria-hidden="true" /> {t.l("全部数据源", "All sources")}
+      </button>
+      <h2>{adding ? t.addSource : titles[page]}</h2>
+    </div>;
+    if (adding) return <>
+      {heading}
+      <Section>
+        <Row title={titles.wechat} detail={notes.wechat}>
+          <button type="button" className="text-button" disabled={busy || !snapshot || wechatAdded}
+            onClick={() => void run(async () => {
+              update(await api.source("wechat", true));
+              choose(undefined);
+            })}>{t.addAndEnableSource}</button>
+        </Row>
+      </Section>
+    </>;
+
+    const source = page;
     const selected = status(source);
     return <>
-      <div className="settings-source-heading">
-        <button type="button" className="text-button neutral" onClick={() => choose(undefined)}>
-          <CaretLeft size={12} aria-hidden="true" /> {t.l("全部数据源", "All sources")}
-        </button>
-        <h2>{titles[source]}</h2>
-      </div>
+      {heading}
       <Section>
         <Row title={titles[source]} detail={notes[source]}>{toggle(source, selected.enabled)}</Row>
       </Section>

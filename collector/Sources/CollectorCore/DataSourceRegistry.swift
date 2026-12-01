@@ -90,9 +90,20 @@ public final class DataSourceRegistry {
     for s in sources { s.apply(active: isEnabled(s.descriptor.id) && !paused) }
   }
 
+  public func requestPermission(_ id: String) {
+    guard isEnabled(id) else { return }
+    source(id)?.requestPermission()
+  }
+
+  public func runNow(_ id: String, paused: Bool) {
+    guard !paused, isEnabled(id) else { return }
+    source(id)?.runNow()
+  }
+
   public func statuses() -> [DataSourceStatus] {
-    sources.map { s in
+    sources.compactMap { s in
       let d = s.descriptor, on = isEnabled(d.id)
+      guard toggles.isAdded(d.id) else { return nil }
       // 停用的数据源不探测权限（浏览器的探测要打开文件）。
       let permission: SourcePermission = on ? s.permission : .notNeeded
       let detail = on ? s.detail : (text: L10n.text(zh: "已停用", en: "Disabled"), ok: true)

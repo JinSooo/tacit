@@ -72,6 +72,7 @@ pub struct SourceSettings {
     ocr: bool,
     audio: bool,
     wechat: bool,
+    wechat_added: bool,
 }
 
 impl From<&CollectorSettings> for SourceSettings {
@@ -83,6 +84,7 @@ impl From<&CollectorSettings> for SourceSettings {
             ocr: settings.ocr,
             audio: settings.audio,
             wechat: settings.wechat,
+            wechat_added: settings.wechat_added,
         }
     }
 }
@@ -168,6 +170,17 @@ impl From<ScreenUploadStatus> for ScreenRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_status_distinguishes_added_from_enabled() {
+        let settings = CollectorSettings {
+            wechat_added: true,
+            ..Default::default()
+        };
+        let status = serde_json::to_value(SourceSettings::from(&settings)).unwrap();
+        assert_eq!(status["wechat"], false);
+        assert_eq!(status["wechatAdded"], true);
+    }
 
     #[test]
     fn status_uses_camel_case_for_run_times_and_pending_counts() {

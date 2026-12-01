@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "ext-chat-export",
+  "name": "Paper Kite Chat export",
+  "version": "1.0.0",
+  "description": "Imports messages from one local Paper Kite Chat JSON Lines export.",
+  "entry": "main.mjs",
+  "permissions": ["Read the single chat export selected in settings"],
+  "access": {"readFiles": ["path"]},
+  "config": [
+    {"key": "path", "label": "Full path to the chat export", "type": "string", "required": true}
+  ]
+}

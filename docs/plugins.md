@@ -2,17 +2,25 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-This specification describes third-party Sources. The app currently hides the install option. Existing plugins can still be updated or uninstalled from their source details.
+On Mac, you can install custom file- or directory-reading source plugins from a local folder. On Windows, optional sources include the built-in WeChat reader.
 
-To install a plugin, open **Settings › Sources › Install source** on Mac. Choose a local directory or enter an HTTPS or SSH Git repository URL. Put the manifest at the repository root. SSH uses the Mac's existing keys and `known_hosts` without an interactive password prompt. Use HTTPS URLs without usernames or tokens.
+## Install, run, update, and uninstall on Mac
 
-Tacit reads the manifest and takes a snapshot, then previews the permissions and configuration before running any code. Installed plugins start disabled. Confirm the configuration in the source details before enabling the plugin. Pausing all capture or disabling the source stops a running plugin. To update, Tacit reads from the original location and shows the full permissions and configuration again. Once confirmed, Tacit disables the plugin and replaces its code, keeping its cursor and compatible settings. Enable it again when you're ready. App upgrades keep installed plugins.
+1. Open **Settings › Sources › Add Source › Install Plugin from a Folder…** (the install sheet also includes a **Plugin developer guide** link that opens this page).
+2. Choose a local folder containing `plugin.json`. Tacit reads the manifest and takes a code snapshot without running the plugin.
+3. Review the plugin's declared permissions and configuration. For file or directory fields declared under `access`, use the native file or folder picker to choose the input path.
+4. Confirm permissions and install. Installed plugins start **disabled**.
+5. Open the plugin's source details, verify its settings, turn it on, and click **Run** to test immediately (or let Tacit run it on its normal schedule).
 
-When uninstalling from the source details, choose whether to keep or delete the records. To delete them, Tacit disables the plugin, waits for it to exit, and deletes its records in batches through the Background service. Related corrections and summaries follow the usual deletion and regeneration process. An interruption leaves the plugin installed so you can retry. Records already deleted stay deleted. Uninstalling also removes the plugin configuration and cursor. Tombstones prevent a reinstall from importing records you've deleted.
+- Pausing all capture or disabling the source stops a running plugin.
+- **Updates**: Click **Check for updates…** in the plugin's source details. Tacit reads from the plugin's original location and shows the full permissions and configuration again. Existing Git-sourced plugins can still update from their original Git location (showing the pinned commit revision); new installs from the UI accept local folders only. Confirming an update disables the plugin and replaces its code while keeping its cursor and compatible settings—enable it again when ready. App upgrades keep installed plugins.
+- **Remote vs. local Background service**: You can install, configure, update, run, and uninstall local plugins on Mac even when connected to a remote Background service.
+  - With a **remote** Background service, uninstalling removes the local plugin, its configuration, and its cursor, while keeping records already saved on the remote service.
+  - With a **local (same-machine)** Background service, uninstalling lets you choose whether to keep saved records or permanently delete them. Deleting disables the plugin, waits for it to exit, and deletes its records in batches through the Background service; affected summaries regenerate from the remaining records. An interruption leaves the plugin installed so you can retry, and tombstones prevent a reinstall from importing deleted records again.
 
 ## Minimal manifest
 
-The directory contains `plugin.json` and an entry file. See the runnable [text file plugin](../examples/text-file-plugin). Install and enable the example manually.
+A plugin folder contains `plugin.json` and an entry file. See the runnable [text file plugin](../examples/text-file-plugin/plugin.json) and the self-contained [chat export plugin example](../examples/chat-export-plugin/README.md). Neither is installed or enabled by default.
 
 ```json
 {
@@ -32,23 +40,39 @@ The directory contains `plugin.json` and an entry file. See the runnable [text f
 
 - Begin `id` with `ext-` and use lowercase letters, digits, and hyphens. To form the record's `source`, prefix the ID with `plugin.` and replace hyphens with underscores, as in `plugin.ext_text_file`. Provide a stable `source_ref`. Tacit rejects output claiming a different source.
 - `entry` points to a `.ts`, `.js`, or `.mjs` file inside the directory. Absolute paths, `..`, and symlinks are disallowed. The directory may contain up to 25 MB and 2,000 files. The snapshot excludes `.git`.
-- `permissions` describes the plugin's purpose. `access.readFiles` and `access.readDirectories` grant access through named text fields in `config`. Users confirm the full paths. Directory access includes subdirectories. Tacit validates access at installation, configuration, and runtime, shows the proposed paths, and saves the resolved paths so later symlink changes cannot widen access. Users grant system privacy permissions separately.
+- `permissions` describes the plugin's purpose. `access.readFiles` and `access.readDirectories` grant read access through named string fields in `config`, which Mac Settings renders with native file/folder pickers. Directory access includes subdirectories. Tacit validates access at installation, configuration, and runtime, shows the proposed paths, and saves the resolved paths so later symlink changes cannot widen access. Users grant system privacy permissions separately.
 - Without `access`, legacy plugins can read only their own code and cursor. To read files, update the manifest and confirm installation again. Free-text permission descriptions grant no access. Tacit disallows network access, writes, and subprocesses and refuses to run without those restrictions.
-- `config` supports `string`, `number`, and `boolean`, with optional `description`, `required`, and `default` fields. Tacit builds the form from the manifest. The form rejects values that look like secrets. Keep passwords and tokens out of manifests, default values, and Git URLs.
+- `config` supports `string`, `number`, and `boolean`, with optional `description`, `required`, and `default` fields. Tacit builds the form from the manifest. The form rejects values that look like secrets. Keep passwords and tokens out of manifests and default values.
 - The entry receives configuration JSON through `RA_PLUGIN_CONFIG` and takes `--device`, `--state`, and `--since` as described in [section 2 of the API contracts](contracts.md#2-插件协议) (Chinese). It emits newline-delimited JSON to stdout. Tacit uses stderr for logging and excludes it from saved records.
-- Bun runs the entry without installing dependencies or loading `.env`. Use Bun or Node built-ins and bundle any additional code with the plugin. The same read-only capture protocol applies. Plugin code cannot access the network or call models.
+- Bun runs the entry without installing dependencies or loading `.env`. Plugins are self-contained and do not depend on the Tacit repository—use Bun or Node built-ins and bundle any additional code with the plugin. Plugin code cannot access the network or call models.
 - On Mac, Seatbelt denies access by default. It allows the system files required to start Bun, the plugin code, its read-only cursor, and the approved paths. It blocks network access, writes (apart from the stdout pipe and `/dev/null`), launching other programs, and Keychain access. Directory grants never cover Tacit's data or common credential directories. Install plugins only from sources you trust. Built-in Sources use their existing system permissions.
 - This uses `/usr/bin/sandbox-exec`, which Apple has deprecated. A future implementation should use App Sandbox and XPC. If the tool is absent, isolation fails, or the platform is unsupported, Tacit blocks the plugin and shows why.
 - The runner validates source names, stable keys, exclusion rules, record schemas, and secrets. It filters records from password managers and private windows. Invalid records, forged sources, or failed writes prevent the cursor from advancing.
 - The runner commits `plugins/<id>/state.json` atomically in the data directory after successful ingest. Plugins can read this state. Code and settings live in `extensions/<id>/`. Use Settings to manage these files.
 
-The Mac app uses the same local CLI you can use for previews or debugging.
+## Write a chat source with your AI
+
+Give your AI this guide and a few fictional messages in your export format. You can copy this request.
+
+> Write a standalone Tacit plugin that reads the chat export I select. Keep the conversation, speaker, time and original text for each message. Pick up new messages when I append to the file. Reimporting it should keep one copy of each message. Give me the plugin folder and a fictional sample I can try in Tacit.
+
+Each message is an event. Use your own plugin source and a stable `source_ref`, such as the conversation ID and message ID together. Use the device ID from `--device`, the message's timestamp with its timezone for `t_start`, and its original text for `body`. Set `context.chat` to the conversation name, `context.extra.sender` to the speaker, and `context.extra.from_me` to the number `1` for your own messages or `0` for incoming ones. If you provide `context.app`, use the source application's own identifier. See the [record schema](../schema/record.schema.json) and [standalone example](../examples/chat-export-plugin/README.md).
+
+Read the saved position from `--state` if the file exists. The initial run covers the past seven days by default. When `--since` is supplied, replay from that time using the same message keys. Emit a final checkpoint so the host can save it after successful ingestion. Keep message text out of the checkpoint.
+
+Try the [sample generator](../examples/chat-export-plugin/sample.mjs) and install the plugin in Tacit. Select today's fictional export and click **Run** twice. Append a message and run it again. Only the new message should be added. Search for a phrase from the export, then expand its conversation on today's Timeline. Both speakers' original messages should open from that activity.
+
+## Local CLI (optional, for debugging)
+
+The Mac app uses the same local CLI you can use for previews or debugging:
 
 ```sh
 printf '%s\n' '{"action":"prepare","source":"/absolute/path/to/plugin"}' | bun hub/src/cli.ts plugins
 # Returns preview.ticket, manifest, and values. Confirm access before install, or use discard.
 # This runs an installed plugin. Mac Settings normally manages start, stop, and scheduling.
 bun hub/src/cli.ts plugin-run ext-text-file --hub http://127.0.0.1:47823
+# Replay an installed chat source from the given timestamp through the same sandbox.
+bun hub/src/cli.ts plugin-run ext-chat-export --hub http://127.0.0.1:47823 --since 2026-01-01T00:00:00Z
 ```
 
 `plugins` reads JSON from stdin. It accepts `list`, `prepare {source,id?}` (supply `id` for an update), `install {ticket,values}`, `configure {id,values}`, `discard {ticket}`, and `uninstall {id,deleteRecords,hub?}`. Management commands leave system capture sources and the database alone. Settings handles confirmation and runs operations in sequence. Wait for any operation in Settings to finish before using the CLI to change the same plugin.
