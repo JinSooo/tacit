@@ -15,7 +15,7 @@ if (process.env.RA_WINDOWS_READER_TEST === "1") {
 }
 
 async function registerNavigationTests() {
-  const { byText, click, installDom, removeDom, render, settle } = await import("./testing");
+  const { byText, click, deferred, installDom, removeDom, render, settle } = await import("./testing");
   const { default: App } = await import("./App");
   const { api } = await import("./api");
   await import("./mock");
@@ -47,6 +47,8 @@ async function registerNavigationTests() {
       await click(byText(view.container, "button", "Maintenance"));
       await click(byText(view.container, "button", "Clear cache"));
       expect(cleared).toBe(true);
+      expect(projects.mock.calls.length).toBe(1);
+      await click(view.container.querySelector(".settings-back"));
       expect(projects.mock.calls.length).toBeGreaterThan(1);
       expect(view.container.querySelector(".project-nav")).toBeNull();
     } finally {
@@ -67,6 +69,87 @@ async function registerNavigationTests() {
   function currentPage(container: HTMLElement) {
     return container.querySelector(".reader-layer:not([inert])") ?? container.querySelector("main")!;
   }
+
+  test("settings replace sidebar navigation and stop timeline polling until a fresh read", async () => {
+    const day = api.day;
+    const next = deferred<Awaited<ReturnType<typeof day>>>();
+    let returning = false;
+    const readDay = spyOn(api, "day").mockImplementation(date => returning ? next.promise : day(date));
+    const { container, unmount } = await mount();
+    try {
+      const origin = currentPage(container);
+      const activity = byText(origin, ".activity-button", "Settled the seed exchange");
+      await click(activity);
+      await click(byText(origin, ".background-records button", "more screen and browser"));
+      origin.scrollTop = 75;
+      await click(container.querySelector(".settings-entry"));
+      expect(container.querySelectorAll("aside nav")).toHaveLength(1);
+      expect(container.querySelector("aside .settings-groups")).not.toBeNull();
+      expect(origin.hasAttribute("inert")).toBe(true);
+      const callsBefore = readDay.mock.calls.length;
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(readDay.mock.calls).toHaveLength(callsBefore);
+
+      returning = true;
+      await click(container.querySelector(".settings-back"));
+      expect(currentPage(container)).toBe(origin);
+      expect(origin.querySelector(".activity-button")).toBeNull();
+      expect(origin.scrollTop).toBe(75);
+      next.resolve(await day(readDay.mock.calls.at(-1)![0]));
+      await settle();
+      expect(byText(origin, ".activity-button", "Settled the seed exchange")?.getAttribute("aria-expanded")).toBe("true");
+      const background = origin.querySelector(".background-records button");
+      expect(background?.getAttribute("aria-expanded")).toBe("true");
+      await click(background);
+      expect(background?.getAttribute("aria-expanded")).toBe("false");
+    } finally { readDay.mockRestore(); await unmount(); }
+  });
+
+  test("settings round trip keeps a detailed record selection and restores the collapsed toolbar", async () => {
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".density button", "Detailed"));
+      await click(container.querySelector(".history-segment-row"));
+      await click(container.querySelector(".history-member-row"));
+      const title = currentPage(container).querySelector(".history-inspector h2")?.textContent;
+      expect(title).toBeTruthy();
+      await click(container.querySelector(".window-toolbar button"));
+      await click(container.querySelector(".window-toolbar .settings-entry"));
+      expect(container.querySelector(".settings-picker")).not.toBeNull();
+      expect(container.querySelector("aside nav")).toBeNull();
+      await click(container.querySelector(".window-toolbar .settings-back"));
+      expect(container.querySelector(".sidebar-collapsed")).not.toBeNull();
+      const origin = currentPage(container);
+      expect(origin.querySelector(".timeline.is-detailed")).not.toBeNull();
+      expect(origin.querySelector(".history-inspector h2")?.textContent).toBe(title);
+      expect(origin.querySelector(".history-member-row[aria-current=true]")).not.toBeNull();
+    } finally { await unmount(); }
+  });
+
+  test("settings re-read search results and retire a deleted result without losing the search or expansion", async () => {
+    const searchRecords = api.searchRecords;
+    let removed = false;
+    const reads = spyOn(api, "searchRecords").mockImplementation(async (query, cursor) => {
+      const page = await searchRecords(query, cursor);
+      return removed ? { ...page, records: [] } : page;
+    });
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".navigation button", "Search"));
+      const origin = currentPage(container);
+      const input = origin.querySelector<HTMLInputElement>("input[type=search]")!;
+      await enterText(input, "seed exchange");
+      await settle(260);
+      await click(byText(origin, ".activity-button", "Settled the seed exchange"));
+      expect(origin.querySelector(".search-record")).not.toBeNull();
+      await click(container.querySelector(".settings-entry"));
+      removed = true;
+      await click(container.querySelector(".settings-back"));
+      expect(input.value).toBe("seed exchange");
+      expect(byText(origin, ".activity-button", "Settled the seed exchange")?.getAttribute("aria-expanded")).toBe("true");
+      expect(origin.querySelector(".search-record")).toBeNull();
+    } finally { reads.mockRestore(); await unmount(); }
+  });
 
   test("timeline record details have their own back step and preserve the expanded activity and reading position", async () => {
     const { container, unmount } = await mount();
@@ -214,7 +297,7 @@ async function registerNavigationTests() {
   });
 
 
-  test("returning from a project activity's task history keeps the loaded earlier days", async () => {
+  test("returning from task history and settings keeps the loaded earlier project days", async () => {
     const timeline = api.timeline;
     const paged = spyOn(api, "timeline").mockImplementation(async (filter, cursor) => {
       const page = await timeline(filter, cursor);
@@ -239,6 +322,13 @@ async function registerNavigationTests() {
       expect(dates()).toHaveLength(2);
       expect(project.scrollTop).toBe(190);
       expect(activity?.getAttribute("aria-expanded")).toBe("true");
+      const callsBefore = paged.mock.calls.length;
+      await click(container.querySelector(".settings-entry"));
+      await click(container.querySelector(".settings-back"));
+      expect(paged.mock.calls.slice(callsBefore).filter(([filter]) => "project_id" in filter)).toHaveLength(2);
+      expect(dates()).toHaveLength(2);
+      expect(project.scrollTop).toBe(190);
+      expect(byText(dates()[1], ".activity-button", "Settled the seed exchange")?.getAttribute("aria-expanded")).toBe("true");
     } finally {
       await unmount();
       paged.mockRestore();

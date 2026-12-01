@@ -8,13 +8,15 @@ import { isConversation } from "./ConversationDetail";
 import { formatTime, type Lang } from "./i18n";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
 import { DelayedMessage } from "./DelayedMessage";
+import { useDisclosure } from "./ReaderState";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-async function fetchRecords(key: string) {
+async function fetchRecords(key: string, signal: AbortSignal) {
   const ids = key ? key.split(",") : [];
   const result: HistoryRecord[] = [];
   for (let start = 0; start < ids.length; start += 8) {
+    signal.throwIfAborted();
     const batch = await Promise.all(ids.slice(start, start + 8).map(api.record));
     result.push(...batch.filter((record): record is HistoryRecord => record !== null));
   }
@@ -82,8 +84,8 @@ export function RecordText({ record, lang, actions, folded = false, foldedLabel,
 }) {
   const t = words(lang);
   const body = useRef<HTMLParagraphElement>(null);
-  const [rawOpen, setRawOpen] = useState(!folded);
-  const [showAll, setShowAll] = useState(false);
+  const [rawOpen, setRawOpen] = useDisclosure(`raw:${record.id}:${folded}`, !folded);
+  const [showAll, setShowAll] = useDisclosure<boolean>(`raw-more:${record.id}:${folded}`, false);
   const [overflow, setOverflow] = useState(false);
   useEffect(() => {
     if (!body.current || showAll) return;
@@ -126,7 +128,7 @@ export function RecordRow({ record, lang, open, sameTitle = false, aligned = fal
       {aligned ? <>
         <span className="nested-record-time mono-numbers">{time}</span>
         <span className="nested-record-dot" aria-hidden />
-        <span className="nested-record-title">{title}</span>
+        <span className="nested-record-title"><SourceIcon app={app} lang={lang} size={14} />{title}</span>
         {duration >= 60_000 && <span className="nested-record-duration mono-numbers">{durationText(duration, lang)}</span>}
       </> : <>
         <SourceIcon size={20} app={app} lang={lang} />
@@ -136,11 +138,11 @@ export function RecordRow({ record, lang, open, sameTitle = false, aligned = fal
   </div>;
 }
 
-export function OriginalRecords({ records, lang, title, aligned = false, memberCount = records.length, open }: {
-  records: HistoryRecord[]; lang: Lang; title?: string; aligned?: boolean; memberCount?: number; open: (id: string) => void;
+export function OriginalRecords({ records, lang, title, aligned = false, memberCount = records.length, disclosureKey, open }: {
+  records: HistoryRecord[]; lang: Lang; title?: string; aligned?: boolean; memberCount?: number; disclosureKey?: string; open: (id: string) => void;
 }) {
   const t = words(lang);
-  const [showBackground, setShowBackground] = useState(false);
+  const [showBackground, setShowBackground] = useDisclosure<boolean>("background:" + (disclosureKey ?? ""), false);
   const content = records.filter(record => !isSkeleton(record.source));
   const background = content.length ? records.filter(record => isSkeleton(record.source)) : [];
   const row = (record: HistoryRecord) => <RecordRow key={record.id} record={record} lang={lang} aligned={aligned} open={open}
@@ -163,7 +165,7 @@ export function ActivityRecords({ day, item, draft, lang, changed, openRecord, t
   const t = words(lang);
   const memberIds = [...new Set(item.record_ids ?? [])];
   const memberKey = memberIds.join(",");
-  const load = useCallback(() => fetchRecords(memberKey), [memberKey]);
+  const load = useCallback((signal: AbortSignal) => fetchRecords(memberKey, signal), [memberKey]);
   const records = useResource(memberKey, load, 30_000);
   const visible = records.data?.filter(record => !draft || record.sensitivity !== "private")
     .sort((a, b) => aligned
@@ -194,7 +196,7 @@ export function ActivityRecords({ day, item, draft, lang, changed, openRecord, t
     {records.data === undefined && !records.error && <DelayedMessage text={t.readingRecords} />}
     {Boolean(records.error) && <p className="attention" role="alert">{t.couldNotFinish}</p>}
     {visible?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
-    {visible && <OriginalRecords records={visible} lang={lang} title={item.title} aligned={aligned} memberCount={memberIds.length}
+    {visible && <OriginalRecords records={visible} disclosureKey={day + "/" + item.id} lang={lang} title={item.title} aligned={aligned} memberCount={memberIds.length}
       open={id => openRecord(id, changed)} />}
     {(taskHistory || !draft && memberKey) && <div className="activity-actions">
       {taskHistory && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
@@ -226,15 +228,15 @@ export function RecentRecords({ ids, lang, openRecord, changed }: {
   ids: string; lang: Lang; openRecord: OpenRecord; changed: () => void;
 }) {
   const [revision, setRevision] = useState(0);
-  const load = useCallback(async () => {
-    const records = await fetchRecords(ids);
+  const load = useCallback(async (signal: AbortSignal) => {
+    const records = await fetchRecords(ids, signal);
     return records.sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
   }, [ids]);
   const { data, error } = useResource(ids + ":" + revision, load);
   const t = words(lang);
   if (error) return <p className="attention" role="alert">{t.couldNotFinish}</p>;
   if (!data) return <DelayedMessage text={t.readingRecords} />;
-  return <OriginalRecords records={data} lang={lang} open={id => openRecord(id, () => {
+  return <OriginalRecords records={data} disclosureKey="recent" lang={lang} open={id => openRecord(id, () => {
     setRevision(value => value + 1);
     changed();
   })} />;

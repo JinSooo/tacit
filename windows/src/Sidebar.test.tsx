@@ -22,13 +22,14 @@ test("the settings toolbar leaves space above and below its full-size sidebar bu
   const styles = document.createElement("style");
   styles.textContent = await Bun.file(new URL("./styles.css", import.meta.url)).text();
   document.head.append(styles);
-  const ui = await render(<div className="shell"><Sidebar route={{ page: "settings" }} projects={[]}
+  const ui = await render(<div className="shell"><Sidebar route={{ page: "timeline" }} projects={[]} settings={{ panel: "sources", select() {}, back() {} }}
     lang="zh" collapsed={false} go={() => {}} toggle={() => {}} remove={() => {}} pause={() => {}} /></div>);
   try {
     const toolbar = ui.container.querySelector(".window-toolbar")!;
     const button = getComputedStyle(toolbar.querySelector("button")!);
     const toolbarHeight = parseFloat(getComputedStyle(toolbar.parentElement!).gridTemplateRows);
-    expect(toolbar.querySelector("h1")?.textContent).toBe("设置");
+    expect(ui.container.querySelector("aside .settings-groups [aria-current]")?.textContent).toBe("数据源");
+    expect(ui.container.querySelectorAll("nav")).toHaveLength(1);
     expect(parseFloat(button.blockSize)).toBeGreaterThanOrEqual(32);
     expect(toolbarHeight - parseFloat(button.blockSize)).toBeGreaterThanOrEqual(12);
   } finally {

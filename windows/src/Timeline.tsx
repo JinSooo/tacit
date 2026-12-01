@@ -8,6 +8,7 @@ import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
 import { DetailedDay } from "./DetailedDay";
 import { DelayedMessage } from "./DelayedMessage";
+import { DayActivityStrip } from "./DayActivityStrip";
 import { DayNavigation } from "./DayNavigation";
 import { useCatchUp } from "./useCatchUp";
 import { useResource } from "./useResource";
@@ -76,8 +77,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />;
   const header = <div className="timeline-header">
     {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
+    {!detailed && <DayActivityStrip day={day} items={rows.map(row => row.item)} lang={lang} />}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
-      openSettings={() => go({ page: "settings" })} onProjectChange={onProjectChange} />
+      openSettings={panel => go({ page: "settings", panel })} onProjectChange={onProjectChange} />
     {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&

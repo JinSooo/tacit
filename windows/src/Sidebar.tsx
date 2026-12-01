@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CaretRightIcon, ClockCounterClockwiseIcon, DotsThreeIcon, FolderIcon, FolderDashedIcon, GearSixIcon, MagnifyingGlassIcon, PauseCircleIcon, PlayCircleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, CaretRightIcon, ClockCounterClockwiseIcon, DotsThreeIcon, FolderIcon, FolderDashedIcon, GearSixIcon, MagnifyingGlassIcon, PauseCircleIcon, PlayCircleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import type { Project, StatusSnapshot } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { RecordingPauseAction } from "./settingsTypes";
+import { SettingsNavigation, SettingsPicker, type Panel } from "./SettingsLayout";
 import { settingsWords, words } from "./words";
 
 export type Route =
-  | { page: "timeline" | "search" | "settings" }
+  | { page: "timeline" | "search" }
+  | { page: "settings"; panel?: Panel }
   | { page: "project"; id: string }
   | { page: "task"; id: string };
 
@@ -22,13 +24,14 @@ export function usePreference(key: string, fallback: boolean) {
   return [value, set] as const;
 }
 
-export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle, pause, remove, backButton }: {
+export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle, pause, remove, backButton, settings: settingsNav }: {
   route: Route; go: (route: Route) => void; projects: Project[]; lang: Lang; snapshot?: StatusSnapshot;
+  settings?: { panel: Panel; select: (panel: Panel) => void; back: () => void };
   backButton?: ReactNode; collapsed: boolean; toggle: () => void; pause: (action: RecordingPauseAction) => void; remove: (project: Project) => void;
 }) {
   const t = words(lang);
   const settings = settingsWords(lang);
-  const activeProject = !backButton && route.page === "project" ? projects.find(project => project.id === route.id) : undefined;
+  const activeProject = !settingsNav && !backButton && route.page === "project" ? projects.find(project => project.id === route.id) : undefined;
   const pauseMenu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = usePreference("tacit.projects", true);
   const [earlierExpanded, setEarlierOpen] = useState(false);
@@ -88,7 +91,15 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
         <SidebarSimpleIcon size={18} aria-hidden />
       </button>
       {backButton}
-      {!backButton && route.page === "settings" && <h1>{t.settings}</h1>}
+      {settingsNav && collapsed && <>
+        {!backButton && <button type="button" className="icon-button settings-back" aria-label={t.back} title={t.back} onClick={settingsNav.back}>
+          <ArrowLeftIcon size={16} aria-hidden />
+        </button>}
+        <SettingsPicker lang={lang} {...settingsNav} />
+      </>}
+      {collapsed && !settingsNav && <button className="icon-button settings-entry" title={t.settings} aria-label={t.settings} onClick={() => go({ page: "settings" })}>
+        <GearSixIcon size={18} aria-hidden />
+      </button>}
       {activeProject && <details className="project-menu" key={activeProject.id}>
         <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
         <div className="context-menu"><button className="nav-row attention" onClick={event => {
@@ -99,7 +110,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
     </header>
     <aside className={collapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
     {!collapsed && <>
-      <nav className="navigation" aria-label={t.navigation}>
+      {settingsNav ? <SettingsNavigation lang={lang} {...settingsNav} /> : <nav className="navigation" aria-label={t.navigation}>
         <button className="nav-row" aria-current={route.page === "timeline" ? "page" : undefined} onClick={() => go({ page: "timeline" })}>
           <ClockCounterClockwiseIcon size={16} aria-hidden />{t.timeline}
         </button>
@@ -120,7 +131,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
             </>}
           </>}
         </div>}
-      </nav>
+      </nav>}
       <div className="sidebar-footer">
         {snapshot && <div className="capture-status">
           <i aria-hidden className={!snapshot.paused && !allOff ? "recording-dot active" : "recording-dot"} />
@@ -143,13 +154,13 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
                 <button className="nav-row" onClick={() => choosePause("tomorrow")}>{settings.pauseTomorrow}</button>
               </div>
             </>)}
-          <button className="icon-button" title={t.settings} aria-label={t.settings} aria-current={route.page === "settings" ? "page" : undefined} onClick={() => go({ page: "settings" })}>
-            <GearSixIcon size={18} />
-          </button>
+          {!settingsNav && <button className="icon-button settings-entry" title={t.settings} aria-label={t.settings} onClick={() => go({ page: "settings" })}>
+            <GearSixIcon size={18} aria-hidden />
+          </button>}
         </div>
       </div>
     </>}
-    {menu && !collapsed && <div className="context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+    {menu && !collapsed && !settingsNav && <div className="context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
       <button ref={menuRef} className="nav-row attention" onClick={() => { setMenu(undefined); remove(menu.project); }}>{t.removeProject}</button>
     </div>}
   </aside>

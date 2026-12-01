@@ -13,18 +13,19 @@ import { SettingsRelay } from "./SettingsRelay";
 import { SettingsDevices } from "./SettingsDevices";
 import type { LanguagePreference, LocalSettings, OpenAuditTarget } from "./settingsTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { SettingsLayout, type Panel } from "./SettingsLayout";
+import { settingsPanelTitle, type Panel } from "./SettingsLayout";
 import { SettingsPrivacy } from "./SettingsPrivacy";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
 
-export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, initialPanel, openAuditTarget, onViewerCacheCleared }: {
+export function SettingsPage({ snapshot, lang, local, preference, setPreference, update, panel, select, openAuditTarget, onViewerCacheCleared }: {
   snapshot?: StatusSnapshot; lang: Lang; local?: LocalSettings; preference: LanguagePreference;
   setPreference: (language: LanguagePreference) => Promise<void>; update: (snapshot: StatusSnapshot) => void;
-  initialPanel?: Panel; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
+  panel: Panel; select: (panel: Panel) => void; openAuditTarget: OpenAuditTarget; onViewerCacheCleared: () => void;
 }) {
   const ready = snapshot?.hub.state === "running";
-  return <SettingsLayout lang={lang} initialPanel={initialPanel}>{(panel, select) => <>
+  return <section className="reading-column settings-page" aria-label={settingsPanelTitle(panel, lang)}>
+    {panel !== "sources" && <h1 className="settings-page-heading">{settingsPanelTitle(panel, lang)}</h1>}
     {panel === "general" && <SettingsGeneral lang={lang} local={local} preference={preference} setPreference={setPreference} />}
     {panel === "sources" && <Sources lang={lang} snapshot={snapshot} update={update} />}
     {panel === "models" && <SettingsModels lang={lang} ready={ready} />}
@@ -33,7 +34,7 @@ export function SettingsPage({ snapshot, lang, local, preference, setPreference,
       setPause={async action => update(await api.setRecordingPause(action))} />}
     {panel === "maintenance" && <SettingsMaintenance lang={lang} snapshot={snapshot} update={update} openAuditTarget={openAuditTarget} onViewerCacheCleared={onViewerCacheCleared} />}
     {panel === "background" && <Background lang={lang} local={local} snapshot={snapshot} update={update} openModels={() => select("models")} />}
-  </>}</SettingsLayout>;
+  </section>;
 }
 
 function Agents({ lang, ready, snapshot }: { lang: Lang; ready: boolean; snapshot?: StatusSnapshot }) {

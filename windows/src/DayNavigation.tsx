@@ -20,8 +20,8 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
   const trigger = useRef<HTMLButtonElement>(null);
   const date = localDay(day);
   const locale = lang === "zh" ? "zh-CN" : "en";
-  const dateText = lang === "zh" ? formatReadingDate(date, lang)
-    : new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "long" }).format(date);
+  const dateText = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
+  const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: "full" }).format(date);
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" }).format(date);
 
   useEffect(() => {
@@ -50,12 +50,22 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
     setDay(key);
   }
 
+  const olderYear = date.getFullYear() !== localDay(today).getFullYear();
+  const readingDate = lang === "zh" || olderYear ? formatReadingDate(date, lang) : dateText;
+  const dateStamp = !detailed && lang === "zh" ? <>
+    {olderYear && <span className="date-year">{date.getFullYear()}<span className="date-unit"> 年 </span></span>}
+    {date.getMonth() + 1}<span className="date-unit"> 月 </span>{date.getDate()}<span className="date-unit"> 日</span>
+  </> : readingDate;
+
   return <div className="day-line">
     <div className="date-area" ref={dateArea}>
       <h1>
-        <button ref={trigger} className="date-button" title={t.calendar} aria-expanded={calendarOpen}
+        <button ref={trigger} className="date-button" title={t.calendar} aria-label={t.calendar + ", " + fullDate} aria-expanded={calendarOpen}
           aria-haspopup="dialog" onClick={() => setCalendarOpen(!calendarOpen)}>
-          <span className="date-roll"><span key={day} className={dateDirection > 0 ? "date-number forward" : "date-number backward"}>{dateText}</span></span>{lang === "zh" && <span className="weekday">{weekday}</span>}
+          <span className="date-roll">
+            <span key={day} className={dateDirection > 0 ? "date-number forward" : "date-number backward"}>{dateStamp}</span>
+          </span>
+          <span className="weekday">{weekday}</span>
           <CaretDownIcon size={12} className="date-caret" aria-hidden />
         </button>
       </h1>

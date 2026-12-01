@@ -5,7 +5,8 @@ import { formatTime, type Lang } from "./i18n";
 import { isSkeleton } from "./SourceIcons";
 import { words } from "./words";
 
-export type TimeRange = [number, number];
+import type { TimeRange } from "./timeRanges";
+export type { TimeRange } from "./timeRanges";
 const colors = {
   screen: ["#65599b", "#a79acc"], browser: ["#3b718d", "#83afc9"], agent: ["#965c45", "#cf947a"],
   terminal: ["#836a31", "#c6ab6a"], voice: ["#8e5574", "#c791b0"], other: [],

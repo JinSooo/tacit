@@ -41,7 +41,7 @@ export function StoryUpdates({ id, lang, version = 0, changed, openRecord, shown
   return <div className="story-updates">
     {data.map(day => <section className="grouped-activities" key={day.date}>
       <DayHeading day={day.date} lang={lang} showWeekday={lang === "zh"} />
-      <DayActivities day={day.date} items={day.items} lang={lang} openRecord={openRecord} changed={() => {
+      <DayActivities scope={"story:" + id} day={day.date} items={day.items} lang={lang} openRecord={openRecord} changed={() => {
         setRevision(n => n + 1);
         changed();
       }} />

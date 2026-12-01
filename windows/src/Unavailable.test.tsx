@@ -70,11 +70,22 @@ test("Chinese search highlights the first continuous body match without reading 
     expect(rows).toHaveLength(3);
     expect(rows[0]!.querySelector("mark")?.textContent).toBe("借阅台");
     expect(rows[0]!.querySelector(".search-record-snippet")?.textContent)
-      .toBe("…" + "前".repeat(35) + " 借阅台 查登记表，借阅台" + "后".repeat(27) + "…");
+      .toBe("…" + "前".repeat(17) + " 借阅台 查登记表，借阅台" + "后".repeat(40));
     expect(rows[1]!.textContent).toContain("借阅台");
     expect(rows[1]!.textContent).not.toContain("正文不该显示");
     expect(rows[2]!.querySelector("mark")).toBeNull();
     expect(detailReads).toEqual([]);
+  } finally { await view.unmount(); }
+});
+
+test("a multi-term search quotes a body hit when the terms are separated", async () => {
+  records = [original("terms", "花园笔记", "登记表放在温室，第二天搬去借阅台。")];
+  const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}} query="借阅台 登记表" setQuery={() => {}} ready />);
+  try {
+    const row = view.container.querySelector(".search-record");
+    expect(row?.querySelector("mark")?.textContent).toBe("登记表");
+    expect(row?.querySelector(".search-record-snippet")?.textContent).toBe("登记表放在温室，第二天搬去借阅台。");
+    expect(row?.querySelector(".search-record-duration")?.textContent).toBe("3 分钟");
   } finally { await view.unmount(); }
 });
 

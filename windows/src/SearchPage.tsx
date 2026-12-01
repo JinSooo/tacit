@@ -7,16 +7,19 @@ import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backe
 import { toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
+import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-async function search(q: string, previous?: SearchResults) {
+async function search(q: string, signal: AbortSignal, previous?: SearchResults) {
+  signal.throwIfAborted();
   const [activity, original] = await Promise.all([
     !previous || previous.activityCursor ? api.timeline({ q }, previous?.activityCursor) : undefined,
     !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor) : undefined,
   ]);
+  signal.throwIfAborted();
   const projectsByDay = { ...previous?.projectsByDay };
   // 项目名根据当天全部活动决定，包含这次搜索没命中的活动。
   await Promise.all((activity?.days ?? []).map(async ({ date }) => {
@@ -28,6 +31,7 @@ async function search(q: string, previous?: SearchResults) {
       projectsByDay[date] = false;
     }
   }));
+  signal.throwIfAborted();
   return {
     days: [...(previous?.days ?? []), ...(activity?.days ?? [])],
     records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, ...record }) => ({
@@ -97,43 +101,64 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
   query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
 }) {
   const t = words(lang);
-  const [additional, setAdditional] = useState<SearchResults>();
+  const visit = useReaderVersion();
+  const activeReads = useRef<AbortController>(undefined);
+  const morePages = useRef(0);
+  const [additional, setAdditional] = useState<{ visit: string; result: SearchResults }>();
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState<string>();
   const [failed, setFailed] = useState(false);
   const results = useRef<HTMLDivElement>(null);
-  const load = useCallback(() => search(query), [query]);
+  useEffect(() => {
+    const controller = new AbortController();
+    activeReads.current = controller;
+    setOpening(undefined);
+    setBusy(false);
+    setFailed(false);
+    return () => controller.abort();
+  }, [visit]);
+  const load = useCallback(async (signal: AbortSignal) => {
+    let result = await search(query, signal);
+    for (let i = 0; i < morePages.current && (result.activityCursor || result.recordCursor); i++) {
+      result = await search(query, signal, result);
+    }
+    return result;
+  }, [query]);
   const { data, error } = useResource(query, load);
-  const result = additional ?? data;
+  const result = additional?.visit === visit ? additional.result : data;
 
   async function more() {
-    if (busy || !result) return;
+    const signal = activeReads.current?.signal;
+    if (busy || !result || !signal || signal.aborted) return;
     setBusy(true);
     setFailed(false);
     try {
-      const next = await search(query, result);
-      if (results.current) setAdditional(next);
+      const next = await search(query, signal, result);
+      if (signal.aborted) return;
+      morePages.current += 1;
+      setAdditional({ visit, result: next });
     } catch {
-      setFailed(true);
+      if (!signal.aborted) setFailed(true);
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
 
   async function reveal(record: RecordSummary) {
-    if (opening) return;
+    const signal = activeReads.current?.signal;
+    if (opening || !signal || signal.aborted) return;
     setOpening(record.id);
     setFailed(false);
     try {
       const location = await api.timelineLocation(record.id);
-      if (results.current && !results.current.closest("[inert]")) {
+      if (!signal.aborted && results.current && !results.current.closest("[inert]")) {
         open({ day: location.date, record: record.corrects || record.id });
       }
     } catch {
-      setFailed(true);
+      if (!signal.aborted) setFailed(true);
     } finally {
-      setOpening(undefined);
+      if (!signal.aborted) setOpening(undefined);
     }
   }
 
@@ -195,7 +220,11 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
   const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
 
   return <button type="button" className="search-record" aria-description={t.openTimeline} aria-busy={opening} disabled={disabled} onClick={reveal}>
-    <span className="search-record-time mono-numbers">{end && end !== start ? start + "–" + end : start}</span>
+    <span className="search-record-time mono-numbers">
+      <span>{start}</span>
+      {end && end !== start && <span>{t.rangeEnd(end)}</span>}
+      {duration >= 60_000 && <span className="search-record-duration">{durationText(duration, lang)}</span>}
+    </span>
     <span className="search-record-icon"><SourceIcon size={22} app={app} lang={lang} /></span>
     <span className="search-record-content">
       <span className="search-record-heading">
@@ -205,10 +234,8 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
         {record.sensitivity === "private" && <LockSimpleIcon size={12} role="img" aria-label={t.searchPrivateRecord} />}
       </span>
       {snippet ? <span className="search-record-snippet search-record-hit">
-        {snippet.before && <span className="search-record-before"><bdi>{snippet.before}</bdi></span>}
-        <mark>{snippet.match}</mark><span>{snippet.after}</span>
+        {snippet.before}<mark>{snippet.match}</mark>{snippet.after}
       </span> : place && <span className="search-record-snippet">{place}</span>}
     </span>
-    {duration >= 60_000 && <span className="search-record-duration mono-numbers">{durationText(duration, lang)}</span>}
   </button>;
 }

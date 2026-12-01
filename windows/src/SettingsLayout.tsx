@@ -1,7 +1,6 @@
-import { useState, type ReactNode } from "react";
-import { CpuIcon, DatabaseIcon, GlobeIcon, PlugsConnectedIcon, ShieldCheckIcon, SlidersHorizontalIcon, WrenchIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, CpuIcon, DatabaseIcon, GlobeIcon, PlugsConnectedIcon, ShieldCheckIcon, SlidersHorizontalIcon, WrenchIcon } from "@phosphor-icons/react";
 import type { Lang } from "./i18n";
-import { settingsWords } from "./words";
+import { settingsWords, words } from "./words";
 
 const groups = [
   { id: "general", label: "general", Icon: SlidersHorizontalIcon },
@@ -12,33 +11,44 @@ const groups = [
   { id: "privacy", label: "privacy", Icon: ShieldCheckIcon },
   { id: "maintenance", label: "maintenance", Icon: WrenchIcon },
 ] as const;
+
 export type Panel = typeof groups[number]["id"];
 const groupPreference = "tacit.settings.group";
 
-export function SettingsLayout({ lang, initialPanel, children }: {
+export function settingsPanel(value = localStorage.getItem(groupPreference)) {
+  return groups.find(group => group.id === value)?.id ?? "general";
+}
+
+export function rememberSettingsPanel(panel: Panel) {
+  localStorage.setItem(groupPreference, panel);
+}
+
+export function settingsPanelTitle(panel: Panel, lang: Lang) {
+  const group = groups.find(group => group.id === panel)!;
+  return settingsWords(lang)[group.label];
+}
+
+type Props = {
   lang: Lang;
-  initialPanel?: Panel;
-  children: (panel: Panel, select: (next: Panel) => void) => ReactNode;
-}) {
+  panel: Panel;
+  select: (next: Panel) => void;
+};
+
+export function SettingsNavigation({ lang, panel, select, back }: Props & { back: () => void }) {
   const t = settingsWords(lang);
-  const [panel, setPanel] = useState(() => {
-    const saved = localStorage.getItem(groupPreference);
-    return initialPanel ?? groups.find(group => group.id === saved)?.id ?? "general";
-  });
-  function select(next: Panel) {
-    localStorage.setItem(groupPreference, next);
-    setPanel(next);
-  }
-  return <div className="settings-page">
-    <nav className="settings-groups" aria-label={t.title}>
-      {groups.map(({ id, label, Icon }) => <button type="button" key={id} aria-current={panel === id ? "page" : undefined} onClick={() => select(id)}>
-        <Icon size={16} aria-hidden="true" /><span>{t[label]}</span>
-      </button>)}
-    </nav>
-    <div className="settings-panel" key={panel}>
-      <div className="settings-form">
-        {children(panel, select)}
-      </div>
-    </div>
-  </div>;
+  return <nav className="navigation settings-groups" aria-label={t.title}>
+    <button type="button" className="nav-row settings-back" onClick={back}>
+      <ArrowLeftIcon size={16} aria-hidden="true" />{words(lang).back}
+    </button>
+    {groups.map(({ id, label, Icon }) => <button type="button" className="nav-row" key={id} aria-current={panel === id ? "page" : undefined} onClick={() => select(id)}>
+      <Icon size={16} aria-hidden="true" /><span>{t[label]}</span>
+    </button>)}
+  </nav>;
+}
+
+export function SettingsPicker({ lang, panel, select }: Props) {
+  const t = settingsWords(lang);
+  return <select className="settings-picker" aria-label={t.title} value={panel} onChange={event => select(settingsPanel(event.target.value))}>
+    {groups.map(({ id, label }) => <option key={id} value={id}>{t[label]}</option>)}
+  </select>;
 }

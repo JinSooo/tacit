@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
-import { click, installDom, removeDom, render, settle } from "./testing";
+import type { Panel } from "./SettingsLayout";
+import { byText, click, installDom, removeDom, render, settle } from "./testing";
 
 const state = {
   distill: { last_ok_at: null as string | null, config_error: null as string | null },
@@ -25,8 +26,8 @@ mock.module("./api", () => ({
 const { TimelineNotice } = await import("./TimelineNotice");
 
 const running = { hub: { state: "running" } } as never;
-const mount = (snapshot = running, statusError = false) => render(
-  <TimelineNotice snapshot={snapshot} statusError={statusError} projects={[]} lang="en" openSettings={() => {}} onProjectChange={() => {}} />);
+const mount = (snapshot = running, statusError = false, openSettings: (panel: Panel) => void = () => {}) => render(
+  <TimelineNotice snapshot={snapshot} statusError={statusError} projects={[]} lang="en" openSettings={openSettings} onProjectChange={() => {}} />);
 const checklist = (container: HTMLElement) => [...container.querySelectorAll("details")].find(item => item.textContent?.includes("Setup checklist"));
 
 beforeAll(installDom);
@@ -67,6 +68,16 @@ test("the checklist opens by itself while something is unfinished, and a manual 
   await settle();
   expect(checklist(view.container)?.open).toBe(true);
   await view.unmount();
+});
+
+test("each unfinished setup item opens its own settings category", async () => {
+  const opened: Panel[] = [];
+  const view = await mount(running, false, panel => opened.push(panel));
+  try {
+    await click(byText(view.container, "button", "Connect a summary model"));
+    await click(byText(view.container, "button", "Connect an AI tool"));
+    expect(opened).toEqual(["models", "agents"]);
+  } finally { await view.unmount(); }
 });
 
 test("a saved model that passed a connection test counts as connected, without a finished summarizing round", async () => {

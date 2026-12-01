@@ -6,6 +6,7 @@ import type { Pending, Project, SecurityEvent, StatusSnapshot } from "./backendT
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
 import { isExpanded, modelConnected, readCollapsed, rememberedCollapse, writeCollapsed } from "./setupChecklist";
+import type { Panel } from "./SettingsLayout";
 import { UpdateNotice } from "./UpdateNotice";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { useResource } from "./useResource";
@@ -32,7 +33,7 @@ function securityEventText(action: string, lang: Lang): string {
 
 export function TimelineNotice({ snapshot, statusError, projects, lang, openSettings, onProjectChange }: {
   snapshot?: StatusSnapshot; statusError: boolean; projects: Project[]; lang: Lang;
-  openSettings: () => void; onProjectChange: () => void;
+  openSettings: (panel: Panel) => void; onProjectChange: () => void;
 }) {
   const t = words(lang);
   const ready = snapshot?.hub.state === "running";
@@ -149,10 +150,9 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
       </summary>
       <div className="notice-content">
         <ul className="checklist">
-          {needsModel && <li>{t.setupModels}</li>}
-          {needsTool && <li>{t.setupTools}</li>}
+          {needsModel && <li><button className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button></li>}
+          {needsTool && <li><button className="text-button" onClick={() => openSettings("agents")}>{t.setupTools}</button></li>}
         </ul>
-        <button className="text-button" onClick={openSettings}>{t.settings}</button>
       </div>
     </details>);
   }

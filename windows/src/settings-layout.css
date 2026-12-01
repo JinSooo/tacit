@@ -1,40 +1,25 @@
-.settings-page {
-  display: grid;
-  grid-template-columns: clamp(148px, 24%, 180px) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  height: 100%;
+/* Settings uses the shell’s existing navigation and one workspace scroller. */
+.settings-groups .settings-back { margin-bottom: 10px; color: var(--accent); }
+.settings-groups .settings-back > svg { color: currentColor; }
+.settings-groups .nav-row { line-height: 1.35; }
+.settings-groups .nav-row > span { min-width: 0; overflow-wrap: anywhere; }
+.settings-picker {
+  min-width: 0;
+  max-width: min(260px, 60vw);
+  padding: 4px 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  color: var(--ink);
+  font: inherit;
 }
-
-.settings-groups {
-  display: flex;
-  flex-direction: column;
-  padding: 9px 10px;
-  border-inline-end: 1px solid var(--line);
-  overflow: auto;
-}
-
-.settings-groups button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 8px;
-  line-height: 1.35;
-  text-align: start;
-}
-
-.settings-groups svg, .settings-source-link svg { flex: none; }
-.settings-groups button:hover, .settings-source-link:hover { background: var(--fill); }
-.settings-groups button[aria-current="page"] { background: var(--selected); }
-
-.settings-panel { overflow: auto; scrollbar-gutter: stable; }
-.settings-form {
-  max-width: 760px;
-  margin-inline: auto;
-  padding: 18px clamp(12px, 2vw, 20px);
-  overflow-wrap: anywhere;
-}
+.settings-page { width: min(100% - clamp(32px, 7vw, 88px), 760px); padding-block: 28px; }
+.settings-page-heading { margin-bottom: 20px; }
+.settings-source-list-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; }
+.settings-source-list-heading > button { background: var(--accent); color: var(--on-accent); }
+.settings-source-list-heading > button:hover { filter: brightness(1.08); }
+.settings-page .card { background: transparent; }
+.settings-source-link:hover { background: var(--fill); }
 
 .settings-page .section-label { margin-inline: 10px; }
 .settings-page .footer {
