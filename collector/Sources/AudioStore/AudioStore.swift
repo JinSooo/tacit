@@ -172,6 +172,7 @@ public final class AudioStore {
       let directory: URL
       let metadata: ReclaimableFile
       let segments: [String: ReclaimableFile]
+      let speakers: ReclaimableFile?
       let hasSpeakerMapping: Bool
       let legacyRecordID: String?
     }
@@ -210,10 +211,11 @@ public final class AudioStore {
         unverified.append(meta)
         guard let legacyRecordID, AudioPolicy.validID(legacyRecordID) else { continue }
       }
+      let speakers = try ReclaimableFile.read(dir.appendingPathComponent("speakers.json"))
       let hasSpeakerMapping = try hasSpeakerMapping(meta)
       if hasSpeakerMapping && pendingSamples == nil { awaitingSampleCheck = true }
       guard Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping, pendingSamples: pendingSamples) else { continue }
-      selected[meta.id] = .init(directory: dir, metadata: metadata, segments: segments,
+      selected[meta.id] = .init(directory: dir, metadata: metadata, segments: segments, speakers: speakers,
                                hasSpeakerMapping: hasSpeakerMapping, legacyRecordID: legacyRecordID)
     }
     return SavedAudioPreview(root: root, conversations: selected, unverified: unverified, awaitingSampleCheck: awaitingSampleCheck)
@@ -241,7 +243,8 @@ public final class AudioStore {
     var removed: Int64 = 0
     for (id, item) in preview.conversations {
       let metadataURL = item.directory.appendingPathComponent("meta.json")
-      guard try ReclaimableFile.read(metadataURL) == item.metadata else { continue }
+      guard try ReclaimableFile.read(metadataURL) == item.metadata,
+            try ReclaimableFile.read(item.directory.appendingPathComponent("speakers.json")) == item.speakers else { continue }
       var meta = try readMetadata(at: item.directory, readOnly: true)
       if let recordID = item.legacyRecordID, legacyRecords[id] == recordID { meta.recordSavedTranscript(recordID) }
       guard meta.id == id, meta.status == .done, meta.saved_transcript_id != nil,
