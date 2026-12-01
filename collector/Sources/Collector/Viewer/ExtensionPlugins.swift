@@ -57,6 +57,12 @@ struct PluginResponse: Decodable {
     defer { busy = false; store.refreshCapture() }
     do {
       let result = try await controls.pluginCommand(request)
+      guard store.extensions === self else {
+        if let preview = result.preview {
+          _ = try? await controls.pluginCommand(PluginRequest(action: "discard", ticket: preview.ticket))
+        }
+        return nil
+      }
       if let error = result.error { throw HubError(serviceMessage: error, status: 0) }
       if let preview = result.preview { self.preview = preview }
       if result.plugin != nil {
