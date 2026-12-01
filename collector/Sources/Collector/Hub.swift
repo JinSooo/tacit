@@ -489,7 +489,7 @@ final class HubClient: @unchecked Sendable {
 
 }
 
-/// 定时运行外部插件。插件是采集端的子进程，继承采集端的系统权限（实验 0-C）；
+/// 定时运行内置和已安装的插件。第三方插件由 runner 在只读沙箱内启动。
 /// runner 通过本地 HTTP 或设备通道把记录交给 hub，数据库只由 hub 打开。
 /// 所有运行排在一个串行队列里：常规增量、单个"立即运行"和维护导入互不并发，同一插件不会同时跑两份。
 final class PluginScheduler {

@@ -56,9 +56,14 @@ struct ExtensionInstallView: View {
             .buttonStyle(.borderedProminent).disabled(model.busy)
         } else {
           Text(L10n.Settings.pluginManifestNote).foregroundStyle(Palette.muted)
-          Button(L10n.Settings.chooseLocalFolder) {
-            PluginPathPicker.choose(directory: true) { prepare($0.path) }
-          }.buttonStyle(.borderedProminent).disabled(model.busy)
+          HStack {
+            Button(L10n.Settings.chooseLocalFolder) {
+              PluginPathPicker.choose(directory: true) { prepare($0.path) }
+            }.buttonStyle(.borderedProminent).disabled(model.busy)
+            Spacer()
+            Link(L10n.text(zh: "插件开发文档", en: "Plugin developer guide"),
+                 destination: URL(string: "https://tacit.jinso.top/\(AppLanguage.current.rawValue)/docs/plugins/")!)
+          }
         }
       }
       if model.busy { ProgressView(L10n.Settings.processing).controlSize(.small) }
