@@ -5,7 +5,7 @@ struct ThreadStoryPage: View {
   let id: String
   @Environment(ViewerStore.self) private var store
   let location: ReadingSession.Location
-  private var reading: StoryReading { store.reading.state(location) { StoryReading() } }
+  private var reading: StoryReading { store.session(in: location.stack).state(location) { StoryReading() } }
   private var title: Loader<String> { reading.title }
 
   var body: some View {
@@ -63,7 +63,7 @@ struct StoryUpdates: View {
   @Environment(ViewerStore.self) private var store
   var location = ReadingSession.Location()
   private var reading: StoryUpdatesReading {
-    store.reading.state(.init(path: location.path, subpage: "story/\(threadId)")) { StoryUpdatesReading() }
+    store.session(in: location.stack).state(location.child("story/\(threadId)")) { StoryUpdatesReading() }
   }
   private var story: Loader<[HubAPI.TimelineResult.Day]> { reading.story }
 
@@ -96,7 +96,7 @@ struct StoryUpdates: View {
               ForEach(group.items.reversed()) { item in
                 let key = "\(group.date)/\(item.id)"
                 TimelineSegmentRow(day: day, item: item,
-                                   location: .init(path: location.path, subpage: "story/\(threadId)"),
+                                   location: location.child("story/\(threadId)"),
                                    expanded: reading.expandedRecord == key) {
                   reading.expandedRecord = reading.expandedRecord == key ? nil : key
                 }
