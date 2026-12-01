@@ -15,14 +15,21 @@ import CollectorCore
 
   @Published private(set) var snapshot = Snapshot()
   private var route: String? = nil
+  private var cacheGeneration = 0
 
   func resetIfRouteChanged(_ nextRoute: String?) {
     guard route != nextRoute else { return }
     route = nextRoute
+    clearCachedReads()
+  }
+
+  func clearCachedReads() {
+    cacheGeneration += 1
     snapshot = Snapshot()
   }
 
   func load(using store: ViewerStore) async {
+    let generation = cacheGeneration
     let data = store.dataSource
     let date = Date()
     let iso = ISO8601DateFormatter()
@@ -48,7 +55,7 @@ import CollectorCore
     }()
     async let shared: Void = store.refreshShared()
     let (n, h, r, _) = await (nowResult, hourResult, recentResult, shared)
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, generation == cacheGeneration else { return }
 
     // 三项结果合成一次状态更新提交，避免先后回来把窗口高度连环撑高/缩矮多次。
     var next = snapshot
@@ -593,6 +600,11 @@ struct PanelButtonStyle: ButtonStyle {
     monitors = []
     if let o = spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); spaceObserver = nil }
     onVisibilityChange?(false)
+  }
+
+  func clearCachedReads() {
+    model.clearCachedReads()
+    close()
   }
 
   static let cornerRadius: CGFloat = Radius.floating

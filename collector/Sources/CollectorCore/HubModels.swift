@@ -46,6 +46,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let id: String
   public let device: String
   public let source: String
+  public let sourceRef: String?
   public let kind: String
   public let tStart: String
   public let tEnd: String?
@@ -60,13 +61,14 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, device, source, kind, tStart, tEnd, title, body, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     device = try c.decodeIfPresent(String.self, forKey: .device) ?? ""
     source = try c.decode(String.self, forKey: .source)
+    sourceRef = try c.decodeIfPresent(String.self, forKey: .sourceRef)
     kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "event"
     tStart = try c.decode(String.self, forKey: .tStart)
     tEnd = try c.decodeIfPresent(String.self, forKey: .tEnd)

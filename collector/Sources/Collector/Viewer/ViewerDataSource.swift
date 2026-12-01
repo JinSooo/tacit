@@ -264,14 +264,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage {
-    var params: [String: DeviceJSON] = ["limit": .int(Int64(query.limit))]
-    if let q = query.q { params["q"] = .string(q) }
-    if let source = query.source { params["source"] = .string(source) }
-    if let device = query.device { params["device"] = .string(device) }
-    if let from = query.from { params["from"] = .string(from) }
-    if let to = query.to { params["to"] = .string(to) }
-    if let cursor { params["cursor"] = .string(cursor) }
-    if query.body { params["body"] = .bool(true) }
+    var params = query.deviceParameters(cursor: cursor)
     if await privateReadAllowed() { params["include_private"] = .bool(true) }
 
     // 开放区间（无上界）或覆盖当前时刻的查询不走 10 分钟 LRU，避免菜单栏和当天详细档滞后。
@@ -518,6 +511,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   private var disabledReason: ProjectionWipeReason?
   private var disabledCredentialRevision: UUID?
   private var remoteCacheNeedsDiscard = false
+  private var clearingLocalCache = false
 
   var isUsingCache: Bool { activeSync != nil }
 
@@ -579,7 +573,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
         eventStream = try URLSessionProjectionEventStream(origin: origin, session: urlSession)
       }
       let cache = try ProjectionCache(dataDirectory: dataDir, widgetSnapshotURL: widgetSnapshotURL,
-                                      keyProvider: cacheKeyProvider, clock: clock, calendar: calendar)
+                                      keyProvider: cacheKeyProvider, openImmediately: false, clock: clock, calendar: calendar)
       return ProjectionSync(client: client, cache: cache, eventStream: eventStream, deviceSession: remote,
                             foregroundPollInterval: foregroundPollInterval, backgroundPollInterval: backgroundPollInterval,
                             clock: clock, retireOnAccessLoss: remote != nil, onWipe: wipe, onUpdate: update)
@@ -668,6 +662,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   private func activateLocked(_ route: HubBinding.Route, forActions: Bool) -> Bool {
+    guard !clearingLocalCache else { return false }
     do {
       let localLink: LocalDeviceLink?
       let remoteLink: RemoteDeviceLink?
@@ -769,6 +764,49 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   /// 锁屏、关窗时立即清空内存中的原文 LRU。
   func clearMemory() { activeSync?.rawCache.clear() }
 
+  func reclaimableCacheBytes() async throws -> Int64 {
+    let result = await onBindingQueue { [self] in
+      Result { try ProjectionCache.reclaimableBytes(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL) }
+    }
+    return try result.get()
+  }
+
+  func clearLocalCache(invalidate: @Sendable () async -> Void = {}) async throws -> Int64 {
+    let (result, retired, started) = await onBindingQueue { [self] in
+      guard !clearingLocalCache else {
+        return (Result<Int64, Error>.failure(CancellationError()), nil as ProjectionSync?, false)
+      }
+      clearingLocalCache = true
+      let before = Result {
+        try ProjectionCache.reclaimableBytes(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL)
+      }
+      let sync = active?.sync
+      active = nil
+      publishSync()
+      sync?.cache.retire()
+      sync?.rawCache.retire()
+      let result = Result {
+        let removed = try ProjectionCache.clearLocalCache(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL)
+        // Closing the last SQLite handle may already have removed its sidecars.
+        return max(removed, (try? before.get()) ?? 0)
+      }
+      return (result, sync, true)
+    }
+    guard started else { return try result.get() }
+    await retired?.stop()
+    await invalidate()
+
+    // Rebind with a lazy empty cache. Only a successful pull creates the database again.
+    let replacement = await onBindingQueue { [self] in
+      clearingLocalCache = false
+      defer { publishSync() }
+      guard let route = refreshBindingLocked(), activateLocked(route, forActions: false) else { return nil as ProjectionSync? }
+      return active?.sync
+    }
+    if let replacement { Task { _ = try? await replacement.ensureInitialSync() } }
+    return try result.get()
+  }
+
   /// 本地写操作完成后清空查询内存缓存并主动拉取最新投影。
   func notifyLocalWrite() {
     guard let sync = activeSync else { return }
@@ -838,15 +876,17 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   private func resolve(forActions: Bool = false, on expected: HubBinding.Route? = nil) async throws -> (HubBinding.Route, Session?) {
-    let (route, session, transition) = await onBindingQueue { [self] in
+    let (route, session, transition, clearing) = await onBindingQueue { [self] in
+      if clearingLocalCache { return (nil as HubBinding.Route?, nil as Session?, nil as Task<Void, Never>?, true) }
       defer { publishSync() }
       let route = refreshBindingLocked()
       var session: Session?
       if let route, active != nil || forActions || route != .local, activateLocked(route, forActions: forActions) {
         session = active
       }
-      return (route, session, bindingTransition)
+      return (route, session, bindingTransition, false)
     }
+    if clearing { throw CancellationError() }
     await transition?.value
     guard let route else { throw HubError.invalidBinding }
     if let expected, expected != route { throw CancellationError() }

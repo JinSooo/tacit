@@ -169,13 +169,22 @@ final class HubAPI: @unchecked Sendable {
     var limit = 200
     /// 带上正文（搜索结果要显示命中片段）。
     var body = false
+
+    func deviceParameters(cursor: String?) -> [String: DeviceJSON] {
+      var params: [String: DeviceJSON] = ["limit": .int(Int64(limit))]
+      for (key, value) in [("q", q), ("source", source), ("device", device), ("from", from), ("to", to), ("cursor", cursor)] {
+        if let value { params[key] = .string(value) }
+      }
+      if body { params["body"] = .bool(true) }
+      return params
+    }
   }
 
-  func records(_ query: RecordQuery, cursor: String?) async throws -> RecordPage {
+  func records(_ query: RecordQuery, cursor: String?, useDevice: Bool = false) async throws -> RecordPage {
     try await get(RecordPage.self, "/v1/records", [
       "limit": String(query.limit), "q": query.q, "source": query.source, "device": query.device,
       "from": query.from, "to": query.to, "cursor": cursor, "body": query.body ? "1" : nil,
-    ])
+    ], device: useDevice ? .init("records.list", query.deviceParameters(cursor: cursor)) : nil)
   }
 
   /// 读完一整天（一天几百条，分页拉全）。

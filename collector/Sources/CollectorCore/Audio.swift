@@ -1,10 +1,10 @@
 import Foundation
 
-public enum AudioTrack: String, Codable { case mic, sys }
-public enum AudioStatus: String, Codable { case open, closed, waiting_me, skipped, done, failed }
-public enum AudioError: Error { case invalidMetadata, invalidTransition, invalidPath, keychain(Int32), codec(Int32) }
+public enum AudioTrack: String, Codable, Sendable { case mic, sys }
+public enum AudioStatus: String, Codable, Sendable { case open, closed, waiting_me, skipped, done, failed }
+public enum AudioError: Error { case invalidMetadata, invalidTransition, invalidPath, busy, keychain(Int32), codec(Int32) }
 
-public struct AudioSegment: Codable, Equatable {
+public struct AudioSegment: Codable, Equatable, Sendable {
   public var file: String
   public var track: AudioTrack
   public var t_start: String
@@ -15,7 +15,7 @@ public struct AudioSegment: Codable, Equatable {
   }
 }
 
-public struct AudioMetadata: Codable, Equatable {
+public struct AudioMetadata: Codable, Equatable, Sendable {
   public var id: String
   public var t_start: String
   public var t_end: String?
@@ -25,6 +25,10 @@ public struct AudioMetadata: Codable, Equatable {
   public var updated_at: String
   public private(set) var error: String?
   public private(set) var attempts: Int?
+  /// Set by the worker when the hub explicitly accepts a nonempty transcript.
+  public private(set) var saved_transcript_id: String?
+  /// Written before unlinking segments so worker retries never read partly removed audio.
+  public private(set) var removing_original_audio: Bool?
 
   public init(id: String = ULID.make(), start: Date) {
     self.id = id; t_start = LocalTime.iso(start); t_end = nil; segments = []; meeting_apps = []
@@ -42,6 +46,20 @@ public struct AudioMetadata: Codable, Equatable {
     if next == .failed { attempts = (attempts ?? 0) + 1 }
     self.error = next == .failed ? error : nil; status = next; updated_at = LocalTime.iso(date)
   }
+
+  public mutating func confirmSavedTranscript(_ recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool) {
+    if hasSpeech, receipt.accepted == 1 { recordSavedTranscript(recordID) }
+  }
+
+  /// The caller has read the matching nonempty transcript from the hub.
+  public mutating func recordSavedTranscript(_ recordID: String) {
+    if status == .done, AudioPolicy.validID(recordID) { saved_transcript_id = recordID }
+  }
+
+  public mutating func beginOriginalAudioRemoval() throws {
+    guard status == .done, saved_transcript_id != nil else { throw AudioError.invalidTransition }
+    removing_original_audio = true
+  }
   public func encoded() throws -> Data {
     try validate()
     // 未结束的 t_end 必须显式写 null，便于其他进程读取。
@@ -56,6 +74,8 @@ public struct AudioMetadata: Codable, Equatable {
   }
   public func validate() throws {
     guard (attempts.map { (0...3).contains($0) } ?? true), status != .failed || error != nil,
+          saved_transcript_id.map({ status == .done && AudioPolicy.validID($0) }) ?? true,
+          removing_original_audio != true || saved_transcript_id != nil,
           AudioPolicy.validID(id), let start = AudioPolicy.date(t_start), AudioPolicy.date(updated_at) != nil,
           status == .open ? t_end == nil : (AudioPolicy.date(t_end).map { $0 >= start } ?? false),
           segments.allSatisfy({ segment in
