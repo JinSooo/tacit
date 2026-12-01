@@ -190,7 +190,7 @@ private struct ReviewDayContent: View {
       }
       if localSetup == nil {
         if let event = securityEvents.events.first {
-          TimelineSecurityEventLine(event: event) {
+          TimelineSecurityEventLine(event: event, openDevices: store.showDeviceSettings) {
             Task { await securityEvents.acknowledge(event, using: store.api) }
           }
           .disabled(securityEvents.acknowledging)

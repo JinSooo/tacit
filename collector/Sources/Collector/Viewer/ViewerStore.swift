@@ -87,6 +87,7 @@ enum Route: Hashable {
   weak var controls: CaptureControlling?
 
   var section: Page = .review { didSet { if oldValue != section { path = [] } } }
+  var focusDeviceList = false
   var path: [Route] = []
   var projects: [Project] = []
   /// 侧栏右键和项目页“…”菜单共用一个确认框，放在根视图上，侧栏收起时也能弹出。
@@ -275,9 +276,16 @@ enum Route: Hashable {
     historyFocus = record
   }
 
-  func showSettings() {
+  func showSettings(_ group: SettingsGroup? = nil) {
+    if let group { UserDefaults.standard.set(group.rawValue, forKey: "settings.group") }
+    focusDeviceList = false
     path = []
     section = .settings
+  }
+
+  func showDeviceSettings() {
+    showSettings(.hub)
+    focusDeviceList = true
   }
 
   func speakerNames(_ ids: [String]) -> [String] {

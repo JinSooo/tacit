@@ -25,6 +25,7 @@ func settingsReadFailure(_ error: Error, fallback: String, section: DiagnosticLo
 }
 
 struct DeviceSettingsSection: View {
+  static let scrollAnchor = "settings.devices"
   private struct Session: Identifiable {
     let id = UUID()
     let invitation: DeviceInvitation
@@ -90,7 +91,7 @@ struct DeviceSettingsSection: View {
         }
       }
     } header: {
-      Text(L10n.Settings.devices)
+      Text(L10n.Settings.devices).id(Self.scrollAnchor)
     } footer: {
       Note(L10n.Settings.devicesNote)
     }
