@@ -21,8 +21,10 @@ struct CaptureSnapshot: Equatable {
   var queue = 0
   var sent = 0
   var hubError: String?
-  /// 按注册表顺序的全部数据源。
+  /// 按注册表顺序显示的内置、已添加和已安装来源。
   var sources: [DataSourceStatus] = []
+  var installedExtensions: [ExtensionPlugin] = []
+  var canDeleteExtensionRecords = false
   var audio: [String] = []
   /// 麦克风选项（与菜单栏子菜单一致）和当前设置值。
   var microphones: [MicrophoneChoice] = []
@@ -47,6 +49,7 @@ struct CaptureSnapshot: Equatable {
 enum CaptureAction {
   case pauseHour, pauseTomorrow, resume, requestAX
   case setSource(String, Bool), requestPermission(String), runSource(String)
+  case refreshExtensions
   case maintenance(MaintenanceTask)
   case selectMicrophone(String)
 }
@@ -94,7 +97,7 @@ enum Route: Hashable {
   var speakers: [Speaker] = []
   var sharedError: String?
   var capture = CaptureSnapshot()
-  private(set) var extensions = ExtensionSettings()
+  let extensions = ExtensionSettings()
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
@@ -168,7 +171,6 @@ enum Route: Hashable {
     pending = []
     speakers = []
     sharedError = nil
-    extensions = ExtensionSettings()
     reviewDay = nil
     timelineSearch = ""
     timelinePendingExpanded = false

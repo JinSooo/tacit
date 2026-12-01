@@ -6,10 +6,11 @@ import CollectorCore
 struct SourcesSettingsView: View {
   @Environment(ViewerStore.self) private var store
   @State private var selected: String?
+  @State private var installExtension = false
   private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
 
   var body: some View {
-    let sources = store.capture.sources.filter { DataSourceCatalog.isVisible($0.id) }
+    let sources = store.capture.sources
     VStack(alignment: .leading, spacing: 0) {
       if let id = selected, let source = sources.first(where: { $0.id == id }) {
         HStack {
@@ -19,6 +20,24 @@ struct SourcesSettingsView: View {
         }.padding(20)
         SourceDetail(source: source).id(source.id)
       } else {
+        HStack {
+          Spacer()
+          Menu {
+            if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
+              Button(wechat.title) {
+                store.perform(.setSource(wechat.id, true))
+                selected = wechat.id
+              }
+            }
+            Button(L10n.Settings.addLocalPlugin) {
+              store.extensions.preview = nil
+              store.extensions.error = nil
+              installExtension = true
+            }.disabled(!store.capture.pluginsAvailable)
+          } label: {
+            Label(L10n.Settings.addSource, systemImage: "plus")
+          }.fixedSize().disabled(store.controls == nil || store.extensions.busy)
+        }.padding(.horizontal, 20).padding(.top, 16)
         SettingsForm {
           // 数据源只有几个，一眼能看完：不放计数和筛选，出问题的行自己标红。
           ForEach(SourceCategory.allCases, id: \.self) { category in
@@ -31,6 +50,10 @@ struct SourcesSettingsView: View {
           }
         }
       }
+    }
+    .onAppear { store.perform(.refreshExtensions) }
+    .sheet(isPresented: $installExtension) {
+      ExtensionInstallView(updating: nil, onInstall: { selected = $0 }).environment(store)
     }
   }
 
@@ -108,7 +131,7 @@ struct SourceDetail: View {
           }
         }
       }
-      if let plugin = store.extensions.plugins.first(where: { $0.id == s.id }) { ExtensionDetailSettings(plugin: plugin) }
+      if let plugin = store.capture.installedExtensions.first(where: { $0.id == s.id }) { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。
       if s.id == "audio" { AudioSourceSettings() }
     }

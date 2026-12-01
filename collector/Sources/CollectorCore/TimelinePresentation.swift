@@ -77,7 +77,7 @@ public enum TimelineSetup {
     -> (required: [DataSourceStatus], optionalSafari: DataSourceStatus?) {
     var names = Set<String>()
     let required = sources.filter {
-      $0.id != "browser" && DataSourceCatalog.isVisible($0.id) && $0.needsPermission
+      $0.id != "browser" && $0.needsPermission
         && names.insert($0.permissionName ?? $0.id).inserted
     }
     return (required, sources.first { $0.id == "browser" && $0.needsPermission })
