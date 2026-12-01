@@ -208,8 +208,8 @@ export default function App() {
               openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
             }
           }}
-          initialPanel={mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
-            : mockScenario === "settings-offline" ? "background" : undefined} />}
+          initialPanel={route.panel ?? (mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
+            : mockScenario === "settings-offline" ? "background" : undefined)} />}
         {route.page === "project" && (project ? <ProjectPage key={project.id} project={project} lang={lang}
           collapsed={collapsed} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
           : <ProjectMissing lang={lang} ready={hubReady} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
