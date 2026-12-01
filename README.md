@@ -64,7 +64,7 @@ Search Screen text and browser records. Filter by date, source, or device and op
 
 ### Meetings and chats
 
-Mac, Windows, and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is off by default on Mac and Windows; once enabled, it saves chats as individual messages.
+Mac, Windows, and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is optional on Mac and Windows: add it on demand under **Settings › Sources › Add Source** (Mac) or **Add data source** (Windows) to start saving chats as individual messages.
 
 ### Record and read on Android
 
@@ -175,7 +175,7 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - In local mode, management, Web view, and MCP listen on localhost. Pairing a device opens a separate encrypted device port.
 - Manage Collect, View, and Admin permissions under **Settings › Background service and connection › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
 - Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Background service and connection › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
-- Installation of third-party Sources is currently unavailable from Settings. The plugin design limits access to approved paths, blocks network access, writes, and subprocesses, and requires a working sandbox.
+- On Mac, you can install custom file- or directory-reading [source plugins](docs/plugins.md) from a local folder under **Settings › Sources › Add Source**. Plugins start disabled, run in a read-only sandbox limited to approved paths, and cannot access the network, write files, or launch subprocesses. Custom file plugins are not available on Windows.
 - Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>
@@ -220,7 +220,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 ## Current limitations
 
 - Capture accuracy and all-day resource use are still being improved. Summaries may miss details or misread what happened. Open the records behind important conclusions to check them.
-- Third-party plugin installation and the dedicated local model controls are currently unavailable.
+- Dedicated local model controls are currently unavailable. Custom file-reading source plugins are available on Mac only.
 - File access permissions, including Safari history, and the first-launch approval flow need further verification on fresh Macs with System Integrity Protection enabled.
 - The [Windows client](docs/windows.md) is released separately as an x64 installer and currently runs standalone without syncing to a Mac, phone, or remote Background service.
 - The Android client is released separately as an arm64 APK. The Background service also has an optional [standalone Docker deployment](docs/server-deployment.md).
