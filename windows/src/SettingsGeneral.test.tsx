@@ -50,10 +50,14 @@ test("appearance and accent apply to the entire reader and survive reopening set
   await reopened.unmount();
 });
 
-test("setting help opens on focus and click and closes with Escape", async () => {
+test("setting help opens on hover, focus or click and closes when dismissed", async () => {
   const view = await render(<SettingsGeneral lang="en" preference="auto" setPreference={async () => {}} />);
   const help = view.container.querySelector<HTMLButtonElement>('button[aria-label="About Start at sign-in"]')!;
   const tooltip = document.getElementById(help.getAttribute("aria-describedby")!)!;
+  expect(tooltip.hidden).toBe(true);
+  await act(async () => help.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  expect(tooltip.hidden).toBe(false);
+  await act(async () => help.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })));
   expect(tooltip.hidden).toBe(true);
   await act(async () => help.focus());
   expect(tooltip.hidden).toBe(false);
