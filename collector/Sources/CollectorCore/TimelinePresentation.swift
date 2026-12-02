@@ -74,15 +74,20 @@ public enum TimelinePresence {
 
 /// Time occupied by visible timeline segments, clipped to the displayed day.
 public enum TimelineActivity {
-  public static func confirmedIntervals(for items: [DayDiary.Item], on day: Date) -> [DateInterval] {
-    let day = ViewerTime.dayBounds(day)
-    let intervals = items.compactMap { item -> DateInterval? in
-      guard let start = item.start, let end = item.end,
-            TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: start, end: end),
-            abs(end.timeIntervalSince(start) - item.activeSeconds) < 0.001 else { return nil }
+  public static func confirmedIntervals(for items: [DayDiary.Item], on day: Date,
+                                        calendar: Calendar = .current) -> [DateInterval] {
+    guard let day = calendar.dateInterval(of: .day, for: day) else { return [] }
+    let intervals = items.flatMap { item -> [DateInterval] in
+      guard item.activeSeconds > 0 else { return [] }
+      if let exact = item.activeIntervals { return exact.values }
       // A matching total establishes continuous coverage. A shorter total has
       // no location in the legacy payload, even when it references originals.
-      let from = max(start, day.start), to = min(end, day.end)
+      guard let start = item.start, let end = item.end,
+            TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: start, end: end),
+            abs(end.timeIntervalSince(start) - item.activeSeconds) < 0.001 else { return [] }
+      return [DateInterval(start: start, end: end)]
+    }.compactMap { interval -> DateInterval? in
+      let from = max(interval.start, day.start), to = min(interval.end, day.end)
       return to > from ? DateInterval(start: from, end: to) : nil
     }
     return union(intervals)

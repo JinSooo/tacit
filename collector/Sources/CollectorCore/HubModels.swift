@@ -293,6 +293,50 @@ public struct DayDiary: Decodable, Equatable, Sendable {
   public struct Reference: Decodable, Identifiable, Hashable, Sendable {
     public let id: String; public let at: String; public let source: String; public let title: String
   }
+  struct ActiveIntervals: Decodable, Hashable, Sendable {
+    let values: [DateInterval]
+
+    init(from decoder: Decoder) throws {
+      // A supplied value remains authoritative even if none of its entries are usable.
+      let entries = (try? decoder.singleValueContainer().decode([Entry].self)) ?? []
+      values = entries.compactMap(\.interval)
+    }
+
+    private struct Entry: Decodable {
+      let interval: DateInterval?
+      private enum CodingKeys: CodingKey { case start, end }
+
+      init(from decoder: Decoder) {
+        guard let fields = try? decoder.container(keyedBy: CodingKeys.self),
+              let rawStart = try? fields.decode(String.self, forKey: .start),
+              let rawEnd = try? fields.decode(String.self, forKey: .end),
+              let start = Self.parse(rawStart), let end = Self.parse(rawEnd), end > start else {
+          interval = nil
+          return
+        }
+        interval = DateInterval(start: start, end: end)
+      }
+
+      private static let instant = #/([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)/#
+      private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+      }()
+
+      private static func parse(_ value: String) -> Date? {
+        // Validate the written date before Foundation can normalize an invalid one.
+        guard let match = value.wholeMatch(of: instant),
+              let year = Int(match.1), let month = Int(match.2), let day = Int(match.3),
+              DateComponents(calendar: utc, year: year, month: month, day: day).isValidDate else { return nil }
+        // Parse fractions independently of the formatter's supported digit count.
+        var wholeSeconds = value
+        if let fraction = match.4 { wholeSeconds.removeSubrange(fraction.startIndex..<fraction.endIndex) }
+        guard let whole = try? Date.ISO8601FormatStyle().parse(wholeSeconds.uppercased()) else { return nil }
+        return whole.addingTimeInterval(match.4.flatMap { Double($0) } ?? 0)
+      }
+    }
+  }
   public struct Item: Decodable, Identifiable, Hashable, Sendable {
     public struct App: Decodable, Hashable, Sendable {
       public let source: String
@@ -306,6 +350,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let tStart: String
     public let tEnd: String
     public let activeSeconds: TimeInterval
+    let activeIntervals: ActiveIntervals?
     public let sources: [String]
     public let evidence: [Reference]
     public let apps: [App]?
@@ -328,6 +373,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let tStart: String
     public let tEnd: String
     public let activeSeconds: TimeInterval
+    let activeIntervals: ActiveIntervals?
     public let sources: [String]
     public let apps: [Item.App]
     public let recordIds: [String]
@@ -336,7 +382,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
 
     public var item: Item {
       Item(id: id, title: title, description: excerpt, tStart: tStart, tEnd: tEnd,
-           activeSeconds: activeSeconds, sources: sources, evidence: [], apps: apps,
+           activeSeconds: activeSeconds, activeIntervals: activeIntervals, sources: sources, evidence: [], apps: apps,
            recordIds: recordIds, projectId: projectId, threadId: threadId)
     }
   }
