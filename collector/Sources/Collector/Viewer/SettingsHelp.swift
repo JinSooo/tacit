@@ -80,7 +80,7 @@ private struct HelpBubble<Content: View>: NSViewRepresentable {
   static func dismantleNSView(_ anchor: HelpBubbleAnchor, coordinator: ()) { anchor.hide() }
 }
 
-private final class HelpBubbleAnchor: NSView {
+final class HelpBubbleAnchor: NSView {
   private final class Panel: NSPanel {
     var dismissHelp: (() -> Void)?
     override var canBecomeKey: Bool { false }
@@ -113,17 +113,33 @@ private final class HelpBubbleAnchor: NSView {
     position()
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    panel?.appearance = effectiveAppearance
+  }
+
+  private var canShowHelp: Bool {
+    window?.isKeyWindow == true && !bounds.intersection(visibleRect).isEmpty
+  }
+
   private func anchorRect(in window: NSWindow) -> NSRect {
     window.convertToScreen(convert(bounds, to: nil))
   }
 
   private func position() {
     guard let window, let content, !bounds.isEmpty else { return }
-    guard window.isKeyWindow, !visibleRect.isEmpty else {
-      if panel != nil { dismiss() }
+    guard canShowHelp else {
+      // Layout may still be applying a SwiftUI update. Recheck the same panel on the next turn.
+      if let panel {
+        DispatchQueue.main.async { [weak self, weak panel] in
+          guard let self, let panel, self.panel === panel, !self.canShowHelp else { return }
+          self.dismiss()
+        }
+      }
       return
     }
     let panel = self.panel ?? makePanel(content: content, in: window)
+    if panel.appearance !== effectiveAppearance { panel.appearance = effectiveAppearance }
     guard let host = panel.contentView else { return }
     let size = host.fittingSize
     let anchor = anchorRect(in: window)
@@ -142,7 +158,6 @@ private final class HelpBubbleAnchor: NSView {
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                       backing: .buffered, defer: true)
     panel.contentView = NSHostingView(rootView: content)
-    panel.appearance = parent.effectiveAppearance
     panel.backgroundColor = .clear
     panel.isOpaque = false
     panel.hasShadow = true
