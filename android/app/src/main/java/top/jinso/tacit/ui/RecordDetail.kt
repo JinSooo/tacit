@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.data.Vault
@@ -67,25 +68,42 @@ internal fun RecordDetail(
     var deleting by remember { mutableStateOf(false) }
     var raw by rememberSaveable { mutableStateOf(false) }
     val changes by vault.changes.collectAsState()
-    val corrected by produceState(emptyList<HistoryRecord>(), record.id, changes) {
-        value = withContext(Dispatchers.IO) { vault.corrections(record.id).sortedWith(correctionOrder) }
+    val versions by produceState<Pair<HistoryRecord?, List<HistoryRecord>>?>(null, record.id, changes) {
+        value = withContext(Dispatchers.IO) {
+            vault.get(record.id) to vault.corrections(record.id).sortedWith(correctionOrder)
+        }
     }
+    val corrected = versions?.second.orEmpty()
     val isPhoneAudio = record.source == Sources.AUDIO
     val isAudio = isPhoneAudio || (record.source == "mac.audio" && format.lang == AppLang.EN)
-    val rendered by produceState(record.body, record.id) {
-        if (isPhoneAudio) value = withContext(Dispatchers.IO) { renderedTranscript(AudioController(app), record) }
-    }
     val original by produceState<HistoryRecord?>(null, record.corrects, changes) {
         value = record.corrects?.let { withContext(Dispatchers.IO) { vault.get(it) } }
     }
     val latest = corrected.lastOrNull()
+    val transcript = if (isPhoneAudio && versions?.first != null && latest == null) {
+        val audio = remember(app) { AudioController(app) }
+        val audioChanges by audio.changes.collectAsState()
+        val loaded by produceState(TranscriptDetail(record.body), record.id, changes, audioChanges) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { audio.transcriptDetails(mapOf(record.id to record.body)).get().getValue(record.id) }
+                    .getOrDefault(TranscriptDetail(record.body))
+            }
+        }
+        loaded to rememberTranscriptPlayer(audio, listOf(loaded), notify)
+    } else null
     val body = latest?.body ?: when {
-        isAudio -> readableTranscript(rendered)
+        isAudio -> readableTranscript(transcript?.first?.body ?: record.body)
         hasSpeakerMarkers(record.source) -> localizeTranscriptLines(record.body, format.lang, strings)
         else -> record.body
     }
     val context = LocalContext.current
-    Column(Modifier.fillMaxSize()) {
+    val removed = versions != null && versions?.first == null
+    if (removed) {
+        Column(Modifier.fillMaxSize()) {
+            PageBar("", onBack)
+            Caption(strings.text(R.string.record_no_content), Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
+        }
+    } else Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
             val copy = latest?.body ?: record.body
             IconButton(enabled = copy.isNotBlank(), onClick = {
@@ -98,7 +116,8 @@ internal fun RecordDetail(
         ) {
             DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
             DetailTitle(recordTitle(record.title, record.source, strings))
-            if (body.isNotBlank()) ReadingBody(body, isAudio)
+            if (transcript != null && body.isNotBlank()) TranscriptReading(transcript.first, transcript.second)
+            else if (body.isNotBlank()) ReadingBody(body, isAudio)
             else Caption(strings.text(R.string.record_no_content))
             Spacer(Modifier.height(12.dp))
             corrected.singleOrNull()?.let { DetailLink(strings.text(R.string.view_correction)) { onSelect(it) } }
@@ -124,7 +143,7 @@ internal fun RecordDetail(
             TextAction(strings.text(R.string.delete), { deleting = true }, color = tacitColors.attention)
         }
     }
-    if (deleting) AlertDialog(
+    if (deleting && !removed) AlertDialog(
         onDismissRequest = { deleting = false },
         title = { Text(strings.text(R.string.delete_record_title)) },
         text = {
@@ -165,8 +184,6 @@ internal fun DetailTitle(title: String) {
 
 @Composable
 internal fun ReadingBody(body: String, transcript: Boolean = false) {
-    val strings = uiStrings()
-    val lang = uiFormat().lang
     SelectionContainer {
         if (!transcript) Text(body, color = tacitColors.readingBody)
         else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -174,14 +191,22 @@ internal fun ReadingBody(body: String, transcript: Boolean = false) {
                 val turn = transcriptLine(paragraph)
                 val speaker = turn.speaker
                 if (speaker.isNotEmpty() && speaker.length <= 80 && '\n' !in speaker) {
-                    DisableSelection {
-                        Text(speakerDisplayName(speaker, lang, strings), style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium, color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)
-                    }
+                    TranscriptSpeaker(speaker)
                     Text(turn.text, color = tacitColors.readingBody)
                 } else Text(paragraph, color = tacitColors.readingBody)
             }
         }
+    }
+}
+
+@Composable
+internal fun TranscriptSpeaker(speaker: String) {
+    if (speaker.isBlank()) return
+    val strings = uiStrings()
+    val lang = uiFormat().lang
+    DisableSelection {
+        Text(speakerDisplayName(speaker, lang, strings), style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium, color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)
     }
 }
 
@@ -207,6 +232,3 @@ internal fun EvidenceRow(time: String, text: String, private: Boolean, modifier:
         if (private) PrivacyLock()
     }
 }
-
-internal fun renderedTranscript(audio: AudioController, record: HistoryRecord): String =
-    runCatching { audio.renderTranscript(record.id, record.body).get() }.getOrDefault(record.body)

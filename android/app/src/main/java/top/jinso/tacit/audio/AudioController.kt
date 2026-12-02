@@ -11,6 +11,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Handler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
@@ -85,6 +86,7 @@ class AudioController internal constructor(
     }
     internal fun reclaimPublishedAudio(preview: PublishedAudioPreview) = runtime.change {
         synchronized(runtime.lock) {
+            runtime.playback.stopTranscript { it.clipId in preview.clipIds }
             runtime.store.reclaimPublishedAudio(preview, runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
         }
     }
@@ -108,9 +110,11 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.macVoiceprint()) }
     }
-    /** One read for a whole conversation instead of one per record; see [AudioLedger.renderAll]. */
-    fun renderTranscripts(records: Map<String, String>): CompletableFuture<Map<String, String>> = runtime.read {
-        synchronized(runtime.lock) { runtime.ledger.renderAll(records, runtime.macVoiceprint()) }
+    internal fun transcriptDetails(records: Map<String, String>) = runtime.read {
+        synchronized(runtime.lock) {
+            runtime.ledger.renderDetails(records, runtime.macVoiceprint(), runtime.retentionDays(),
+                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript)
+        }
     }
     fun macVoiceKnown(): CompletableFuture<Boolean> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.macVoiceKnown() }
@@ -160,7 +164,12 @@ class AudioController internal constructor(
     /** Removes recordings and voiceprints; already saved History is managed by Vault/UI separately. */
     fun clearAudio(): CompletableFuture<Unit> {
         stop(discardPending = true); stopPlayback()
-        return runtime.change { synchronized(runtime.lock) { runtime.store.clear() } }
+        return runtime.change {
+            synchronized(runtime.lock) {
+                runtime.playback.stopTranscript { true }
+                runtime.store.clear()
+            }
+        }
     }
     /** Call before/with Vault deletion. Purges entire containing clip so backfill cannot recreate it. */
     fun deleteRecordAudio(recordId: String): CompletableFuture<Unit> = deleteHistoryAudio(recordId)
@@ -191,6 +200,38 @@ class AudioController internal constructor(
         }.whenComplete { _, error -> if (error != null) runtime.playback.finish(request) }
     }
     fun stopPlayback() = runtime.playback.stop()
+    internal fun stopSamplePlayback() = runtime.playback.stopSample()
+    internal fun stopTranscriptPlayback(owner: Any) = runtime.playback.stopOwned(owner)
+
+    internal fun playTranscript(target: TranscriptAudio, owner: Any): CompletableFuture<Unit> {
+        val request = runtime.playback.toggle(target.key, owner, target) ?: return CompletableFuture.completedFuture(Unit)
+        return runtime.read {
+            synchronized(runtime.lock) {
+                if (!runtime.playback.isActive(request)) return@synchronized
+                val vault = runtime.app.vault
+                val retained = requireNotNull(runtime.ledger.retainedUtterance(
+                    target, runtime.retentionDays(), vault::hasPlayableAudioTranscript,
+                ))
+                val all = runtime.store.pcm(target.clipId)
+                val samples = try {
+                    check(target.endSample <= all.size)
+                    all.copyOfRange(target.startSample, target.endSample)
+                } finally { all.fill(0f) }
+                try {
+                    synchronized(vault) {
+                        // Start in the same critical section as a correction or withdrawal.
+                        check(vault.hasPlayableAudioTranscript(target.clipId, target.recordId))
+                        runtime.play(request, samples, retained.expiresAt)
+                    }
+                } finally { samples.fill(0f) }
+            }
+        }.whenComplete { _, error ->
+            if (error != null) {
+                runtime.playback.finish(request)
+                runtime.changed()
+            }
+        }
+    }
 }
 
 internal class AudioRuntime private constructor(val context: Context) {
@@ -210,7 +251,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         activeSince = if (recording || requested) {
             System.currentTimeMillis() - AudioPolicy.CONVERSATION_GAP_MS - AUDIO_CLIP_SECONDS * 1000L
         } else null,
-        playingClip = playback.playingClip(),
+        playingClip = playback.playingClip(includeTranscript = false),
         busyConversations = manualTranscriptions.value.keys + pendingDeletes,
     )
     private fun macPolicy() = app.vault.macAudioPolicy()
@@ -220,6 +261,14 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun applyMacAudio(retentionDays: Int, purgeBefore: Instant?, deleted: Set<String>, persist: () -> Unit) {
         synchronized(lock) {
             invalidatePolicy()
+            val deadlineChanged = retentionDays != retentionDays()
+            val beforeMillis = purgeBefore?.toEpochMilli()
+            playback.stopTranscript { target ->
+                val clip = store.clips().firstOrNull { it.optString("id") == target.clipId }
+                deadlineChanged || clip == null || AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
+                    (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
+                    clip.optString("conversation") in deleted || app.vault.audioSourceRef(target.clipId) in deleted
+            }
             store.applyRemoteCleanup(retentionDays, purgeBefore?.toEpochMilli(), deleted, app.vault::audioSourceRef)
             persist()
         }
@@ -230,6 +279,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun forgetMacPolicy(persist: () -> Unit) {
         synchronized(lock) {
             invalidatePolicy()
+            playback.stopTranscript { true }
             persist()
         }
         schedule()
@@ -239,6 +289,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun applyRecordDeletions(deletes: List<AudioRecordDeletion>, persist: () -> Unit) = synchronized(lock) {
         invalidatePolicy()
         for (deletion in deletes) {
+            playback.stopTranscript { it.recordId == deletion.id || app.vault.audioSourceRef(it.clipId) == deletion.sourceRef }
             store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.sourceRef }
         }
         persist()
@@ -247,7 +298,12 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     fun deleteHistoryAudio(recordId: String): CompletableFuture<Unit> {
         playback.stop()
-        return change { synchronized(lock) { store.deleteRecord(recordId) } }
+        return change {
+            synchronized(lock) {
+                playback.stopTranscript { it.recordId == recordId }
+                store.deleteRecord(recordId)
+            }
+        }
     }
 
     fun deleteConversationAudio(conversationId: String): CompletableFuture<DeleteConversationAudioResult> {
@@ -528,7 +584,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     fun conversationSample(conversationId: String): Triple<String, Int, Int>? =
         pickConversationSample(store.clips(), conversationId, store::exists, untranscribedOnly = true)
-    fun play(request: SamplePlayback.Request, pcm: FloatArray) {
+    fun play(request: SamplePlayback.Request, pcm: FloatArray, expiresAt: Long? = null) {
         val shorts = ShortArray(pcm.size) { (pcm[it].coerceIn(-1f, 1f) * 32767).toInt().toShort() }
         val track = try {
             AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -540,20 +596,31 @@ internal class AudioRuntime private constructor(val context: Context) {
                     catch (error: Exception) { track.release(); throw error }
                 }
         } finally { shorts.fill(0) }
+        val handler = Handler(context.mainLooper)
+        val expires = Runnable { playback.finish(request) }
         playback.play(request, start = {
             track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(track: AudioTrack) = playback.finish(request)
                 override fun onPeriodicNotification(track: AudioTrack) = Unit
-            }, android.os.Handler(context.mainLooper))
+            }, handler)
             check(track.setNotificationMarkerPosition(pcm.size) == AudioTrack.SUCCESS)
+            if (expiresAt != null) {
+                val remaining = expiresAt - System.currentTimeMillis()
+                check(remaining > 0)
+                handler.postDelayed(expires, remaining)
+            }
             track.play()
         }, close = {
+            handler.removeCallbacks(expires)
             runCatching { track.stop() }
             track.release()
         })
     }
     companion object {
         @Volatile private var instance: AudioRuntime? = null
+        fun invalidateTranscript(recordId: String) {
+            instance?.playback?.stopTranscript { it.recordId == recordId }
+        }
         fun get(context: Context): AudioRuntime = instance ?: synchronized(this) {
             instance ?: AudioRuntime(context.applicationContext).also { instance = it }
         }

@@ -20,6 +20,9 @@ internal data class AudioPublication(val clipId: String,
 
 private val transcriptClock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 private val transcriptLineBreak = Regex("\\R")
+internal fun publishedUtteranceText(utterance: JSONObject): String? =
+    utterance.optString("text").trim().takeIf { it.any(Char::isLetterOrDigit) }?.replace(transcriptLineBreak, " ")
+internal fun transcriptSpeakerPrefix(name: String): String = name.replace('：', ':').replace(transcriptLineBreak, " ")
 
 internal fun audioPublication(clip: JSONObject, utterances: List<JSONObject>, zone: ZoneId,
     speakerLabel: (String) -> String): AudioPublication? {
@@ -27,13 +30,12 @@ internal fun audioPublication(clip: JSONObject, utterances: List<JSONObject>, zo
     // The hub reconstructs every clock time with the offset at the start of this clip.
     val offset = zone.rules.getOffset(Instant.ofEpochMilli(start))
     val body = utterances.mapNotNull { utterance ->
-        val text = utterance.optString("text").trim()
         // Recognition of noise often yields only punctuation such as "。"; it says nothing, so it gets no line.
-        if (text.none(Char::isLetterOrDigit)) return@mapNotNull null
+        val text = publishedUtteranceText(utterance) ?: return@mapNotNull null
         val at = start + utterance.getInt("start") * 1000L / SAMPLE_RATE
         val clock = Instant.ofEpochMilli(at).atOffset(offset).format(transcriptClock)
-        val label = speakerLabel(utterance.getString("speaker")).replace('：', ':')
-        "[$clock] $label：${text.replace(transcriptLineBreak, " ")}"
+        val label = transcriptSpeakerPrefix(speakerLabel(utterance.getString("speaker")))
+        "[$clock] $label：$text"
     }.joinToString("\n")
     if (body.isEmpty()) return null
     return AudioPublication(clip.getString("id"), body, start,

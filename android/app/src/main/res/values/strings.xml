@@ -322,6 +322,11 @@
     <string name="view_original">View original</string>
     <string name="view_original_record">View original record</string>
     <string name="view_raw_transcript">View original transcript</string>
+    <string name="transcript_show_lines">Show individual lines</string>
+    <string name="transcript_hide_lines">Hide individual lines</string>
+    <string name="transcript_play_audio">Play original audio</string>
+    <string name="transcript_stop_audio">Stop original audio</string>
+    <string name="transcript_audio_unavailable">Original audio is unavailable</string>
     <string name="voice_confirm_on_home_hint">After a conversation is recorded, Tacit will ask you to listen and confirm once on the home screen.</string>
     <string name="voice_marked_me">Marked as me. Tacit will transcribe saved recordings.</string>
     <string name="voice_no">No</string>

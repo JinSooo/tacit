@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** A cancelled or superseded read must never start playing when it finally leaves the disk queue. */
 internal class SamplePlayback {
-    class Request(val speakerId: String)
+    class Request(val speakerId: String, val owner: Any?, val transcript: TranscriptAudio?)
 
     private val currentSpeaker = MutableStateFlow<String?>(null)
     val speaker = currentSpeaker.asStateFlow()
@@ -17,13 +17,32 @@ internal class SamplePlayback {
         if (active === request) clipId = id
     }
 
-    @Synchronized fun playingClip(): String? = clipId
+    @Synchronized fun playingClip(includeTranscript: Boolean = true): String? =
+        clipId.takeIf { includeTranscript || active?.transcript == null }
 
-    @Synchronized fun toggle(id: String): Request? {
+    @Synchronized fun toggle(id: String, owner: Any? = null, transcript: TranscriptAudio? = null): Request? {
         val alreadyPlaying = active?.speakerId == id
         stop()
         if (alreadyPlaying) return null
-        return Request(id).also { active = it; currentSpeaker.value = id }
+        return Request(id, owner, transcript).also {
+            active = it
+            clipId = transcript?.clipId
+            currentSpeaker.value = id
+        }
+    }
+
+    @Synchronized fun isActive(request: Request): Boolean = active === request
+
+    @Synchronized fun stopOwned(owner: Any) {
+        if (active?.owner === owner) stop()
+    }
+
+    @Synchronized fun stopSample() {
+        if (active?.transcript == null) stop()
+    }
+
+    @Synchronized fun stopTranscript(matches: (TranscriptAudio) -> Boolean) {
+        if (active?.transcript?.let(matches) == true) stop()
     }
 
     @Synchronized fun play(request: Request, start: () -> Unit, close: () -> Unit) {

@@ -163,10 +163,9 @@ import java.util.concurrent.CompletableFuture
             }
         }
     }
-    DisposableEffect(Unit){onDispose{audio.stopPlayback()}}
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var showUntranscribed by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(day) { audio.stopPlayback(); showUntranscribed = false; sheetMessage = null }
+    LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
     val candidate = myVoiceOverview(speakers, macVoice).candidate
     val today = LocalDate.now()
     val local = remember(rows, timeline.days, today) {
