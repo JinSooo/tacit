@@ -67,6 +67,20 @@ export function sourceLabel(app: SourceApp, lang: Lang): string {
   return app.app && !app.app.includes(".") ? app.app : fallback;
 }
 
+export function searchSourceChoices(lang: Lang) {
+  const zh = lang === "zh";
+  const rows: [string, string][] = [...agentApps].map(([source, [label]]) => [source, label]);
+  rows.push(["android.audio", zh ? "手机录音" : "Phone recording"], ["manual.note", zh ? "补写" : "Note"],
+    ["manual.agent", zh ? "AI 补写" : "AI note"], ["manual.correction", zh ? "修正" : "Correction"]);
+  for (const [prefix, platform] of [["mac", "Mac"], ["windows", "Windows"]]) {
+    for (const [kind, label] of [["audio", zh ? "录音" : "recording"], ["wechat", zh ? "微信" : "WeChat"],
+      ["browser", zh ? "浏览器" : "Browser"], ["screen", zh ? "屏幕" : "Screen"]]) {
+      rows.push([prefix + "." + kind, platform + " · " + label]);
+    }
+  }
+  return rows.sort((a, b) => a[1].localeCompare(b[1], lang));
+}
+
 const icons = new Map<string, Promise<string | null>>();
 function nativeIcon(exe: string) {
   const existing = icons.get(exe);

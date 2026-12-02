@@ -226,7 +226,7 @@ function listRecords(query: Record<string, string>) {
   const to = query.to ? Date.parse(query.to) : Infinity;
   return [...records.values()].filter(row => {
     const start = Date.parse(row.t_start);
-    return start >= from && start <= to && (!query.q || allKeywords(query.q, row.title + "\n" + row.body));
+    return start >= from && start <= to && (!query.source || query.source === row.source) && (!query.q || allKeywords(query.q, row.title + "\n" + row.body));
   }).sort((a, b) => b.t_start.localeCompare(a.t_start) || b.id.localeCompare(a.id));
 }
 

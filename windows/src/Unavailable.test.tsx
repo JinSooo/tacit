@@ -6,6 +6,7 @@ import { click, deferred, installDom, removeDom, render, settle } from "./testin
 const searches: string[] = [];
 const locations: string[] = [];
 const detailReads: string[] = [];
+const recordQueries: { q: string; filter?: { from: string; to: string; source?: string } }[] = [];
 let records: (RecordSummary & { body?: string })[] = [];
 let locate = async () => ({ date: "2026-02-01", segment_id: null });
 mock.module("./api", () => ({
@@ -13,7 +14,11 @@ mock.module("./api", () => ({
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     timeline: async (filter: { q?: string }) => { searches.push(filter.q ?? ""); return { days: [], next_cursor: null }; },
-    searchRecords: async () => ({ records, next_cursor: null }),
+    searchRecords: async (q: string, _cursor?: string, filter?: { from: string; to: string; source?: string }) => {
+      recordQueries.push({ q, filter });
+      return { records: records.filter(r => !filter || (!filter.source || r.source === filter.source)
+        && Date.parse(r.t_start) >= Date.parse(filter.from) && Date.parse(r.t_start) <= Date.parse(filter.to)), next_cursor: null };
+    },
     timelineLocation: async (id: string) => { locations.push(id); return locate(); },
     record: async (id: string) => { detailReads.push(id); return null; },
     icon: async () => null,
@@ -26,6 +31,7 @@ beforeAll(installDom);
 afterAll(removeDom);
 beforeEach(() => {
   records = [];
+  recordQueries.length = 0;
   locations.length = 0;
   detailReads.length = 0;
   locate = async () => ({ date: "2026-02-01", segment_id: null });
@@ -148,4 +154,29 @@ test("a project page whose project is missing explains an unavailable background
   await act(async () => view.rerender(page(true, true)));
   expect(left).toBe(1);
   await view.unmount();
+});
+
+test("date and source find a recording without remembering its words", async () => {
+  const day = new Date();
+  day.setHours(12, 0, 0, 0);
+  const row = { id: "fan", kind: "event", source: "mac.audio", t_start: day.toISOString(), title: "温室走访", body: "风机有低频共振。", sensitivity: "normal" } as const;
+  records = [row, { ...row, id: "other", source: "mac.wechat", body: "不同来源" },
+    { ...row, id: "yesterday", t_start: new Date(day.getTime() - 86_400_000).toISOString(), body: "另一天" }];
+  searches.length = 0;
+  const view = await render(<SearchPage lang="zh" projects={[]} open={() => {}} openTask={() => {}} openRecord={() => {}}
+    query="" setQuery={() => {}} ready />);
+  try {
+    expect(recordQueries).toHaveLength(0);
+    await click(view.container.querySelector(".record-search-filters button"));
+    const source = view.container.querySelector("select")!;
+    await act(async () => { source.value = "mac.audio"; source.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect(recordQueries.at(-1)).toMatchObject({ q: "", filter: { source: "mac.audio" } });
+    expect(searches).toHaveLength(0);
+    expect(view.container.textContent).toContain(row.body);
+    expect(view.container.textContent).not.toContain("不同来源");
+    expect(view.container.textContent).not.toContain("另一天");
+    await click(view.container.querySelector(".record-search-filters button"));
+    expect(view.container.textContent).not.toContain(row.body);
+  } finally { await view.unmount(); }
 });

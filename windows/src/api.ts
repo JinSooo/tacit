@@ -138,8 +138,8 @@ export const api = {
   timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
   // The remote wire budget can omit a large body, so keep it optional.
-  searchRecords: (q: string, cursor?: string | null) => hubRequest<RecordPage<RecordSummary & { body?: string; search_snippet?: RecordSearchSnippet }>>("/v1/records", {
-    query: { q, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
+  searchRecords: (q: string, cursor?: string | null, filters?: { from: string; to: string; source?: string }) => hubRequest<RecordPage<RecordSummary & { body?: string; search_snippet?: RecordSearchSnippet }>>("/v1/records", {
+    query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),
   timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
   day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),

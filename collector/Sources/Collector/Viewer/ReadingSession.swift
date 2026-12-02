@@ -1,4 +1,5 @@
 import AppKit
+import enum CollectorCore.ViewerTime
 import SwiftUI
 import Observation
 import struct CollectorCore.DayDiary
@@ -212,7 +213,26 @@ struct ReadingPositionProbe: NSViewRepresentable {
 }
 
 @MainActor @Observable final class TimelineSearchReading {
+  struct Filter: Hashable {
+    var firstDay: Date
+    var lastDay: Date
+    var source = ""
+
+    init(day: Date = Date()) {
+      firstDay = Calendar.current.startOfDay(for: day)
+      lastDay = firstDay
+    }
+
+    func apply(to query: inout HubAPI.RecordQuery) {
+      query.from = ViewerTime.dayQuery(firstDay).from
+      query.to = ViewerTime.dayQuery(lastDay).to
+      query.source = source.isEmpty ? nil : source
+    }
+  }
+
+  var filter: Filter?
   struct Results {
+    let filter: Filter?
     let query: String
     /// 读到这批结果时的数据版本；删除、修正之后旧结果不再显示。
     let revision: Int

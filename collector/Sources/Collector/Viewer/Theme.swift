@@ -31,6 +31,17 @@ enum SourceInfo {
     if let tool = AgentTools.session(source: s) { return tool.label }
     return L10n.text(zh: names[s] ?? s, en: englishNames[s] ?? names[s] ?? s)
   }
+  static func searchSources(including additional: [String]) -> [String] {
+    let sources = Set(names.keys).union(AgentTools.sessionSources).union(additional).subtracting([""])
+    return sources.sorted { filterName($0).localizedStandardCompare(filterName($1)) == .orderedAscending }
+  }
+
+  static func filterName(_ source: String) -> String {
+    let platform = source.hasPrefix("mac.") ? "Mac" : source.hasPrefix("windows.") ? "Windows" : nil
+    let label = source.hasSuffix(".audio") && platform != nil ? L10n.text(zh: "录音", en: "recording") : name(source)
+    return platform.map { "\($0) · \(label)" } ?? label
+  }
+
   /// Phosphor 图标名（见 PhosphorGlyphs）。
   static func symbol(_ s: String) -> String {
     if let tool = AgentTools.session(source: s) { return tool.symbol }
