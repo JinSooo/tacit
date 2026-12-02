@@ -53,9 +53,14 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
   const connected = modelConnected(distill?.last_ok_at, models.data?.tested_at?.minute);
   const provider = models.data?.tiers?.minute.provider;
   const cli = provider === "claude-cli" ? "claude-code" : provider === "codex-cli" ? "codex" : undefined;
-  const missingCli = !connected && snapshot?.remote?.mode !== "remote" && cli &&
-    tools?.some(tool => tool.id === cli && tool.installed === false);
+  const missingCli = !connected && snapshot?.remote?.mode !== "remote" && cli
+    ? tools?.find(tool => tool.id === cli && tool.installed === false) : undefined;
+  const cliName = missingCli?.label || (cli === "codex" ? "Codex" : "Claude Code");
   const modelError = visibleModelError(distill)?.error ?? (missingCli ? "cli_missing" : undefined);
+  const modelDetail = modelError === "cli_missing" && missingCli
+    ? (lang === "zh" ? `没找到 ${cliName}。请安装并登录，或在模型设置中改用 API。`
+      : `Install and sign in to ${cliName}, or choose an API provider in model settings.`)
+    : modelError && modelErrorText(modelError, lang);
   const needsModel = !!distill && (!!modelError || !connected && (!!models.data || !!models.error));
   const needsTool = !!tools && !tools.some(tool => tool.connected);
   const unfinished = new Set([...needsModel ? ["model"] : [], ...needsTool ? ["tools"] : []]);
@@ -156,7 +161,7 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
       <div className="notice-content">
         <ul className="checklist">
           {needsModel && <li><button type="button" className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button>
-            {modelError && <p className="setup-model-reason">{modelErrorText(modelError, lang)}</p>}</li>}
+            {modelDetail && <p className="setup-model-reason">{modelDetail}</p>}</li>}
           {needsTool && <li><button type="button" className="text-button" onClick={() => openSettings("agents")}>{t.setupTools}</button></li>}
         </ul>
       </div>
