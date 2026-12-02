@@ -201,16 +201,16 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
     id: "start",
     title: { en: "Getting started", zh: "入门" },
     description: {
-      en: "Install Tacit on Mac or Windows, finish first-launch setup, and learn the essentials.",
-      zh: "了解 Tacit 在 Mac 和 Windows 上的安装、首次放行、权限与基础配置。",
+      en: "Install Tacit and finish first-launch setup.",
+      zh: "安装客户端，完成首次设置。",
     },
   },
   {
     id: "guides",
     title: { en: "Using Tacit", zh: "使用指南" },
     description: {
-      en: "How the Timeline, sources, recording, AI tools, Android sync, and privacy controls work.",
-      zh: "了解时间线与项目、数据源与录音、AI 工具与模型、Android 同步及隐私安全机制。",
+      en: "Read your timeline, connect devices, and choose what to record.",
+      zh: "回看时间线，连接设备，选择记录哪些内容。",
     },
   },
   {
@@ -237,8 +237,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "start",
     navTitle: { en: "Getting started", zh: "快速上手" },
     summary: {
-      en: "A 5-minute walkthrough covering installation, macOS permissions, summary models, and connecting your AI tools.",
-      zh: "装之前花 5 分钟了解 Tacit 做什么、怎么安装、首次授权与连接 AI 工具。",
+      en: "Install on Mac, grant permissions, and connect your first AI tool.",
+      zh: "在 Mac 上安装、授权并连接第一个 AI 工具。",
     },
   },
   {
@@ -273,8 +273,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "guides",
     navTitle: { en: "AI tools & models", zh: "AI 工具与模型" },
     summary: {
-      en: "Connecting AI tools over MCP, available tools, configuring summary models, update cadence, and daily token limits.",
-      zh: "通过 MCP 连接各类 AI 工具、可用工具列表、配置整理模型、更新频率与每日 token 上限。",
+      en: "Record AI sessions, let assistants query your history, and choose a summary model.",
+      zh: "记录 AI 会话，让助手查询原文，选择整理模型。",
     },
   },
   {
@@ -282,8 +282,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "guides",
     navTitle: { en: "Android & sync", zh: "Android 与多设备同步" },
     summary: {
-      en: "Standalone vs. paired Android recording, speaker and music filtering, permission levels, LAN sync, and Relay mailbox.",
-      zh: "Android 独立或配对使用、外放与音乐过滤、设备三级权限、局域网直连与中转信箱。",
+      en: "Pair a phone with Mac or Windows. Sync over Wi-Fi, Tailscale, or an encrypted mailbox.",
+      zh: "手机配对 Mac 或 Windows，通过局域网、Tailscale 或加密信箱同步。",
     },
   },
   {
@@ -585,6 +585,13 @@ export function rewriteDocHref(href: string, sourceRepoRelPath: string, docSlugs
   return `${REPO_BLOB_BASE}/${resolved}${hash}`;
 }
 
+// Repository Markdown can link site assets by their source path. Published guides use the same bundled file.
+function publishedDocImage(src: string, sourceRepoRelPath: string): string | undefined {
+  if (!src || /^(?:[a-z][a-z0-9+.-]*:|[/#])/i.test(src)) return;
+  const resolved = posix.normalize(posix.join(posix.dirname(sourceRepoRelPath), src));
+  if (resolved.startsWith("site/src/assets/")) return resolved.slice("site/src/".length);
+}
+
 const ALERT_LABELS: Record<Locale, Record<string, string>> = {
   en: {
     note: "Note",
@@ -840,6 +847,13 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
 
   // 使用 HTMLRewriter 解析属性并先解码实体，避免 &amp; 二次转义，同时只放行安全链接
   html = new HTMLRewriter()
+    .on("img[src]", {
+      element(element) {
+        const src = element.getAttribute("src");
+        const published = src && publishedDocImage(decodeHtmlEntities(src), sourceRepoRelPath);
+        if (published) element.setAttribute("src", encodeAttrValueForRewriter(`../../../${published}`));
+      },
+    })
     .on("a[href]", {
       element(element) {
         const rawHref = element.getAttribute("href");
@@ -931,8 +945,11 @@ function rewriteMarkdownLinksInLine(line: string, sourceRepoRelPath: string, loc
       suffix: string | undefined,
     ) => {
       if (codeTicks || !prefix || !rawHref || suffix === undefined) return full;
-      if (prefix.startsWith("!")) return full;
       const trimmed = rawHref.startsWith("<") && rawHref.endsWith(">") ? rawHref.slice(1, -1) : rawHref;
+      if (prefix.startsWith("!")) {
+        const published = publishedDocImage(trimmed, sourceRepoRelPath);
+        return published ? `${prefix}${SITE_ORIGIN}/${published}${suffix}` : full;
+      }
       if (!trimmed || /^(?:https?:|mailto:|tel:|#)/i.test(trimmed)) return full;
       const rewritten = rewriteDocHref(trimmed, sourceRepoRelPath);
       const docRelMatch = /^\.\.\/([a-z0-9-]+)\/(#.*)?$/i.exec(rewritten);

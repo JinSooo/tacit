@@ -23,6 +23,10 @@ If you use a proxy on your Mac, Tacit automatically uses the macOS HTTP/HTTPS sy
 
 When you close the main window, Tacit stays in the menu bar and keeps recording. Open Tacit from Applications to bring the window back.
 
+## Appearance
+
+On Mac or Windows, open **Settings › General** to choose System, Light, or Dark and an accent color. On a phone, open **Settings › Appearance**. Each device remembers its own choices.
+
 ## Before you start recording
 
 - **Recording is on by default.** It downloads about 270 MB of speech models on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.

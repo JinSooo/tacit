@@ -564,6 +564,13 @@
   text-wrap: pretty;
 }
 
+.doc-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: 1.25rem;
+}
+
 .doc-prose strong {
   color: var(--ink);
   font-weight: 600;

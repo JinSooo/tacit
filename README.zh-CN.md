@@ -1,4 +1,4 @@
-<!-- source: README.md @ 35725837bb27edb07c3f09584cde35308b00d8bf -->
+<!-- source: README.md @ 37676a89583c0b06c7058a97ae613eff433efa90 -->
 
 <p align="center">
   <picture>
@@ -119,13 +119,13 @@ Windows 电脑可以为其他设备提供后台，也可以用管理邀请加入
 
 1. 从 [Releases](https://github.com/JinSooo/tacit/releases) 里最新的“Tacit v<版本号> - Android”下载 `Tacit-<版本号>.apk` 并安装。
 2. 首次打开点“开启”授权麦克风并开始录音；在 **设置 › 语音转写** 下载本机语音模型，并试听确认一次“这是我”。
-3. **配合电脑使用**：在 Mac 或 Windows 版 Tacit 的 **设置 › 后台与连接 › 设备** 生成配对二维码，在手机 **设置 › 连接电脑** 扫码配对，即可加密同步转写并在手机上查看全天时间线（离家时也可经中转信箱同步）。
+3. **配合电脑使用**：在 Mac 或 Windows 版 Tacit 的 **设置 › 设备与连接 › 设备** 生成配对二维码，在手机 **设置 › 连接电脑** 扫码配对，即可加密同步转写并在手机上查看全天时间线（离家时也可经中转信箱同步）。
 4. **单独使用**：不连接电脑时，录音和转写保存在手机加密库中，也可在 **设置 › AI 总结** 可选配置 OpenAI 兼容接口为单场对话生成总结。更多说明见 [android/README.zh-CN.md](android/README.zh-CN.md)。
 
 <details>
 <summary><b>进阶：独立部署后台服务（Docker，可选）</b></summary>
 
-后台默认随 Mac 应用在本机运行，不需要服务器。若希望在 Linux 服务器或装有 Docker 的 Windows 电脑上单独运行后台，可直接拉取随 Mac 版本同步发布的公开镜像 `ghcr.io/jinsooo/tacit-hub`（支持 `linux/amd64` 与 `linux/arm64`）。启动后在服务器上生成一次管理邀请链接，再到 Mac **设置 › 后台与连接 › 连接远端后台** 粘贴即可切换。完整步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)。
+后台默认随 Mac 应用在本机运行，不需要服务器。若希望在 Linux 服务器或装有 Docker 的 Windows 电脑上单独运行后台，可直接拉取随 Mac 版本同步发布的公开镜像 `ghcr.io/jinsooo/tacit-hub`（支持 `linux/amd64` 与 `linux/arm64`）。启动后在服务器上生成一次管理邀请链接，再到 Mac **设置 › 设备与连接 › 连接远端后台** 粘贴即可切换。完整步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)。
 
 </details>
 
@@ -167,9 +167,9 @@ AI 以读取为主，每次读取都留审计记录。往历史里补写内容�
 - 浏览器隐私窗口靠标题识别，部分浏览器或语言可能漏判，处理私密内容前请先暂停记录。
 - 目前不能自定义排除哪些应用。
 - 后台管理、网页和 MCP 只监听本机；配对手机等设备后，才会单独开放加密的局域网设备端口。
-- 配对的设备分采集、查看、管理三级权限，在 **设置 › 后台与连接 › 设备** 里调整和移除；手机可在采集和查看权限间切换，默认查看（不能成为管理）。AI 工具用单独的受限身份，只能查询和追加，不能删除或改设置。其他设备远程删除别处的记录有上限，删得多要回到这台 Mac 上操作。
-- 可以在 **设置 › 后台与连接 › 中转信箱** 填一个自己部署的信箱（`relay/`，支持 Cloudflare Workers 或 Docker），手机不在同一网络、或 Mac 合盖时也能把加密记录送过来。信箱只经手端到端加密内容，看得到传输的时间和大小，看不到明文。
-- Mac 支持在 **设置 › 数据源 › 添加数据源** 从本地目录安装读取文件或目录的自定义[扩展数据源](docs/zh/plugins.md)；安装后默认停用，在只读沙箱里仅读取你确认过的路径，不能联网、写文件或启动子进程，隔离不可用时拒绝运行。Windows 暂不提供自定义文件插件。
+- 配对的设备分采集、查看、管理三级权限，在 **设置 › 设备与连接 › 设备** 里调整和移除；手机可在采集和查看权限间切换，默认查看（不能成为管理）。AI 工具用单独的受限身份，只能查询和追加，不能删除或改设置。其他设备远程删除别处的记录有上限，删得多要回到这台 Mac 上操作。
+- 可以在 **设置 › 设备与连接 › 中转信箱** 填一个自己部署的信箱（`relay/`，支持 Cloudflare Workers 或 Docker），手机不在同一网络、或 Mac 合盖时也能把加密记录送过来。信箱只经手端到端加密内容，看得到传输的时间和大小，看不到明文。
+- 在 Mac 或 Windows 的 **设置 › 数据源** 中可以添加本地[文件插件](docs/zh/plugins.md)。安装前核对可读取的文件或目录，确认后再启用。Windows 支持示例所用的文件读取接口和本机盘符路径。
 - Mac 数据在 `~/Library/Application Support/tacit/`，Windows 数据在 `%LOCALAPPDATA%\tacit-data`，都不会进源码仓库。提交 Issue 时，请不要附上历史正文、密钥、音频或别人的隐私内容。
 
 </details>
@@ -216,11 +216,11 @@ AI 只能读取和追加，不能修改或删除。AI 记错的地方，你可�
 以下几项仍在完善或尚未覆盖：
 
 - 全天资源占用和记录准确率仍在持续优化；总结可能遗漏或理解偏差，重要结论请点回原文核对。
-- 本地模型独立入口当前暂时收起；自定义文件数据源插件仅在 Mac 提供。
+- 本地模型独立入口当前暂时收起。
 - 文件类系统权限（如 Safari 历史）与首次打开的系统放行流程，尚需在更多开启 SIP 的全新 Mac 环境中进一步覆盖验证。
 - [Windows 客户端](docs/zh/windows.md)以 x64 安装包（`Tacit-<版本>-setup.exe`）在 Releases 单独发布。
 - Android 客户端（含 HPKE 加密配对、局域网与中转信箱同步、可选单场 AI 总结与查看时间线）安装包 `Tacit-<版本>.apk` 在 Releases 里单独发布，只支持 arm64 手机。
-- 后台服务也可单独部署到 Linux 服务器或装了 Docker 的 Windows 电脑（公开镜像 `ghcr.io/jinsooo/tacit-hub`，步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)），这是可选形态：在服务器上用一行命令生成管理邀请链接，再到 Mac 设置的“后台与连接”里点“连接远端后台”粘贴即可切换。
+- 后台服务也可单独部署到 Linux 服务器或装了 Docker 的 Windows 电脑（公开镜像 `ghcr.io/jinsooo/tacit-hub`，步骤见 [docs/zh/server-deployment.md](docs/zh/server-deployment.md)），这是可选形态：在服务器上用一行命令生成管理邀请链接，再到 Mac 设置的“设备与连接”里点“连接远端后台”粘贴即可切换。
 
 ## 更新与卸载
 

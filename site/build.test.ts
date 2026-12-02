@@ -158,6 +158,20 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     }
   });
 
+  test("两种语言的手机下载入口都能找到电脑配对步骤和随站发布的连接图", () => {
+    for (const [locale, computer] of [["en", "Mac or Windows"], ["zh", "Mac 或 Windows"]] as const) {
+      const download = readFileSync(join(distDir, locale, "download/index.html"), "utf8");
+      const phone = download.split('id="download-android"')[1]!.split("</article>")[0]!;
+      expect(phone).toContain(computer);
+      expect(phone).toContain('href="../docs/android-and-sync/"');
+      const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
+      expect(guide).toContain('src="../../../assets/sync-routes.svg"');
+      expect(existsSync(join(distDir, "assets/sync-routes.svg"))).toBe(true);
+      const markdown = readFileSync(join(distDir, locale, "docs/android-and-sync.md"), "utf8");
+      expect(markdown).toContain("https://tacit.jinso.top/assets/sync-routes.svg");
+    }
+  });
+
   test("Sparkle sends users crossing the Mac signing change to the manual upgrade instructions", () => {
     const versions = readReleaseVersions(repoRoot);
     const entry = { version: "0.8.1", length: 1024, edSignature: "example" };

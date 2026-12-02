@@ -219,7 +219,7 @@ AX 扫描约束：
 
 ### 4.4 插件与处理器（2026-11-10 定）
 
-> 当前已实现的 Mac 本地插件规格以 [plugins.md](zh/plugins.md) 和 [contracts.md 第 2 节](contracts.md#2-插件协议) 为准：入口为目录内的 `.ts` / `.js` / `.mjs`（由 Bun 执行、不依赖主仓库），配置通过 `RA_PLUGIN_CONFIG` 与命令行参数 `--device` / `--state` / `--since` 传入，配置项支持 `string` / `number` / `boolean`（不支持保存密钥），文件/目录读取权限由 `access.readFiles` / `access.readDirectories` 声明并在界面用原生选择器选择。新安装界面仅接收本地目录（存量 Git 来源仍可从原来源更新）；远端后台下卸载保留远端记录，同机后台可选择真删；Windows 暂不提供自定义文件插件。下表保留早期整体设计草图。
+> 当前已实现的 Mac 和 Windows 本地插件规格以 [plugins.md](zh/plugins.md) 和 [contracts.md 第 2 节](contracts.md#2-插件协议) 为准：入口为目录内的 `.ts` / `.js` / `.mjs`（Mac 由 Bun 在系统沙箱内执行，Windows 由隔离的 QuickJS 执行，插件自带依赖），配置通过 `RA_PLUGIN_CONFIG` 与命令行参数 `--device` / `--state` / `--since` 传入，配置项支持 `string` / `number` / `boolean`（不支持保存密钥），文件/目录读取权限由 `access.readFiles` / `access.readDirectories` 声明并在界面用原生选择器选择。新安装界面仅接收本地目录（存量 Git 来源仍可从原来源更新）；远端后台下卸载保留远端记录，同机后台可选择真删；Windows 暂不提供自定义文件插件。下表保留早期整体设计草图。
 
 数据源和处理器都做成插件。现有的屏幕、录音、Agent 会话、浏览器先迁成内置插件（剪贴板、文件、日历、shell、git 2026-11-22 删除），接口和第三方插件相同。
 

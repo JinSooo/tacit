@@ -56,9 +56,9 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 
 ## 2. 插件协议
 
-第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 设置页通过 **添加数据源 › 从本地目录安装插件…** 从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
+第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 和 Windows 设置页通过 **添加数据源** 从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
 
-插件是一个可执行程序（内置插件放在 `plugins/<名字>/`，第三方本地插件放在任意本地目录，均用 Bun 运行），**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin` / `hub plugin-run`）定时调用。
+插件是一个可执行程序（内置插件放在 `plugins/<名字>/`，第三方本地插件放在任意本地目录）。Windows 的第三方插件在 QuickJS WebAssembly 中使用受限文件读取接口，Mac 的第三方插件在系统只读沙箱中运行。插件**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin` / `hub plugin-run`）定时调用。
 
 ```
 <plugin> --device <设备ID> [--state <state.json>] [--since <RFC3339>]
@@ -74,7 +74,7 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 - 第三方插件不联网、不调模型、不写任何文件、不启动子进程，由 macOS 沙箱强制；明确读取范围见 plugins.md。内置插件可在 `os.tmpdir()` 临时复制数据库或暂存加密的会话消息，在退出前清理；也可以在数据目录的 `buffer/` 下把自己的缓冲文件改名"领走"（例如 `shell.jsonl` → `shell.<ULID>.pending.jsonl`）。
 - **缓冲文件的清理**：第三方插件不得发出非空 `release`，不能借宿主删除文件。内置插件的 runner 只在插件 exit 0、全部批次被 hub 接收、state 已落盘之后，才删除 `release` 里的文件。路径解析后必须位于 `<数据目录>/buffer/` 之内，否则拒绝删除并报错。失败时这些文件保留，下次重读，靠 `source_ref` 去重。这样缓冲里的明文最多留到下一次成功运行。
 - Mac 采集端在同机模式用 `--hub <url>` 把记录送到后台的 `POST /v1/ingest`，在远端模式用 `--transport stdio` 交给设备通道。已安装的第三方插件由 `plugin-run` 在沙箱中执行，管理令牌由宿主持有。开发用的 `run-plugin` 也支持直接写入测试库。
-- 内置插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块，还可用 `packages/i18n` 读取命令行语言并输出对应文案。第三方本地插件不依赖主仓库，只使用 Bun / Node 内置模块（其余代码随插件打包）。
+- 内置插件只用 `packages/record`（相对路径导入）和 Bun / Node 内置模块，还可用 `packages/i18n` 读取命令行语言并输出对应文案。第三方本地插件自带所需模块。Mac 可使用沙箱允许的 Bun / Node 接口；Windows 支持的只读接口和路径范围见[插件开发说明](zh/plugins.md)。
 
 ## 3. Hub 接口
 

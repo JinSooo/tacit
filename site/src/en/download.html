@@ -163,7 +163,7 @@
               </li>
               <li>
                 <strong>Open Tacit from Start</strong>
-                <p>The Timeline opens while Tacit prepares the encrypted database and local background service. Follow the setup checklist to configure a summary model and connect AI tools. Closing the window keeps Tacit running in the notification area. To use a timeline hosted on another computer, choose Connect to remote backend under Settings › Background service and connection.</p>
+                <p>The Timeline opens while Tacit prepares the encrypted database and local background service. Follow the setup checklist to configure a summary model and connect AI tools. Closing the window keeps Tacit running in the notification area. To use a timeline hosted on another computer, choose Connect to remote backend under Settings › Devices &amp; connections.</p>
               </li>
             </ol>
             <p class="download-card-links caption">
@@ -192,12 +192,12 @@
 
           <div class="download-card-body download-split">
             <div>
-              <h3 class="download-subhead">Pair with your Mac</h3>
-              <p>Install <code>Tacit-{{ANDROID_VERSION}}.apk</code> and enable on-device recording and transcription. On your Mac, open <strong>Settings › Devices</strong> and scan the pairing QR code with your phone for end-to-end encrypted sync and full timeline viewing.</p>
+              <h3 class="download-subhead">Pair with a Mac or Windows PC</h3>
+              <p>On your computer, open <strong>Settings › Devices &amp; connections › Devices › Add device</strong> and choose Phone. On Android, open Settings › Connect to a computer and scan or paste the invite. <a class="link" href="../docs/android-and-sync/">Pairing and sync guide</a></p>
             </div>
             <div>
               <h3 class="download-subhead">Use on its own</h3>
-              <p>You can also use the Android app without a Mac. Recordings stay transcribed on your phone, and you can optionally enable per-conversation AI summaries in settings.</p>
+              <p>Record and transcribe on the phone. To add a summary for each conversation, open Settings › Phone conversation summaries.</p>
             </div>
           </div>
         </article>
@@ -218,7 +218,7 @@
           </div>
 
           <div class="download-card-body">
-            <p class="prose">The background service runs locally on your Mac or Windows PC by default, so no server is required. To keep an always-on encrypted background service shared across Mac and Android devices, pull the official container image on a Linux server or a Windows PC with Docker Desktop.</p>
+            <p class="prose">The background service runs locally on your Mac or Windows PC by default, so no server is required. To keep an always-on encrypted background service shared across Mac, Windows and Android devices, pull the official container image on a Linux server or a Windows PC with Docker Desktop.</p>
             <div class="download-command">
               <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
               <button class="download-copy" type="button" aria-label="Copy Docker pull command"

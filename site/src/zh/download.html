@@ -163,7 +163,7 @@
               </li>
               <li>
                 <strong>从开始菜单打开 Tacit</strong>
-                <p>时间线打开的同时，Tacit 会准备加密数据库和本机后台服务。按准备清单配置整理模型并连接 AI 工具；关掉窗口后 Tacit 会留在系统托盘继续运行。要使用另一台电脑的时间线，可以在「设置 › 后台与连接」里选择「连接远端后台」。</p>
+                <p>时间线打开的同时，Tacit 会准备加密数据库和本机后台服务。按准备清单配置整理模型并连接 AI 工具；关掉窗口后 Tacit 会留在系统托盘继续运行。要使用另一台电脑的时间线，可以在「设置 › 设备与连接」里选择「连接远端后台」。</p>
               </li>
             </ol>
             <p class="download-card-links caption">
@@ -192,12 +192,12 @@
 
           <div class="download-card-body download-split">
             <div>
-              <h3 class="download-subhead">配合 Mac 扫码配对</h3>
-              <p>安装 <code>Tacit-{{ANDROID_VERSION}}.apk</code> 并开启本机录音与转写。在 Mac 的<strong>设置 › 设备</strong>生成配对二维码，用手机扫码即可端到端加密同步，并在手机上查看完整时间线。</p>
+              <h3 class="download-subhead">与 Mac 或 Windows 配对</h3>
+              <p>在电脑上打开 <strong>设置 › 设备与连接 › 设备 › 添加设备</strong>，选择「手机」。在手机的「设置 › 连接电脑」扫码或粘贴邀请。<a class="link" href="../docs/android-and-sync/">配对与跨网同步指南</a></p>
             </div>
             <div>
               <h3 class="download-subhead">独立使用</h3>
-              <p>没有 Mac 也可以单独使用 Android 端。录音在手机本机完成转写，也可在设置里按需开启手机端单场 AI 总结。</p>
+              <p>手机可以独立录音和转写。在「设置 › 手机对话总结」可为每场对话生成要点。</p>
             </div>
           </div>
         </article>
@@ -218,7 +218,7 @@
           </div>
 
           <div class="download-card-body">
-            <p class="prose">后台服务默认随 Mac 或 Windows 客户端在本机运行，不需要额外服务器。如果希望在 Mac 与 Android 等多台设备间共用一个 24 小时在线的加密后台，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上拉取官方镜像运行。</p>
+            <p class="prose">后台服务默认随 Mac 或 Windows 客户端在本机运行，不需要额外服务器。如果希望在 Mac、Windows 和 Android 多台设备间共用一个 24 小时在线的加密后台，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上拉取官方镜像运行。</p>
             <div class="download-command">
               <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
               <button class="download-copy" type="button" aria-label="复制 Docker 拉取命令"
