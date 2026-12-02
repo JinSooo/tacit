@@ -57,6 +57,8 @@ At the bottom of a task view, open **What AI remembers** to review extracted poi
 - **This is wrong**: Rewrite the text. Tacit saves your wording as a user correction while keeping the original supporting records.
 - **Doesn't belong here**: Detach the underlying activity from this task so it won't be re-assigned here; the next summary pass re-classifies it automatically.
 
+For a decision that replaced an earlier one in the same project, open **Previous decision**. You can read what was agreed at each point, when it was said, and the available public evidence. A reason appears when the original words explain the change.
+
 ### Project recognition, archiving, and removal
 
 - **Work vs. personal**: A repository directory only nominates a candidate project. The model decides whether a task actually belongs to that project or is personal life (learning and notes inside a repo count toward that project; unrelated reading stays personal and does not appear in project progress).
@@ -69,7 +71,12 @@ Open **Search** in the sidebar to find past activities, tasks, projects, and raw
 
 - Keywords separated by spaces must all match; characters inside a single term match as a phrase.
 - Results are grouped by day, with matching activities shown before raw records.
-- Filter by date range, source, or device. Clicking an activity expands it inline; clicking a raw record jumps directly to that day's Detailed view with the record highlighted.
+- If you remember when something happened, choose **Filter by date and source** and set the first and last day. Leave the search box empty to browse the original records. The source menu lists sources you can read for those dates. For example, choose a single Thursday and its recording source to find a conversation even if you have forgotten the wording.
+- Open a matching record to read the original in context. For a specific device, use the device filter in the day's Detailed view.
+
+In a public record, choose **Select a quote**, select the version and highlight the sentence you need. **Copy quote with source** copies the words, source, time, record ID and version ID after the background service verifies access. An AI tool connected to the same service can use the IDs to check the quote.
+
+As an administrator, open **AI read history** in the record details to see when a tool received the record in search results or requested its original text. The history covers the audit entries still available on the current background service.
 
 ## Menu bar panel, system tray, and desktop widgets
 

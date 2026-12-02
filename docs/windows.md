@@ -10,7 +10,7 @@ You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime. The ins
 
 1. Download `Tacit-<version>-setup.exe` from the Windows release on [GitHub Releases](https://github.com/JinSooo/tacit/releases). The installer runs for your Windows account without administrator rights.
 2. Run the installer. It has no Windows code signature, so SmartScreen may block it. Check that the file came from the Tacit release, then choose **More info › Run anyway** if prompted.
-3. Open Tacit from Start. The Timeline opens while Tacit creates its data folder, prepares the encrypted database, and starts the local Background service. The **Setup checklist** shows whether you still need to connect a summary model or an AI tool. To configure or test your summary model, open **Settings › AI models**.
+3. Open Tacit from Start. The Timeline opens while Tacit creates its data folder, prepares the encrypted database, and starts the local Background service. The **Setup checklist** takes you directly to the model or AI tool that needs attention. If the selected local CLI is missing, the checklist names it and explains how to install and sign in or choose an API provider. A model connection error includes the next step.
 
 Closing the window leaves Tacit running in the notification area. Use the tray icon to reopen Tacit, pause recording, or quit. **Settings › General › Start at sign-in** is on by default and applies to your Windows account only. When Tacit starts at sign-in, it stays in the notification area until you open the window.
 

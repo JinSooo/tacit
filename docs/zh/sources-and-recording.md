@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ 1bbfcca64f125e633f0a73589a568fba5b7371d6 -->
+<!-- source: docs/sources-and-recording.md @ 9580fd841d8a7f47eb90288dbb9342b8af044017 -->
 
 [English](../sources-and-recording.md) | 简体中文
 
@@ -60,8 +60,12 @@ Tacit 只需要你确认一次 **“我”的声音**，不需要繁琐的朗读
 
 ### 什么情况下会转写
 
-- **Mac 与 Windows 端**：没有你声音的对话不会转写、也不离开设备，**只有**支持的会议软件正在使用麦克风时例外。支持的会议软件包括 Zoom、Microsoft Teams、Google Meet 桌面版、飞书、微信、钉钉、QQ、Telegram、企业微信、Slack、Discord 和 Webex（浏览器不算会议软件）。不开会时，系统声音那一路只用于消除回声，不会把音乐或视频声音转写进记录。（Windows 端录音的真机验证范围仍有限，见[Windows 版 Tacit](windows.md)。）
+- Mac 和 Windows 自动转写需要识别到你的声音，或由支持的会议软件正在使用麦克风。支持 Zoom、Microsoft Teams、Google Meet 桌面版、飞书、微信、钉钉、QQ、Telegram、企业微信、Slack、Discord 和 Webex。浏览器里的通话按普通录音处理。会议以外的系统声音仅用于消除回声。Windows 端的真机验证范围见 [Windows 版 Tacit](windows.md)。
 - **Android 端**：只录麦克风，不录系统声音，也不做会议软件例外。手机自己外放声音时自动暂停录音（戴耳机或蓝牙时照常录）；本地音乐识别模型（`ced-tiny`）会过滤歌曲和唱歌；一场对话里被认成“我”的话合计满 20 秒才会转写上传。
+
+在录音的电脑上打开当天时间线，展开 **本机有可补转的录音**。这里会列出自动跳过或用完重试次数、原声仍在的片段。可以先试听，再一次勾好同一场里想保留的片段并确认。这台电脑会把它们转写成一条原文，保存到当前后台。录音仍按原保留期清理。
+
+Windows 录音或模型启动失败时，在 **设置 › 数据源** 里关闭再打开 **录音**，就会立即重试。
 
 ### Mac 麦克风选择
 

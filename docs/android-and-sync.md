@@ -24,6 +24,8 @@ Android focuses exclusively on capturing spoken conversations when you are away 
   - **Your voice threshold**: A conversation is only transcribed and uploaded when segments matched to your confirmed voice total at least 20 seconds. Unmatched clips are listed at the bottom of the day ("N more clips without your voice, not transcribed") so you can listen, delete, or confirm and transcribe a clip within the retention window.
 - **Voiceprint & chip acceleration**: Confirm your voice under **Settings › Transcription** (all segments confirmed as you merge into a single **Me** entry where you can review or undo individual clips; other speakers simply appear as **Speaker N** / **Others**). On supported Snapdragon 8 Gen 3 devices, you can optionally enable **Chip-accelerated transcription** (Qualcomm QNN NPU) for faster, lower-power on-device transcription.
 
+On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear its original audio. You can also play it from the individual record. Playback is available for lines that can be matched to a retained clip. Overlapping or redacted lines show text only. The transcript stays readable after the original audio expires or is cleared.
+
 ## Pairing and device permissions
 
 All multi-device sync follows a **star topology**: devices sync only with one central background service (a Mac, a Windows PC, or a Docker server), never peer-to-peer. Summaries of cross-source activity (Timeline, Day overview, tasks, projects) are computed only on the background service and pushed down to View/Admin devices; raw record text is fetched on demand when you expand an item.
