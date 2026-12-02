@@ -31,6 +31,8 @@ Tacit is designed to keep your personal history under your own control while bei
 
 Export a key backup from **Settings › Maintenance** on Mac or Windows and keep it in a password manager or offline storage separate from your data directory.
 
+To check an existing backup, open **Settings › Maintenance › Verify text backup** and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
+
 ## Built-in exclusions, Private records & secret blocking
 
 ### Automatic capture exclusions

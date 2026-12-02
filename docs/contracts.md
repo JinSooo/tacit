@@ -97,6 +97,7 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 - 逐条校验，坏的一条不影响其他条。
 - 幂等：`id` 已存在，或 `(source, source_ref)` 已存在，算 duplicate。
 - 墓碑：被删除过的 `id` 或 `(source, source_ref)` 算 duplicate，不再入库。
+- Mac、Windows 手动补转每场提交一条转写，并在 HTTP 或设备 `ingest` 请求顶层指定 `verify_audio_duplicate: true`。回执的 `verified_duplicates` 只统计本次重复提交中，仍有原记录且记录编号、设备、录音来源与来源键、起止时间、脱敏后正文和敏感性都相符的条数。确认这次选择需要 `accepted = 1` 或 `verified_duplicates = 1`。信箱里的手动补转回执只复用于完全相同的请求。
 - 写库前做密钥拦截，替换成 `[已脱敏:类型]`，`redactions` 累加，`sensitivity` 若原为 `normal` 且有替换则改为 `redacted`。
 - 仅对 `mac.clipboard`，正文去掉首尾空白后若整体为 8–64 字符、无空白且包含大写、小写、数字、符号中至少三类的单个词（排除 URL、邮箱、文件路径、纯数字和纯字母），按密码拦截，标题和正文中的该词替换为 `[已脱敏:密码]`，数量照常累加；其他来源不使用此规则。
 - hub 填 `t_received`。
@@ -826,6 +827,10 @@ CREATE TABLE project_context_cache (
 |---|---|---|---|
 | `records.get` | `{ ids, include_corrections?, include_private?, cursor? }` | `{ records, missing, next_cursor? }` | `ids` 为 1–50 个 ULID；单条长正文复用 2026-11-13 码点分页（单页 ≤ 38000 字符），经信箱时总响应 ≤ 640 KiB。`include_private` 默认 `false`，为 `false` 时私密项只返回 ID 和 `redacted_private: true` |
 | `records.list` | `{ from?, to?, device?, source?, q?, limit?, cursor?, body?, include_private? }` | 同 `GET /v1/records` | 详细档与原文搜索用；不含无权限查看的私密记录正文 |
+| `records.sources` | `{ from, to, include_private? }` | 同 `GET /v1/records/sources?from=…&to=…` | 返回日期范围内可检索记录的来源，沿用原文权限，包含已出现的插件来源 |
+| `records.quote` | `{ record_id, version_id, start, end, project_id? }` | 同 `GET /v1/records/:id/quote` | 当前可读的公开版本，按 UTF-16 起止位置核对原句及出处；项目待整理入口另核对项目归属 |
+| `records.agent-reads` | `{ record_id, cursor?, limit? }` | 同 `GET /v1/records/:id/agent-reads` | 仅管理员，按时间分页返回工具、时间和读取类型。只列实际返回这条记录的搜索结果和请求原文的读取 |
+| `decision.history`、`decision.history.get` | `{ thread_id }`；详情另传 `fact_id`，续读时传 `record_id, offset` | 同 `GET /v1/threads/:id/decision-history[/:fact_id]` | 只读同项目明确替代的直接上一版和公开依据，每次读取重新核对 |
 | `history.segments` | `{ from, to, device?, include_private? }` | 同 `GET /v1/history/segments` | 详细档时间轴泳道与按小时列表 |
 | `conversations.detail` | `{ record_id, include_private? }` | 同 `GET /v1/conversations/:id` | 展开一场录音的总结与整理后原文 |
 | `timeline.query` | `{ project_id?, thread_id?, q?, before?, limit? }` | 同 `GET /v1/timeline` | 项目页“加载更早”或超出本地 90 天窗口的历史段 |
