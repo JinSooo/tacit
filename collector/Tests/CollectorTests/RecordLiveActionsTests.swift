@@ -52,6 +52,7 @@ private actor QuoteReplyHold {
   let detail = try await local.record(fixture.id)
   let old = try #require(detail.corrections.first { $0.id == fixture.version })
   #expect(detail.current.id != old.id)
+  #expect(try await RecordQuote.canSelect(record: detail.record, version: old, project: nil, api: local, binding: .local))
 
   // Exercise selection and Copy on the same native read-only text control the inspector embeds.
   let pasteboard = NSPasteboard.withUniqueName()
@@ -163,6 +164,9 @@ private actor QuoteReplyHold {
   token = fixture.token
   try await local.deleteRecord(old.id)
   await #expect(throws: HubError.self) {
+    _ = try await RecordQuote.canSelect(record: detail.record, version: old, project: nil, api: local, binding: .local)
+  }
+  await #expect(throws: HubError.self) {
     try await RecordQuote.copy(record: detail.record, version: old, range: oldRange, project: nil,
       api: local, binding: .local, pasteboard: pasteboard) { true }
   }
@@ -176,5 +180,8 @@ private actor QuoteReplyHold {
       api: local, binding: .local, pasteboard: pasteboard) { true }
   }
   await #expect(throws: HubError.self) { _ = try await local.recordAgentReads(fixture.id, cursor: nil, binding: .local) }
+  await #expect(throws: HubError.self) {
+    _ = try await RecordQuote.canSelect(record: detail.record, version: detail.record, project: nil, api: remote, binding: route)
+  }
   #expect(pasteboard.string(forType: .string) == "sentinel")
 }

@@ -1,10 +1,11 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AGENT_TOOLS } from "../../packages/record/agent-tools";
-import { api } from "./api";
+import { api, RequestError } from "./api";
 import type { HistoryRecord, RecordAgentReadPage, RecordQuote } from "./backendTypes";
 import { formatReadingDate } from "./dates";
 import type { Lang } from "./i18n";
 import { useReaderVersion } from "./ReaderState";
+import { useResource } from "./useResource";
 import { words } from "./words";
 
 export const RecordLiveAccess = createContext<{ generation: number; revision: number; quote: boolean; audit: boolean } | undefined>(undefined);
@@ -41,6 +42,24 @@ function rawOffset(text: string, offset: number) {
   return raw;
 }
 
+function PublicQuoteVersion({ record, version, generation, project, lang, active, children }: {
+  record: HistoryRecord; version: HistoryRecord; generation: number; project?: string; lang: Lang;
+  active: (signal: AbortSignal) => boolean; children: ReactNode;
+}) {
+  // Versions are immutable. One nonblank Unicode character verifies this version through the live quote API.
+  const verify = useCallback(async (signal: AbortSignal) => {
+    const first = /\S/u.exec(version.body);
+    if (!first || !active(signal)) return false;
+    const result = await api.recordQuote(record.id, version.id, first.index, first.index + first[0].length, generation, project);
+    return active(signal) && result.record_id === record.id && result.version_id === version.id && result.text === first[0];
+  }, [record.id, version.id, version.body, generation, project, active]);
+  const { data, error } = useResource(version.id, verify, 30_000);
+  const t = words(lang);
+  if (error || data === false) return <span className="attention" role="alert">{t.quoteUnavailable}</span>;
+  if (data === undefined) return <span className="muted" role="status">{t.readingRecords}</span>;
+  return children;
+}
+
 function LiveActions({ record, preferred, project, lang, access }: {
   record: HistoryRecord; preferred: string; project?: string; lang: Lang;
   access: NonNullable<React.ContextType<typeof RecordLiveAccess>>;
@@ -54,11 +73,22 @@ function LiveActions({ record, preferred, project, lang, access }: {
   const panel = useRef<HTMLDivElement>(null);
   const quoteRequest = useRef<AbortController>(null);
   const readsRequest = useRef<AbortController>(null);
-  const [copyState, setCopyState] = useState<"busy" | "copied" | "error" | "selection">();
+  const readsCursor = useRef<string>(undefined);
+  const [copyState, setCopyState] = useState<"busy" | "copied" | "error" | "selection" | "unavailable">();
   const [readsOpen, setReadsOpen] = useState(false);
   const [readsBusy, setReadsBusy] = useState(false);
   const [readsError, setReadsError] = useState(false);
   const [page, setPage] = useState<RecordAgentReadPage>();
+
+  const closeReads = useCallback(() => {
+    readsRequest.current?.abort();
+    readsRequest.current = null;
+    readsCursor.current = undefined;
+    setReadsOpen(false);
+    setReadsBusy(false);
+    setReadsError(false);
+    setPage(undefined);
+  }, []);
 
   useLayoutEffect(() => {
     function cancelRequests() {
@@ -68,21 +98,25 @@ function LiveActions({ record, preferred, project, lang, access }: {
       readsRequest.current = null;
     }
     function hideDetails() {
-      if (document.visibilityState !== "hidden") return;
       cancelRequests();
       setQuoteOpen(false);
       setCopyState(undefined);
-      setReadsOpen(false);
-      setReadsBusy(false);
-      setReadsError(false);
-      setPage(undefined);
+      closeReads();
     }
-    document.addEventListener("visibilitychange", hideDetails);
+    function visibilityChanged() {
+      if (document.visibilityState === "hidden") hideDetails();
+    }
+    // A WebView2 window can lose or regain focus while the document remains visible.
+    window.addEventListener("blur", hideDetails);
+    window.addEventListener("focus", hideDetails);
+    document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
-      document.removeEventListener("visibilitychange", hideDetails);
+      window.removeEventListener("blur", hideDetails);
+      window.removeEventListener("focus", hideDetails);
+      document.removeEventListener("visibilitychange", visibilityChanged);
       cancelRequests();
     };
-  }, []);
+  }, [closeReads]);
 
   function resetQuote() {
     quoteRequest.current?.abort();
@@ -90,9 +124,8 @@ function LiveActions({ record, preferred, project, lang, access }: {
     setCopyState(undefined);
   }
 
-  function stillOpen(signal: AbortSignal) {
-    return !signal.aborted && document.visibilityState !== "hidden" && panel.current?.isConnected && !panel.current.closest("[inert]");
-  }
+  const stillOpen = useCallback((signal: AbortSignal) =>
+    !signal.aborted && document.visibilityState !== "hidden" && !!panel.current?.isConnected && !panel.current.closest("[inert]"), []);
 
   async function copy() {
     const input = field.current;
@@ -113,8 +146,13 @@ function LiveActions({ record, preferred, project, lang, access }: {
       if (result.record_id !== record.id || result.version_id !== version.id || result.text !== selection) throw new Error();
       await navigator.clipboard.writeText(clipboardText(result, lang));
       if (stillOpen(controller.signal)) setCopyState("copied");
-    } catch {
-      if (stillOpen(controller.signal)) setCopyState("error");
+    } catch (error) {
+      if (stillOpen(controller.signal)) {
+        if (error instanceof RequestError && [401, 403, 404].includes(error.status)) {
+          setCopyState("unavailable");
+          closeReads();
+        } else setCopyState("error");
+      }
     } finally {
       if (quoteRequest.current === controller) {
         quoteRequest.current = null;
@@ -123,7 +161,7 @@ function LiveActions({ record, preferred, project, lang, access }: {
     }
   }
 
-  async function loadReads(cursor?: string) {
+  const loadReads = useCallback(async (cursor?: string) => {
     if (readsRequest.current) return;
     const controller = new AbortController();
     readsRequest.current = controller;
@@ -131,11 +169,19 @@ function LiveActions({ record, preferred, project, lang, access }: {
     setReadsError(false);
     try {
       const result = await api.recordAgentReads(record.id, access.generation, cursor);
-      if (stillOpen(controller.signal)) setPage(result);
-    } catch {
+      if (stillOpen(controller.signal)) {
+        readsCursor.current = cursor;
+        setPage(result);
+      }
+    } catch (error) {
       if (stillOpen(controller.signal)) {
         setPage(undefined);
         setReadsError(true);
+        if (error instanceof RequestError && [401, 404].includes(error.status)) {
+          quoteRequest.current?.abort();
+          quoteRequest.current = null;
+          setCopyState("unavailable");
+        }
       }
     } finally {
       if (readsRequest.current === controller) {
@@ -143,19 +189,26 @@ function LiveActions({ record, preferred, project, lang, access }: {
         setReadsBusy(false);
       }
     }
-  }
+  }, [record.id, access.generation, stillOpen]);
+
+  useEffect(() => {
+    if (!readsOpen) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden" && panel.current && !panel.current.closest("[inert]")) {
+        void loadReads(readsCursor.current);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [readsOpen, loadReads]);
 
   function toggleReads() {
     if (readsOpen) {
-      readsRequest.current?.abort();
-      readsRequest.current = null;
-      setPage(undefined);
-      setReadsBusy(false);
-      setReadsError(false);
+      closeReads();
     } else {
+      readsCursor.current = undefined;
+      setReadsOpen(true);
       void loadReads();
     }
-    setReadsOpen(!readsOpen);
   }
 
   return <div className="record-live-actions" ref={panel}>
@@ -178,13 +231,16 @@ function LiveActions({ record, preferred, project, lang, access }: {
           {row.id === record.id && row.source !== "manual.correction" ? t.raw : t.correctedAt(new Date(row.t_start).toLocaleString(lang))}
         </option>)}
       </select></label>}
-      <textarea key={version.id} ref={field} readOnly aria-label={t.exactText} value={version.body.replace(/\r\n?/g, "\n")}
-        onCopy={event => { event.preventDefault(); void copy(); }} />
-      <button className="text-button" disabled={copyState === "busy"} onClick={() => void copy()}>{t.copyQuote}</button>
-      {copyState === "copied" && <span className="muted" role="status">{t.copied}</span>}
-      {copyState === "busy" && <span className="muted" role="status">{t.readingRecords}</span>}
-      {copyState === "selection" && <span className="muted" role="status">{t.quoteSelectionRequired}</span>}
-      {copyState === "error" && <span className="attention" role="alert">{t.quoteUnavailable}</span>}
+      {copyState === "unavailable" ? <span className="attention" role="alert">{t.quoteUnavailable}</span> :
+      <PublicQuoteVersion key={version.id} record={record} version={version} generation={access.generation} project={project} lang={lang} active={stillOpen}>
+        <textarea ref={field} readOnly aria-label={t.exactText} value={version.body.replace(/\r\n?/g, "\n")}
+          onCopy={event => { event.preventDefault(); void copy(); }} />
+        <button className="text-button" disabled={copyState === "busy"} onClick={() => void copy()}>{t.copyQuote}</button>
+        {copyState === "copied" && <span className="muted" role="status">{t.copied}</span>}
+        {copyState === "busy" && <span className="muted" role="status">{t.readingRecords}</span>}
+        {copyState === "selection" && <span className="muted" role="status">{t.quoteSelectionRequired}</span>}
+        {copyState === "error" && <span className="attention" role="alert">{t.quoteUnavailable}</span>}
+      </PublicQuoteVersion>}
     </div>}
     {readsOpen && <div className="record-read-history">
       {readsError && <p className="attention" role="alert">{t.readHistoryUnavailable}</p>}
