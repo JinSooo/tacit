@@ -27,6 +27,22 @@ import Testing
     #expect(ReviewTime.clock(end, on: start, calendar: calendar, lang: .en) == englishMidnight)
   }
 
+  @MainActor @Test func dateArrowsCanReturnToTodayAfterASkippedMidnight() throws {
+    let september5 = try #require(ViewerTime.parse("2026-09-05T00:00:00-04:00"))
+    var selectedDay = end
+    let selection = Binding(get: { selectedDay }, set: { selectedDay = $0 })
+    func step(_ days: Int) -> Date {
+      selection.shiftDay(by: days, through: end, calendar: calendar)
+      return selectedDay
+    }
+
+    #expect(step(-1) == start)
+    #expect(step(-1) == september5)
+    #expect(step(1) == start)
+    #expect(step(1) == end)
+    #expect(step(1) == end)
+  }
+
   @MainActor @Test func detailedChaptersFollowTheLocalClock() throws {
     let diary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
       {"date":"2026-09-06","detail":{"timeline":[
