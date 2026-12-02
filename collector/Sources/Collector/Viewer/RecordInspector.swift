@@ -170,7 +170,7 @@ struct RecordInspector: View {
       Text(conversation.map { $0.title ?? SourceInfo.name(r.source) } ?? RecordText.title(r, appShown: false)).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
-        SourceGlyph(source: r.source, app: r.contextText("app"), size: 20).accessibilityHidden(true)
+        SourceGlyph(record: r, size: 20).accessibilityHidden(true)
         Text("\(SourceInfo.name(r.source)) · \(time)")
           .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
       }
@@ -227,8 +227,7 @@ struct RecordInspector: View {
 
   func contextRows(_ r: HistoryRecord) -> [(key: String, label: String, value: String)] {
     var rows: [(key: String, label: String, value: String)] = []
-    let app = r.contextText("app")
-    if let name = AppIcons.name(app) { rows.append(("app", L10n.app, name)) }
+    if let name = TimelineSourceIdentity(record: r).appLabel { rows.append(("app", L10n.app, name)) }
     for (key, label) in [("window", L10n.window), ("url", L10n.url), ("repo", L10n.repository), ("cwd", L10n.folder), ("chat", L10n.conversation), ("place", L10n.location)] {
       if let v = r.contextText(key) {
         let shown = key == "repo" || key == "cwd" ? (v as NSString).abbreviatingWithTildeInPath : v

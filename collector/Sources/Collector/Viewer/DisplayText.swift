@@ -53,10 +53,19 @@ enum ConversationText {
 /// 界面上不用中间点拼接：旁边已经有应用图标时去掉应用名，其余前缀改成冒号。
 @MainActor enum RecordText {
   static func title(_ r: HistoryRecord, appShown: Bool = true) -> String {
-    title(r.title, source: r.source, app: r.contextText("app"), appShown: appShown)
+    let identity = TimelineSourceIdentity(record: r)
+    if identity.isDesktopWindow {
+      let pieces = r.title.components(separatedBy: " · ")
+      let prefix = TimelineSourceIdentity.usable(pieces.first)
+      if prefix == nil || prefix.map(identity.isIdentifier) == true {
+        let text = ([identity.label] + pieces.dropFirst()).joined(separator: " · ")
+        return title(text, source: r.source, appShown: appShown)
+      }
+    }
+    return title(r.title, source: r.source, appShown: appShown)
   }
 
-  static func title(_ raw: String, source: String, app: String? = nil, appShown: Bool = false) -> String {
+  static func title(_ raw: String, source: String, appShown: Bool = false) -> String {
     RecordTitles.display(raw, source: source, appShown: appShown) ?? SourceInfo.name(source)
   }
 }

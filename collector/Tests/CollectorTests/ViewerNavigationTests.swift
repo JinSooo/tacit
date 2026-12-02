@@ -81,11 +81,14 @@ import Testing
   let preferences = try #require(UserDefaults(suiteName: suite))
   defer { preferences.removePersistentDomain(forName: suite) }
   let settingsFixture = ViewerFixtureProtocol.testsSettings
+  if settingsFixture { ViewerFixtureProtocol.timelineIcons = try TimelineIconFixtures.load() }
   preferences.set((settingsFixture ? SettingsGroup.general : .sources).rawValue, forKey: SettingsGroup.preferenceKey)
   let remote = try WizardFixture()
   remote.useRemote()
   let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
-  if !settingsFixture { store.remoteBackend = remote.model() } // No lookup of local collection state.
+  if !settingsFixture || environment["TACIT_VIEWER_FIXTURE_REMOTE"] == "1" {
+    store.remoteBackend = remote.model() // No lookup of local collection state.
+  }
   store.capture.sources = [
     .init(id: "screen", title: L10n.text(zh: "屏幕", en: "Screen"), kind: .builtin, enabled: true,
           permission: .granted, permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false),
@@ -182,6 +185,7 @@ import Testing
 
 class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
   static var testsSettings: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_SETTINGS"] == "1" }
+  nonisolated(unsafe) static var timelineIcons: [TimelineIconFixtures.Case] = []
   static var testsInvalidation: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_INVALIDATION"] == "1" }
   private static let lock = NSLock()
   nonisolated(unsafe) private static var failingContent = false
@@ -248,20 +252,39 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
     var key: String { TimelineDay.key(date) }
     func at(_ index: Int, extra: Int = 0) -> Date { date.addingTimeInterval(Double(7 * 3600 + index * 1800 + extra)) }
 
+    func icon(_ index: Int) -> TimelineIconFixtures.Case? {
+      timelineIcons.indices.contains(index) ? timelineIcons[index] : nil
+    }
+
     func record(_ index: Int) -> [String: Any] {
-      ["id": "r-\(key)-\(index)", "source": index % 2 == 0 ? "codex.session" : "manual.note", "device": "fictional-mac",
-       "kind": "span", "t_start": DeviceProtocol.formatRFC3339(at(index)),
-       "t_end": DeviceProtocol.formatRFC3339(at(index, extra: index == 8 ? 0 : 1400)),
-       "title": "\(title) \(index + 1)", "body": "\(quote) \(index + 1)", "sensitivity": "public"]
+      var record: [String: Any] = [
+        "id": "r-\(key)-\(index)", "source": index % 2 == 0 ? "codex.session" : "manual.note", "device": "fictional-mac",
+        "kind": "span", "t_start": DeviceProtocol.formatRFC3339(at(index)),
+        "t_end": DeviceProtocol.formatRFC3339(at(index, extra: index == 8 ? 0 : 1400)),
+        "title": "\(title) \(index + 1)", "body": "\(quote) \(index + 1)", "sensitivity": "public"
+      ]
+      if let fixture = icon(index) {
+        record["source"] = fixture.source
+        record["title"] = "\(fixture.name ?? "unknown") · 样例窗口"
+        if let app = fixture.app { record["context"] = ["app": app] }
+      }
+      return record
     }
 
     func item(_ index: Int) -> [String: Any] {
       let row = record(index)
-      return ["id": "s-\(key)-\(index)", "title": "\(name) · \(title) \(index + 1)",
+      var item: [String: Any] = [
+        "id": "s-\(key)-\(index)", "title": "\(name) · \(title) \(index + 1)",
         "description": overview, "t_start": row["t_start"]!, "t_end": row["t_end"]!,
         "active_seconds": index == 8 ? 0 : (index == 5 ? 400 : 1400),
         "sources": [row["source"]!], "record_ids": [row["id"]!],
-        "evidence": [], "project_id": "tide", "thread_id": "interview"]
+        "evidence": [], "project_id": "tide", "thread_id": "interview"
+      ]
+      if let fixture = icon(index) {
+        item["title"] = "来源样例：\(fixture.label)"
+        item["apps"] = [fixture.activityApp]
+      }
+      return item
     }
 
     func sparseInterview() -> [String: Any] {
@@ -275,8 +298,9 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
       return interview
     }
 
-    var items: [[String: Any]] { (0..<22).reversed().map(item) }
-    var records: [[String: Any]] { (0..<22).reversed().map(record) }
+    var indices: Range<Int> { 0..<(timelineIcons.isEmpty ? 22 : timelineIcons.count) }
+    var items: [[String: Any]] { indices.reversed().map(item) }
+    var records: [[String: Any]] { indices.reversed().map(record) }
   }
 
   private static func payload(url: URL) -> [String: Any]? {
@@ -329,16 +353,17 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
       }
       return ["records": results ?? day.records]
     case "/v1/history/segments":
-      return ["segments": (0..<22).map { index in
+      return ["segments": day.indices.map { index in
         let record = day.record(index)
         return ["id": "g-\(index)", "kind": "app", "start_ms": day.at(index).timeIntervalSince1970 * 1000,
           "end_ms": day.at(index, extra: 1400).timeIntervalSince1970 * 1000, "active_seconds": 1400,
           "record_ids": [record["id"]!], "private": 0,
-          "apps": [["source": record["source"]!, "records": 1, "seconds": 1400]]] as [String: Any]
+          "apps": [day.icon(index)?.activityApp ?? ["source": record["source"]!, "records": 1, "seconds": 1400]]] as [String: Any]
       }]
     case let path where path.hasPrefix("/v1/days/"):
       guard let date = TimelineDay.date(key) else { return nil }
       let target = Day(date: date)
+      if testsSettings { return ["date": key, "detail": ["summary": overview, "items": target.items]] }
       var items = (0..<22).reversed().filter { !(4...7).contains($0) }.map(target.item)
       var sparse = target.sparseInterview()
       if target.key == today.key {

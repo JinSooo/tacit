@@ -381,7 +381,7 @@ struct RecordRow: View {
   private var markerWidth: CGFloat { compactTime ? TimelineReadingLayout.markerWidth : 26 }
   private var title: String {
     titleOverride ?? run?.conversation.map { ConversationText.title($0, source: record.source) }
-      ?? RecordText.title(record, appShown: !nested)
+      ?? RecordText.title(record, appShown: !nested && !search)
   }
 
   var body: some View {
@@ -398,7 +398,7 @@ struct RecordRow: View {
       timeColumn
       Group {
         if nested { Circle().fill(Palette.faint).frame(width: 5, height: 5) }
-        else { SourceGlyph(source: record.source, app: record.contextText("app"), size: 22) }
+        else { SourceGlyph(record: record) }
       }
       .frame(width: markerWidth)
       VStack(alignment: .leading, spacing: 2) {
@@ -455,9 +455,9 @@ struct RecordRow: View {
   private var searchResult: some View {
     HStack(alignment: .top, spacing: gap) {
       timeColumn.padding(.top, 2)
-      SourceGlyph(source: record.source, app: SourceApplication.bundle(app: record.contextText("app"), source: record.source))
+      SourceGlyph(record: record)
         .frame(width: markerWidth)
-        .accessibilityLabel(SourceInfo.name(record.source))
+        .accessibilityLabel(TimelineSourceIdentity(record: record).label)
       VStack(alignment: .leading, spacing: 4) {
         if let snippet {
           Text(searchExcerpt(snippet))
