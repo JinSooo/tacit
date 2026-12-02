@@ -1,18 +1,25 @@
+import AppKit
 import SwiftUI
 import CollectorCore
 
 struct SettingsHelp: View {
+  private enum Hover { case outside, waiting, ready, dismissed }
+
   let topic: String
   let text: String
-  @State private var hovering = false
-  @State private var presented = false
+  @State private var hover = Hover.outside
   @State private var pinned = false
+  @State private var dismissedWhileFocused = false
   @FocusState private var focused: Bool
+
+  private var presented: Bool {
+    pinned || hover == .ready || (focused && !dismissedWhileFocused)
+  }
 
   var body: some View {
     Button {
       if pinned { close() }
-      else { pinned = true; presented = true }
+      else { pinned = true }
     } label: {
       PhIcon("info", size: 15)
         .foregroundStyle(Palette.muted)
@@ -23,38 +30,163 @@ struct SettingsHelp: View {
     .focused($focused)
     .accessibilityLabel(L10n.Settings.aboutSetting(topic))
     .accessibilityHint(text)
-    .onHover { hovering = $0 }
-    .task(id: hovering) {
-      if hovering {
-        do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-        presented = true
-      } else if !focused && !pinned {
-        presented = false
-      }
+    .onHover { hover = $0 ? .waiting : .outside }
+    .task(id: hover == .waiting) {
+      guard hover == .waiting else { return }
+      do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+      if hover == .waiting { hover = .ready }
     }
-    .onChange(of: focused) {
-      if focused { presented = true }
-      else if !hovering && !pinned { presented = false }
+    .onChange(of: focused) { _, focused in
+      if !focused { dismissedWhileFocused = false }
     }
-    .popover(isPresented: $presented, arrowEdge: .bottom) {
-      HStack(alignment: .firstTextBaseline, spacing: 12) {
-        Text(text).fixedSize(horizontal: false, vertical: true)
-        Button(action: close) {
-          Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+    .background {
+      HelpBubble(isPresented: presented, onDismiss: close) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+          Text(text).fixedSize(horizontal: false, vertical: true)
+          Button(action: close) {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(L10n.Settings.close)
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut(.cancelAction)
-        .accessibilityLabel(L10n.Settings.close)
+        .font(.system(size: TextSize.body))
+        .padding(12)
+        .frame(width: 265, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
       }
-      .font(.system(size: TextSize.body))
-      .padding(12)
-      .frame(width: 265, alignment: .leading)
+      .allowsHitTesting(false)
     }
-    .onChange(of: presented) { if !presented { pinned = false } }
   }
 
   private func close() {
-    presented = false
     pinned = false
+    if hover != .outside { hover = .dismissed }
+    dismissedWhileFocused = focused
+  }
+}
+
+/// An anchored child window leaves AppKit's key-view loop in the settings window.
+private struct HelpBubble<Content: View>: NSViewRepresentable {
+  let isPresented: Bool
+  let onDismiss: () -> Void
+  @ViewBuilder let content: () -> Content
+
+  func makeNSView(context: Context) -> HelpBubbleAnchor { HelpBubbleAnchor() }
+
+  func updateNSView(_ anchor: HelpBubbleAnchor, context: Context) {
+    anchor.update(content: isPresented ? AnyView(content()) : nil, onDismiss: onDismiss)
+  }
+
+  static func dismantleNSView(_ anchor: HelpBubbleAnchor, coordinator: ()) { anchor.hide() }
+}
+
+private final class HelpBubbleAnchor: NSView {
+  private final class Panel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+  }
+
+  private var content: AnyView?
+  private var onDismiss: (() -> Void)?
+  private var panel: Panel?
+  private var monitor: Any?
+  private var clipViews: [NSClipView] {
+    sequence(first: self as NSView, next: \.superview).compactMap { $0 as? NSClipView }
+  }
+
+  func update(content: AnyView?, onDismiss: @escaping () -> Void) {
+    self.content = content
+    self.onDismiss = onDismiss
+    guard let content else { hide(); return }
+    if let host = panel?.contentView as? NSHostingView<AnyView> { host.rootView = content }
+    position()
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow !== window { hide() }
+    super.viewWillMove(toWindow: newWindow)
+  }
+
+  override func layout() {
+    super.layout()
+    position()
+  }
+
+  private func anchorRect(in window: NSWindow) -> NSRect {
+    window.convertToScreen(convert(bounds, to: nil))
+  }
+
+  private func position() {
+    guard let window, let content, !bounds.isEmpty else { return }
+    guard window.isKeyWindow, !visibleRect.isEmpty else {
+      if panel != nil { dismiss() }
+      return
+    }
+    let panel = self.panel ?? makePanel(content: content, in: window)
+    guard let host = panel.contentView else { return }
+    let size = host.fittingSize
+    let anchor = anchorRect(in: window)
+    let screen = (window.screen ?? NSScreen.main)?.visibleFrame
+    let below = anchor.minY - size.height - 4
+    let above = anchor.maxY + 4
+    let useAbove = screen.map { below < $0.minY && above + size.height <= $0.maxY } ?? false
+    let x = anchor.midX - size.width / 2
+    let left = screen.map { min(max(x, $0.minX + 8), $0.maxX - size.width - 8) } ?? x
+    let frame = NSRect(origin: NSPoint(x: left, y: useAbove ? above : below), size: size)
+    if panel.frame != frame { panel.setFrame(frame, display: true) }
+    if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
+  }
+
+  private func makePanel(content: AnyView, in parent: NSWindow) -> Panel {
+    let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                      backing: .buffered, defer: true)
+    panel.contentView = NSHostingView(rootView: content)
+    panel.appearance = parent.effectiveAppearance
+    panel.backgroundColor = .clear
+    panel.isOpaque = false
+    panel.hasShadow = true
+    panel.isExcludedFromWindowsMenu = true
+    panel.animationBehavior = .none
+    self.panel = panel
+
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(windowLostFocus(_:)), name: NSWindow.didResignKeyNotification, object: parent)
+    center.addObserver(self, selector: #selector(windowLostFocus(_:)), name: NSWindow.willCloseNotification, object: parent)
+    center.addObserver(self, selector: #selector(anchorMoved(_:)), name: NSWindow.didMoveNotification, object: parent)
+    center.addObserver(self, selector: #selector(anchorMoved(_:)), name: NSWindow.didResizeNotification, object: parent)
+    for clip in clipViews {
+      clip.postsBoundsChangedNotifications = true
+      center.addObserver(self, selector: #selector(anchorMoved(_:)), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+      [weak self, weak parent, weak panel] event in
+      guard let self, let parent, let panel else { return event }
+      if event.type == .keyDown {
+        if event.window === parent, event.keyCode == 53 { self.dismiss(); return nil }
+      } else if event.window !== panel,
+                event.window !== parent || !self.convert(self.bounds, to: nil).contains(event.locationInWindow) {
+        self.dismiss()
+      }
+      return event
+    }
+    return panel
+  }
+
+  @objc private func anchorMoved(_ notification: Notification) { position() }
+  @objc private func windowLostFocus(_ notification: Notification) { dismiss() }
+
+  private func dismiss() {
+    content = nil
+    hide()
+    onDismiss?()
+  }
+
+  func hide() {
+    if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+    NotificationCenter.default.removeObserver(self)
+    guard let panel else { return }
+    panel.parent?.removeChildWindow(panel)
+    panel.orderOut(nil)
+    self.panel = nil
   }
 }
