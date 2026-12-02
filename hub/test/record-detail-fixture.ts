@@ -40,7 +40,7 @@ export async function recordDetailFixture() {
   };
   const original = fixture({ source: "manual.note", body: originalBody, title: "Synthetic Garden Log" });
   const old = fixture({ source: "manual.correction", corrects: original.id, t_start: "2026-11-08T10:05:00+08:00",
-    body: "Older draft. " + sentence + " Leave the yellow tray alone." });
+    body: "\uFEFF🪴 Older draft. " + sentence + " Leave the yellow tray alone." });
   const latest = fixture({ source: "manual.correction", corrects: original.id, t_start: "2026-11-08T10:10:00+08:00",
     body: "Move the cobalt tray to the greenhouse." });
   const unrelated = fixture({ source: "manual.note", body: "Potted a jade cutting." });
