@@ -9,8 +9,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// 第二个实例启动时发这个通知，请已在运行的采集端打开窗口。
   static let showWindowNotification = "\(LegacyMigration.bundleID).show-window"
   let config: Config
+  private let pauseClock: () -> Date
+  private let pauseCalendar: Calendar
 
-  init(config: Config) { self.config = config }
+  init(config: Config, pauseClock: @escaping () -> Date = { .now }, pauseCalendar: Calendar = .autoupdatingCurrent) {
+    self.config = config
+    self.pauseClock = pauseClock
+    self.pauseCalendar = pauseCalendar
+  }
   let toggles = SourceToggles(store: UserDefaults.standard)
   lazy var sources = DataSourceRegistry(toggles: toggles)
   lazy var remoteAccess = RemoteDeviceAccess(dataDirectory: config.dataDir, writeGate: switchWriteGate)
@@ -589,7 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // MARK: 屏幕
 
   var paused: Bool {
-    if let p = pausedUntil, p > Date() { return true }
+    if let p = pausedUntil, p > pauseClock() { return true }
     if pausedUntil != nil { pausedUntil = nil; sources.applyAll(paused: false) }
     return false
   }
@@ -826,10 +832,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     UserDefaults.standard.set(true, forKey: key)
     AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
   }
-  @objc func pauseHour() { pause(until: Date().addingTimeInterval(3600)) }
+  @objc func pauseHour() { pause(until: pauseClock().addingTimeInterval(3600)) }
   @objc func pauseTomorrow() {
-    let cal = Calendar.current
-    pause(until: cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date()))!)
+    pause(until: ViewerTime.dayBounds(pauseClock(), calendar: pauseCalendar).end)
   }
   func pause(until: Date) { pausedUntil = until; sources.applyAll(paused: true); updateIcon() }
   @objc func resume() { pausedUntil = nil; sources.applyAll(paused: false); updateIcon() }

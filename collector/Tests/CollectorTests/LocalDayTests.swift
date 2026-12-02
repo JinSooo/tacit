@@ -1,0 +1,77 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Collector
+@testable import CollectorCore
+
+@Suite struct LocalDayTests {
+  let calendar: Calendar
+  let start: Date
+  let end: Date
+
+  init() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Santiago"))
+    self.calendar = calendar
+    // Midnight is skipped at the start of September 6. The next date starts at 00:00.
+    start = try #require(ViewerTime.parse("2026-09-06T01:00:00-03:00"))
+    end = try #require(ViewerTime.parse("2026-09-07T00:00:00-03:00"))
+  }
+
+  @Test func timelineEndsAtLocalMidnightAfterASkippedHour() {
+    let query = ViewerTime.dayQuery(start, calendar: calendar)
+    #expect(query.to == "2026-09-06T23:59:59.999-03:00")
+    #expect(ReviewTime.clock(end, on: start, calendar: calendar, lang: .zh) == "24:00")
+    #expect(ReviewTime.clock(end, on: end, calendar: calendar, lang: .zh) == "00:00")
+    let englishMidnight = ViewerFormat.clock(end, calendar: calendar, lang: .en)
+    #expect(ReviewTime.clock(end, on: start, calendar: calendar, lang: .en) == englishMidnight)
+  }
+
+  @MainActor @Test func detailedChaptersFollowTheLocalClock() throws {
+    let diary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+      {"date":"2026-09-06","detail":{"timeline":[
+        {"start":"09:00","end":"09:10","text":"Inspect the seed ledger"},
+        {"start":"23:50","end":"24:00","text":"Close the library"}
+      ]}}
+      """.utf8))
+    let chapters = DayStrata.chapters(from: diary, on: start, calendar: calendar)
+    let morning = try #require(ViewerTime.parse("2026-09-06T09:00:00-03:00"))
+    #expect(chapters.map(\.start) == [morning, end.addingTimeInterval(-600)])
+    #expect(chapters.map(\.end) == [morning.addingTimeInterval(600), end])
+
+    var selection: ClosedRange<Date>?
+    let chart = DayStrata(records: [], chapters: chapters, day: start, selected: nil,
+                          brush: Binding(get: { selection }, set: { selection = $0 }),
+                          lane: .constant(nil), onSelect: { _ in })
+    // One point per elapsed minute. 09:05 is 485 minutes after the first valid time (01:00).
+    let plot = CGRect(x: 0, y: 0, width: 23 * 60, height: 80)
+    chart.click(CGPoint(x: 485, y: chart.chapterTop + 1), plot: plot, domain: start...end)
+    #expect(selection == morning...morning.addingTimeInterval(600))
+  }
+
+  @MainActor @Test func pauseUntilTomorrowResumesAtTheFirstInstantOfTheNextDate() {
+    var now = start.addingTimeInterval(-1)
+    let config = Config(dataDir: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), bun: "")
+    let delegate = AppDelegate(config: config, pauseClock: { now }, pauseCalendar: calendar)
+    var active: [Bool] = []
+    delegate.sources = DataSourceRegistry(toggles: SourceToggles(store: MemorySettings()))
+    delegate.sources.register(BlockSource("screen") { source in source.onApply = { active.append($0) } })
+
+    delegate.perform(.pauseTomorrow)
+    #expect(delegate.pausedUntil == start)
+    now = start
+    #expect(!delegate.paused)
+    #expect(active == [false, true])
+
+    let sent = NSApplication.shared.sendAction(#selector(AppDelegate.pauseTomorrow), to: delegate, from: nil)
+    #expect(sent)
+    #expect(delegate.pausedUntil == end)
+    now = end.addingTimeInterval(-0.001)
+    #expect(delegate.paused)
+    #expect(active == [false, true, false])
+    now = end
+    #expect(!delegate.paused)
+    #expect(delegate.pausedUntil == nil)
+    #expect(active == [false, true, false, true])
+  }
+}

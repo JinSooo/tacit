@@ -571,8 +571,9 @@ enum ReviewDateStamp {
 }
 
 enum ReviewTime {
-  static func clock(_ date: Date, on day: Date) -> String {
-    AppLanguage.current == .zh && date == ViewerTime.dayBounds(day).end ? "24:00" : ViewerFormat.clock(date)
+  static func clock(_ date: Date, on day: Date, calendar: Calendar = .current, lang: AppLanguage = .current) -> String {
+    if lang == .zh && date == ViewerTime.dayBounds(day, calendar: calendar).end { return "24:00" }
+    return ViewerFormat.clock(date, calendar: calendar, lang: lang)
   }
   static func range(_ item: DayDiary.Item, on day: Date) -> String {
     guard let a = ViewerTime.parse(item.tStart), let b = ViewerTime.parse(item.tEnd) else { return "" }

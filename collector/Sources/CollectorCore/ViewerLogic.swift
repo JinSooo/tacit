@@ -80,10 +80,11 @@ public enum ViewerTime {
     return date
   }
 
-  /// 本地日历中某一天的 [00:00, 次日 00:00)。
+  /// 当天首个有效时刻到次日首个有效时刻，午夜可能因夏令时被跳过。
   public static func dayBounds(_ day: Date, calendar: Calendar = .current) -> (start: Date, end: Date) {
     let start = calendar.startOfDay(for: day)
-    return (start, calendar.date(byAdding: .day, value: 1, to: start)!)
+    let nextDay = calendar.date(byAdding: .day, value: 1, to: start)!
+    return (start, calendar.startOfDay(for: nextDay))
   }
 
   /// hub 的 `to` 是闭区间（t_start <= to），取次日零点前 1 毫秒。
@@ -96,11 +97,14 @@ public enum ViewerTime {
     return (f.string(from: b.start), f.string(from: to))
   }
 
-  /// 日记里的 "HH:mm" 换成当天的时刻；"24:00" / 早于开始的结束时间视为次日。
+  /// 日记中的 HH:mm 是本地钟面时刻，24:00 是次日的开始。
   public static func clockOnDay(_ hhmm: String, day: Date, calendar: Calendar = .current) -> Date? {
     let parts = hhmm.split(separator: ":").compactMap { Int($0) }
     guard parts.count == 2, (0...24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
-    return calendar.startOfDay(for: day).addingTimeInterval(TimeInterval(parts[0] * 3600 + parts[1] * 60))
+    var components = calendar.dateComponents([.era, .year, .month, .day], from: day)
+    components.hour = parts[0]
+    components.minute = parts[1]
+    return calendar.date(from: components)
   }
 }
 
