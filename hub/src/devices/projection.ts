@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
 import { AgentReads } from "../agent.ts";
+import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
 import { InputError } from "../input-error.ts";
@@ -222,6 +223,87 @@ export class Projection {
     return { ...record, corrections: record.corrections.filter(correction => this.public(correction.id)) };
   }
 
+  private publicRecordRoot(id: string) {
+    if (!this.public(id)) throw new WireError(404, "记录不存在");
+    return this.sql.prepare<[string], { id: string; source: string; t_start: string }>(`
+      WITH RECURSIVE lineage(id, source, corrects, t_start) AS (
+        SELECT id, source, corrects, t_start FROM records WHERE id=?
+        UNION
+        SELECT p.id, p.source, p.corrects, p.t_start FROM records p
+          JOIN lineage child ON p.id=child.corrects WHERE child.source='manual.correction'
+      )
+      SELECT id, source, t_start FROM lineage WHERE source<>'manual.correction'`).get(id)!;
+  }
+
+  recordQuote(id: unknown, body: Record<string, unknown>) {
+    const versionID = recordID(body.version_id);
+    // Both NSTextView and HTML text controls report UTF-16 offsets.
+    const start = integer(body.start, 0, 400_000, "start");
+    const end = integer(body.end, start + 1, Math.min(start + 4096, 400_000), "end");
+    return this.sql.transaction(() => {
+      const root = this.publicRecordRoot(recordID(id));
+      if (this.publicRecordRoot(versionID).id !== root.id) throw new WireError(404, "记录不存在");
+      if (body.project_id !== undefined) this.requireProjectEvidence(body.project_id, root.id);
+      const row = this.sql.prepare<[string], { body: string; source: string; t_start: string }>(
+        "SELECT body,source,t_start FROM records WHERE id=?").get(versionID)!;
+      const splitsPair = (offset: number) => /[\uD800-\uDBFF]/.test(row.body[offset - 1] ?? "") &&
+        /[\uDC00-\uDFFF]/.test(row.body[offset] ?? "");
+      const text = row.body.slice(start, end);
+      if (end > row.body.length || splitsPair(start) || splitsPair(end) || !text.trim()) throw new InputError("原话选区无效");
+      return { record_id: root.id, version_id: versionID, text, source: root.source, t_start: root.t_start,
+        version_source: row.source, version_time: row.t_start };
+    })();
+  }
+
+  recordAgentReads(id: unknown, body: Record<string, unknown>) {
+    const limit = body.limit === undefined ? 20 : integer(body.limit, 1, 50, "limit");
+    flushAgentAudit(this.hub);
+    return this.sql.transaction(() => {
+      const root = this.publicRecordRoot(recordID(id));
+      let before: [string, string] | null = null;
+      if (body.cursor !== undefined) {
+        let c: unknown;
+        if (typeof body.cursor !== "string" || body.cursor.length > 160) throw new InputError("cursor 无效");
+        try { c = JSON.parse(base64url(body.cursor)?.toString("utf8") ?? ""); } catch { throw new InputError("cursor 无效"); }
+        if (!Array.isArray(c) || c.length !== 3 || c[0] !== root.id ||
+            typeof c[1] !== "string" || !Number.isFinite(Date.parse(c[1])) || typeof c[2] !== "string" || !validID.test(c[2])) {
+          throw new InputError("cursor 无效");
+        }
+        before = [c[1], c[2]];
+      }
+      const rows = this.sql.prepare<unknown[], { id: string; at: string; tool: string; kind: "search" | "get" }>(`
+        WITH RECURSIVE versions(id) AS (
+          SELECT id FROM records WHERE id=?
+          UNION
+          SELECT r.id FROM versions v JOIN records r ON r.corrects=v.id WHERE r.source='manual.correction'
+        ), visible(id, shadowed) AS MATERIALIZED (
+          SELECT r.id, EXISTS(SELECT 1 FROM threads WHERE id=r.id)
+            OR EXISTS(SELECT 1 FROM projects WHERE id=r.id)
+            OR EXISTS(SELECT 1 FROM distill_state WHERE k='thread_redirect:' || r.id)
+          FROM versions v JOIN records r ON r.id=v.id WHERE ${publicRecord}
+        )
+        SELECT a.id, a.at, a.tool, a.kind
+        FROM agent_reads a
+        WHERE a.ok=1 AND a.kind IN ('search', 'get')
+          ${before ? "AND (a.at,a.id)<(?,?)" : ""}
+          AND ((a.kind='search' AND EXISTS(
+            SELECT 1 FROM json_each(a.result_ids) result JOIN visible v ON v.id=result.value
+            WHERE result.key >= json_array_length(a.result_ids)-json_extract(a.args, '$.record_result_count')
+               OR (json_extract(a.args, '$.record_result_count') IS NULL AND NOT v.shadowed)
+          )) OR (a.kind='get' AND
+            json_extract(a.args, '$.level') IN ('detail', 'evidence')
+            AND EXISTS(SELECT 1 FROM json_each(a.result_ids) result JOIN visible v ON v.id=result.value
+              WHERE result.value=json_extract(a.args, '$.id')
+                AND COALESCE(json_extract(a.args, '$.target_kind')='record', NOT v.shadowed))
+            AND NOT EXISTS(SELECT 1 FROM json_each(a.result_ids) result WHERE result.value NOT IN (SELECT id FROM visible))
+          ))
+        ORDER BY a.at DESC,a.id DESC LIMIT ?`).all(root.id, ...(before ?? []), limit + 1);
+      const page = rows.slice(0, limit), last = page.at(-1);
+      return { reads: page.map(({ at, tool, kind }) => ({ at, tool, kind })),
+        next_cursor: rows.length > limit && last ? encode([root.id, last.at, last.id]) : null };
+    })();
+  }
+
   private inputs(date: string) {
     if (!this.dayInputs.has(date)) this.dayInputs.set(date, (this.store.day(date) as StoredDay | null)?.detail ?? null);
     return this.dayInputs.get(date) ?? null;
@@ -389,6 +471,8 @@ export class Projection {
       }
       case "records.get": return this.recordsGet(body, max, includePrivate);
       case "records.sources": result = this.recordSources(body.from, body.to, includePrivate); break;
+      case "records.quote": return this.recordQuote(body.record_id, body);
+      case "records.agent-reads": return this.recordAgentReads(body.record_id, body);
       case "records.list": return this.recordsList(body, max, includePrivate);
       case "history.segments": {
         const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]), includePrivate ? undefined : id => this.public(id));

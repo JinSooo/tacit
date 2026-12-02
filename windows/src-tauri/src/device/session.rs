@@ -313,7 +313,7 @@ impl DeviceSession {
                         let stale = inner
                             .last_relay_refresh
                             .is_none_or(|at| at.elapsed() > Duration::from_secs(600));
-                        op != "relay" && (changed || stale)
+                        op != "relay" && !is_live_record_read(op) && (changed || stale)
                     };
                     if should_refresh_relay {
                         self.refresh_relay_direct(&origin).await;
@@ -370,7 +370,13 @@ impl DeviceSession {
             return Err(DeviceError::Offline);
         };
 
-        let envelope = if prepare_relay_read(&mut plaintext) {
+        let reseal = if direct_attempted && is_live_record_read(op) {
+            plaintext.nonce = random_nonce_base64url();
+            true
+        } else {
+            prepare_relay_read(&mut plaintext)
+        };
+        let envelope = if reseal {
             seal_request(
                 &self.hub_pk_bytes,
                 Some(&self.device_keys),
@@ -820,6 +826,10 @@ impl DeviceSession {
 
 // When a direct read falls back to the mailbox, request only public data.
 // Give the changed request a fresh nonce in case the direct reply was lost.
+fn is_live_record_read(op: &str) -> bool {
+    matches!(op, "records.quote" | "records.agent-reads")
+}
+
 fn prepare_relay_read(request: &mut RequestPlaintext) -> bool {
     if !matches!(
         request.op.as_str(),

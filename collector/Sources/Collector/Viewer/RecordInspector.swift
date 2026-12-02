@@ -59,6 +59,7 @@ struct RecordInspector: View {
 
   func load() async {
     let revision = store.revision
+    let binding = store.api.currentBinding
     do {
       let d: RecordDetail
       let transcript: ConversationDetail?
@@ -71,12 +72,13 @@ struct RecordInspector: View {
         transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
       }
       try Task.checkCancellation()
-      guard revision == store.revision else { return }
+      guard revision == store.revision, binding == store.api.currentBinding else { return }
       withAnimation(detail == nil ? Motion.standard : nil) {
         reading.conversation = transcript
         reading.detail = d
         reading.error = nil
         reading.loadedRevision = revision
+        reading.loadedBinding = binding
       }
     }
     catch is CancellationError {}
@@ -111,6 +113,11 @@ struct RecordInspector: View {
           .padding(.bottom, -8)
         }
         header(d)
+        if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
+          let preferred = version?.id ?? (id == r.id ? cur.id : id)
+          RecordLiveActions(detail: d, preferredVersion: preferred, project: pendingProject, binding: binding)
+            .id([r.id, preferred, String(binding.generation), String(reload), String(store.revision)])
+        }
         if cur.id != r.id {
           // cur.start 是修正记录写入的时间。
           HStack(spacing: 8) {

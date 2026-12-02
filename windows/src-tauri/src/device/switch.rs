@@ -216,6 +216,13 @@ impl RemoteCoordinator {
             || self.binding_error.read().await.is_some()
     }
 
+    pub(crate) async fn live_read_binding(&self) -> Option<(u64, bool)> {
+        let binding = self.binding.read().await;
+        let remote = binding.active_remote().is_some();
+        let stable = matches!(binding.phase, BindingPhase::Local | BindingPhase::Committed);
+        (stable && self.binding_error.read().await.is_none()).then_some((binding.generation, remote))
+    }
+
     pub async fn session(&self) -> Option<Arc<DeviceSession>> {
         self.session.read().await.clone()
     }

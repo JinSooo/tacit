@@ -252,6 +252,17 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           || !(record as { source: string }).source.startsWith("manual.")) throw new InputError("手动记录的 source 必须是 manual.*");
         return Response.json(db.ingest([record]));
       }
+      const recordRead = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})\/(quote|agent-reads)$/.exec(url.pathname);
+      if (recordRead && method === "GET") {
+        const projection = new Projection(db, Date.now()), params = url.searchParams;
+        const value = recordRead[2] === "quote" ? projection.recordQuote(recordRead[1], {
+          version_id: params.get("version_id"), start: Number(params.get("start") || NaN),
+          end: Number(params.get("end") || NaN), project_id: params.get("project_id") ?? undefined,
+        }) : projection.recordAgentReads(recordRead[1], {
+          cursor: params.get("cursor") ?? undefined, limit: params.has("limit") ? Number(params.get("limit")) : undefined,
+        });
+        return Response.json(value, { headers: { "cache-control": "no-store" } });
+      }
       const match = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
       if (match && method === "GET") {
         const record = db.get(match[1]!);

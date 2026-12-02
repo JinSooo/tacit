@@ -14,7 +14,7 @@ import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStor
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
 import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
-import { historyImportOps, auditOp, devicePermissionDenied, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
+import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
 import { deleteTimelineSegment } from "../timeline.ts";
@@ -690,6 +690,12 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
+      if (context && typeof input?.op === "string" && freshRecordReads.has(input.op)) {
+        // Keep the nonce and request hash, never the quote or audit page. A duplicate
+        // delivery must go through current permissions and the live lookup again.
+        if (!retryRead) saveReceipt("null");
+        return limited;
+      }
       if (retryRead) return replaceReceipt(limited);
       if (context) saveReceipt(JSON.stringify(limited));
       return limited;

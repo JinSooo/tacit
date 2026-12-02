@@ -7,7 +7,7 @@ import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
 import type { RecordSearchSnippet } from "../../packages/record/search-snippet";
 import type { RecordV1 } from "../../packages/record/index";
-import type { ProjectEvidence } from "./backendTypes";
+import type { ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -137,6 +137,15 @@ export const api = {
   ).records,
   projectEvidenceRecord: (project: string, id: string) =>
     hubRequest<HistoryRecord | null>(entry(entry("/v1/projects", project) + "/pending-evidence", id), { missing: null }),
+  recordQuote: (id: string, version: string, start: number, end: number, generation: number, project?: string) =>
+    hubRequest<RecordQuote>(entry("/v1/records", id) + "/quote", { query: {
+      backend_generation: String(generation), version_id: version, start: String(start), end: String(end),
+      ...(project ? { project_id: project } : {}),
+    } }),
+  recordAgentReads: (id: string, generation: number, cursor?: string) =>
+    hubRequest<RecordAgentReadPage>(entry("/v1/records", id) + "/agent-reads", { query: {
+      backend_generation: String(generation), ...(cursor ? { cursor } : {}),
+    } }),
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
   task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
   taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),

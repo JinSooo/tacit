@@ -156,6 +156,21 @@ export interface HistoryRecord extends RecordSummary {
   corrections?: HistoryRecord[];
 }
 
+export interface RecordQuote {
+  record_id: string;
+  version_id: string;
+  text: string;
+  source: string;
+  t_start: string;
+  version_source: string;
+  version_time: string;
+}
+
+export interface RecordAgentReadPage {
+  reads: { at: string; tool: string; kind: "search" | "get" }[];
+  next_cursor: string | null;
+}
+
 export interface RecordPage<T extends RecordSummary = RecordSummary> {
   records: T[];
   next_cursor: string | null;
