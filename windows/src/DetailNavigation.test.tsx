@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
+import type { TimelineItem } from "./backendTypes";
 if (process.env.RA_WINDOWS_READER_TEST === "1") {
   await registerNavigationTests();
 } else {
@@ -29,6 +30,37 @@ async function registerNavigationTests() {
     await settle();
     return view;
   }
+
+  test("the simple timeline paints exact diary and draft intervals and keeps sparse text readable", async () => {
+    const days = spyOn(api, "day").mockImplementation(async date => {
+      const at = (time: string) => new Date(`${date}T${time}:00`).toISOString();
+      const item = (title: string, start: string, end: string, active_seconds: number): TimelineItem => ({
+        id: title, title, t_start: at(start), t_end: at(end), active_seconds, sources: ["codex.session"], record_ids: [],
+      });
+      const interval = (start: string, end: string) => ({ start: at(start), end: at(end) });
+      return {
+        date,
+        detail: { items: [
+          { ...item("Seed inventory", "09:00", "11:00", 1_200), active_intervals: [interval("09:00", "09:10"), interval("10:50", "11:00")] },
+          { ...item("Legacy notes", "09:30", "10:30", 600), description: "Marked two shelves for donations." },
+          { ...item("Empty intervals", "12:00", "12:10", 600), active_intervals: [] },
+        ] },
+        drafts: [{ ...item("Label the envelopes", "11:20", "11:50", 600), active_intervals: [interval("11:30", "11:40")] }],
+      };
+    });
+    const { container, unmount } = await mount();
+    try {
+      const bars = [...container.querySelectorAll<HTMLElement>(".day-activity-strip b")];
+      expect(bars.map(bar => parseFloat(bar.style.left))).toEqual([0, 68.75, 93.75]);
+      expect(bars.map(bar => parseFloat(bar.style.width))).toEqual([6.25, 6.25, 6.25]);
+      expect(container.querySelector(".activities")?.textContent).toContain("Marked two shelves for donations.");
+      expect(container.querySelector('.activity[data-draft="true"]')?.textContent).toContain("Label the envelopes");
+
+      await click(byText(container, ".density button", "Detailed"));
+      expect(container.querySelector(".timeline.is-detailed")).not.toBeNull();
+      expect(container.querySelector(".day-activity-strip")).toBeNull();
+    } finally { days.mockRestore(); await unmount(); }
+  });
 
   test("clearing the viewer cache immediately removes sidebar projects while the next read is pending", async () => {
     const loadProjects = api.projects;
