@@ -64,10 +64,12 @@ test("截止时间只留下跨界录音的后半段，已整理的点记录不�
     }] } });
     const response = store.dayView(date, { now })!;
     expect(response.detail.items.map((item: { id: string }) => item.id)).toEqual([audio.id]);
+    expect(response.detail.items[0]).not.toHaveProperty("active_intervals");
     expect(response.drafts).toHaveLength(2);
     expect(response.drafts[0]).toMatchObject({
       id: `${audio.id}:${Date.parse(at(cutoff))}`, title: "一场对话", excerpt: "分好了两排豆苗。",
       t_start: at(cutoff), t_end: at(cutoff + 3), active_seconds: 180,
+      active_intervals: [{ start: new Date(at(cutoff)).toISOString(), end: new Date(at(cutoff + 3)).toISOString() }],
       record_ids: [audio.id], project_id: "nursery", thread_id: "seedlings",
     });
     expect(response.drafts[1].record_ids).toEqual([newest.id]);
