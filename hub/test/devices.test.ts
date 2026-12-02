@@ -1712,7 +1712,7 @@ test("audio recovery confirms only the same saved transcript after a lost reply"
   try {
     const pc = await h.pair("collect", "windows");
     const id = ulid();
-    const audio = fixture({ id, device: pc.device, source: "windows.audio", source_ref: id,
+    const audio = fixture({ id, device: pc.device!, source: "windows.audio", source_ref: id,
       capture: { method: "asr" }, body: "先检查冷库的温度。", kind: "span", t_end: "2026-11-08T10:02:00+08:00" });
     const payload = { device: pc.device, records: [audio], verify_audio_duplicate: true };
     expect(await pc.send("ingest", payload)).toMatchObject({ status: 200, body: { accepted: 1 } });
