@@ -117,10 +117,12 @@ struct TimelineSearchPage: View {
                 }
               }
               ForEach(records[date] ?? []) { record in
+                let body = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
                 RecordRow(record: record, run: nil, selected: false, expanded: false,
-                          search: true, snippet: SearchSnippet.forSearchResult(record.body ?? "", query: result.query)) {
+                          search: true, snippet: SearchSnippet.forSearchResult(body, query: result.query)) {
                   resultAction?.cancel()
-                  resultAction = Task { await showRecord(record) }
+                  let focus = RecordSearchFocus(version: record.id, query: result.query)
+                  resultAction = Task { await showRecord(record, search: focus) }
                 }
                 .accessibilityHint(L10n.goToTimeline)
                 .disabled(openingRecord != nil)
@@ -208,7 +210,7 @@ struct TimelineSearchPage: View {
     return try await store.dataSource.records(q, cursor: cursor)
   }
 
-  private func showRecord(_ record: HistoryRecord) async {
+  private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus) async {
     guard openingRecord == nil else { return }
     let id = request
     let text = query
@@ -220,7 +222,7 @@ struct TimelineSearchPage: View {
       try Task.checkCancellation()
       guard id == request, query == text, store.section == .search else { return }
       let day = TimelineDay.date(location.date) ?? record.start
-      store.showDayRecords(day, record: record.id)
+      store.showDayRecords(day, record: record.corrects ?? record.id, search: search)
     } catch is CancellationError {
     } catch {
       guard id == request, query == text, store.section == .search else { return }

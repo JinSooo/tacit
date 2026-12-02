@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
-import type { TimelineItem } from "./backendTypes";
+import type { TimelineItem, HistoryRecord } from "./backendTypes";
 import { formatTime } from "./i18n";
 import presence from "../../schema/fixtures/timeline-presence.json";
+import searchExamples from "../../schema/fixtures/record-search-hits.json";
 if (process.env.RA_WINDOWS_READER_TEST === "1") {
   await registerNavigationTests();
 } else {
@@ -471,6 +472,78 @@ async function registerNavigationTests() {
     } finally { await unmount(); }
   });
 
+  test("a search result opens the exact correction and scrolls to the separated body hit past line 40", async () => {
+    const example = searchExamples[0];
+    const t_start = "2026-02-02T09:00:00";
+    const original: HistoryRecord = { id: "garden-note", title: "Garden note", source: "manual.note", t_start, body: "First draft." };
+    const earlier = { ...original, id: "earlier-garden-note", corrects: original.id, source: "manual.correction",
+      t_start: "2026-02-02T09:30:00", body: "·\n".repeat(45) + example.body };
+    const latest = { ...earlier, id: "latest-garden-note", t_start: "2026-02-02T10:00:00", body: "Maple and Violet moved to a separate folder." };
+    const search = spyOn(api, "searchRecords").mockResolvedValue({
+      records: [{ ...earlier, body: undefined, search_snippet: example.snippet ?? undefined }], next_cursor: null,
+    });
+    const location = spyOn(api, "timelineLocation").mockResolvedValue({ date: "2026-02-02", segment_id: null });
+    const record = spyOn(api, "record").mockResolvedValue({ ...original, corrections: [earlier, latest] });
+    const day = spyOn(api, "dayRecords").mockResolvedValue([original]);
+    const scrolled: Element[] = [];
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".navigation button", "Search"));
+      await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, example.query);
+      await settle(260);
+      const result = container.querySelector(".search-record");
+      expect(result?.querySelector("mark")?.textContent).toBe(example.snippet?.match);
+      await click(result);
+      expect(location).toHaveBeenCalledWith(earlier.id);
+      expect(record).toHaveBeenCalledWith(original.id);
+      const hit = container.querySelector(".raw-body mark");
+      expect(hit?.textContent).toBe(example.rawMatch!);
+      expect(hit?.parentElement?.textContent).toBe(earlier.body);
+      expect(hit?.parentElement?.classList.contains("clipped")).toBe(false);
+      expect(scrolled).toContain(hit!);
+
+      await click(container.querySelector('button[aria-label="Close details"]'));
+      await click(container.querySelector(".history-member-row"));
+      expect(container.querySelector(".raw-body.clipped")?.textContent).toBe(latest.body);
+      expect(container.querySelector(".raw-body mark")).toBeNull();
+      expect(container.textContent).not.toContain(example.body);
+    } finally {
+      await unmount();
+      for (const spy of [search, location, record, day, scroll]) spy.mockRestore();
+    }
+  });
+
+
+  test("an open project original is withdrawn when the next live read loses access", async () => {
+    const row = { id: "garden-packet", source: "manual.note", t_start: "2026-02-02T12:00:00Z" };
+    const body = "Deliver the new seed trays on Tuesday.";
+    let accessible = true;
+    const list = spyOn(api, "projectEvidence").mockImplementation(async () => accessible ? [row] : []);
+    const detail = spyOn(api, "projectEvidenceRecord").mockImplementation(async () =>
+      accessible ? { ...row, title: "Seed tray delivery", body } : null);
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      const heading = byText(currentPage(container), "h2", "Newer original records");
+      await click(heading?.parentElement?.querySelector("button"));
+      const reader = currentPage(container);
+      expect(detail).toHaveBeenCalledWith("seed-library", row.id);
+      expect(reader.querySelector(".raw-body")?.textContent).toBe(body);
+
+      accessible = false;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(reader.textContent).toContain("Original records are unavailable");
+      expect(reader.textContent).not.toContain(body);
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
+      expect(currentPage(container).textContent).not.toContain("Newer original records");
+    } finally {
+      await unmount();
+      detail.mockRestore();
+      list.mockRestore();
+    }
+  });
 
   test("returning from task history and settings keeps the loaded earlier project days", async () => {
     const timeline = api.timeline;

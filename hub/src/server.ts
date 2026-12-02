@@ -20,6 +20,7 @@ import { hubStatus } from "./status.ts";
 import { DEFAULT_LAN_PORT, DEFAULT_PORT, dataDirOf, hubModeOf, resolveLanPort, type HubMode } from "./hub-json.ts";
 import { createSettings, type SettingsDeps } from "./settings.ts";
 import { DeviceService, type DeviceDeps } from "./devices/service.ts";
+import { Projection } from "./devices/projection.ts";
 import type { ViewerActor } from "./devices/viewer-operations.ts";
 import { RuntimeLog, backgroundLog } from "./runtime-log.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
@@ -171,6 +172,13 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         if (!project) return respond(null);
         const { threads } = new AgentReads(db).projectContext(project, { includeEvidence: false });
         return Response.json({ threads: threads.map(({ detail: _detail, ...brief }) => brief) });
+      }
+      const projectEvidence = /^\/v1\/projects\/([\w-]{1,128})\/pending-evidence(?:\/([0-9A-HJKMNP-TV-Z]{26}))?$/.exec(url.pathname);
+      if (method === "GET" && projectEvidence) {
+        const projection = new Projection(db, Date.now());
+        const projectId = projectEvidence[1]!, recordId = projectEvidence[2];
+        const value = recordId ? projection.projectEvidenceRecord(projectId, recordId) : projection.projectEvidence(projectId);
+        return Response.json(value, { headers: { "cache-control": "no-store" } });
       }
       const entity = /^\/v1\/(threads|projects)\/([^/]+)$/.exec(url.pathname);
       if (method === "GET" && entity) {

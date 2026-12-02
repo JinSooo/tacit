@@ -31,6 +31,7 @@ type DetailEntry = {
   changed: () => void;
   key: number;
   trigger?: HTMLElement;
+  evidence?: { project: string; hubGeneration: number };
 };
 
 export default function App() {
@@ -79,6 +80,8 @@ export default function App() {
   const remoteGen = snapshot?.remote?.generation ?? 0;
   const projectResource = useResource(`projects:${remoteGen}:${readerEpoch}:${projectRevision}:${readerRevision}`, api.projects, 15_000, hubReady && !settings);
   const projectList = projectResource.data;
+  const evidenceReady = hubReady && (snapshot?.remote?.mode !== "remote" ||
+    (!!snapshot.remote.channel && snapshot.remote.channel.kind !== "offline" && !snapshot.remote.frozen && snapshot.remote.role !== "collect"));
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const projectId = route.page === "project" ? route.id : undefined;
@@ -257,7 +260,6 @@ export default function App() {
         selectSettings(panel);
         return;
       }
-      if (next.panel) rememberSettingsPanel(panel);
       const scrolls = new Map<string, number>();
       for (const layer of workspace.current?.querySelectorAll<HTMLElement>("[data-reader-layer]") ?? []) {
         scrolls.set(layer.dataset.readerLayer!, layer.scrollTop);
@@ -290,9 +292,9 @@ export default function App() {
     setSettings(undefined);
   }
 
-  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void) {
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"]) {
     const trigger = document.activeElement;
-    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined };
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
   }
 
@@ -303,6 +305,8 @@ export default function App() {
   }
 
   const openRecord = (id: string, changed: () => void) => openDetail("record", id, changed);
+  const openEvidence = (project: string, id: string) =>
+    openDetail("record", id, () => {}, { project, hubGeneration: remoteGen });
   const openTask = (id: string, changed: () => void) => openDetail("story", id, changed);
   const openTaskDetail = (id: string, changed: () => void) => openDetail("taskDetail", id, changed);
 
@@ -314,7 +318,10 @@ export default function App() {
   function detailLayer(entry: DetailEntry, covered: boolean) {
     return <div className="reader-layer" key={entry.key} data-reader-layer={entry.key} inert={covered}>
       <section className={`reading-column ${entry.kind === "record" ? "record-page" : entry.kind === "story" ? "task-page" : "task-detail-page"}`} lang={lang}>
-        {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang} deleted={() => {
+        {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang}
+          key={entry.evidence ? String(evidenceReady && entry.evidence.hubGeneration === remoteGen && !covered) : undefined}
+          pendingProject={entry.evidence?.project}
+          evidenceReady={evidenceReady && entry.evidence?.hubGeneration === remoteGen && !covered} deleted={() => {
           entry.changed();
           closeDetail(entry);
         }} />}
@@ -346,7 +353,7 @@ export default function App() {
                 lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} />}
               {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
                 query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord} />}
-              {route.page === "project" && (pageProject ? <ProjectPage project={pageProject} lang={lang}
+              {route.page === "project" && (pageProject ? <ProjectPage project={pageProject} lang={lang} openEvidence={openEvidence} evidenceReady={evidenceReady && !settings && !readerDepth}
                 collapsed={collapsed} ready={Boolean(project)} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
                 : <ProjectMissing lang={lang} ready={hubReady && !projectResource.error} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
             </div>

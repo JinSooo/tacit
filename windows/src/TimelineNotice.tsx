@@ -150,8 +150,8 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
       </summary>
       <div className="notice-content">
         <ul className="checklist">
-          {needsModel && <li><button className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button></li>}
-          {needsTool && <li><button className="text-button" onClick={() => openSettings("agents")}>{t.setupTools}</button></li>}
+          {needsModel && <li><button type="button" className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button></li>}
+          {needsTool && <li><button type="button" className="text-button" onClick={() => openSettings("agents")}>{t.setupTools}</button></li>}
         </ul>
       </div>
     </details>);

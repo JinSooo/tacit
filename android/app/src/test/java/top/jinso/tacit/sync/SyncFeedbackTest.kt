@@ -20,6 +20,7 @@ class SyncFeedbackTest {
             "/t_end must match format date-time" to 2,
             "/source 不支持此设备来源" to 1,
             "/device 必须与配对设备一致" to 1,
+            "/corrects 必须指向本设备的记录" to 1,
             "/source_ref 重读外部存储的来源必须提供稳定键" to 1,
             "/body must be string" to 1,
             "/ must have required property 'source'；/device 必须与配对设备一致；/source 不支持此设备来源" to 1,
@@ -30,6 +31,7 @@ class SyncFeedbackTest {
             "单条内容过长" to 3,
             "时间格式异常" to 3,
             "设备身份不匹配" to 2,
+            "只能修改当前配对上传的原记录" to 1,
             "其他格式问题" to 2,
             "来源不支持" to 1,
         ), categories.mapKeys { chinese.text(it.key) })
@@ -39,9 +41,9 @@ class SyncFeedbackTest {
     @Test fun relayLimitsAndOfflineSyncExplainWhatWillHappen() {
         val cases = mapOf(
             RelayStatus(429) to "中转信箱今日请求已达上限，稍后会自动重试",
-            RelayStatus(507) to "中转信箱空间已满，等 Mac 取走后会自动继续",
-            RelayWaiting() to "正在等待 Mac 响应，稍后会自动同步",
-            MacUnavailable(false) to "暂时连不上 Mac，记录已排队等待同步",
+            RelayStatus(507) to "中转信箱空间已满，等电脑取走后会自动继续",
+            RelayWaiting() to "正在等待电脑响应，稍后会自动同步",
+            MacUnavailable(false) to "暂时连不上电脑，记录已排队等待同步",
         )
         for ((error, text) in cases) {
             val categorized = syncError(error)
@@ -50,6 +52,7 @@ class SyncFeedbackTest {
             assertEquals(categorized, restoreSyncError(text, chinese))
             assertEquals(categorized, restoreSyncError(categorized.name, chinese))
         }
+        assertEquals(SyncError.QUEUED, restoreSyncError("暂时连不上 Mac，记录已排队等待同步", chinese))
         val connectError = syncError(MacUnavailable(true), pairing = true)
         assertEquals(SyncError.NETWORK_MISMATCH, connectError)
         assertEquals("这批同步内容太大，暂时无法同步", chinese.text(syncError(EnvelopeTooLarge()).label))
@@ -61,7 +64,7 @@ class SyncFeedbackTest {
         val limited = syncError(RelayStatus(429), pairing = true)
         assertFalse("自动" in chinese.text(limited.label))
         assertFalse(limited.waiting)
-        assertEquals("Can't reach your Mac. Records are queued for sync.", english.text(SyncError.QUEUED.label))
+        assertEquals("Can't reach your computer. Records are queued for sync.", english.text(SyncError.QUEUED.label))
         assertTrue(syncError(RelayStatus(429)).waiting)
     }
 }

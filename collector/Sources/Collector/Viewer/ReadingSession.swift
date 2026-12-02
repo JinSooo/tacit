@@ -242,7 +242,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
 }
 
 @MainActor @Observable final class HistoryPageReading {
-  enum Selection: Hashable { case segment(String), record(String) }
+  enum Selection: Hashable { case segment(String), record(String, search: RecordSearchFocus? = nil) }
   struct Activity {
     let segments: [HistorySegment]
     let conversations: [ConversationRef]
@@ -270,7 +270,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var conversation: ConversationDetail?
   var error: String?
   var loadedRevision: Int?
-  var showOriginal = false
+  var showOriginal: Bool?
   let position = ReadingPosition()
 }
 

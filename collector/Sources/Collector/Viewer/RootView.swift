@@ -133,6 +133,12 @@ struct RootView: View {
       }
       .navigationTitle("")
       .toolbar { BackButton() }
+    case .projectEvidenceRecord(let project, let id):
+      LiveEvidenceInspector(id: id, project: project) {
+        store.closeDestination(at: location)
+      }
+      .navigationTitle("")
+      .toolbar { BackButton() }
     case .runtime: RuntimePage().toolbar { BackButton() }
     }
   }
@@ -368,5 +374,16 @@ struct QuietPageTitle: ViewModifier {
           ToolbarItem(placement: .principal) { titleSlot }
         }
       }
+  }
+}
+
+private struct LiveEvidenceInspector: View {
+  let id: String
+  let project: String
+  let close: () -> Void
+  @State private var reading = RecordReading()
+
+  var body: some View {
+    RecordInspector(id: id, reading: reading, pendingProject: project) { _ in close() }
   }
 }

@@ -3,11 +3,13 @@ import { CaretDownIcon } from "@phosphor-icons/react";
 import { DayActivities, DayHeading } from "./ActivityList";
 import { api } from "./api";
 import type { Project } from "./backendTypes";
+import { formatReadingDate } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
-import type { Lang } from "./i18n";
+import { formatTime, type Lang } from "./i18n";
 import type { OpenRecord } from "./ActivityRecords";
 import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
 import { useReaderVersion } from "./ReaderState";
+import { sourceLabel } from "./SourceIcons";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
 import { words } from "./words";
@@ -24,10 +26,12 @@ export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; rea
   return loaded ? null : <DelayedMessage text={t.loadTimeline} />;
 }
 
-export function ProjectPage({ project, lang, collapsed, ready = true, openTask, openRecord, openTaskDetail }: {
+export function ProjectPage({ project, lang, collapsed, ready = true, openTask, openRecord, openTaskDetail, openEvidence, evidenceReady }: {
   project: Project; lang: Lang; collapsed: boolean; ready?: boolean;
   openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   openTaskDetail: (id: string, changed: () => void) => void;
+  openEvidence: (project: string, id: string) => void;
+  evidenceReady: boolean;
 }) {
   const t = words(lang);
   const [expanded, setExpanded] = useState<string>();
@@ -63,7 +67,7 @@ export function ProjectPage({ project, lang, collapsed, ready = true, openTask, 
   }, [project.id, revision, visit]);
   // The revision is part of the key: after a change nothing read before it may stay on screen, even if re-reading fails.
   const key = project.id + ":" + revision;
-  const context = useResource(key, loadContext, 180_000, ready);
+  const context = useResource(key, loadContext, 30_000, ready);
   const { data, error } = useResource(key, loadProgress, 180_000, ready);
   const page = mergePages(data, more?.visit === visit ? more : undefined, revision);
   const days = useMemo(() => withoutShown(page?.days ?? [], shownInStory), [page?.days, shownInStory]);
@@ -106,6 +110,7 @@ export function ProjectPage({ project, lang, collapsed, ready = true, openTask, 
   return <section className="reading-column project-view" lang={lang} aria-label={project.name}>
     {collapsed && <header className="project-heading"><h1>{project.name}</h1></header>}
     {project.brief?.trim() && <p className="overview">{project.brief}</p>}
+    {evidenceReady && <ProjectEvidenceLinks key={key} project={project.id} lang={lang} open={openEvidence} />}
     <section className="project-section">
       <h2>{t.inProgress}</h2>
       {Boolean(context.error) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
@@ -147,5 +152,21 @@ export function ProjectPage({ project, lang, collapsed, ready = true, openTask, 
       {(Boolean(error) || failed) && <p role="alert" className="attention">{t.couldNotFinish}</p>}
       {page?.next_cursor && <button className="text-button" disabled={busy} onClick={() => void loadMore()}>{t.loadEarlier}</button>}
     </section>
+  </section>;
+}
+
+function ProjectEvidenceLinks({ project, lang, open }: {
+  project: string; lang: Lang; open: (project: string, id: string) => void;
+}) {
+  const load = useCallback(() => api.projectEvidence(project), [project]);
+  const { data, error } = useResource(project, load, 30_000);
+  if (error || !data?.length) return null;
+  return <section className="project-section">
+    <h2>{words(lang).pendingProjectEvidence}</h2>
+    {data.map(record => <div key={record.id}>
+      <button className="text-button" onClick={() => open(project, record.id)}>
+        {formatReadingDate(new Date(record.t_start), lang)} {formatTime(record.t_start, lang)} · {sourceLabel(record, lang)}
+      </button>
+    </div>)}
   </section>;
 }

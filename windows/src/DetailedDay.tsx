@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { CaretDownIcon, CaretRightIcon, ClockIcon, FolderIcon, FunnelSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { durationText } from "./ActivityRecords";
-import type { DayChapter, HistoryGroups, HistorySegment, RecordSummary } from "./backendTypes";
+import type { DayChapter, HistoryGroups, HistorySegment, RecordSearchFocus, RecordSummary } from "./backendTypes";
 import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane, type TimeRange } from "./DayLanes";
 import { localDay, shiftDay } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
@@ -25,7 +25,7 @@ interface Block {
   apps: Block["app"][];
 }
 
-type Selection = { kind: "segment" | "record"; id: string };
+type Selection = { kind: "segment"; id: string } | { kind: "record"; id: string; search?: RecordSearchFocus };
 
 function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
   const raw = record.title.trim();
@@ -85,9 +85,9 @@ function unionDuration(records: RecordSummary[], domain: TimeRange) {
   return unionRanges(records.map(recordRange), domain).reduce((total, [start, end]) => total + end - start, 0);
 }
 
-export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed, header }: {
+export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchFocus, changed, header }: {
   day: string; lang: Lang; chapters?: DayChapter[]; omitted: string[];
-  focusRecord?: string; changed: () => void;
+  focusRecord?: string; searchFocus?: RecordSearchFocus; changed: () => void;
   header?: ReactNode;
 }) {
   const t = words(lang);
@@ -95,7 +95,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
   const [device, setDevice] = useState<string>();
   const [brush, setBrush] = useState<TimeRange>();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [selection, setSelection] = useState<Selection | undefined>(() => focusRecord ? { kind: "record", id: focusRecord } : undefined);
+  const [selection, setSelection] = useState<Selection | undefined>(() => focusRecord ? { kind: "record", id: focusRecord, search: searchFocus } : undefined);
   const [reading, setReading] = useState(false);
   const [scrollTo, setScrollTo] = useState<string>();
   const target = useRef<HTMLButtonElement>(null);
@@ -160,12 +160,12 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
     const block = blocks.find(block => block.records.some(record => record.id === focusRecord));
     if (block) {
       consumedFocus.current = focusRecord;
-      setSelection({ kind: "record", id: focusRecord });
+      setSelection({ kind: "record", id: focusRecord, search: searchFocus });
       setReading(false);
       setExpanded(previous => new Set([...previous, block.id]));
       setScrollTo(focusRecord);
     }
-  }, [focusRecord, blocks]);
+  }, [focusRecord, searchFocus, blocks]);
 
   useEffect(() => {
     if (!scrollTo || !target.current) return;
@@ -325,7 +325,8 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, changed
         </section>)}
       </>}
     </div>
-    {selected ? <RecordInspector key={selected} id={selected} lang={lang} close={closeInspector} deleted={deletedRecord}
+    {selection?.kind === "record" ? <RecordInspector key={selection.search?.version ? `search:${selected}:${selection.search.version}` : selected}
+      id={selection.id} lang={lang} close={closeInspector} deleted={deletedRecord} search={selection.search}
       reading={reading} toggleReading={() => setReading(value => !value)} back={selectedBlock ? { title: selectedBlock.title, select: () => {
         setReading(false);
         setSelection({ kind: "segment", id: selectedBlock.id });

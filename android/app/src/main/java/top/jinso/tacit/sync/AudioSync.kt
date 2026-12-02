@@ -2,6 +2,8 @@ package top.jinso.tacit.sync
 
 import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.Vault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -27,4 +29,15 @@ internal data class AudioSync(
     }
 
     fun ack(): JSONObject = JSONObject().put("purged_at", purgeBefore).put("deleted", JSONArray(deleted))
+}
+
+internal suspend fun Vault.pushOwnSummaries(destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject) {
+    val summarizing = summaryModel()?.optBoolean("enabled") == true
+    val unsent = if (summarizing) unsentSummaries(destination) else emptyList()
+    val reply = send("conversations.put", JSONObject().put("summarizing", summarizing).put("summaries", JSONArray(unsent.map { summary ->
+        JSONObject().put("id", summary.id).put("record_ids", JSONArray(summary.recordIds)).put("title", summary.title)
+            .put("summary", summary.summary).put("points", JSONArray(summary.points))
+    })))
+    val processed = (reply.getJSONArray("saved").strings() + reply.getJSONArray("stale").strings()).toSet()
+    markSummariesSent(destination, unsent, processed)
 }

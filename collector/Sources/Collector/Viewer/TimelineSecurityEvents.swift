@@ -1,6 +1,8 @@
 import SwiftUI
 import Observation
 import enum CollectorCore.L10n
+import enum CollectorCore.ViewerTime
+import enum CollectorCore.ViewerFormat
 import enum CollectorCore.UserFacingError
 import struct CollectorCore.HubError
 
@@ -13,6 +15,9 @@ struct TimelineSecurityEvent: Decodable, Identifiable {
 
   let id: String
   let action: Action
+  let at: String?
+
+  var occurredAt: Date? { at.flatMap(ViewerTime.parse) }
 
   var message: String {
     switch action {
@@ -65,13 +70,21 @@ struct TimelineSecurityEvent: Decodable, Identifiable {
 
 struct TimelineSecurityEventLine: View {
   let event: TimelineSecurityEvent
+  let openDevices: () -> Void
   let acknowledge: () -> Void
 
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "checkmark.shield").frame(width: 14).accessibilityHidden(true)
-      Text(event.message)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(event.message)
+        if let time = event.occurredAt {
+          Text("\(ViewerFormat.date(time)) \(ViewerFormat.clock(time))")
+            .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        }
+      }
       Spacer(minLength: 8)
+      Button(L10n.viewDevices, action: openDevices).buttonStyle(.accentLink).fixedSize()
       Button(L10n.gotIt, action: acknowledge).buttonStyle(.accentLink).fixedSize()
     }
     .font(.system(size: TextSize.body))

@@ -76,11 +76,22 @@ enum Route: Hashable {
   case threadStory(String)
   case reviewItem(Date, String)
   case reviewRecord(String)
+  case projectEvidenceRecord(project: String, record: String)
   case runtime
 }
 
 enum ViewerStack: Hashable {
   case reading, settings
+}
+
+struct RecordSearchFocus: Hashable {
+  let version: String
+  let query: String
+}
+
+struct HistoryRecordFocus: Equatable {
+  let record: String
+  let search: RecordSearchFocus?
 }
 
 @MainActor @Observable final class ViewerStore {
@@ -91,6 +102,7 @@ enum ViewerStack: Hashable {
   let device: String
   weak var controls: CaptureControlling?
 
+  var focusDeviceList = false
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []
@@ -166,7 +178,7 @@ enum ViewerStack: Hashable {
   var settingsReturnTitle: String {
     switch readingPath.last {
     case .threadStory: return L10n.taskHistory
-    case .reviewRecord: return L10n.original
+    case .reviewRecord, .projectEvidenceRecord: return L10n.original
     case .project(let id): return project(id)?.name ?? L10n.project
     case .thread: return L10n.task
     case .reviewItem: return L10n.timeline
@@ -205,7 +217,7 @@ enum ViewerStack: Hashable {
   @ObservationIgnored private var sharedRequest = 0
   @ObservationIgnored private var bindingRevision = 0
   /// 进入详细时间线后要定位的原始记录。
-  var historyFocus: String?
+  var historyFocus: HistoryRecordFocus?
   /// Cached content is valid only for this revision. Drop it synchronously,
   /// including the other stack, before a view can render or start its next read.
   var revision = 0 {
@@ -227,6 +239,11 @@ enum ViewerStack: Hashable {
   var remoteBackend: RemoteBackendSettingsModel?
   var isRemoteBackend: Bool { remoteBackend?.isRemote == true }
   var canManageBackend: Bool { remoteBackend?.canManageBackend ?? true }
+  var canReadLiveProjectEvidence: Bool {
+    // Connection status in Settings is only refreshed while that page is open.
+    // The evidence request checks connectivity itself.
+    remoteBackend?.frozen != true
+  }
 
   init(api: HubAPI, dataSource: (any ViewerDataSource)? = nil, device: String, controls: CaptureControlling?,
        loginStartup: LoginStartup? = nil, preferences: UserDefaults = .standard,
@@ -376,13 +393,14 @@ enum ViewerStack: Hashable {
     timelinePendingExpanded = !pending.isEmpty
   }
 
-  func showDayRecords(_ day: Date, record: String? = nil) {
+  func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {
     showReview(day)
     timelineDensity = .detailed
-    historyFocus = record
+    historyFocus = record.map { HistoryRecordFocus(record: $0, search: search) }
   }
 
   func showSettings(_ group: SettingsGroup? = nil) {
+    focusDeviceList = false
     if let group { selectSettingsGroup(group) }
     else { resetSettingsDetail() }
     settingsPresented = true
@@ -410,6 +428,11 @@ enum ViewerStack: Hashable {
   private func resetReading() {
     readingPath = []
     reading = ReadingSession()
+  }
+
+  func showDeviceSettings() {
+    showSettings(.hub)
+    focusDeviceList = true
   }
 
   func speakerNames(_ ids: [String]) -> [String] {

@@ -12,8 +12,8 @@ internal object SettingsRoutes {
     const val FREE_SPACE = "settings.free-space"
     const val BACKGROUND = "settings.background"
 
-    fun title(route: String?, strings: UiStrings): String? = when (route) {
-        MAC -> strings.text(R.string.connect_mac)
+    fun title(route: String?, strings: UiStrings, connectedComputer: String? = null): String? = when (route) {
+        MAC -> connectedComputer ?: strings.text(R.string.connect_mac)
         SPEECH -> strings.text(R.string.speech_transcription)
         SUMMARY -> strings.text(R.string.ai_summaries)
         RETENTION -> strings.text(R.string.audio_retention)

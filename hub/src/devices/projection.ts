@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { toLocalIso } from "../../../packages/record/index.ts";
+import { searchSnippet } from "../../../packages/record/search-snippet.ts";
 import { AgentReads } from "../agent.ts";
 import { conversationDetail } from "../conversations.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
@@ -199,6 +201,27 @@ export class Projection {
     return value;
   }
 
+  // A live read for the desktop project page, independent of either projection cache.
+  projectEvidence(projectId: unknown) {
+    if (typeof projectId !== "string" || !/^[\w-]{1,128}$/.test(projectId)) throw new InputError("项目 ID 无效");
+    if (!this.store.project(projectId)) return { records: [] };
+    const rows = new AgentReads(this.hub).pendingProjectEvidence(projectId, this.clock, id => this.public(id));
+    return { records: rows.map(({ id, source, t_start_ms }) => ({ id, source, t_start: toLocalIso(t_start_ms) })) };
+  }
+
+  private requireProjectEvidence(projectId: unknown, id: string) {
+    if (!this.projectEvidence(projectId).records.some(record => record.id === id)) {
+      throw new WireError(404, "记录不存在");
+    }
+  }
+
+  projectEvidenceRecord(projectId: string, id: string) {
+    this.requireProjectEvidence(projectId, id);
+    const record = this.hub.get(id);
+    if (!record) throw new WireError(404, "记录不存在");
+    return { ...record, corrections: record.corrections.filter(correction => this.public(correction.id)) };
+  }
+
   private inputs(date: string) {
     if (!this.dayInputs.has(date)) this.dayInputs.set(date, (this.store.day(date) as StoredDay | null)?.detail ?? null);
     return this.dayInputs.get(date) ?? null;
@@ -358,6 +381,12 @@ export class Projection {
     const allowedItem = (date: string, item: ReviewItem) => this.dayItem(date, item);
     let result: object;
     switch (op) {
+      case "project.evidence": return this.projectEvidence(body.project_id);
+      case "project.evidence.get": {
+        const id = recordID(body.record_id);
+        this.requireProjectEvidence(body.project_id, id);
+        return this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true);
+      }
       case "records.get": return this.recordsGet(body, max, includePrivate);
       case "records.list": return this.recordsList(body, max, includePrivate);
       case "history.segments": {
@@ -431,9 +460,12 @@ export class Projection {
       const { media: _media, ...record } = row;
       let candidate = record;
       if (bytes(record) + 1 > budget) {
-        const { body: _body, ...metadata } = record;
-        candidate = { ...metadata, ...{ body_truncated: true } };
-        if (bytes(candidate) + 1 > budget) throw new WireError(413, "记录元数据超过响应上限");
+        const { body: original, ...metadata } = record;
+        const truncated = { ...metadata, body_truncated: true };
+        if (bytes(truncated) + 1 > budget) throw new WireError(413, "记录元数据超过响应上限");
+        const snippet = searchSnippet(original, p.get("q") ?? "");
+        const preview = { ...truncated, search_snippet: snippet };
+        candidate = snippet && bytes(preview) + 1 <= budget ? preview : truncated;
       }
       const size = bytes(candidate) + 1;
       if (used + size > budget) {
@@ -446,7 +478,7 @@ export class Projection {
     return { ...list, records };
   }
 
-  private recordsGet(body: Record<string, unknown>, max: number, includePrivate: boolean) {
+  private recordsGet(body: Record<string, unknown>, max: number, includePrivate: boolean, publicCorrectionsOnly = false) {
     if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > 50) throw new InputError("ids 必须是 1–50 个记录 ID");
     const ids = [...new Set(body.ids.map(recordID))];
     const corrections = body.include_corrections === true;
@@ -454,7 +486,8 @@ export class Projection {
     const records: object[] = [];
     let used = 0;
     const budget = max - 2048; // Up to 50 missing IDs, plus the wrapper and cursor.
-    const key = createHash("sha256").update(JSON.stringify(includePrivate ? [ids, corrections, true] : [ids, corrections])).digest("base64url");
+    const scope = includePrivate ? [true] : publicCorrectionsOnly ? ["project.evidence"] : [];
+    const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope])).digest("base64url");
     const revision = this.store.getState<number>("content_revision") ?? 0;
     let index = 0, part = 0, offset = 0;
     const cursor = (i: number, p: number, at: number) => encode([key, revision, i, p, at]);
@@ -470,7 +503,9 @@ export class Projection {
     for (; index < ids.length; index++, part = 0, offset = 0) {
       const id = ids[index]!, record = this.hub.get(id);
       if (!record) { missing.push(id); continue; }
-      const versions = (includePrivate || this.public(id)) && corrections ? [record, ...record.corrections] : [record];
+      const versions = (includePrivate || this.public(id)) && corrections
+        ? [record, ...record.corrections.filter(entry => !publicCorrectionsOnly || this.public(entry.id))]
+        : [record];
       if (part >= versions.length) throw new InputError("cursor 无效");
       for (; part < versions.length; part++, offset = 0) {
         const entry = versions[part]!;

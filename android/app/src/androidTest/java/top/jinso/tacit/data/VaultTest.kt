@@ -165,28 +165,28 @@ class VaultTest {
     @Test fun syncStateSurvivesReopenAndRemoteChangesAreIdempotent() {
         val context = isolated()
         val prefs = Preferences(context)
-        val pairedId = "android-aebagbaf"
+        val target = SyncDestination("fixture-hub", "android-aebagbaf")
         val draft = Draft(Sources.NOTE, "补写", "用于同步测试", sourceRef = "synthetic-ref", method = "manual")
         val (original, rejected, deleted) = Vault(context, prefs).let { vault ->
             try {
                 val original = vault.ingest(draft)!!
                 val rejected = vault.ingest(draft.copy(sourceRef = null))!!
                 val deleted = vault.ingest(draft.copy(sourceRef = null))!!
-                vault.saveSyncConnection(JSONObject().put("device", pairedId))
-                val batch = vault.uploadBatch(pairedId)
+                vault.pairSyncConnection(JSONObject().put("hub", target.hub).put("device", target.device))
+                val batch = vault.uploadBatch(target)
                 assertEquals(listOf(original, rejected, deleted), batch.map { it.first })
-                assertEquals(listOf(rejected, deleted), vault.uploadBatch(pairedId, setOf(original)).map { it.first })
-                assertEquals(pairedId, batch.first().second.getString("device"))
+                assertEquals(listOf(rejected, deleted), vault.uploadBatch(target, setOf(original)).map { it.first })
+                assertEquals(target.device, batch.first().second.getString("device"))
                 assertEquals(prefs.device, JSONObject(vault.wire(original)!!).getString("device"))
-                vault.applyReceipt(batch.map { it.first }, mapOf(1 to "测试拒绝"))
+                vault.applyReceipt(target, batch.map { it.first }, mapOf(1 to "测试拒绝"))
                 assertEquals(1, vault.delete(deleted))
                 Triple(original, rejected, deleted)
             } finally { vault.close() }
         }
         val vault = Vault(context, prefs)
         try {
-            assertEquals(listOf(deleted), vault.pendingDeletes())
-            assertTrue(vault.pendingDeletes(setOf(deleted)).isEmpty())
+            assertEquals(listOf(deleted), vault.pendingDeletes(target))
+            assertTrue(vault.pendingDeletes(target, setOf(deleted)).isEmpty())
             assertEquals(mapOf("测试拒绝" to 1), vault.rejectedReasons(includeReasons = true))
             assertEquals(0, vault.pendingCount())
             val originalWire = JSONObject(vault.wire(original)!!)
@@ -199,18 +199,18 @@ class VaultTest {
                 remove("source_ref")
             }
             val correction = RecordChange.Correction(fix)
-            repeat(2) { vault.applyChanges(listOf(correction)) }
+            repeat(2) { vault.applyChanges(target, listOf(correction)) }
             assertEquals("Mac 修正", vault.corrections(original).single().body)
-            assertTrue(vault.uploadBatch(pairedId).isEmpty())
+            assertTrue(vault.uploadBatch(target).isEmpty())
             val removal = RecordChange.Delete(original, Sources.NOTE, originalWire.getString("source_ref"))
-            repeat(2) { vault.applyChanges(listOf(removal, correction)) }
+            repeat(2) { vault.applyChanges(target, listOf(removal, correction)) }
             assertNull(vault.get(original))
             assertNull(vault.get(fix.getString("id")))
             assertNull(vault.ingest(draft))
             assertNotNull(vault.get(rejected))
-            assertEquals(listOf(deleted), vault.pendingDeletes())
-            vault.confirmDeletes(listOf(deleted))
-            assertTrue(vault.pendingDeletes().isEmpty())
+            assertEquals(listOf(deleted), vault.pendingDeletes(target))
+            vault.confirmDeletes(target, listOf(deleted))
+            assertTrue(vault.pendingDeletes(target).isEmpty())
         } finally {
             vault.close()
             context.noBackupFilesDir.deleteRecursively()

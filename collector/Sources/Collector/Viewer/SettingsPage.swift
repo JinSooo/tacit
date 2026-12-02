@@ -240,21 +240,28 @@ struct HubSettingsView: View {
   var body: some View {
     let c = store.capture
     let model = store.remoteBackend
-    SettingsForm {
-      if let model {
-        RemoteBackendSettingsSection(model: model, queue: c.queue, sent: c.sent, openModels: openModels) {
-          localRows(c)
+    ScrollViewReader { proxy in
+      SettingsForm {
+        if let model {
+          RemoteBackendSettingsSection(model: model, queue: c.queue, sent: c.sent, openModels: openModels) {
+            localRows(c)
+          }
+        } else if !store.isRemoteBackend {
+          Section {
+            SettingsRow(L10n.Settings.currentBackend, value: L10n.Settings.thisMac)
+            localRows(c)
+          } header: { Text(L10n.Settings.backgroundService) } footer: { Note(L10n.Settings.localPortNote) }
         }
-      } else if !store.isRemoteBackend {
-        Section {
-          SettingsRow(L10n.Settings.currentBackend, value: L10n.Settings.thisMac)
-          localRows(c)
-        } header: { Text(L10n.Settings.backgroundService) } footer: { Note(L10n.Settings.localPortNote) }
+        if store.canManageBackend {
+          // 分组表单要直接拿到 Section：不在外面套 .id，换后台时由各分组自己按路由重读（2026-11-24 套 .id 曾让分组错位、标题重复）。
+          DeviceSettingsSection(relaySettings: relaySettings)
+          RelaySettingsSection { relaySettings = $0 }
+        }
       }
-      if store.canManageBackend {
-        // 分组表单要直接拿到 Section：不在外面套 .id，换后台时由各分组自己按路由重读（2026-11-24 套 .id 曾让分组错位、标题重复）。
-        DeviceSettingsSection(relaySettings: relaySettings)
-        RelaySettingsSection { relaySettings = $0 }
+      .onChange(of: store.focusDeviceList && store.canManageBackend, initial: true) { _, requested in
+        guard requested else { return }
+        proxy.scrollTo(DeviceSettingsSection.scrollAnchor, anchor: .top)
+        store.focusDeviceList = false
       }
     }
     .tint(Palette.accent)

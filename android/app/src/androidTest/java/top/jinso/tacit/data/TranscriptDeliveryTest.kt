@@ -1,0 +1,531 @@
+package top.jinso.tacit.data
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import org.bouncycastle.crypto.hpke.HPKE
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import top.jinso.tacit.core.Draft
+import top.jinso.tacit.core.Ids
+import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.sync.*
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class TranscriptDeliveryTest {
+    private val a = SyncDestination("fixture-hub-a", "android-aebagbaf")
+    private val b = SyncDestination("fixture-hub-b", "android-bebagbaf")
+    private val aNew = a.copy(device = "android-cebagbaf")
+
+    @Test fun resendsOnlyLocalTranscriptsAndWaitsForEveryReceiptBeforePushingTheSummary() = isolated {
+        val first = transcript("first")
+        val second = transcript("second")
+        val rejected = transcript("rejected")
+        val note = note("Old note")
+        val summary = summary(first, second)
+        vault.saveOwnSummary(summary)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        pair(a)
+        val correction = correct(first)
+        val chained = correct(correction)
+        assertEquals(listOf(first, second, rejected, note, correction, chained), batch(a))
+        vault.applyUploadReceipt(a, listOf(first, second, rejected, note, correction, chained), receipt(5, 2))
+        val sentToA = vault.unsentSummaries(a)
+        assertEquals(listOf(summary.id), push(a))
+        assertEquals(mapOf("Fixture rejection" to 1), vault.rejectedReasons(true))
+        val aOnly = note("Still waiting at A")
+        vault.saveSyncConnection(null)
+        pair(b)
+        reopen()
+        assertEquals(5, vault.pendingCount())
+        assertEquals(listOf(first, second, rejected, correction, chained), batch(b))
+        assertEquals(b.device, vault.uploadBatch(b).first().second.getString("device"))
+        assertEquals(prefs.device, JSONObject(vault.wire(first)!!).getString("device"))
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+        assertTrue(push(b).isEmpty())
+
+        // A stale response cannot advance B's receipt, even for exactly the same record IDs.
+        vault.applyUploadReceipt(a, listOf(first, second), receipt(2))
+        vault.markSummariesSent(a, sentToA, setOf(summary.id))
+        assertTrue(push(b).isEmpty())
+        vault.applyUploadReceipt(b, listOf(first, rejected), receipt(1, 1))
+        assertEquals(listOf(second, correction, chained), batch(b))
+        assertTrue(push(b).isEmpty())
+        vault.applyUploadReceipt(b, listOf(second, correction, chained), receipt(3))
+        vault.saveSummaryModel(JSONObject().put("enabled", false))
+        assertTrue(push(b).isEmpty())
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        assertEquals(listOf(summary.id), push(b))
+        assertTrue(push(b).isEmpty())
+
+        vault.saveSyncConnection(null)
+        pair(aNew)
+        assertEquals(listOf(aOnly), batch(aNew))
+        assertEquals(mapOf("Fixture rejection" to 1), vault.rejectedReasons(true))
+        assertTrue(push(aNew).isEmpty())
+    }
+
+    @Test fun dropsOldConnectionStateAndKeepsPulledCorrectionsAndDerivedSummariesLocalToTheirHub() = isolated {
+        pair(a)
+        val deleted = transcript("delete-while-sending")
+        val keep = transcript("keep")
+        val deleteAtB = transcript("delete-at-b")
+        val neverSentToB = transcript("only-at-a")
+        val remote = remoteCorrection(keep)
+        vault.applyChanges(a, listOf(RecordChange.Correction(remote)))
+        val localChildOfRemote = correct(remote.getString("id"))
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val own = summary(keep)
+        vault.saveOwnSummary(own)
+        assertEquals(listOf(deleted, keep, deleteAtB, neverSentToB), batch(a))
+        vault.applyUploadReceipt(a, listOf(keep, deleteAtB, neverSentToB), receipt(3))
+        vault.saveMacSummaries(a, 0, 100, macSummaries(neverSentToB))
+        assertEquals(1, vault.macSummaries().size)
+        assertEquals(1, vault.delete(deleted))
+        assertEquals(listOf(deleted), vault.pendingDeletes(a))
+        assertTrue(vault.pendingDeletes(a, setOf(deleted)).isEmpty())
+        assertFalse(vault.canRetryUpload(a, deleted))
+
+        vault.saveSyncConnection(connection(a).put("removed", true))
+        assertTrue(vault.macSummaries().isEmpty())
+        pair(b)
+        assertTrue(vault.pendingDeletes(b).isEmpty())
+        vault.delete(neverSentToB)
+        assertTrue(vault.pendingDeletes(b).isEmpty())
+        assertEquals(listOf(keep, deleteAtB), batch(b))
+        vault.applyChanges(a, listOf(RecordChange.Delete(keep, null, null)))
+        vault.saveMacSummaries(a, 0, 100, macSummaries(keep))
+        assertNotNull(vault.get(keep))
+        assertTrue(vault.macSummaries().isEmpty())
+        vault.applyUploadReceipt(b, listOf(keep), receipt(1))
+        assertNotNull(vault.get(remote.getString("id")))
+        assertNotNull(vault.get(localChildOfRemote))
+        assertTrue(push(b).isEmpty())
+        vault.delete(deleteAtB)
+        vault.confirmDeletes(a, listOf(deleteAtB))
+        assertEquals(listOf(deleteAtB), vault.pendingDeletes(b))
+        vault.applyUploadReceipt(b, listOf(deleteAtB), receipt(1))
+        assertEquals(listOf(deleteAtB), vault.pendingDeletes(b))
+        vault.confirmDeletes(b, listOf(deleteAtB))
+        assertTrue(vault.pendingDeletes(b).isEmpty())
+        assertTrue(vault.isRecordDeleted(deleted))
+        assertTrue(vault.isRecordDeleted(deleteAtB))
+        assertTrue(batch(b).isEmpty())
+    }
+
+    @Test fun changingComputersKeepsPrivateTranscriptFamiliesAndTheirSummariesAtTheirSource() = isolated {
+        pair(a)
+        val share = transcript("public-control")
+        val privateRoot = transcript("private-at-capture", private = true)
+        val markedOnPhone = transcript("marked-on-phone")
+        val markedOnDesktop = transcript("marked-on-desktop")
+        val localVersion = correct(markedOnDesktop)
+        val localPrivate = correct(markedOnPhone, private = true)
+        val atA = batch(a)
+        assertEquals(listOf(share, privateRoot, markedOnPhone, markedOnDesktop, localVersion, localPrivate), atA)
+        vault.applyUploadReceipt(a, atA, receipt(atA.size))
+        val desktopPrivate = remoteCorrection(localVersion).put("sensitivity", "private")
+        vault.applyChanges(a, listOf(RecordChange.Correction(desktopPrivate)))
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        vault.saveOwnSummary(summary(markedOnPhone))
+        assertTrue(push(a).isEmpty())
+        vault.saveSyncConnection(null)
+        pair(b)
+        reopen()
+        assertEquals(1, vault.pendingCount())
+        assertEquals(listOf(share), batch(b))
+        assertFalse(vault.canRetryUpload(b, markedOnDesktop))
+        assertTrue(push(b).isEmpty())
+        assertEquals("private", vault.get(privateRoot)?.sensitivity)
+        assertEquals("private", vault.get(desktopPrivate.getString("id"))?.sensitivity)
+    }
+
+    @Test fun aPrivateEditCanReachItsComputerOnceThatComputerHasTheOriginal() = isolated {
+        pair(a)
+        val id = transcript("in-flight")
+        assertEquals(listOf(id), batch(a))
+        vault.applyUploadReceipt(a, listOf(id), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(id), batch(b))
+        val edit = correct(id, private = true)
+        assertFalse(vault.canRetryUpload(b, id))
+        assertTrue(batch(b).isEmpty())
+        vault.applyUploadReceipt(b, listOf(id), receipt(1))
+        assertEquals(listOf(edit), batch(b))
+        vault.saveOwnSummary(summary(id))
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        assertTrue(push(b).isEmpty())
+    }
+
+    @Test fun aKnownComputerCanRespondToItsOwnEditAfterThePhonePairsAgain() = isolated {
+        pair(a)
+        val original = transcript("confirmed-at-both")
+        assertEquals(listOf(original), batch(a))
+        vault.applyUploadReceipt(a, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(original), batch(b))
+        vault.applyUploadReceipt(b, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        val again = b.copy(device = "android-debagbaf")
+        pair(again)
+        val forB = correct(original, private = true)
+        assertEquals(listOf(forB), batch(again))
+        vault.applyUploadReceipt(b, listOf(forB), receipt(1))
+        assertTrue(vault.canRetryUpload(again, forB))
+        val reason = "/corrects 必须指向本设备的记录"
+        vault.applyReceipt(again, listOf(forB), mapOf(0 to reason))
+        assertEquals(mapOf(reason to 1), vault.rejectedReasons(true))
+        assertTrue(batch(again).isEmpty())
+
+        vault.saveSyncConnection(null)
+        pair(a)
+        val forA = correct(original, private = true)
+        assertEquals(listOf(forA), batch(a))
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+    }
+
+    @Test fun ordinaryEditsReachTheirOwnHubWhenAnotherHubHasAPrivateSibling() = isolated {
+        pair(a)
+        val original = transcript("two-holders")
+        assertEquals(listOf(original), batch(a))
+        vault.applyUploadReceipt(a, listOf(original), receipt(1))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(original), batch(b))
+        vault.applyUploadReceipt(b, listOf(original), receipt(1))
+        val privateAtB = correct(original, private = true)
+        assertEquals(listOf(privateAtB), batch(b))
+        vault.applyUploadReceipt(b, listOf(privateAtB), receipt(1))
+
+        vault.saveSyncConnection(null)
+        pair(a)
+        val ordinaryAtA = correct(original)
+        val privateAtA = correct(original, private = true)
+        val followUpAtA = correct(privateAtA)
+        assertEquals(listOf(ordinaryAtA, privateAtA), batch(a))
+        vault.applyUploadReceipt(a, listOf(ordinaryAtA, privateAtA), receipt(2))
+        assertEquals(listOf(followUpAtA), batch(a))
+        vault.applyUploadReceipt(a, listOf(followUpAtA), receipt(1))
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertTrue(batch(b).isEmpty())
+        vault.saveSyncConnection(null)
+        val newHub = SyncDestination("fixture-hub-c", "android-cebagbaf")
+        pair(newHub)
+        assertEquals(0, vault.pendingCount())
+        assertTrue(batch(newHub).isEmpty())
+    }
+
+    @Test fun offlineEditsFollowTheirParentThroughAnIntermediatePairing() = isolated {
+        pair(a)
+        val received = transcript("already-at-a")
+        assertEquals(listOf(received), batch(a))
+        vault.applyUploadReceipt(a, listOf(received), receipt(1))
+        val waiting = transcript("queued-at-a")
+        vault.saveSyncConnection(connection(a).put("removed", true))
+        val edit = correct(received, private = true)
+        val nested = correct(edit)
+        val otherEdit = correct(waiting, private = true)
+        val fresh = transcript("first-delivery")
+        val freshEdit = correct(fresh, private = true)
+        reopen()
+        pair(b)
+        assertEquals(listOf(fresh, freshEdit), batch(b))
+        vault.applyUploadReceipt(b, listOf(fresh, freshEdit), receipt(2))
+        vault.saveSyncConnection(null)
+        pair(aNew)
+        assertEquals(listOf(waiting, edit, nested, otherEdit), batch(aNew))
+    }
+
+    @Test fun legacyTranscriptGetsAKnownDestinationFromItsFirstAuthenticatedReceipt() = isolated {
+        val old = transcript("old-receipt-with-no-hub")
+        oldSchema { execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(old)) }
+        pair(b)
+        assertEquals(listOf(old), batch(b))
+        vault.applyUploadReceipt(b, listOf(old), receipt(1))
+        vault.saveSyncConnection(null)
+        val offline = correct(old, private = true)
+        pair(a)
+        assertTrue(batch(a).isEmpty())
+        vault.saveSyncConnection(null)
+        val newB = b.copy(device = "android-debagbaf")
+        pair(newB)
+        assertEquals(listOf(offline), batch(newB))
+    }
+
+    @Test fun upgradeKeepsLegacyPrivateReceiptsAndUnattributedPrivacyEditsOffANewHub() = isolated {
+        pair(a)
+        val plain = transcript("legacy-public-control")
+        val privateRoot = transcript("legacy-private", private = true)
+        val changed = transcript("legacy-changed-on-a")
+        val edit = remoteCorrection(changed).put("sensitivity", "private")
+        vault.applyChanges(a, listOf(RecordChange.Correction(edit)))
+        oldSchema {
+            for (id in listOf(plain, privateRoot, changed))
+                execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(id))
+        }
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(1, vault.pendingCount())
+        assertEquals(listOf(plain), batch(b))
+    }
+
+    @Test fun recordsCreatedAfterRemovalWaitForTheNextPairingEvenDuringUpgrade() = isolated {
+        pair(a)
+        val assignedToA = note("Already waiting at A")
+        vault.saveSyncConnection(connection(a).put("removed", true))
+        val offline = note("Created while removed")
+        val edit = correct(offline)
+        pair(b)
+        assertEquals(listOf(offline, edit), batch(b))
+        assertNotNull(vault.get(assignedToA))
+
+        vault.saveSyncConnection(connection(b).put("removed", true))
+        val beforeUpgrade = note("Created offline before upgrade")
+        oldSchema {
+            for (id in listOf(assignedToA, offline, edit))
+                execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(id))
+        }
+        pair(aNew)
+        assertEquals(listOf(beforeUpgrade), batch(aNew))
+    }
+
+    @Test fun oldPairedVaultDoesNotGuessWhichHubSentLegacyReceipts() = isolated {
+        pair(b)
+        val old = transcript("legacy-confirmed")
+        val oldCorrection = correct(old)
+        val oldDeleted = transcript("legacy-delete")
+        val refused = transcript("legacy-rejected")
+        val oldNote = note("Legacy note")
+        val oldUsage = note("Legacy usage fixture")
+        val oldCapture = transcript("frozen-capture")
+        val legacyRemoteRoot = transcript("legacy-remote-correction")
+        val oldRemote = remoteCorrection(legacyRemoteRoot)
+        vault.applyChanges(b, listOf(RecordChange.Correction(oldRemote)))
+        val stillQueued = transcript("was-already-queued")
+        val summary = summary(old)
+        vault.saveOwnSummary(summary)
+        val fromRemote = summary(legacyRemoteRoot)
+        vault.saveOwnSummary(fromRemote)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        vault.saveMacSummaries(b, 0, 100, macSummaries(old))
+        val oldJournal = JSONObject().put("relayJournal", JSONObject()
+            .put("queued-summary", JSONObject().put("op", "conversations.put").put("ids", JSONArray()))
+            .put("queued-record", JSONObject().put("op", "ingest").put("ids", JSONArray(listOf(stillQueued)))))
+            .put("hub", b.hub).put("device", b.device)
+        oldSchema {
+            execSQL("UPDATE records SET capture_scope=0 WHERE id=?", arrayOf(oldCapture))
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(old))
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(oldCorrection))
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(oldDeleted))
+            execSQL("INSERT INTO sync_records VALUES(?,'rejected','unknown origin')", arrayOf(refused))
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(oldNote))
+            execSQL("UPDATE records SET source=?,wire=json_set(wire,'$.source',?) WHERE id=?", arrayOf(Sources.USAGE, Sources.USAGE, oldUsage))
+            execSQL("UPDATE own_summaries SET sent=1 WHERE id=?", arrayOf(summary.id))
+            execSQL("UPDATE sync_connection SET data=? WHERE slot=1", arrayOf(oldJournal.toString()))
+        }
+        assertTrue(vault.macSummaries().isEmpty())
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+        assertEquals(listOf("queued-record"), vault.syncConnection()!!.getJSONObject("relayJournal").keys().asSequence().toList())
+        assertTrue(vault.canRetryUpload(b, stillQueued))
+        assertEquals(listOf(oldUsage, legacyRemoteRoot, stillQueued), batch(b))
+        assertTrue(push(b).isEmpty())
+        vault.applyUploadReceipt(b, listOf(stillQueued), receipt(1))
+        vault.delete(oldDeleted)
+        assertEquals(listOf(oldDeleted), vault.pendingDeletes(b))
+
+        vault.saveSyncConnection(null)
+        val next = a.copy(device = b.device) // Hub-issued phone IDs are only unique within one hub.
+        pair(next)
+        assertTrue(vault.pendingDeletes(next).isEmpty())
+        assertEquals(listOf(old, oldCorrection, refused, legacyRemoteRoot, stillQueued), batch(next))
+        vault.applyUploadReceipt(next, listOf(old, oldCorrection, refused, legacyRemoteRoot, stillQueued), receipt(5))
+        assertEquals(listOf(summary.id), push(next))
+        assertNotNull(vault.get(oldCapture))
+        assertNotNull(vault.get(oldNote))
+        assertNotNull(vault.get(oldRemote.getString("id")))
+    }
+
+    @Test fun oldUnboundVaultPreservesFirstPairingAndOnlyReopensEligibleLegacyReceipts() = isolated {
+        val old = transcript("eligible-legacy")
+        val queued = transcript("offline-legacy")
+        val oldNote = note("Already sent without a known destination")
+        val queuedNote = note("Never sent")
+        oldSchema {
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(old))
+            execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(oldNote))
+        }
+        assertNull(vault.syncConnection())
+        assertTrue(batch(a).isEmpty())
+        pair(a)
+        assertEquals(listOf(old, queued, queuedNote), batch(a))
+    }
+
+    @Test fun relayNonceAndAuthenticatedLateReceiptStayWithTheirPairingAfterReopen() = isolated {
+        val phone = DeviceEnvelope.generate()
+        val hubA = DeviceEnvelope.generate()
+        val hubB = DeviceEnvelope.generate()
+        val publicA = DeviceEnvelope.public(hubA).base64url()
+        val publicB = DeviceEnvelope.public(hubB).base64url()
+        val configA = mailbox(1)
+        val configB = mailbox(4)
+        val id = transcript("relay")
+        val summary = summary(id)
+        vault.saveOwnSummary(summary)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        pair(a, configA)
+        val journalA = journal()
+        val protocolA = DeviceMessages(publicA, phone, a.device)
+        val batchA = vault.uploadBatch(a)
+        val uploadA = requireNotNull(relayUpload(protocolA, batchA, DEFAULT_MESSAGE_BYTES))
+        journalA.track(configA.down, uploadA.request, "ingest", listOf(id), null)
+        val fakeA = FakeRelay(configA, sealReply(uploadA.request.nonce, phone, hubA, receipt(1)), uploadA.request.nonce)
+        val exchangeA = RelayExchange(protocolA, journalA, fakeA.mailbox, { delivery, body ->
+            vault.applyUploadReceipt(a, delivery.ids, body)
+        })
+
+        vault.saveSyncConnection(null)
+        pair(b, configB)
+        reopen()
+        val journalB = journal()
+        val protocolB = DeviceMessages(publicB, phone, b.device)
+        assertTrue(journalB.inFlight("ingest").isEmpty())
+        val batchB = vault.uploadBatch(b)
+        assertEquals(listOf(id), batchB.map { it.first })
+        val uploadB = requireNotNull(relayUpload(protocolB, batchB, DEFAULT_MESSAGE_BYTES))
+        journalB.track(configB.down, uploadB.request, "ingest", listOf(id), null)
+        assertTrue(vault.uploadBatch(b, journalB.inFlight("ingest")).isEmpty())
+        exchangeA.drain()
+        assertEquals(b, vault.syncConnection().liveDestination())
+        assertEquals(listOf(id), journalB.inFlight("ingest").toList())
+        assertTrue(push(b).isEmpty())
+
+        val fakeB = FakeRelay(configB, sealReply(uploadB.request.nonce, phone, hubB, receipt(1)), uploadB.request.nonce)
+        val exchangeB = RelayExchange(protocolB, journalB, fakeB.mailbox, { delivery, body ->
+            vault.applyUploadReceipt(b, delivery.ids, body)
+        })
+        exchangeB.drain()
+        assertTrue(journalB.inFlight("ingest").isEmpty())
+        assertEquals(listOf(summary.id), push(b))
+    }
+
+    private class Fixture(val context: Context) {
+        val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
+        var vault = Vault(context, prefs)
+
+        fun reopen() {
+            vault.close()
+            vault = Vault(context, prefs)
+        }
+
+        fun oldSchema(change: SQLiteDatabase.() -> Unit) {
+            vault.close()
+            val key = Keys(context).databaseKey(true)
+            try {
+                SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "history.db"), key, null, null).use { db ->
+                    db.execSQL("ALTER TABLE records DROP COLUMN sync_replay")
+                    db.execSQL("ALTER TABLE records DROP COLUMN sync_hub")
+                    db.execSQL("DROP TABLE record_deliveries")
+                    db.execSQL("DROP TABLE summary_deliveries")
+                    db.change()
+                }
+            } finally { key.fill(0) }
+            vault = Vault(context, prefs)
+        }
+
+        fun pair(destination: SyncDestination, config: RelayConfig? = null) =
+            vault.pairSyncConnection(connection(destination).put("relay", config?.json()))
+        fun batch(destination: SyncDestination) = vault.uploadBatch(destination).map { it.first }
+        fun transcript(label: String, private: Boolean = false) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", "The museum is open: $label",
+            sourceRef = "audio:$label", method = "asr", private = private)))
+        fun note(body: String) = requireNotNull(vault.ingest(Draft(Sources.NOTE, "Fixture", body, method = "manual")))
+        fun correct(parent: String, private: Boolean = false) = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Phone correction",
+            method = "manual", corrects = parent, private = private)))
+        fun remoteCorrection(parent: String) = JSONObject(vault.wire(parent)!!).apply {
+            put("id", Ids.next()).put("corrects", parent).put("source", Sources.CORRECTION)
+                .put("device", "mac-fixture").put("body", "Desktop-only correction")
+            remove("source_ref")
+        }
+
+        fun push(destination: SyncDestination): List<String> = runBlocking {
+            var sent = emptyList<String>()
+            vault.pushOwnSummaries(destination) { operation, body ->
+                assertEquals("conversations.put", operation)
+                val summaries = body.getJSONArray("summaries")
+                sent = List(summaries.length()) { summaries.getJSONObject(it).getString("id") }
+                JSONObject().put("saved", JSONArray(sent)).put("stale", JSONArray())
+            }
+            sent
+        }
+
+        fun journal(): RelayJournal {
+            val data = requireNotNull(vault.syncConnection())
+            return RelayJournal(data, { vault.saveSyncConnection(data) })
+        }
+    }
+
+    private class FakeRelay(config: RelayConfig, reply: ByteArray, nonce: String) {
+        val mailbox = RelayMailbox(config, http = { method, url, _, _, _, _ ->
+            when {
+                method == "GET" && "?" in url -> DeviceHttpReply(200,
+                    JSONObject().put("messages", JSONArray(listOf(JSONObject().put("id", nonce)))).toString().toByteArray())
+                method == "GET" -> DeviceHttpReply(200, reply)
+                method == "DELETE" -> DeviceHttpReply(200)
+                else -> error("Unexpected mailbox request $method")
+            }
+        })
+    }
+
+    private fun isolated(test: Fixture.() -> Unit) {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "transcript-delivery-${UUID.randomUUID()}"
+        val root = File(base.noBackupFilesDir, name)
+        val prefNames = mutableSetOf<String>()
+        val context = object : ContextWrapper(base) {
+            override fun getNoBackupFilesDir() = root.apply { mkdirs() }
+            override fun getSharedPreferences(key: String, mode: Int) =
+                base.getSharedPreferences("$name-$key".also(prefNames::add), mode)
+        }
+        val fixture = Fixture(context)
+        try {
+            fixture.test()
+        } finally {
+            fixture.vault.close()
+            root.deleteRecursively()
+            prefNames.forEach(base::deleteSharedPreferences)
+        }
+    }
+
+    private companion object {
+        fun connection(destination: SyncDestination) = JSONObject().put("hub", destination.hub).put("device", destination.device)
+        fun summary(vararg ids: String) = ConversationSummary(Ids.next(), ids.toList(), 10, 20, "Museum", "The museum opens.", emptyList())
+        fun macSummaries(record: String) = JSONArray(listOf(JSONObject().put("id", Ids.next())
+            .put("record_ids", JSONArray(listOf(record))).put("start_ms", 10).put("end_ms", 20)
+            .put("title", "Desktop summary").put("summary", "Fixture summary").put("points", JSONArray())))
+        fun receipt(accepted: Int, vararg refused: Int) = JSONObject().put("accepted", accepted).put("duplicates", 0)
+            .put("rejected", JSONArray(refused.map { JSONObject().put("index", it).put("errors", JSONArray(listOf("Fixture rejection"))) }))
+        fun mailbox(seed: Int) = RelayConfig("https://relay.example.test", wireId(seed), wireId(seed + 1),
+            wireId(seed + 2), "fixture_token_0123456789")
+        fun wireId(seed: Int) = ByteArray(16) { seed.toByte() }.base64url()
+        fun sealReply(nonce: String, phone: org.bouncycastle.crypto.AsymmetricCipherKeyPair,
+            hub: org.bouncycastle.crypto.AsymmetricCipherKeyPair, body: JSONObject): ByteArray {
+            val hpke = HPKE(HPKE.mode_auth, HPKE.kem_X25519_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM128)
+            val publicKey = hpke.deserializePublicKey(DeviceEnvelope.public(phone))
+            val payload = JSONObject().put("status", 200).put("body", body).toString().toByteArray()
+            val (ct, enc) = hpke.seal(publicKey, DeviceEnvelope.RESPONSE_INFO.toByteArray(), nonce.toByteArray(), payload,
+                null, null, hub)
+            return JSONObject().put("v", 1).put("enc", enc.base64url()).put("ct", ct.base64url()).toString().toByteArray()
+        }
+    }
+}

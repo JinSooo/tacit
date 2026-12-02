@@ -3,6 +3,7 @@ package top.jinso.tacit.sync
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.RECORD_TOO_LARGE
 import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.R
 import org.json.JSONArray
@@ -189,10 +190,14 @@ internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevic
 
 internal fun sendingCopy(wire: String, deviceId: String): JSONObject = JSONObject(wire).put("device", deviceId)
 
-internal fun Vault.uploadBatch(device: String, excluded: Set<String> = emptySet()): List<Pair<String, JSONObject>> {
+internal fun Vault.uploadBatch(destination: SyncDestination, excluded: Set<String> = emptySet()): List<Pair<String, JSONObject>> {
     // Base64url expansion, timestamp, nonce and JSON framing also count toward the limit.
     val bodyBudget = (MAX_ENVELOPE - 1024) / 4 * 3
-    return buildUploadBatch(excluded, bodyBudget) { wire -> sendingCopy(wire, device) }
+    return buildUploadBatch(destination, excluded, bodyBudget) { wire -> sendingCopy(wire, destination.device) }
+}
+
+internal fun Vault.applyUploadReceipt(destination: SyncDestination, ids: List<String>, body: JSONObject) {
+    applyReceipt(destination, ids, uploadReceipt(body, ids.size))
 }
 
 internal fun uploadReceipt(json: JSONObject, count: Int): Map<Int, String> {
@@ -225,6 +230,7 @@ internal fun rejectedRecordCategories(reasons: Map<String, Int>): Map<Int, Int> 
                 field == "/t_start" || field == "/t_end" -> R.string.rejection_invalid_time
                 field == "/source" -> R.string.rejection_source
                 field == "/device" -> R.string.rejection_device
+                part == "/corrects 必须指向本设备的记录" -> R.string.rejection_correction_owner
                 else -> null
             }
         } ?: R.string.rejection_format
