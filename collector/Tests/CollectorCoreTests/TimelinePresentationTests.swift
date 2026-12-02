@@ -81,3 +81,103 @@ private func segment(_ id: String, project: String?) throws -> DayDiary.Item {
   #expect(TimelineActivity.confirmedIntervals(for: Array(items[1...1]), on: day).isEmpty)
   #expect(TimelineActivity.confirmedIntervals(for: [], on: day).isEmpty)
 }
+
+@Test(arguments: [false, true])
+func compactActivityStripUsesExactPolishedAndDraftIntervals(draft: Bool) throws {
+  let calendar = try stripCalendar("Asia/Taipei")
+  let day = try stripDate("2026-12-02T00:00:00+08:00")
+  let selection = try stripSelection(draft: draft, activeIntervals: [
+    ["start": "2026-12-02T10:50:00+08:00", "end": "2026-12-02T11:00:00+08:00"],
+    ["start": "2026-12-02T01:00:00Z", "end": "2026-12-02T01:05:00Z"],
+    ["start": "2026-12-02T09:03:00+08:00", "end": "2026-12-02T09:10:00+08:00"],
+    ["start": "2026-12-02T10:49:00+08:00", "end": "2026-12-02T10:48:00+08:00"],
+  ])
+  let items = (selection.reviewedItems ?? []) + selection.drafts
+  #expect(items.map(\.description) == ["Checked the lighthouse log."])
+  let expected = try [
+    DateInterval(start: stripDate("2026-12-02T09:00:00+08:00"), end: stripDate("2026-12-02T09:10:00+08:00")),
+    DateInterval(start: stripDate("2026-12-02T10:50:00+08:00"), end: stripDate("2026-12-02T11:00:00+08:00")),
+  ]
+  #expect(TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar) == expected)
+}
+
+@Test(arguments: [false, true])
+func compactActivityStripFallsBackOnlyForMissingIntervals(draft: Bool) throws {
+  let calendar = try stripCalendar("Asia/Taipei")
+  let day = try stripDate("2026-12-02T00:00:00+08:00")
+  let full = try DateInterval(start: stripDate("2026-12-02T09:00:00+08:00"),
+                              end: stripDate("2026-12-02T11:00:00+08:00"))
+
+  func rendered(_ value: Any?, activeSeconds: Int) throws -> [DateInterval] {
+    let selection = try stripSelection(draft: draft, activeIntervals: value, activeSeconds: activeSeconds)
+    let items = (selection.reviewedItems ?? []) + selection.drafts
+    #expect(items.map(\.description) == ["Checked the lighthouse log."])
+    return TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar)
+  }
+
+  #expect(try rendered(nil, activeSeconds: 7200) == [full])
+  #expect(try rendered(NSNull(), activeSeconds: 7200) == [full])
+  #expect(try rendered(nil, activeSeconds: 1200).isEmpty)
+  #expect(try rendered([], activeSeconds: 7200).isEmpty)
+  #expect(try rendered(["start": 0], activeSeconds: 7200).isEmpty)
+  let invalid: [Any] = [
+    ["start": "2026-12-02T09:02:00+08:00", "end": "2026-12-02T09:01:00+08:00"],
+    ["start": "2026-12-02T09:02:00+08:00", "end": "2026-12-02T09:02:00+08:00"],
+    ["start": "2026-11-31T09:00:00+08:00", "end": "2026-12-02T09:00:00+08:00"],
+    ["start": "2026-12-02T09:00:00+08:00x", "end": "2026-12-02T10:00:00+08:00"],
+    ["start": "2026-12-02T09:00:00", "end": "2026-12-02T10:00:00Z"],
+    ["start": 0, "end": "2026-12-02T09:00:00+08:00"],
+    NSNull(),
+  ]
+  #expect(try rendered(invalid, activeSeconds: 7200).isEmpty)
+  let subsecond = [["start": "2026-12-02T09:00:00.234Z", "end": "2026-12-02T09:00:00.456Z"]]
+  #expect(try rendered(subsecond, activeSeconds: 0).isEmpty)
+}
+
+@Test func compactActivityStripPreservesPrecisionAtTheRealLocalDayBounds() throws {
+  // Santiago advances from midnight to 01:00 on this 23-hour day.
+  let calendar = try stripCalendar("America/Santiago")
+  let dayStart = try stripDate("2026-09-06T04:00:00Z")
+  let dayEnd = try stripDate("2026-09-07T03:00:00Z")
+  let selection = try stripSelection(
+    draft: false, activeIntervals: [
+      ["start": "2026-09-06T03:59:59.9Z", "end": "2026-09-06T01:00:00.123456-03:00"],
+      ["start": "2026-09-07T02:59:59.75Z", "end": "2026-09-07T00:00:00.5-03:00"],
+      ["start": "2026-09-07T03:00:00Z", "end": "2026-09-07T03:10:00Z"],
+    ],
+    activeSeconds: 1, dayKey: "2026-09-06",
+    start: "2026-09-06T04:00:00Z", end: "2026-09-07T02:59:59Z"
+  )
+  let items = try #require(selection.reviewedItems)
+  let rendered = TimelineActivity.confirmedIntervals(for: items, on: dayStart, calendar: calendar)
+  #expect(rendered == [
+    DateInterval(start: dayStart, end: dayStart.addingTimeInterval(0.123456)),
+    DateInterval(start: dayEnd.addingTimeInterval(-0.25), end: dayEnd),
+  ])
+}
+
+private func stripCalendar(_ zone: String) throws -> Calendar {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = try #require(TimeZone(identifier: zone))
+  return calendar
+}
+
+private func stripDate(_ value: String) throws -> Date {
+  try #require(ISO8601DateFormatter().date(from: value))
+}
+
+private func stripSelection(
+  draft: Bool, activeIntervals: Any?, activeSeconds: Int = 1200, dayKey: String = "2026-12-02",
+  start: String = "2026-12-02T09:00:00+08:00", end: String = "2026-12-02T11:00:00+08:00"
+) throws -> TimelineDaySelection {
+  var item: [String: Any] = [
+    "id": "lighthouse", "title": "Lighthouse log", "t_start": start, "t_end": end,
+    "active_seconds": activeSeconds, "sources": ["manual.note"], "record_ids": ["note-1"],
+    "description": "Checked the lighthouse log.", "evidence": [],
+    "excerpt": "Checked the lighthouse log.", "apps": [],
+  ]
+  item["active_intervals"] = activeIntervals
+  let wire: [String: Any] = draft ? ["date": dayKey, "drafts": [item]] : ["date": dayKey, "detail": ["items": [item]]]
+  let diary = try HubJSON.decoder().decode(DayDiary.self, from: JSONSerialization.data(withJSONObject: wire))
+  return TimelineDaySelection(diary: diary, isToday: draft)
+}
