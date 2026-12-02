@@ -1,11 +1,11 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "notes": "",
-  "pub_date": "2026-12-02T12:43:00.132Z",
+  "pub_date": "2026-12-02T15:44:12.861Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSUncybW42UGUvRzc1dVJibURJbVc4d2thYkJSNEFTU054U0ZCbnh3NzYzZHhDQWxReTFGTkFHVEJ6ZjFtelB3TkREeXBjQ2xXWE5uMjd1VFM1VzRKbk83Wk9ON3liRGc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjEzNzkyCWZpbGU6VGFjaXRfMC4yLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMi4wCnhxUnRwcDd4My9UMElQOUFlWnNGWlVleDNxbmZxMXY1d292R0lsN0VmOUp1UWtOS2RPcENwMk5ndlI3d3V5eFpZUGJSd05QTEJWbGVkK3A4MlhiekF3PT0K",
-      "url": "https://github.com/JinSooo/tacit/releases/download/windows-v0.2.0/Tacit-0.2.0-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSUncybW42UGUvRzFwMnBrY2tURU94YU0rVXdwUTdTYW80M0x5S0tGSmIyM05lVm43SXhwYmpQeTMvQkFYOXRJYzBaY0FYZ0JzYXdqZnZDN1RETkk5dUllMTFBdWhQeWdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjI1MjY5CWZpbGU6VGFjaXRfMC4yLjFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMi4xClBBNHFkcllpcGpIYVE5NXN5VmpzNVp6emYrYm54c29XdTJ6UWpxSkZvWndXUGM0TGlubmxCUDV1TWZCT20reGxnWm5EMXg4SlB2VGRvMWk1dDlwakN3PT0K",
+      "url": "https://github.com/JinSooo/tacit/releases/download/windows-v0.2.1/Tacit-0.2.1-setup.exe"
     }
   }
 }
