@@ -84,20 +84,27 @@ private func segment(_ id: String, project: String?) throws -> DayDiary.Item {
 
 @Test(arguments: [false, true])
 func compactActivityStripUsesExactPolishedAndDraftIntervals(draft: Bool) throws {
+  struct Period: Decodable { let start, end: String }
+  struct Example: Decodable {
+    let tStart, tEnd: String
+    let activeSeconds: Int
+    let activeIntervals, expected: [Period]
+  }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/timeline-presence.json")
+  let example = try HubJSON.decoder().decode(Example.self, from: Data(contentsOf: file))
+  func instant(_ clock: String) -> String { "2026-12-02T\(clock):00+08:00" }
   let calendar = try stripCalendar("Asia/Taipei")
-  let day = try stripDate("2026-12-02T00:00:00+08:00")
-  let selection = try stripSelection(draft: draft, activeIntervals: [
-    ["start": "2026-12-02T10:50:00+08:00", "end": "2026-12-02T11:00:00+08:00"],
-    ["start": "2026-12-02T01:00:00Z", "end": "2026-12-02T01:05:00Z"],
-    ["start": "2026-12-02T09:03:00+08:00", "end": "2026-12-02T09:10:00+08:00"],
-    ["start": "2026-12-02T10:49:00+08:00", "end": "2026-12-02T10:48:00+08:00"],
-  ])
+  let day = try stripDate(instant("00:00"))
+  let selection = try stripSelection(
+    draft: draft, activeIntervals: example.activeIntervals.map { ["start": instant($0.start), "end": instant($0.end)] },
+    activeSeconds: example.activeSeconds, start: instant(example.tStart), end: instant(example.tEnd)
+  )
   let items = (selection.reviewedItems ?? []) + selection.drafts
   #expect(items.map(\.description) == ["Checked the lighthouse log."])
-  let expected = try [
-    DateInterval(start: stripDate("2026-12-02T09:00:00+08:00"), end: stripDate("2026-12-02T09:10:00+08:00")),
-    DateInterval(start: stripDate("2026-12-02T10:50:00+08:00"), end: stripDate("2026-12-02T11:00:00+08:00")),
-  ]
+  let expected = try example.expected.map {
+    try DateInterval(start: stripDate(instant($0.start)), end: stripDate(instant($0.end)))
+  }
   #expect(TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar) == expected)
 }
 
