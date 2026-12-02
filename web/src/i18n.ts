@@ -16,6 +16,6 @@ export function englishLocale(): string {
 }
 
 export const statusPageCopy = {
-  zh: { title: "Tacit 详细状态", open: "请从 Tacit 打开状态页", instructions: "在 Tacit 的“设置 → 后台与连接”里点“在浏览器中打开”。" },
-  en: { title: "Tacit status", open: "Open the status page from Tacit", instructions: "In Tacit, go to Settings → Background service & connections, then choose Open in browser." },
+  zh: { title: "Tacit 详细状态", open: "请从 Tacit 打开状态页", instructions: "在 Tacit 的“设置 → 设备与连接”里点“在浏览器中打开”。" },
+  en: { title: "Tacit status", open: "Open the status page from Tacit", instructions: "In Tacit, go to Settings → Devices & connections, then choose Open in browser." },
 };

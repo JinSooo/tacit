@@ -301,7 +301,7 @@ export function SettingsRemoteBackend({
           <span className="muted">{l("这台电脑", "This computer")}</span>
           {!step && (
             <button type="button" className="text-button" disabled={busy} onClick={() => openWizard(false)}>
-              {l("连接远端后台", "Connect to remote backend")}
+              {t.connectRemote}
             </button>
           )}
         </Row>

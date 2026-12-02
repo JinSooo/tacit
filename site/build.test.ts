@@ -165,6 +165,11 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(phone).toContain(computer);
       expect(phone).toContain('href="../docs/android-and-sync/"');
       const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
+      const faq = readFileSync(join(distDir, locale, "docs/faq/index.html"), "utf8");
+      const labels = readFileSync(join(import.meta.dir, "..", "android/app/src/main/res", locale === "en" ? "values" : "values-zh", "strings.xml"), "utf8");
+      const phoneSummaries = /<string name="ai_summaries">([^<]+)<\/string>/.exec(labels)![1];
+      expect(faq).toContain(phoneSummaries);
+      expect(guide).toContain(phoneSummaries);
       expect(guide).toContain('src="../../../assets/sync-routes.svg"');
       expect(existsSync(join(distDir, "assets/sync-routes.svg"))).toBe(true);
       const markdown = readFileSync(join(distDir, locale, "docs/android-and-sync.md"), "utf8");

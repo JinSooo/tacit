@@ -44,13 +44,13 @@ Recording, transcription and keys stay on the phone. For optional summaries, ope
 
 Android focuses exclusively on capturing spoken conversations when you are away from your computer. It does not read your screen, SMS, call logs, photos, files, location, or calendar.
 
-- **Permissions**: Only Microphone, Camera (requested only when you tap Scan QR), Notifications (for the ongoing recording indicator), and system background keep-alive settings (checked under **Settings › Background running**—helpful on customized Android skins such as HyperOS).
+- **Permissions**: Only Microphone, Camera (requested only when you tap Scan QR), Notifications (for the ongoing recording indicator), and system background keep-alive settings (checked under **Settings › Background operation**—helpful on customized Android skins such as HyperOS).
 - **Always ready**: Tap **Enable** once on first launch to grant microphone permission and start recording. After that, Tacit resumes automatically whenever opened or restarted until you turn it off in Settings or the notification bar.
 - **Smart filtering**:
   - **Speaker playback pause**: When your phone plays audio through its own speakers (videos, music, games), recording pauses automatically and notes it at the top of the page. Using headphones or Bluetooth keeps recording active.
   - **Music filter**: A local audio classifier (`ced-tiny`) filters out singing and music before speaker matching.
   - **Your voice threshold**: A conversation is only transcribed and uploaded when segments matched to your confirmed voice total at least 20 seconds. Unmatched clips are listed at the bottom of the day ("N more clips without your voice, not transcribed") so you can listen, delete, or confirm and transcribe a clip within the retention window.
-- **Voiceprint & chip acceleration**: Confirm your voice under **Settings › Transcription** (all segments confirmed as you merge into a single **Me** entry where you can review or undo individual clips; other speakers simply appear as **Speaker N** / **Others**). On supported Snapdragon 8 Gen 3 devices, you can optionally enable **Chip-accelerated transcription** (Qualcomm QNN NPU) for faster, lower-power on-device transcription.
+- **Voiceprint & chip acceleration**: Confirm your voice under **Settings › Speech transcription** (all segments confirmed as you merge into a single **Me** entry where you can review or undo individual clips; other speakers simply appear as **Speaker N** / **Others**). On supported Snapdragon 8 Gen 3 devices, you can optionally enable **Chip-accelerated transcription** (Qualcomm QNN NPU) for faster, lower-power on-device transcription.
 
 On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear its original audio. You can also play it from the individual record. Playback is available for lines that can be matched to a retained clip. Overlapping or redacted lines show text only. The transcript stays readable after the original audio expires or is cleared.
 
@@ -59,7 +59,7 @@ On the phone that recorded a conversation, expand a speaker's turn and tap a sen
 If you want a 24/7 background service on a Linux server or Windows PC with Docker instead of running it on your Mac:
 
 1. Deploy the server following [Server deployment](server-deployment.md) and generate a 5-minute **Admin** invite link.
-2. On Mac, open **Settings › Devices & connections › Connect remote service** and paste the invite link.
+2. On Mac, open **Settings › Devices & connections › Connect to a remote service** and paste the invite link.
 3. Tacit imports your Mac's non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
 
 You can switch back to local mode or reconnect to the saved remote service from the same page. Deletions and Private changes made on the remote server stay synchronized with your local backup while online.

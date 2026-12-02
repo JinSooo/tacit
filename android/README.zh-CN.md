@@ -10,7 +10,7 @@ Tacit Android 端用于在离开电脑时录下包含你声音的对话，在本
 
 第一次打开时点“开启”授权并开始录音，之后打开 Tacit 就会自动接上；在设置第一行或通知栏可以关掉。首次使用时试听并确认“这是我”。语音模型在录音设置中下载或从已校验的本地模型目录导入。转写使用 SenseVoice CPU 模型，支持的骁龙 8 Gen 3 设备可选 QNN 加速并回退到 CPU。部分定制系统（如 HyperOS）的自启动和电量管理入口见“设置 → 后台运行”。
 
-历史保存在 SQLCipher 数据库中，密钥由 Android Keystore 保护，写入前会脱敏。录音和声音文件用一把随机数据密钥加密，数据密钥由 Android Keystore 包裹。未连接中枢时，记录保存在手机本地；若在设置中开启“AI 总结”，非私密对话的转写文本会发送给你配置的 OpenAI 兼容模型服务（默认关闭）。安装包 `Tacit-<版本>.apk` 随 GitHub Releases 提供，只支持 arm64 手机（Android 9 或更新）；覆盖安装需沿用同一正式签名和 `top.jinso.tacit` 包名，见 [安装说明](../docs/zh/installation.md#发布安装包)。内置第三方组件及模型（`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Phosphor）的许可证见 `app/src/main/assets/licenses/`。
+历史保存在 SQLCipher 数据库中，密钥由 Android Keystore 保护，写入前会脱敏。录音和声音文件用一把随机数据密钥加密，数据密钥由 Android Keystore 包裹。未连接中枢时，记录保存在手机本地；若在设置中开启“手机对话总结”，非私密对话的转写文本会发送给你配置的 OpenAI 兼容模型服务（默认关闭）。安装包 `Tacit-<版本>.apk` 随 GitHub Releases 提供，只支持 arm64 手机（Android 9 或更新）；覆盖安装需沿用同一正式签名和 `top.jinso.tacit` 包名，见 [安装说明](../docs/zh/installation.md#发布安装包)。内置第三方组件及模型（`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Phosphor）的许可证见 `app/src/main/assets/licenses/`。
 
 ## 连接电脑
 

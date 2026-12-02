@@ -68,7 +68,7 @@ Mac, Windows, and Android transcribe recordings on the device by default. Tacit 
 
 ### Record and read on Android
 
-Record in-person conversations away from your computer. Recordings are encrypted on the phone, and transcripts sync to the Mac through an end-to-end encrypted connection over the local network or a Relay mailbox. Pair with View permission to read the full Timeline, or use the phone on its own with optional AI summaries for individual conversations.
+Record in-person conversations away from your computer. Recordings are encrypted on the phone, and transcripts sync to your Mac, Windows PC, or standalone Tacit host. Connect directly over Wi-Fi or Tailscale, or use the encrypted relay mailbox. Pair with View permission to read the full Timeline, or use the phone on its own with optional AI summaries for individual conversations.
 
 ### Desktop widgets
 
@@ -124,9 +124,9 @@ Windows can host a shared timeline or use an Admin invitation to join an existin
 Tacit requires an arm64 phone running Android 9 or later.
 
 1. Download `Tacit-<version>.apk` from the latest `Tacit v<version> - Android` entry in [Releases](https://github.com/JinSooo/tacit/releases) and install it.
-2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Transcription**, then listen to a sample and confirm your voice once.
+2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Speech transcription**, then listen to a sample and confirm your voice once.
 3. **With a computer.** Create an invite QR code in **Settings › Devices & connections › Devices** on your Mac or Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
-4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › AI summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
+4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › Phone conversation summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
 
 <details>
 <summary><b>Run the Background service on a server with Docker</b></summary>

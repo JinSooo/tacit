@@ -327,7 +327,7 @@ export function SettingsDevices({ lang, ready, revision }: { lang: Lang; ready: 
               <DeviceMobileIcon size={20} aria-hidden />
               <span>
                 <strong>{l("手机", "Phone")}</strong>
-                <span className="row-sub">{l("扫描二维码连接，可查看时间线并同步手机录音", "Scan QR code to view timeline and sync mobile recordings")}</span>
+                <span className="row-sub">{l("扫码后可查看时间线、同步手机转写", "Scan to view the timeline and sync transcripts")}</span>
               </span>
             </button>
             <button
@@ -385,13 +385,13 @@ export function SettingsDevices({ lang, ready, revision }: { lang: Lang; ready: 
                     <div className="qr-wrap">
                       <QrCode value={activeInvite.invitation.uri} label={l("手机配对二维码", "Phone pairing QR code")} />
                     </div>
-                    <p>{l("在手机端 Tacit 里扫描二维码，或复制下方邀请链接。", "Scan this QR code in Tacit on your phone, or copy the invitation link below.")}</p>
+                    <p>{l("在手机的「设置 › 连接电脑」扫码，也可以粘贴邀请链接。", "On the phone, open Settings › Connect to a computer to scan or paste the invite.")}</p>
                   </>
                 ) : (
                   <p>
                     {l(
-                      "在另一台电脑的“设置 → 后台服务 → 连接远端后台”里粘贴这个邀请链接。",
-                      "Paste this invitation link in Settings → Background service → Connect to remote backend on your other computer.",
+                      `在另一台电脑的「设置 › ${t.devicesAndConnection} › ${t.connectRemote}」粘贴邀请链接。`,
+                      `On the other computer, paste the invite under Settings › ${t.devicesAndConnection} › ${t.connectRemote}.`,
                     )}
                   </p>
                 )}
