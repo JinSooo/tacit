@@ -10,11 +10,11 @@ struct DayStrata: View {
     let text: String
   }
 
-  static func chapters(from diary: DayDiary?, on day: Date) -> [Chapter] {
+  static func chapters(from diary: DayDiary?, on day: Date, calendar: Calendar = .current) -> [Chapter] {
     (diary?.detail?.timeline ?? []).enumerated().compactMap { i, chapter in
-      guard let start = ViewerTime.clockOnDay(chapter.start, day: day),
-            let end = ViewerTime.clockOnDay(chapter.end, day: day) else { return nil }
-      return Chapter(id: i, start: start, end: end <= start ? ViewerTime.dayBounds(day).end : end, text: chapter.text)
+      guard let start = ViewerTime.clockOnDay(chapter.start, day: day, calendar: calendar),
+            let end = ViewerTime.clockOnDay(chapter.end, day: day, calendar: calendar) else { return nil }
+      return Chapter(id: i, start: start, end: end <= start ? ViewerTime.dayBounds(day, calendar: calendar).end : end, text: chapter.text)
     }
   }
 
