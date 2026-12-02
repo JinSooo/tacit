@@ -1,7 +1,7 @@
 use super::logic::{
     parse_time, should_delete, valid_id, AudioMetadata, AudioSegment, AudioStatus, Track,
 };
-use super::store::{AudioStore, StoreError};
+use super::store::{AudioStore, RecoveryListingCache, StoreError};
 use crate::transcribe::{
     launcher,
     worker::{parse_sync, HttpHub, Hub, Sync},
@@ -134,7 +134,19 @@ fn eligible<'a>(
         .collect()
 }
 
-fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recording>, StoreError> {
+fn scan(
+    store: &AudioStore,
+    from: f64,
+    to: f64,
+    days: u32,
+    cache: &mut RecoveryListingCache,
+) -> Result<Vec<Recording>, StoreError> {
+    // Keep the last scan only, and never reuse verification performed with another audio key.
+    let mut prior = std::mem::take(cache);
+    cache.key_fingerprint = fingerprint(store.key());
+    if prior.key_fingerprint != cache.key_fingerprint {
+        prior = RecoveryListingCache::default();
+    }
     let mut recordings = Vec::new();
     for meta in store.conversations_in_range(from, to)?.conversations {
         if !meta.can_recover_recording()
@@ -143,7 +155,17 @@ fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recordi
         {
             continue;
         }
-        let present = retained(store, &meta);
+        let Ok(dir) = store.directory(&meta) else { continue };
+        let present = meta
+            .segments
+            .iter()
+            .filter_map(|segment| {
+                let hash = store
+                    .listing_recovery_fingerprint(dir.join(&segment.file), &prior, cache)
+                    .ok()?;
+                Some((segment.file.clone(), hash))
+            })
+            .collect();
         let mut clips: Vec<_> = eligible(&meta, &present)
             .into_iter()
             .map(|segment| Clip {
@@ -281,8 +303,11 @@ pub(crate) async fn audio_recovery_day(
         .await
         .map_err(|_| UNAVAILABLE)?;
     let directory = state.paths.data_dir.clone();
+    let audio = Arc::clone(&state.audio);
     let mut recordings = tokio::task::spawn_blocking(move || {
+        let mut cache = audio.recovery_listing.lock().unwrap();
         let Some(store) = AudioStore::open_existing(&directory)? else {
+            *cache = RecoveryListingCache::default();
             return Ok(Vec::new());
         };
         scan(
@@ -290,6 +315,7 @@ pub(crate) async fn audio_recovery_day(
             from,
             to,
             super::sync::load_retention(&directory).unwrap_or(7),
+            &mut cache,
         )
     })
     .await
@@ -465,6 +491,10 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
+    fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recording>, StoreError> {
+        super::scan(store, from, to, days, &mut RecoveryListingCache::default())
+    }
+
     struct FakeHub {
         replies: Mutex<Vec<(String, Value)>>,
         deleted: Mutex<Vec<String>>,
@@ -589,6 +619,74 @@ mod tests {
             version: recording.version.clone(),
             clips,
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_listing_reuses_fingerprints_across_refreshes() {
+        use super::super::store::RECOVERY_READS;
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+        let end = now();
+        for index in 1..8 {
+            conversation(&store, end - 60.0 * f64::from(index), false, false);
+        }
+        let mut overlapping = conversation(&store, end - 480.0, false, false);
+        overlapping.segments[1].t_start = overlapping.segments[0].t_start.clone();
+        overlapping.segments[1].t_end = overlapping.segments[0].t_end.clone();
+        store.update_metadata(&overlapping).unwrap();
+
+        RECOVERY_READS.set(0);
+        let mut cache = RecoveryListingCache::default();
+        let cold = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let cold_reads = RECOVERY_READS.get();
+        let warm = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let warm_reads = RECOVERY_READS.get() - cold_reads;
+        eprintln!("Recovery listing fixture: {cold_reads} cold full reads/decodes, {warm_reads} warm full reads/decodes");
+        assert_eq!(cold.len(), 8);
+        assert_eq!(serde_json::to_value(&cold).unwrap(), serde_json::to_value(&warm).unwrap());
+        assert_eq!(cold_reads, 24);
+        assert_eq!(warm_reads, 0);
+
+        let row = &warm[0];
+        assert_eq!(row.clips.len(), 2);
+        assert!(row.clips.iter().all(|clip| clip.segment.track == Track::Mic));
+        let clip = &row.clips[0];
+        let selection = select(row, vec![clip.clone()]);
+        let original = resolve(&store, &selection).unwrap().original;
+        assert!(!read_exact(&store, &original, clip).unwrap().is_empty());
+
+        let directory = store.directory(&original).unwrap();
+        let path = directory.join(&clip.segment.file);
+        let old = std::fs::metadata(&path).unwrap();
+        // Re-encrypt the same FLAC with a new nonce at the same size, path and mtime.
+        let payload = codec::encode(&vec![-0.2; 64_000]).unwrap();
+        store.write_segment(&original, &clip.segment.file, &payload).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(old.modified().unwrap())).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), old.len());
+        drop(file);
+        assert!(read_exact(&store, &original, clip).is_err());
+        assert!(resolve(&store, &selection).is_err());
+        let replacement_scan_start = RECOVERY_READS.get();
+        let updated = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        assert_eq!(RECOVERY_READS.get() - replacement_scan_start, 1);
+        assert_ne!(updated[0].clips[0].fingerprint, clip.fingerprint);
+        let updated_selection = select(&updated[0], vec![updated[0].clips[0].clone()]);
+        assert!(resolve(&store, &updated_selection).is_ok());
+
+        // Removing the echo reference must hide the overlapping mic immediately and block ASR.
+        std::fs::remove_file(directory.join(&overlapping.segments[1].file)).unwrap();
+        assert!(resolve(&store, &updated_selection).is_err());
+        let remaining = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        assert_eq!(remaining[0].clips.len(), 1);
+        assert_eq!(remaining[0].clips[0].segment.file, overlapping.segments[2].file);
+        let mut worker = worker(store);
+        assert!(matches!(
+            worker.recover_selection(&updated_selection).await,
+            Err(WorkerError::RecoveryExpired)
+        ));
+        assert_eq!(worker.inference.calls, 0);
+        assert!(worker.hub.replies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -38,16 +38,21 @@ public enum RecordingRecoveryError: Error {
 extension AudioStore {
   public func recoverableRecordings(from: Date, to: Date, retentionDays: Int,
                                     purgeBefore: Date?, deleting: [String]) throws -> [RecoverableRecording] {
-    try recoveryMetadata(from: from, to: to).compactMap { meta in
-      guard let start = AudioPolicy.date(meta.t_start), start >= from, start < to,
-            let end = meta.t_end, meta.canRecoverRecording, !deleting.contains(meta.id),
-            !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: retentionDays, purgeBefore: purgeBefore) else { return nil }
-      let clips = try recoveryClips(in: meta)
-      guard !clips.isEmpty else { return nil }
-      return .init(id: meta.id, start: meta.t_start, end: end, reason: meta.status,
-                   version: Self.fingerprint(try meta.encoded()), clips: clips)
+    try withRecoveryListing { listingFingerprint in
+      try recoveryMetadata(from: from, to: to).compactMap { meta in
+        guard let start = AudioPolicy.date(meta.t_start), start >= from, start < to,
+              let end = meta.t_end, meta.canRecoverRecording, !deleting.contains(meta.id),
+              !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: retentionDays, purgeBefore: purgeBefore) else { return nil }
+        let retained = try recoveryFingerprints(in: meta, read: listingFingerprint)
+        let clips = recoveryEligible(meta, retained: Set(retained.keys)).map {
+          RecoverableRecording.Clip(segment: $0, fingerprint: retained[$0.file]!)
+        }
+        guard !clips.isEmpty else { return nil }
+        return .init(id: meta.id, start: meta.t_start, end: end, reason: meta.status,
+                     version: Self.fingerprint(try meta.encoded()), clips: clips)
+      }
+      .sorted { AudioPolicy.date($0.start)! < AudioPolicy.date($1.start)! }
     }
-    .sorted { AudioPolicy.date($0.start)! < AudioPolicy.date($1.start)! }
   }
 
   /// Returns the still-retained context for local echo/speaker analysis and the exact clips approved for transcription.
@@ -56,7 +61,7 @@ extension AudioStore {
     guard let meta = try? readMetadata(at: directory, readOnly: true), meta.canRecoverRecording,
           Self.fingerprint(try meta.encoded()) == request.version, !request.clips.isEmpty,
           Set(request.clips.map(\.id)).count == request.clips.count else { throw RecordingRecoveryError.expired }
-    let retained = try recoveryFingerprints(in: meta)
+    let retained = try recoveryFingerprints(in: meta) { try? readRecoverySegment(at: $0).fingerprint }
     let available = recoveryEligible(meta, retained: Set(retained.keys))
     var selected: [String: RecoverableRecording.Clip] = [:]
     for clip in request.clips {
@@ -87,13 +92,6 @@ extension AudioStore {
     if let url = try? recoveryRequestURL(locator) { try? FileManager.default.removeItem(at: url) }
   }
 
-  private func recoveryClips(in meta: AudioMetadata) throws -> [RecoverableRecording.Clip] {
-    let retained = try recoveryFingerprints(in: meta)
-    return recoveryEligible(meta, retained: Set(retained.keys)).map {
-      .init(segment: $0, fingerprint: retained[$0.file]!)
-    }
-  }
-
   private func recoveryEligible(_ meta: AudioMetadata, retained: Set<String>) -> [AudioSegment] {
     let meeting = !meta.meeting_apps.isEmpty
     let missingSystem = meta.segments.filter { $0.track == .sys && !retained.contains($0.file) }
@@ -107,12 +105,12 @@ extension AudioStore {
     .sorted { ($0.t_start, $0.file) < ($1.t_start, $1.file) }
   }
 
-  private func recoveryFingerprints(in meta: AudioMetadata) throws -> [String: String] {
+  private func recoveryFingerprints(in meta: AudioMetadata, read: (URL) -> String?) throws -> [String: String] {
     let directory = try self.directory(for: meta)
     var retained: [String: String] = [:]
     for segment in meta.segments {
-      if let audio = try? readRecoverySegment(at: directory.appendingPathComponent(segment.file)) {
-        retained[segment.file] = audio.fingerprint
+      if let fingerprint = read(directory.appendingPathComponent(segment.file)) {
+        retained[segment.file] = fingerprint
       }
     }
     return retained
