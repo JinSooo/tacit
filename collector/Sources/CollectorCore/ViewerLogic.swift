@@ -323,6 +323,12 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     public let isMatch: Bool
   }
 
+  public static func browsingPreview(_ body: String) -> [Fragment]? {
+    let text = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    guard !text.isEmpty else { return nil }
+    return [.init(text: String(text.prefix(120)), isMatch: false)]
+  }
+
   /// 搜索结果优先围绕整段查询，找不到时围绕正文里最早出现的查询词。
   public static func forSearchResult(_ body: String, query: String) -> [Fragment]? {
     let words = query.split(whereSeparator: \.isWhitespace)

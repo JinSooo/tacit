@@ -4,20 +4,28 @@ import { ActivityRow, DayHeading } from "./ActivityList";
 import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backendTypes";
-import { toDayKey } from "./dates";
+import { localDay, shiftDay, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
-import { SourceIcon, sourceLabel } from "./SourceIcons";
+import { searchSourceChoices, SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-async function search(q: string, signal: AbortSignal, previous?: SearchResults) {
+type SearchFilter = { firstDay: string; lastDay: string; source: string };
+
+function dayBounds(filter: SearchFilter) {
+  const nextDay = localDay(shiftDay(filter.lastDay, 1));
+  return { from: localDay(filter.firstDay).toISOString(), to: new Date(nextDay.getTime() - 1).toISOString(),
+    ...(filter.source && { source: filter.source }) };
+}
+
+async function search(q: string, filter: SearchFilter | undefined, signal: AbortSignal, previous?: SearchResults) {
   signal.throwIfAborted();
   const [activity, original] = await Promise.all([
-    !previous || previous.activityCursor ? api.timeline({ q }, previous?.activityCursor) : undefined,
-    !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor) : undefined,
+    !filter && (!previous || previous.activityCursor) ? api.timeline({ q }, previous?.activityCursor) : undefined,
+    !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor, filter && dayBounds(filter)) : undefined,
   ]);
   signal.throwIfAborted();
   const projectsByDay = { ...previous?.projectsByDay };
@@ -35,7 +43,7 @@ async function search(q: string, signal: AbortSignal, previous?: SearchResults) 
   return {
     days: [...(previous?.days ?? []), ...(activity?.days ?? [])],
     records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, search_snippet, ...record }) => ({
-      ...record, snippet: searchSnippet(body ?? (search_snippet && search_snippet.before + search_snippet.match + search_snippet.after), q),
+      ...record, snippet: !q && body?.trim() ? [{ text: Array.from(body.trim().replace(/\s+/gu, " ")).slice(0, 120).join(""), isMatch: false }] : searchSnippet(body ?? (search_snippet && search_snippet.before + search_snippet.match + search_snippet.after), q),
     }))],
     activityCursor: activity?.next_cursor,
     recordCursor: original?.next_cursor,
@@ -59,6 +67,8 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
 }) {
   const t = words(lang);
   const normalized = query.trim();
+  const [filter, setFilter] = useState<SearchFilter>();
+  const zh = lang === "zh";
   const [submitted, setSubmitted] = useState(normalized);
   const [revision, setRevision] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -90,15 +100,36 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
         <XIcon size={14} aria-hidden />
       </button>}
     </form>
-    {!ready && normalized && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
-    {ready && submitted && submitted === normalized &&
-      <SearchMatches key={JSON.stringify([submitted, revision])} query={submitted} lang={lang} projects={projects}
+    <div className="record-search-filters">
+      <button type="button" className="text-button" aria-expanded={!!filter}
+        onClick={() => setFilter(filter ? undefined : { firstDay: toDayKey(), lastDay: toDayKey(), source: "" })}>
+        {filter ? (zh ? "清除筛选" : "Clear filters") : (zh ? "按日期和来源查找" : "Filter by date and source")}
+      </button>
+      {filter && <div className="record-search-fields">
+        <label>{zh ? "从" : "From"} <input type="date" value={filter.firstDay} onChange={event => {
+          const firstDay = event.target.value;
+          if (firstDay) setFilter({ ...filter, firstDay,
+            lastDay: filter.firstDay === filter.lastDay || firstDay > filter.lastDay ? firstDay : filter.lastDay });
+        }} /></label>
+        <label>{zh ? "到" : "Through"} <input type="date" value={filter.lastDay} min={filter.firstDay} onChange={event => {
+          const lastDay = event.target.value;
+          if (lastDay >= filter.firstDay) setFilter({ ...filter, lastDay });
+        }} /></label>
+        <label>{zh ? "来源" : "Source"} <select value={filter.source} onChange={event => setFilter({ ...filter, source: event.target.value })}>
+          <option value="">{zh ? "全部来源" : "All sources"}</option>
+          {searchSourceChoices(lang).map(([source, label]) => <option key={source} value={source}>{label}</option>)}
+        </select></label>
+      </div>}
+    </div>
+    {!ready && (normalized || filter) && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
+    {ready && (submitted || filter) && submitted === normalized &&
+      <SearchMatches key={JSON.stringify([submitted, filter, revision])} query={submitted} filter={filter} lang={lang} projects={projects}
         open={open} openTask={openTask} openRecord={openRecord} refresh={() => setRevision(n => n + 1)} />}
   </section>;
 }
 
-function SearchMatches({ query, lang, projects, open, openTask, openRecord, refresh }: {
-  query: string; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
+function SearchMatches({ query, filter, lang, projects, open, openTask, openRecord, refresh }: {
+  query: string; filter?: SearchFilter; lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
 }) {
   const t = words(lang);
   const visit = useReaderVersion();
@@ -119,12 +150,12 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     return () => controller.abort();
   }, [visit]);
   const load = useCallback(async (signal: AbortSignal) => {
-    let result = await search(query, signal);
+    let result = await search(query, filter, signal);
     for (let i = 0; i < morePages.current && (result.activityCursor || result.recordCursor); i++) {
-      result = await search(query, signal, result);
+      result = await search(query, filter, signal, result);
     }
     return result;
-  }, [query]);
+  }, [query, filter]);
   const { data, error } = useResource(query, load);
   const result = additional?.visit === visit ? additional.result : data;
 
@@ -134,7 +165,7 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     setBusy(true);
     setFailed(false);
     try {
-      const next = await search(query, signal, result);
+      const next = await search(query, filter, signal, result);
       if (signal.aborted) return;
       morePages.current += 1;
       setAdditional({ visit, result: next });
@@ -153,7 +184,7 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     try {
       const location = await api.timelineLocation(record.id);
       if (!signal.aborted && results.current && !results.current.closest("[inert]")) {
-        open({ day: location.date, record: record.corrects || record.id, search: { version: record.id, query } });
+        open({ day: location.date, record: record.corrects || record.id, search: query ? { version: record.id, query } : undefined });
       }
     } catch {
       if (!signal.aborted) setFailed(true);

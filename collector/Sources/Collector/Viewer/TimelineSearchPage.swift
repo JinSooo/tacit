@@ -15,6 +15,7 @@ struct TimelineSearchPage: View {
   private typealias Results = TimelineSearchReading.Results
   private struct QueryKey: Equatable {
     let text: String
+    let filter: TimelineSearchReading.Filter?
     let revision: Int
     let retry: Int
   }
@@ -27,7 +28,7 @@ struct TimelineSearchPage: View {
   var body: some View {
     @Bindable var store = store
     let reading = self.reading
-    let key = QueryKey(text: query, revision: store.revision, retry: retry)
+    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, retry: retry)
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         HStack(spacing: 10) {
@@ -50,10 +51,12 @@ struct TimelineSearchPage: View {
         .animation(Motion.quick, value: loading)
         .padding(10).card(Radius.control)
         .padding(.horizontal, TimelineReadingLayout.edge)
-        if !key.text.isEmpty { content }
+        searchFilters
+          .padding(.horizontal, TimelineReadingLayout.edge)
+        if !key.text.isEmpty || key.filter != nil { content }
       }
       .modifier(TimelineReadingWidth())
-      .rememberReadingPosition(reading.position, ready: key.text.isEmpty || result != nil)
+      .rememberReadingPosition(reading.position, ready: key.text.isEmpty && key.filter == nil || result != nil)
     }
     .background(Palette.paper)
     .navigationTitle("")
@@ -66,16 +69,50 @@ struct TimelineSearchPage: View {
     }
   }
 
+  @ViewBuilder private var searchFilters: some View {
+    let reading = self.reading
+    VStack(alignment: .leading, spacing: 8) {
+      Button(reading.filter == nil ? L10n.text(zh: "按日期和来源查找", en: "Filter by date and source")
+             : L10n.text(zh: "清除筛选", en: "Clear filters")) {
+        reading.filter = reading.filter == nil ? .init() : nil
+      }.buttonStyle(.accentLink)
+      if let filter = reading.filter {
+        ViewThatFits(in: .horizontal) {
+          HStack { dateFilters(filter) }
+          VStack(alignment: .leading) { dateFilters(filter) }
+        }
+        let extras = result?.records.map(\.source) ?? []
+        Picker(L10n.text(zh: "来源", en: "Source"), selection: Binding(get: { filter.source }, set: { reading.filter?.source = $0 })) {
+          Text(L10n.text(zh: "全部来源", en: "All sources")).tag("")
+          ForEach(SourceInfo.searchSources(including: extras + [filter.source]), id: \.self) { source in
+            Text(SourceInfo.filterName(source)).tag(source)
+          }
+        }.fixedSize()
+      }
+    }.font(.system(size: TextSize.caption))
+  }
+
+  @ViewBuilder private func dateFilters(_ filter: TimelineSearchReading.Filter) -> some View {
+    DatePicker(L10n.text(zh: "从", en: "From"), selection: Binding(get: { filter.firstDay }, set: { day in
+      var next = filter
+      next.firstDay = day
+      if filter.firstDay == filter.lastDay || day > filter.lastDay { next.lastDay = day }
+      reading.filter = next
+    }), displayedComponents: .date)
+    DatePicker(L10n.text(zh: "到", en: "Through"), selection: Binding(get: { filter.lastDay }, set: { reading.filter?.lastDay = $0 }),
+               in: filter.firstDay..., displayedComponents: .date)
+  }
+
   @ViewBuilder private var content: some View {
     if let openError {
       Text(openError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
         .transition(.notice)
     }
-    if let result, result.query == query {
+    if let result, result.query == query, result.filter == reading.filter {
       results(result)
       if result.hasMore {
         Button(L10n.loadMoreResults) {
-          resultAction = Task { await load(query, previous: result, request: request) }
+          resultAction = Task { await load(query, filter: result.filter, previous: result, request: request) }
         }
           .buttonStyle(.accentLink).font(.system(size: TextSize.caption)).disabled(loading)
           .padding(.horizontal, TimelineReadingLayout.edge)
@@ -85,7 +122,7 @@ struct TimelineSearchPage: View {
       }
     } else if let loadError {
       Placeholder(kind: .error(loadError) { retry += 1 })
-    } else if let result {
+    } else if let result, result.filter == reading.filter {
       // 打字时先淡淡地留着上一次的结果占位，新结果到了再整体淡换，不每敲一个字就塌成空白；占位不能点。
       results(result).opacity(0.45).disabled(true).allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -119,9 +156,9 @@ struct TimelineSearchPage: View {
               ForEach(records[date] ?? []) { record in
                 let body = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
                 RecordRow(record: record, run: nil, selected: false, expanded: false,
-                          search: true, snippet: SearchSnippet.forSearchResult(body, query: result.query)) {
+                          search: true, snippet: result.query.isEmpty ? SearchSnippet.browsingPreview(body) : SearchSnippet.forSearchResult(body, query: result.query)) {
                   resultAction?.cancel()
-                  let focus = RecordSearchFocus(version: record.id, query: result.query)
+                  let focus = result.query.isEmpty ? nil : RecordSearchFocus(version: record.id, query: result.query)
                   resultAction = Task { await showRecord(record, search: focus) }
                 }
                 .accessibilityHint(L10n.goToTimeline)
@@ -141,33 +178,33 @@ struct TimelineSearchPage: View {
     let id = UUID()
     request = id
     let reading = self.reading
-    if key.retry == 0, result?.query == key.text, result?.revision == key.revision {
+    if key.retry == 0, result?.query == key.text, result?.filter == key.filter, result?.revision == key.revision {
       loading = false
       openingRecord = nil
       return
     }
-    if key.text.isEmpty || result?.revision != key.revision { reading.result = nil }
+    if result?.filter != key.filter || key.text.isEmpty && key.filter == nil || result?.revision != key.revision { reading.result = nil }
     reading.expanded = nil
     loadError = nil
     openError = nil
     openingRecord = nil
     loading = false
-    guard !key.text.isEmpty else { return }
+    guard !key.text.isEmpty || key.filter != nil else { return }
     do { try await Task.sleep(for: .milliseconds(240)) }
     catch { return }
-    await load(key.text, previous: nil, request: id)
+    await load(key.text, filter: key.filter, previous: nil, request: id)
   }
 
-  private func load(_ text: String, previous: Results?, request id: UUID) async {
-    guard id == request, query == text, store.section == .search, !loading, previous.map({ $0.query == text && $0.revision == store.revision }) ?? true else { return }
+  private func load(_ text: String, filter: TimelineSearchReading.Filter?, previous: Results?, request id: UUID) async {
+    guard id == request, query == text, self.reading.filter == filter, store.section == .search, !loading, previous.map({ $0.query == text && $0.revision == store.revision }) ?? true else { return }
     let revision = store.revision
     let reading = self.reading
     loading = true
     loadError = nil
     defer { if id == request { loading = false } }
     do {
-      async let segments = segmentPage(text, more: previous != nil, cursor: previous?.segmentCursor)
-      async let records = recordPage(text, more: previous != nil, cursor: previous?.recordCursor)
+      async let segments = segmentPage(text, filtered: filter != nil, more: previous != nil, cursor: previous?.segmentCursor)
+      async let records = recordPage(text, filter: filter, more: previous != nil, cursor: previous?.recordCursor)
       let (foundSegments, foundRecords) = try await (segments, records)
       var labeledDays = previous?.labeledProjectDays ?? []
       for day in foundSegments?.days ?? [] {
@@ -178,12 +215,12 @@ struct TimelineSearchPage: View {
         if TimelineProjectLabels.showsNames(in: allItems) { labeledDays.insert(day.date) }
       }
       try Task.checkCancellation()
-      guard id == request, query == text, store.section == .search else { return }
+      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       let priorSegments = previous?.segments ?? []
       let priorRecords = previous?.records ?? []
       let knownDays = Set(priorSegments.map(\.date)), knownRecords = Set(priorRecords.map(\.id))
       guard revision == store.revision else { return }
-      let next = Results(query: text, revision: revision, segments: priorSegments + (foundSegments?.days ?? []).filter { !knownDays.contains($0.date) },
+      let next = Results(filter: filter, query: text, revision: revision, segments: priorSegments + (foundSegments?.days ?? []).filter { !knownDays.contains($0.date) },
                          labeledProjectDays: labeledDays, records: priorRecords + (foundRecords?.records ?? []).filter { !knownRecords.contains($0.id) },
                          segmentCursor: foundSegments?.nextCursor,
                          recordCursor: foundRecords?.nextCursor)
@@ -191,41 +228,43 @@ struct TimelineSearchPage: View {
       withAnimation(previous == nil ? Motion.quick : Motion.standard) { reading.result = next }
     } catch is CancellationError {
     } catch {
-      guard id == request, query == text, store.section == .search else { return }
+      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       Motion.animate { loadError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
     }
   }
 
-  private func segmentPage(_ text: String, more: Bool, cursor: String?) async throws -> HubAPI.TimelineResult? {
-    if more && cursor == nil { return nil }
+  private func segmentPage(_ text: String, filtered: Bool, more: Bool, cursor: String?) async throws -> HubAPI.TimelineResult? {
+    if filtered || more && cursor == nil { return nil }
     return try await store.dataSource.timeline(query: text, before: cursor)
   }
 
-  private func recordPage(_ text: String, more: Bool, cursor: String?) async throws -> RecordPage? {
+  private func recordPage(_ text: String, filter: TimelineSearchReading.Filter?, more: Bool, cursor: String?) async throws -> RecordPage? {
     if more && cursor == nil { return nil }
     var q = HubAPI.RecordQuery()
-    q.q = text
+    filter?.apply(to: &q)
+    q.q = text.isEmpty ? nil : text
     q.limit = 50
     q.body = true
     return try await store.dataSource.records(q, cursor: cursor)
   }
 
-  private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus) async {
+  private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?) async {
     guard openingRecord == nil else { return }
     let id = request
     let text = query
+    let filter = reading.filter
     openingRecord = record.id
     openError = nil
     defer { if id == request { openingRecord = nil } }
     do {
       let location = try await store.dataSource.timelineLocation(record: record.id)
       try Task.checkCancellation()
-      guard id == request, query == text, store.section == .search else { return }
+      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       let day = TimelineDay.date(location.date) ?? record.start
       store.showDayRecords(day, record: record.corrects ?? record.id, search: search)
     } catch is CancellationError {
     } catch {
-      guard id == request, query == text, store.section == .search else { return }
+      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       openError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
   }
