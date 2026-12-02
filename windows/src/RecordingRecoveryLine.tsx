@@ -45,6 +45,8 @@ export function RecordingRecoveryLine({ day, lang, changed }: { day: string; lan
       case "recovery_expired": return t("录音已过期或片段已变化。", "This recording expired or its clips changed.");
       case "recovery_busy": return t("录音正在处理，请稍后再试。", "A recording is being processed. Try again shortly.");
       case "recovery_no_speech": return t("所选片段没有可保存的文字。", "No transcript could be saved from the selection.");
+      case "recovery_unconfirmed_selection": return t("后台已处理过这场录音。请到当天的原文里核对保存了哪些片段。",
+        "The background service has already handled this recording. Check the original records for that day to see which clips were saved.");
       default: return t("暂时无法处理录音，请稍后再试。", "The recording couldn’t be processed. Try again shortly.");
     }
   }
@@ -141,8 +143,8 @@ export function RecordingRecoveryLine({ day, lang, changed }: { day: string; lan
     </details>}
     {feedback && <p className="muted" role="status">{feedback}</p>}
     {confirmation && <ConfirmDialog title={t("补转录音", "Transcribe recording")} close={() => setConfirmation(undefined)}>
-      <p>{t("所选片段将在这台电脑上转成文字。文字会保存到当前后台。",
-        "The selected clips are transcribed on this PC. The text is saved to the current background service.")}</p>
+      <p>{t("每场录音保存为一条原文。请一次选好片段，这台电脑会把它们转成文字并保存到当前后台。",
+        "Choose all the clips you want from this recording. This PC transcribes them and saves them together as one record on the current background service.")}</p>
       <div className="dialog-actions">
         <button className="secondary" onClick={() => setConfirmation(undefined)}>{t("取消", "Cancel")}</button>
         <button className="primary" onClick={() => void retry()}>{t("补转所选", "Transcribe selection")}</button>

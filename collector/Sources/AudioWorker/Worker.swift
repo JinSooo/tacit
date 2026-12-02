@@ -281,8 +281,9 @@ final class Worker {
       record["context"] = metadata
     }
     guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
-    let reply = try await post("/v1/ingest", ["device": device, "records": [record]])
+    let reply = try await post("/v1/ingest", ["device": device, "records": [record], "verify_audio_duplicate": true])
     guard let receipt = DeliveryReceipt.decode(reply, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
+    guard receipt.accepted == 1 || receipt.verified_duplicates == 1 else { throw RecordingRecoveryError.unconfirmedSelection }
     var completed = original
     try completed.finishRecovery(at: Date())
     try store.updateMetadata(completed)

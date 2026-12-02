@@ -26,7 +26,7 @@ import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErro
 import { initializeGeneralLanguage } from "./general-settings.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
-export interface IngestResult { accepted: number; duplicates: number; rejected: { index: number; errors: string[] }[] }
+export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; rejected: { index: number; errors: string[] }[] }
 
 export function recordListCursor(time: number, id: string, tier?: number) {
   return Buffer.from(JSON.stringify(tier === undefined ? [time, id] : [tier, time, id])).toString("base64url");
@@ -255,11 +255,14 @@ export class HubDB {
   }
   close(): void { clearInterval(this.snapshotTimer); if (this.db.open) { stopAgentAudit(this); this.db.close(); } }
 
-  ingest(records: unknown[], device?: string, platform = "android", crossDeviceCorrections = false): IngestResult {
+  ingest(records: unknown[], device?: string, platform = "android", options: { crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean } = {}): IngestResult {
     return this.db.transaction(() => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
         UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?) LIMIT 1`);
+      const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
+        WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
+      if (matchingAudio) result.verified_duplicates = 0;
       const owner = this.db.prepare("SELECT 1 FROM records WHERE id=? AND device=?");
       const correction = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,created_at)
@@ -273,7 +276,7 @@ export class HubDB {
           const errors = [];
           if (r.device !== device) errors.push("/device 必须与配对设备一致");
           if (r.source === "manual.correction") {
-            if (!crossDeviceCorrections && (!r.corrects || !owner.get(r.corrects, device))) errors.push("/corrects 必须指向本设备的记录");
+            if (!options.crossDeviceCorrections && (!r.corrects || !owner.get(r.corrects, device))) errors.push("/corrects 必须指向本设备的记录");
           } else if (r.source !== "manual.note" && !deviceAllowsSource(platform, r.source)) {
             errors.push("/source 不支持此设备来源");
           }
@@ -292,7 +295,16 @@ export class HubDB {
         if (!Number.isFinite(Date.parse(r.t_start))) {
           result.rejected.push({ index: i, errors: ["/t_start 无法转换为可排序的时间"] }); return;
         }
-        if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) { result.duplicates++; return; }
+        if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) {
+          result.duplicates++;
+          if (matchingAudio && (r.source === "mac.audio" || r.source === "windows.audio") && r.source_ref) {
+            const stored = redactRecord(r);
+            if (matchingAudio.get(r.id, r.device, r.source, r.source_ref, r.t_start, r.t_end ?? null, stored.body, stored.sensitivity)) {
+              result.verified_duplicates!++;
+            }
+          }
+          return;
+        }
         if (device !== undefined && AUDIO_SOURCES.has(r.source) && r.source_ref) {
           try { new AudioStore(this).assertDeviceConversation(r.source_ref, device); }
           catch (error) {

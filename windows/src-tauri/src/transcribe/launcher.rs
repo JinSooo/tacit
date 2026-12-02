@@ -380,7 +380,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                     match outcome {
                         Outcome::Finished => {}
                         Outcome::Crashed => timing.crashed_at = Some(now()),
-                        Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech => timing.failed_launch_at = Some(now()),
+                        Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech | Outcome::RecoveryUnconfirmedSelection => timing.failed_launch_at = Some(now()),
                     }
                     // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
                     scanned_at = 0.0;
@@ -404,6 +404,7 @@ enum Outcome {
     NotStarted,
     RecoveryExpired,
     RecoveryNoSpeech,
+    RecoveryUnconfirmedSelection,
 }
 
 pub(crate) async fn launch_recovery(
@@ -423,6 +424,7 @@ pub(crate) async fn launch_recovery(
         Outcome::Finished => Ok(()),
         Outcome::RecoveryExpired => Err("recovery_expired".into()),
         Outcome::RecoveryNoSpeech => Err("recovery_no_speech".into()),
+        Outcome::RecoveryUnconfirmedSelection => Err("recovery_unconfirmed_selection".into()),
         Outcome::Crashed | Outcome::NotStarted => Err("recovery_unavailable".into()),
     }
 }
@@ -473,6 +475,7 @@ async fn launch(data_dir: &Path, port: u16, shutdown: &mut watch::Receiver<bool>
         Some(0) => Outcome::Finished,
         Some(10) => Outcome::RecoveryExpired,
         Some(11) => Outcome::RecoveryNoSpeech,
+        Some(14) => Outcome::RecoveryUnconfirmedSelection,
         // 1: some conversations failed, or the service was away; either way wait a little before the next run.
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
@@ -589,6 +592,7 @@ async fn launch_stdio(
         Some(0) => Outcome::Finished,
         Some(10) => Outcome::RecoveryExpired,
         Some(11) => Outcome::RecoveryNoSpeech,
+        Some(14) => Outcome::RecoveryUnconfirmedSelection,
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
     }

@@ -5,6 +5,7 @@ public struct DeliveryReceipt: Decodable {
   public struct Rejection: Decodable { public let index: Int; public let errors: [String] }
   public let accepted: Int
   public let duplicates: Int
+  public let verified_duplicates: Int?
   public let rejected: [Rejection]
   public static func decode(_ data: Data, batchCount: Int) -> DeliveryReceipt? {
     guard let r = try? JSONDecoder().decode(Self.self, from: data), r.accepted >= 0, r.duplicates >= 0,

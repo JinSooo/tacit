@@ -37,6 +37,7 @@ import CollectorCore
         catch WorkerError.pendingDelivery { exit(12) }
         catch WorkerError.deliveryPaused { exit(12) }
         catch AudioError.busy { exit(13) }
+        catch RecordingRecoveryError.unconfirmedSelection { exit(14) }
         return
       }
       let failures = try await worker.run()

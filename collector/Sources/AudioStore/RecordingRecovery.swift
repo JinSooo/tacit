@@ -32,7 +32,7 @@ public struct RecordingRecoveryRequest: Codable, Sendable {
 }
 
 public enum RecordingRecoveryError: Error {
-  case expired, unavailable, noSpeech, pending
+  case expired, unavailable, noSpeech, pending, unconfirmedSelection
 }
 
 extension AudioStore {

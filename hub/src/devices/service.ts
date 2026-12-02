@@ -974,7 +974,9 @@ export class DeviceService {
     switch (op) {
       case "ingest":
         if (!Array.isArray(body.records) || body.records.length > 200) throw new InputError("records 必须是最多 200 条的数组");
-        return ok(this.hub.ingest(body.records, device, access.platform, isDesktop && role === "admin"));
+        return ok(this.hub.ingest(body.records, device, access.platform, {
+          crossDeviceCorrections: isDesktop && role === "admin", verifyAudioDuplicate: body.verify_audio_duplicate === true,
+        }));
       case "delete":
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");

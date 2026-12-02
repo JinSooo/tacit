@@ -562,6 +562,38 @@ func projectEvidenceOverRelayChecksAgainAfterAnUnclaimedReply(op: String) async 
   #expect(try f.journal().deliveries.isEmpty)
 }
 
+@Test func relayRecoveryWaitsForTheReceiptForTheSelectedTranscript() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let id = try f.record().id
+  func selection(_ transcript: String) -> [String: DeviceJSON] {
+    ["verify_audio_duplicate": .bool(true), "records": .array([.object([
+      "id": .string(id), "source_ref": .string(id), "source": .string("mac.audio"), "body": .string(transcript),
+    ])])]
+  }
+  let first = Task { try await client.send(op: "ingest", body: selection("合成的第一段"), timeout: 0.05) }
+  let a = try await f.waitForDelivery(op: "ingest")
+  await session.runPump()
+  await #expect(throws: RemoteDeviceSession.Failure.awaitingReceipt) { _ = try await first.value }
+  await f.firstBox.deliver(id: a.nonce, wire: try f.wire(["status": .int(200), "body": .object([
+    "accepted": .int(1), "duplicates": .int(0), "rejected": .array([]),
+  ])], id: a.nonce))
+  await session.runPump()
+
+  let second = Task { try await session.sendIngest(selection("合成的第二段")) }
+  defer { second.cancel() }
+  let b = try await f.waitForDelivery(op: "ingest", excluding: a.nonce)
+  await session.runPump()
+  let answer: [String: DeviceJSON] = [
+    "accepted": .int(0), "duplicates": .int(1), "verified_duplicates": .int(0), "rejected": .array([]),
+  ]
+  await f.firstBox.deliver(id: b.nonce, wire: try f.wire(["status": .int(200), "body": .object(answer)], id: b.nonce))
+  await session.runPump()
+  #expect(try await second.value.body == answer)
+}
+
 @Test func relayRegressionDeliversFreshPageForTheSameCursor() async throws {
   let f = try RelayFixture()
   defer { f.remove() }

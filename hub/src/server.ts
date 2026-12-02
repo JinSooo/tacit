@@ -230,7 +230,8 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           || typeof (body as { device?: unknown }).device !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test((body as { device: string }).device)) {
           throw new InputError("需要 device 和 records 数组");
         }
-        return Response.json(db.ingest((body as { records: unknown[] }).records));
+        const request = body as { records: unknown[]; verify_audio_duplicate?: boolean };
+        return Response.json(db.ingest(request.records, undefined, undefined, { verifyAudioDuplicate: request.verify_audio_duplicate === true }));
       }
       if (method === "DELETE" && url.pathname === "/v1/records") {
         const body = await readJSON() as { ids?: unknown };

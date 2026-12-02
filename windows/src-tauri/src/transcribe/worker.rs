@@ -54,6 +54,8 @@ pub enum WorkerError {
     RecoveryExpired,
     #[error("no speech in the selected clips")]
     RecoveryNoSpeech,
+    #[error("the saved selection could not be confirmed")]
+    RecoveryUnconfirmedSelection,
     #[error("store: {0}")]
     Store(StoreError),
 }
@@ -74,6 +76,7 @@ impl WorkerError {
             WorkerError::Gone => "gone".to_string(),
             WorkerError::RecoveryExpired => "recovery_expired".to_string(),
             WorkerError::RecoveryNoSpeech => "recovery_no_speech".to_string(),
+            WorkerError::RecoveryUnconfirmedSelection => "recovery_unconfirmed_selection".to_string(),
             WorkerError::Store(_) => "store".to_string(),
         }
     }
@@ -630,9 +633,12 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         let record = logic::record(&record_meta, &self.device, &speech, &labels, fresh.retention_days);
         if record.body.chars().count() > logic::MAX_BODY_SCALARS { return Err(WorkerError::RecordTooLarge); }
         let record = redact_record(&record);
-        let reply = self.hub.post("/v1/ingest", json!({ "device": self.device, "records": [record] })).await?;
+        let reply = self.hub.post("/v1/ingest", json!({ "device": self.device, "records": [record], "verify_audio_duplicate": true })).await?;
         let bytes = serde_json::to_vec(&reply).map_err(|_| WorkerError::Response)?;
-        DeliveryReceipt::parse(&bytes, 1).filter(|r| r.rejected.is_empty()).ok_or(WorkerError::Response)?;
+        let receipt = DeliveryReceipt::parse(&bytes, 1).filter(|r| r.rejected.is_empty()).ok_or(WorkerError::Response)?;
+        if receipt.accepted == 0 && reply["verified_duplicates"].as_u64() != Some(1) {
+            return Err(WorkerError::RecoveryUnconfirmedSelection);
+        }
         let mut completed = original;
         completed.finish_recovery(now_seconds()).map_err(|_| WorkerError::Response)?;
         self.store.update_metadata(&completed)?;

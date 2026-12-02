@@ -36,10 +36,11 @@ import Testing
     }
     let stamped = try AudioProxy.sanitizeBody(
       op: "ingest",
-      body: ["device": .string("mac"), "records": .array([.object(["source": .string("mac.audio"), "device": .string("mac")])])],
+      body: ["verify_audio_duplicate": .bool(true), "device": .string("mac"), "records": .array([.object(["source": .string("mac.audio"), "device": .string("mac")])])],
       deviceID: "mac-abcd2345"
     )
     #expect(stamped["device"] == nil)
+    #expect(stamped["verify_audio_duplicate"] == .bool(true))
     #expect(stamped["records"]?.arrayValue?.first?["device"] == .string("mac-abcd2345"))
   }
 

@@ -727,6 +727,28 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   #expect(hub.records.count == 1)
 }
 
+@Test func explicitRecoveryRequiresTheSameTranscriptOnDuplicateDelivery() async throws {
+  let input = Array(repeating: Float(0.25), count: 64_000)
+  let (root, store, closed) = try fixture([input], encode: { _ in Data([1]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var skipped = closed
+  try skipped.transition(to: .skipped, at: Date())
+  try store.updateMetadata(skipped)
+  let hub = FakeHub(), models = FakeModels()
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in input }) { models }
+  let listed = try #require(try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
+      retentionDays: 7, purgeBefore: nil, deleting: []).first)
+  let request = listed.request(for: listed.clips)
+  hub.duplicate = true
+  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) }
+  hub.ingestOverride = ["accepted": 0, "duplicates": 1, "verified_duplicates": 0, "rejected": []]
+  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) }
+  #expect(try store.readMetadata(at: store.directory(for: closed)).status == .skipped)
+  hub.ingestOverride?["verified_duplicates"] = 1
+  try await worker.recover(request)
+  #expect(try store.readMetadata(at: store.directory(for: closed)).status == .done)
+}
+
 @Test func explicitRecoveryRejectsChangedAndExpiredClipsBeforeIngest() async throws {
   let input = Array(repeating: Float(0.25), count: 64_000)
   let (root, store, closed) = try fixture([input], age: 120, encode: { _ in Data([1]) })

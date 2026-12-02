@@ -669,6 +669,7 @@ final class AudioCoordinator: @unchecked Sendable {
         case 11: completion?(.failure(RecordingRecoveryError.noSpeech))
         case 12: completion?(.failure(RecordingRecoveryError.pending))
         case 13: completion?(.failure(AudioError.busy))
+        case 14: completion?(.failure(RecordingRecoveryError.unconfirmedSelection))
         default: completion?(.failure(RecordingRecoveryError.unavailable))
         }
       }
