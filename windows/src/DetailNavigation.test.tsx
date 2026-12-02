@@ -99,7 +99,8 @@ async function registerNavigationTests() {
       expect(choose.disabled).toBe(false);
       await click(choose);
       const dialog = view.container.querySelector("dialog")!;
-      expect(dialog.textContent).toContain("transcribed on this PC");
+      expect(dialog.textContent).toContain("This PC transcribes");
+      expect(dialog.textContent).toContain("one record on the current background service");
       expect(retry.mock.calls).toHaveLength(0);
       const confirm = byText(dialog, "button", "Transcribe selection")!;
       await act(async () => {
