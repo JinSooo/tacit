@@ -84,6 +84,28 @@ async fn request(
     if !valid_path(path) {
         return Err("invalid_api_path".into());
     }
+    if method == Method::GET && path.starts_with("/v1/records/")
+        && matches!(path.rsplit('/').next(), Some("quote" | "agent-reads"))
+    {
+        let mut query = query.unwrap_or_default();
+        let generation = query.remove("backend_generation")
+            .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
+        let binding = state.remote.live_read_binding().await
+            .filter(|&(current, _)| current == generation).ok_or("background_unavailable")?;
+        let reply = if binding.1 {
+            remote_request(state, method, path, Some(&query), body).await?
+        } else {
+            let port = ready_target(state.hub.ready_port())?;
+            let token = read_token(&state.paths.data_dir).ok_or("background_unavailable")?;
+            let reply = local_request(state, method, path, Some(query), body).await?;
+            if state.hub.ready_port() != Some(port) || read_token(&state.paths.data_dir).as_ref() != Some(&token) {
+                return Err("background_unavailable".into());
+            }
+            reply
+        };
+        return (state.remote.live_read_binding().await == Some(binding))
+            .then_some(reply).ok_or_else(|| "background_unavailable".into());
+    }
     if state.remote.is_remote().await {
         return remote_request(state, method, path, query.as_ref(), body).await;
     }
@@ -417,6 +439,23 @@ async fn remote_request(
         }
         (Method::GET, ["projects", project, "pending-evidence", id]) => {
             fetch_remote_record(&session, &proj, id, false, Some(project)).await
+        }
+        (Method::GET, ["records", id, kind @ ("quote" | "agent-reads")]) => {
+            let (op, mut fields) = if *kind == "quote" {
+                ("records.quote", query_map(query, &["version_id", "project_id"], &["start", "end"], &[]))
+            } else {
+                ("records.agent-reads", query_map(query, &["cursor"], &["limit"], &[]))
+            };
+            fields.insert("record_id".into(), json!(id));
+            let generation = proj.generation().await;
+            let reply = send_op(&session, op, Value::Object(fields), timeout).await?;
+            let current = state.remote.session().await;
+            if !current.as_ref().is_some_and(|current| Arc::ptr_eq(current, &session))
+                || session.is_frozen().await || proj.generation().await != generation
+            {
+                return Err("background_unavailable".into());
+            }
+            Ok(reply)
         }
         (Method::DELETE, ["projects", id]) => {
             let res = send_op(&session, "project.remove", json!({ "id": id }), timeout).await?;

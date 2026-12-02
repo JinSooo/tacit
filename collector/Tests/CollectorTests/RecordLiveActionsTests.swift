@@ -1,0 +1,180 @@
+import AppKit
+import SwiftUI
+import Testing
+import CollectorCore
+@testable import Collector
+
+private struct RecordDetailFixture: Decodable {
+  let origin: URL
+  let deviceOrigin: URL
+  let token: String
+  let agentToken: String
+  let id: String
+  let version: String
+  let sentence: String
+}
+
+private actor QuoteReplyHold {
+  private(set) var arrived = false
+  private var release: CheckedContinuation<Void, Never>?
+  func hold() async {
+    await withCheckedContinuation { release = $0; arrived = true }
+  }
+  func finish() { release?.resume(); release = nil }
+}
+
+@MainActor @Test func nativeRecordQuoteAndAgentReadsOverHTTP() async throws {
+  guard ProcessInfo.processInfo.environment["TACIT_RECORD_DETAIL_PROCESS_TEST"] == "1" else { return }
+  _ = NSApplication.shared
+  let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-record-detail-" + UUID().uuidString)
+  try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: scratch) }
+  let setup = scratch.appendingPathComponent("fixture.json")
+  let process = Process()
+  let bun = ProcessInfo.processInfo.environment["TACIT_TEST_BUN"] ??
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/bun").path
+  process.executableURL = URL(fileURLWithPath: bun)
+  process.arguments = [repository.appendingPathComponent("hub/test/record-detail-fixture.ts").path, setup.path]
+  process.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": scratch.path]
+  process.standardOutput = FileHandle.standardError
+  try process.run()
+  defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+  for _ in 0..<200 {
+    if FileManager.default.fileExists(atPath: setup.path) || !process.isRunning { break }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+
+  let fixture = try JSONDecoder().decode(RecordDetailFixture.self, from: Data(contentsOf: setup))
+  var token = fixture.token
+  let local = HubAPI(base: { fixture.origin }, token: { token })
+  let detail = try await local.record(fixture.id)
+  let old = try #require(detail.corrections.first { $0.id == fixture.version })
+  #expect(detail.current.id != old.id)
+
+  // Exercise selection and Copy on the same native read-only text control the inspector embeds.
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  let originalRange = ((detail.record.body ?? "") as NSString).range(of: fixture.sentence)
+  let oldRange = ((old.body ?? "") as NSString).range(of: fixture.sentence)
+  var copyTask: Task<Void, Error>?
+  let field = RecordQuoteField(text: old.body ?? "", label: "Exact text", selection: .constant(NSRange())) { range in
+    copyTask = Task {
+      try await RecordQuote.copy(record: detail.record, version: old, range: range, project: nil,
+        api: local, binding: .local, pasteboard: pasteboard) { true }
+    }
+  }
+  let host = NSHostingView(rootView: field)
+  host.frame = NSRect(x: 0, y: 0, width: 540, height: 200)
+  host.layoutSubtreeIfNeeded()
+  func editor(in view: NSView) -> RecordQuoteField.TextView? {
+    (view as? RecordQuoteField.TextView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+  }
+  let textView = try #require(editor(in: host))
+  #expect(!textView.isEditable)
+  #expect(textView.string == old.body)
+  textView.setSelectedRange(oldRange)
+  textView.copy(nil)
+  try await #require(copyTask).value
+  let copy = try #require(pasteboard.string(forType: .string))
+  #expect(copy.hasPrefix(fixture.sentence + "\n\n"))
+  #expect(copy.contains(detail.record.source))
+  #expect(copy.contains(detail.record.tStart))
+  #expect(copy.contains("Record ID: " + fixture.id))
+  #expect(copy.contains("Version ID: " + fixture.version))
+  #expect(copy.contains(old.tStart))
+
+  let history = try await local.recordAgentReads(fixture.id, cursor: nil, binding: .local)
+  #expect(history.reads.map(\.tool) == ["current-read", "claude-code", "codex"])
+  #expect(history.reads.map(\.kind) == [.get, .get, .search])
+  #expect(history.reads.allSatisfy { ViewerTime.parse($0.at) != nil })
+  let fromOld = try await local.recordAgentReads(fixture.version, cursor: nil, binding: .local)
+  #expect(fromOld.reads.map(\.tool) == history.reads.map(\.tool))
+
+  @discardableResult func update(_ method: String, _ path: String, _ body: [String: Any]) async throws -> Data {
+    var request = URLRequest(url: fixture.origin.appendingPathComponent(path))
+    request.httpMethod = method
+    request.setValue("Bearer " + fixture.token, forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    let (data, response) = try await URLSession.shared.data(for: request)
+    try #require((response as? HTTPURLResponse)?.statusCode == 200)
+    return data
+  }
+
+  func pair() async throws -> (DeviceClient, HubBinding.Remote, String) {
+    let data = try await update("POST", "v1/settings/devices/pairing", ["role": "admin"])
+    let result = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let invitation = try DevicePairingInvitation.parse(#require(result["uri"] as? String))
+    let transport = try DirectDeviceTransport(origin: fixture.deviceOrigin)
+    let client = DeviceClient(invitation: invitation, keyStore: InMemoryDeviceKeyStore(), transport: transport)
+    let paired = try await client.pair(invitation: invitation, deviceName: "Synthetic Mac", platform: .mac)
+    let target = try HubBinding.Remote(hubID: invitation.hubID, hubPublicKey: invitation.hubPublicKeyBase64URL)
+    return (client, target, paired.deviceID)
+  }
+
+  let (device, target, deviceID) = try await pair()
+  _ = try await pair()
+  let remoteBinding = HubBinding(generation: 1, target: .remote, phase: .committed, remote: target).route
+  var route = remoteBinding
+  var hold: QuoteReplyHold?
+  let remote = HubAPI(base: { fixture.origin }, token: { nil }, deviceAction: { op, body, timeout, _ in
+    do {
+      let result = try await device.send(op: op, body: body, timeout: timeout)
+      if op == "records.quote" { await hold?.hold() }
+      return result
+    } catch let error as DeviceClientError {
+      throw AdaptiveViewerDataSource.mapDeviceError(error)
+    }
+  }, hubRoute: { route })
+  #expect(try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route).reads.map(\.kind) == [.get, .get, .search])
+  let sent = QuoteReplyHold()
+  hold = sent
+  pasteboard.clearContents()
+  pasteboard.setString("sentinel", forType: .string)
+  let pending = Task {
+    try await RecordQuote.copy(record: detail.record, version: old, range: oldRange, project: nil,
+      api: remote, binding: remoteBinding, pasteboard: pasteboard) { true }
+  }
+  for _ in 0..<200 {
+    if await sent.arrived { break }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let didReceive = await sent.arrived
+  route = .local
+  await sent.finish()
+  if !didReceive { pending.cancel() }
+  try #require(didReceive)
+  await #expect(throws: CancellationError.self) { try await pending.value }
+  #expect(pasteboard.string(forType: .string) == "sentinel")
+  hold = nil
+  route = remoteBinding
+
+  try await update("PUT", "v1/settings/devices/\(deviceID)/role", ["role": "view"])
+  await #expect(throws: HubError.self) { _ = try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route) }
+  #expect(try await remote.recordQuote(fixture.id, version: old.id, range: oldRange, project: nil, binding: route).text == fixture.sentence)
+
+  token = fixture.agentToken
+  await #expect(throws: HubError.self) {
+    try await RecordQuote.copy(record: detail.record, version: old, range: oldRange, project: nil,
+      api: local, binding: .local, pasteboard: pasteboard) { true }
+  }
+  token = fixture.token
+  try await local.deleteRecord(old.id)
+  await #expect(throws: HubError.self) {
+    try await RecordQuote.copy(record: detail.record, version: old, range: oldRange, project: nil,
+      api: local, binding: .local, pasteboard: pasteboard) { true }
+  }
+  try await update("POST", "v1/records", [
+    "id": ULID.make(), "schema": 1, "device": "mac", "source": "manual.correction", "kind": "event",
+    "t_start": "2026-11-08T11:00:00+08:00", "title": "Private fixture", "body": "Synthetic correction",
+    "capture": ["method": "manual"], "sensitivity": "private", "corrects": fixture.id,
+  ])
+  await #expect(throws: HubError.self) {
+    try await RecordQuote.copy(record: detail.record, version: detail.record, range: originalRange, project: nil,
+      api: local, binding: .local, pasteboard: pasteboard) { true }
+  }
+  await #expect(throws: HubError.self) { _ = try await local.recordAgentReads(fixture.id, cursor: nil, binding: .local) }
+  #expect(pasteboard.string(forType: .string) == "sentinel")
+}

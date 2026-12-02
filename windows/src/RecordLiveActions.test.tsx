@@ -1,0 +1,175 @@
+import { afterAll, expect, test } from "bun:test";
+import { act } from "react";
+import { recordDetailFixture, sentence } from "../../hub/test/record-detail-fixture.ts";
+import type { DeviceClient } from "../../hub/src/devices/client.ts";
+
+if (process.env.RA_WINDOWS_LIVE_RECORD_TEST === "1") {
+  await registerTests();
+} else {
+  // This process has other tests that mock the API or switch the DOM global.
+  test("Windows quote and read history through real HTTP", () => {
+    const result = Bun.spawnSync([process.execPath, "test", import.meta.path], {
+      env: { ...process.env, RA_WINDOWS_LIVE_RECORD_TEST: "1" }, stdout: "pipe", stderr: "pipe",
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+}
+
+async function registerTests() {
+  const http = { fetch, Request, Response, Headers };
+  const { byText, click, deferred, removeDom, render, settle } = await import("./testing");
+  Object.assign(globalThis, http); // The fixture server and encrypted client use Bun's HTTP stack.
+  const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
+  const global = globalThis as typeof globalThis & { isTauri?: boolean };
+  global.isTauri = true;
+  const { RecordInspector } = await import("./RecordInspector");
+  const { RecordLiveAccess } = await import("./RecordLiveActions");
+  afterAll(async () => { clearMocks(); delete global.isTauri; await removeDom(); });
+
+  test("a focused old version copies exact selected text and refreshes permission, body and binding", async () => {
+    const hub = await recordDetailFixture();
+    const { id } = hub.original;
+    let paired: DeviceClient | undefined, token = hub.token, generation = 0;
+    let hold: ReturnType<typeof deferred<void>> | undefined, held = false;
+    let quotes = 0, reads = 0;
+    mockIPC(async (command, raw) => {
+      if (command !== "hub_request") throw new Error("Unexpected command");
+      const { path, query, method } = raw as { path: string; query?: Record<string, string>; method: string };
+      const kind = path.split("/").at(-1);
+      if (kind === "quote") quotes++;
+      if (kind === "agent-reads") reads++;
+      if (kind === "quote" || kind === "agent-reads") {
+        expect(query?.backend_generation).toBe(String(generation));
+      }
+      let result: { status: number; body: unknown };
+      if (paired && (kind === "quote" || kind === "agent-reads")) {
+        const params = kind === "quote" ? { version_id: query?.version_id, start: Number(query?.start), end: Number(query?.end) }
+          : query?.cursor ? { cursor: query.cursor } : {};
+        result = await paired.send(kind === "quote" ? "records.quote" : "records.agent-reads", { record_id: id, ...params });
+      } else {
+        const response = await hub.call(path + (query ? "?" + new URLSearchParams(query) : ""), token, method);
+        result = { status: response.status, body: await response.json() };
+      }
+      if (hold && kind === "quote") { held = true; await hold.promise; }
+      return result;
+    });
+    const inspector = (audit = true) => <RecordLiveAccess.Provider value={{ generation, quote: true, audit, revision: 0 }}>
+      <RecordInspector id={id} search={{ version: hub.old.id, query: "violet rack" }} lang="en" deleted={() => {}} />
+    </RecordLiveAccess.Provider>;
+    const view = await render(inspector());
+    const { container } = view;
+    const button = (label: string) => byText(container, "button", label);
+    async function until(predicate: () => boolean) {
+      for (let i = 0; i < 100 && !predicate(); i++) await settle(10);
+      expect(predicate()).toBe(true);
+    }
+    const chooseSentence = () => {
+      const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      const start = field.value.indexOf(sentence);
+      expect(start).toBeGreaterThanOrEqual(0);
+      field.setSelectionRange(start, start + sentence.length);
+    };
+    const copy = () => click(button("Copy quote with source"));
+    try {
+      await until(() => !!button("Select a quote"));
+      expect({ quotes, reads }).toEqual({ quotes: 0, reads: 0 });
+      await click(button("Select a quote"));
+      expect(container.querySelector("select")?.value).toBe(hub.old.id);
+      chooseSentence();
+      await copy();
+      await until(() => container.querySelector('[role="status"]')?.textContent === "Copied");
+      const clipboard = await navigator.clipboard.readText();
+      expect(clipboard).toBe(sentence + "\n\nSource: manual.note\nRecorded at: " + hub.original.t_start +
+        "\nRecord ID: " + id + "\nVersion ID: " + hub.old.id +
+        "\nVersion source: manual.correction\nVersion time: " + hub.old.t_start);
+
+      const version = container.querySelector("select")!;
+      await act(async () => { version.value = id; version.dispatchEvent(new Event("change", { bubbles: true })); });
+      await until(() => container.querySelector("textarea")?.value.startsWith("First draft.") === true);
+      chooseSentence();
+      await copy();
+      await until(() => container.querySelector('[role="status"]')?.textContent === "Copied");
+      expect(await navigator.clipboard.readText()).toContain("Version ID: " + id);
+      expect(await navigator.clipboard.readText()).toStartWith(sentence + "\n\n");
+
+      await click(button("AI read history"));
+      await until(() => container.querySelectorAll(".record-read-history li").length === 3);
+      const history = container.querySelector(".record-read-history")!.textContent!;
+      for (const word of ["Claude Code", "Codex", "Requested the original text", "Appeared in search results"]) expect(history).toContain(word);
+      for (const word of ["summary-reference", "failed-read", "brief-only", "summary-only", "violet rack"]) expect(history).not.toContain(word);
+      expect(reads).toBe(1);
+
+      await navigator.clipboard.writeText("clipboard sentinel");
+      hold = deferred<void>();
+      chooseSentence();
+      await copy();
+      await until(() => held);
+      // A reply from before going to the background is discarded even after returning.
+      await act(async () => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.deleteProperty(document, "visibilityState");
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      hold.resolve();
+      hold = undefined;
+      await settle();
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+      expect(container.querySelector(".record-read-history")).toBeNull();
+      expect(container.querySelector("textarea")).toBeNull();
+
+      // Delay a real successful reply until the reader changes hubs.
+      held = false;
+      hold = deferred<void>();
+      await click(button("Select a quote"));
+      chooseSentence();
+      await copy();
+      await until(() => held);
+      generation++;
+      paired = await hub.pair("admin");
+      await act(async () => view.rerender(inspector()));
+      hold.resolve();
+      hold = undefined;
+      await settle();
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+      expect(container.querySelector(".record-read-history")).toBeNull();
+      await click(button("AI read history"));
+      await until(() => container.querySelectorAll(".record-read-history li").length === 3);
+
+      await hub.pair("admin");
+      expect((await hub.call("/v1/settings/devices/" + paired.device + "/role", undefined, "PUT", { role: "view" })).status).toBe(200);
+      await click(button("Hide AI read history"));
+      await click(button("AI read history"));
+      await until(() => container.querySelector(".record-read-history [role=alert]") !== null);
+      expect(container.querySelector(".record-read-history li")).toBeNull();
+      await act(async () => view.rerender(inspector(false)));
+      expect(button("AI read history")).toBeUndefined();
+      await click(button("Select a quote"));
+      chooseSentence();
+      await copy();
+      await until(() => container.querySelector('[role="status"]')?.textContent === "Copied");
+      await navigator.clipboard.writeText("clipboard sentinel");
+      expect((await hub.call("/v1/records/" + hub.old.id, undefined, "DELETE")).status).toBe(200);
+      await copy();
+      await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+      await hub.makePrivate();
+      const originalVersion = container.querySelector("select")!;
+      await act(async () => { originalVersion.value = id; originalVersion.dispatchEvent(new Event("change", { bubbles: true })); });
+      chooseSentence();
+      await copy();
+      await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+
+      paired = undefined;
+      token = "expired-fixture-token";
+      await copy();
+      await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+    } finally {
+      hold?.resolve();
+      await view.unmount();
+      await hub.stop();
+    }
+  });
+}

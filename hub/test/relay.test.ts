@@ -948,3 +948,50 @@ test("别的进程不停写库时不去信箱查信，只有命令行改了设�
     await eventually(async () => ((await usage())?.requests ?? 0) > settled!.requests || undefined);
   } finally { other.close(); await hub.dispose(); relay.stop(true); }
 }, 20_000);
+
+test("record reads through the relay recheck repeated delivery without keeping a quote or audit reply in receipts", async () => {
+  const limits = { ...defaultLimits };
+  const hub = await hubFixture(), relay = relayFixture({ limits });
+  try {
+    await configure(hub, relay.url);
+    const admin = await hub.pair(true);
+    expect((await hub.admin("/v1/settings/devices/" + admin.device + "/role", "PUT", { role: "admin" })).status).toBe(200);
+    const box = await deviceConfig(admin);
+    const record = fixture({ source: "manual.note", body: "Synthetic orchid label." });
+    expect(hub.db.ingest([record]).accepted).toBe(1);
+    const quote = { record_id: record.id, version_id: record.id, start: 0, end: record.body.length };
+    expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).body)
+      .toMatchObject({ text: record.body, version_id: record.id });
+
+    await hub.stop();
+    const nonce = await submit(box, admin, "records.agent-reads", { record_id: record.id }, hub.time());
+    limits.space_bytes = 1; // Leave the authenticated request in the up mailbox after the hub processes it.
+    hub.start();
+    await eventually(() => {
+      const row = hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(nonce) as { result: string } | undefined;
+      if (row) { expect(row.result).toBe("null"); return true; }
+    });
+    expect((await hub.admin("/v1/agent/get?tool=codex&id=" + record.id + "&level=detail")).status).toBe(200);
+    await hub.stop();
+    limits.space_bytes = defaultLimits.space_bytes;
+    hub.start();
+    expect(await reply(admin, box, nonce)).toEqual({ status: 200, body: {
+      reads: [{ tool: "codex", at: expect.any(String), kind: "get" }], next_cursor: null,
+    } });
+
+    await hub.stop();
+    const withdrawn = await submit(box, admin, "records.quote", quote, hub.time());
+    limits.space_bytes = 1;
+    hub.start();
+    await eventually(() => {
+      const row = hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(withdrawn) as { result: string } | undefined;
+      if (row) { expect(row.result).toBe("null"); return true; }
+    });
+    expect((await hub.admin("/v1/records/" + record.id, "DELETE")).status).toBe(200);
+    await hub.stop();
+    limits.space_bytes = defaultLimits.space_bytes;
+    hub.start();
+    expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).status).toBe(404);
+    expect((await remote(box, box.down, "GET", withdrawn)).status).toBe(404);
+  } finally { await hub.dispose(); await relay.stop(); }
+}, 15_000);

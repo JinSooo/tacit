@@ -1561,6 +1561,16 @@ public actor ProjectionSync {
                          invalidateOnAnyRecordGone: true, useCache: false)
   }
 
+  public func liveRecordRead(_ op: String, body: [String: DeviceJSON], timeout: TimeInterval?) async throws -> DeviceResponsePayload {
+    _ = try await verifyHubIdentity()
+    let revision = correctionRevision
+    let result = try await client.send(op: op, body: body, timeout: timeout)
+    try Task.checkCancellation()
+    try validateCacheWrite()
+    guard revision == correctionRevision else { throw CancellationError() }
+    return result
+  }
+
   /// 按需调用 `history.segments`，结果缓存在内存 LRU。
   public func historySegments(from: String, to: String, device: String? = nil, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
     var body: [String: DeviceJSON] = ["from": .string(from), "to": .string(to)]

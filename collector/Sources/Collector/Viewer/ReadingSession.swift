@@ -1,4 +1,5 @@
 import AppKit
+import struct CollectorCore.HubBinding
 import enum CollectorCore.ViewerTime
 import SwiftUI
 import Observation
@@ -286,6 +287,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
 }
 
 @MainActor @Observable final class RecordReading {
+  var loadedBinding: HubBinding.Route?
   var detail: RecordDetail?
   var conversation: ConversationDetail?
   var error: String?

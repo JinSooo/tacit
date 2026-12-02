@@ -906,3 +906,8 @@ dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
 .record-search-fields { display: flex; gap: 8px 16px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
 .record-search-fields label { display: flex; align-items: center; gap: 6px; }
 .record-search-fields input, .record-search-fields select { font: inherit; color: inherit; }
+
+.record-live-actions { display: grid; gap: 0.5rem; }
+.record-quote-panel { display: grid; justify-items: start; gap: 0.5rem; }
+.record-quote-panel textarea { width: 100%; min-height: 9rem; resize: vertical; font: inherit; }
+.record-read-history ul { display: grid; gap: 0.35rem; list-style: none; margin: 0; padding: 0; }

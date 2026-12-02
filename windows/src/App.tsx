@@ -12,6 +12,7 @@ import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { TaskDetailPage, TaskStory } from "./TaskPage";
 import { RecordInspector } from "./RecordInspector";
+import { RecordLiveAccess } from "./RecordLiveActions";
 import "./detail-navigation.css";
 import { Timeline } from "./Timeline";
 import { toDayKey } from "./dates";
@@ -82,6 +83,12 @@ export default function App() {
   const projectList = projectResource.data;
   const evidenceReady = hubReady && (snapshot?.remote?.mode !== "remote" ||
     (!!snapshot.remote.channel && snapshot.remote.channel.kind !== "offline" && !snapshot.remote.frozen && snapshot.remote.role !== "collect"));
+  const recordAccess = {
+    generation: remoteGen,
+    revision: readerRevision,
+    quote: evidenceReady && !snapshot?.remote?.binding_error,
+    audit: evidenceReady && !snapshot?.remote?.binding_error && (snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin"),
+  };
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
   const projectId = route.page === "project" ? route.id : undefined;
@@ -332,7 +339,7 @@ export default function App() {
     </div>;
   }
 
-  return <div className="shell">
+  return <RecordLiveAccess.Provider value={recordAccess}><div className="shell">
     <Sidebar key={readerEpoch} route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
       settings={settings && { panel: settings.panel, select: selectSettings, back: closeSettings }}
       backButton={currentDetail && <button key={currentDetail.key} type="button" className="icon-button"
@@ -392,5 +399,5 @@ export default function App() {
         <button className="text-button attention" disabled={isRemoving} onClick={() => void removeProject()}>{t.removeProject}</button>
       </div>
     </ConfirmDialog>}
-  </div>;
+  </div></RecordLiveAccess.Provider>;
 }

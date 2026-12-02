@@ -9,6 +9,7 @@ import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
+import { RecordLiveActions } from "./RecordLiveActions";
 import type { RecordSearchFocus } from "./backendTypes";
 import { searchHitRange } from "../../packages/record/search-snippet";
 import { SourceIcon, sourceLabel } from "./SourceIcons";
@@ -110,6 +111,8 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
           {deletingCorrection ? t.deleteCorrection : t.delete}
         </button>}
       </div>
+      <RecordLiveActions key={revision} record={record} preferred={version?.id ?? (id === record.id ? current.id : id)}
+        project={pendingProject} lang={lang} />
       {correction && <div className="record-inspector-correction muted">
         <NotePencilIcon size={14} aria-hidden />
         <span>{t.correctedAt(`${formatReadingDate(new Date(correction.t_start), lang)} ${formatTime(correction.t_start, lang)}`)}</span>

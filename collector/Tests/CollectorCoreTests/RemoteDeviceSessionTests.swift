@@ -530,12 +530,19 @@ private extension RelayFixture {
   }
 }
 
-@Test(arguments: ["project.evidence", "project.evidence.get"])
-func projectEvidenceOverRelayChecksAgainAfterAnUnclaimedReply(op: String) async throws {
+@Test(arguments: ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads"])
+func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws {
   let f = try RelayFixture()
   defer { f.remove() }
-  var body: [String: DeviceJSON] = ["project_id": .string("garden")]
-  if op == "project.evidence.get" { body["record_id"] = .string("01JC8K2M4N6P8Q0R2S4T6V8W0X") }
+  let id = DeviceJSON.string("01JC8K2M4N6P8Q0R2S4T6V8W0X")
+  var body: [String: DeviceJSON] = [:]
+  if op.hasPrefix("project.") { body["project_id"] = .string("garden") }
+  if op != "project.evidence" { body["record_id"] = id }
+  if op == "records.quote" {
+    body["version_id"] = id
+    body["start"] = .int(0)
+    body["end"] = .int(10)
+  }
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
   let fingerprint = Data(SHA256.hash(data: Data(op.utf8) + Data([0]) + (try encoder.encode(body))))

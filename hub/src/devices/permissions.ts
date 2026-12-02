@@ -14,7 +14,8 @@ const collectOps = new Set([
   "audio.skipped", "audio.samples", "audio.lines", "conversations", "conversations.put", "collector.status", "relay",
 ]);
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
-export const projectionReads = new Set(["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get"]);
+export const freshRecordReads = new Set(["records.quote", "records.agent-reads"]);
+export const projectionReads = new Set(["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", ...freshRecordReads]);
 const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
 const statusOps = new Set(["status.get", "diagnostics.get"]);
 export const historyImportOps = new Set([
@@ -38,6 +39,7 @@ const adminOps = new Set([
 export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" | "unknown" {
   if (collectOps.has(op)) return role === "agent" ? "deny" : "allow";
   if (projectionOps.has(op)) return role === "collect" ? "deny" : "allow";
+  if (op === "records.agent-reads") return role === "admin" ? "allow" : "deny";
   if (projectionReads.has(op) || op.startsWith("timeline.") || statusOps.has(op)) return projectionRoles(role) ? "allow" : "deny";
   // AI queries include private originals by design, so a view device must not reach them (2026-11-24 review:
   // phones now default to view, and agent.* let them bypass include_private=false).

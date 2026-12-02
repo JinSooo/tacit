@@ -42,14 +42,16 @@ final class HubAPI: @unchecked Sendable {
 
   private func request(
     _ path: String, query: [String: String?] = [:], method: String = "GET", body: Data? = nil,
-    timeout: TimeInterval? = nil, authenticated: Bool = true, device: DeviceOperation? = nil
+    timeout: TimeInterval? = nil, authenticated: Bool = true, device: DeviceOperation? = nil,
+    expectedBinding: HubBinding.Route? = nil
   ) async throws -> Data {
     let writing = method != "GET"
     if writing { try writeGate?.begin() }
     defer { if writing { writeGate?.end() } }
     guard let route = try? hubRoute() else { throw HubError.invalidBinding }
     func checkBinding() throws {
-      guard (try? hubRoute()) == route else { throw CancellationError() }
+      if expectedBinding != nil { try Task.checkCancellation() }
+      guard (expectedBinding == nil || expectedBinding == route), (try? hubRoute()) == route else { throw CancellationError() }
     }
     if let device, let deviceAction {
       let fields = try body.map { try JSONDecoder().decode([String: DeviceJSON].self, from: $0) } ?? [:]
@@ -70,7 +72,8 @@ final class HubAPI: @unchecked Sendable {
     }
     try checkBinding()
     guard route.remote == nil else { throw device == nil ? HubError.needsLocalHub : HubError.remoteUnavailable }
-    var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+    let origin = base
+    var c = URLComponents(url: origin, resolvingAgainstBaseURL: false)!
     c.path = path
     let items = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
     if !items.isEmpty {
@@ -105,6 +108,10 @@ final class HubAPI: @unchecked Sendable {
       status = (response as? HTTPURLResponse)?.statusCode ?? 0
       guard status == 503, let wait else { break }
       try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+    }
+    if expectedBinding != nil,
+       (base != origin || r.value(forHTTPHeaderField: "Authorization") != tokenProvider().map({ "Bearer \($0)" })) {
+      throw CancellationError()
     }
     guard (200..<300).contains(status) else {
       let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
@@ -360,6 +367,27 @@ final class HubAPI: @unchecked Sendable {
 
   func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
     try await get(RecordDetail.self, "/v1/projects/\(project)/pending-evidence/\(id)")
+  }
+
+  var currentBinding: HubBinding.Route? { try? hubRoute() }
+
+  func recordQuote(_ id: String, version: String, range: NSRange, project: String?,
+                   binding: HubBinding.Route) async throws -> RecordQuote {
+    let query = ["version_id": version, "start": String(range.location), "end": String(NSMaxRange(range)), "project_id": project]
+    var parameters: [String: DeviceJSON] = [
+      "record_id": .string(id), "version_id": .string(version),
+      "start": .int(Int64(range.location)), "end": .int(Int64(NSMaxRange(range))),
+    ]
+    if let project { parameters["project_id"] = .string(project) }
+    return try decode(RecordQuote.self, from: await request("/v1/records/\(id)/quote", query: query,
+      device: binding.remote == nil ? nil : .init("records.quote", parameters), expectedBinding: binding))
+  }
+
+  func recordAgentReads(_ id: String, cursor: String?, binding: HubBinding.Route) async throws -> RecordAgentReadPage {
+    var parameters: [String: DeviceJSON] = ["record_id": .string(id)]
+    if let cursor { parameters["cursor"] = .string(cursor) }
+    return try decode(RecordAgentReadPage.self, from: await request("/v1/records/\(id)/agent-reads", query: ["cursor": cursor],
+      device: binding.remote == nil ? nil : .init("records.agent-reads", parameters), expectedBinding: binding))
   }
 
   func pending() async throws -> [PendingItem] {

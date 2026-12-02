@@ -474,7 +474,7 @@ public actor RemoteDeviceSession {
     let mailbox = RemoteRelayMailbox(config)
     // Only a relay caller can resume an outstanding relay RPC.
     let freshRead = writeGate?.isPaused == true && Self.allowedDuringPause(op)
-    let liveEvidence = Self.isProjectEvidenceRead(op)
+    let liveEvidence = Self.isLiveRead(op)
     let existing = journal?.deliveries.first {
       !freshRead && !liveEvidence && !$0.capture && !$0.abandoned && !$0.queueConfirmed && $0.operation == op &&
         ($0.fingerprint == fingerprint || op == "ingest" && body["verify_audio_duplicate"] != .bool(true) &&
@@ -614,7 +614,7 @@ public actor RemoteDeviceSession {
     journal = try RemoteRelayJournal.load(key: key, in: directory, name: journalName, route: route, deviceID: link.device_id)
     do {
       // These reads belonged to the previous session. Recheck the hub before showing its original records.
-      for old in journal?.deliveries.filter({ Self.isProjectEvidenceRead($0.operation) }) ?? [] {
+      for old in journal?.deliveries.filter({ Self.isLiveRead($0.operation) }) ?? [] {
         try discard(old.nonce)
       }
       if journal?.configured == false, let bootstrap = try link.relay(in: access.dataDirectory) {
@@ -776,15 +776,15 @@ public actor RemoteDeviceSession {
     }
   }
 
-  private static func isProjectEvidenceRead(_ op: String) -> Bool {
-    op == "project.evidence" || op == "project.evidence.get"
+  private static func isLiveRead(_ op: String) -> Bool {
+    ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads"].contains(op)
   }
 
   private static func relayAllowed(_ op: String) -> Bool {
     ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
      "conversations.detail", "timeline.query", "timeline.locate"].contains(op)
-      || isProjectEvidenceRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
+      || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 
   private static func canReseal(_ op: String) -> Bool {
@@ -836,7 +836,7 @@ public actor RemoteDeviceSession {
       for entry in stale { try discard(entry.nonce) }
     }
     if let existing = journal?.deliveries.first(where: {
-      !freshRead && !Self.isProjectEvidenceRead(op) && !$0.abandoned && !$0.queueConfirmed && $0.capture == capture && $0.fingerprint == fingerprint
+      !freshRead && !Self.isLiveRead(op) && !$0.abandoned && !$0.queueConfirmed && $0.capture == capture && $0.fingerprint == fingerprint
     }) {
       return existing.nonce
     }

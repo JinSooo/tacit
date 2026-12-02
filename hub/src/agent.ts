@@ -411,6 +411,10 @@ export class AgentReads {
       value = { error: isDatabaseBusy(error) ? "数据库忙，稍后再试" : "存储操作失败" }; status = isDatabaseBusy(error) ? 503 : 500;
     }
     const json = JSON.stringify(value);
+    if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
+    // Search returns raw records last. Keep their count alongside the existing IDs so a
+    // summary sharing a record's ID cannot be mistaken for a result containing that record.
+    if (status === 200 && kind === "search" && ids.length) args.record_result_count = (value as Item).records.length;
     if (kind === "context" && status === 200) {
       const { project_id } = value as { project_id: string | null };
       if (project_id) args.project = project_id;
