@@ -9,6 +9,7 @@ import { SettingsExtensions, extensionStatus } from "./SettingsExtensions";
 import { AudioDetail } from "./SettingsAudio";
 import { Actions, dateTime, Row, Section, Switch } from "./SettingsControls";
 import { settingsWords } from "./words";
+import { maintenanceErrorText } from "./maintenanceErrors";
 
 const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen" } as const;
 export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
@@ -67,7 +68,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
     const summary = !enabled ? s.disabled : snapshot.paused ? s.paused : active ? s.syncing : result || (id === "screen" ? s.recording : s.notRunYet);
     return { enabled, active, summary, result, error: enabled && Boolean(error || warning), time: dateTime(id === "screen" && screenRun && screenRun.time > (run.lastRunAt ?? "") ? screenRun.time : run.lastRunAt, lang) };
   }
-  return <Actions lang={lang}>{(run, busy) => {
+  return <Actions lang={lang} errorText={maintenanceErrorText}>{(run, busy) => {
     function toggle(id: Source, enabled?: boolean) {
       return <Switch label={titles[id]} checked={enabled ?? false} disabled={busy || !snapshot}
         change={() => void run(async () => update(await api.source(id, !enabled)))} />;

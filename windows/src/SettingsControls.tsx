@@ -89,21 +89,23 @@ export function CopyButton({ value, lang, label }: { value: string; lang: Lang; 
 
 export type Run = (operation: () => Promise<void>) => Promise<void>;
 
-export function Actions({ lang, children }: { lang: Lang; children: (run: Run, busy: boolean) => ReactNode }) {
+export function Actions({ lang, children, errorText }: {
+  lang: Lang; children: (run: Run, busy: boolean) => ReactNode; errorText?: (cause: unknown, lang: Lang) => string;
+}) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [failure, setFailure] = useState<{ cause: unknown }>();
   async function run(operation: () => Promise<void>) {
     setBusy(true);
-    setError(false);
+    setFailure(undefined);
     try { await operation(); }
-    catch { setError(true); }
+    catch (cause) { setFailure({ cause }); }
     finally { setBusy(false); }
   }
-  return <>{children(run, busy)}{error && <SettingsError lang={lang} />}</>;
+  return <>{children(run, busy)}{failure && <SettingsError lang={lang} message={errorText?.(failure.cause, lang)} />}</>;
 }
 
-export function SettingsError({ lang }: { lang: Lang }) {
-  return <p className="settings-message attention" role="alert">{settingsWords(lang).failed}</p>;
+export function SettingsError({ lang, message }: { lang: Lang; message?: string }) {
+  return <p className="settings-message attention" role="alert">{message ?? settingsWords(lang).failed}</p>;
 }
 
 export function dateTime(value: string | null | undefined, lang: Lang) {

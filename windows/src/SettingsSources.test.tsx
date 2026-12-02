@@ -20,6 +20,7 @@ mock.module("./api", () => ({
       : snapshot();
     },
     openLanguageSettings: async () => { calls.language += 1; },
+    runSource: async () => { throw "background_unavailable"; },
     pickExtensionPath: async (directory: boolean) => picker?.(directory),
     manageExtension: async (request: ExtensionRequest) => extensionRequest?.(request),
     runExtension: async (id: string) => extensionRun?.(id),
@@ -40,6 +41,14 @@ const snapshot = (): StatusSnapshot => ({
   agentSessions: { running: false }, browser: { running: false },
   screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: overrides.language ?? "chinese" },
   audio: { state: "recording", today: 0, pending: 0, unreadable: 0 },
+});
+
+test("a built-in source explains when the backend became unavailable during a manual run", async () => {
+  const view = await mount();
+  await click(view.container.querySelector('button[aria-label="Browser"]')!);
+  await click(byText(view.container, "button", "Run"));
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("background service isn’t ready");
+  await view.unmount();
 });
 
 test("Manual plugin runs show a starting backend and adopt the status of a run already in progress", async () => {

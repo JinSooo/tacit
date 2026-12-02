@@ -2,7 +2,6 @@ use crate::config::{
     atomic_write, current_configured_port, read_token, AppPaths, ConfiguredPort, APP_VERSION,
 };
 use crate::hub_supervisor::{configure_no_window, HubState};
-use crate::plugins::RunResult;
 use crate::{emit_status_changed, AppState, StatusSnapshot};
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
@@ -133,11 +132,7 @@ pub(crate) async fn settings_run_source(
         emit_status_changed(&app);
     } else {
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
-        match state.plugins.run_checked(&source, None, true, &on_change).await {
-            RunResult::Done => {}
-            RunResult::Failed => return Err("source_failed".into()),
-            RunResult::Skipped | RunResult::Cancelled => return Err("source_inactive".into()),
-        }
+        state.plugins.run_to_completion(&source, None, &on_change).await?;
     }
     Ok(state.snapshot().await)
 }
