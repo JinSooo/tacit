@@ -22,7 +22,9 @@ Mac and Windows can import text or chat exports with a local file plugin. Review
 
 Start with the [plain-text example](../examples/text-file-plugin/plugin.json) or the [chat export example](../examples/chat-export-plugin/README.md). A plugin can read UTF-8 text or bytes, list directories, inspect file metadata, use common path operations and compute SHA-256. It prints records and a checkpoint to standard output. Tacit saves the checkpoint after a successful import.
 
-Choose regular files or folders on local drives. Windows rejects network paths, junctions and files with multiple hard links. Plugins that need other Node.js modules, Bun APIs or native binaries need adapting.
+Choose regular files or folders on a local drive. Windows rejects network paths, junctions, symbolic links and files with multiple hard links. If Tacit cannot read a OneDrive placeholder, export the file to a local folder and select it there. Save future exports in the same place.
+
+Plugins that use other Node.js modules, Bun APIs or native binaries need adapting.
 
 ## Minimal manifest
 

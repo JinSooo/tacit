@@ -1,4 +1,4 @@
-<!-- source: docs/plugins.md @ 8d22c5f205aa05ef58df762922253b748284c400 -->
+<!-- source: docs/plugins.md @ ff1006605ab712b83b57bee9cd6777763b7b69ad -->
 
 [English](../plugins.md) | 简体中文
 
@@ -24,7 +24,9 @@ Mac 和 Windows 都可从本地目录安装数据源插件，将导出的文字�
 
 从[纯文本示例](../../examples/text-file-plugin/plugin.json)或[聊天导出示例](../../examples/chat-export-plugin/README.md)开始。可读取 UTF-8 文本或字节、列目录、查询文件信息，并使用常用路径方法和 SHA-256。插件通过标准输出提交记录和读取进度，Tacit 在写入成功后保存进度。
 
-选择本机盘符上的普通文件或目录。Windows 会拒绝网络路径、目录联接和多重硬链接文件。依赖其他 Node.js 模块、Bun API 或原生二进制的插件需要适配。
+选择本机盘符上的普通文件或目录。Windows 会拒绝网络路径、目录联接、符号链接和多重硬链接文件。如果 Tacit 读不到 OneDrive 占位文件，把文件导出到本地文件夹，再从那里选择。后续更新也导出到同一位置。
+
+依赖其他 Node.js 模块、Bun API 或原生二进制的插件需要适配。
 
 ## 最小清单
 
