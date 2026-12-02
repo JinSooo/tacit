@@ -23,7 +23,7 @@ struct RelaySettingsSection: View {
   var body: some View {
     Section(L10n.Settings.crossNetworkConnections) {
       SettingsRow("Tailscale") {
-        Button(showTailscale ? L10n.Settings.close : L10n.Settings.tailscaleSetup) {
+        Button(showTailscale ? L10n.Settings.hideConnectionInstructions : L10n.Settings.tailscaleSetup) {
           showTailscale.toggle()
         }
         .accessibilityValue(showTailscale ? L10n.Settings.expanded : L10n.Settings.collapsed)
@@ -37,7 +37,7 @@ struct RelaySettingsSection: View {
             if let settings {
               Text(settings.mode == .custom ? L10n.Settings.relayConfigured : L10n.Settings.relayNotConfigured)
                 .foregroundStyle(Palette.muted)
-              Button(editing ? L10n.Settings.close : L10n.Settings.editRelay) {
+              Button(editing ? L10n.Settings.hideMailboxSettings : L10n.Settings.editRelay) {
                 editing.toggle()
               }
               .accessibilityValue(editing ? L10n.Settings.expanded : L10n.Settings.collapsed)
