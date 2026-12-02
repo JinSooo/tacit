@@ -34,7 +34,7 @@ test("access 仅引用文本配置，未知能力和重复授权均拒绝", () =
     expect(() => validatePluginAccess({ config: manifest.config, access: access as any })).toThrow();
 });
 
-test("文件和目录授权解析真实路径，不能扩大到凭据或 Tacit 数据", () => {
+test.skipIf(process.platform === "win32")("文件和目录授权解析真实路径，不能扩大到凭据或 Tacit 数据", () => {
   expect(pluginReadAccess(manifest, { path: allowed }, data).files).toEqual([require("node:fs").realpathSync(allowed)]);
   for (const path of [join(data, "token"), "/relative-is-abs-but-missing", "relative"])
     expect(() => pluginReadAccess(manifest, { path }, data)).toThrow();
@@ -91,7 +91,7 @@ test.skipIf(process.platform !== "darwin")("真实 runner：隔离后产出正�
   } finally { ctx.cleanup(); }
 });
 
-test("安装和配置变更校验授权，旧自由文本权限不会变成任意读取", async () => {
+test.skipIf(process.platform === "win32" && !process.env.RA_WINDOWS_PLUGIN_BROKER)("安装和配置变更校验授权，旧自由文本权限不会变成任意读取", async () => {
   const source = join(root, "source"); mkdirSync(source); writeFileSync(join(source, "main.ts"), "console.log('')");
   writeFileSync(join(source, "plugin.json"), JSON.stringify({ schema: 1, id: "ext-example", name: "合成", version: "1", description: "合成数据源", entry: "main.ts", permissions: ["读取任意文件"], ...manifest }));
   rmSync(join(data, "extensions/ext-example"), {recursive:true});

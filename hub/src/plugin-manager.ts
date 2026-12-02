@@ -4,14 +4,15 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { redactString } from "./redact.ts";
-import { validatePluginAccess, pluginReadAccess, SandboxError, type PluginAccess } from "./plugin-sandbox.ts";
+import { validatePluginAccess, pluginReadAccess, inspectWindowsPluginPath, SandboxError, type PluginAccess } from "./plugin-sandbox.ts";
+import { copyWindowsPluginSnapshot } from "./windows-plugin-files.ts";
 import { dataDirOf } from "./hub-json.ts";
 
 export interface PluginField { key: string; label: string; type: "string" | "boolean" | "number"; description?: string; required?: boolean; default?: string | boolean | number }
 export interface PluginManifest { schema: 1; id: string; name: string; version: string; description: string; entry: string; permissions: string[]; config: PluginField[]; access?: PluginAccess }
-export interface InstalledPlugin { manifest: PluginManifest; origin: string; values: Record<string, string | number | boolean>; revision?: string; contentHash?: string }
+export interface InstalledPlugin { manifest: PluginManifest; origin: string; values: Record<string, string | number | boolean>; revision?: string; contentHash?: string; enabled?: boolean }
 export interface PluginPreview extends InstalledPlugin { ticket: string; updating: boolean; previousRevision?: string }
-export interface PluginRequest { action: "list" | "prepare" | "install" | "configure" | "uninstall" | "discard"; source?: string; id?: string; ticket?: string; values?: unknown; deleteRecords?: boolean; hub?: string }
+export interface PluginRequest { action: "list" | "get" | "prepare" | "install" | "configure" | "uninstall" | "discard" | "inspect" | "enable"; source?: string; id?: string; ticket?: string; values?: unknown; deleteRecords?: boolean; hub?: string; directory?: boolean; enabled?: boolean }
 export class PluginError extends Error {}
 const fail = (message: string): never => { throw new PluginError(message); };
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -47,7 +48,9 @@ function valuesFor(m: PluginManifest, input: unknown, required: boolean): Instal
   const result: InstalledPlugin["values"] = {};
   for (const key of Object.keys(data)) if (!m.config.some(f => f.key === key)) fail("配置中有未声明的项");
   for (const f of m.config) {
-    const v = data[f.key] ?? f.default ?? (f.type === "boolean" ? false : undefined);
+    const windowsGrant = process.platform === "win32" &&
+      (m.access?.readFiles?.includes(f.key) || m.access?.readDirectories?.includes(f.key));
+    const v = data[f.key] ?? (windowsGrant ? undefined : f.default) ?? (f.type === "boolean" ? false : undefined);
     if (v === undefined || v === "") { if (required && f.required) fail(`请填写${f.label}`); continue; }
     if (typeof v !== f.type || typeof v === "number" && !Number.isFinite(v) || typeof v === "string" && v.length > 4000) fail(`${f.label}的值不正确`);
     result[f.key] = v as string | boolean | number;
@@ -56,11 +59,8 @@ function valuesFor(m: PluginManifest, input: unknown, required: boolean): Instal
   return result;
 }
 function approvePaths(m: PluginManifest, values: InstalledPlugin["values"], dataDir: string) {
-  pluginReadAccess(m, values, dataDir);
-  // Persist the approved target, so retargeting a source symlink cannot change a saved grant.
-  for (const key of [...m.access?.readFiles ?? [], ...m.access?.readDirectories ?? []]) {
-    if (typeof values[key] === "string" && values[key]) values[key] = realpathSync(values[key] as string);
-  }
+  // Persist exactly the resolved path that was verified, without resolving it a second time.
+  Object.assign(values, pluginReadAccess(m, values, dataDir, process.platform === "win32").resolved);
 }
 const GIT = process.platform === "win32" ? "git" : "/usr/bin/git";
 
@@ -102,11 +102,15 @@ export class PluginManager {
     try {
       let revision: string | undefined;
       if (isAbsolute(source)) {
-        const original = realpathSync(source);
+        const windows = process.platform === "win32";
+        const original = windows ? inspectWindowsPluginPath(source, true, this.dataDir) : realpathSync(source);
         const rel = relative(original, this.root);
         if (rel === "" || !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel)) fail("不能把插件存储目录或其父目录作为安装来源");
-        snapshotHash(original);
-        cpSync(original, code, { recursive: true, filter: p => !p.split(sep).includes(".git") });
+        if (windows) copyWindowsPluginSnapshot(original, code);
+        else {
+          snapshotHash(original);
+          cpSync(original, code, { recursive: true, filter: p => !p.split(sep).includes(".git") });
+        }
       } else {
         let url: URL; try { url = new URL(source); } catch { return fail("Git 地址需使用 https:// 或 ssh://"); }
         if (!["https:", "ssh:"].includes(url.protocol) || url.password || url.protocol === "https:" && url.username) fail("Git 地址需使用 HTTPS 或 SSH，不能包含密码或令牌");
@@ -128,13 +132,15 @@ export class PluginManager {
     } catch (error) { removeFile(stage, { recursive: true, force: true }); throw error; }
   }
   stage(ticket: string): string { if (!/^[0-9a-f-]{36}$/.test(ticket)) fail("安装预览已失效，请重新选择"); return join(this.root, ".preview-" + ticket); }
-  install(ticket: string, input: unknown): InstalledPlugin {
+  install(ticket: string, input: unknown, id?: string): InstalledPlugin {
     const stage = this.stage(ticket), p = JSON.parse(readFileSync(join(stage, "preview.json"), "utf8")) as PluginPreview & { hash: string };
     if (snapshotHash(join(stage, "code")) !== p.hash) fail("预览后的插件文件发生变化，请重新预览");
     const m = manifestAt(join(stage, "code")), values = valuesFor(m, input, true), target = this.path(m.id);
+    if (id && m.id !== id) fail("插件清单与安装预览不符");
     if (existsSync(target) !== p.updating) fail("安装状态已变化，请重新预览");
     approvePaths(m, values, this.dataDir);
-    const installed = { manifest: m, origin: p.origin, values, revision: p.revision, contentHash: p.hash };
+    const installed = { manifest: m, origin: p.origin, values, revision: p.revision, contentHash: p.hash,
+      ...(process.platform === "win32" ? { enabled: false } : {}) };
     atomic(join(stage, "installed.json"), installed);
     removeFile(join(stage, "preview.json"));
     const backup = join(this.root, ".previous-" + randomUUID());
@@ -145,6 +151,12 @@ export class PluginManager {
   }
   configure(id: string, input: unknown): InstalledPlugin {
     const p = this.installed(id); p.values = valuesFor(p.manifest, input, true); approvePaths(p.manifest, p.values, this.dataDir); atomic(join(this.path(id), "installed.json"), p); return p;
+  }
+  setEnabled(id: string, enabled: boolean): InstalledPlugin {
+    const plugin = this.installed(id);
+    plugin.enabled = enabled;
+    atomic(join(this.path(id), "installed.json"), plugin);
+    return plugin;
   }
   async uninstall(id: string, deleteRecords: boolean, hub?: string) {
     this.installed(id); let deleted = 0;
@@ -170,8 +182,15 @@ export class PluginManager {
   async dispatch(r: PluginRequest): Promise<unknown> {
     switch (r.action) {
       case "list": return { plugins: this.list() };
+      case "get": return { plugin: this.installed(r.id ?? "") };
+      case "inspect":
+        if (process.platform !== "win32") return fail("未知插件操作");
+        return { path: inspectWindowsPluginPath(r.source ?? "", r.directory === true, this.dataDir) };
+      case "enable":
+        if (process.platform !== "win32" || typeof r.enabled !== "boolean") return fail("未知插件操作");
+        return { plugin: this.setEnabled(r.id ?? "", r.enabled) };
       case "prepare": return { preview: await this.prepare(r.source ?? "", r.id) };
-      case "install": return { plugin: this.install(r.ticket ?? "", r.values ?? {}) };
+      case "install": return { plugin: this.install(r.ticket ?? "", r.values ?? {}, r.id) };
       case "configure": return { plugin: this.configure(r.id ?? "", r.values ?? {}) };
       case "uninstall": return await this.uninstall(r.id ?? "", r.deleteRecords === true, r.hub);
       case "discard": removeFile(this.stage(r.ticket ?? ""), { recursive: true, force: true }); return {};
@@ -181,5 +200,8 @@ export class PluginManager {
 }
 export async function pluginCLI() {
   try { const request = JSON.parse(readFileSync(0, "utf8")) as PluginRequest; console.log(JSON.stringify(await new PluginManager(dataDirOf()).dispatch(request))); }
-  catch (error) { console.log(JSON.stringify({ error: error instanceof PluginError || error instanceof SandboxError ? error.message : "插件操作失败，请检查目录权限和清单后重试" })); process.exitCode = 1; }
+  catch (error) { console.log(JSON.stringify({
+    error: error instanceof PluginError || error instanceof SandboxError ? error.message : "插件操作失败，请检查目录权限和清单后重试",
+    ...(error instanceof Error && error.name === "SandboxUnavailableError" ? { code: "sandbox" } : {}),
+  })); process.exitCode = 1; }
 }

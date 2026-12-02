@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { windowsPluginBroker, windowsPluginFiles } from "./windows-plugin-files.ts";
 
 /** Entries name string configuration fields, never executable code or free-form policy. */
 export interface PluginAccess { readFiles?: string[]; readDirectories?: string[] }
@@ -32,26 +33,55 @@ export function validatePluginAccess(manifest: SandboxManifest): void {
 
 function protectedRoots(dataDir: string): string[] {
   const home = homedir();
-  return [dataDir, join(home, "Library/Keychains"), "/Library/Keychains", join(home, ".ssh"), join(home, ".aws"), join(home, ".codex"), join(home, ".claude")].map(canonical);
+  const common = [dataDir, join(home, ".ssh"), join(home, ".aws"), join(home, ".codex"), join(home, ".claude")];
+  if (process.platform === "win32") {
+    const roaming = process.env.APPDATA ?? join(home, "AppData/Roaming");
+    const local = process.env.LOCALAPPDATA ?? join(home, "AppData/Local");
+    return [...common, ...[roaming, local].flatMap(root =>
+      ["Credentials", "Vault", "Protect"].map(folder => join(root, "Microsoft", folder)))].map(canonical);
+  }
+  return [...common, join(home, "Library/Keychains"), "/Library/Keychains"].map(canonical);
 }
 
 /** Called both when granting configuration and immediately before executing it. */
-export function pluginReadAccess(manifest: SandboxManifest, values: Record<string, unknown>, dataDir: string) {
+export function pluginReadAccess(manifest: SandboxManifest, values: Record<string, unknown>, dataDir: string, approved = false) {
   validatePluginAccess(manifest);
   const protectedPaths = protectedRoots(realpathSync(dataDir));
   const files: string[] = [], directories: string[] = [];
+  const resolved: Record<string, string> = {};
   for (const kind of ["readFiles", "readDirectories"] as const) for (const key of manifest.access?.[kind] ?? []) {
     const value = values[key];
     if (value === undefined || value === "") continue;
     if (typeof value !== "string" || !isAbsolute(value) || /[\x00-\x1f]/.test(value)) fail("获准读取的路径必须是完整路径");
-    let path: string;
-    try { path = realpathSync(value as string); } catch { return fail("获准读取的文件或目录不存在"); }
-    const s = statSync(path);
-    if (kind === "readFiles" ? !s.isFile() : !s.isDirectory()) fail("获准路径与文件或目录类型不符");
+    let path: string, isDirectory: boolean;
+    try {
+      if (process.platform === "win32") {
+        // This cannot follow aliases, junctions or remote paths even during approval.
+        const info = approved ? windowsPluginFiles.stat(value as string) : windowsPluginFiles.inspect(value as string);
+        path = info.path;
+        isDirectory = info.directory;
+      } else {
+        path = realpathSync(value as string);
+        const stat = statSync(path);
+        if (!stat.isFile() && !stat.isDirectory()) return fail("获准路径与文件或目录类型不符");
+        isDirectory = stat.isDirectory();
+      }
+    } catch (error) {
+      if ((error as Error)?.name === "SandboxUnavailableError") throw error;
+      return fail(process.platform === "win32"
+        ? "无法读取获准路径，请选择可读的本机文件或目录" : "获准读取的文件或目录不存在");
+    }
+    if (kind === "readFiles" ? isDirectory : !isDirectory) fail("获准路径与文件或目录类型不符");
     if (protectedPaths.some(root => inside(root, path) || kind === "readDirectories" && overlaps(root, path))) fail("不能授权读取 Tacit 数据、钥匙串或凭据目录");
     (kind === "readFiles" ? files : directories).push(path);
+    resolved[key] = path;
   }
-  return { files, directories, protectedPaths };
+  return { files, directories, protectedPaths, resolved };
+}
+
+export function inspectWindowsPluginPath(path: string, directory: boolean, dataDir: string) {
+  const access = { [directory ? "readDirectories" : "readFiles"]: ["chosen"] };
+  return pluginReadAccess({ access, config: [{ key: "chosen", type: "string" }] }, { chosen: path }, dataDir).resolved.chosen!;
 }
 
 /** Current macOS implementation. Missing/deprecated tooling never silently falls back to unrestricted execution. */
@@ -78,5 +108,27 @@ export function sandboxLaunch(options: { sandbox: PluginSandbox; dataDir: string
     command: ["/usr/bin/sandbox-exec", "-p", profile, runtime, ...options.command.slice(1)],
     env: { PATH: "/usr/bin:/bin", HOME: "/var/empty", TMPDIR: "/var/empty", RA_PLUGIN_CONFIG: JSON.stringify(sandbox.values) },
     cwd: code,
+  };
+}
+
+export function windowsSandboxLaunch(options: { sandbox: PluginSandbox; dataDir: string; stateFile: string; command: string[] }) {
+  const { sandbox, dataDir, stateFile, command } = options;
+  const broker = windowsPluginBroker();
+  const data = realpathSync(dataDir);
+  const state = join(data, relative(dataDir, stateFile));
+  if (!inside(data, sandbox.code) || !inside(data, state)) fail("插件代码和游标必须来自安装目录");
+  const worker = join(import.meta.dir, "windows-plugin-vm.ts");
+  if (!existsSync(worker)) throw new SandboxUnavailableError("无法启动 Windows 第三方数据源隔离");
+  const env = Object.fromEntries(["SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+    .flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
+  return {
+    command: [command[0]!, "--no-install", "--no-env-file", worker],
+    cwd: import.meta.dir,
+    env: { ...env, RA_WINDOWS_PLUGIN_BROKER: broker },
+    input: (device: string) => JSON.stringify({
+      sandbox, dataDir: data, stateFile: state,
+      entry: command[3],
+      argv: [command[0], command[3], ...command.slice(4), "--device", device, "--state", state],
+    }),
   };
 }

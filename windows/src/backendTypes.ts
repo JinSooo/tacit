@@ -378,6 +378,12 @@ export interface SecurityEvent {
   action: "pair.complete" | "device.role_change" | "key.set" | string;
 }
 
+export interface ExtensionSource extends SourceRun {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
 export interface StatusSnapshot {
   lang: string;
   paused: boolean;
@@ -390,6 +396,7 @@ export interface StatusSnapshot {
   screen: ScreenRun;
   audio: AudioRun;
   wechat: WeChatRun;
+  extensionSources?: { available: boolean; items: ExtensionSource[] };
 }
 export interface DecisionHistoryOriginalPage {
   id: string;
