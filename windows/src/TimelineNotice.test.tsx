@@ -123,7 +123,7 @@ test("the checklist identifies the selected missing CLI before a first summary",
   state.tools = [{ id: "claude-code", installed: true, connected: false }, { id: "codex", installed: false, connected: false }];
   state.provider = "codex-cli";
   const local = await mount();
-  try { expect(local.container.querySelector(".setup-model-reason")?.textContent).toContain("Install and sign in"); }
+  try { expect(local.container.querySelector(".setup-model-reason")?.textContent).toContain("Install and sign in to Codex"); }
   finally { await local.unmount(); }
   const remote = await mount({ hub: { state: "running" }, remote: { mode: "remote" } } as never);
   try { expect(remote.container.querySelector(".setup-model-reason")).toBeNull(); }
