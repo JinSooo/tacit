@@ -1,6 +1,11 @@
 use crate::{
-    emit_status_changed, hub_supervisor::configure_no_window, plugins::plugin_failure_message,
-    window::SourceRun, AppState, StatusSnapshot,
+    config::AppPaths,
+    emit_status_changed,
+    hub_supervisor::configure_no_window,
+    locale::Lang,
+    plugins::{plugin_failure_message, PluginRunner},
+    window::SourceRun,
+    AppState, StatusSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -130,19 +135,20 @@ pub(crate) enum Request {
 }
 
 async fn management(
-    state: &AppState,
+    paths: &AppPaths,
+    lang: Lang,
     mut request: Value,
     delete_port: Option<u16>,
 ) -> Result<Value, String> {
     if let Some(port) = delete_port {
         request["hub"] = json!(format!("http://127.0.0.1:{port}"));
     }
-    let mut command = Command::new(&state.paths.bun_exe);
+    let mut command = Command::new(&paths.bun_exe);
     command
-        .arg(state.paths.hub_cli())
+        .arg(paths.hub_cli())
         .arg("plugins")
-        .current_dir(&state.paths.runtime_dir)
-        .env("RA_DATA_DIR", &state.paths.data_dir)
+        .current_dir(&paths.runtime_dir)
+        .env("RA_DATA_DIR", &paths.data_dir)
         .env(
             "RA_WINDOWS_PLUGIN_BROKER",
             std::env::current_exe().map_err(|_| "plugin_unavailable")?,
@@ -166,10 +172,7 @@ async fn management(
     let response: Value =
         serde_json::from_slice(&result.stdout).map_err(|_| "plugin_unavailable")?;
     if response.get("code").and_then(Value::as_str) == Some("sandbox") {
-        return Err(plugin_failure_message(
-            Some("sandbox"),
-            state.current_lang(),
-        ));
+        return Err(plugin_failure_message(Some("sandbox"), lang));
     }
     if !result.status.success() && response.get("error").is_none() {
         return Err("plugin_unavailable".into());
@@ -206,7 +209,8 @@ pub(crate) async fn extension_pick_path(
     };
     let result = check(
         management(
-            &state,
+            &state.paths,
+            state.current_lang(),
             json!({"action": "inspect", "source": source, "directory": directory}),
             None,
         )
@@ -261,64 +265,75 @@ pub(crate) async fn extension_manage(
         None
     };
 
+    let response = manage_source(
+        &state.plugins,
+        &state.paths,
+        state.current_lang(),
+        &request,
+        id,
+        delete_port,
+        || emit_status_changed(&app),
+    )
+    .await;
+    drop(delete_guard);
+    emit_status_changed(&app);
+    response
+}
+
+async fn manage_source(
+    plugins: &PluginRunner,
+    paths: &AppPaths,
+    lang: Lang,
+    request: &Request,
+    id: Option<&str>,
+    delete_port: Option<u16>,
+    on_change: impl Fn(),
+) -> Result<Value, String> {
     let mut run_guard = None;
     if let Some(id) = id {
-        let disable = matches!(
-            &request,
-            Request::Install { .. } | Request::Uninstall { .. }
-        );
-        let turn_off = matches!(&request, Request::Enable { enabled: false, .. });
-        if disable && installed(&state.paths.data_dir, id).await.is_some() {
+        let uninstall = matches!(request, Request::Uninstall { .. });
+        if uninstall && installed(&paths.data_dir, id).await.is_some() {
             check(
                 management(
-                    &state,
+                    paths,
+                    lang,
                     json!({ "action": "enable", "id": id, "enabled": false }),
                     None,
                 )
                 .await?,
             )?;
-            emit_status_changed(&app);
-            state.plugins.cancel_plugin(id);
+            on_change();
+            plugins.cancel_plugin(id);
         }
-        if disable || matches!(&request, Request::Configure { .. }) {
-            run_guard = Some(state.plugins.extension_run_lock(id).lock_owned().await);
-        }
-        if turn_off {
-            let response = check(
-                management(
-                    &state,
-                    serde_json::to_value(&request).map_err(|_| "plugin_unavailable")?,
-                    None,
-                )
-                .await?,
-            )?;
-            state.plugins.cancel_plugin(id);
-            let _stopped = state.plugins.extension_run_lock(id).lock_owned().await;
-            emit_status_changed(&app);
-            return Ok(response);
+        // Wait for the old run to finish before replacing its snapshot. The installer
+        // commits the new disabled version only after validation; a failed update
+        // leaves the old version enabled and its checkpoint intact.
+        if uninstall || matches!(request, Request::Install { .. } | Request::Configure { .. }) {
+            run_guard = Some(plugins.extension_run_lock(id).lock_owned().await);
         }
     }
 
     let response = management(
-        &state,
-        serde_json::to_value(&request).map_err(|_| "plugin_unavailable")?,
+        paths,
+        lang,
+        serde_json::to_value(request).map_err(|_| "plugin_unavailable")?,
         delete_port,
     )
     .await
     .and_then(check);
-    if response.is_ok()
-        && matches!(
-            &request,
-            Request::Uninstall { .. } | Request::Install { .. }
-        )
-    {
-        if let Some(id) = id {
-            state.plugins.clear_extension_status(id).await;
+    if let (Ok(_), Some(id)) = (&response, id) {
+        match request {
+            Request::Enable { enabled: false, .. } => {
+                plugins.cancel_plugin(id);
+                let _stopped = plugins.extension_run_lock(id).lock_owned().await;
+            }
+            Request::Uninstall { .. } | Request::Install { .. } => {
+                plugins.clear_extension_status(id).await;
+            }
+            _ => {}
         }
     }
     drop(run_guard);
-    drop(delete_guard);
-    emit_status_changed(&app);
     response
 }
 
@@ -328,17 +343,108 @@ pub(crate) async fn extension_run(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<StatusSnapshot, String> {
-    use crate::plugins::RunResult;
+    use crate::plugins::{RunResult, RunSkipReason};
     if !extension_id(&id) {
         return Err("plugin_unavailable".into());
     }
     let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
     match state
         .plugins
-        .run_checked(&id, None, false, &on_change)
+        .run_with_skip_reason(&id, None, false, &on_change)
         .await
     {
-        RunResult::Done | RunResult::Failed => Ok(state.snapshot().await),
-        _ => Err("source_inactive".into()),
+        Ok(RunResult::Done | RunResult::Failed) | Err(RunSkipReason::Busy) => {
+            Ok(state.snapshot().await)
+        }
+        Err(RunSkipReason::BackendUnavailable) => Err("background_unavailable".into()),
+        Ok(RunResult::Cancelled | RunResult::Skipped) | Err(RunSkipReason::Inactive) => {
+            Err("source_inactive".into())
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::config::CollectorSettings;
+    use std::{fs, sync::atomic::AtomicBool};
+    use tokio::sync::{watch, RwLock};
+
+    #[tokio::test]
+    async fn rejected_update_waits_for_active_run_and_preserves_enabled_plugin() {
+        let data = tempfile::tempdir().unwrap();
+        let id = "ext-paper-kite";
+        let paths = AppPaths {
+            data_dir: data.path().into(),
+            runtime_dir: data.path().join("runtime"),
+            bun_exe: data.path().join("runtime/fakebun.cmd"),
+        };
+        let installed_file = data
+            .path()
+            .join("extensions")
+            .join(id)
+            .join("installed.json");
+        let cursor = data.path().join("plugins").join(id).join("state.json");
+        fs::create_dir_all(installed_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.runtime_dir).unwrap();
+        let old = json!({ "manifest": { "id": id, "name": "Paper Kite", "version": "1" }, "enabled": true });
+        fs::write(&installed_file, old.to_string()).unwrap();
+        fs::write(&cursor, r#"{"position":42}"#).unwrap();
+        fs::write(
+            &paths.bun_exe,
+            "@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0fake-manager.ps1\"\r\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.runtime_dir.join("fake-manager.ps1"),
+            r#"
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+if ($request.action -eq 'enable') {
+    $file = Join-Path $env:RA_DATA_DIR 'extensions/ext-paper-kite/installed.json'
+    $old = Get-Content -Raw $file | ConvertFrom-Json
+    $old.enabled = $request.enabled
+    $old | ConvertTo-Json -Compress | Set-Content $file
+    [Console]::Write('{}')
+} else {
+    [Console]::Write('{"error":"Preview expired"}')
+    exit 1
+}
+"#,
+        )
+        .unwrap();
+        let (_port, port_rx) = watch::channel(Some(49363));
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let plugins = PluginRunner::new(
+            paths.clone(),
+            Lang::En,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(RwLock::new(CollectorSettings::default())),
+            port_rx,
+            shutdown_rx,
+        );
+        let running = plugins.extension_run_lock(id).lock_owned().await;
+        let request = Request::Install {
+            id: id.to_owned(),
+            ticket: "expired".into(),
+            values: json!({}),
+        };
+        let update = manage_source(&plugins, &paths, Lang::En, &request, Some(id), None, || {});
+        tokio::pin!(update);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut update)
+                .await
+                .is_err()
+        );
+        assert!(installed(data.path(), id).await.unwrap().enabled);
+        fs::write(&cursor, r#"{"position":43}"#).unwrap();
+        drop(running);
+
+        assert_eq!(update.await, Err("Preview expired".into()));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(installed_file).unwrap()).unwrap(),
+            old
+        );
+        assert_eq!(fs::read_to_string(cursor).unwrap(), r#"{"position":43}"#);
     }
 }

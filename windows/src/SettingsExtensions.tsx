@@ -43,7 +43,7 @@ export function SettingsExtensions({ lang, snapshot, source, update, close, open
   function explain(value: unknown) {
     const message = typeof value === "string" ? value : value instanceof Error ? value.message : "";
     if (message === "plugin_unavailable") return unavailable;
-    if (message === "background_unavailable") return l("本机后台暂不可用。", "The local Background service is unavailable.");
+    if (message === "background_unavailable") return l("后台服务还没准备好，请稍后再试。", "The background service isn’t ready yet. Try again shortly.");
     if (message === "source_inactive") return l("数据源尚未开启或记录已暂停。", "The source is off or recording is paused.");
     return message && (lang === "zh" || !/[\u3400-\u9fff]/.test(message)) ? message : operationFailed;
   }
