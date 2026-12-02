@@ -32,6 +32,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 }
 
 struct SettingsPage: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   var body: some View {
     Group {
@@ -45,11 +46,7 @@ struct SettingsPage: View {
           directConnectionRequired(RemoteBackendSettingsModel.modelsNotice)
         }
       case .agents:
-        if store.canManageBackend {
-          AgentSettingsView().id(store.remoteBackend?.context.binding.route)
-        } else {
-          directConnectionRequired(L10n.Settings.agentDirectNotice)
-        }
+        AgentSettingsView().id(store.remoteBackend?.context.binding.route)
       case .hub: HubSettingsView { store.settingsGroup = .models }
       case .privacy: PrivacySettingsView()
       case .maintenance: MaintenanceSettingsView()
@@ -74,7 +71,7 @@ struct SettingsPage: View {
         Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
       }
     }
-    .tint(Palette.accent)
+    .tint(accent)
   }
 }
 
@@ -161,14 +158,16 @@ struct SettingsMessage: View {
 // MARK: 通用
 
 struct GeneralSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   @EnvironmentObject private var language: LanguageStore
   @Environment(ViewerStore.self) private var store
 
   var body: some View {
     SettingsForm {
-      LoginStartupSection()
+      AppearanceSettingsSection()
       Section {
-        SettingsRow(L10n.Settings.displayLanguage) {
+        LoginStartupRows()
+        SettingsRow {
           Picker(L10n.Settings.displayLanguage, selection: $language.preference) {
             ForEach(LanguagePreference.allCases, id: \.self) { preference in
               Text(L10n.Settings.languageOption(preference)).tag(preference)
@@ -178,22 +177,25 @@ struct GeneralSettingsView: View {
           .labelsHidden()
           .fixedSize()
           .accessibilityLabel(L10n.Settings.displayLanguage)
+        } label: {
+          HStack(spacing: 4) {
+            Text(L10n.Settings.language)
+            SettingsHelp(topic: L10n.Settings.language, text: L10n.Settings.languageNote)
+          }
         }
       } header: {
-        Text(L10n.Settings.language)
-      } footer: {
-        Note(L10n.Settings.languageNote)
+        Text(L10n.Settings.preferences)
       }
       Section(L10n.Settings.about) {
         SettingsVersionRow(notice: store.update)
         SettingsRow(L10n.Settings.build, value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? L10n.Settings.localBuild)
       }
     }
-    .tint(Palette.accent)
+    .tint(accent)
   }
 }
 
-private struct LoginStartupSection: View {
+private struct LoginStartupRows: View {
   @Environment(ViewerStore.self) private var store
   @State private var enabled = false
   @State private var installed = false
@@ -202,19 +204,26 @@ private struct LoginStartupSection: View {
   @State private var error: String?
   private var startup: LoginStartup? { store.loginStartup }
   var body: some View {
-    Section {
-      Toggle(L10n.Settings.startAtLogin, isOn: Binding(get: { enabled }, set: { value in
-        busy = true; error = nil
-        Task {
-          do { try startup?.setEnabled(value) } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
-          refresh(); busy = false
+    Group {
+      SettingsRow {
+        Toggle(L10n.Settings.startAtLogin, isOn: Binding(get: { enabled }, set: { value in
+          busy = true; error = nil
+          Task {
+            do { try startup?.setEnabled(value) } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+            refresh(); busy = false
+          }
+        }))
+        .labelsHidden().toggleStyle(.switch).disabled(!installed || busy)
+      } label: {
+        HStack(spacing: 4) {
+          Text(L10n.Settings.startAtLogin)
+          SettingsHelp(topic: L10n.Settings.startAtLogin, text: L10n.Settings.startupNote)
         }
-      })).toggleStyle(.switch).disabled(!installed || busy)
+      }
       if mixed { SettingsMessage(text: L10n.Settings.mixedStartup) }
       if !installed { SettingsMessage(text: L10n.Settings.startupIncomplete) }
       if let error { SettingsMessage(text: error) }
-    } header: { Text(L10n.Settings.startup) }
-    footer: { Note(L10n.Settings.startupNote) }
+    }
     .task {
       while !Task.isCancelled { refresh(); await WindowVisibility.pause(.seconds(5)) }
     }
@@ -225,6 +234,7 @@ private struct LoginStartupSection: View {
 // MARK: 后台服务
 
 struct HubSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   let openModels: () -> Void
   @Environment(ViewerStore.self) private var store
   @Environment(\.openURL) private var openURL
@@ -242,20 +252,20 @@ struct HubSettingsView: View {
     let model = store.remoteBackend
     ScrollViewReader { proxy in
       SettingsForm {
+        if store.canManageBackend {
+          // 分组表单要直接拿到 Section，各分组按路由重读，避免错位。
+          DeviceSettingsSection(relaySettings: relaySettings)
+        }
+        RelaySettingsSection { relaySettings = $0 }
         if let model {
           RemoteBackendSettingsSection(model: model, queue: c.queue, sent: c.sent, openModels: openModels) {
             localRows(c)
           }
         } else if !store.isRemoteBackend {
-          Section {
+          Section(L10n.Settings.backgroundService) {
             SettingsRow(L10n.Settings.currentBackend, value: L10n.Settings.thisMac)
             localRows(c)
-          } header: { Text(L10n.Settings.backgroundService) } footer: { Note(L10n.Settings.localPortNote) }
-        }
-        if store.canManageBackend {
-          // 分组表单要直接拿到 Section：不在外面套 .id，换后台时由各分组自己按路由重读（2026-11-24 套 .id 曾让分组错位、标题重复）。
-          DeviceSettingsSection(relaySettings: relaySettings)
-          RelaySettingsSection { relaySettings = $0 }
+          }
         }
       }
       .onChange(of: store.focusDeviceList && store.canManageBackend, initial: true) { _, requested in
@@ -264,7 +274,7 @@ struct HubSettingsView: View {
         store.focusDeviceList = false
       }
     }
-    .tint(Palette.accent)
+    .tint(accent)
     .task {
       while !Task.isCancelled {
         model?.refreshContext()
@@ -299,7 +309,7 @@ struct HubSettingsView: View {
     let editable = !store.isRemoteBackend && (info?.locked == false || (offline && localEditable && AppSetup.activity != .running))
     let edited = editable && port != baselinePort
     let validPort = Int(port).flatMap { (1024...65535).contains($0) ? $0 : nil }
-    SettingsRow(L10n.Settings.port) {
+    SettingsRow {
       HStack(spacing: 8) {
         TextField(L10n.Settings.port, text: $port).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 90)
           .font(.mono(TextSize.body)).multilineTextAlignment(.trailing).disabled(!editable || busy)
@@ -315,6 +325,11 @@ struct HubSettingsView: View {
           }
           .disabled(busy || validPort == nil)
         }
+      }
+    } label: {
+      HStack(spacing: 4) {
+        Text(L10n.Settings.backendPort)
+        SettingsHelp(topic: L10n.Settings.backendPort, text: L10n.Settings.localPortNote)
       }
     }
     if edited && validPort == nil {

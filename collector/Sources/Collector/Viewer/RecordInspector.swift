@@ -6,6 +6,7 @@ private enum RecordTextAnchor { case searchHit }
 
 /// 右侧检查器：一条记录的全部内容、上下文、修正和删除。
 struct RecordInspector: View {
+  @Environment(\.viewerAccent) private var accent
   /// 记录所在的活动段，点了回到那一段。
   struct Back { let title: String; let action: () -> Void }
   let id: String
@@ -206,7 +207,7 @@ struct RecordInspector: View {
                 .fixedSize().gridColumnAlignment(.leading)
               if key == "url", let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") {
                 Link(destination: url) {
-                  Text(value).multilineTextAlignment(.leading).foregroundStyle(Palette.accent)
+                  Text(value).multilineTextAlignment(.leading).foregroundStyle(accent)
                 }.lineLimit(3)
               } else if ["repo", "cwd", "dir", "path"].contains(key) {
                 Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (value as NSString).expandingTildeInPath) } label: {
@@ -329,6 +330,7 @@ private struct RecordActionStyle: ButtonStyle {
 }
 
 private struct RecordBodyText: View {
+  @Environment(\.viewerAccent) private var accent
   let text: String
   let source: String
   var searchRange: Range<String.Index>? = nil
@@ -364,7 +366,7 @@ private struct RecordBodyText: View {
         Text(String(text[..<before])).recordReadingStyle()
       }
       (Text(String(text[start..<range.lowerBound]))
-        + Text(String(text[range])).foregroundStyle(Palette.accent).bold()
+        + Text(String(text[range])).foregroundStyle(accent).bold()
         + Text(String(text[range.upperBound...]))).recordReadingStyle()
         .id(RecordTextAnchor.searchHit)
     }

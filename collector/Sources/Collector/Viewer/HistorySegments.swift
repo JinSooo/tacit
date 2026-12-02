@@ -35,6 +35,7 @@ import CollectorCore
 
 /// 列表里的一段活动：事项名作标题，下面是在做什么和涉及的应用。
 struct SegmentRow: View {
+  @Environment(\.viewerAccent) private var accent
   let block: SegmentBlock
   /// 段里对话的总结标题，没提炼的段用它说明在聊什么。
   var conversation: String? = nil
@@ -101,7 +102,7 @@ struct SegmentRow: View {
       }
       .background {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(selected ? Palette.accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
+          .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
       }
       .animation(Motion.quick, value: selected)
       .contentShape(Rectangle())

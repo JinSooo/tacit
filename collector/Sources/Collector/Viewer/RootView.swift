@@ -3,6 +3,7 @@ import SwiftUI
 import CollectorCore
 
 struct RootView: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
 
@@ -51,8 +52,8 @@ struct RootView: View {
       Text(L10n.projectRemovalExplanation)
     }
     .background(BehindWindowMaterial().ignoresSafeArea())
-    .tint(Palette.accent)
-    .accentColor(Palette.accent)
+    .tint(accent)
+    .accentColor(accent)
     .task {
       while !Task.isCancelled {
         store.refreshCapture()
@@ -251,6 +252,7 @@ struct SidebarLabel: View {
 
 /// 侧边栏底部：采集状态，右边是暂停 / 继续和设置。
 struct CaptureFooter: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
 
   var body: some View {
@@ -313,7 +315,7 @@ struct CaptureFooter: View {
       else { store.showSettings() }
     } label: { PhIcon("gear-six", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
       .buttonStyle(.plain)
-      .foregroundStyle(store.settingsPresented ? Palette.accent : Palette.muted)
+      .foregroundStyle(store.settingsPresented ? accent : Palette.muted)
       .help(settingsAction).accessibilityLabel(settingsAction)
   }
 
@@ -329,7 +331,7 @@ struct CaptureFooter: View {
         .help(L10n.pauseRecording).accessibilityLabel(L10n.pauseRecording)
     case .paused:
       Button { store.perform(.resume) } label: { PhIcon("play", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
-        .buttonStyle(.plain).foregroundStyle(Palette.accent)
+        .buttonStyle(.plain).foregroundStyle(accent)
         .help(L10n.Menu.resume).accessibilityLabel(L10n.Menu.resume)
     case .noPermission:
       Button(L10n.grantAccess) { store.perform(.requestAX) }.buttonStyle(.accentLink).fixedSize()

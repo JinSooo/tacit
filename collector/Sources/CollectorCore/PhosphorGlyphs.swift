@@ -50,6 +50,7 @@ public enum PhosphorGlyphs {
     ("git-merge", 0xE280),
     ("globe", 0xE288),
     ("hourglass", 0xE2B2),
+    ("info", 0xE2CE),
     ("leaf", 0xE2DA),
     ("link", 0xE2E2),
     ("list-bullets", 0xE2F2),

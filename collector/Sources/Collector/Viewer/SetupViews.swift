@@ -90,10 +90,28 @@ struct AgentSettingsView: View {
   @State private var error: String?
   @State private var showInstructions = false
 
+  private let readers = AgentTools.sessionSources.compactMap(AgentTools.session(source:))
+
   var body: some View {
     SettingsForm {
       Section {
-        if let tools {
+        Text(readers.map(\.label).joined(separator: L10n.listSeparator))
+          .fixedSize(horizontal: false, vertical: true)
+        SettingsRow {
+          Button(L10n.Settings.configureSessionRecording) { store.settingsGroup = .sources }
+        } label: {
+          Text(L10n.Settings.sessionRecordingNote)
+            .foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      } header: {
+        Text(L10n.Settings.sessionRecording(readers.count))
+      }
+      Section {
+        if !store.canManageBackend {
+          SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)
+          Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
+        } else if let tools {
           AgentToolRows(tools: tools, busy: busy, connect: { tool in
             Task { await set(tool, tool.shouldConnect) }
           }, showInstructions: { showInstructions = true })
@@ -102,13 +120,16 @@ struct AgentSettingsView: View {
         }
         if let note { SettingsMessage(text: note, warning: false) }
         if let error { SettingsMessage(text: error) }
-      } footer: {
-        Note(L10n.Settings.toolsNote)
+      } header: {
+        HStack(spacing: 4) {
+          Text(L10n.Settings.connectAIQueries)
+          SettingsHelp(topic: L10n.Settings.connectAIQueries, text: L10n.Settings.toolsNote)
+        }
       }
     }
-    .task { await load() }
+    .task(id: store.canManageBackend) { if store.canManageBackend { await load() } }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      guard busy == nil else { return }
+      guard store.canManageBackend, busy == nil else { return }
       Task { await load() }
     }
     .sheet(isPresented: $showInstructions) {
@@ -179,6 +200,7 @@ struct AgentToolRows: View {
 }
 
 struct AgentConnectionInstructions: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(\.dismiss) private var dismiss
   let config: AgentMCPConfig
 
@@ -202,7 +224,7 @@ struct AgentConnectionInstructions: View {
     .padding(24)
     .frame(width: 560)
     .frame(maxHeight: 600)
-    .tint(Palette.accent)
+    .tint(accent)
   }
 
   private var snippets: some View {
@@ -269,6 +291,7 @@ private struct AgentCopyButton: View {
 // MARK: 回顾 → 准备清单
 
 struct SetupChecklist: View {
+  @Environment(\.viewerAccent) private var accent
   let backend: AppSetup.ChecklistStep?
   let backendChecked: Bool
   let health: DistillHealth?
@@ -442,7 +465,7 @@ struct SetupChecklist: View {
     HStack(alignment: .firstTextBaseline, spacing: 12) {
       // 完成的一步：虚线圈淡换成铜绿勾。
       PhIcon(done ? "check-circle" : "circle-dashed", fill: done, size: 16)
-        .foregroundStyle(done ? Palette.accent : Palette.faint)
+        .foregroundStyle(done ? accent : Palette.faint)
         .id(done).transition(.opacity)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
       VStack(alignment: .leading, spacing: 2) {

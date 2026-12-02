@@ -254,6 +254,7 @@ struct ProjectPage: View {
 }
 
 private struct ProjectContextRow: View {
+  @Environment(\.viewerAccent) private var accent
   let thread: HubThread
   let location: ReadingSession.Location
   let expanded: Bool
@@ -287,7 +288,7 @@ private struct ProjectContextRow: View {
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          DisclosureChevron(expanded: expanded).foregroundStyle(expanded ? Palette.accent : Palette.muted)
+          DisclosureChevron(expanded: expanded).foregroundStyle(expanded ? accent : Palette.muted)
         }
         .multilineTextAlignment(.leading).padding(.vertical, 12)
         .background(Palette.fill.opacity(hovering ? 1 : 0))

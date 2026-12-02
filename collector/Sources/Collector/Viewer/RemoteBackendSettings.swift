@@ -54,9 +54,7 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
         Button(L10n.Settings.gotIt) { Task { await model.dismissCleanup() } }.disabled(model.busy)
       }
       if let error = model.error { SettingsMessage(text: error) }
-    } header: { Text(L10n.Settings.backgroundService) } footer: {
-      if !model.isRemote { Note(L10n.Settings.localPortNote) }
-    }
+    } header: { Text(L10n.Settings.backgroundService) }
     if model.isRemote, let backup = model.backup, backup.recovery != .emptyLocalBackend {
       Section(L10n.Settings.localBackup) { backupRows(backup) }
     }
@@ -302,6 +300,7 @@ private struct RemoteBackendModelStatusRows: View {
 }
 
 struct RemoteBackendDetails: View {
+  @Environment(\.viewerAccent) private var accent
   let model: RemoteBackendSettingsModel
   let close: () -> Void
 
@@ -354,7 +353,7 @@ struct RemoteBackendDetails: View {
       Button(L10n.Settings.close, action: close).keyboardShortcut(.cancelAction).frame(maxWidth: .infinity, alignment: .trailing)
     }
     .padding(24).frame(width: 560, height: 650)
-    .background(Palette.paper).foregroundStyle(Palette.ink).tint(Palette.accent)
+    .background(Palette.paper).foregroundStyle(Palette.ink).tint(accent)
   }
 
   static func issueText(_ category: String) -> String {
@@ -375,6 +374,7 @@ struct RemoteBackendDetails: View {
 }
 
 struct RemoteBackendConfirmation: View {
+  @Environment(\.viewerAccent) private var accent
   enum Action {
     case switchBack(RemoteBackendSettingsModel.ReturnPreview)
     case deleteBackup
@@ -405,7 +405,7 @@ struct RemoteBackendConfirmation: View {
     }
     .padding(24).frame(width: 460, alignment: .leading)
     .font(.system(size: TextSize.body))
-    .background(Palette.paper).foregroundStyle(Palette.ink).tint(Palette.accent)
+    .background(Palette.paper).foregroundStyle(Palette.ink).tint(accent)
     .interactiveDismissDisabled(busy)
   }
 

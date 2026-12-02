@@ -19,6 +19,7 @@ enum TimelineReadingLayout {
 }
 
 struct TimelineSegmentRow: View {
+  @Environment(\.viewerAccent) private var accent
   let day: Date
   let item: DayDiary.Item
   var records: [HistoryRecord]? = nil
@@ -66,7 +67,7 @@ struct TimelineSegmentRow: View {
               .padding(.leading, 12).transition(.opacity)
           }
           DisclosureChevron(expanded: expanded)
-            .foregroundStyle(expanded ? Palette.accent : Palette.muted)
+            .foregroundStyle(expanded ? accent : Palette.muted)
             .padding(.leading, 12).accessibilityHidden(true)
         }
         .multilineTextAlignment(.leading)
@@ -95,7 +96,7 @@ struct TimelineSegmentRow: View {
     }
     .overlay(alignment: .topLeading) {
       // 同一个圆点：草稿是空心环，整理好后原位填实；展开时染成铜绿。
-      let color = expanded ? Palette.accent : Palette.muted
+      let color = expanded ? accent : Palette.muted
       let diameter: CGFloat = isDraft ? 7 : 5
       Circle().fill(isDraft ? Palette.paper : color)
         .overlay(Circle().strokeBorder(color, lineWidth: isDraft ? 1 : 0))

@@ -137,7 +137,6 @@ private func fixture() -> DeviceSettings {
           Button("添加设备") {}.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12).card()
-        Note(L10n.Settings.devicesNote)
       }
       .font(.system(size: TextSize.body))
       .padding(20).frame(width: 520)
@@ -161,7 +160,7 @@ private func fixture() -> DeviceSettings {
   }
 }
 
-@Test func deviceRolesExposeSummariesAndFooterCoversAllThreeLevels() {
+@Test func deviceRolesExposeSummariesAndHelpCoversAllThreeLevels() {
   for language: AppLanguage in [.zh, .en] {
     AppLanguage.$scopedLanguage.withValue(language) {
       let note = L10n.Settings.devicesNote
@@ -198,5 +197,21 @@ func deviceInvitationCountdown(_ seconds: Int, _ expected: String) {
     let down = HubError(message: L10n.cantReachBackgroundService, status: 0, kind: .unreachable)
     #expect(settingsReadFailure(down, fallback: L10n.Settings.devicesUnavailable, section: .devices)
       == "Can't read devices right now: can't reach the background service.")
+  }
+}
+
+
+@Test func invitationAndMailboxGuidanceSupportsWindowsAndDirectConnections() {
+  for language: AppLanguage in [.zh, .en] {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      #expect(L10n.Settings.anotherComputer.contains("Windows"))
+      #expect(L10n.Settings.computerInviteNote.contains("Windows"))
+      #expect(L10n.Settings.computerInviteNote.contains(L10n.Settings.backendAndConnection))
+      #expect(L10n.Settings.devicesNote.contains("Windows"))
+      #expect(L10n.Settings.inviteDirectNote.contains("Tailscale"))
+      #expect(L10n.Settings.disableRelayNote.contains("Tailscale"))
+      #expect(L10n.Settings.tailscaleInstructions.contains("47824"))
+      #expect(!L10n.Settings.tailscaleInstructions.contains("47823"))
+    }
   }
 }

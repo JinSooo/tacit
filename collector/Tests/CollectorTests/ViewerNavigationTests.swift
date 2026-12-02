@@ -80,11 +80,12 @@ import Testing
   let suite = "test.tacit.live-reader.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))
   defer { preferences.removePersistentDomain(forName: suite) }
-  preferences.set(SettingsGroup.sources.rawValue, forKey: SettingsGroup.preferenceKey)
+  let settingsFixture = ViewerFixtureProtocol.testsSettings
+  preferences.set((settingsFixture ? SettingsGroup.general : .sources).rawValue, forKey: SettingsGroup.preferenceKey)
   let remote = try WizardFixture()
   remote.useRemote()
   let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
-  store.remoteBackend = remote.model() // No lookup of local collection state.
+  if !settingsFixture { store.remoteBackend = remote.model() } // No lookup of local collection state.
   store.capture.sources = [
     .init(id: "screen", title: L10n.text(zh: "屏幕", en: "Screen"), kind: .builtin, enabled: true,
           permission: .granted, permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false),
@@ -180,6 +181,7 @@ import Testing
 }
 
 class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
+  static var testsSettings: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_SETTINGS"] == "1" }
   static var testsInvalidation: Bool { ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_INVALIDATION"] == "1" }
   private static let lock = NSLock()
   nonisolated(unsafe) private static var failingContent = false
@@ -212,6 +214,9 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
     case "GET" where Self.lock.withLock({ Self.failingContent })
       && ["/v1/days/", "/v1/history/", "/v1/threads/", "/v1/records", "/v1/timeline"].contains(where: url.path.hasPrefix):
       (status, payload) = (500, ["error": "fictional reload failed"])
+    case "POST" where Self.testsSettings && url.path == "/v1/settings/relay/test":
+      (status, payload) = (200, ["tacit_relay": 1,
+                                 "limits": ["space_bytes": 10_000, "message_bytes": 500, "retention_days": 7]])
     case "GET":
       payload = Self.payload(url: url)
       status = payload == nil ? 404 : 200
@@ -285,6 +290,25 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
     switch url.path {
     case "/v1/health": return ["ok": true]
     case "/v1/status": return ["distill": ["last_ok_at": DeviceProtocol.formatRFC3339(.now)]]
+    case "/v1/settings/hub" where testsSettings: return ["port": 47823, "listen": "127.0.0.1", "lan": false, "locked": false]
+    case "/v1/settings/devices" where testsSettings:
+      let devices = [("tide-workstation", "潮声工作台", "mac", "admin"), ("tide-phone", "采访手机", "android", "view"),
+                     ("archive-windows", "档案电脑", "windows", "admin")]
+      return ["lan": ["open": true, "port": 47824, "addrs": []], "current_device_id": "tide-workstation",
+              "devices": devices.map { id, name, platform, role in
+                ["id": id, "name": name, "platform": platform, "role": role, "paired_at": DeviceProtocol.formatRFC3339(.now),
+                 "last_seen": DeviceProtocol.formatRFC3339(.now.addingTimeInterval(-60)), "records": 0, "pending_changes": 0]
+              }]
+    case "/v1/settings/relay" where testsSettings:
+      return ["mode": "custom", "url": "https://relay.example.com", "connected": true, "unprocessable": 0,
+              "last_fetch_at": DeviceProtocol.formatRFC3339(.now.addingTimeInterval(-60)),
+              "devices": [["device": "tide-phone", "pending": 2]], "retiring": [],
+              "usage": ["day": today.key, "requests": 18, "by_kind": [:]]]
+    case "/v1/settings/agents" where testsSettings:
+      return ["tools": ["claude-code", "codex", "claude-desktop", "antigravity"].map {
+        ["id": $0, "label": AgentTools.auditTool(id: $0).label,
+         "installed": $0 != "antigravity", "connected": $0 == "codex", "partial": false]
+      }, "other_mcp": ["command": "tacit", "args": ["mcp", "--stdio"]]]
     case "/v1/pending": return ["pending": []]
     case "/v1/speakers": return ["speakers": []]
     case "/v1/projects":

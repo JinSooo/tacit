@@ -3,6 +3,7 @@ import CollectorCore
 
 /// 详细时间线的章节标记和来源泳道，支持选择记录和筛选。
 struct DayStrata: View {
+  @Environment(\.viewerAccent) private var accent
   struct Chapter: Identifiable, Hashable {
     let id: Int
     let start: Date
@@ -273,7 +274,7 @@ struct DayStrata: View {
       let rect = label == nil ? CGRect(x: full.minX, y: full.midY - 3, width: full.width, height: 6) : full
       let alpha = label == nil ? 0.16 : (i % 2 == 0 ? 0.08 : 0.05)
       ctx.fill(Path(roundedRect: rect, cornerRadius: min(Radius.control, rect.height / 2)),
-               with: .color((active ? Palette.accent : Palette.ink).opacity(active ? 0.3 : alpha)))
+               with: .color((active ? accent : Palette.ink).opacity(active ? 0.3 : alpha)))
       if let label { ctx.draw(label, at: CGPoint(x: rect.minX + 6, y: rect.midY), anchor: .leading) }
     }
 
@@ -293,7 +294,7 @@ struct DayStrata: View {
       let y = lanesTop + CGFloat(i) * lanePitch
       let a = x(r.start, plot, d)
       let recordSelected = r.id == selected
-      let color = recordSelected ? Palette.accent : Self.laneColors[sourceLane, default: Palette.muted]
+      let color = recordSelected ? accent : Self.laneColors[sourceLane, default: Palette.muted]
       let dim = (lane != nil && lane != sourceLane) || (brush.map { !overlaps(r, $0) } ?? false)
       let alpha = dim ? 0.25 : 0.9
       if r.isSpan, let e = r.end, x(e, plot, d) - a >= 2 {
@@ -313,22 +314,22 @@ struct DayStrata: View {
     if let b = brush {
       let a = x(max(b.lowerBound, d.lowerBound), plot, d), e = x(min(b.upperBound, d.upperBound), plot, d)
       let rect = CGRect(x: a, y: Self.axisHeight, width: max(2, e - a), height: bottom - Self.axisHeight)
-      ctx.fill(Path(roundedRect: rect, cornerRadius: Radius.control), with: .color(Palette.accent.opacity(0.08)))
-      ctx.stroke(Path(roundedRect: rect, cornerRadius: Radius.control), with: .color(Palette.accent.opacity(0.55)), lineWidth: 1)
+      ctx.fill(Path(roundedRect: rect, cornerRadius: Radius.control), with: .color(accent.opacity(0.08)))
+      ctx.stroke(Path(roundedRect: rect, cornerRadius: Radius.control), with: .color(accent.opacity(0.55)), lineWidth: 1)
     }
 
     // 选中
     if let s = selectedRect {
       let ring = s.insetBy(dx: -3, dy: -3)
-      ctx.stroke(Path(roundedRect: ring, cornerRadius: Radius.control), with: .color(Palette.accent), lineWidth: 1.5)
+      ctx.stroke(Path(roundedRect: ring, cornerRadius: Radius.control), with: .color(accent), lineWidth: 1.5)
     }
 
     // 此刻（当前位置用强调色）
     if cal.isDate(day, inSameDayAs: now) {
       let px = x(now, plot, d)
       var line = Path(); line.move(to: CGPoint(x: px, y: Self.axisHeight - 2)); line.addLine(to: CGPoint(x: px, y: bottom))
-      ctx.stroke(line, with: .color(Palette.accent), lineWidth: 1.2)
-      ctx.fill(Path(ellipseIn: CGRect(x: px - 3, y: Self.axisHeight - 5, width: 6, height: 6)), with: .color(Palette.accent))
+      ctx.stroke(line, with: .color(accent), lineWidth: 1.2)
+      ctx.fill(Path(ellipseIn: CGRect(x: px - 3, y: Self.axisHeight - 5, width: 6, height: 6)), with: .color(accent))
     }
 
     // 悬停指示线

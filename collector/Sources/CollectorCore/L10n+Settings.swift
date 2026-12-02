@@ -8,7 +8,7 @@ public extension L10n {
     public static var sources: String { L10n.text(zh: "数据源", en: "Sources") }
     public static var aiModels: String { L10n.text(zh: "AI 模型", en: "AI models") }
     public static var aiTools: String { L10n.text(zh: "AI 工具", en: "AI tools") }
-    public static var backendAndConnection: String { L10n.text(zh: "后台与连接", en: "Background service and connection") }
+    public static var backendAndConnection: String { L10n.text(zh: "设备与连接", en: "Devices & connections") }
     public static var privacy: String { L10n.text(zh: "隐私", en: "Privacy") }
     public static var maintenance: String { L10n.text(zh: "维护", en: "Maintenance") }
     public static var spaceCleanup: String { L10n.text(zh: "清理空间", en: "Free up space") }
@@ -26,25 +26,29 @@ public extension L10n {
     public static func spaceFreed(_ bytes: String) -> String { L10n.text(zh: "已释放 \(bytes)。", en: "Freed \(bytes).") }
     public static var settings: String { L10n.text(zh: "设置", en: "Settings") }
     public static var agentDirectNotice: String { L10n.text(zh: "连接 AI 工具需要直连远端后台。", en: "Connect directly to the remote background service to manage AI tools.") }
-    public static var openBackendSettings: String { L10n.text(zh: "前往后台与连接", en: "Open background service settings") }
+    public static var openBackendSettings: String { L10n.text(zh: "前往设备与连接", en: "Open Devices & connections") }
     public static var about: String { L10n.text(zh: "关于", en: "About") }
     public static var developmentBuild: String { L10n.text(zh: "开发版", en: "Development build") }
     public static var build: String { L10n.text(zh: "构建", en: "Build") }
     public static var localBuild: String { L10n.text(zh: "本地", en: "Local") }
-    public static var startAtLogin: String { L10n.text(zh: "登录后自动启动", en: "Start at login") }
+    public static var startAtLogin: String { L10n.text(zh: "登录时启动", en: "Start at login") }
     public static var mixedStartup: String { L10n.text(zh: "部分启动项的设置不一致，重新打开这个开关可统一。", en: "Turn this on again to apply the same setting to all startup items.") }
     public static var startupIncomplete: String { L10n.text(zh: "启动配置不完整，请重新安装应用。", en: "Reinstall Tacit to complete the startup configuration.") }
-    public static var startup: String { L10n.text(zh: "启动与运行", en: "Startup") }
-    public static var startupNote: String { L10n.text(zh: "登录这台 Mac 后在菜单栏运行，并启动保存与整理服务。关闭后本次继续运行，下次需手动打开应用。关闭主窗口不会停止记录。", en: "Tacit starts recording and summarizing when you log in if this is on, and keeps recording when you close the main window.") }
+    public static var appearance: String { L10n.text(zh: "外观", en: "Appearance") }
+    public static var themeColor: String { L10n.text(zh: "主题色", en: "Theme color") }
+    public static var preferences: String { L10n.text(zh: "偏好设置", en: "Preferences") }
+    public static func aboutSetting(_ topic: String) -> String { L10n.text(zh: "了解\(topic)", en: "About \(topic)") }
+    public static var startupNote: String { L10n.text(zh: "关闭后，本次记录会继续。", en: "Recording continues for this session if you turn this off.") }
     public static var revertChanges: String { L10n.text(zh: "撤销修改", en: "Revert changes") }
     public static var saving: String { L10n.text(zh: "正在保存…", en: "Saving…") }
     public static var save: String { L10n.text(zh: "保存", en: "Save") }
     public static var retry: String { L10n.text(zh: "重试", en: "Retry") }
-    public static var localPortNote: String { L10n.text(zh: "端口只在冲突时改，保存后后台服务会自动重启，记录会接着保存。", en: "Change the port if it conflicts with another service. Recording continues while the background service restarts.") }
+    public static var localPortNote: String { L10n.text(zh: "端口冲突时可以更换。保存后后台会重启，记录会接着保存。", en: "Change this port if there is a conflict. Recording continues while the service restarts.") }
     public static var currentBackend: String { L10n.text(zh: "当前后台", en: "Current background service") }
     public static var thisMac: String { L10n.text(zh: "这台 Mac", en: "This Mac") }
     public static var backgroundService: String { L10n.text(zh: "后台服务", en: "Background service") }
     public static var address: String { L10n.text(zh: "地址", en: "Address") }
+    public static var backendPort: String { L10n.text(zh: "后台端口", en: "Backend port") }
     public static var port: String { L10n.text(zh: "端口", en: "Port") }
     public static var restarting: String { L10n.text(zh: "正在重启…", en: "Restarting…") }
     public static var saveAndRestart: String { L10n.text(zh: "保存并重启", en: "Save and restart") }
@@ -138,7 +142,16 @@ public extension L10n {
     public static var connecting: String { L10n.text(zh: "正在连接…", en: "Connecting…") }
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
-    public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询你的历史记录，每次读取都记在运行记录里。", en: "Connected AI tools can search your history, with each read listed in the Run log.") }
+    public static func sessionRecording(_ count: Int) -> String {
+      L10n.count(count, one: "Record conversations (%@ tool)", other: "Record conversations (%@ tools)", zh: "记录会话（%@ 个）")
+    }
+    public static var sessionRecordingNote: String {
+      L10n.text(zh: "从本机工具读取会话。开启「数据源」中的「AI 会话」后才会记录。",
+                en: "Reads local conversations when AI sessions is enabled in Sources.")
+    }
+    public static var configureSessionRecording: String { L10n.text(zh: "打开数据源设置", en: "Open Sources settings") }
+    public static var connectAIQueries: String { L10n.text(zh: "接入 AI 查询", en: "Connect AI queries") }
+    public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolNotInstalled: String { L10n.text(zh: "这台 Mac 上没有安装", en: "Not installed on this Mac") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
     public static var toolConnected: String { L10n.text(zh: "已接入", en: "Connected") }
@@ -312,19 +325,28 @@ public extension L10n {
 
     // MARK: - Relay mailbox
 
+    public static var crossNetworkConnections: String { L10n.text(zh: "跨网连接", en: "Connections across networks") }
+    public static var tailscaleSetup: String { L10n.text(zh: "设置方法", en: "Setup instructions") }
+    public static var tailscaleInstructions: String {
+      L10n.text(
+        zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口（默认 47824）。",
+        en: "Open Tailscale on the phone and computer, join the same network, and allow both devices to reach each other. While the computer is online, use the invite from Add device to pair. On a paired phone, enter the computer’s Tailscale address and device port (47824 by default) under Direct address."
+      )
+    }
+    public static var editRelay: String { L10n.text(zh: "编辑信箱", en: "Edit mailbox") }
+    public static var relayConfigured: String { L10n.text(zh: "已配置", en: "Configured") }
+    public static var relayNotConfigured: String { L10n.text(zh: "未配置", en: "Not configured") }
     public static var relayMailbox: String { L10n.text(zh: "中转信箱", en: "Relay mailbox") }
-    public static var yourMailbox: String { L10n.text(zh: "自己的信箱", en: "Your own mailbox") }
     public static var currentAddress: String { L10n.text(zh: "当前地址", en: "Current address") }
     public static var lastMailboxFetch: String { L10n.text(zh: "上次取信", en: "Last retrieval") }
     public static var mailboxRequestsToday: String { L10n.text(zh: "今天的信箱请求", en: "Mailbox requests today") }
     public static var awaitingRetrieval: String { L10n.text(zh: "待取", en: "Awaiting retrieval") }
     public static var loadingRelaySettings: String { L10n.text(zh: "正在读取信箱设置…", en: "Loading relay mailbox settings…") }
     public static var relayTestPassed: String { L10n.text(zh: "连接测试通过。", en: "Connection test passed.") }
-    public static var relayNote: String { L10n.text(zh: "配好后会自动同步给已连接的设备，无需在手机单独设置。信箱只经手加密内容，能看到传输的时间和大小。", en: "Synced automatically to connected devices—no separate setup is needed on your phone. The relay mailbox handles encrypted content and can see transfer times and sizes.") }
-    public static var relayCustomHint: String { L10n.text(zh: "填写你自部署的中转信箱地址（见项目 relay/ 目录）。", en: "Enter the address of your self-hosted relay mailbox (see relay/ in the repo).") }
+    public static var relayNote: String { L10n.text(zh: "设备无法直连时，信箱会暂存加密记录，电脑取走后即删除。配好后，手机自动接收设置。", en: "The mailbox holds encrypted records when devices cannot connect directly and removes them after the computer retrieves them. Paired phones receive the settings automatically.") }
     public static var disableRelayQuestion: String { L10n.text(zh: "关闭中转信箱？", en: "Turn off the relay mailbox?") }
     public static var disableRelay: String { L10n.text(zh: "关闭信箱", en: "Turn off mailbox") }
-    public static var disableRelayNote: String { L10n.text(zh: "关闭后，不在同一个局域网的设备无法同步，旧信箱里的内容 7 天后清掉。", en: "Devices will only sync on the same local network, and the old mailbox clears its contents after 7 days.") }
+    public static var disableRelayNote: String { L10n.text(zh: "关闭后，设备只能通过直连同步，包括局域网或 Tailscale。旧信箱里的内容 7 天后清掉。", en: "Devices will need a direct connection, such as a local network or Tailscale, to sync. The old mailbox clears its contents after 7 days.") }
     public static var relayAddress: String { L10n.text(zh: "信箱地址", en: "Mailbox address") }
     public static var activationCode: String { L10n.text(zh: "开通码", en: "Activation code") }
     public static var optionalField: String { L10n.text(zh: "可留空", en: "Optional") }
@@ -343,10 +365,12 @@ public extension L10n {
     // MARK: - Devices and invitations
 
     public static var devices: String { L10n.text(zh: "设备", en: "Devices") }
+    public static var thisDevice: String { L10n.text(zh: "本机", en: "This device") }
+    public static var devicePermissions: String { L10n.text(zh: "设备权限", en: "Device permissions") }
     public static var devicesNote: String {
       L10n.text(
-        zh: "采集：只上传本机记录，看不到时间线。\n查看：上传记录并查看时间线与非私密原文（手机默认）。\n管理：完整访问，含私密原文、设备管理和后台设置（仅 Mac）。",
-        en: "Collect: Upload this device’s records only; cannot view the timeline.\nView: Upload records and view the timeline and non-private originals (default for phones).\nManage: Full access to private originals, devices, and backend settings (Mac only)."
+        zh: "采集：只上传本机记录，看不到时间线。\n查看：上传记录并查看时间线与非私密原文（手机默认）。\n管理：完整访问，含私密原文、设备管理和后台设置（Mac 或 Windows）。",
+        en: "Collect: Upload this device’s records only; cannot view the timeline.\nView: Upload records and view the timeline and non-private originals (default for phones).\nManage: Full access to private originals, devices, and backend settings (Mac or Windows)."
       )
     }
     public static func deviceRelayPending(_ count: Int) -> String {
@@ -354,15 +378,15 @@ public extension L10n {
     }
     public static var updateBackendForDevices: String { L10n.text(zh: "需要更新后台服务才能管理设备。", en: "Update the background service to manage devices.") }
     public static var addDevice: String { L10n.text(zh: "添加设备", en: "Add device") }
-    public static var addDeviceNote: String { L10n.text(zh: "手机可同步录音并查看时间线；另一台 Mac 可连接并共用这个后台的记录。", en: "Add a phone to sync recordings and view your timeline, or another Mac to share this background service.") }
+    public static var addDeviceNote: String { L10n.text(zh: "手机可同步录音并查看时间线。Mac 或 Windows 电脑可共用这个后台的记录。", en: "Add a phone to sync recordings and view your timeline. Mac and Windows computers can share this background service.") }
     public static var inviteRelayEnabledNote: String { L10n.text(zh: "已启用中转信箱，不在同一网络也能配对。", en: "The relay mailbox is on, so you can pair across networks.") }
-    public static var inviteLanOnlyNote: String { L10n.text(zh: "未启用中转信箱，请让设备和这台 Mac 连在同一局域网。", en: "The relay mailbox is off. Connect the device to the same local network as this Mac.") }
+    public static var inviteDirectNote: String { L10n.text(zh: "未启用中转信箱。请使用同一局域网，或让两台设备在同一 Tailscale 网络内互访。", en: "The relay mailbox is off. Use the same local network, or allow both devices to reach each other over Tailscale.") }
     public static var loadingDevices: String { L10n.text(zh: "正在读取设备…", en: "Loading devices…") }
-    public static var demoteDeviceNote: String { L10n.text(zh: "改完不能在这里改回管理，要用新的管理邀请重新配对。", en: "Restoring management access requires pairing again with a new management invite.") }
+    public static var demoteDeviceNote: String { L10n.text(zh: "这台设备将失去访问私密原文、管理设备和后台设置的权限。恢复管理权限需要用新邀请重新配对。", en: "This device will lose access to private originals, device management, and backend settings. Restoring management access requires pairing again with a new invite.") }
     public static var remove: String { L10n.text(zh: "移除", en: "Remove") }
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
-    public static var macInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 的“设置 → 后台与连接 → 连接远端后台”里粘贴。", en: "Copy the invite link, then paste it under Settings → Background service and connection → Connect to a remote service on the other Mac.") }
+    public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 或 Windows 的「设置 › 设备与连接 › 连接远端后台」里粘贴。", en: "Copy the invite and paste it under Settings › Devices & connections › Connect to a remote service on the other Mac or Windows computer.") }
     public static var scanQRCode: String { L10n.text(zh: "在手机 Tacit 的“设置 → 连接电脑”里扫描二维码，或复制下方邀请链接。", en: "Scan this QR code in Tacit on your phone under Settings → Connect to a computer, or copy the invite link below.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
@@ -376,10 +400,10 @@ public extension L10n {
     public static var changeDeviceRoleFailed: String { L10n.text(zh: "无法修改设备权限，请重试。", en: "Couldn't change device permissions. Try again.") }
     public static var noRecentConnection: String { L10n.text(zh: "暂无连接", en: "No connection yet") }
     public static var lastConnection: String { L10n.text(zh: "最近连接", en: "Last connection") }
-    public static var grantMacAdminNote: String { L10n.text(zh: "另一台 Mac 会得到管理权限，能删除记录和修改设置；邀请 5 分钟内有效，配好后可以改为查看。", en: "The other Mac can delete records and change settings with management access. This invite expires in 5 minutes, and you can switch the Mac to view access after pairing.") }
+    public static var grantComputerAdminNote: String { L10n.text(zh: "另一台电脑将获得管理权限，可以删除记录和修改设置。邀请有效期 5 分钟，配对后可改为查看。", en: "The other computer can delete records and change settings with management access. The invite expires in 5 minutes. After pairing, you can switch the computer to view access.") }
     public static var back: String { L10n.text(zh: "返回", en: "Back") }
     public static var phone: String { L10n.text(zh: "手机", en: "Phone") }
-    public static var anotherMac: String { L10n.text(zh: "另一台 Mac", en: "Another Mac") }
+    public static var anotherComputer: String { L10n.text(zh: "电脑（Mac 或 Windows）", en: "Computer (Mac or Windows)") }
     public static var generateInvite: String { L10n.text(zh: "生成邀请", en: "Generate invite") }
     public static var grantAdminQuestion: String { L10n.text(zh: "授予管理权限？", en: "Grant management access?") }
     public static var collectRole: String { L10n.text(zh: "采集", en: "Collect") }
@@ -551,7 +575,7 @@ public extension L10n {
     public static var language: String { L10n.text(zh: "语言", en: "Language") }
     public static var displayLanguage: String { L10n.text(zh: "显示语言", en: "Display language") }
     public static var languageNote: String {
-      L10n.text(zh: "切换语言只影响之后的整理结果。", en: "Changing language applies only to future summaries.")
+      L10n.text(zh: "切换后，新生成的整理结果也会使用所选语言。", en: "New summaries also use the selected language.")
     }
 
     public static func languageOption(_ preference: LanguagePreference, lang: AppLanguage = .current) -> String {
@@ -793,8 +817,8 @@ public extension L10n {
         return L10n.text(zh: "系统没能启动后台服务。请在系统设置 › 通用 › 登录项与扩展里允许 Tacit 在后台运行，再点「重新准备」。",
                          en: "macOS couldn't start the background service. Allow Tacit in System Settings → General → Login Items & Extensions, then click Prepare again.", lang: lang)
       case .portInUse:
-        return L10n.text(zh: "后台服务的端口被占用了。请在设置 › 后台与连接里更换端口。",
-                         en: "The background service port is in use. Change it in Settings → Background service and connection.", lang: lang)
+        return L10n.text(zh: "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
+                         en: "The background service port is in use. Change it in Settings → Devices & connections.", lang: lang)
       case .serviceUnhealthy, .unknown:
         return L10n.text(zh: "后台服务没能启动。点「重新准备」再试。仍然失败时，可在设置 › 维护里复制诊断信息。",
                          en: "The background service couldn't start. Click Prepare again. If it still fails, copy diagnostics in Settings → Maintenance.", lang: lang)

@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 struct DayActivityStrip: View {
+  @Environment(\.viewerAccent) private var accent
   let intervals: [DateInterval]
   let day: Date
 
@@ -28,7 +29,7 @@ struct DayActivityStrip: View {
             let left = position(interval.start), width = position(interval.end) - left
             let inset = min(1, width / 4)
             let bar = CGRect(x: left + inset, y: center - 2.5, width: width - 2 * inset, height: 5)
-            context.fill(Capsule().path(in: bar), with: .color(Palette.accent))
+            context.fill(Capsule().path(in: bar), with: .color(accent))
           }
         }
         .frame(height: 14)

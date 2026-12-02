@@ -54,7 +54,10 @@ import CollectorCore
   static let minimumContentSize = NSSize(width: 1080, height: 640)
 
   private static func root(_ store: ViewerStore, _ generation: Int) -> AnyView {
-    AnyView(AppLanguageScope { RootView().environment(store).defaultAppStorage(store.preferences).id(generation) })
+    AnyView(
+      AppLanguageScope { ViewerAppearanceScope { RootView().environment(store).id(generation) } }
+        .defaultAppStorage(store.preferences)
+    )
   }
 
   /// 保存的位置可能来自更大的屏幕，打开时收进当前屏幕的可见区域。

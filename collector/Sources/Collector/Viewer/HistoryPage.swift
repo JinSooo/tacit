@@ -4,6 +4,7 @@ import CollectorCore
 
 /// 时间线的详细视图：按事项或应用聚合活动，展开后显示原始记录。
 struct HistoryPage<Header: View>: View {
+  @Environment(\.viewerAccent) private var accent
   private typealias LoadKey = HistoryPageReading.LoadKey
 
   @Environment(ViewerStore.self) private var store
@@ -234,8 +235,8 @@ struct HistoryPage<Header: View>: View {
       }
       .font(.system(size: TextSize.caption, weight: .medium))
       .padding(.horizontal, 8).padding(.vertical, 4)
-      .foregroundStyle(Palette.accent)
-      .background(Palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+      .foregroundStyle(accent)
+      .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     }
     .buttonStyle(.plain)
     .help(L10n.clearThisFilter)
@@ -359,6 +360,7 @@ struct HourMark: View {
 }
 
 struct RecordRow: View {
+  @Environment(\.viewerAccent) private var accent
   static var timeWidth: CGFloat { AppLanguage.current == .zh ? 86 : 128 }
   let record: HistoryRecord
   let run: RecordRun?
@@ -428,7 +430,7 @@ struct RecordRow: View {
     }
     .background {
       RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-        .fill(selected ? Palette.accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
+        .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
     }
     .animation(Motion.quick, value: selected)
     .contentShape(Rectangle())
@@ -494,7 +496,7 @@ struct RecordRow: View {
     for fragment in fragments {
       var text = AttributedString(fragment.text)
       if fragment.isMatch {
-        text.foregroundColor = Palette.accent
+        text.foregroundColor = accent
         text.font = .system(size: TextSize.body, weight: .bold)
       }
       excerpt.append(text)
