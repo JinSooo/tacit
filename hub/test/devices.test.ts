@@ -102,6 +102,99 @@ test("LAN 仅在邀请或设备存在时监听，hello 返回身份，本机管�
   } finally { await hub.dispose(); }
 });
 
+test("desktop project evidence stays live across summary catch-up, private corrections and deletions", async () => {
+  const hub = await runningHub();
+  try {
+    const store = new DistillStore(hub.db);
+    const project = { id: "seed-library", name: "Seed Library", confirmed: 1, keys: { repos: [], hosts: [], chats: [] },
+      brief: "The seed swap opens Friday.", last_ms: hub.time() };
+    store.upsertProject(project);
+    const thread = { id: "swap-timing", project_id: project.id, status: "active" as const, domain: "work" as const,
+      title: "Seed swap", brief: project.brief, last_ms: hub.time(), needs_regen: 0 };
+    store.upsertThread(thread);
+
+    function assign(body: string) {
+      const record = fixture({ source: "manual.note", body, t_start: new Date(hub.time()).toISOString() });
+      expect(hub.db.ingest([record]).accepted).toBe(1);
+      const frame = ulid();
+      store.createFrame({ id: frame, key: "fixture:swap", record_ids: [record.id], t_start_ms: hub.time(),
+        t_end_ms: hub.time(), chars: body.length, private: 0, status: "new" });
+      store.assign(frame, thread.id, "user", 1);
+      return { record, frame };
+    }
+
+    const old = assign(project.brief);
+    // Existing databases may have a detailed digest checkpoint with no brief_frames field.
+    store.setState(`digest:${thread.id}`, { frames: [old.frame] });
+    hub.advance(minute);
+    const meeting = assign("Meeting decision: move the seed swap to Monday.");
+    const path = `/v1/projects/${project.id}/pending-evidence`;
+    const payload = { project_id: project.id, record_id: meeting.record.id };
+    const viewer = await hub.pair("view", "mac");
+    const admin = await hub.pair("admin", "windows");
+    const collector = await hub.pair("collect");
+    const expected = { records: [expect.objectContaining({ id: meeting.record.id, source: "manual.note", t_start: expect.any(String) })] };
+    expect((await (await hub.admin(`/v1/projects/${project.id}/context`)).json()).threads[0].brief).toBe(project.brief);
+    const listed = await hub.admin(path);
+    expect(listed.headers.get("cache-control")).toBe("no-store");
+    const refs = await listed.json();
+    expect(refs).toEqual(expected);
+    expect(Object.keys(refs.records[0]).sort()).toEqual(["id", "source", "t_start"]);
+    expect((await (await hub.admin(`${path}/${meeting.record.id}`)).json()).body).toBe(meeting.record.body);
+    expect((await fetch(hub.origin + path, { headers: { authorization: `Bearer ${hub.config.agentToken}` } })).status).toBe(403);
+    expect((await collector.send("project.evidence", payload)).status).toBe(403);
+    expect((await collector.send("project.evidence.get", payload)).status).toBe(403);
+    expect((await viewer.send("project.evidence", { project_id: "unknown-project" })).body).toEqual({ records: [] });
+    for (const client of [viewer, admin]) {
+      expect((await client.send("project.evidence", { project_id: project.id })).body).toEqual(refs);
+      expect((await client.send("project.evidence.get", payload)).body).toMatchObject({ records: [{ body: meeting.record.body }] });
+    }
+    const snapshot = (await viewer.send("projection.pull", { cursor: 0 })).body as { changes: { kind: string; data?: object }[] };
+    const cached = snapshot.changes.find(change => change.kind === "project_context")?.data;
+    expect(cached).toBeDefined();
+    expect(JSON.stringify(cached)).not.toContain(meeting.record.id);
+
+    store.setState(`digest:${thread.id}`, { frames: [old.frame, meeting.frame], brief_frames: [old.frame] });
+    expect((await admin.send("project.evidence", payload)).body).toEqual(refs);
+    store.upsertThread({ ...thread, brief: "The seed swap opens Monday." });
+    store.setState(`digest:${thread.id}`, { frames: [old.frame, meeting.frame], brief_frames: [old.frame, meeting.frame] });
+    expect(await (await hub.admin(path)).json()).toEqual({ records: [] });
+    expect((await viewer.send("project.evidence.get", payload)).status).toBe(404);
+    expect((await (await hub.admin(`/v1/projects/${project.id}/context`)).json()).threads[0].brief).toBe("The seed swap opens Monday.");
+
+    hub.advance(minute);
+    const later = assign("The replacement room has been booked.");
+    const laterPayload = { project_id: project.id, record_id: later.record.id };
+    expect((await viewer.send("project.evidence.get", laterPayload)).status).toBe(200);
+    const correction = fixture({ source: "manual.correction", corrects: later.record.id, sensitivity: "private",
+      t_start: new Date(hub.time() + minute).toISOString(), body: "A private room code." });
+    expect((await hub.admin("/v1/records", "POST", correction)).status).toBe(200);
+    expect(hub.db.effective(later.record.id)?.sensitivity).toBe("private");
+    expect(JSON.stringify(await (await hub.admin(path)).json())).not.toContain(later.record.id);
+    expect((await hub.admin(`${path}/${later.record.id}`)).status).toBe(404);
+    for (const client of [viewer, admin]) {
+      expect(JSON.stringify((await client.send("project.evidence", { project_id: project.id })).body)).not.toContain(later.record.id);
+      expect((await client.send("project.evidence.get", laterPayload)).status).toBe(404);
+    }
+    const publishedRevision = fixture({ source: "manual.correction", corrects: later.record.id, sensitivity: "normal",
+      t_start: new Date(hub.time() + 2 * minute).toISOString(), body: "The room number can be shared." });
+    expect((await (await hub.admin("/v1/records", "POST", publishedRevision)).json()).accepted).toBe(1);
+    const httpRecord = await (await hub.admin(`${path}/${later.record.id}`)).json();
+    expect(httpRecord.corrections.map((item: { id: string }) => item.id)).toEqual([publishedRevision.id]);
+    const deviceRecord = await viewer.send("project.evidence.get", laterPayload);
+    expect(deviceRecord.status).toBe(200);
+    expect(JSON.stringify(deviceRecord.body)).toContain(publishedRevision.body);
+    expect(JSON.stringify(deviceRecord.body)).not.toContain(correction.id);
+
+    const removed = assign("The poster needs a new print.");
+    const removedPath = `${path}/${removed.record.id}`;
+    expect((await hub.admin(removedPath)).status).toBe(200);
+    expect((await hub.admin(`/v1/records/${removed.record.id}`, "DELETE")).status).toBe(200);
+    expect((await hub.admin(removedPath)).status).toBe(404);
+    expect(JSON.stringify(await (await hub.admin(path)).json())).not.toContain(removed.record.id);
+  } finally { await hub.dispose(); }
+});
+
 test("最后一个邀请过期后关闭监听，过期、替换、作废和已用邀请码均被拒", async () => {
   const hub = await runningHub();
   try {
@@ -1243,6 +1336,30 @@ test("设备日记和项目时间线下推精确区间，响应放不下时仍�
     const max = Buffer.byteLength(JSON.stringify({ status: 200, body: { ...expected, next_cursor: date } }));
     expect(projection.read("timeline.query", { project_id }, max)).toEqual(expected);
   } finally { await hub.dispose(); }
+});
+
+test("oversized remote search results include a matching passage only from a visible requested body", () => {
+  const h = setup();
+  try {
+    const longBody = "Notes from the garden tour. ".repeat(450);
+    const record = fixture({ title: "Garden archive", body: longBody + "The Maple sketch is ready. Violet is next." });
+    const hidden = fixture({ title: "Private note", body: record.body + " Hidden greenhouse.", sensitivity: "private" });
+    expect(h.db.ingest([record, hidden]).accepted).toBe(2);
+    const projection = new Projection(h.db, Date.now());
+    const max = 4096;
+    const list = (q: string, body: boolean) => projection.read("records.list", { q, body }, max);
+    const page = list("violet maple", true);
+    expect(page).toMatchObject({ records: [{ id: record.id, body_truncated: true,
+      search_snippet: { match: "Maple", after: " sketch is ready. Violet is next." } }], next_cursor: null });
+    const json = JSON.stringify(page);
+    expect(Buffer.byteLength(json)).toBeLessThan(max);
+    expect(json).not.toContain('"body":');
+    expect(json).not.toContain(hidden.id);
+    expect(JSON.stringify(list("violet maple", false))).not.toContain("search_snippet");
+    expect(list("archive", true)).toMatchObject({ records: [{ id: record.id, body_truncated: true }] });
+    expect(JSON.stringify(list("archive", true))).not.toContain("search_snippet");
+    expect(JSON.stringify(list("", true))).not.toContain("search_snippet");
+  } finally { h.cleanup(); }
 });
 
 test("设备操作 days.active 遵守私密边界与权限控制，并与本机 HTTP 口径一致", async () => {

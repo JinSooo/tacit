@@ -417,6 +417,7 @@ textarea { width: 100%; resize: vertical; }
 .record-actions { display: flex; gap: 8px; }
 .raw-body { color: var(--reading); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; margin: 8px 0; }
 .raw-body.clipped { max-height: calc(40 * 1.5em); overflow: hidden; }
+.raw-body mark { background: var(--fill); color: var(--accent); font-weight: 700; }
 .background-records { margin: 4px 0; }
 .background-caret { color: var(--muted); }
 [aria-expanded="true"] > .background-caret { rotate: 90deg; }

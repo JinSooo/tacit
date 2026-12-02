@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
+private enum RecordTextAnchor { case searchHit }
+
 /// 右侧检查器：一条记录的全部内容、上下文、修正和删除。
 struct RecordInspector: View {
   /// 记录所在的活动段，点了回到那一段。
@@ -9,6 +11,8 @@ struct RecordInspector: View {
   let id: String
   let reading: RecordReading
   var back: Back? = nil
+  var search: RecordSearchFocus? = nil
+  var pendingProject: String? = nil
   let onDelete: ([String]) -> Void
   @Environment(ViewerStore.self) private var store
   @State private var reload = 0
@@ -24,12 +28,24 @@ struct RecordInspector: View {
 
   var body: some View {
     Group {
-      if let detail { content(detail) }
+      if pendingProject != nil && !store.canReadLiveProjectEvidence { Placeholder(kind: .empty("file-text", L10n.recordNotFound)) }
+      else if let detail { ScrollViewReader { scroll in content(detail, scroll: scroll) } }
       else if let error = reading.error { Placeholder(kind: .error(error) { reload += 1 }) }
       else { Placeholder(kind: .loading) }
     }
-    .task(id: [reload, store.revision]) {
-      if reading.loadedRevision != store.revision || reload > 0 { await load() }
+    .task(id: [reload, store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0]) {
+      guard pendingProject != nil else {
+        if reading.loadedRevision != store.revision || reload > 0 { await load() }
+        return
+      }
+      reading.detail = nil
+      reading.conversation = nil
+      reading.error = nil
+      guard store.canReadLiveProjectEvidence else { return }
+      while !Task.isCancelled {
+        await load()
+        await WindowVisibility.pause(.seconds(30))
+      }
     }
     .sheet(isPresented: $correcting) {
       if let detail {
@@ -44,9 +60,16 @@ struct RecordInspector: View {
   func load() async {
     let revision = store.revision
     do {
-      let d = try await store.dataSource.record(id)
-      // 读不到整场对话时退回显示这条记录的原文，不报错。
-      let transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+      let d: RecordDetail
+      let transcript: ConversationDetail?
+      if let pendingProject {
+        d = try await store.dataSource.projectEvidenceRecord(id, project: pendingProject)
+        transcript = nil
+      } else {
+        d = try await store.dataSource.record(id)
+        // 读不到整场对话时退回显示这条记录的原文，不报错。
+        transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+      }
       try Task.checkCancellation()
       guard revision == store.revision else { return }
       withAnimation(detail == nil ? Motion.standard : nil) {
@@ -68,8 +91,13 @@ struct RecordInspector: View {
     }
   }
 
-  func content(_ d: RecordDetail) -> some View {
+  func content(_ d: RecordDetail, scroll: ScrollViewProxy) -> some View {
     let r = d.record, cur = d.current
+    let version = search.flatMap { focus in focus.version == r.id ? r : d.corrections.first { $0.id == focus.version } }
+    let range = search.flatMap { SearchSnippet.hitRange(in: version?.body ?? "", query: $0.query) }
+    let matched = range == nil ? nil : version?.id
+    let showOriginal = reading.showOriginal ?? (matched == r.id)
+    let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
     return ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         if let back {
@@ -89,24 +117,40 @@ struct RecordInspector: View {
             PhIcon("note-pencil", size: 14)
             Text(L10n.correctedAt(cur.start))
             Spacer()
-            Button(reading.showOriginal ? L10n.hideOriginal : L10n.showOriginal) { Motion.animate { reading.showOriginal.toggle() } }.buttonStyle(.accentLink)
+            Button(showOriginal ? L10n.hideOriginal : L10n.showOriginal) {
+              Motion.animate { reading.showOriginal = !showOriginal }
+            }.buttonStyle(.accentLink)
           }
           .font(.system(size: TextSize.body))
           .foregroundStyle(Palette.muted)
         }
         if let c = conversation { ConversationBody(conversation: c) }
-        else { RecordBodyText(text: cur.body ?? "", source: r.source) }
-        if reading.showOriginal, cur.id != r.id {
+        if conversation == nil || matched == cur.id {
+          RecordBodyText(text: cur.body ?? "", source: r.source, searchRange: matched == cur.id ? range : nil)
+        }
+        if showOriginal, cur.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle()
-            RecordBodyText(text: r.body ?? "", source: r.source)
+            RecordBodyText(text: r.body ?? "", source: r.source, searchRange: matched == r.id ? range : nil)
           }
           .transition(.reveal)
+        }
+        if let version, let range, version.id != cur.id, version.id != r.id {
+          VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.correctedAt(version.start)).sectionTitle()
+            RecordBodyText(text: version.body ?? "", source: r.source, searchRange: range)
+          }
         }
         contextGrid(r)
       }
       .modifier(ReviewWidth())
       .rememberReadingPosition(reading.position)
+    }
+    .task(id: visibleMatch) {
+      guard visibleMatch != nil else { return }
+      await Task.yield()
+      guard !Task.isCancelled else { return }
+      scroll.scrollTo(RecordTextAnchor.searchHit, anchor: .top)
     }
     .background(Palette.paper)
   }
@@ -209,7 +253,9 @@ struct RecordInspector: View {
   func actions(_ d: RecordDetail) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 16) {
-        Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+        if pendingProject == nil {
+          Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+        }
         Button {
           NSPasteboard.general.clearContents()
           let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
@@ -226,9 +272,11 @@ struct RecordInspector: View {
           }
         }
         Spacer()
-        Button(L10n.delete) { confirmDelete = true }
-          .buttonStyle(RecordActionStyle(attention: true))
-          .disabled(busy)
+        if pendingProject == nil {
+          Button(L10n.delete) { confirmDelete = true }
+            .buttonStyle(RecordActionStyle(attention: true))
+            .disabled(busy)
+        }
       }
       .buttonStyle(RecordActionStyle())
       if let deleteError {
@@ -276,10 +324,13 @@ private struct RecordActionStyle: ButtonStyle {
 private struct RecordBodyText: View {
   let text: String
   let source: String
+  var searchRange: Range<String.Index>? = nil
   @State private var showAll = false
 
   var body: some View {
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if let searchRange {
+      searchText(searchRange)
+    } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       Text(L10n.thisRecordHasNoText).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
     } else {
       let transcript = AudioSource.isAudio(source) || AgentTools.session(source: source) != nil
@@ -293,6 +344,22 @@ private struct RecordBodyText: View {
             .buttonStyle(.accentLink).font(.system(size: TextSize.body))
         }
       }
+    }
+  }
+
+  private func searchText(_ range: Range<String.Index>) -> some View {
+    // Anchor at the start of the matching line. In a long wrapped line keep the hit near the anchor.
+    let near = text.index(range.lowerBound, offsetBy: -80, limitedBy: text.startIndex) ?? text.startIndex
+    let newline = text[near..<range.lowerBound].lastIndex(where: \.isNewline)
+    let start = newline.map { text.index(after: $0) } ?? near
+    return VStack(alignment: .leading, spacing: 0) {
+      if let before = newline ?? (start == text.startIndex ? nil : start), before > text.startIndex {
+        Text(String(text[..<before])).recordReadingStyle()
+      }
+      (Text(String(text[start..<range.lowerBound]))
+        + Text(String(text[range])).foregroundStyle(Palette.accent).bold()
+        + Text(String(text[range.upperBound...]))).recordReadingStyle()
+        .id(RecordTextAnchor.searchHit)
     }
   }
 }

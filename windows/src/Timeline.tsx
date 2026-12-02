@@ -88,7 +88,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   return <section lang={lang} className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
     <div className="timeline-day-heading">{navigation}</div>
     {detailed && ready ? <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline} header={header}
-      focusRecord={focus?.day === day ? focus.record : undefined} omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={changed} />
+      focusRecord={focus?.day === day ? focus.record : undefined} searchFocus={focus?.day === day ? focus.search : undefined}
+      omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={changed} />
       : header}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">

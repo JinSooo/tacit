@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Tacit for Android
 
-Tacit records conversations that contain your voice when you're away from the computer. It transcribes them on the phone and syncs text to the Mac or a standalone Tacit Background service over an end-to-end encrypted connection. Pair with View permission to read the Timeline from all sources on the home screen. You can also enable AI summaries for individual conversations in Settings. Follow local recording laws and tell people before recording.
+Tacit records conversations that contain your voice when you're away from the computer. It transcribes them on the phone and syncs text to a Mac, Windows PC, or standalone Tacit Background service over an end-to-end encrypted connection. Pair with View permission to read the Timeline from all sources on the home screen. You can also enable AI summaries for individual conversations in Settings. Follow local recording laws and tell people before recording.
 
 Tacit keeps temporary audio in encrypted storage on the phone. It writes a transcript to your records only if it recognizes the voice you confirmed as Me in the retained audio for that conversation. The home screen lists the Timeline or local conversations by day. Open an entry to read, copy, or delete it.
 
@@ -12,13 +12,13 @@ Tacit stores records in a SQLCipher database and protects the key with Android K
 
 Download `Tacit-<version>.apk` from [GitHub Releases](https://github.com/JinSooo/tacit/releases). It requires an arm64 phone running Android 9 or later. Upgrades require the same release signature and package name, `top.jinso.tacit`. See [Build and publish releases](../docs/installation.md#build-and-publish-releases). Licenses for bundled components and models, including `sherpa-onnx`, ONNX Runtime, FunASR, Qualcomm QNN, and Phosphor, are in `app/src/main/assets/licenses/`.
 
-## Connect to a Mac or a server
+## Connect to a computer
 
-1. Create an invitation in Tacit Settings on the Mac. View is the default permission. You can switch between Collect and View. The invitation is single-use and expires after 10 minutes.
-2. On the phone, open **Settings › Connect to Mac**. Scan the QR code or paste the Invite link. If the phone cannot find the Mac, enter its address or configure a Relay mailbox on the same page.
-3. Once connected, the phone syncs its transcripts and any optional conversation summaries. Deletions and corrections sync in both directions. View permission also brings the Background service's Timeline to the phone. The camera permission prompt appears only when you choose to scan.
+1. Create an invitation under **Settings › Background service and connection › Devices › Add device › Phone** on your computer. View is the default permission. You can switch between Collect and View. The invitation is single-use and expires after 10 minutes.
+2. On the phone, open **Settings › Connect to a computer**. Scan the QR code or paste the Invite link. If the phone cannot find the computer, enter its address on the same page.
+3. Pairing also sends eligible transcripts already on the phone to this computer. When phone summaries are enabled, they follow once the computer confirms the transcripts. Deletions and corrections sync in both directions. View permission also brings the Background service's Timeline to the phone. The camera permission prompt appears only when you choose to scan.
 
-Audio stays on the phone. If the Mac has a confirmed voiceprint for Me, the phone uses it to recognize your voice. Otherwise it uses the voice you confirmed on the phone. The phone uses the Background service's audio retention setting. **Disconnect** clears pairing details from the phone.
+Audio stays on the phone. If the background service has a confirmed voiceprint for Me, the phone uses it to recognize your voice. Otherwise it uses the voice you confirmed on the phone. The phone uses the Background service's audio retention setting. **Disconnect** clears pairing details from the phone.
 
 ## Build and verify
 

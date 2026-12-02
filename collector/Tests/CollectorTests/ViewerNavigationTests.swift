@@ -36,7 +36,7 @@ import Testing
   #expect(store.path == [.reviewRecord("record-1")])
   #expect(store.reviewDay == day)
   #expect(store.timelineDensity == .detailed)
-  #expect(store.historyFocus == "record-1")
+  #expect(store.historyFocus == HistoryRecordFocus(record: "record-1", search: nil))
   #expect(store.reading === reading)
   #expect(dayState.expanded == "fixture-segment")
   #expect(dayState.detailed.expanded == ["fixture-segment"])

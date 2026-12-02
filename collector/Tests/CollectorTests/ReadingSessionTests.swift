@@ -139,7 +139,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(location.path == [.runtime, route])
   let settings = store.session(in: .settings).state(location) { RecordReading() }
   #expect(settings !== reading)
-  #expect(!settings.showOriginal)
+  #expect(settings.showOriginal == nil)
   store.path.removeLast()
   store.path.append(route)
   #expect(store.session(in: .settings).state(location) { RecordReading() } !== settings)

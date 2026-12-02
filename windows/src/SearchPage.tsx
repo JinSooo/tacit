@@ -34,8 +34,8 @@ async function search(q: string, signal: AbortSignal, previous?: SearchResults) 
   signal.throwIfAborted();
   return {
     days: [...(previous?.days ?? []), ...(activity?.days ?? [])],
-    records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, ...record }) => ({
-      ...record, snippet: searchSnippet(body, q),
+    records: [...(previous?.records ?? []), ...(original?.records ?? []).map(({ body, search_snippet, ...record }) => ({
+      ...record, snippet: searchSnippet(body ?? (search_snippet && search_snippet.before + search_snippet.match + search_snippet.after), q),
     }))],
     activityCursor: activity?.next_cursor,
     recordCursor: original?.next_cursor,
@@ -153,7 +153,7 @@ function SearchMatches({ query, lang, projects, open, openTask, openRecord, refr
     try {
       const location = await api.timelineLocation(record.id);
       if (!signal.aborted && results.current && !results.current.closest("[inert]")) {
-        open({ day: location.date, record: record.corrects || record.id });
+        open({ day: location.date, record: record.corrects || record.id, search: { version: record.id, query } });
       }
     } catch {
       if (!signal.aborted) setFailed(true);

@@ -413,6 +413,28 @@ class RelaySyncTest {
         assertEquals(listOf(nonce), fake.puts)
     }
 
+    @Test fun relayOnlyRetriesASummaryThatIsStillEligible() = runBlocking {
+        val op = "conversations.put"
+        val original = JSONObject().put("summarizing", true).put("summaries", JSONArray().put("fixture summary"))
+        val restricted = JSONObject().put("summarizing", true).put("summaries", JSONArray())
+        val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() }, waitMillis = 0)
+        fake.onPut = { _, _ -> throw IOException("Synthetic interrupted post") }
+        assertThrows(IOException::class.java) { runBlocking { exchange.send(op, original) } }
+        val stale = journal().deliveries().single().nonce
+
+        val posted = mutableListOf<String>()
+        fake.onPut = { nonce, wire ->
+            val plain = DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)), DeviceEnvelope.REQUEST_INFO,
+                "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url())
+            assertEquals(restricted.toString(), JSONObject(plain).getJSONObject("body").toString())
+            posted += nonce
+        }
+        val resumed = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() }, waitMillis = 0)
+        repeat(2) { assertThrows(RelayWaiting::class.java) { runBlocking { resumed.send(op, restricted) } } }
+        assertNotEquals(stale, posted.single())
+        assertNull(journal().delivery(config.down, stale))
+    }
+
     @Test fun authenticatedMoveReplacesConfigAndUnknownMailIsDeleted() {
         val moved = config.copy(url = "https://second.example.test", down = id(4))
         fake.down[id(5)] = seal(id(5), JSONObject().put("kind", "relay.moved").put("relay", moved.json()))

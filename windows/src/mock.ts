@@ -317,6 +317,9 @@ function request(args: Record<string, unknown>): HubResponse {
     const open = facts.filter(fact => fact.kind === "open" && !fact.invalid_at && !fact.superseded_by).slice(-2).reverse().map(fact => fact.text);
     return response({ threads: matching ? [{ ...tasks[0], open }] : [] });
   }
+  if (parts[2] === "projects" && parts[4] === "pending-evidence") {
+    return parts[5] ? response(null, 404) : response({ records: [] });
+  }
   if (parts[2] === "projects" && id && method === "GET") {
     const project = projects.find(project => project.id === id);
     return project ? response(project) : response(null, 404);

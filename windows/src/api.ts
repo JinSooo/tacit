@@ -5,7 +5,9 @@ import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, Gener
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
+import type { RecordSearchSnippet } from "../../packages/record/search-snippet";
 import type { RecordV1 } from "../../packages/record/index";
+import type { ProjectEvidence } from "./backendTypes";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -110,6 +112,11 @@ export const api = {
   projectContext: async (id: string) => (
     await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
   ).threads,
+  projectEvidence: async (project: string) => (
+    await hubRequest<{ records: ProjectEvidence[] }>(entry("/v1/projects", project) + "/pending-evidence")
+  ).records,
+  projectEvidenceRecord: (project: string, id: string) =>
+    hubRequest<HistoryRecord | null>(entry(entry("/v1/projects", project) + "/pending-evidence", id), { missing: null }),
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
   task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
   taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
@@ -131,7 +138,7 @@ export const api = {
   timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
   // The remote wire budget can omit a large body, so keep it optional.
-  searchRecords: (q: string, cursor?: string | null) => hubRequest<RecordPage<RecordSummary & { body?: string }>>("/v1/records", {
+  searchRecords: (q: string, cursor?: string | null) => hubRequest<RecordPage<RecordSummary & { body?: string; search_snippet?: RecordSearchSnippet }>>("/v1/records", {
     query: { q, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),
   timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),

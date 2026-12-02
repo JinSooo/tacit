@@ -380,7 +380,7 @@ struct SetupChecklist: View {
       Divider()
       step(done: health.state == .working, title: L10n.Settings.setupModels, detail: modelDetail(health.state)) {
         VStack(alignment: .trailing, spacing: 4) {
-          Button(modelMissing ? L10n.Settings.goToModelSettings : L10n.Settings.checkModels) { open(.models) }
+          Button(modelMissing ? L10n.Settings.goToModelSettings : L10n.Settings.checkModels) { store.showSettings(.models) }
           if !modelMissing, let minuteModel, store.canManageBackend {
             Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) {
               Task { await testConnection(minuteModel) }
@@ -393,7 +393,7 @@ struct SetupChecklist: View {
       let ready = tools.contains(where: \.connected)
       Divider()
       step(done: ready, title: L10n.Settings.setupTools, detail: ready ? nil : agentDetail(tools)) {
-        if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { open(.agents) } }
+        if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.agents) } }
       }
     }
   }
@@ -436,10 +436,6 @@ struct SetupChecklist: View {
     case .failing(let reason): return L10n.Settings.modelFailure(reason, fallback: L10n.Settings.summaryFailure)
     case .working: return nil
     }
-  }
-
-  func open(_ group: SettingsGroup) {
-    store.showSettings(group)
   }
 
   func step<Action: View>(done: Bool, title: String, detail: String?, @ViewBuilder action: () -> Action) -> some View {

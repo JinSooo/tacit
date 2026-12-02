@@ -6,6 +6,7 @@ import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes"
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isConversation } from "./ConversationDetail";
 import { formatTime, type Lang } from "./i18n";
+import type { SearchHitRange } from "../../packages/record/search-snippet";
 import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
 import { DelayedMessage } from "./DelayedMessage";
 import { useDisclosure } from "./ReaderState";
@@ -79,21 +80,27 @@ export function RecordCopyButton({ text, lang }: { text: string; lang: Lang }) {
   </>;
 }
 
-export function RecordText({ record, lang, actions, folded = false, foldedLabel, showCopy = true }: {
+export function RecordText({ record, lang, actions, folded = false, foldedLabel, showCopy = true, searchRange }: {
   record: HistoryRecord; lang: Lang; actions?: React.ReactNode; folded?: boolean; foldedLabel?: string; showCopy?: boolean;
+  searchRange?: SearchHitRange;
 }) {
   const t = words(lang);
   const body = useRef<HTMLParagraphElement>(null);
+  const searchHit = useRef<HTMLElement>(null);
   const [rawOpen, setRawOpen] = useDisclosure(`raw:${record.id}:${folded}`, !folded);
   const [showAll, setShowAll] = useDisclosure<boolean>(`raw-more:${record.id}:${folded}`, false);
   const [overflow, setOverflow] = useState(false);
+  const hitStart = searchRange?.start, hitEnd = searchRange?.end;
   useEffect(() => {
-    if (!body.current || showAll) return;
+    searchHit.current?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [hitStart, hitEnd, rawOpen, record.id]);
+  useEffect(() => {
+    if (!body.current || showAll || hitStart !== undefined) return;
     const element = body.current;
     const observer = new ResizeObserver(() => setOverflow(element.scrollHeight > element.clientHeight + 1));
     observer.observe(element);
     return () => observer.disconnect();
-  }, [record.body, showAll, rawOpen]);
+  }, [record.body, showAll, rawOpen, hitStart]);
   return <div className="record-text">
     {(showCopy || actions) && <div className="record-actions">
       {showCopy && <RecordCopyButton text={record.body} lang={lang} />}
@@ -102,8 +109,11 @@ export function RecordText({ record, lang, actions, folded = false, foldedLabel,
     {folded && <button className="text-button neutral raw-disclosure" aria-expanded={rawOpen} onClick={() => setRawOpen(!rawOpen)}>
       <CaretDownIcon className="record-caret" size={12} aria-hidden />{foldedLabel ?? t.raw}
     </button>}
-    {rawOpen && <><p ref={body} className={showAll ? "raw-body" : "raw-body clipped"}>{readingText(record, lang)}</p>
-    {overflow && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t.collapse : t.expandAll}</button>}</>}
+    {rawOpen && <><p ref={body} className={showAll || searchRange ? "raw-body" : "raw-body clipped"}>
+      {searchRange ? <>{record.body.slice(0, searchRange.start)}<mark ref={searchHit}>{record.body.slice(searchRange.start, searchRange.end)}</mark>{record.body.slice(searchRange.end)}</>
+        : readingText(record, lang)}
+    </p>
+    {!searchRange && overflow && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t.collapse : t.expandAll}</button>}</>}
   </div>;
 }
 

@@ -46,12 +46,12 @@ struct HistoryPage<Header: View>: View {
   }
   private var omittedIds: Set<String> { Set(diary?.detail?.omittedRecordIds ?? []) }
 
-  private var selectedRecord: String? { if case .record(let id)? = selection { return id }; return nil }
+  private var selectedRecord: String? { if case .record(let id, _)? = selection { return id }; return nil }
   /// 选中项在列表里那一行的 id：合并显示的几条记录用这一行第一条的 id。
   private func selectedRowID() -> String? {
     switch selection {
     case .segment(let id)?: return id
-    case .record(let id)?:
+    case .record(let id, _)?:
       guard let block = blocks.first(where: { $0.segment.recordIds.contains(id) }),
             expanded.contains(block.id) else { return nil }
       return RecordRuns.collapse(block.records, conversations: conversations)
@@ -61,9 +61,9 @@ struct HistoryPage<Header: View>: View {
   }
 
   /// 选中一条记录：展开它所在的段并滚过去。
-  private func reveal(_ id: String) {
+  private func reveal(_ id: String, search: RecordSearchFocus? = nil) {
     // 右侧详情直接出现：它一动，上面的泳道图就要逐帧按新宽度重画整天的记录，实测会连续掉帧。
-    selection = .record(id)
+    selection = .record(id, search: search)
     if let block = allBlocks.first(where: { $0.segment.recordIds.contains(id) }) {
       Motion.animate {
         expanded.insert(block.id)
@@ -131,21 +131,21 @@ struct HistoryPage<Header: View>: View {
       if let block = allBlocks.first(where: { $0.id == id }) {
         SegmentInspector(block: block).id(id)
       }
-    case .record(let id)?:
+    case .record(let id, let search)?:
       // 从段里点进来的记录可以回到那一段。
       let parent = allBlocks.first { $0.segment.recordIds.contains(id) }
-      let state = reading.inspector.state(.init(subpage: id)) { RecordReading() }
-      RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }) { _ in
+      let state = reading.inspector.state(.init(subpage: search.map { id + "/" + $0.version + "/" + $0.query } ?? id)) { RecordReading() }
+      RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }, search: search) { _ in
         selection = nil
       }
-      .id(id)
+      .id(selection)
     case nil:
       EmptyView()
     }
   }
 
   private func consumeFocus() {
-    guard let id = store.historyFocus, loadedKey == loadKey || dayError != nil else { return }
+    guard let focus = store.historyFocus, loadedKey == loadKey || dayError != nil else { return }
     // 换天时新的一天读好之前，旧的一天还在屏幕上；定位目标留给要去的那一天。
     guard Calendar.current.isDate(store.reviewDay ?? .now, inSameDayAs: day) else { return }
     store.historyFocus = nil
@@ -153,7 +153,7 @@ struct HistoryPage<Header: View>: View {
     brush = nil
     device = nil
     // 修正记录等可能不在当天的列表里，仍可在详情里打开。
-    reveal(id)
+    reveal(focus.record, search: focus.search)
   }
 
   private func loadActivity(_ key: LoadKey) async {

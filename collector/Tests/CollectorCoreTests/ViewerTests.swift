@@ -334,6 +334,40 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(SearchSnippet.make("abc", query: "z") == nil)
 }
 
+@Test func searchSnippetSurvivesRemoteBodyLimit() throws {
+  let json = #"""
+  {"id":"garden-note","source":"manual.note","t_start":"2026-02-02T09:00:00Z","body_truncated":true,
+   "search_snippet":{"before":"…The ","match":"Maple","after":" sketch is ready."}}
+  """#
+  let row = try HubJSON.decoder().decode(HistoryRecord.self, from: Data(json.utf8))
+  #expect(row.body == nil)
+  #expect(row.searchSnippet == SearchSnippet(before: "…The ", match: "Maple", after: " sketch is ready."))
+}
+
+@Test func searchSnippetAndRawLocationMatchSharedFixtures() throws {
+  struct Example: Decodable {
+    struct Snippet: Decodable { let before: String; let match: String; let after: String }
+    let name: String
+    let query: String
+    let body: String
+    let prefixLines: Int?
+    let snippet: Snippet?
+    let rawMatch: String?
+    let line: Int?
+  }
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/record-search-hits.json").standardizedFileURL
+  let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+  for example in examples {
+    let body = String(repeating: "·\n", count: example.prefixLines ?? 0) + example.body
+    let snippet = SearchSnippet.make(body, query: example.query)
+    #expect(snippet == example.snippet.map { SearchSnippet(before: $0.before, match: $0.match, after: $0.after) }, Comment(rawValue: example.name))
+    let hit = SearchSnippet.hitRange(in: body, query: example.query)
+    #expect(hit.map { String(body[$0]) } == example.rawMatch, Comment(rawValue: example.name))
+    #expect(hit.map { body[..<$0.lowerBound].count(where: \.isNewline) + 1 } == example.line, Comment(rawValue: example.name))
+  }
+}
+
 @Test func segmentsJoinRecordsAndKeepStragglers() throws {
   // hub 的活动段：线程段带项目名，"private" 字段映射到 privateCount。
   let json = #"""

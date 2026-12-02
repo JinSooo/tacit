@@ -6,6 +6,7 @@ struct ProjectPage: View {
   var location = ReadingSession.Location()
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
+  @State private var pendingEvidence: (revision: Int, records: [ProjectEvidence])?
   @State private var loadingMore = false
   @State private var moreError: String?
 
@@ -18,6 +19,7 @@ struct ProjectPage: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 32) {
         projectOverview
+        evidenceLinks
         VStack(alignment: .leading, spacing: 12) {
           sectionTitle(L10n.inProgress)
           ongoingWork
@@ -25,7 +27,7 @@ struct ProjectPage: View {
         .padding(.horizontal, TimelineReadingLayout.edge)
         // “正在推进”就是 AI 查项目进展时看到的事项，随整理变化，和下面两块一样自己重读。
         .task(id: store.revision) {
-          while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(180)) }
+          while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(30)) }
         }
         VStack(alignment: .leading, spacing: 12) {
           sectionTitle(L10n.recentProgress).padding(.horizontal, TimelineReadingLayout.edge)
@@ -49,9 +51,20 @@ struct ProjectPage: View {
         }
       }
     }
-    // 项目概况和进展随整理更新，页面自己隔几分钟重读。
+    // 概况、事项和原话入口一起跟上刚完成的整理。近期进展仍按原来的间隔读取。
     .task(id: store.revision) {
-      while !Task.isCancelled { await loadOverview(); await WindowVisibility.pause(.seconds(180)) }
+      while !Task.isCancelled { await loadOverview(); await WindowVisibility.pause(.seconds(30)) }
+    }
+    .task(id: store.canReadLiveProjectEvidence ? store.revision : nil) {
+      pendingEvidence = nil
+      guard store.canReadLiveProjectEvidence else { return }
+      let revision = store.revision
+      while !Task.isCancelled {
+        let records = try? await store.dataSource.projectEvidence(id)
+        guard !Task.isCancelled, revision == store.revision, store.canReadLiveProjectEvidence else { return }
+        pendingEvidence = records.map { (revision, $0) }
+        await WindowVisibility.pause(.seconds(30))
+      }
     }
     .task(id: store.revision) {
       // 数据变化时列表回到第一页，定时重读也随之恢复。
@@ -92,6 +105,27 @@ struct ProjectPage: View {
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.readingBody)
       .accessibilityAddTraits(.isHeader)
+  }
+
+  @ViewBuilder private var evidenceLinks: some View {
+    if store.canReadLiveProjectEvidence, let pendingEvidence,
+       pendingEvidence.revision == store.revision, !pendingEvidence.records.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        sectionTitle(L10n.pendingProjectEvidence)
+        ForEach(pendingEvidence.records) { record in
+          let source = SourceInfo.name(record.source)
+          let time = ViewerTime.parse(record.tStart).map { "\(Fmt.date($0)) \(ViewerFormat.clock($0))" }
+          Button {
+            store.path.append(.projectEvidenceRecord(project: id, record: record.id))
+          } label: {
+            Text([time, source].compactMap { $0 }.joined(separator: " · "))
+              .multilineTextAlignment(.leading)
+          }
+          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+        }
+      }
+      .padding(.horizontal, TimelineReadingLayout.edge)
+    }
   }
 
   @ViewBuilder private var ongoingWork: some View {

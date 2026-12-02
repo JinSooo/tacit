@@ -72,12 +72,13 @@ private func fixture() -> DeviceSettings {
   }
 }
 
-@MainActor @Test(ChineseUITrait()) func acknowledgingTimelineSecurityEventRemovesIt() async throws {
-  let event = TimelineSecurityEvent(id: "fixture-event", action: .modelKeyChange)
+@MainActor @Test(ChineseUITrait()) func viewingDevicesKeepsDatedSecurityEventUntilAcknowledged() async throws {
+  let at = "2026-11-23T16:25:00.000Z"
+  let event = TimelineSecurityEvent(id: "fixture-event", action: .modelKeyChange, at: at)
   let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { op, fields, _, _ in
     switch op {
     case "settings.security-events.list":
-      let body: [String: DeviceJSON] = ["events": .array([.object(["id": .string(event.id), "action": .string("key.set")])])]
+      let body: [String: DeviceJSON] = ["events": .array([.object(["id": .string(event.id), "action": .string("key.set"), "at": .string(at)])])]
       return try .init(status: 200, body: body, bodyData: JSONEncoder().encode(body))
     case "settings.security-events.ack":
       #expect(fields == ["id": .string(event.id)])
@@ -90,7 +91,16 @@ private func fixture() -> DeviceSettings {
   let state = TimelineSecurityEventState()
   await state.refresh(using: api)
   #expect(state.events.map(\.message) == ["另一台设备修改了 AI 模型的密钥"])
-  await state.acknowledge(event, using: api)
+  let pending = try #require(state.events.first)
+  #expect(pending.occurredAt == ViewerTime.parse(at))
+  let store = ViewerStore(api: api, device: "mac-fixture", controls: nil)
+  let storedGroup = UserDefaults.standard.object(forKey: "settings.group")
+  defer { UserDefaults.standard.set(storedGroup, forKey: "settings.group") }
+  store.showDeviceSettings()
+  #expect(store.section == .settings && store.focusDeviceList)
+  #expect(UserDefaults.standard.string(forKey: "settings.group") == SettingsGroup.hub.rawValue)
+  #expect(state.events.map(\.id) == [event.id])
+  await state.acknowledge(pending, using: api)
   #expect(state.events.isEmpty)
 }
 
@@ -146,7 +156,7 @@ private func fixture() -> DeviceSettings {
     try render("add-device", invitation(.type))
     try render("confirm-admin", invitation(.confirmAdmin))
     try render("security-event", TimelineSecurityEventLine(
-      event: .init(id: "fixture-event", action: .modelKeyChange), acknowledge: {}
+      event: .init(id: "fixture-event", action: .modelKeyChange, at: "2026-11-23T16:25:00Z"), openDevices: {}, acknowledge: {}
     ).padding(20).frame(width: 620).background(Palette.paper))
   }
 }
