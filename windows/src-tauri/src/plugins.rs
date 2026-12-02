@@ -1,4 +1,5 @@
 use crate::config::{read_device_id, AppPaths, CollectorSettings};
+use crate::extension_sources::{extension_id, installed, installed_ids};
 use crate::hub_supervisor::{configure_no_window, terminate_child_tree, wait_for_shutdown};
 use crate::locale::Lang;
 use crate::record::format_local_iso;
@@ -81,6 +82,11 @@ pub fn parse_plugin_summary(stdout: &str) -> Option<PluginSummary> {
 
 pub fn plugin_failure_message(failure: Option<&str>, lang: Lang) -> String {
     match failure {
+        Some("sandbox") => lang.pick(
+            "无法开启第三方数据源隔离，插件未运行。",
+            "The third-party source sandbox is unavailable. The plugin did not run.",
+        ),
+        Some("disabled") => lang.pick("这个数据源已停用。", "This source is off."),
         Some("permission") => lang.pick(
             "没有权限读取该数据源文件。",
             "Permission denied while reading source files.",
@@ -105,6 +111,8 @@ pub fn plugin_failure_message(failure: Option<&str>, lang: Lang) -> String {
     .to_string()
 }
 
+type RunControl = (Arc<Mutex<()>>, watch::Sender<u64>);
+
 pub struct PluginRunner {
     paths: AppPaths,
     /// System language; the preference file wins when it names one.
@@ -117,6 +125,8 @@ pub struct PluginRunner {
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
     locks: HashMap<String, Arc<Mutex<()>>>,
     cancel_txs: HashMap<String, watch::Sender<u64>>,
+    extensions: std::sync::Mutex<HashMap<String, RunControl>>,
+    pub(crate) extension_management: Mutex<()>,
     manual_tasks: std::sync::Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -149,6 +159,8 @@ impl PluginRunner {
             statuses: Arc::new(RwLock::new(statuses)),
             locks,
             cancel_txs,
+            extensions: std::sync::Mutex::new(HashMap::new()),
+            extension_management: Mutex::new(()),
             manual_tasks: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -171,21 +183,50 @@ impl PluginRunner {
             .unwrap_or_default()
     }
 
+    fn extension_control(&self, id: &str) -> RunControl {
+        let mut controls = self.extensions.lock().expect("extension controls");
+        controls.entry(id.to_owned()).or_insert_with(|| (Arc::new(Mutex::new(())), watch::channel(0).0)).clone()
+    }
+
+    pub(crate) fn extension_run_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        self.extension_control(id).0
+    }
+
+    pub(crate) async fn clear_extension_status(&self, id: &str) {
+        self.statuses.write().await.remove(id);
+    }
+
+    async fn enabled_plugin_names(&self) -> Vec<String> {
+        let cfg = self.settings.read().await.clone();
+        let mut names: Vec<_> = [("agent-sessions", cfg.agent_sessions), ("browser", cfg.browser)]
+            .into_iter().filter_map(|(name, enabled)| enabled.then(|| name.to_owned())).collect();
+        for id in installed_ids(&self.paths.data_dir).await {
+            if self.is_source_enabled(&id).await { names.push(id); }
+        }
+        names
+    }
+
     /// Immediately terminate a running plugin process tree (e.g. when its source is disabled).
     pub fn cancel_plugin(&self, name: &str) {
         if let Some(tx) = self.cancel_txs.get(name) {
+            tx.send_modify(|v| *v = v.wrapping_add(1));
+        } else if let Some((_, tx)) = self.extensions.lock().expect("extension controls").get(name) {
             tx.send_modify(|v| *v = v.wrapping_add(1));
         }
     }
 
     /// Immediately terminate all running plugin process trees (e.g. on pause or shutdown).
     pub fn cancel_all(&self) {
-        for tx in self.cancel_txs.values() {
+        let extensions = self.extensions.lock().expect("extension controls");
+        for tx in self.cancel_txs.values().chain(extensions.values().map(|(_, tx)| tx)) {
             tx.send_modify(|v| *v = v.wrapping_add(1));
         }
     }
 
     async fn is_source_enabled(&self, name: &str) -> bool {
+        if extension_id(name) {
+            return installed(&self.paths.data_dir, name).await.is_some_and(|plugin| plugin.enabled);
+        }
         let cfg = self.settings.read().await;
         match name {
             "agent-sessions" => cfg.agent_sessions,
@@ -258,7 +299,11 @@ impl PluginRunner {
         wait: bool,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) -> RunResult {
-        let (Some(lock), Some(cancel_tx)) = (self.locks.get(name), self.cancel_txs.get(name)) else {
+        let (lock, cancel_tx) = if let (Some(lock), Some(cancel_tx)) = (self.locks.get(name), self.cancel_txs.get(name)) {
+            (Arc::clone(lock), cancel_tx.clone())
+        } else if extension_id(name) && self.is_source_enabled(name).await {
+            self.extension_control(name)
+        } else {
             return RunResult::Skipped;
         };
         let mut shutdown_rx = self.shutdown.clone();
@@ -345,20 +390,12 @@ impl PluginRunner {
         if !self.has_backend().await {
             return;
         }
-        let cfg = self.settings.read().await.clone();
         let mut handles = Vec::new();
-        if cfg.agent_sessions {
+        for name in self.enabled_plugin_names().await {
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
             handles.push(tokio::spawn(async move {
-                runner.run_one("agent-sessions", &cb).await;
-            }));
-        }
-        if cfg.browser {
-            let runner = Arc::clone(self);
-            let cb = Arc::clone(&on_change);
-            handles.push(tokio::spawn(async move {
-                runner.run_one("browser", &cb).await;
+                runner.run_one(&name, &cb).await;
             }));
         }
         for h in handles {
@@ -390,17 +427,13 @@ impl PluginRunner {
         if !self.has_backend().await {
             return Err("background_unavailable".into());
         }
-        let cfg = self.settings.read().await.clone();
         let mut handles = Vec::new();
-        for (name, enabled) in [("agent-sessions", cfg.agent_sessions), ("browser", cfg.browser)] {
-            if !enabled {
-                continue;
-            }
+        for name in self.enabled_plugin_names().await {
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
             let since = since.map(str::to_owned);
             handles.push(tokio::spawn(async move {
-                runner.run_checked(name, since.as_deref(), true, &cb).await
+                runner.run_checked(&name, since.as_deref(), true, &cb).await
             }));
         }
         if handles.is_empty() && require_any {
@@ -500,7 +533,8 @@ impl PluginRunner {
         let bun = &self.paths.bun_exe;
         let cli = self.paths.hub_cli();
         let entry = self.paths.plugin_entry(name);
-        if !bun.exists() || !cli.exists() || !entry.exists() {
+        let extension = extension_id(name);
+        if !bun.exists() || !cli.exists() || (!extension && !entry.exists()) {
             return PluginExecOutcome::Finished(
                 None,
                 Some(plugin_failure_message(Some("missing_file"), self.lang())),
@@ -515,15 +549,17 @@ impl PluginRunner {
         let device = session.device_id().await;
         let mut cmd = Command::new(bun);
         cmd.arg(&cli)
-            .arg("run-plugin")
+            .arg(if extension { "plugin-run" } else { "run-plugin" })
             .arg(name)
             .arg("--transport")
             .arg("stdio")
             .arg("--device")
-            .arg(&device)
-            .arg("--")
-            .arg(bun)
-            .arg(&entry);
+            .arg(&device);
+        if extension {
+            Self::set_extension_environment(&mut cmd, &self.paths);
+        } else {
+            cmd.arg("--").arg(bun).arg(&entry);
+        }
         if let Some(since) = since {
             cmd.arg("--since").arg(since);
         }
@@ -671,7 +707,8 @@ impl PluginRunner {
         let bun = &self.paths.bun_exe;
         let cli = self.paths.hub_cli();
         let entry = self.paths.plugin_entry(name);
-        if !bun.exists() || !cli.exists() || !entry.exists() {
+        let extension = extension_id(name);
+        if !bun.exists() || !cli.exists() || (!extension && !entry.exists()) {
             return PluginExecOutcome::Finished(
                 None,
                 Some(plugin_failure_message(Some("missing_file"), self.lang())),
@@ -682,14 +719,18 @@ impl PluginRunner {
 
         let mut cmd = Command::new(bun);
         cmd.arg(&cli)
-            .arg("run-plugin")
+            .arg(if extension { "plugin-run" } else { "run-plugin" })
             .arg(name)
             .arg("--hub")
             .arg(&hub_url);
         if let Some(device) = read_device_id(&self.paths.data_dir) {
             cmd.arg("--device").arg(device);
         }
-        cmd.arg("--").arg(bun).arg(&entry);
+        if extension {
+            Self::set_extension_environment(&mut cmd, &self.paths);
+        } else {
+            cmd.arg("--").arg(bun).arg(&entry);
+        }
         // 与 Mac 的 PluginImport.arguments 一致：--since 跟在插件命令后面，交给插件本身。
         if let Some(since) = since {
             cmd.arg("--since").arg(since);
@@ -711,6 +752,14 @@ impl PluginRunner {
             shutdown_rx,
         )
         .await
+    }
+
+    fn set_extension_environment(cmd: &mut Command, paths: &AppPaths) {
+        cmd.env_remove("RA_WINDOWS_PLUGIN_BROKER");
+        if let Ok(exe) = std::env::current_exe() {
+            cmd.env("RA_WINDOWS_PLUGIN_BROKER", exe);
+        }
+        cmd.current_dir(&paths.runtime_dir);
     }
 
     pub(crate) async fn exec_plugin_command(
@@ -814,6 +863,7 @@ fn plugin_source_allowed(plugin: &str, source: &str) -> bool {
     match plugin {
         "browser" => source == "windows.browser" || source == "mac.browser",
         "agent-sessions" => source.ends_with(".session"),
+        id if extension_id(id) => source == format!("plugin.{}", id.replace('-', "_")),
         _ => false,
     }
 }
@@ -1136,6 +1186,52 @@ mod tests {
         let since = args.find("--since 2026-01-01T00:00:00Z").expect("--since passed");
         assert!(since > plugin, "--since must follow the plugin command: {args}");
         assert!(runner.status("browser").await.last_run_at.is_some());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn installed_extensions_use_the_sandbox_runner_only_when_enabled() {
+        let dir = tempdir().unwrap();
+        let addon = dir.path().join("extensions/ext-paper-kite");
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::create_dir_all(runtime.join("hub/src")).unwrap();
+        std::fs::write(runtime.join("hub/src/cli.ts"), "").unwrap();
+        let args_file = dir.path().join("extension-args.txt");
+        let fake_bun = runtime.join("fakebun.cmd");
+        std::fs::write(&fake_bun, format!("@echo %* > \"{}\"\r\n", args_file.display())).unwrap();
+        let only_extension = CollectorSettings {
+            agent_sessions: false,
+            browser: false,
+            ..CollectorSettings::default()
+        };
+        let (mut runner, _, _p, _s) = mk_test_runner(dir.path(), false, only_extension, Some(49363));
+        Arc::get_mut(&mut runner).unwrap().paths.bun_exe = fake_bun;
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let write_installed = |enabled: Option<bool>| {
+            let mut plugin = serde_json::json!({"manifest":{"id":"ext-paper-kite","name":"Paper Kite"}});
+            if let Some(enabled) = enabled { plugin["enabled"] = enabled.into(); }
+            std::fs::write(addon.join("installed.json"), plugin.to_string()).unwrap();
+        };
+
+        write_installed(None);
+        runner.sync_enabled(Arc::clone(&notify)).await;
+        assert!(!args_file.exists());
+        write_installed(Some(true));
+        runner.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&notify)).await.unwrap();
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        assert!(args.contains("plugin-run ext-paper-kite --hub http://127.0.0.1:49363"), "{args}");
+        assert!(args.contains("--since 2026-01-01T00:00:00Z"), "{args}");
+        std::fs::remove_file(args_file).unwrap();
+        write_installed(Some(false));
+        assert_eq!(runner.run_checked("ext-paper-kite", None, false, &notify).await, RunResult::Skipped);
+    }
+
+    #[test]
+    fn extension_proxy_accepts_only_the_assigned_source() {
+        assert!(plugin_source_allowed("ext-paper-kite", "plugin.ext_paper_kite"));
+        assert!(!plugin_source_allowed("ext-paper-kite", "windows.screen"));
+        assert!(!plugin_source_allowed("ext-paper-kite", "plugin.ext_other"));
     }
 
     #[tokio::test]
