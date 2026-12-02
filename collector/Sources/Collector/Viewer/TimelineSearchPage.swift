@@ -6,6 +6,15 @@ struct TimelineSearchPage: View {
   @FocusState private var focused: Bool
   @State private var request = UUID()
   @State private var retry = 0
+  @State private var sourceOptions: (bounds: SourceBounds, sources: [String])?
+  private struct SourceBounds: Equatable {
+    let from: String
+    let to: String
+    let revision: Int
+  }
+  private var sourceBounds: SourceBounds? {
+    reading.filter.map { .init(from: ViewerTime.dayQuery($0.firstDay).from, to: ViewerTime.dayQuery($0.lastDay).to, revision: store.revision) }
+  }
   @State private var loading = false
   @State private var loadError: String?
   @State private var openingRecord: String?
@@ -63,6 +72,14 @@ struct TimelineSearchPage: View {
     .modifier(QuietPageTitle())
     .onAppear { if result == nil { focused = true } }
     .task(id: key) { await reset(key) }
+    .task(id: sourceBounds) {
+      guard let bounds = sourceBounds else { sourceOptions = nil; return }
+      do {
+        let options = try await store.dataSource.recordSources(from: bounds.from, to: bounds.to)
+        try Task.checkCancellation()
+        if bounds == sourceBounds { sourceOptions = (bounds, options) }
+      } catch { if !Task.isCancelled { sourceOptions = nil } }
+    }
     .onDisappear {
       resultAction?.cancel()
       request = UUID()
@@ -81,10 +98,11 @@ struct TimelineSearchPage: View {
           HStack { dateFilters(filter) }
           VStack(alignment: .leading) { dateFilters(filter) }
         }
-        let extras = result?.records.map(\.source) ?? []
+        let listed = sourceOptions?.bounds == sourceBounds ? sourceOptions?.sources ?? [] : []
+        let extras = result?.filter == filter && result?.revision == store.revision ? result?.records.map(\.source) ?? [] : []
         Picker(L10n.text(zh: "来源", en: "Source"), selection: Binding(get: { filter.source }, set: { reading.filter?.source = $0 })) {
           Text(L10n.text(zh: "全部来源", en: "All sources")).tag("")
-          ForEach(SourceInfo.searchSources(including: extras + [filter.source]), id: \.self) { source in
+          ForEach(SourceInfo.searchSources(including: listed + extras + [filter.source]), id: \.self) { source in
             Text(SourceInfo.filterName(source)).tag(source)
           }
         }.fixedSize()

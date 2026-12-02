@@ -14,6 +14,7 @@ mock.module("./api", () => ({
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     timeline: async (filter: { q?: string }) => { searches.push(filter.q ?? ""); return { days: [], next_cursor: null }; },
+    recordSources: async () => [...new Set(records.map(row => row.source))],
     searchRecords: async (q: string, _cursor?: string, filter?: { from: string; to: string; source?: string }) => {
       recordQueries.push({ q, filter });
       return { records: records.filter(r => !filter || (!filter.source || r.source === filter.source)

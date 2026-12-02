@@ -9,23 +9,22 @@ import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
-import { searchSourceChoices, SourceIcon, sourceLabel } from "./SourceIcons";
+import { searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
 type SearchFilter = { firstDay: string; lastDay: string; source: string };
 
-function dayBounds(filter: SearchFilter) {
-  const nextDay = localDay(shiftDay(filter.lastDay, 1));
-  return { from: localDay(filter.firstDay).toISOString(), to: new Date(nextDay.getTime() - 1).toISOString(),
-    ...(filter.source && { source: filter.source }) };
+function dayBounds(firstDay: string, lastDay: string) {
+  const nextDay = localDay(shiftDay(lastDay, 1));
+  return { from: localDay(firstDay).toISOString(), to: new Date(nextDay.getTime() - 1).toISOString() };
 }
 
 async function search(q: string, filter: SearchFilter | undefined, signal: AbortSignal, previous?: SearchResults) {
   signal.throwIfAborted();
   const [activity, original] = await Promise.all([
     !filter && (!previous || previous.activityCursor) ? api.timeline({ q }, previous?.activityCursor) : undefined,
-    !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor, filter && dayBounds(filter)) : undefined,
+    !previous || previous.recordCursor ? api.searchRecords(q, previous?.recordCursor, filter && { ...dayBounds(filter.firstDay, filter.lastDay), ...(filter.source && { source: filter.source }) }) : undefined,
   ]);
   signal.throwIfAborted();
   const projectsByDay = { ...previous?.projectsByDay };
@@ -69,6 +68,12 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const normalized = query.trim();
   const [filter, setFilter] = useState<SearchFilter>();
   const zh = lang === "zh";
+  const firstDay = filter?.firstDay, lastDay = filter?.lastDay;
+  const fetchSources = useCallback(() => firstDay && lastDay
+    ? api.recordSources(dayBounds(firstDay, lastDay)) : Promise.resolve([]), [firstDay, lastDay]);
+  const { data: sources, error: sourceError } = useResource(JSON.stringify([firstDay, lastDay]), fetchSources, 0, !!filter && ready);
+  const availableSources = Array.from(new Set([...(sourceError ? [] : sources ?? []), ...(filter?.source ? [filter.source] : [])]))
+    .sort((a, b) => searchSourceName(a, lang).localeCompare(searchSourceName(b, lang), lang));
   const [submitted, setSubmitted] = useState(normalized);
   const [revision, setRevision] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -117,8 +122,9 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
         }} /></label>
         <label>{zh ? "来源" : "Source"} <select value={filter.source} onChange={event => setFilter({ ...filter, source: event.target.value })}>
           <option value="">{zh ? "全部来源" : "All sources"}</option>
-          {searchSourceChoices(lang).map(([source, label]) => <option key={source} value={source}>{label}</option>)}
+          {availableSources.map(source => <option key={source} value={source}>{searchSourceName(source, lang)}</option>)}
         </select></label>
+        {Boolean(sourceError) && <span role="status" className="muted">{zh ? "来源列表暂时读不到" : "Source list unavailable"}</span>}
       </div>}
     </div>
     {!ready && (normalized || filter) && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}

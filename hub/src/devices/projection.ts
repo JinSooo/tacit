@@ -388,6 +388,7 @@ export class Projection {
         return this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true);
       }
       case "records.get": return this.recordsGet(body, max, includePrivate);
+      case "records.sources": result = this.recordSources(body.from, body.to, includePrivate); break;
       case "records.list": return this.recordsList(body, max, includePrivate);
       case "history.segments": {
         const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]), includePrivate ? undefined : id => this.public(id));
@@ -448,6 +449,15 @@ export class Projection {
     }
     if (!fits(result, max)) throw new WireError(413, "响应过大，请缩小查询范围或直接读取录音记录");
     return result;
+  }
+
+  recordSources(from: unknown, to: unknown, includePrivate: boolean) {
+    const first = typeof from === "string" ? Date.parse(from) : NaN;
+    const last = typeof to === "string" ? Date.parse(to) : NaN;
+    if (!Number.isFinite(first) || !Number.isFinite(last) || first > last) throw new InputError("日期范围无效");
+    const rows = this.sql.prepare<[number, number], { source: string }>(`SELECT DISTINCT r.source FROM records r
+      WHERE r.t_start_ms BETWEEN ? AND ? ${includePrivate ? "" : "AND " + publicRecord} ORDER BY r.source`).all(first, last);
+    return { sources: rows.map(row => row.source) };
   }
 
   private recordsList(body: Record<string, unknown>, max: number, includePrivate: boolean) {

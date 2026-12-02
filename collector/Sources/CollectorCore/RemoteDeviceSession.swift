@@ -777,14 +777,14 @@ public actor RemoteDeviceSession {
 
   private static func relayAllowed(_ op: String) -> Bool {
     ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
-     "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "history.segments",
+     "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
      "conversations.detail", "timeline.query", "timeline.locate"].contains(op)
       || isProjectEvidenceRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 
   private static func canReseal(_ op: String) -> Bool {
     op.hasPrefix("history.import.") || ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "collector.status",
-     "records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "timeline.locate",
+     "records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate",
      "projection.pull", "projection.ack", "projection.status", "status.get"].contains(op)
   }
 

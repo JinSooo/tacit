@@ -238,6 +238,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           || body.ids.some(id => typeof id !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");
         return Response.json({ deleted: db.deleteMany(body.ids) });
       }
+      if (method === "GET" && url.pathname === "/v1/records/sources") {
+        return Response.json(new Projection(db, Date.now()).recordSources(url.searchParams.get("from"), url.searchParams.get("to"), true));
+      }
       if (method === "GET" && url.pathname === "/v1/records") return Response.json(db.list(url.searchParams));
       if (method === "GET" && url.pathname === "/v1/history/segments") return Response.json(historySegments(db,url.searchParams));
       const conversation = /^\/v1\/conversations\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);

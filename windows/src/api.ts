@@ -144,6 +144,7 @@ export const api = {
   timeline: (filter: { project_id: string } | { thread_id: string } | { q: string }, before?: string | null) =>
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
   // The remote wire budget can omit a large body, so keep it optional.
+  recordSources: async (bounds: { from: string; to: string }) => (await hubRequest<{ sources: string[] }>("/v1/records/sources", { query: bounds })).sources,
   searchRecords: (q: string, cursor?: string | null, filters?: { from: string; to: string; source?: string }) => hubRequest<RecordPage<RecordSummary & { body?: string; search_snippet?: RecordSearchSnippet }>>("/v1/records", {
     query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),

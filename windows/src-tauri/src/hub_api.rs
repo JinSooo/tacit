@@ -444,6 +444,11 @@ async fn remote_request(
         }
 
         // --- On-demand original record & timeline reads ---
+        (Method::GET, ["records", "sources"]) => {
+            let mut m = query_map(query, &["from", "to"], &[], &[]);
+            if allow_private { m.insert("include_private".into(), Value::Bool(true)); }
+            send_op(&session, "records.sources", Value::Object(m), timeout).await
+        }
         (Method::GET, ["records"]) => {
             let mut m = query_map(
                 query,
