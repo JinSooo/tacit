@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, BackendStatus, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentState, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
 import { localDay, shiftDay, toDayKey } from "./dates";
@@ -129,7 +129,7 @@ export const api = {
   pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
-  backendStatus: () => hubRequest<BackendStatus>("/v1/status"),
+  backendStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
   updateNotice: () => command<{ version: string } | null>("update_notice"),
   skipUpdate: () => command<void>("skip_update"),

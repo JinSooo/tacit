@@ -896,3 +896,5 @@ dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
 .qr-code { border-radius: 6px; border: 1px solid var(--line); }
 .invite-uri { max-height: 76px; overflow: auto; border: 1px solid var(--line); border-radius: var(--control); }
 .security-event-row + .security-event-row { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+.setup-model-reason { margin: 3px 0 0; color: var(--muted); }

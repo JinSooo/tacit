@@ -5,7 +5,7 @@ import { auditTarget, hubRequest } from "./api";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { dateTime, Row, Section, SettingsError } from "./SettingsControls";
-import { modelErrorText } from "./SettingsModels";
+import { modelErrorText } from "./modelStatus";
 import type { OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
 import { useResource } from "./useResource";
