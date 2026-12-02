@@ -93,9 +93,9 @@ If you prefer a cloud transcription API instead of local models, you can configu
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. On Mac, Tacit also merges chat names if screen text occasionally misreads one or two characters. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 
-## Custom file/folder plugins (Mac only)
+## Local file plugins
 
-On Mac, **Settings › Sources › Add Source › Install Plugin from a Folder…** lets you install custom file- or directory-reading plugins from a local folder. Installed plugins start disabled, run in a read-only sandbox limited to the paths you pick, and work with both local and remote Background services. Custom file plugins are not available on Windows. See [Source plugins](plugins.md).
+On Mac or Windows, choose a plugin folder under **Settings › Sources › Add source**. Review the files it can read, confirm the install, then turn it on. On Windows, choose inputs on local drives and use the API supported by the two official examples. [Installation and examples](plugins.md)
 
 ## Screen, Screen text & Browser
 

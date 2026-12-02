@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="188" viewBox="0 0 640 188" fill="none" role="img" aria-labelledby="title">
+  <title id="title">Android · LAN / Tailscale · Tacit</title>
+  <style>
+    svg { --paper:#f2f2ed; --card:#fdfcf9; --edge:#887f72; --direct:#386f63; --relay:#857969; --ink:#413b34 }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper:#282622; --card:#211f1d; --edge:#c3bbae; --direct:#8dc0b3; --relay:#afa18e; --ink:#e0d9ce }
+    }
+  </style>
+  <rect width="640" height="188" rx="16" fill="var(--paper)"/>
+  <g fill="var(--card)" stroke="var(--edge)" stroke-width="2">
+    <rect x="36" y="36" width="52" height="86" rx="9"/>
+    <rect x="543" y="45" width="73" height="52" rx="5"/>
+    <path d="M565 110h30m-15-13v13" stroke-linecap="round"/>
+  </g>
+  <path d="M55 43h15m-12 70h8" stroke="var(--edge)" stroke-width="3" stroke-linecap="round"/>
+  <g stroke="var(--direct)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M107 72h420m-9-6 9 6-9 6M116 66l-9 6 9 6"/>
+  </g>
+  <g stroke="var(--relay)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M132 90v37q0 9 9 9h146m64 0h145q9 0 9-9V91" stroke-dasharray="5 6"/>
+    <path d="m498 98 7-9 7 9"/>
+    <rect x="300" y="122" width="37" height="26" rx="3" fill="var(--card)"/>
+    <path d="m303 126 15.5 11 15.5-11"/>
+  </g>
+  <g font-family="system-ui,sans-serif" text-anchor="middle">
+    <text x="319" y="52" fill="var(--direct)" font-size="21" font-weight="600">LAN / Tailscale</text>
+    <text x="62" y="158" fill="var(--ink)" font-size="18">Android</text>
+    <text x="580" y="155" fill="var(--ink)" font-size="18">Tacit</text>
+  </g>
+</svg>

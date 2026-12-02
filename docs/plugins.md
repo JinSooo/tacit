@@ -2,11 +2,11 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-On Mac, you can install custom file- or directory-reading source plugins from a local folder. On Windows, optional sources include the built-in WeChat reader.
+Mac and Windows can import text or chat exports with a local file plugin. Review the files it can read before you install it.
 
-## Install, run, update, and uninstall on Mac
+## Install and run a plugin
 
-1. Open **Settings › Sources › Add Source › Install Plugin from a Folder…** (the install sheet also includes a **Plugin developer guide** link that opens this page).
+1. Open **Settings › Sources › Add source**. On Mac, select **Install Plugin from a Folder…**. On Windows, select **Choose plugin folder…**.
 2. Choose a local folder containing `plugin.json`. Tacit reads the manifest and takes a code snapshot without running the plugin.
 3. Review the plugin's declared permissions and configuration. For file or directory fields declared under `access`, use the native file or folder picker to choose the input path.
 4. Confirm permissions and install. Installed plugins start **disabled**.
@@ -14,9 +14,15 @@ On Mac, you can install custom file- or directory-reading source plugins from a 
 
 - Pausing all capture or disabling the source stops a running plugin.
 - **Updates**: Click **Check for updates…** in the plugin's source details. Tacit reads from the plugin's original location and shows the full permissions and configuration again. Existing Git-sourced plugins can still update from their original Git location (showing the pinned commit revision); new installs from the UI accept local folders only. Confirming an update disables the plugin and replaces its code while keeping its cursor and compatible settings—enable it again when ready. App upgrades keep installed plugins.
-- **Remote vs. local Background service**: You can install, configure, update, run, and uninstall local plugins on Mac even when connected to a remote Background service.
+- **Remote vs. local Background service**: You can install, configure, update, run, and uninstall local plugins on your computer even when connected to a remote Background service.
   - With a **remote** Background service, uninstalling removes the local plugin, its configuration, and its cursor, while keeping records already saved on the remote service.
   - With a **local (same-machine)** Background service, uninstalling lets you choose whether to keep saved records or permanently delete them. Deleting disables the plugin, waits for it to exit, and deletes its records in batches through the Background service; affected summaries regenerate from the remaining records. An interruption leaves the plugin installed so you can retry, and tombstones prevent a reinstall from importing deleted records again.
+
+## Supported Windows APIs
+
+Start with the [plain-text example](../examples/text-file-plugin/plugin.json) or the [chat export example](../examples/chat-export-plugin/README.md). A plugin can read UTF-8 text or bytes, list directories, inspect file metadata, use common path operations and compute SHA-256. It prints records and a checkpoint to standard output. Tacit saves the checkpoint after a successful import.
+
+Choose regular files or folders on local drives. Windows rejects network paths, junctions and files with multiple hard links. Plugins that need other Node.js modules, Bun APIs or native binaries need adapting.
 
 ## Minimal manifest
 
@@ -40,13 +46,13 @@ A plugin folder contains `plugin.json` and an entry file. See the runnable [text
 
 - Begin `id` with `ext-` and use lowercase letters, digits, and hyphens. To form the record's `source`, prefix the ID with `plugin.` and replace hyphens with underscores, as in `plugin.ext_text_file`. Provide a stable `source_ref`. Tacit rejects output claiming a different source.
 - `entry` points to a `.ts`, `.js`, or `.mjs` file inside the directory. Absolute paths, `..`, and symlinks are disallowed. The directory may contain up to 25 MB and 2,000 files. The snapshot excludes `.git`.
-- `permissions` describes the plugin's purpose. `access.readFiles` and `access.readDirectories` grant read access through named string fields in `config`, which Mac Settings renders with native file/folder pickers. Directory access includes subdirectories. Tacit validates access at installation, configuration, and runtime, shows the proposed paths, and saves the resolved paths so later symlink changes cannot widen access. Users grant system privacy permissions separately.
+- `permissions` describes the plugin's purpose. `access.readFiles` and `access.readDirectories` grant read access through named string fields in `config`, which desktop Settings renders with native file/folder pickers. Directory access includes subdirectories. Tacit validates access at installation, configuration, and runtime, shows the proposed paths, and saves the resolved paths so later symlink changes cannot widen access. Users grant system privacy permissions separately.
 - Without `access`, legacy plugins can read only their own code and cursor. To read files, update the manifest and confirm installation again. Free-text permission descriptions grant no access. Tacit disallows network access, writes, and subprocesses and refuses to run without those restrictions.
 - `config` supports `string`, `number`, and `boolean`, with optional `description`, `required`, and `default` fields. Tacit builds the form from the manifest. The form rejects values that look like secrets. Keep passwords and tokens out of manifests and default values.
 - The entry receives configuration JSON through `RA_PLUGIN_CONFIG` and takes `--device`, `--state`, and `--since` as described in [section 2 of the API contracts](contracts.md#2-插件协议) (Chinese). It emits newline-delimited JSON to stdout. Tacit uses stderr for logging and excludes it from saved records.
-- Bun runs the entry without installing dependencies or loading `.env`. Plugins are self-contained and do not depend on the Tacit repository—use Bun or Node built-ins and bundle any additional code with the plugin. Plugin code cannot access the network or call models.
+- On Mac, Bun runs the entry without installing dependencies or loading `.env`. On Windows, the supported QuickJS APIs are listed above. Bundle additional JavaScript modules with the plugin. Both platforms block network access.
 - On Mac, Seatbelt denies access by default. It allows the system files required to start Bun, the plugin code, its read-only cursor, and the approved paths. It blocks network access, writes (apart from the stdout pipe and `/dev/null`), launching other programs, and Keychain access. Directory grants never cover Tacit's data or common credential directories. Install plugins only from sources you trust. Built-in Sources use their existing system permissions.
-- This uses `/usr/bin/sandbox-exec`, which Apple has deprecated. A future implementation should use App Sandbox and XPC. If the tool is absent, isolation fails, or the platform is unsupported, Tacit blocks the plugin and shows why.
+- Mac runs plugins in the system `sandbox-exec` sandbox. Windows runs JavaScript or TypeScript in QuickJS WebAssembly and reads approved files through a native read-only service. If isolation is unavailable, Tacit stops the plugin and reports the problem.
 - The runner validates source names, stable keys, exclusion rules, record schemas, and secrets. It filters records from password managers and private windows. Invalid records, forged sources, or failed writes prevent the cursor from advancing.
 - The runner commits `plugins/<id>/state.json` atomically in the data directory after successful ingest. Plugins can read this state. Code and settings live in `extensions/<id>/`. Use Settings to manage these files.
 

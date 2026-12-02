@@ -19,10 +19,10 @@ Closing the window leaves Tacit running in the notification area. Use the tray i
 Windows uses its own Background service by default. You can connect this PC to a timeline hosted on a Mac, another Windows PC, or a server with an Admin invitation.
 
 1. On the computer that hosts the timeline, open **Devices** in Tacit settings and generate an Admin invitation for another computer. For a Docker server, generate the invitation on the server. The link is single-use and expires after five minutes. [Server deployment guide](server-deployment.md)
-2. On the Windows PC you want to connect, open **Settings › Background service and connection › Connect to remote backend**. Paste the link and select **Check connection**. If the check cannot reach the host and both devices use the same Tailscale network, enter the host’s Tailscale IP and device port under **Direct address** (for example, `http://100.101.102.103:47824`) and select **Retry**.
+2. On the Windows PC you want to connect, open **Settings › Devices & connections › Connect to remote backend**. Paste the link and select **Check connection**. If the check cannot reach the host and both devices use the same Tailscale network, enter the host’s Tailscale IP and device port under **Direct address** (for example, `http://100.101.102.103:47824`) and select **Retry**.
 3. Check the backend name and select **Continue**. Review how many records will be uploaded and which devices will need to pair again, then select **Switch backend**. Existing Private records stay on this PC.
 
-To use **this PC’s timeline on Android**, go to **Settings › Background service and connection › Devices › Add device** on Windows and choose **Phone**. On Android, open **Settings › Connect to a computer** and scan the QR code shown on the PC. [Android pairing and sync](android-and-sync.md)
+To use **this PC’s timeline on Android**, go to **Settings › Devices & connections › Devices › Add device** on Windows and choose **Phone**. On Android, open **Settings › Connect to a computer** and scan the QR code shown on the PC. [Android pairing and sync](android-and-sync.md)
 
 ## Choose what Tacit records
 
@@ -69,9 +69,13 @@ Tacit keeps records, settings, and local audio under `%LOCALAPPDATA%\tacit-data`
 
 To uninstall, find Tacit in the Windows list of installed apps and select **Uninstall**. This removes the program, its bundled runtime, and its sign-in entry. The data folder stays on your PC.
 
+## Add a local file plugin
+
+In **Settings › Sources › Add data source**, select **Choose plugin folder…**. Review the manifest and select the files or folders to allow. A new plugin starts disabled. Turn it on and click **Run** for the first import. Choose a path on a local drive. Each enabled plugin counts as a source in addition to the built-in sources. [Examples and supported APIs](plugins.md)
+
 ## Known limitations
 
-- Custom file- or directory-reading source plugins are not available on Windows (Mac only).
+- Windows file plugins use a restricted JavaScript/TypeScript API. Plugins that depend on the full Node.js or Bun runtime need adapting.
 - To recognize Chinese from screenshots, install Windows' Simplified Chinese text-recognition language pack. In Tacit, use **Settings › Sources › Screen text › Open language settings**. The recognizer falls back to English when that language is available.
 - Recording has had limited testing on physical devices. If you hit a problem, report your Tacit version, when it happened, and the status shown under **Settings › Sources › Recording**.
 - Incoming and outgoing bubbles in direct chats were verified on WeChat 4.2.1.10 at 150% DPI scaling. Group-chat nickname positions have yet to be verified on a Windows machine. While the local OCR recognition model (`PP-OCRv6_small`, downloaded automatically under `%LOCALAPPDATA%\tacit-data\models\ocr`) is not yet available, Windows' Simplified Chinese text recognizer can misread or split English words inside green outgoing bubbles.

@@ -2,12 +2,11 @@ English | [简体中文](zh/ai-tools-and-models.md)
 
 # AI tools & models
 
-Tacit uses AI in two independent places:
-
-1. **Summary models**: The model Tacit calls in the background to organize your Timeline, Day overview, tasks, and project summaries.
-2. **AI tools (MCP)**: Your coding assistants and chat apps that read context from Tacit while you work.
-
-You can mix and match them freely—for example, summarizing with an API key while connecting Claude Code, Codex, and Cursor to read from Tacit.
+| What do you want to do? | Where to go |
+| --- | --- |
+| Record AI sessions in the timeline | **Settings › Sources › AI sessions**. Mac and Windows share ten session readers. [Supported tools](sources-and-recording.md) |
+| Let an assistant look up your history | **Settings › AI tools**. Connect a local tool or copy the standard MCP configuration for another client. |
+| Summarize your timeline | **Settings › AI models**. Choose the model and how often it runs. |
 
 ## Connecting AI tools (MCP)
 
@@ -53,7 +52,7 @@ Save the key conclusions from this discussion to my Tacit history.
 AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Maintenance › Run log**, including the client name and project context.
 
 > [!NOTE]
-> When your Mac is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
+> When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
 
 ## Configuring Summary models
 

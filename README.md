@@ -125,13 +125,13 @@ Tacit requires an arm64 phone running Android 9 or later.
 
 1. Download `Tacit-<version>.apk` from the latest `Tacit v<version> - Android` entry in [Releases](https://github.com/JinSooo/tacit/releases) and install it.
 2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Transcription**, then listen to a sample and confirm your voice once.
-3. **With a computer.** Create an invite QR code in **Settings › Background service and connection › Devices** on your Mac or Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
+3. **With a computer.** Create an invite QR code in **Settings › Devices & connections › Devices** on your Mac or Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
 4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › AI summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
 
 <details>
 <summary><b>Run the Background service on a server with Docker</b></summary>
 
-The Mac app runs its Background service locally by default. If you want it to run on a Linux server or a Windows PC with Docker, use the public `ghcr.io/jinsooo/tacit-hub` image for `linux/amd64` or `linux/arm64`. After starting the container, generate an admin Invite link on the server and paste it under **Settings › Background service and connection › Connect to a remote service** on the Mac. See the [server deployment guide](docs/server-deployment.md).
+The Mac app runs its Background service locally by default. If you want it to run on a Linux server or a Windows PC with Docker, use the public `ghcr.io/jinsooo/tacit-hub` image for `linux/amd64` or `linux/arm64`. After starting the container, generate an admin Invite link on the server and paste it under **Settings › Devices & connections › Connect to a remote service** on the Mac. See the [server deployment guide](docs/server-deployment.md).
 
 </details>
 
@@ -173,9 +173,9 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - Tacit detects private browser windows by title. Some browsers or languages may be missed. Pause recording before handling sensitive material.
 - App exclusions are built in. Custom exclusions are currently unavailable.
 - In local mode, management, Web view, and MCP listen on localhost. Pairing a device opens a separate encrypted device port.
-- Manage Collect, View, and Admin permissions under **Settings › Background service and connection › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
-- Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Background service and connection › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
-- On Mac, you can install custom file- or directory-reading [source plugins](docs/plugins.md) from a local folder under **Settings › Sources › Add Source**. Plugins start disabled, run in a read-only sandbox limited to approved paths, and cannot access the network, write files, or launch subprocesses. Custom file plugins are not available on Windows.
+- Manage Collect, View, and Admin permissions under **Settings › Devices & connections › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
+- Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Devices & connections › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
+- On Mac and Windows, open **Settings › Sources** to add a local [file source plugin](docs/plugins.md). Review the files or folders it can read, then enable it. Windows supports the file-reading API used by the bundled examples and local drive paths.
 - Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>
@@ -220,7 +220,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 ## Current limitations
 
 - Capture accuracy and all-day resource use are still being improved. Summaries may miss details or misread what happened. Open the records behind important conclusions to check them.
-- Dedicated local model controls are currently unavailable. Custom file-reading source plugins are available on Mac only.
+- Dedicated local model controls are currently unavailable.
 - File access permissions, including Safari history, and the first-launch approval flow need further verification on fresh Macs with System Integrity Protection enabled.
 - The [Windows client](docs/windows.md) is released separately as an x64 installer.
 - The Android client is released separately as an arm64 APK. The Background service also has an optional [standalone Docker deployment](docs/server-deployment.md).
