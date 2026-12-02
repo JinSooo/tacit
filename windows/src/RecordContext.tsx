@@ -2,7 +2,7 @@ import { Fragment } from "react";
 import { durationText } from "./ActivityRecords";
 import type { HistoryRecord } from "./backendTypes";
 import { formatBytes, type Lang } from "./i18n";
-import { sourceLabel } from "./SourceIcons";
+import { recordSourceApp, sourceLabel } from "./SourceIcons";
 import { words } from "./words";
 
 function displayValue(value: unknown, lang: Lang): string | undefined {
@@ -30,7 +30,7 @@ export function RecordContext({ record, lang }: { record: HistoryRecord; lang: L
 
   const folder = text("文件夹", "Folder");
   const location = text("地点", "Location");
-  add("app", t.app, context?.app?.toLowerCase().endsWith(".exe") ? sourceLabel({ source: "", app: context.app }, lang) : context?.app);
+  if (context?.app && context.app.toLowerCase() !== "unknown") add("app", t.app, sourceLabel(recordSourceApp(record), lang));
   add("window", t.window, context?.window);
   add("url", t.address, context?.url);
   add("repo", text("仓库", "Repository"), context?.repo);

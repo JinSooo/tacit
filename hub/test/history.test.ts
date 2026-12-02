@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHandler } from "../src/server.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { unionSeconds } from "../src/history.ts";
+import appIcons from "../../schema/fixtures/timeline-app-icons.json";
 import { fixture, setup } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
@@ -76,6 +77,16 @@ test("活动段：参数校验", async () => {
   expect((await call("/v1/history/segments")).status).toBe(400);
   expect((await call(`/v1/history/segments?from=${encodeURIComponent(at("12:00"))}&to=${encodeURIComponent(at("11:00"))}`)).status).toBe(400);
   expect((await call(`/v1/history/segments?from=2026-01-01T00:00:00Z&to=2026-03-01T00:00:00Z`)).status).toBe(400);
+});
+
+test("history keeps a named application separate from an unidentified window", async () => {
+  const cases = appIcons.cases.filter(row => ["helper-without-bundle", "unidentified-window"].includes(row.id));
+  const records = cases.map((row, index) => fixture({ source: row.source, t_start: at(`10:0${index}`),
+    context: { app: row.app }, title: `${row.name ?? "unknown"} · Greenhouse layout` }));
+  expect(ctx.db.ingest(records).accepted).toBe(2);
+  const { segments } = await (await call(`/v1/history/segments?${day}`)).json();
+  expect(segments.map((row: { record_ids: string[] }) => row.record_ids)).toEqual(records.toReversed().map(row => [row.id]));
+  expect(segments.map((row: { apps: { name: string | null }[] }) => row.apps[0].name)).toEqual(cases.toReversed().map(row => row.name));
 });
 
 test("并集时长：重叠只算一次，瞬时事件不计", () => {

@@ -9,7 +9,7 @@ import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
-import { searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -246,8 +246,8 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
   record: SearchRecord; lang: Lang; opening: boolean; disabled: boolean; reveal: () => void;
 }) {
   const t = words(lang);
-  const app = { source: record.source, app: record.context?.app };
-  const title = record.title.trim() || sourceLabel(app, lang);
+  const app = recordSourceApp(record);
+  const title = recordDisplayTitle(record, lang) || sourceLabel(app, lang);
   const start = formatTime(record.t_start, lang);
   const end = formatTime(record.t_end, lang);
   const duration = recordDuration(record);

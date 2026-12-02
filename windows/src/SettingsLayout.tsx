@@ -7,7 +7,7 @@ const groups = [
   { id: "sources", label: "sources", Icon: DatabaseIcon },
   { id: "models", label: "models", Icon: CpuIcon },
   { id: "agents", label: "agents", Icon: PlugsConnectedIcon },
-  { id: "background", label: "backendAndConnection", Icon: GlobeIcon },
+  { id: "background", label: "devicesAndConnection", Icon: GlobeIcon },
   { id: "privacy", label: "privacy", Icon: ShieldCheckIcon },
   { id: "maintenance", label: "maintenance", Icon: WrenchIcon },
 ] as const;

@@ -95,6 +95,7 @@ export interface ConversationDetail {
 export interface SourceApp {
   source: string;
   app?: string | null;
+  name?: string | null;
 }
 
 export interface TimelineItem {
@@ -180,7 +181,7 @@ export interface HistorySegment {
   id: string;
   start_ms: number;
   thread: { id: string; title: string; brief: string | null; project_name?: string | null } | null;
-  apps: (SourceApp & { name?: string | null })[];
+  apps: SourceApp[];
   record_ids: string[];
 }
 
