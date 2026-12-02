@@ -1,5 +1,6 @@
 import process from "node:process";
 import { AGENT_SESSIONS, AGENT_TOOLS } from "./agent-tools.ts";
+import timelineApps from "./timeline-apps.json";
 
 const command = "bun packages/record/generate-agent-tools.ts";
 const stamp = `Generated from packages/record/agent-tools.ts. Regenerate with ${command}.`;
@@ -19,6 +20,14 @@ ${AGENT_SESSIONS.map(({ source, label }) => `    <string name="${stringName(sour
 `;
 
 export const nativeAgentTools = {
+  "collector/Sources/CollectorCore/TimelineAppCatalog.generated.swift": `// Generated from packages/record/timeline-apps.json. Regenerate with ${command}.
+
+extension TimelineAppCatalog {
+  static let entries: [TimelineKnownApp] = [
+${timelineApps.apps.map(app => `    .init(label: ${swiftValue(app.label)}, kind: ${swiftValue(app.kind)}, mac: ${JSON.stringify(app.mac)}, windows: ${JSON.stringify(app.windows)}),`).join("\n")}
+  ]
+}
+`,
   "collector/Sources/CollectorCore/AgentTools.generated.swift": `// ${stamp}
 
 extension AgentTools {
