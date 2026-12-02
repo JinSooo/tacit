@@ -44,6 +44,7 @@ struct TimelineReadingWidth: ViewModifier {
 }
 
 private struct ReviewDayContent: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   let reading: ReviewDayReading
   @State private var picking = false
@@ -317,11 +318,11 @@ private struct ReviewDayContent: View {
     } label: {
       Text(title).font(.system(size: TextSize.caption))
         .padding(.horizontal, 8).frame(height: 24)
-        .foregroundStyle(selected ? Palette.accent : Palette.muted)
+        .foregroundStyle(selected ? accent : Palette.muted)
         .background {
           // 选中底块在两档之间滑过去，而不是这边消失那边出现。
           if selected {
-            RoundedRectangle(cornerRadius: Radius.control - 2).fill(Palette.accent.opacity(0.13))
+            RoundedRectangle(cornerRadius: Radius.control - 2).fill(accent.opacity(0.13))
               .matchedGeometryEffect(id: "density", in: densityPill)
           }
         }

@@ -25,6 +25,7 @@ func settingsReadFailure(_ error: Error, fallback: String, section: DiagnosticLo
 }
 
 struct DeviceSettingsSection: View {
+  @Environment(\.viewerAccent) private var accent
   static let scrollAnchor = "settings.devices"
   private struct Session: Identifiable {
     let id = UUID()
@@ -77,11 +78,15 @@ struct DeviceSettingsSection: View {
             }
             .disabled(busy)
           }
-          Button(L10n.Settings.addDevice) {
-            step = .type
-            sheetOpen = true
+          SettingsRow {
+            Button(L10n.Settings.addDevice) {
+              step = .type
+              sheetOpen = true
+            }
+            .disabled(busy)
+          } label: {
+            SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
           }
-          .disabled(busy)
         }
         if let error {
           SettingsMessage(text: error)
@@ -92,8 +97,6 @@ struct DeviceSettingsSection: View {
       }
     } header: {
       Text(L10n.Settings.devices).id(Self.scrollAnchor)
-    } footer: {
-      Note(L10n.Settings.devicesNote)
     }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {
@@ -135,7 +138,7 @@ struct DeviceSettingsSection: View {
           .interactiveDismissDisabled()
       } else {
         DeviceInvitationChoices(step: step, busy: busy, error: sheetError, relayEnabled: relayEnabled) {
-          // Mac 上还没有能接收“查看”邀请的入口，另一台 Mac 只发管理邀请；配好后可在列表里改为查看。
+          // 桌面端只接收管理邀请，配好后可以在列表里改为查看。
           step = .confirmAdmin
           sheetError = nil
         } invite: { role, platform in
@@ -149,7 +152,7 @@ struct DeviceSettingsSection: View {
         .interactiveDismissDisabled(busy)
       }
     }
-    .tint(Palette.accent)
+    .tint(accent)
   }
 
   private func pairingSheet(_ session: Session) -> some View {
@@ -163,7 +166,7 @@ struct DeviceSettingsSection: View {
           VStack(alignment: .leading, spacing: 12) {
             if remaining > 0 {
               if session.platform == "mac" {
-                Text(L10n.Settings.macInviteNote)
+                Text(L10n.Settings.computerInviteNote)
                   .fixedSize(horizontal: false, vertical: true)
               } else if let qr = session.qr {
                 Image(decorative: qr, scale: 1)
@@ -176,7 +179,7 @@ struct DeviceSettingsSection: View {
                 Text(L10n.Settings.qrCodeUnavailable)
               }
               if let relayEnabled {
-                Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteLanOnlyNote)
+                Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteDirectNote)
                   .font(.system(size: TextSize.caption))
                   .foregroundStyle(Palette.muted)
                   .fixedSize(horizontal: false, vertical: true)
@@ -387,9 +390,6 @@ struct DeviceSettingsRow: View {
   let changeRole: (DeviceSettings.Role) -> Void
   let remove: () -> Void
 
-  @State private var hovering = false
-  @FocusState private var focused: Bool
-
   private var roles: [DeviceSettings.Role] { device.offeredRoles(isCurrent: isCurrent) }
   private var canRemove: Bool { device.canRemove(isCurrent: isCurrent) }
 
@@ -402,7 +402,7 @@ struct DeviceSettingsRow: View {
         HStack(spacing: 6) {
           Text(device.name).lineLimit(1)
           if isCurrent {
-            Text(L10n.Settings.thisMac).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+            Text(L10n.Settings.thisDevice).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
         }
         if relayPending > 0 {
@@ -413,37 +413,57 @@ struct DeviceSettingsRow: View {
         }
       }
       Spacer(minLength: 8)
-      Text(device.role?.title ?? "")
-        .frame(width: 56, alignment: .leading)
-        .help(device.role?.summary ?? "")
       Text(lastConnection)
         .monospacedDigit()
         .frame(minWidth: 84, alignment: .trailing)
         .foregroundStyle(Palette.muted)
         .accessibilityLabel(L10n.Settings.lastConnection)
         .accessibilityValue(lastConnection)
-      if canRemove || !roles.isEmpty {
+      if let currentRole = device.role {
+        if roles.isEmpty {
+          Text(currentRole.title).foregroundStyle(Palette.muted)
+        } else {
+          Menu {
+            roleOptions(currentRole)
+          } label: {
+            Text(currentRole.title)
+          }
+          .fixedSize()
+          .help(currentRole.summary)
+          .accessibilityLabel(L10n.Settings.devicePermissions)
+          .accessibilityValue(currentRole.title)
+        }
+      }
+      if canRemove {
         Menu {
-          actions()
+          Button(L10n.Settings.remove, role: .destructive, action: remove)
         } label: {
           Image(systemName: "ellipsis")
-            .frame(width: 24, height: 20)
-            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .foregroundStyle(hovering || focused ? Palette.ink : Palette.muted)
-        .focused($focused)
+        .foregroundStyle(Palette.muted)
         .accessibilityLabel(L10n.Settings.deviceActions(device.name))
-      } else {
-        Color.clear.frame(width: 24, height: 20).accessibilityHidden(true)
       }
     }
     .font(.system(size: TextSize.body))
     .contentShape(Rectangle())
-    .hoverState($hovering)
     .contextMenu { actions() }
+  }
+
+  @ViewBuilder private func roleOptions(_ current: DeviceSettings.Role) -> some View {
+    Button {} label: {
+      Label(current.title, systemImage: "checkmark")
+      Text(current.summary)
+    }
+    .disabled(true)
+    ForEach(roles, id: \.self) { role in
+      Button { changeRole(role) } label: {
+        Text(role.title)
+        Text(role.summary)
+      }
+    }
   }
 
   @ViewBuilder private func actions() -> some View {
@@ -461,6 +481,7 @@ struct DeviceSettingsRow: View {
 }
 
 struct DeviceInvitationChoices: View {
+  @Environment(\.viewerAccent) private var accent
   enum Step { case type, confirmAdmin }
 
   let step: Step
@@ -479,13 +500,13 @@ struct DeviceInvitationChoices: View {
         Text(L10n.Settings.addDeviceNote)
           .fixedSize(horizontal: false, vertical: true)
         if let relayEnabled {
-          Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteLanOnlyNote)
+          Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteDirectNote)
             .font(.system(size: TextSize.caption))
             .foregroundStyle(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
         }
       } else if step == .confirmAdmin {
-        Text(L10n.Settings.grantMacAdminNote)
+        Text(L10n.Settings.grantComputerAdminNote)
           .fixedSize(horizontal: false, vertical: true)
       }
       if let error { SettingsMessage(text: error) }
@@ -496,7 +517,7 @@ struct DeviceInvitationChoices: View {
         switch step {
         case .type:
           Button(L10n.Settings.phone) { invite(.view, "android") }
-          Button(L10n.Settings.anotherMac, action: selectMac)
+          Button(L10n.Settings.anotherComputer, action: selectMac)
         case .confirmAdmin:
           Button(L10n.Settings.generateInvite) { invite(.admin, "mac") }
             .buttonStyle(.accent).keyboardShortcut(.defaultAction)
@@ -506,7 +527,7 @@ struct DeviceInvitationChoices: View {
     }
     .font(.system(size: TextSize.body))
     .padding(24).frame(width: 380)
-    .tint(Palette.accent)
+    .tint(accent)
   }
 
   static func countdown(_ remaining: Int) -> String {

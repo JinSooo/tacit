@@ -29,6 +29,7 @@ struct DiagnosticSettingsRow: View {
 }
 
 private struct DiagnosticPreview: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(\.dismiss) private var dismiss
   @State private var summary: String?
   @State private var copied = false
@@ -74,7 +75,7 @@ private struct DiagnosticPreview: View {
     .font(.system(size: TextSize.body))
     .padding(20)
     .frame(width: 540)
-    .tint(Palette.accent)
+    .tint(accent)
     .task { await load() }
   }
 

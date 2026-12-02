@@ -187,13 +187,14 @@ struct ProjectTag: View {
 
 /// 主按钮：铜绿底、白字。系统的 borderedProminent 在这里不跟随 .tint，仍是系统强调色。
 struct AccentButtonStyle: ButtonStyle {
+  @Environment(\.viewerAccent) private var accent
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: TextSize.body, weight: .medium))
       .foregroundStyle(Palette.onAccent)
       .padding(.horizontal, 12).frame(minHeight: 24)
-      .background(Palette.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+      .background(accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
       .pressFeedback(configuration.isPressed)
       .opacity(enabled ? 1 : 0.5)
       .animation(Motion.quick, value: enabled)
@@ -206,10 +207,11 @@ extension ButtonStyle where Self == AccentButtonStyle {
 
 /// 文字链接：强调色，按下变淡。系统的 .link 固定用系统链接蓝，不跟随 .tint 和 AccentColor。
 struct AccentLinkStyle: ButtonStyle {
+  @Environment(\.viewerAccent) private var accent
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .foregroundStyle(Palette.accent)
+      .foregroundStyle(accent)
       .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
       .pressFeedback(configuration.isPressed)
       .contentShape(Rectangle())

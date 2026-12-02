@@ -263,6 +263,7 @@ private struct CalendarMonthButton: View {
 }
 
 private struct CalendarDayCell: View {
+  @Environment(\.viewerAccent) private var accent
   let cell: TimelineCalendar.Cell
   let calendar: Calendar
   let lang: AppLanguage
@@ -275,13 +276,13 @@ private struct CalendarDayCell: View {
         VStack(spacing: 2) {
           ZStack {
             if cell.isSelected {
-              Circle().fill(Palette.accent)
+              Circle().fill(accent)
             } else {
               if hovering && cell.isSelectable {
                 Circle().fill(Palette.fill)
               }
               if cell.isToday {
-                Circle().strokeBorder(Palette.accent.opacity(0.7), lineWidth: 1.25)
+                Circle().strokeBorder(accent.opacity(0.7), lineWidth: 1.25)
               }
             }
             Text("\(number)")
@@ -292,7 +293,7 @@ private struct CalendarDayCell: View {
           .frame(width: 26, height: 26)
 
           Circle()
-            .fill(cell.hasActivity ? Palette.accent : Color.clear)
+            .fill(cell.hasActivity ? accent : Color.clear)
             .frame(width: 4, height: 4)
         }
         .frame(width: 34, height: 34)
@@ -319,7 +320,7 @@ private struct CalendarDayCell: View {
   private var numberColor: Color {
     if cell.isSelected { return Palette.onAccent }
     if cell.isFuture { return Palette.muted.opacity(0.42) }
-    if cell.isToday { return Palette.accent }
+    if cell.isToday { return accent }
     return Palette.ink
   }
 }

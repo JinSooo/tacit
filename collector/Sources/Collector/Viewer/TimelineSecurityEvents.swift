@@ -69,6 +69,7 @@ struct TimelineSecurityEvent: Decodable, Identifiable {
 }
 
 struct TimelineSecurityEventLine: View {
+  @Environment(\.viewerAccent) private var accent
   let event: TimelineSecurityEvent
   let openDevices: () -> Void
   let acknowledge: () -> Void
@@ -88,7 +89,7 @@ struct TimelineSecurityEventLine: View {
       Button(L10n.gotIt, action: acknowledge).buttonStyle(.accentLink).fixedSize()
     }
     .font(.system(size: TextSize.body))
-    .foregroundStyle(Palette.accent)
+    .foregroundStyle(accent)
     .padding(.vertical, 4)
   }
 }

@@ -127,6 +127,7 @@ final class ShortVersionComparator: NSObject, SUVersionComparison {
 }
 
 struct TimelineUpdateLine: View {
+  @Environment(\.viewerAccent) private var accent
   let notice: UpdateNotice
   let update: UpdateManifest
 
@@ -139,7 +140,7 @@ struct TimelineUpdateLine: View {
       Button(L10n.installUpdate) { notice.install() }.buttonStyle(.accentLink).fixedSize()
     }
     .font(.system(size: TextSize.body))
-    .foregroundStyle(Palette.accent)
+    .foregroundStyle(accent)
     .padding(.vertical, 4)
   }
 }

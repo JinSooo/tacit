@@ -2,11 +2,14 @@ import SwiftUI
 import CollectorCore
 
 struct RelaySettingsSection: View {
+  @Environment(\.viewerAccent) private var accent
   private enum Action: Equatable { case test, save, disable }
 
   var onUpdate: (RelaySettings?) -> Void = { _ in }
   @Environment(ViewerStore.self) private var store
   @State private var settings: RelaySettings?
+  @State private var showTailscale = false
+  @State private var editing = false
   // nil 时显示后台服务保存的地址，开始编辑后只有用户操作才能清掉草稿。
   @State private var draftAddress: String?
   @State private var code = ""
@@ -18,53 +21,58 @@ struct RelaySettingsSection: View {
   @State private var testPassed = false
 
   var body: some View {
-    Section {
-      if let settings {
-        Picker(L10n.Settings.relayMailbox, selection: Binding(get: { selectedMode }, set: selectMode)) {
-          Text(L10n.Settings.off).tag(RelaySettings.Mode.off)
-          Text(L10n.Settings.yourMailbox).tag(RelaySettings.Mode.custom)
+    Section(L10n.Settings.crossNetworkConnections) {
+      SettingsRow("Tailscale") {
+        Button(showTailscale ? L10n.Settings.close : L10n.Settings.tailscaleSetup) {
+          showTailscale.toggle()
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .disabled(action != nil)
-
-        if selectedMode == .custom { customFields }
-        if settings.mode == .custom {
-          if let savedAddress = settings.url, savedAddress != address {
-            SettingsRow(L10n.Settings.currentAddress) {
-              Text(verbatim: savedAddress).foregroundStyle(Palette.muted)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-          }
-          if let connection = L10n.Settings.relayConnection(settings) {
-            SettingsRow(L10n.Settings.status) {
-              Text(connection).foregroundStyle(Palette.attention)
-            }
-          }
-          if let lastFetch = L10n.Settings.relayLastFetch(settings) {
-            SettingsRow(L10n.Settings.lastMailboxFetch) { Text(lastFetch).monospacedDigit().foregroundStyle(Palette.muted) }
-          }
-          if let usage = L10n.Settings.relayUsage(settings) {
-            SettingsRow(L10n.Settings.mailboxRequestsToday) {
-              Text(usage.text).monospacedDigit().foregroundStyle(usage.limited ? Palette.attention : Palette.muted)
-            }
-          }
-          if let pending = L10n.Settings.relayPending(settings) {
-            SettingsRow(L10n.Settings.awaitingRetrieval) { Text(pending).monospacedDigit().foregroundStyle(Palette.muted) }
-          }
-        }
-        if let retirement = L10n.Settings.relayRetirement(settings) {
-          SettingsMessage(text: retirement, warning: false)
-        }
-      } else if refreshError == nil {
-        Text(L10n.Settings.loadingRelaySettings).foregroundStyle(Palette.muted)
+        .accessibilityValue(showTailscale ? L10n.Settings.expanded : L10n.Settings.collapsed)
       }
-      if let refreshError { SettingsMessage(text: refreshError) }
-      if let actionError { SettingsMessage(text: actionError) }
-      if testPassed { SettingsMessage(text: L10n.Settings.relayTestPassed, warning: false) }
-    } header: { Text(L10n.Settings.relayMailbox) }
-    footer: { Note(L10n.Settings.relayNote) }
-    .tint(Palette.accent)
+      if showTailscale {
+        SettingsMessage(text: L10n.Settings.tailscaleInstructions, warning: false)
+      }
+      if store.canManageBackend {
+        SettingsRow {
+          HStack(spacing: 8) {
+            if let settings {
+              Text(settings.mode == .custom ? L10n.Settings.relayConfigured : L10n.Settings.relayNotConfigured)
+                .foregroundStyle(Palette.muted)
+              Button(editing ? L10n.Settings.close : L10n.Settings.editRelay) {
+                editing.toggle()
+              }
+              .accessibilityValue(editing ? L10n.Settings.expanded : L10n.Settings.collapsed)
+            } else if refreshError == nil {
+              Text(L10n.Settings.loadingRelaySettings).foregroundStyle(Palette.muted)
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(L10n.Settings.relayMailbox)
+            SettingsHelp(topic: L10n.Settings.relayMailbox, text: L10n.Settings.relayNote)
+          }
+        }
+        if let settings {
+          if editing {
+            customFields
+            if settings.mode == .custom {
+              relayStatistics(settings)
+              Button(L10n.Settings.disableRelay, role: .destructive) { confirmDisable = true }
+                .disabled(action != nil)
+            }
+          }
+          if settings.mode == .custom, let connection = L10n.Settings.relayConnection(settings) {
+            SettingsMessage(text: connection)
+          }
+          if let retirement = L10n.Settings.relayRetirement(settings) {
+            SettingsMessage(text: retirement, warning: false)
+          }
+        }
+        if let refreshError { SettingsMessage(text: refreshError) }
+        if let actionError { SettingsMessage(text: actionError) }
+        if testPassed { SettingsMessage(text: L10n.Settings.relayTestPassed, warning: false) }
+      }
+    }
+    .tint(accent)
     .onChange(of: address) {
       actionError = nil
       testPassed = false
@@ -78,7 +86,7 @@ struct RelaySettingsSection: View {
     }
     .task(id: store.remoteBackend?.context.binding.route) {
       // 开通码属于旧后台，换后台时清掉；递增版本让旧请求的结果不再写回。
-      settings = nil; onUpdate(nil); draftAddress = nil; code = ""; confirmDisable = false
+      settings = nil; onUpdate(nil); draftAddress = nil; code = ""; confirmDisable = false; editing = false
       refreshError = nil; actionError = nil; testPassed = false; configurationRevision += 1
       while !Task.isCancelled {
         await refresh()
@@ -87,18 +95,30 @@ struct RelaySettingsSection: View {
     }
   }
 
-  private var selectedMode: RelaySettings.Mode {
-    draftAddress == nil ? settings?.mode ?? .off : .custom
+  @ViewBuilder private func relayStatistics(_ settings: RelaySettings) -> some View {
+    if let savedAddress = settings.url, savedAddress != address {
+      SettingsRow(L10n.Settings.currentAddress) {
+        Text(verbatim: savedAddress).foregroundStyle(Palette.muted)
+          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    if let lastFetch = L10n.Settings.relayLastFetch(settings) {
+      SettingsRow(L10n.Settings.lastMailboxFetch) { Text(lastFetch).monospacedDigit().foregroundStyle(Palette.muted) }
+    }
+    if let usage = L10n.Settings.relayUsage(settings) {
+      SettingsRow(L10n.Settings.mailboxRequestsToday) {
+        Text(usage.text).monospacedDigit().foregroundStyle(usage.limited ? Palette.attention : Palette.muted)
+      }
+    }
+    if let pending = L10n.Settings.relayPending(settings) {
+      SettingsRow(L10n.Settings.awaitingRetrieval) { Text(pending).monospacedDigit().foregroundStyle(Palette.muted) }
+    }
   }
 
   private var address: String { draftAddress ?? settings?.url ?? "" }
 
   private var customFields: some View {
     Group {
-      if settings?.mode != .custom {
-        SettingsMessage(text: L10n.Settings.relayCustomHint, warning: false)
-          .font(.system(size: TextSize.caption))
-      }
       SettingsRow(L10n.Settings.relayAddress) {
         TextField(L10n.Settings.relayAddress, text: Binding(get: { address }, set: { draftAddress = $0 }),
                   prompt: Text("https://"))
@@ -132,23 +152,6 @@ struct RelaySettingsSection: View {
     // 输入开通码时也固定地址，避免刷新把同一份草稿带到别的信箱。
     if draftAddress == nil && !value.isEmpty { draftAddress = address }
     code = value
-  }
-
-  private func selectMode(_ mode: RelaySettings.Mode) {
-    guard action == nil, mode != selectedMode else { return }
-    switch mode {
-    case .custom:
-      draftAddress = address
-    case .off:
-      if settings?.mode == .custom {
-        confirmDisable = true
-      } else {
-        draftAddress = nil
-        code = ""
-        actionError = nil
-        testPassed = false
-      }
-    }
   }
 
   private func refresh() async {

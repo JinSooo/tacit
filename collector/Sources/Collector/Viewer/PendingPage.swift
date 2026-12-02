@@ -286,6 +286,7 @@ struct PendingCard: View {
 
 /// 试听样本：取回 WAV，画出真实波形，播放时进度扫过波形。卡片里不再套底色框。
 struct SamplePlayer: View {
+  @Environment(\.viewerAccent) private var accent
   let sample: PendingItem.Sample
   @Environment(ViewerStore.self) private var store
   @State private var peaks: [Float] = []
@@ -301,7 +302,7 @@ struct SamplePlayer: View {
           .id(playing).transition(.opacity)
           .frame(width: 28, height: 28)
           .foregroundStyle(Palette.onAccent)
-          .background(Palette.accent, in: Circle())
+          .background(accent, in: Circle())
       }
       .buttonStyle(.plain)
       .help(playing ? L10n.Menu.pause : L10n.playSample)
@@ -313,7 +314,7 @@ struct SamplePlayer: View {
           .overlay {
             GeometryReader { g in
               WaveformShape(peaks: peaks.isEmpty ? Array(repeating: 0.15, count: 64) : peaks)
-                .fill(Palette.accent)
+                .fill(accent)
                 .mask(alignment: .leading) { Rectangle().frame(width: g.size.width * progress) }
             }
           }
