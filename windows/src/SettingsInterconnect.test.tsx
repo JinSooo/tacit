@@ -149,7 +149,7 @@ test("remote backend wizard walks through invite check, paired-device confirmati
   const view = await render(
     <SettingsRemoteBackend lang="en" remote={localRemote} onChanged={async () => { changed += 1; }} openModels={() => {}} />,
   );
-  await click(byText(view.container, "button", "Connect to remote backend"));
+  await click(byText(view.container, "button", "Connect to a remote service"));
   await settle();
 
   const input = view.container.querySelector("input[type=password]") as HTMLInputElement;
@@ -278,6 +278,18 @@ test("devices settings confirms admin demotion and generates a QR code for phone
   expect(calls.pairingCreated).toEqual(["view"]);
   expect(view.container.querySelector("svg.qr-code path")?.getAttribute("d")).toBeTruthy();
   await view.unmount();
+});
+
+test("a computer invite names the settings category and action on the receiving desktop", async () => {
+  const view = await render(<SettingsDevices lang="en" ready revision={0} />);
+  try {
+    await settle();
+    await click(byText(view.container, "button", "Add device"));
+    await click(byText(view.container, "button", "Another computer"));
+    await click(byText(view.container, "button", "Generate invitation link"));
+    await settle();
+    expect(view.container.querySelector(".invite-active")?.textContent).toContain("Settings › Devices & connections › Connect to a remote service");
+  } finally { await view.unmount(); }
 });
 
 test("timeline notice renders and acknowledges security events", async () => {

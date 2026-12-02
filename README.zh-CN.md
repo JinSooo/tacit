@@ -1,4 +1,4 @@
-<!-- source: README.md @ 37676a89583c0b06c7058a97ae613eff433efa90 -->
+<!-- source: README.md @ 7a5622936c6044cd64663f9fdad92fba81017c27 -->
 
 <p align="center">
   <picture>
@@ -35,7 +35,7 @@
 
 ---
 
-每开一个新的 AI 会话，都要把背景重新讲一遍：这个项目做到哪了、上次定了什么、还卡在哪。Tacit 在后台记下你和 AI 的对话、微信聊天和录音，在本机整理成每天发生的事和你做的决定，再让 Claude Code、Codex 直接来读。离开电脑时，Android 端同样可以在本地录音转写，端到端加密同步到 Mac 并在手机上回看时间线，每条结论都能点回原文。
+每开一个新的 AI 会话，都要把背景重新讲一遍：这个项目做到哪了、上次定了什么、还卡在哪。Tacit 在后台记下你和 AI 的对话、微信聊天和录音，在本机整理成每天发生的事和你做的决定，再让 Claude Code、Codex 直接来读。离开电脑时，Android 端同样可以在本地录音转写，加密同步到 Mac 或 Windows 电脑，并在手机上回看时间线，每条结论都能点回原文。
 
 <p align="center">
   <picture>
@@ -64,7 +64,7 @@ AI 在仓库里开始干活时，可以先查当前项目的进展：正在推�
 录音在 Mac、Windows 和 Android 本机转写，按场整理出总结和去掉口头禅的原文，只分“我”和“对方”。微信对话在 Mac 和 Windows 上按需添加：在 **设置 › 数据源 › 添加数据源** 选中后立即开启，按聊天拆成逐条消息。
 
 **📱 Android 随身记录与查看**
-离开电脑时的当面交谈与会议由 Android 端在本地加密录音转写，支持局域网或中转信箱端到端加密同步到 Mac；配对后可在手机上直接回看全天时间线，也可以独立使用并可选开启手机端单场 AI 总结。
+离开电脑时的当面交谈与会议由 Android 端在本地加密录音转写，转写可同步到 Mac、Windows 电脑或独立部署的中枢。局域网和 Tailscale 都能直连，也可以通过加密的中转信箱投递。配对后能在手机上看全天时间线，单独使用时也能为每场对话生成总结。
 
 **🪟 桌面小组件**
 Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些事。
@@ -120,7 +120,7 @@ Windows 电脑可以为其他设备提供后台，也可以用管理邀请加入
 1. 从 [Releases](https://github.com/JinSooo/tacit/releases) 里最新的“Tacit v<版本号> - Android”下载 `Tacit-<版本号>.apk` 并安装。
 2. 首次打开点“开启”授权麦克风并开始录音；在 **设置 › 语音转写** 下载本机语音模型，并试听确认一次“这是我”。
 3. **配合电脑使用**：在 Mac 或 Windows 版 Tacit 的 **设置 › 设备与连接 › 设备** 生成配对二维码，在手机 **设置 › 连接电脑** 扫码配对，即可加密同步转写并在手机上查看全天时间线（离家时也可经中转信箱同步）。
-4. **单独使用**：不连接电脑时，录音和转写保存在手机加密库中，也可在 **设置 › AI 总结** 可选配置 OpenAI 兼容接口为单场对话生成总结。更多说明见 [android/README.zh-CN.md](android/README.zh-CN.md)。
+4. **单独使用**：不连接电脑时，录音和转写保存在手机加密库中，也可在 **设置 › 手机对话总结** 可选配置 OpenAI 兼容接口为单场对话生成总结。更多说明见 [android/README.zh-CN.md](android/README.zh-CN.md)。
 
 <details>
 <summary><b>进阶：独立部署后台服务（Docker，可选）</b></summary>
@@ -200,7 +200,7 @@ Mac 安装包用固定的自签名证书签名，没有经过 Apple 公证；放
 <details>
 <summary><b>支持 Intel Mac、Windows 或手机吗？</b></summary>
 
-目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、[Windows 10 / 11（x64）客户端](docs/zh/windows.md)，以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与 Mac 加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），各端安装包在 Releases 里单独发布。也可通过 Docker 在 Linux 或 Windows 上独立部署后台服务。Intel Mac 暂不支持，iOS 仍在调研中。
+目前提供 Apple 芯片 Mac 版（macOS 14 或更新）、[Windows 10 / 11（x64）客户端](docs/zh/windows.md)，以及 arm64 Android 客户端（本机录音转写、可选手机端 AI 总结、与电脑加密同步及查看时间线，见 [android/README.zh-CN.md](android/README.zh-CN.md)），各端安装包在 Releases 里单独发布。也可通过 Docker 在 Linux 或 Windows 上独立部署后台服务。Intel Mac 暂不支持，iOS 仍在调研中。
 
 </details>
 

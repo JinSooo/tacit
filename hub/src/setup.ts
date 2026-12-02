@@ -213,8 +213,8 @@ function readJSON(file: string): any {
 }
 
 const portInUse = (lang: Lang) => new SetupError("port_in_use", cliText(
-    "后台服务的端口被占用了。请在设置 › 后台与连接里更换端口。",
-    "The background service port is in use. Change it in Settings → Background service and connection.",
+    "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
+    "The background service port is in use. Change it in Settings → Devices & connections.",
     lang,
 ));
 

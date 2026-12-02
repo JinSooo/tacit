@@ -380,7 +380,7 @@ public extension L10n {
     }
     public static var updateBackendForDevices: String { L10n.text(zh: "需要更新后台服务才能管理设备。", en: "Update the background service to manage devices.") }
     public static var addDevice: String { L10n.text(zh: "添加设备", en: "Add device") }
-    public static var addDeviceNote: String { L10n.text(zh: "手机可同步录音并查看时间线。Mac 或 Windows 电脑可共用这个后台的记录。", en: "Add a phone to sync recordings and view your timeline. Mac and Windows computers can share this background service.") }
+    public static var addDeviceNote: String { L10n.text(zh: "手机可同步转写并查看时间线。Mac 或 Windows 电脑可共用这个后台的记录。", en: "Add a phone to sync transcripts and view your timeline. Mac and Windows computers can share this background service.") }
     public static var inviteRelayEnabledNote: String { L10n.text(zh: "已启用中转信箱，不在同一网络也能配对。", en: "The relay mailbox is on, so you can pair across networks.") }
     public static var inviteDirectNote: String { L10n.text(zh: "未启用中转信箱。请使用同一局域网，或让两台设备在同一 Tailscale 网络内互访。", en: "The relay mailbox is off. Use the same local network, or allow both devices to reach each other over Tailscale.") }
     public static var loadingDevices: String { L10n.text(zh: "正在读取设备…", en: "Loading devices…") }

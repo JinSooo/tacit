@@ -117,7 +117,7 @@ No. AI tools connect with a restricted identity that can only read, search, and�
 
 ### Can I use the Android app without a Mac?
 
-Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › AI summary** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
+Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › Phone conversation summaries** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
 
 ### Why does macOS or Windows block Tacit on first launch?
 

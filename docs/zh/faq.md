@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ 0f6bf094db57e69d9b0737b8104d4091a7f68ae3 -->
+<!-- source: docs/faq.md @ 939621a68da0f54946f7469cccf081b1eb59bc5d -->
 
 [English](../faq.md) | 简体中文
 
@@ -119,7 +119,7 @@ Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开�
 
 ### 没有 Mac，可以单独用 Android 端吗？
 
-可以。Android 端支持完全独立使用：本机加密录音、本机语音转写，还可以在手机 **设置 › AI 总结** 里可选配置任意 OpenAI 兼容接口，为每场对话生成标题、总结和要点。详见[Android 与多设备同步](android-and-sync.md)。
+可以。Android 端支持完全独立使用：本机加密录音、本机语音转写，还可以在手机 **设置 › 手机对话总结** 里可选配置任意 OpenAI 兼容接口，为每场对话生成标题、总结和要点。详见[Android 与多设备同步](android-and-sync.md)。
 
 ### 第一次在 Mac 或 Windows 上打开为什么会被系统拦下？
 

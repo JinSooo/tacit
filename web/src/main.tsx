@@ -262,7 +262,7 @@ export function App() {
     document.addEventListener("keydown", keyboard);
     return () => document.removeEventListener("keydown", keyboard);
   }, []);
-  if (!token) return <div className="token-prompt"><strong>请重新打开网页版</strong><p className="muted">在 Mac 客户端的“设置 → 后台服务”里点“在浏览器中打开”。</p></div>;
+  if (!token) return <div className="token-prompt"><strong>请重新打开网页版</strong><p className="muted">{statusPageCopy.zh.instructions}</p></div>;
   return <><a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById("content")?.focus(); }}>跳到内容</a><main>
     <header><div className="heading-row"><h1>Tacit</h1><nav aria-label="页面">{([["history", "历史记录"], ["now", "此刻"], ["pending", "待确认"], ["audit", "运行记录"], ["status", "状态"], ["settings", "设置"]] as const).map(([key, label]) => <button key={key} aria-current={view === key ? "page" : undefined} onClick={() => navigate(key)}>{label}{key === "pending" && pendingCount > 0 && <span className="pending-count" aria-label={`${pendingCount} 项`}>{pendingCount}</span>}</button>)}</nav></div>{view === "history" && <div className="toolbar">
       <input ref={search} type="search" aria-label="搜索历史记录" placeholder="搜索历史记录" value={q} onChange={event => setQ(event.target.value)} />

@@ -1,4 +1,4 @@
-<!-- source: docs/android-and-sync.md @ 6374536f117d6c047023d26fb312a3374b000173 -->
+<!-- source: docs/android-and-sync.md @ 7f158e693831ce5ef67300e4df29c47b14660d14 -->
 
 [English](../android-and-sync.md) | 简体中文
 

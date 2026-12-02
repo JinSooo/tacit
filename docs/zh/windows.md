@@ -1,4 +1,4 @@
-<!-- source: docs/windows.md @ c8db36af6fe90a1d650d772c53987a6de8201791 -->
+<!-- source: docs/windows.md @ f7d2f8ef40e254f4148f5d2a8f5e3494978dc42a -->
 
 [English](../windows.md) | 简体中文
 

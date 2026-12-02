@@ -231,6 +231,7 @@ export const settingsWords = (lang: Lang) => {
     maintenance: l("维护", "Maintenance"),
     background: l("后台服务", "Background service"),
     devicesAndConnection: l("设备与连接", "Devices & connections"),
+    connectRemote: l("连接远端后台", "Connect to a remote service"),
     failed: l("操作未完成，请稍后重试。", "Couldn’t finish. Try again later."),
     unavailable: l("后台服务暂时不可用。", "The background service is unavailable."),
     cancel: l("取消", "Cancel"),
