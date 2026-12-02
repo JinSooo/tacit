@@ -7,7 +7,7 @@ import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane
 import { localDay, shiftDay } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
-import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel, sourcePresentation } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { RecordInspector } from "./RecordInspector";
 import { unionRanges } from "./timeRanges";
@@ -22,7 +22,7 @@ interface Block {
   thread?: HistorySegment["thread"];
   records: RecordSummary[];
   app: HistorySegment["apps"][number];
-  apps: Block["app"][];
+  apps: (Block["app"] & { duration: number })[];
 }
 
 type Selection = { kind: "segment"; id: string } | { kind: "record"; id: string; search?: RecordSearchFocus };
@@ -44,7 +44,30 @@ function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
   return head + colon + parts.join(separator);
 }
 
-function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang): Block[] {
+function blockApps(records: RecordSummary[], declared: HistorySegment["apps"] | undefined, lang: Lang): Block["apps"] {
+  const sources = new Map<string, { app: Block["app"]; records: RecordSummary[] }>();
+  for (const record of records) {
+    const app = recordSourceApp(record);
+    const key = sourcePresentation(app, lang).key;
+    const entry = sources.get(key);
+    if (entry) {
+      entry.records.push(record);
+      if (!entry.app.name && app.name) entry.app = app;
+    } else {
+      sources.set(key, { app, records: [record] });
+    }
+  }
+  const usage = new Map([...sources].map(([key, entry]) => [key, {
+    ...entry.app, records: entry.records.length, duration: unionDuration(entry.records, [-Infinity, Infinity]),
+  }]));
+  if (declared?.length) {
+    return declared.map(app => ({ ...app, duration: usage.get(sourcePresentation(app, lang).key)?.duration ?? 0 }));
+  }
+  return [...usage.values()].sort((a, b) => b.duration - a.duration || b.records - a.records ||
+    (a.app ?? a.source).localeCompare(b.app ?? b.source) || (a.name ?? "").localeCompare(b.name ?? ""));
+}
+
+function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang, filtered = false): Block[] {
   const index = new Map(records.map(record => [record.id, record]));
   const blocks: Block[] = [];
   function add(id: string, ids: string[], group?: HistorySegment, conversation?: string | null) {
@@ -56,7 +79,8 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
     }).sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start));
     const first = members[0];
     if (!first) return;
-    const icon = group?.apps[0] ?? recordSourceApp(first);
+    const apps = blockApps(members, filtered && members.length < ids.length ? undefined : group?.apps, lang);
+    const icon = apps[0];
     const title = group?.thread?.title || conversation || sourceLabel(icon, lang);
     const windows = members.filter(record => !record.source.endsWith(".audio"))
       .map(record => record.context?.window || recordTitle(record, lang, true));
@@ -64,7 +88,7 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
       .slice(0, 3).join(lang === "zh" ? "，" : ", ");
     blocks.push({ id, title, start: Date.parse(members.at(-1)!.t_start), subtitle,
       summary: group?.thread?.brief, thread: group?.thread, records: members, app: icon,
-      apps: group?.apps.length ? group.apps : [icon] });
+      apps });
   }
   for (const conversation of groups.conversations) {
     const first = conversation.record_ids[0];
@@ -111,27 +135,28 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
     return Promise.all(wanted.filter(id => !ids.has(id)).map(api.record));
   }, [data, wanted]);
   const extras = useResource(day + wanted.join(","), loadMissing, 0, !!data && wanted.length > 0).data;
-  const blocks = useMemo(() => {
-    if (!data) return [];
-    return makeBlocks([...data.records, ...(extras ?? []).filter(record => record !== null)]
-      .filter(record => !deleted.has(record.id)), data.groups, lang);
-  }, [data, extras, deleted, lang]);
-  const selected = selection?.kind === "record" ? selection.id : undefined;
-  const selectedBlock = selection?.kind === "segment"
-    ? blocks.find(block => block.id === selection.id)
-    : blocks.find(block => block.records.some(record => record.id === selected));
+  const records = useMemo(() => {
+    const items = [...(data?.records ?? []), ...(extras ?? []).filter(record => record !== null)];
+    return [...new Map(items.filter(record => !deleted.has(record.id)).map(record => [record.id, record])).values()];
+  }, [data, extras, deleted]);
+  const blocks = useMemo(() => data ? makeBlocks(records, data.groups, lang) : [], [records, data, lang]);
   const omittedSet = new Set(omitted);
-  const records = useMemo(() => blocks.flatMap(block => block.records), [blocks]);
   const domain: TimeRange = [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()];
   const devices = useMemo(() => [...new Set(records.flatMap(record => record.device ? [record.device] : []))].sort(), [records]);
   const visibleDevice = devices.length > 1 && device && devices.includes(device) ? device : undefined;
   const deviceRecords = useMemo(() => visibleDevice ? records.filter(record => visibleDevice === record.device) : records, [records, visibleDevice]);
   const lanes = availableLanes(deviceRecords);
-  const visible = blocks.flatMap(block => {
-    const filtered = block.records.filter(record => (!visibleDevice || visibleDevice === record.device) &&
-      matchesLane(record, source) && (!brush || overlaps(recordRange(record), brush)));
-    return filtered.length ? [{ ...block, start: Date.parse(filtered.at(-1)!.t_start), records: filtered }] : [];
-  }).sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
+  const filtered = !!(source || visibleDevice || brush);
+  const visible = useMemo(() => {
+    if (!filtered || !data) return blocks;
+    const matching = deviceRecords.filter(record => matchesLane(record, source) && (!brush || overlaps(recordRange(record), brush)));
+    return makeBlocks(matching, data.groups, lang, true);
+  }, [filtered, data, blocks, deviceRecords, source, brush, lang]);
+  const selected = selection?.kind === "record" ? selection.id : undefined;
+  const selectedBlock = selection?.kind === "segment"
+    ? visible.find(block => block.id === selection.id)
+    : visible.find(block => block.records.some(record => record.id === selected));
+  const showRecord = selection?.kind === "record" && (!filtered || !!selectedBlock);
   const earliest = useMemo(() => records.reduce((first, record) => Math.min(first, Date.parse(record.t_start)), Infinity), [records]);
   const duration = useMemo(() => unionDuration(records, [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()]), [day, records]);
 
@@ -191,17 +216,18 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
   const time = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
   const endOf = (block: Block) => block.records.reduce((end, record) => Math.max(end, recordRange(record)[1]), block.start);
   const timeRange = (start: number, end: number) => time(start) === time(end) ? time(start) : time(start) + "–" + time(end);
-  const hasInspector = !!(selected || selectedBlock);
+  const hasInspector = !!(showRecord || selectedBlock);
+  const readingRecord = reading && showRecord;
   const separator = lang === "zh" ? "，" : ", ";
 
-  return <div className={reading ? "detailed-day reading-record" : hasInspector ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
+  return <div className={readingRecord ? "detailed-day reading-record" : hasInspector ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
     if (event.key === "Escape" && !event.defaultPrevented) {
-      if (reading) setReading(false);
+      if (readingRecord) setReading(false);
       else if (hasInspector) closeInspector();
       else setBrush(undefined);
     }
   }}>
-    <div className="day-contents" hidden={reading}>
+    <div className="day-contents" hidden={readingRecord}>
       {records.length > 0 && <div className="history-controls">
         <p className="detail-stats muted mono-numbers">{[
           t.activityCount(blocks.length), t.activeTime(durationText(duration, lang)), t.firstStart(time(earliest)),
@@ -292,11 +318,10 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
                   {!block.thread && block.subtitle && <span className="muted history-subtitle" title={block.subtitle}>{block.subtitle}</span>}
                   {(block.thread || block.apps.length > 1) && <span className="history-apps muted">
                     {block.apps.slice(0, 4).map(app => {
-                      const duration = unionDuration(block.records.filter(record => record.source === app.source &&
-                        (record.context?.app ?? null) === (app.app ?? null)), [block.start, endOf(block)]);
-                      return <span key={app.source + ":" + (app.app ?? "")}>
+                      const key = sourcePresentation(app, lang).key;
+                      return <span key={app.source + ":" + key}>
                         <SourceIcon size={12} app={app} lang={lang} />{sourceLabel(app, lang)}
-                        {duration >= 60_000 && <span className="mono-numbers">{durationText(duration, lang)}</span>}
+                        {app.duration >= 60_000 && <span className="mono-numbers">{durationText(app.duration, lang)}</span>}
                       </span>;
                     })}
                   </span>}
@@ -321,7 +346,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
         </section>)}
       </>}
     </div>
-    {selection?.kind === "record" ? <RecordInspector key={selection.search?.version ? `search:${selected}:${selection.search.version}` : selected}
+    {showRecord ? <RecordInspector key={selection.search?.version ? `search:${selected}:${selection.search.version}` : selected}
       id={selection.id} lang={lang} close={closeInspector} deleted={deletedRecord} search={selection.search}
       reading={reading} toggleReading={() => setReading(value => !value)} back={selectedBlock ? { title: selectedBlock.title, select: () => {
         setReading(false);

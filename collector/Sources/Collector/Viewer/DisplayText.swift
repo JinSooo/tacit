@@ -56,7 +56,7 @@ enum ConversationText {
     let identity = TimelineSourceIdentity(record: r)
     if identity.isDesktopWindow {
       let pieces = r.title.components(separatedBy: " · ")
-      let prefix = TimelineSourceIdentity.usable(pieces.first)
+      let prefix = RecordedApplication.usable(pieces.first)
       if prefix == nil || prefix.map(identity.isIdentifier) == true {
         let text = ([identity.label] + pieces.dropFirst()).joined(separator: " · ")
         return title(text, source: r.source, appShown: appShown)

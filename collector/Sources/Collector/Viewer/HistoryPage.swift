@@ -40,7 +40,7 @@ struct HistoryPage<Header: View>: View {
     }
   }
 
-  /// 全部活动段（检查器、定位记录用）；列表用按筛选裁过的 blocks。
+  /// 定位原文时可查全天的段。列表和详情根据当前筛选显示。
   private var allBlocks: [SegmentBlock] { SegmentBlocks.join(segments, records: records) }
   private var blocks: [SegmentBlock] {
     lane == nil && device == nil && brush == nil ? allBlocks : SegmentBlocks.join(segments, records: records, visible: Set(visible.map(\.id)))
@@ -109,6 +109,9 @@ struct HistoryPage<Header: View>: View {
     }
     .onChange(of: store.historyFocus, initial: true) { consumeFocus() }
     .onChange(of: dayError) { consumeFocus() }
+    .onChange(of: reading.device) { clearHiddenSelection() }
+    .onChange(of: reading.lane) { clearHiddenSelection() }
+    .onChange(of: reading.brush) { clearHiddenSelection() }
     // 详情栏打开时列表变窄、行高变了，布局完成后再把选中的行滚回来。
     .onChange(of: selection == nil) { _, closed in
       guard !closed else { return }
@@ -126,15 +129,24 @@ struct HistoryPage<Header: View>: View {
     }
   }
 
+  private func clearHiddenSelection() {
+    guard device != nil || lane != nil || brush != nil else { return }
+    switch selection {
+    case .segment(let id) where !blocks.contains(where: { $0.id == id }): selection = nil
+    case .record(let id, _) where !visible.contains(where: { $0.id == id }): selection = nil
+    default: break
+    }
+  }
+
   @ViewBuilder private var inspector: some View {
     switch selection {
     case .segment(let id)?:
-      if let block = allBlocks.first(where: { $0.id == id }) {
+      if let block = blocks.first(where: { $0.id == id }) {
         SegmentInspector(block: block).id(id)
       }
     case .record(let id, let search)?:
       // 从段里点进来的记录可以回到那一段。
-      let parent = allBlocks.first { $0.segment.recordIds.contains(id) }
+      let parent = blocks.first { $0.segment.recordIds.contains(id) }
       let state = reading.inspector.state(.init(subpage: search.map { id + "/" + $0.version + "/" + $0.query } ?? id)) { RecordReading() }
       RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }, search: search) { _ in
         selection = nil

@@ -9,9 +9,9 @@ import CollectorCore
   }
 
   static func appName(_ app: HistorySegment.App, in block: SegmentBlock) -> String {
-    guard TimelineSourceIdentity.usable(app.name) == nil,
+    guard RecordedApplication.usable(app.name) == nil,
           let name = block.records.lazy.filter({ $0.source == app.source && $0.contextText("app") == app.app })
-            .compactMap(TimelineSourceIdentity.recordedAppName).first else { return appName(app) }
+            .compactMap(RecordedApplication.name).first else { return appName(app) }
     return TimelineSourceIdentity(source: app.source, app: app.app, name: name).label
   }
 
@@ -26,7 +26,7 @@ import CollectorCore
     // "无标题"和与应用名相同的窗口名（如"Claude · Claude"）不提供信息，不显示。
     var seen: Set<String> = ["无标题", "（无标题）", title(block)], out: [String] = []
     for r in block.records where !AudioSource.isAudio(r.source) {
-      guard TimelineSourceIdentity.usable(r.title) != nil else { continue }
+      guard RecordedApplication.usable(r.title) != nil else { continue }
       let title = RecordText.title(r, appShown: true)
       guard seen.insert(title).inserted else { continue }
       out.append(title)

@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import Foundation
+import SwiftUI
 import Testing
 @testable import Collector
 @testable import CollectorCore
@@ -397,4 +398,32 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
   #expect(query.source == "mac.audio")
   #expect(query.from == ViewerTime.dayQuery(first).from)
   #expect(query.to == ViewerTime.dayQuery(last).to)
+}
+
+private struct PanelAppearanceProbe: NSViewRepresentable {
+  let read: (EnvironmentValues) -> Void
+  func makeNSView(context: Context) -> NSView { NSView() }
+  func updateNSView(_ nsView: NSView, context: Context) { read(context.environment) }
+}
+
+@MainActor @Test func menuPanelUsesTheSavedModeAndAccentWhenReopened() async throws {
+  let suite = "test.tacit.panel-appearance.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 180, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+  defer { panel.orderOut(nil) }
+  for (mode, theme) in [(ViewerAppearance.dark, ViewerTheme.plum), (.light, .blue), (.system, .jade)] {
+    preferences.set(mode.rawValue, forKey: ViewerAppearance.preferenceKey)
+    preferences.set(theme.rawValue, forKey: ViewerTheme.preferenceKey)
+    var observed: EnvironmentValues?
+    let probe = PanelAppearanceProbe { observed = $0 }.frame(width: 160, height: 32)
+    let host = StatusPanel.installContent(probe, in: panel, preferences: preferences)
+    _ = host.fittingSize
+    let environment = try #require(observed)
+    if let scheme = mode.colorScheme {
+      #expect(environment.colorScheme == scheme)
+      #expect(panel.appearance?.name == (scheme == .dark ? .darkAqua : .aqua))
+    } else { #expect(panel.appearance == nil) }
+    #expect(environment.viewerAccent.resolve(in: environment) == theme.accent.resolve(in: environment))
+  }
 }
