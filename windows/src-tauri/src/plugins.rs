@@ -411,6 +411,23 @@ impl PluginRunner {
         self.run_enabled(Some(since), true, on_change).await
     }
 
+    /// A manual read or history import waits its turn and reports what stopped it.
+    pub(crate) async fn run_to_completion(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        match self.run_with_skip_reason(name, since, true, on_change).await {
+            Ok(RunResult::Done) => Ok(()),
+            Err(RunSkipReason::BackendUnavailable) => Err("background_unavailable".into()),
+            Ok(RunResult::Cancelled | RunResult::Skipped) | Err(RunSkipReason::Inactive) => {
+                Err("source_inactive".into())
+            }
+            Ok(RunResult::Failed) | Err(RunSkipReason::Busy) => Err("source_failed".into()),
+        }
+    }
+
     /// Reads every enabled source now, waiting for a run already in progress, and reports whether
     /// all of them finished. `require_any` also fails when no source is enabled (nothing was read).
     pub async fn run_enabled(
@@ -431,7 +448,7 @@ impl PluginRunner {
             let cb = Arc::clone(&on_change);
             let since = since.map(str::to_owned);
             handles.push(tokio::spawn(async move {
-                runner.run_checked(&name, since.as_deref(), true, &cb).await
+                runner.run_to_completion(&name, since.as_deref(), &cb).await
             }));
         }
         if handles.is_empty() && require_any {
@@ -439,13 +456,9 @@ impl PluginRunner {
         }
         let mut outcome = Ok(());
         for handle in handles {
-            let error = match handle.await {
-                Ok(RunResult::Done) => continue,
-                Ok(RunResult::Failed) => "source_failed",
-                Ok(RunResult::Skipped | RunResult::Cancelled) => "source_inactive",
-                Err(_) => "source_failed",
-            };
-            outcome = Err(error.to_string());
+            if let Err(error) = handle.await.unwrap_or_else(|_| Err("source_failed".into())) {
+                outcome = Err(error);
+            }
         }
         outcome
     }
@@ -1068,6 +1081,21 @@ mod tests {
         runner3.run_one("browser", &on_change).await;
         assert!(runner3.status("agent-sessions").await.last_run_at.is_none());
         assert!(runner3.status("browser").await.last_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn source_read_reports_a_backend_lost_while_waiting_its_turn() {
+        let dir = tempdir().unwrap();
+        let (runner, _, port, _shutdown) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(49363));
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let guard = runner.locks["browser"].lock().await;
+        let mut read = Box::pin(runner.run_to_completion("browser", None, &on_change));
+        assert!(tokio::time::timeout(Duration::from_millis(5), &mut read).await.is_err());
+        port.send_replace(None);
+        drop(guard);
+        assert_eq!(read.await, Err("background_unavailable".into()));
+        assert!(runner.status("browser").await.last_run_at.is_none());
     }
 
     #[tokio::test]
