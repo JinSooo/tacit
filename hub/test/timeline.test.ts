@@ -34,7 +34,9 @@ test("时间线按项目和搜索词分页，按记录编号定位跨午夜段�
     const older = fixture({ t_start: at(-70) });
     const raw = fixture({ t_start: at(-60) });
     expect(ctx.db.ingest([crosses,older,raw]).accepted).toBe(3);
-    const newer = segment("segment-new", [crosses.id]), earlier = segment("segment-old", [older.id], "trail", -70);
+    const newer = { ...segment("segment-new", [crosses.id]),
+      active_intervals: [{ start: new Date(at(0)).toISOString(), end: new Date(at(4)).toISOString() }] };
+    const earlier = segment("segment-old", [older.id], "trail", -70);
     ctx.store.upsertDay({ date: day, detail: { items: [newer, segment("other", [crosses.id], "garden", 20)] } });
     ctx.store.upsertDay({ date: previousDay, detail: { items: [earlier, { id: "old-diary", title: "旧回顾" }], omitted_record_ids: [raw.id] } });
 

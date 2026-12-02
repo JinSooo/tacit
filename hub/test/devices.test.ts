@@ -6,12 +6,15 @@ import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { conversationStep } from "../src/distill/run.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite } from "../src/devices/envelope.ts";
 import { startServer } from "../src/server.ts";
 import { ulid, validateRecord } from "../../packages/record/index.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
+import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
@@ -1169,6 +1172,76 @@ test("私密原文仅对直连管理设备显式开放，整理投影依旧隔�
     expect(JSON.stringify(pull.body)).not.toContain(marker);
     const cached = hub.db.db.prepare("SELECT payload FROM project_context_cache UNION ALL SELECT result FROM relay_receipts").all();
     expect(JSON.stringify(cached)).not.toContain(marker);
+  } finally { await hub.dispose(); }
+});
+
+test("设备日记和项目时间线下推精确区间，响应放不下时仍保留正文", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view");
+    const now = localDayStartAt(hub.time()) + 12 * 60 * minute;
+    hub.advance(now - hub.time());
+    const start = localDayStartAt(now, -1), today = localDateString(now), date = localDateString(start);
+    const at = (minutes: number, ms: number) => new Date(start + minutes * minute + ms).toISOString();
+    const intervals = [{ start: at(600, 123), end: at(603, 456) }, { start: at(605, 0), end: at(610, 0) }];
+    const current = fixture({ source: "codex.session", source_ref: "lighthouse#1", kind: "span",
+      t_start: new Date(now - minute).toISOString(), t_end: new Date(now - 234).toISOString(),
+      title: "核对灯塔图纸", body: "[我] 已核对东侧灯塔图纸。" });
+    const publicSource = (minutes: number) => fixture({ source: "manual.note", t_start: at(minutes, 123) });
+    const precise = publicSource(600), legacy = publicSource(630), hidden = { ...publicSource(660), sensitivity: "private" as const };
+    expect(hub.db.ingest([current, precise, legacy, hidden]).accepted).toBe(4);
+    const store = new DistillStore(hub.db);
+    const project_id = "lighthouse";
+    store.upsertProject({ id: project_id, name: "合成灯塔", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
+    const item = (r: typeof precise): ReviewItem => ({
+      id: r.id, title: "灯塔巡检", description: "核对了灯塔入口。", t_start: r.t_start,
+      t_end: new Date(Date.parse(r.t_start) + 10 * minute - 123).toISOString(),
+      active_seconds: 499, sources: [r.source], apps: [], project_id, record_ids: [r.id],
+      evidence: [{ id: r.id, title: r.title, at: r.t_start, source: r.source }],
+    });
+    const nestedMarker = "不应传播的嵌套内容";
+    const injected = [
+      ...intervals.map(interval => ({ ...interval, internal: { text: nestedMarker } })),
+      { start: { internal: nestedMarker }, end: at(611, 0) },
+    ];
+    store.upsertDay({ date, detail: { record_ids: [precise.id, legacy.id], items: [
+      { ...item(precise), active_intervals: injected }, item(legacy),
+      { ...item(hidden), active_intervals: [{ start: at(660, 0), end: at(670, 0) }] },
+    ] } });
+    store.upsertDay({ date: today, detail: { items: [] } });
+
+    const timing = { ts: new Date(now).toISOString() };
+    const synced = await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 }, timing);
+    expect(synced).toMatchObject({ status: 200 });
+    const previousChange = synced.body.changes.find(change => change.kind === "day" && change.id === date)!;
+    const todayChange = synced.body.changes.find(change => change.kind === "day" && change.id === today)!;
+    type DayPayload = { detail: { items: ReviewItem[] } | null; drafts?: DraftItem[] };
+    const previous = previousChange.data as DayPayload;
+    const live = todayChange.data as DayPayload;
+    expect(previous.detail?.items.map(row => row.id)).toEqual([precise.id, legacy.id]);
+    expect(previous.detail?.items[0]?.active_intervals).toEqual(intervals);
+    expect(previous.detail?.items[1]).not.toHaveProperty("active_intervals");
+    expect(live.drafts).toMatchObject([{ id: current.id, active_intervals: [{ start: current.t_start, end: current.t_end }] }]);
+    expect(JSON.stringify(synced.body)).not.toContain(nestedMarker);
+
+    const byProject = await viewer.send<{ days: { date: string; items: ReviewItem[] }[]; next_cursor: string | null }>(
+      "timeline.query", { project_id }, timing);
+    expect(byProject.status).toBe(200);
+    expect(byProject.body.days).toEqual([{ date, items: [previous.detail!.items[1]!, previous.detail!.items[0]!] }]);
+
+    const projection = new Projection(hub.db, now);
+    for (const full of [previousChange, todayChange]) {
+      const compact = structuredClone(full);
+      const payload = compact.data as DayPayload;
+      for (const row of [...(payload.detail?.items ?? []), ...(payload.drafts ?? [])]) delete row.active_intervals;
+      const max = 1024 + Buffer.byteLength(JSON.stringify(compact)) + 1;
+      const small = projection.pull(viewer.device!, { cursor: full.seq - 1, epoch: synced.body.epoch, limit: 1 }, max);
+      expect(small.changes).toEqual([compact]);
+    }
+    const expected = structuredClone(byProject.body);
+    delete expected.days[0]!.items[1]!.active_intervals;
+    const max = Buffer.byteLength(JSON.stringify({ status: 200, body: { ...expected, next_cursor: date } }));
+    expect(projection.read("timeline.query", { project_id }, max)).toEqual(expected);
   } finally { await hub.dispose(); }
 });
 
