@@ -478,3 +478,20 @@ test("不自动清除通过 HTTP 保存并同步，旧录音试听请求仍可�
   audio.expireSampleRequests(afterRetention);
   expect(audio.pendingPayload(speaker.speaker_id)?.samples_pending).toBe(false);
 });
+
+test("repeated skipped notices do not prevent a recovered transcript or defeat ingest deduplication", async () => {
+  const id = ulid();
+  const skipped = () => call(`/v1/audio/conversations/${id}/skipped`, "POST", {});
+  upload(id, 12, 0, "mac");
+  expect(await (await skipped()).json()).toEqual({ skipped: true });
+  expect(await (await skipped()).json()).toEqual({ skipped: true });
+  const record = fixture({
+    id, source: "mac.audio", device: "mac", source_ref: id, t_start: sampleStart, t_end: sampleEnd,
+    title: "合成录音", body: "这是一段补出的虚构对话。",
+  });
+  const ingest = () => call("/v1/ingest", "POST", { device: "mac", records: [record] });
+  expect(await (await ingest()).json()).toEqual({ accepted: 1, duplicates: 0, rejected: [] });
+  expect(await (await skipped()).json()).toEqual({ skipped: true });
+  expect(await (await ingest()).json()).toEqual({ accepted: 0, duplicates: 1, rejected: [] });
+  expect(ctx.db.get(id)?.body).toBe(record.body);
+});

@@ -14,6 +14,13 @@ type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
 export interface AudioSelection { scope: string; files: string[] }
+export interface RecoveryClip {
+  segment: { file: string; track: "mic" | "sys"; t_start: string; t_end: string; dbfs: number };
+  fingerprint: string;
+}
+export interface RecoverySelection { id: string; start: string; version: string; clips: RecoveryClip[] }
+export interface RecoverableRecording extends RecoverySelection { end: string; reason: "skipped" | "failed" }
+export interface RecoveryDay { scope: string; recordings: RecoverableRecording[] }
 export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
@@ -85,6 +92,13 @@ export const api = {
   setAudioRetention: (days: number) => hubRequest<{ retention_days: number }>("/v1/audio/settings", { method: "PUT", body: { retention_days: days } }),
   voiceSample: (id: string) => command<{ mime: string; data: string }>("audio_voice_sample", { id }),
   voiceResolved: () => command<void>("audio_voice_resolved"),
+  recoveryDay: (day: string) => command<RecoveryDay>("audio_recovery_day", {
+    from: localDay(day).toISOString(), to: localDay(shiftDay(day, 1)).toISOString(),
+  }),
+  playRecovery: (scope: string, selection: RecoverySelection) =>
+    command<{ mime: string; data: string }>("audio_recovery_play", { scope, selection }),
+  retryRecovery: (scope: string, selection: RecoverySelection) =>
+    command<void>("audio_recovery_retry", { scope, selection }),
   speakers: async () => (await hubRequest<{ speakers: Speaker[] }>("/v1/speakers")).speakers,
   conversation: (recordId: string) => hubRequest<ConversationDetail | null>(entry("/v1/conversations", recordId), { missing: null }),
   purgeAudio: () => hubRequest("/v1/audio/purge", { method: "POST" }),

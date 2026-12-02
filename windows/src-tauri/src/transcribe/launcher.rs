@@ -190,6 +190,12 @@ impl TranscribeState {
         Some(CleanupGuard { state: Arc::clone(self), _file_lock: file_lock, _activity: activity })
     }
 
+    pub(crate) fn try_acquire_worker(self: &Arc<Self>) -> Option<WorkerRunGuard> {
+        let activity = Arc::clone(&self.activity).try_lock_owned().ok()?;
+        self.running.store(true, Ordering::SeqCst);
+        Some(WorkerRunGuard { state: Arc::clone(self), _activity: activity })
+    }
+
     /// Waits for any in-flight cleanup to finish, then marks the worker active until the guard drops.
     pub(crate) async fn acquire_worker(self: &Arc<Self>) -> WorkerRunGuard {
         let activity = Arc::clone(&self.activity).lock_owned().await;
@@ -366,15 +372,15 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                     ctx.state.voice_changed.store(false, Ordering::SeqCst);
                     timing.last_run = Some(now());
                     let outcome = if let Some(session) = remote_session {
-                        launch_stdio(&ctx, session, &mut shutdown).await
+                        launch_stdio(&ctx.data_dir, session, &mut shutdown, None).await
                     } else {
-                        launch(&ctx, port.unwrap(), &mut shutdown).await
+                        launch(&ctx.data_dir, port.unwrap(), &mut shutdown, None).await
                     };
                     drop(run_guard);
                     match outcome {
                         Outcome::Finished => {}
                         Outcome::Crashed => timing.crashed_at = Some(now()),
-                        Outcome::NotStarted => timing.failed_launch_at = Some(now()),
+                        Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech => timing.failed_launch_at = Some(now()),
                     }
                     // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
                     scanned_at = 0.0;
@@ -396,18 +402,41 @@ enum Outcome {
     Finished,
     Crashed,
     NotStarted,
+    RecoveryExpired,
+    RecoveryNoSpeech,
+}
+
+pub(crate) async fn launch_recovery(
+    data_dir: &Path,
+    session: Option<Arc<crate::device::session::DeviceSession>>,
+    port: Option<u16>,
+    shutdown: &mut watch::Receiver<bool>,
+    locator: &str,
+) -> Result<(), String> {
+    if *shutdown.borrow() { return Err("recovery_unavailable".into()); }
+    let outcome = match (session, port) {
+        (Some(session), _) => launch_stdio(data_dir, session, shutdown, Some(locator)).await,
+        (None, Some(port)) => launch(data_dir, port, shutdown, Some(locator)).await,
+        _ => Outcome::NotStarted,
+    };
+    match outcome {
+        Outcome::Finished => Ok(()),
+        Outcome::RecoveryExpired => Err("recovery_expired".into()),
+        Outcome::RecoveryNoSpeech => Err("recovery_no_speech".into()),
+        Outcome::Crashed | Outcome::NotStarted => Err("recovery_unavailable".into()),
+    }
 }
 
 /// `Tacit.exe audio-worker --data-dir … --device … --hub http://127.0.0.1:<port>`: below-normal priority, no
 /// window, stdout discarded (native libraries print there), stderr kept for the log.
-async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver<bool>) -> Outcome {
-    let (Some(device), Some(_)) = (read_device_id(&ctx.data_dir), read_token(&ctx.data_dir)) else { return Outcome::NotStarted };
+async fn launch(data_dir: &Path, port: u16, shutdown: &mut watch::Receiver<bool>, retry: Option<&str>) -> Outcome {
+    let (Some(device), Some(_)) = (read_device_id(data_dir), read_token(data_dir)) else { return Outcome::NotStarted };
     let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
     let mut command = tokio::process::Command::new(exe);
     command
         .arg("audio-worker")
         .arg("--data-dir")
-        .arg(&ctx.data_dir)
+        .arg(data_dir)
         .arg("--device")
         .arg(device)
         .arg("--hub")
@@ -416,6 +445,7 @@ async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(locator) = retry { command.args(["--retry", locator]); }
     #[cfg(windows)]
     {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -424,7 +454,7 @@ async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver
     }
     let Ok(mut child) = command.spawn() else { return Outcome::NotStarted };
     let stderr = child.stderr.take();
-    let log = log_path(&ctx.data_dir);
+    let log = log_path(data_dir);
     let logger = tokio::spawn(async move {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let Some(stderr) = stderr else { return };
@@ -441,6 +471,8 @@ async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver
     let _ = tokio::time::timeout(Duration::from_secs(2), logger).await;
     match status.and_then(|s| s.code()) {
         Some(0) => Outcome::Finished,
+        Some(10) => Outcome::RecoveryExpired,
+        Some(11) => Outcome::RecoveryNoSpeech,
         // 1: some conversations failed, or the service was away; either way wait a little before the next run.
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
@@ -451,9 +483,10 @@ async fn launch(ctx: &LauncherContext, port: u16, shutdown: &mut watch::Receiver
 /// Host proxies whitelisted audio ops (`audio.sync`, `audio.embeddings`, `audio.skipped`,
 /// `audio.samples`, `audio.lines`, and `ingest` restricted to `windows.audio`) through DeviceSession.
 async fn launch_stdio(
-    ctx: &LauncherContext,
+    data_dir: &Path,
     session: Arc<crate::device::session::DeviceSession>,
     shutdown: &mut watch::Receiver<bool>,
+    retry: Option<&str>,
 ) -> Outcome {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
@@ -462,7 +495,7 @@ async fn launch_stdio(
     command
         .arg("audio-worker")
         .arg("--data-dir")
-        .arg(&ctx.data_dir)
+        .arg(data_dir)
         .arg("--device")
         .arg(&device)
         .arg("--transport")
@@ -471,6 +504,7 @@ async fn launch_stdio(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(locator) = retry { command.args(["--retry", locator]); }
     #[cfg(windows)]
     {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -481,7 +515,7 @@ async fn launch_stdio(
     let mut child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let log = log_path(&ctx.data_dir);
+    let log = log_path(data_dir);
     let logger = tokio::spawn(async move {
         let Some(stderr) = stderr else { return };
         let mut lines = BufReader::new(stderr).lines();
@@ -553,6 +587,8 @@ async fn launch_stdio(
     let _ = tokio::time::timeout(Duration::from_secs(2), logger).await;
     match status.and_then(|s| s.code()) {
         Some(0) => Outcome::Finished,
+        Some(10) => Outcome::RecoveryExpired,
+        Some(11) => Outcome::RecoveryNoSpeech,
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
     }

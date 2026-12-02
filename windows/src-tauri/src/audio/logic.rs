@@ -78,6 +78,9 @@ pub struct AudioMetadata {
     /// entries and duplicate ingest receipts alone do not establish delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) transcript_device: Option<String>,
+    /// Manual recovery may have transcribed only part of the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) manually_recovered: Option<bool>,
 }
 
 impl AudioMetadata {
@@ -98,6 +101,7 @@ impl AudioMetadata {
             error: None,
             attempts: None,
             transcript_device: None,
+            manually_recovered: None,
         }
     }
 
@@ -118,6 +122,21 @@ impl AudioMetadata {
         self.error = if next == Failed { error } else { None };
         self.status = next;
         self.transcript_device = None;
+        self.updated_at = iso(at);
+        Ok(())
+    }
+
+    pub(crate) fn can_recover_recording(&self) -> bool {
+        self.status == AudioStatus::Skipped || (self.status == AudioStatus::Failed && self.attempts == Some(3))
+    }
+
+    pub(crate) fn finish_recovery(&mut self, at: UnixSeconds) -> Result<(), AudioError> {
+        if !self.can_recover_recording() {
+            return Err(AudioError::InvalidTransition);
+        }
+        self.status = AudioStatus::Done;
+        self.manually_recovered = Some(true);
+        self.error = None;
         self.updated_at = iso(at);
         Ok(())
     }

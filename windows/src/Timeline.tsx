@@ -15,6 +15,7 @@ import { useResource } from "./useResource";
 import { localDay, shiftDay } from "./dates";
 import { isSkeleton } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
+import { RecordingRecoveryLine } from "./RecordingRecoveryLine";
 import { words } from "./words";
 
 const noOmissions: string[] = [];
@@ -80,6 +81,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     {!detailed && <DayActivityStrip day={day} items={rows.map(row => row.item)} lang={lang} />}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
       openSettings={panel => go({ page: "settings", panel })} onProjectChange={onProjectChange} />
+    <RecordingRecoveryLine key={day} day={day} lang={lang} changed={changed} />
     {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
     {ready && !error && diary === undefined && <DelayedMessage text={t.loadTimeline} />}
     {needsRecordCheck && !error && (presence.data !== undefined || diary?.failed) &&

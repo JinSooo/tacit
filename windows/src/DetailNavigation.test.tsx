@@ -70,6 +70,56 @@ async function registerNavigationTests() {
     } finally { days.mockRestore(); await unmount(); }
   });
 
+  test("both timeline modes offer local recovery only with clips, then submit only the confirmed snapshot", async () => {
+    const clip = (file: string, t_start: string) => ({
+      segment: { file, track: "mic" as const, t_start, t_end: "2026-01-01T09:30:00Z", dbfs: -22 },
+      fingerprint: "retained-" + file,
+    });
+    const start = "2026-01-01T09:00:00Z";
+    const first = clip("mic-0001.enc", start);
+    const second = clip("mic-0002.enc", "2026-01-01T09:20:00Z");
+    const recording = { id: "fixture-recovery", start, end: "2026-01-01T09:30:00Z", version: "closed-snapshot",
+      reason: "skipped" as const, clips: [first, second] };
+    let expired = false;
+    const audio = spyOn(api, "recoveryDay").mockImplementation(async () => ({ scope: "fixture-PC", recordings: expired ? [] : [recording] }));
+    const pending = deferred<void>();
+    const retry = spyOn(api, "retryRecovery").mockImplementation(() => pending.promise);
+    const view = await mount();
+    const untranscribed = "Recordings available to transcribe";
+    try {
+      expect(byText(view.container, "summary", untranscribed)).toBeDefined();
+      await click(byText(view.container, ".density button", "Detailed"));
+      expect(byText(view.container, "summary", untranscribed)).toBeDefined();
+      await click(byText(view.container, "summary", untranscribed));
+      const boxes = view.container.querySelectorAll<HTMLInputElement>('details.notice-line input[type="checkbox"]');
+      expect(boxes).toHaveLength(2);
+      const choose = byText(view.container, "button", "Transcribe selected clips")! as HTMLButtonElement;
+      expect(choose.disabled).toBe(true);
+      await act(async () => boxes[1].click());
+      expect(choose.disabled).toBe(false);
+      await click(choose);
+      const dialog = view.container.querySelector("dialog")!;
+      expect(dialog.textContent).toContain("transcribed on this PC");
+      expect(retry.mock.calls).toHaveLength(0);
+      const confirm = byText(dialog, "button", "Transcribe selection")!;
+      await act(async () => {
+        confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(retry.mock.calls).toHaveLength(1);
+      expect(retry.mock.calls[0][0]).toBe("fixture-PC");
+      expect(retry.mock.calls[0][1].clips).toEqual([second]);
+      expect((byText(view.container, "button", "Transcribing") as HTMLButtonElement).disabled).toBe(true);
+      expired = true;
+      pending.reject("recovery_expired");
+      await settle();
+      expect(byText(view.container, "summary", untranscribed)).toBeUndefined();
+      expect(view.container.querySelector('[role="status"]')?.textContent).toContain("expired");
+    } finally {
+      retry.mockRestore(); audio.mockRestore(); await view.unmount();
+    }
+  });
+
   test("clearing the viewer cache immediately removes sidebar projects while the next read is pending", async () => {
     const loadProjects = api.projects;
     let cleared = false;

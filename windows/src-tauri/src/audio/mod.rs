@@ -17,6 +17,7 @@ pub mod logic;
 pub mod models;
 pub mod recorder;
 mod reclaim;
+pub(crate) mod recovery;
 pub mod resample;
 pub mod store;
 pub mod sync;
@@ -230,10 +231,10 @@ impl AudioService {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        if enabled {
+        let previous = self.shared.enabled.swap(enabled, Ordering::SeqCst);
+        if enabled && !previous {
             self.shared.manual_retry.store(true, Ordering::SeqCst);
         }
-        self.shared.enabled.store(enabled, Ordering::SeqCst);
         self.wake();
     }
 

@@ -16,10 +16,10 @@ public final class AudioStore {
   }
   /// Only for an explicit request to inspect saved audio when the collector has no open store.
   /// Do not create or migrate a key, or create a directory.
-  public static func openExisting(dataDirectory: URL) throws -> AudioStore? {
+  public static func openExisting(dataDirectory: URL, allowLegacyKey: Bool = true) throws -> AudioStore? {
     let root = dataDirectory.appendingPathComponent("audio", isDirectory: true)
     guard FileManager.default.fileExists(atPath: root.path) else { return nil }
-    guard let key = try readKey(migrate: false) ?? readLegacy().map({ SymmetricKey(data: $0.data) }) else {
+    guard let key = try readKey(migrate: false) ?? (allowLegacyKey ? readLegacy().map({ SymmetricKey(data: $0.data) }) : nil) else {
       throw AudioError.keychain(errSecItemNotFound)
     }
     return try AudioStore(existingRoot: root, key: key)
@@ -143,6 +143,25 @@ public final class AudioStore {
                      size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
                      modified: attributes[.modificationDate] as? Date ?? .distantPast)
   }
+  func recoveryMetadata(from: Date, to: Date) throws -> [AudioMetadata] {
+    // The directory date is the clock at capture. Include neighboring dates after a time-zone change.
+    let utc = TimeZone(secondsFromGMT: 0)!
+    let first = String(LocalTime.iso(from.addingTimeInterval(-86400), timeZone: utc).prefix(10))
+    let last = String(LocalTime.iso(to.addingTimeInterval(86400), timeZone: utc).prefix(10))
+    return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      .filter { (first...last).contains($0.lastPathComponent)
+        && (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
+          $0.isDirectory == true && $0.isSymbolicLink != true
+        } == true }
+      .flatMap { day in
+        (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: [.isDirectoryKey]))?
+          .compactMap { dir in
+            guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+            return try? cachedMetadata(at: dir)
+          } ?? []
+      }
+  }
+
   private func cachedMetadata(at dir: URL) throws -> AudioMetadata {
     let key = dir.standardizedFileURL.path, file = dir.appendingPathComponent("meta.json")
     let before = try stamp(file)
@@ -165,6 +184,20 @@ public final class AudioStore {
     try validateFile(file)
     let url = try directory(for: meta).appendingPathComponent(file); try rejectLink(url)
     return try AES.GCM.open(AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key)
+  }
+
+  public func readRecoveryClip(_ clip: RecoverableRecording.Clip, in meta: AudioMetadata) throws -> Data {
+    try validateFile(clip.id)
+    guard let audio = try? readRecoverySegment(at: directory(for: meta).appendingPathComponent(clip.id)),
+          audio.fingerprint == clip.fingerprint else { throw RecordingRecoveryError.expired }
+    return audio.data
+  }
+
+  func readRecoverySegment(at url: URL) throws -> (fingerprint: String, data: Data) {
+    try rejectLink(url)
+    let encrypted = try Data(contentsOf: url)
+    let data = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
+    return (Data(SHA256.hash(data: encrypted)).base64EncodedString(), data)
   }
 
   public struct SavedAudioPreview: Sendable {
@@ -196,7 +229,7 @@ public final class AudioStore {
     var selected: [String: SavedAudioPreview.Conversation] = [:]
     var unverified: [AudioMetadata] = []
     var awaitingSampleCheck = false
-    for meta in try conversations(readOnly: true) where meta.status == .done {
+    for meta in try conversations(readOnly: true) where meta.status == .done && meta.manually_recovered != true {
       let dir = try directory(for: meta)
       guard let metadata = try ReclaimableFile.read(dir.appendingPathComponent("meta.json")) else { continue }
       // Verify the metadata associated with that exact file. It may have changed during inventory.
@@ -308,7 +341,10 @@ public final class AudioStore {
   private static let documentHeader = Data("RAAE1".utf8)
   private func validateDocument(_ url: URL) throws {
     let base = root.standardizedFileURL.pathComponents, parts = url.standardizedFileURL.pathComponents
-    guard ["meta.json", "speakers.json"].contains(url.lastPathComponent), parts.count > base.count,
+    let name = url.lastPathComponent
+    let recovery = name.hasPrefix("retry-") && name.hasSuffix(".json")
+      && UUID(uuidString: String(name.dropFirst(6).dropLast(5))) != nil
+    guard (["meta.json", "speakers.json"].contains(name) || recovery), parts.count > base.count,
           Array(parts.prefix(base.count)) == base else { throw AudioError.invalidPath }
     // contentsOfDirectory 返回的 URL 可能带 baseURL；按绝对路径组件检查，不能靠相对 URL 循环退父级。
     for length in stride(from: parts.count, through: base.count, by: -1) {

@@ -470,7 +470,8 @@ textarea { width: 100%; resize: vertical; }
 .notice-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .checklist { margin: 0; padding-inline-start: 20px; }
 .update-notice { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
-.pending-row input { width: 100%; margin-top: 12px; }
+.pending-row input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
+.pending-row input:not([type="checkbox"]) { width: 100%; margin-top: 12px; }
 .merge-picker { max-width: 100%; }
 .merge-picker select {
   font: inherit;
