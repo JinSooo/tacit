@@ -77,7 +77,14 @@
     --selected: Highlight;
   }
   :is(.nav-row[aria-current], .icon-button[aria-current]) { forced-color-adjust: none; color: HighlightText; }
+  /* These controls use the shared pressed fill and inherit their label or icon color. */
+  .window-toolbar .sidebar-toggle:is(:hover, :active),
+  button:is(.icon-button, .nav-row, .text-button):not(:disabled):active {
+    background: Highlight;
+    color: HighlightText;
+  }
   .nav-row[aria-current] > svg { color: inherit; }
+  .nav-row:not(:disabled):active > svg { color: HighlightText; }
 }
 
 * { box-sizing: border-box; }
