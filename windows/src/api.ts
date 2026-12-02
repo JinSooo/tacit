@@ -15,6 +15,9 @@ export interface HubResponse { status: number; body: unknown }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
 export interface AudioSelection { scope: string; files: string[] }
 export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
+export type HistoryBackupKeyFormat = "database" | "sealed";
+export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
+  | { status: "live_database" | "incomplete" | "not_history" | "missing_secrets" | "invalid_key" | "wrong_key" | "root_or_secrets" | "unreadable" | "unavailable" };
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
 export const native = isTauri();
@@ -92,6 +95,9 @@ export const api = {
   localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
     command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
   exportKeys: () => command<string>("settings_export_keys"),
+  pickHistoryBackup: () => command<string | null>("settings_pick_history_backup"),
+  verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
+    command<HistoryBackupVerification>("settings_verify_history_backup", { request }),
   openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),

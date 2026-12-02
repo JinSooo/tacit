@@ -1,5 +1,6 @@
 mod app_icons;
 mod autostart;
+mod history_verification;
 mod hub_api;
 mod recording_pause;
 mod settings_cmds;
@@ -489,6 +490,8 @@ pub fn run() {
             settings_cmds::settings_diagnostic,
             settings_cmds::settings_local_space,
             settings_cmds::settings_export_keys,
+            history_verification::settings_pick_history_backup,
+            history_verification::settings_verify_history_backup,
             settings_cmds::settings_open_status,
             screen_text::screen_text_open_language_settings,
             settings_cmds::settings_test_model,

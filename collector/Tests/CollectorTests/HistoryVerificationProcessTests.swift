@@ -1,0 +1,41 @@
+import Foundation
+import Testing
+@testable import Collector
+
+@Test func historyVerificationThroughMacProcessBridge() async throws {
+  let env = ProcessInfo.processInfo.environment
+  guard env["TACIT_TEST_HISTORY_VERIFICATION"] == "1" else { return }
+  let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-backup-test-" + UUID().uuidString)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let bun = env["TACIT_TEST_BUN"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/bun").path
+  let fixture = Process()
+  fixture.executableURL = URL(fileURLWithPath: bun)
+  fixture.arguments = [repository.appendingPathComponent("hub/test/fixtures/history-verification.ts").path, folder.path]
+  try fixture.run()
+  fixture.waitUntilExit()
+  try #require(fixture.terminationStatus == 0)
+
+  let active = folder.appendingPathComponent("active"), offline = folder.appendingPathComponent("offline")
+  let config = Config(dataDir: active, repo: repository.path, bun: bun)
+  let backup = offline.appendingPathComponent("history.db"), live = active.appendingPathComponent("history.db")
+  let store = offline.appendingPathComponent("secrets.enc")
+  let before = try [backup, live, store].map { try Data(contentsOf: $0) }
+  let key = String(repeating: "2f", count: 32)
+  func verify(_ file: URL, _ secret: String, _ format: HistoryVerification.Format = .database) async -> HistoryVerification.Result {
+    await HistoryVerification.run(.init(file: file.path, format: format, secret: secret), config: config)
+  }
+
+  let ok = await verify(backup, key)
+  #expect(ok.status == .ok && ok.count == 2)
+  #expect(ok.first == "2026-10-03T03:00:00.000Z" && ok.last == "2026-10-05T03:00:00.000Z")
+  #expect(await verify(backup, String(repeating: "88", count: 32)).status == .wrongKey)
+  #expect(await verify(offline.appendingPathComponent("truncated.db"), key).status == .incomplete)
+  #expect(await verify(live, key).status == .liveDatabase)
+  #expect(await verify(backup, String(repeating: "34", count: 32), .sealed).status == .ok)
+  #expect(try [backup, live, store].map { try Data(contentsOf: $0) } == before)
+  #expect(try FileManager.default.contentsOfDirectory(atPath: active.path) == ["history.db"])
+  #expect(try FileManager.default.contentsOfDirectory(atPath: offline.path).sorted() == ["history.db", "secrets.enc", "truncated.db"])
+}
