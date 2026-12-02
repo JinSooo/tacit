@@ -1786,8 +1786,22 @@ private func locateBun() -> String? {
 
       switch req.op {
       case "projection.pull":
-        let dayWithItem = #"{"date":"2026-11-10","detail":{"summary":"整理了航标清单","items":[{"id":"s1","title":"核对航标","description":"完成核对","t_start":"2026-11-10T10:00:00+08:00","t_end":"2026-11-10T10:30:00+08:00","active_seconds":1800,"sources":["manual.note"],"evidence":[],"record_ids":["01JAA000000000000000000010"]}]}}"#
-        let todayDraft = #"{"date":"2026-11-26","detail":null,"drafts":[{"id":"d1","title":"一场对话","excerpt":"刚记下一条","t_start":"2026-11-26T14:00:00+08:00","t_end":"2026-11-26T14:05:00+08:00","active_seconds":300,"sources":["mac.audio"],"apps":[],"record_ids":["01JAA000000000000000000026"]}]}"#
+        let dayWithItem = """
+          {"date":"2026-11-10","detail":{"summary":"整理了航标清单","items":[{
+            "id":"s1","title":"核对航标","description":"完成核对",
+            "t_start":"2026-11-10T10:00:00+08:00","t_end":"2026-11-10T10:30:00+08:00","active_seconds":600,
+            "active_intervals":[{"start":"2026-11-10T02:00:00Z","end":"2026-11-10T02:10:00Z"}],
+            "sources":["manual.note"],"evidence":[],"record_ids":["01JAA000000000000000000010"]
+          }]}}
+          """
+        let todayDraft = """
+          {"date":"2026-11-26","detail":null,"drafts":[{
+            "id":"d1","title":"一场对话","excerpt":"刚记下一条",
+            "t_start":"2026-11-26T14:00:00+08:00","t_end":"2026-11-26T14:05:00+08:00","active_seconds":60,
+            "active_intervals":[{"start":"2026-11-26T06:04:00Z","end":"2026-11-26T06:05:00Z"}],
+            "sources":["mac.audio"],"apps":[],"record_ids":["01JAA000000000000000000026"]
+          }]}
+          """
         let emptyDay = todayDraft.replacingOccurrences(of: "2026-11-26", with: "2026-11-11")
           .replacingOccurrences(of: #""detail":null"#, with: #""detail":{"summary":null,"items":[]}"#)
         let reply = """
@@ -1839,7 +1853,18 @@ private func locateBun() -> String? {
     let pastDiary = try #require(await source.diary(oldDate))
     #expect(pastDiary.drafts == nil)
     #expect(pastDiary.detail?.timeline == [])
-    #expect(try await source.diary(now)?.drafts?.map(\.id) == ["d1"])
+    let today = TimelineDaySelection(diary: try await source.diary(now), isToday: true)
+    #expect(today.drafts.map(\.id) == ["d1"])
+    let draftStart = try #require(ViewerTime.parse("2026-11-26T06:04:00Z"))
+    #expect(TimelineActivity.confirmedIntervals(for: today.drafts, on: now, calendar: cal) == [
+      DateInterval(start: draftStart, duration: 60),
+    ])
+    let reviewStart = try #require(ViewerTime.parse("2026-11-10T02:00:00Z"))
+    let reviewed = TimelineDaySelection(diary: try await source.diary(reviewStart), isToday: false)
+    let reviewedItems = try #require(reviewed.reviewedItems)
+    #expect(TimelineActivity.confirmedIntervals(for: reviewedItems, on: reviewStart, calendar: cal) == [
+      DateInterval(start: reviewStart, duration: 600),
+    ])
     #expect(source.cachedActiveDays(inMonth: "2026-11") == ["2026-11-10", "2026-11-26"])
 
     // 在线调用补齐仅有原始记录的 2026-11-02 与 90 天之外的历史月份，且标为 authoritative。

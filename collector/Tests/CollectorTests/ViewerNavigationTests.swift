@@ -259,6 +259,17 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
         "evidence": [], "project_id": "tide", "thread_id": "interview"]
     }
 
+    func sparseInterview() -> [String: Any] {
+      var interview = item(4)
+      interview["t_end"] = DeviceProtocol.formatRFC3339(at(8))
+      interview["active_seconds"] = 1200
+      interview["active_intervals"] = [
+        ["start": DeviceProtocol.formatRFC3339(at(4)), "end": DeviceProtocol.formatRFC3339(at(4, extra: 600))],
+        ["start": DeviceProtocol.formatRFC3339(at(7, extra: 1200)), "end": DeviceProtocol.formatRFC3339(at(8))],
+      ]
+      return interview
+    }
+
     var items: [[String: Any]] { (0..<22).reversed().map(item) }
     var records: [[String: Any]] { (0..<22).reversed().map(record) }
   }
@@ -304,7 +315,15 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
     case let path where path.hasPrefix("/v1/days/"):
       guard let date = TimelineDay.date(key) else { return nil }
       let target = Day(date: date)
-      return ["date": key, "detail": ["summary": overview, "items": target.items]]
+      var items = (0..<22).reversed().filter { !(4...7).contains($0) }.map(target.item)
+      var sparse = target.sparseInterview()
+      if target.key == today.key {
+        sparse["excerpt"] = sparse["description"]
+        sparse["apps"] = [] as [[String: String]]
+        return ["date": key, "detail": ["summary": overview, "items": items], "drafts": [sparse]]
+      }
+      items.append(sparse)
+      return ["date": key, "detail": ["summary": overview, "items": items]]
     case let path where path.hasPrefix("/v1/records/"):
       // IDs include the fixture date so the same record opens from search or the timeline.
       guard key.hasPrefix("r-"), let date = TimelineDay.date(String(key.dropFirst(2).prefix(10))),
