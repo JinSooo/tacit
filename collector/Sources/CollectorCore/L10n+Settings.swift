@@ -327,6 +327,8 @@ public extension L10n {
 
     public static var crossNetworkConnections: String { L10n.text(zh: "跨网连接", en: "Connections across networks") }
     public static var tailscaleSetup: String { L10n.text(zh: "设置方法", en: "Setup instructions") }
+    public static var hideConnectionInstructions: String { L10n.text(zh: "收起说明", en: "Hide instructions") }
+    public static var hideMailboxSettings: String { L10n.text(zh: "收起设置", en: "Hide settings") }
     public static var tailscaleInstructions: String {
       L10n.text(
         zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口（默认 47824）。",
