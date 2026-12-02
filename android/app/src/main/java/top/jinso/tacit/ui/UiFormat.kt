@@ -61,16 +61,16 @@ internal class UiFormat(private val strings: UiStrings, val lang: AppLang, priva
     }
 
     internal fun sourceName(source: String): String = strings.text(agentSessionTools[source]?.label ?: when (source) {
-        "mac.audio" -> R.string.source_conversation
-        "mac.screen" -> R.string.source_screen
+        "mac.audio", "windows.audio" -> R.string.source_conversation
+        "mac.screen", "windows.screen" -> R.string.source_screen
         "mac.app" -> R.string.source_app
         "mac.clipboard" -> R.string.source_clipboard
         "mac.file" -> R.string.source_file
         "mac.calendar" -> R.string.source_calendar
-        "mac.wechat" -> R.string.source_wechat
+        "mac.wechat", "windows.wechat" -> R.string.source_wechat
         "mac.shell" -> R.string.source_terminal
         "mac.git" -> R.string.source_git
-        "mac.browser" -> R.string.source_browser
+        "mac.browser", "windows.browser" -> R.string.source_browser
         Sources.AUDIO -> R.string.source_phone_recording
         Sources.NOTIFICATION -> R.string.source_phone_chat
         Sources.USAGE -> R.string.source_phone_app

@@ -18,6 +18,13 @@ class RecordingNoticeTest {
         }
     }
 
+    @Test fun mailboxShowsWhatThePhoneKnowsBeforeAndAfterPairing() {
+        assertEquals(R.string.relay_after_pairing, mailboxStatusLabel(false, configured = true, needsRefresh = true))
+        assertEquals(R.string.relay_status_off, mailboxStatusLabel(true, configured = false, needsRefresh = false))
+        assertEquals(R.string.relay_status_enabled, mailboxStatusLabel(true, configured = true, needsRefresh = false))
+        assertEquals(R.string.relay_status_disabled, mailboxStatusLabel(true, configured = true, needsRefresh = true))
+    }
+
     @Test fun onlyTheHighestPriorityProblemIsShown() {
         val failure = "暂时无法开启录音，请稍后重试"
         val pause = "手机正在外放声音，暂不录音"

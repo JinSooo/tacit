@@ -34,6 +34,27 @@ class AudioCapturePreferencesTest {
         } finally { base.deleteSharedPreferences(name) }
     }
 
+    @Test fun appearanceSurvivesRestartWithoutChangingCaptureOrDeviceIdentity() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "appearance-test-${UUID.randomUUID()}"
+        val context = object : ContextWrapper(base) {
+            override fun getSharedPreferences(ignored: String, mode: Int) = base.getSharedPreferences(name, Context.MODE_PRIVATE)
+        }
+        try {
+            val prefs = Preferences(context)
+            assertEquals(Appearance(DisplayMode.SYSTEM, ThemeAccent.JADE), prefs.appearance.value)
+            prefs.audioCaptureWanted = true
+            prefs.setDisplayMode(DisplayMode.DARK)
+            prefs.setThemeAccent(ThemeAccent.PLUM)
+            val reopened = Preferences(context)
+            assertEquals(Appearance(DisplayMode.DARK, ThemeAccent.PLUM), reopened.appearance.value)
+            assertEquals(prefs.device, reopened.device)
+            assertTrue(reopened.audioCaptureWanted)
+            reopened.setDisplayMode(DisplayMode.SYSTEM)
+            assertEquals(ThemeAccent.PLUM, Preferences(context).appearance.value.accent)
+        } finally { base.deleteSharedPreferences(name) }
+    }
+
     // 0.4.1 升级上来时若正处于暂停，旧的暂停标记没有入口能解除；升级后要清掉，录音开关不受影响。
     @Test fun upgradeDropsRemovedPauseAndCollectorSettings() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext

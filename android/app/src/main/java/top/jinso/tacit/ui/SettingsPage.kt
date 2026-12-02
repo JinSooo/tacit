@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -120,43 +121,46 @@ internal fun SettingsPage(
     val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
         SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        PageBar(title, onBack = { if (selected != null) back() else onClose() })
-        val reduceMotion = LocalReduceMotion.current
-        // The bar stays put and only its title changes; the page below moves in or back by depth.
-        AnimatedContent(selected, transitionSpec = {
-            pageTransform(settingsDepth(initialState), settingsDepth(targetState), reduceMotion)
-        }, label = "settings") { selected ->
-            Column(
-                Modifier.fillMaxSize().background(tacitColors.paper)
-                    .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                when (selected) {
-                    SettingsRoutes.MAC -> MacConnectionPage(app)
-                    SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
-                    SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
-                    SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
-                    SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
-                    SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, ::openMicrophone, ::requestNotifications, notify)
-                    Sources.AUDIO -> {
-                        val granted = health?.microphoneGranted
-                        GroupCard {
-                            if (granted == null) {
-                                ProgressLine()
-                            } else {
-                                SettingsRow(
-                                    strings.text(R.string.microphone_permission), status = if (granted) null else strings.text(R.string.permission_missing),
-                                    problem = !granted, leading = { StatusMark(checkMark(granted)) },
-                                ) {
-                                    if (!granted) TonalButton(strings.text(R.string.allow), ::requestMicrophone)
+    Box(Modifier.fillMaxSize().background(tacitColors.paper).imePadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+            PageBar(title, onBack = { if (selected != null) back() else onClose() })
+            val reduceMotion = LocalReduceMotion.current
+            // The bar stays put and only its title changes; the page below moves in or back by depth.
+            AnimatedContent(selected, transitionSpec = {
+                pageTransform(settingsDepth(initialState), settingsDepth(targetState), reduceMotion)
+            }, label = "settings") { selected ->
+                Column(
+                    Modifier.fillMaxSize().background(tacitColors.paper)
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    when (selected) {
+                        SettingsRoutes.MAC -> MacConnectionPage(app)
+                        SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
+                        SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
+                        SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
+                        SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
+                        SettingsRoutes.APPEARANCE -> AppearanceSettings(app.prefs)
+                        SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, ::openMicrophone, ::requestNotifications, notify)
+                        Sources.AUDIO -> {
+                            val granted = health?.microphoneGranted
+                            GroupCard {
+                                if (granted == null) {
+                                    ProgressLine()
+                                } else {
+                                    SettingsRow(
+                                        strings.text(R.string.microphone_permission), status = if (granted) null else strings.text(R.string.permission_missing),
+                                        problem = !granted, leading = { StatusMark(checkMark(granted)) },
+                                    ) {
+                                        if (!granted) TonalButton(strings.text(R.string.allow), ::requestMicrophone)
+                                    }
+                                    GroupDivider()
                                 }
-                                GroupDivider()
+                                SettingsRow(strings.text(R.string.system_microphone_toggle), onClick = { openSystemPage(activity, SystemPage.PRIVACY, notify) })
                             }
-                            SettingsRow(strings.text(R.string.system_microphone_toggle), onClick = { openSystemPage(activity, SystemPage.PRIVACY, notify) })
                         }
+                        else -> SettingsHome(app, health, mac, macDays, resumed, notify, setRoute)
                     }
-                    else -> SettingsHome(app, health, mac, macDays, resumed, notify, setRoute)
                 }
             }
         }
@@ -199,7 +203,8 @@ private fun SettingsHome(
         val connectionLabel = if (mac?.name != null && !mac.removed) R.string.connected_computer else R.string.connect_mac
         SettingsRow(strings.text(connectionLabel), value = macValue, problem = mac?.removed == true,
             onClick = { open(SettingsRoutes.MAC) })
-        GroupDivider()
+    }
+    GroupCard {
         SettingsRow(strings.text(R.string.speech_transcription), value = if (ready == false) strings.text(R.string.models_not_ready) else null, problem = ready == false,
             onClick = { open(SettingsRoutes.SPEECH) })
         GroupDivider()
@@ -216,6 +221,10 @@ private fun SettingsHome(
             onClick = { open(SettingsRoutes.BACKGROUND) })
     }
     GroupCard {
+        val appearance by app.prefs.appearance.collectAsState()
+        SettingsRow(strings.text(R.string.appearance), value = strings.text(appearance.mode.title()),
+            onClick = { open(SettingsRoutes.APPEARANCE) })
+        GroupDivider()
         SettingsRow(strings.text(R.string.audio_retention), value = format.retentionLabel(macDays ?: app.prefs.retentionDays),
             onClick = { open(SettingsRoutes.RETENTION) })
         GroupDivider()
@@ -236,7 +245,7 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
         if (activity != null) app.updates.resumePendingInstall(activity)
     }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption("Tacit ${BuildConfig.VERSION_NAME}")
         when {
