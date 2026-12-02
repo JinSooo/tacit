@@ -199,7 +199,9 @@ public enum AudioProxy {
         obj["device"] = .string(deviceID)
         stamped.append(.object(obj))
       }
-      return ["records": .array(stamped)]
+      var request: [String: DeviceJSON] = ["records": .array(stamped)]
+      if body["verify_audio_duplicate"] == .bool(true) { request["verify_audio_duplicate"] = .bool(true) }
+      return request
     }
     var cleaned = body
     cleaned.removeValue(forKey: "device")

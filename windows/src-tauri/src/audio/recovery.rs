@@ -468,6 +468,7 @@ mod tests {
     struct FakeHub {
         replies: Mutex<Vec<(String, Value)>>,
         deleted: Mutex<Vec<String>>,
+        receipt: Value,
     }
     impl Hub for FakeHub {
         async fn get(&self, _: &str) -> Result<Value, WorkerError> {
@@ -478,7 +479,7 @@ mod tests {
         }
         async fn post(&self, path: &str, body: Value) -> Result<Value, WorkerError> {
             self.replies.lock().unwrap().push((path.into(), body));
-            Ok(json!({ "accepted": 1, "duplicates": 0, "rejected": [] }))
+            Ok(self.receipt.clone())
         }
     }
 
@@ -571,6 +572,7 @@ mod tests {
             hub: FakeHub {
                 replies: Mutex::default(),
                 deleted: Mutex::default(),
+                receipt: json!({ "accepted": 1, "duplicates": 0, "rejected": [] }),
             },
             inference: Models::default(),
             device: "win-fixture01".into(),
@@ -587,6 +589,26 @@ mod tests {
             version: recording.version.clone(),
             clips,
         }
+    }
+
+    #[tokio::test]
+    async fn duplicate_recovery_needs_confirmation_of_the_actual_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+        let original = conversation(&store, now() - 60.0, false, false);
+        let found = scan(&store, 0.0, now(), 7).unwrap();
+        let picked = select(&found[0], vec![found[0].clips[0].clone()]);
+        let mut worker = worker(store);
+        worker.hub.receipt = json!({ "accepted": 0, "duplicates": 1, "rejected": [] });
+        assert!(matches!(worker.recover_selection(&picked).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
+        worker.hub.receipt["verified_duplicates"] = json!(0);
+        assert!(matches!(worker.recover_selection(&picked).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
+        let path = worker.store.directory(&original).unwrap();
+        assert_eq!(worker.store.read_metadata(&path).unwrap().status, AudioStatus::Skipped);
+        worker.hub.receipt["verified_duplicates"] = json!(1);
+        worker.recover_selection(&picked).await.unwrap();
+        assert_eq!(worker.store.read_metadata(&path).unwrap().status, AudioStatus::Done);
+        assert!(worker.hub.replies.lock().unwrap().iter().all(|(_, body)| body["verify_audio_duplicate"] == true));
     }
 
     #[tokio::test]

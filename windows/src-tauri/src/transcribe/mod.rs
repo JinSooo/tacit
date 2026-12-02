@@ -84,6 +84,7 @@ pub fn worker_main(args: &[String]) -> Option<i32> {
         Ok(_) => 1,
         Err(WorkerError::RecoveryExpired) => 10,
         Err(WorkerError::RecoveryNoSpeech) => 11,
+        Err(WorkerError::RecoveryUnconfirmedSelection) => 14,
         Err(_) => {
             // Fixed words only: a lower-level error can carry request content.
             eprintln!("transcription worker failed (arguments, sync or local resources unavailable)");

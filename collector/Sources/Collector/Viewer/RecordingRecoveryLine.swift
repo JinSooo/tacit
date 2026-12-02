@@ -78,7 +78,7 @@ struct RecordingRecoveryLine: View {
       }
       Button(text("取消", "Cancel"), role: .cancel) {}
     } message: { _ in
-      Text(text("所选片段将在这台 Mac 上转成文字。文字会保存到当前后台。", "The selected clips are transcribed on this Mac. The text is saved to the current background service."))
+      Text(text("每场录音保存为一条原文。请一次选好片段，这台 Mac 会把它们转成文字并保存到当前后台。", "Choose all the clips you want from this recording. This Mac transcribes them and saves them together as one record on the current background service."))
     }
   }
 
@@ -154,6 +154,7 @@ struct RecordingRecoveryLine: View {
     case RecordingRecoveryError.expired: return text("录音已过期或片段已变化。", "This recording expired or its clips changed.")
     case RecordingRecoveryError.noSpeech: return text("所选片段没有可保存的文字。", "No transcript could be saved from the selection.")
     case RecordingRecoveryError.pending: return text("文字已排队，后台尚未确认。", "The transcript is waiting for confirmation from the background service.")
+    case RecordingRecoveryError.unconfirmedSelection: return text("后台已处理过这场录音。请到当天的原文里核对保存了哪些片段。", "The background service has already handled this recording. Check the original records for that day to see which clips were saved.")
     case AudioError.busy: return text("录音正在处理，请稍后再试。", "A recording is being processed. Try again shortly.")
     default: return text("暂时无法处理录音，请稍后再试。", "The recording couldn’t be processed. Try again shortly.")
     }

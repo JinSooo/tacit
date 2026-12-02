@@ -1540,6 +1540,29 @@ test("历史导入仅远端管理 Mac 可用，拒绝冒充现有或导入授权
   } finally { await hub.dispose(); }
 });
 
+test("audio recovery confirms only the same saved transcript after a lost reply", async () => {
+  const h = await runningHub();
+  try {
+    const pc = await h.pair("collect", "windows");
+    const id = ulid();
+    const audio = fixture({ id, device: pc.device, source: "windows.audio", source_ref: id,
+      capture: { method: "asr" }, body: "先检查冷库的温度。", kind: "span", t_end: "2026-11-08T10:02:00+08:00" });
+    const payload = { device: pc.device, records: [audio], verify_audio_duplicate: true };
+    expect(await pc.send("ingest", payload)).toMatchObject({ status: 200, body: { accepted: 1 } });
+    const retry = await h.admin("/v1/ingest", "POST", payload);
+    expect(await retry.json()).toMatchObject({ duplicates: 1, verified_duplicates: 1 });
+    expect((await pc.send("ingest", { ...payload, records: [{ ...audio, body: "把温度记在值班表上。" }] })).body)
+      .toMatchObject({ accepted: 0, duplicates: 1, verified_duplicates: 0 });
+    const secondPC = await h.pair("collect", "windows");
+    expect((await secondPC.send("ingest", { ...payload, records: [{ ...audio, device: secondPC.device }] })).body)
+      .toMatchObject({ accepted: 0, duplicates: 1, verified_duplicates: 0 });
+    expect((await pc.send("ingest", { records: [audio] })).body).toEqual({ accepted: 0, duplicates: 1, rejected: [] });
+    expect((await pc.send("delete", { ids: [id] })).status).toBe(200);
+    expect((await pc.send("ingest", payload)).body).toMatchObject({ accepted: 0, duplicates: 1, verified_duplicates: 0 });
+    expect(h.db.get(id)).toBeNull();
+  } finally { await h.dispose(); }
+});
+
 test("browsing by day lists only the sources this reader can search, including file plugins", async () => {
   const h = await runningHub();
   try {

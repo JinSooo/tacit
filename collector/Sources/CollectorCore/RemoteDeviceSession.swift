@@ -376,6 +376,10 @@ public actor RemoteDeviceSession {
 
   public func sendIngest(_ body: [String: DeviceJSON]) async throws -> DeviceResponsePayload {
     let client = try await clientInBackground()
+    // Recovery submits one recording. Preserve its exact receipt through either transport.
+    if body["verify_audio_duplicate"] == .bool(true), body["records"]?.arrayValue?.count == 1 {
+      return try await client.send(op: "ingest", body: body)
+    }
     if case .direct = try await selectedEndpoint() {
       do { return try await client.send(op: "ingest", body: body) }
       catch DeviceClientError.envelopeTooLarge {
@@ -473,7 +477,8 @@ public actor RemoteDeviceSession {
     let liveEvidence = Self.isProjectEvidenceRead(op)
     let existing = journal?.deliveries.first {
       !freshRead && !liveEvidence && !$0.capture && !$0.abandoned && !$0.queueConfirmed && $0.operation == op &&
-        ($0.fingerprint == fingerprint || op == "ingest" && !ids.isEmpty && ids == $0.recordIDs)
+        ($0.fingerprint == fingerprint || op == "ingest" && body["verify_audio_duplicate"] != .bool(true) &&
+          $0.body?["verify_audio_duplicate"] != .bool(true) && !ids.isEmpty && ids == $0.recordIDs)
     }
     let nonce: String
     if let existing { nonce = existing.nonce }
@@ -751,7 +756,7 @@ public actor RemoteDeviceSession {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     var stableBody = body
-    if operation == "ingest", let records = body["records"]?.arrayValue {
+    if operation == "ingest", body["verify_audio_duplicate"] != .bool(true), let records = body["records"]?.arrayValue {
       stableBody["records"] = .array(records.map {
         guard var record = $0.objectValue, record["source_ref"]?.stringValue?.isEmpty == false else { return $0 }
         record.removeValue(forKey: "id")
