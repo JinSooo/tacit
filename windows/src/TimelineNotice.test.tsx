@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import type { Provider, ServiceStatus } from "./settingsTypes";
 import type { Panel } from "./SettingsLayout";
 import { byText, click, installDom, removeDom, render, settle } from "./testing";
 
 const state = {
-  distill: { last_ok_at: null as string | null, config_error: null as string | null },
+  distill: { last_ok_at: null, config_error: null } as ServiceStatus["distill"],
+  provider: "claude-cli" as Provider,
   tested: null as string | null,
-  tools: [{ id: "claude-code", connected: false }] as { id: string; connected: boolean }[],
+  tools: [{ id: "claude-code", connected: false }] as { id: string; connected: boolean; installed?: boolean }[],
   pending: [] as unknown[],
   logs: 0,
 };
@@ -15,7 +17,7 @@ mock.module("./api", () => ({
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     backendStatus: async () => ({ distill: state.distill }),
-    models: async () => ({ tested_at: { minute: state.tested } }),
+    models: async () => ({ tiers: { minute: { provider: state.provider } }, tested_at: { minute: state.tested } }),
     agents: async () => state.tools,
     pending: async () => state.pending,
     updateNotice: async () => null,
@@ -35,6 +37,7 @@ afterAll(removeDom);
 beforeEach(() => {
   localStorage.clear();
   state.distill = { last_ok_at: null, config_error: null };
+  state.provider = "claude-cli";
   state.tested = null;
   state.tools = [{ id: "claude-code", connected: false }];
   state.pending = [];
@@ -114,4 +117,29 @@ test("a background that did not start says why and offers the log folder", async
   await click([...view.container.querySelectorAll("button")].find(button => button.textContent === "Open log folder"));
   expect(state.logs).toBe(1);
   await view.unmount();
+});
+
+test("the checklist identifies the selected missing CLI before a first summary", async () => {
+  state.tools = [{ id: "claude-code", installed: true, connected: false }, { id: "codex", installed: false, connected: false }];
+  state.provider = "codex-cli";
+  const local = await mount();
+  try { expect(local.container.querySelector(".setup-model-reason")?.textContent).toContain("Install and sign in"); }
+  finally { await local.unmount(); }
+  const remote = await mount({ hub: { state: "running" }, remote: { mode: "remote" } } as never);
+  try { expect(remote.container.querySelector(".setup-model-reason")).toBeNull(); }
+  finally { await remote.unmount(); }
+});
+
+test("current model failures include the next step and disappear on recovery", async () => {
+  for (const [code, message] of [["cli_not_logged_in", "in your terminal"], ["quota", "ran out of quota"]]) {
+    state.distill.last_error = { at: new Date().toISOString(), tier: "minute", error: code, recovered: false };
+    const view = await mount();
+    try { expect(view.container.querySelector(".setup-model-reason")?.textContent).toContain(message); }
+    finally { await view.unmount(); }
+  }
+  state.distill.last_error!.recovered = true;
+  state.distill.last_ok_at = new Date().toISOString();
+  const view = await mount();
+  try { expect(view.container.querySelector(".setup-model-reason")).toBeNull(); }
+  finally { await view.unmount(); }
 });

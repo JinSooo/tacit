@@ -3,6 +3,7 @@ import { CaretRightIcon, ListChecksIcon, ShieldWarningIcon, TrayIcon, WarningIco
 import { api, RequestError } from "./api";
 import { audioWords } from "./audioWords";
 import type { Pending, Project, SecurityEvent, StatusSnapshot } from "./backendTypes";
+import { modelErrorText, visibleModelError } from "./modelStatus";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
 import { isExpanded, modelConnected, readCollapsed, rememberedCollapse, writeCollapsed } from "./setupChecklist";
@@ -50,11 +51,15 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
   const models = useResource("models-notice", api.models, poll, ready);
   const distill = backendStatus.data?.distill;
   const connected = modelConnected(distill?.last_ok_at, models.data?.tested_at?.minute);
-  // A model that was never summarized with is only reported once the saved configuration's test result is known.
-  const needsModel = !!distill && (!!distill.config_error || !connected && (!!models.data || !!models.error));
+  const provider = models.data?.tiers?.minute.provider;
+  const cli = provider === "claude-cli" ? "claude-code" : provider === "codex-cli" ? "codex" : undefined;
+  const missingCli = !connected && snapshot?.remote?.mode !== "remote" && cli &&
+    tools?.some(tool => tool.id === cli && tool.installed === false);
+  const modelError = visibleModelError(distill)?.error ?? (missingCli ? "cli_missing" : undefined);
+  const needsModel = !!distill && (!!modelError || !connected && (!!models.data || !!models.error));
   const needsTool = !!tools && !tools.some(tool => tool.connected);
   const unfinished = new Set([...needsModel ? ["model"] : [], ...needsTool ? ["tools"] : []]);
-  const completed = new Set([...distill && connected && !distill.config_error ? ["model"] : [], ...tools && !needsTool ? ["tools"] : []]);
+  const completed = new Set([...distill && connected && !modelError ? ["model"] : [], ...tools && !needsTool ? ["tools"] : []]);
   const [collapsedWith, setCollapsedWith] = useState(readCollapsed);
   const unfinishedKey = [...unfinished].sort().join("|") + "#" + [...completed].sort().join("|");
   useEffect(() => {
@@ -150,7 +155,8 @@ export function TimelineNotice({ snapshot, statusError, projects, lang, openSett
       </summary>
       <div className="notice-content">
         <ul className="checklist">
-          {needsModel && <li><button type="button" className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button></li>}
+          {needsModel && <li><button type="button" className="text-button" onClick={() => openSettings("models")}>{t.setupModels}</button>
+            {modelError && <p className="setup-model-reason">{modelErrorText(modelError, lang)}</p>}</li>}
           {needsTool && <li><button type="button" className="text-button" onClick={() => openSettings("agents")}>{t.setupTools}</button></li>}
         </ul>
       </div>
