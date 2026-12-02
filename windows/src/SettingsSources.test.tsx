@@ -9,6 +9,7 @@ let applyMockSource = false;
 let extensionRequest: ((request: ExtensionRequest) => ExtensionResponse | undefined) | undefined;
 let picker: ((directory: boolean) => string | null) | undefined;
 let currentExtensionSnapshot: (() => StatusSnapshot) | undefined;
+let extensionRun: ((id: string) => StatusSnapshot) | undefined;
 const calls = { sources: [] as [string, boolean][], language: 0 };
 mock.module("./api", () => ({
   native: false,
@@ -21,6 +22,7 @@ mock.module("./api", () => ({
     openLanguageSettings: async () => { calls.language += 1; },
     pickExtensionPath: async (directory: boolean) => picker?.(directory),
     manageExtension: async (request: ExtensionRequest) => extensionRequest?.(request),
+    runExtension: async (id: string) => extensionRun?.(id),
     status: async () => currentExtensionSnapshot?.() ?? snapshot(),
   },
 }));
@@ -38,6 +40,42 @@ const snapshot = (): StatusSnapshot => ({
   agentSessions: { running: false }, browser: { running: false },
   screen: { acceptedTotal: 0, outboxFiles: 0, ocrLanguage: overrides.language ?? "chinese" },
   audio: { state: "recording", today: 0, pending: 0, unreadable: 0 },
+});
+
+test("Manual plugin runs show a starting backend and adopt the status of a run already in progress", async () => {
+  const id = "ext-paper-kite";
+  const state = (running: boolean): StatusSnapshot => ({
+    ...snapshot(),
+    extensionSources: { available: true, items: [{ id, name: "Paper Kite", enabled: true, running }] },
+  });
+  extensionRequest = () => ({});
+  let attempts = 0;
+  extensionRun = source => {
+    expect(source).toBe(id);
+    if (++attempts === 1) throw "background_unavailable";
+    return state(true);
+  };
+  function Fixture() {
+    const [current, update] = useState(() => state(false));
+    return <Sources lang="en" snapshot={current} update={update} />;
+  }
+  const view = await render(<Fixture />);
+  try {
+    await click(view.container.querySelector('button[aria-label="Paper Kite"]'));
+    await click(byText(view.container, "button", "Run"));
+    expect(view.container.querySelector('[role="alert"]')?.textContent)
+      .toBe("The background service isn’t ready yet. Try again shortly.");
+    await click(byText(view.container, "button", "Run"));
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    const working = byText(view.container, "button", "Syncing…") as HTMLButtonElement;
+    expect(working.disabled).toBe(true);
+    await click(working);
+    expect(attempts).toBe(2);
+  } finally {
+    await view.unmount();
+    extensionRequest = undefined;
+    extensionRun = undefined;
+  }
 });
 const mount = () => render(<Sources lang="en" snapshot={snapshot()} update={() => {}} />);
 const row = (container: HTMLElement, title: string) => [...container.querySelectorAll(".row")].find(item => item.textContent?.includes(title)) as HTMLElement;
