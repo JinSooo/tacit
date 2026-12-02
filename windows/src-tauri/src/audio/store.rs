@@ -41,7 +41,7 @@ pub enum StoreError {
 pub type Key32 = [u8; 32];
 
 /// Private per-conversation files besides `meta.json`.
-pub const PRIVATE_FILES: [&str; 1] = ["speakers.json"];
+pub const PRIVATE_FILES: [&str; 2] = ["speakers.json", super::recovery::REQUEST_FILE];
 
 fn check_private_name(name: &str) -> Result<(), StoreError> {
     if PRIVATE_FILES.contains(&name) { Ok(()) } else { Err(AudioError::InvalidPath.into()) }
@@ -289,21 +289,30 @@ impl AudioStore {
     }
 
     pub fn conversations(&self) -> Result<Scan, StoreError> {
-        self.scan(None)
+        self.scan(None, |_| true)
     }
 
     /// Like `conversations`, but reuses the parsed metadata of files that did not change
     /// (same length and modification time), so a periodic inventory does not decrypt everything again.
     pub fn conversations_cached(&self, cache: &mut MetaCache) -> Result<Scan, StoreError> {
-        self.scan(Some(cache))
+        self.scan(Some(cache), |_| true)
     }
 
-    fn scan(&self, mut cache: Option<&mut MetaCache>) -> Result<Scan, StoreError> {
+    pub(crate) fn conversations_in_range(&self, from: f64, to: f64) -> Result<Scan, StoreError> {
+        use super::logic::iso_in;
+        // Directory dates use the recorder's time zone. Check adjacent dates if it changed.
+        let first = iso_in(from - 86_400.0, &chrono::Utc);
+        let last = iso_in(to + 86_400.0, &chrono::Utc);
+        self.scan(None, |day| day >= &first[..10] && day <= &last[..10])
+    }
+
+    fn scan(&self, mut cache: Option<&mut MetaCache>, includes_day: impl Fn(&str) -> bool) -> Result<Scan, StoreError> {
         let mut scan = Scan::default();
         let mut seen = std::collections::HashSet::new();
         for day in fs::read_dir(&self.root)? {
             let day = day?.path();
-            if is_link(&day) || !day.is_dir() {
+            if !day.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(&includes_day)
+                || is_link(&day) || !day.is_dir() {
                 continue;
             }
             for dir in fs::read_dir(&day)? {
@@ -352,6 +361,17 @@ impl AudioStore {
         let path = self.directory(meta)?.join(file);
         reject_link(&path)?;
         decode_segment(&path, &self.key)
+    }
+
+    pub(crate) fn recovery_segment(&self, meta: &AudioMetadata, file: &str) -> Result<(String, Vec<f32>), StoreError> {
+        use sha2::{Digest, Sha256};
+        self.validate_file(file)?;
+        let path = self.directory(meta)?.join(file);
+        reject_link(&path)?;
+        let ciphertext = fs::read(path)?;
+        let token = crate::device::envelope::encode_base64url(&Sha256::digest(&ciphertext));
+        let samples = codec::decode(&open(&self.key, &ciphertext, b"")?)?;
+        Ok((token, samples))
     }
 
     /// Small private files next to the segments (the transcriber's speaker cache), sealed like `meta.json`:

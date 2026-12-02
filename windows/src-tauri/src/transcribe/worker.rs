@@ -50,6 +50,10 @@ pub enum WorkerError {
     /// The conversation's files disappeared while it was processed (retention cleanup or a deletion).
     #[error("conversation is gone")]
     Gone,
+    #[error("recording expired or changed")]
+    RecoveryExpired,
+    #[error("no speech in the selected clips")]
+    RecoveryNoSpeech,
     #[error("store: {0}")]
     Store(StoreError),
 }
@@ -68,6 +72,8 @@ impl WorkerError {
             WorkerError::Cache => "cache".to_string(),
             WorkerError::RecordTooLarge => "record_too_large".to_string(),
             WorkerError::Gone => "gone".to_string(),
+            WorkerError::RecoveryExpired => "recovery_expired".to_string(),
+            WorkerError::RecoveryNoSpeech => "recovery_no_speech".to_string(),
             WorkerError::Store(_) => "store".to_string(),
         }
     }
@@ -196,6 +202,11 @@ impl Default for StdioHub {
     }
 }
 
+fn skipped_ref(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/audio/conversations/")?.strip_suffix("/skipped")
+        .filter(|id| crate::audio::logic::valid_id(id))
+}
+
 impl Hub for StdioHub {
     async fn get(&self, path: &str) -> Result<Value, WorkerError> {
         let op = if path.starts_with("/v1/audio/sync") {
@@ -207,9 +218,11 @@ impl Hub for StdioHub {
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<Value, WorkerError> {
+        if let Some(reference) = skipped_ref(path) {
+            return self.call("audio.skipped", json!({ "conversation_ref": reference }));
+        }
         let op = match path {
             "/v1/audio/embeddings" => "audio.embeddings",
-            "/v1/audio/skipped" => "audio.skipped",
             "/v1/audio/samples" => "audio.samples",
             "/v1/audio/lines" => "audio.lines",
             "/v1/ingest" => "ingest",
@@ -432,7 +445,8 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         Ok(if meta.meeting_apps.is_empty() { logic::expand_bleed_default(&out, windows, &meta.segments) } else { out })
     }
 
-    fn transcribe(&mut self, meta: &AudioMetadata, windows: &[VoiceWindow], skipping: &BTreeSet<usize>) -> Result<Vec<TranscriptLine>, WorkerError> {
+    fn transcribe(&mut self, meta: &AudioMetadata, windows: &[VoiceWindow], skipping: &BTreeSet<usize>,
+        selected: Option<&HashMap<String, crate::audio::recovery::Clip>>) -> Result<Vec<TranscriptLine>, WorkerError> {
         let meeting = !meta.meeting_apps.is_empty();
         let mut lines = Vec::new();
         for (i, segment) in meta.segments.iter().enumerate() {
@@ -443,7 +457,12 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             if skipping.contains(&i) {
                 continue;
             }
-            let samples = self.audio(meta, segment)?;
+            let samples = if let Some(selected) = selected {
+                let Some(clip) = selected.get(&segment.file) else { continue };
+                crate::audio::recovery::read_exact(&self.store, meta, clip).map_err(|_| WorkerError::RecoveryExpired)?
+            } else {
+                self.audio(meta, segment)?
+            };
             let recognition = self.inference.transcribe(&samples)?;
             if !recognition.text.is_empty() {
                 lines.push(TranscriptLine {
@@ -457,6 +476,19 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             }
         }
         Ok(lines)
+    }
+
+    fn speech(&mut self, meta: &AudioMetadata, cache: &SpeakerCache,
+        selected: Option<&HashMap<String, crate::audio::recovery::Clip>>) -> Result<Vec<TranscriptLine>, WorkerError> {
+        let meeting = !meta.meeting_apps.is_empty();
+        let candidates = self.bleed_segments(meta, &cache.windows)?;
+        let nothing = BTreeSet::new();
+        let lines = self.transcribe(meta, &cache.windows, if meeting { &nothing } else { &candidates }, selected)?;
+        let bleed = logic::confirmed_bleed(&candidates, &meta.segments, &lines, meeting);
+        let hidden: BTreeSet<_> = bleed.iter().map(|i| meta.segments[*i].file.as_str()).collect();
+        let kept = if meeting { lines.into_iter().filter(|l| !hidden.contains(l.segment.file.as_str())).collect() }
+            else { logic::remove_echo(lines) };
+        Ok(logic::clean_transcript(kept.into_iter().filter(|line| meeting || line.segment.track == Track::Mic).collect()))
     }
 
     async fn upload_embeddings(&mut self, meta: &AudioMetadata, cache: &mut SpeakerCache) -> Result<(), WorkerError> {
@@ -494,17 +526,11 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         let mut next = logic::decision(&cache.speakers, voiceprint.map(|v| v.vector.as_slice()), voiceprint.map_or(1.0, |v| v.threshold), meeting);
         let mut transcript_device = None;
         if let (Decision::Done, Some(voiceprint)) = (next, voiceprint) {
-            let candidates = self.bleed_segments(meta, &cache.windows)?;
-            let nothing = BTreeSet::new();
-            let lines = self.transcribe(meta, &cache.windows, if meeting { &nothing } else { &candidates })?;
-            let bleed = logic::confirmed_bleed(&candidates, &meta.segments, &lines, meeting);
-            let hidden: BTreeSet<&str> = bleed.iter().map(|i| meta.segments[*i].file.as_str()).collect();
-            let kept = if meeting { lines.into_iter().filter(|l| !hidden.contains(l.segment.file.as_str())).collect() } else { logic::remove_echo(lines) };
             let mut labels: HashMap<String, String> = HashMap::from([(String::new(), "对方".to_string())]);
             for speaker in &cache.speakers {
                 labels.insert(speaker.local.clone(), if logic::is_self(speaker, &voiceprint.vector, voiceprint.threshold) { "我" } else { "对方" }.to_string());
             }
-            let speech = logic::clean_transcript(kept.into_iter().filter(|l| meeting || l.segment.track == Track::Mic).collect());
+            let speech = self.speech(meta, &cache, None)?;
             if !meeting && !speech.iter().any(|line| labels.get(&line.local).is_some_and(|label| label == "我")) {
                 next = Decision::Skipped;
             } else {
@@ -575,6 +601,44 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         Ok(())
     }
 
+    pub(crate) async fn recover(&mut self, locator: &str) -> Result<(), WorkerError> {
+        let request = crate::audio::recovery::Request::take(&self.store, locator).map_err(|_| WorkerError::RecoveryExpired)?;
+        self.recover_selection(&request.selection).await
+    }
+
+    pub(crate) async fn recover_selection(&mut self, selection: &crate::audio::recovery::Selection) -> Result<(), WorkerError> {
+        use crate::audio::recovery::{allowed_by_policy, resolve, Resolved};
+        let sync_path = format!("/v1/audio/sync?device={}", self.device);
+        let sync = parse_sync(&self.hub.get(&sync_path).await?)?;
+        let Resolved { original, mut context, selected } =
+            resolve(&self.store, selection).map_err(|_| WorkerError::RecoveryExpired)?;
+        if !allowed_by_policy(&sync, &original) { return Err(WorkerError::RecoveryExpired); }
+        sort_segments(&mut context);
+        let cache = self.compute_clusters(&context)?;
+        let speech = self.speech(&context, &cache, Some(&selected))?;
+        if speech.is_empty() { return Err(WorkerError::RecoveryNoSpeech); }
+        let mut labels = HashMap::from([(String::new(), "未知说话人".to_string())]);
+        for speaker in &cache.speakers {
+            let is_me = sync.voiceprint.as_ref().is_some_and(|v| logic::is_self(speaker, &v.vector, v.threshold));
+            labels.insert(speaker.local.clone(), if is_me { "我" } else { "对方" }.into());
+        }
+        let fresh = parse_sync(&self.hub.get(&sync_path).await?)?;
+        if !allowed_by_policy(&fresh, &original) { return Err(WorkerError::RecoveryExpired); }
+        resolve(&self.store, selection).map_err(|_| WorkerError::RecoveryExpired)?;
+        let mut record_meta = original.clone();
+        record_meta.segments.retain(|clip| selected.contains_key(&clip.file));
+        let record = logic::record(&record_meta, &self.device, &speech, &labels, fresh.retention_days);
+        if record.body.chars().count() > logic::MAX_BODY_SCALARS { return Err(WorkerError::RecordTooLarge); }
+        let record = redact_record(&record);
+        let reply = self.hub.post("/v1/ingest", json!({ "device": self.device, "records": [record] })).await?;
+        let bytes = serde_json::to_vec(&reply).map_err(|_| WorkerError::Response)?;
+        DeliveryReceipt::parse(&bytes, 1).filter(|r| r.rejected.is_empty()).ok_or(WorkerError::Response)?;
+        let mut completed = original;
+        completed.finish_recovery(now_seconds()).map_err(|_| WorkerError::Response)?;
+        self.store.update_metadata(&completed)?;
+        Ok(())
+    }
+
     /// Returns the number of failures (the process exits 1 when there were any).
     pub async fn run(&mut self) -> Result<u32, WorkerError> {
         let sync = parse_sync(&self.hub.get(&format!("/v1/audio/sync?device={}", self.device)).await?)?;
@@ -634,7 +698,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             sync.sample_requests.clone()
         };
         for request in &requests {
-            let Some(mut meta) = all.iter().find(|m| m.id == request.conversation_ref && m.status != AudioStatus::Open).cloned() else { continue };
+            let Some(mut meta) = all.iter().find(|m| m.id == request.conversation_ref && m.status != AudioStatus::Open && m.manually_recovered != Some(true)).cloned() else { continue };
             if unwanted(&meta) {
                 continue;
             }
@@ -867,6 +931,14 @@ mod tests {
             let entry = log.iter().find(|(path, _)| path == "/v1/ingest").unwrap();
             assert_eq!(entry.1["records"][0]["body"].as_str().unwrap().is_empty(), silence);
         }
+    }
+
+    #[test]
+    fn skipped_worker_http_paths_are_recognized_by_the_remote_transport() {
+        assert_eq!(skipped_ref(&format!("/v1/audio/conversations/{OTHER}/skipped")), Some(OTHER));
+        assert_eq!(skipped_ref("/v1/audio/skipped"), None);
+        assert_eq!(skipped_ref("/v1/audio/conversations/../skipped"), None);
+        assert_eq!(skipped_ref(&format!("/v1/audio/conversations/{OTHER}/skipped/extra")), None);
     }
 
     #[tokio::test]

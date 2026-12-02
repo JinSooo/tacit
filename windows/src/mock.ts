@@ -531,6 +531,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "audio_set_microphone": microphone = String(args.setting); return undefined;
     case "audio_open_microphone_settings":
     case "screen_text_open_language_settings": return undefined;
+    case "audio_recovery_day": return { scope: "", recordings: [] };
     case "audio_voice_sample": return { mime: "audio/wav", data: sampleWav(String(args.id)) };
     case "audio_voice_resolved": return undefined;
     case "remote_state": return structuredClone(snapshot.remote);

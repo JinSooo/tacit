@@ -125,7 +125,7 @@ pub struct Shared {
     pub store: Mutex<Option<Arc<AudioStore>>>,
     /// Hub retention (days, 0 = keep forever); -1 until known.
     pub retention_days: AtomicI64,
-    /// Set when the user switches recording on: lifts the crash guard.
+    /// Set on an off-to-on user toggle: retry failed startup without waiting for its schedule.
     pub manual_retry: AtomicBool,
 }
 
@@ -340,10 +340,17 @@ impl Recorder {
     pub fn tick(&mut self) {
         let now = (self.cfg.clock)();
         self.last_tick = now;
-        if self.shared.manual_retry.swap(false, Ordering::SeqCst) && self.guard.blocked {
-            self.guard.allow_manual_retry();
-            self.failure = None;
-            self.last_start_attempt = f64::NEG_INFINITY;
+        if self.shared.manual_retry.swap(false, Ordering::SeqCst) {
+            if self.guard.blocked {
+                self.guard.allow_manual_retry();
+            }
+            if !self.is_active() {
+                self.failure = None;
+                self.last_start_attempt = f64::NEG_INFINITY;
+                self.model_retry_at = f64::NEG_INFINITY;
+            }
+            self.mic_retry = Retry::default();
+            self.sys_retry = Retry::default();
         }
         if !self.want_recording() {
             if self.is_active() {
@@ -499,6 +506,8 @@ impl Recorder {
             return;
         }
         if !self.make_pipeline(Track::Sys) {
+            self.sys_failure = self.failure;
+            self.schedule_retry(Track::Sys, now);
             return;
         }
         let generation = self.new_generation();
@@ -1581,6 +1590,76 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), after_first, "no retry storm");
         r.tick_at(t0 + 70.0);
         assert!(attempts.load(Ordering::SeqCst) > after_first);
+    }
+
+    #[test]
+    fn re_enabling_recording_retries_a_failed_vad_without_waiting_for_automatic_backoff() {
+        let mut r = rig();
+        r.rec.cfg.vad = Arc::new(|| Err("vad_failed"));
+        let start = r.start();
+        assert_eq!(r.rec.snapshot().state, "failed");
+        r.rec.cfg.vad = Arc::new(|| Ok(Box::new(FakeVad::new()) as Box<dyn VoiceDetector>));
+        r.tick_at(start + 1.0);
+        assert!(r.host.started().is_empty());
+        r.shared.enabled.store(false, Ordering::SeqCst);
+        r.tick_at(start + 2.0);
+        r.shared.enabled.store(true, Ordering::SeqCst);
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(start + 3.0);
+        assert_eq!(r.host.started().len(), 2);
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(start + 4.0);
+        assert_eq!(r.host.started().len(), 2, "active tracks must not be started again");
+    }
+
+    #[test]
+    fn re_enabling_recording_retries_hosts_that_could_not_start() {
+        let mut r = rig();
+        r.host.fail_loopback.store(true, Ordering::SeqCst);
+        r.host.fail_mic.store(true, Ordering::SeqCst);
+        let start = r.start();
+        assert_eq!(r.rec.snapshot().state, "failed");
+        r.host.fail_loopback.store(false, Ordering::SeqCst);
+        r.host.fail_mic.store(false, Ordering::SeqCst);
+        r.tick_at(start + 1.0);
+        assert_eq!(r.rec.snapshot().state, "failed");
+        r.shared.enabled.store(false, Ordering::SeqCst);
+        r.tick_at(start + 2.0);
+        r.shared.enabled.store(true, Ordering::SeqCst);
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(start + 3.0);
+        assert_eq!(r.rec.snapshot().state, "recording");
+        assert_eq!(r.host.started().len(), 2);
+    }
+
+    #[test]
+    fn re_enabling_recording_retries_the_model_download_before_its_automatic_deadline() {
+        struct BrokenDownload(AtomicUsize);
+        impl Models for BrokenDownload {
+            fn ready(&self) -> bool { false }
+            fn start(&self, done: Box<dyn FnOnce(bool) + Send>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                done(false);
+            }
+            fn last_failure(&self) -> Option<String> { Some("synthetic_failure".into()) }
+        }
+        let mut r = rig();
+        let download = Arc::new(BrokenDownload(AtomicUsize::new(0)));
+        r.rec.cfg.models = download.clone();
+        let start = r.start();
+        assert_eq!(r.rec.snapshot().failure.as_deref(), Some("model_failed"));
+        assert_eq!(download.0.load(Ordering::SeqCst), 1);
+        r.tick_at(start + 1.0);
+        assert_eq!(download.0.load(Ordering::SeqCst), 1);
+        r.shared.enabled.store(false, Ordering::SeqCst);
+        r.tick_at(start + 2.0);
+        r.shared.enabled.store(true, Ordering::SeqCst);
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(start + 3.0);
+        assert_eq!(download.0.load(Ordering::SeqCst), 2);
+        r.tick_at(start + 4.0);
+        assert_eq!(download.0.load(Ordering::SeqCst), 2);
+        assert!(r.host.started().is_empty());
     }
 
     #[test]

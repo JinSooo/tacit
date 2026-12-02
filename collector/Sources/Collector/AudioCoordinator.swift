@@ -55,6 +55,8 @@ final class AudioCoordinator: @unchecked Sendable {
   private var inspectionStore: (route: HubBinding.Route, storage: AudioStore)?
   private var workerFailureAt = Date.distantPast
   private var retentionDays: Int?
+  private var recoveryPurge: Date?
+  private var recoveryDeletes: [String] = []
   private var meetingHistory = MeetingMicrophoneHistory()
   private var failure: String?
   private lazy var models = AudioModelDownload(config: config)
@@ -194,6 +196,7 @@ final class AudioCoordinator: @unchecked Sendable {
     inspectionStore = nil
     let previousRetention = retentionDays
     retentionDays = nil
+    recoveryPurge = nil; recoveryDeletes = []
     closedScan.invalidate()
     pendingScan.invalidate()
     inventory = []
@@ -578,6 +581,8 @@ final class AudioCoordinator: @unchecked Sendable {
             let deleting = reply["delete_conversations"] as? [String] else { return }
       do {
         self.retentionDays = days
+        self.recoveryPurge = AudioPolicy.date(reply["purge_before"] as? String)
+        self.recoveryDeletes = deleting
         if let voice = reply["voiceprint"] as? [String: Any] {
           let canonical = try JSONSerialization.data(withJSONObject: voice, options: .sortedKeys)
           let hash = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
@@ -617,10 +622,14 @@ final class AudioCoordinator: @unchecked Sendable {
       } catch { self.failure = "音频同步清理失败。" }
     }
   }
-  private func launchWorker(deviceID: String? = nil, on route: HubBinding.Route) {
-    guard (try? config.hubRoute()) == route, let store else { return }
-    if route.remote != nil && deviceID == nil { return }
-    do { try writeGate?.begin() } catch { return }
+  private func launchWorker(deviceID: String? = nil, on route: HubBinding.Route,
+                            recovery: RecordingRecoveryRequest? = nil, storage: AudioStore? = nil,
+                            completion: ((Result<Void, Error>) -> Void)? = nil) {
+    guard (try? config.hubRoute()) == route, let store = storage ?? store,
+          route.remote == nil || deviceID != nil else {
+      completion?(.failure(RecordingRecoveryError.unavailable)); return
+    }
+    do { try writeGate?.begin() } catch { completion?(.failure(error)); return }
     let dataDirectory = store.root.deletingLastPathComponent()
     let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
     var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; process.environment = env
@@ -640,24 +649,43 @@ final class AudioCoordinator: @unchecked Sendable {
       // 系统库也能往这个流输出，转写退出原因和积压量通过诊断日志及状态文件记录。
       process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.standardError  // worker 只写固定标签和计数，跟随主进程进 collector.log
     }
+    if let recovery { process.arguments? += ["--retry", recovery.locator] }
     process.terminationHandler = { [weak self, writeGate] p in
       defer { writeGate?.end() }
       let crashed = p.terminationReason == .uncaughtSignal
-      if p.terminationStatus != 0 {
+      if p.terminationStatus != 0, recovery == nil || crashed {
         DiagnosticLog.shared.record(.audioWorkerExit(status: p.terminationStatus, reason: crashed ? .signal : .exit))
       }
-      self?.queue.async { [weak self] in
-        guard let self else { return }
+      if let recovery { store.discardRecoveryRequest(recovery.locator) }
+      guard let self else { completion?(.failure(RecordingRecoveryError.unavailable)); return }
+      self.queue.async {
         self.worker = nil
         self.snapshotLock.withLock { if self.trackedWorker === p { self.trackedWorker = nil } }
         self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
         if crashed { self.workerCrashedAt = Date() }
+        switch p.terminationStatus {
+        case 0: completion?(.success(()))
+        case 10: completion?(.failure(RecordingRecoveryError.expired))
+        case 11: completion?(.failure(RecordingRecoveryError.noSpeech))
+        case 12: completion?(.failure(RecordingRecoveryError.pending))
+        case 13: completion?(.failure(AudioError.busy))
+        default: completion?(.failure(RecordingRecoveryError.unavailable))
+        }
+      }
+    }
+    if let recovery {
+      do { try store.saveRecoveryRequest(recovery) }
+      catch {
+        store.discardRecoveryRequest(recovery.locator)
+        writeGate?.end()
+        completion?(.failure(RecordingRecoveryError.expired))
+        return
       }
     }
     do {
       try process.run(); worker = process
       snapshotLock.withLock { trackedWorker = process }
-      lastWorker = Date(); voiceChanged = false
+      if recovery == nil { lastWorker = Date(); voiceChanged = false }
       if let proxy = proxyPipes {
         try? proxy.input.fileHandleForReading.close()
         try? proxy.output.fileHandleForWriting.close()
@@ -682,11 +710,130 @@ final class AudioCoordinator: @unchecked Sendable {
       if failure?.hasPrefix(Self.workerLaunchFailure) == true { failure = nil }
     } catch {
       writeGate?.end()
+      if let recovery { store.discardRecoveryRequest(recovery.locator) }
+      completion?(.failure(error))
       DiagnosticLog.shared.record(.audioWorkerLaunchFailed)
       failure = "\(Self.workerLaunchFailure)，请重新安装 Tacit。"
       workerFailureAt = Date()
     }
   }
+  struct RecoveryDay: Sendable {
+    let route: HubBinding.Route
+    let recordings: [RecoverableRecording]
+  }
+
+  func recoverableRecordings(from: Date, to: Date) async throws -> RecoveryDay {
+    let catalog = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(RecoveryDay, RecoveryPolicy), Error>) in
+      queue.async { [self] in
+        do {
+          let route = try config.hubRoute()
+          let directory = audioDirectory(for: route)
+          let storage = cleanupStore(on: route)
+          let days = (audioRoute == route ? retentionDays : nil) ?? Self.retention(in: savedAudioState(in: directory)) ?? 7
+          let cached = RecoveryPolicy(days: days, purge: audioRoute == route ? recoveryPurge : nil,
+                                      deleting: audioRoute == route ? recoveryDeletes : [], device: nil)
+          let started = performMaintenance(operation: {
+            let storage = try storage ?? AudioStore.openExisting(dataDirectory: directory, allowLegacyKey: false)
+            let recordings = try storage?.recoverableRecordings(from: from, to: to, retentionDays: 0,
+                                                               purgeBefore: nil, deleting: []) ?? []
+            return (storage, recordings)
+          }, completion: { result in
+            do {
+              let (storage, recordings) = try result.get()
+              guard try self.config.hubRoute() == route else { throw RecordingRecoveryError.expired }
+              if let storage, self.audioRoute != route { self.inspectionStore = (route, storage) }
+              continuation.resume(returning: (.init(route: route, recordings: recordings), cached))
+            } catch { continuation.resume(throwing: error) }
+          })
+          if !started { continuation.resume(throwing: AudioError.busy) }
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+    let (found, cached) = catalog
+    guard !found.recordings.isEmpty else { return found }
+    let policy = (try? await recoveryPolicy(on: found.route)) ?? cached
+    guard (try? config.hubRoute()) == found.route else { throw RecordingRecoveryError.expired }
+    return .init(route: found.route, recordings: found.recordings.filter {
+      !policy.deleting.contains($0.id) && policy.permits(end: $0.end)
+    })
+  }
+
+  func playRecovery(_ request: RecordingRecoveryRequest, on route: HubBinding.Route) async throws -> Data {
+    let policy = try await recoveryPolicy(on: route)
+    return try await withCheckedThrowingContinuation { continuation in
+      queue.async { [self] in
+        guard (try? config.hubRoute()) == route, let storage = cleanupStore(on: route),
+              request.clips.count == 1, let clip = request.clips.first else {
+          continuation.resume(throwing: RecordingRecoveryError.expired); return
+        }
+        let started = performMaintenance(operation: {
+          let lease = try storage.lockWorker()
+          defer { try? lease.close() }
+          let (meta, _, selected) = try storage.resolveRecovery(request)
+          try policy.check(meta)
+          guard let clip = selected[clip.id] else { throw RecordingRecoveryError.expired }
+          let input = try storage.readRecoveryClip(clip, in: meta)
+          return WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(input)))
+        }, completion: { result in
+          guard (try? self.config.hubRoute()) == route else {
+            continuation.resume(throwing: RecordingRecoveryError.expired); return
+          }
+          continuation.resume(with: result)
+        })
+        if !started { continuation.resume(throwing: AudioError.busy) }
+      }
+    }
+  }
+
+  func retryRecording(_ request: RecordingRecoveryRequest, on route: HubBinding.Route) async throws {
+    let policy = try await recoveryPolicy(on: route)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      queue.async { [self] in
+        guard (try? config.hubRoute()) == route, let storage = cleanupStore(on: route) else {
+          continuation.resume(throwing: RecordingRecoveryError.expired); return
+        }
+        guard worker == nil, !maintenance.isRunning else { continuation.resume(throwing: AudioError.busy); return }
+        guard !shuttingDown, !isShuttingDown, FileManager.default.isExecutableFile(atPath: workerURL.path) else {
+          continuation.resume(throwing: RecordingRecoveryError.unavailable); return
+        }
+        // The worker independently checks the selection, retention and pending deletion before inference and delivery.
+        guard !policy.deleting.contains(request.id) else { continuation.resume(throwing: RecordingRecoveryError.expired); return }
+        launchWorker(deviceID: policy.device, on: route, recovery: request, storage: storage) { continuation.resume(with: $0) }
+      }
+    }
+  }
+
+  private struct RecoveryPolicy {
+    let days: Int
+    let purge: Date?
+    let deleting: [String]
+    let device: String?
+    func permits(end text: String) -> Bool {
+      guard let end = AudioPolicy.date(text) else { return false }
+      return (purge.map { end >= $0 } ?? true) && (days == 0 || end >= Date().addingTimeInterval(-Double(days) * 86400))
+    }
+    func check(_ meta: AudioMetadata) throws {
+      guard !deleting.contains(meta.id), let end = meta.t_end, permits(end: end) else {
+        throw RecordingRecoveryError.expired
+      }
+    }
+  }
+
+  private func recoveryPolicy(on route: HubBinding.Route) async throws -> RecoveryPolicy {
+    guard (try? config.hubRoute()) == route else { throw RecordingRecoveryError.expired }
+    return try await withCheckedThrowingContinuation { continuation in
+      requestAudioSync(on: route) { data, device in
+        guard let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let days = Self.retention(in: reply), let deleting = reply["delete_conversations"] as? [String] else {
+          continuation.resume(throwing: RecordingRecoveryError.unavailable); return
+        }
+        let text = reply["purge_before"] as? String, purge = AudioPolicy.date(text)
+        guard text == nil || purge != nil else { continuation.resume(throwing: RecordingRecoveryError.unavailable); return }
+        continuation.resume(returning: .init(days: days, purge: purge, deleting: deleting, device: device))
+      }
+    }
+  }
+
   private func persistState() {
     guard let audioRoute else { return }
     var state: [String: Any] = ["last_worker": LocalTime.iso(lastWorker), "voice_changed": voiceChanged]

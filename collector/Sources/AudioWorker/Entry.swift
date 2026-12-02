@@ -9,7 +9,7 @@ import CollectorCore
       var flags: [String: String] = [:]
       guard args.count % 2 == 0 else { throw WorkerError.arguments }
       for i in stride(from: 0, to: args.count, by: 2) {
-        guard ["--data-dir", "--device", "--hub", "--models", "--transport", "--remote-delivery"].contains(args[i]), flags[args[i]] == nil else { throw WorkerError.arguments }
+        guard ["--data-dir", "--device", "--hub", "--models", "--transport", "--remote-delivery", "--retry"].contains(args[i]), flags[args[i]] == nil else { throw WorkerError.arguments }
         flags[args[i]] = args[i+1]
       }
       guard let path = flags["--data-dir"] ?? ProcessInfo.processInfo.environment["RA_DATA_DIR"],
@@ -30,6 +30,15 @@ import CollectorCore
       }
       let remoteDelivery = flags["--remote-delivery"] == "yes" && flags["--transport"] == "stdio"
       let worker = Worker(store: try AudioStore(dataDirectory: root), hub: transport, device: device, remoteDelivery: remoteDelivery) { try Models(directory: models) }
+      if let retry = flags["--retry"] {
+        do { try await worker.recover(retry) }
+        catch RecordingRecoveryError.expired { exit(10) }
+        catch RecordingRecoveryError.noSpeech { exit(11) }
+        catch WorkerError.pendingDelivery { exit(12) }
+        catch WorkerError.deliveryPaused { exit(12) }
+        catch AudioError.busy { exit(13) }
+        return
+      }
       let failures = try await worker.run()
       if failures > 0 { exit(1) }
     } catch WorkerError.deliveryPaused { return }

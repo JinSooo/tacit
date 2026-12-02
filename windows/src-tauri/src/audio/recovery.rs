@@ -1,0 +1,704 @@
+use super::logic::{
+    parse_time, should_delete, valid_id, AudioMetadata, AudioSegment, AudioStatus, Track,
+};
+use super::store::{AudioStore, StoreError};
+use crate::transcribe::{
+    launcher,
+    worker::{parse_sync, HttpHub, Hub, Sync},
+    VoiceSample,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const REQUEST_FILE: &str = "retry.json";
+const EXPIRED: &str = "recovery_expired";
+const UNAVAILABLE: &str = "recovery_unavailable";
+const BUSY: &str = "recovery_busy";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Clip {
+    pub segment: AudioSegment,
+    fingerprint: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Recording {
+    id: String,
+    start: String,
+    end: String,
+    reason: AudioStatus,
+    version: String,
+    clips: Vec<Clip>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Selection {
+    id: String,
+    start: String,
+    version: String,
+    clips: Vec<Clip>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Request {
+    pub selection: Selection,
+    pub nonce: String,
+}
+
+pub(crate) struct Resolved {
+    pub original: AudioMetadata,
+    pub context: AudioMetadata,
+    pub selected: HashMap<String, Clip>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RecoveryDay {
+    scope: String,
+    recordings: Vec<Recording>,
+}
+
+fn fingerprint(bytes: &[u8]) -> String {
+    crate::device::envelope::encode_base64url(&Sha256::digest(bytes))
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn retained_until(sync: &Sync, end: f64) -> bool {
+    sync.purge_before.is_none_or(|purge| end >= purge)
+        && (sync.retention_days == 0 || end >= now() - f64::from(sync.retention_days) * 86_400.0)
+}
+
+pub(crate) fn allowed_by_policy(sync: &Sync, meta: &AudioMetadata) -> bool {
+    !sync.delete_conversations.contains(&meta.id)
+        && meta
+            .t_end
+            .as_deref()
+            .and_then(parse_time)
+            .is_some_and(|end| retained_until(sync, end))
+}
+
+fn retained(store: &AudioStore, meta: &AudioMetadata) -> HashMap<String, String> {
+    meta.segments
+        .iter()
+        .filter_map(|segment| {
+            let (hash, _) = store.recovery_segment(meta, &segment.file).ok()?;
+            Some((segment.file.clone(), hash))
+        })
+        .collect()
+}
+
+pub(crate) fn read_exact(
+    store: &AudioStore,
+    meta: &AudioMetadata,
+    clip: &Clip,
+) -> Result<Vec<f32>, String> {
+    let (hash, samples) = store
+        .recovery_segment(meta, &clip.segment.file)
+        .map_err(|_| EXPIRED)?;
+    if hash != clip.fingerprint {
+        return Err(EXPIRED.into());
+    }
+    Ok(samples)
+}
+
+fn eligible<'a>(
+    meta: &'a AudioMetadata,
+    retained: &HashMap<String, String>,
+) -> Vec<&'a AudioSegment> {
+    let meeting = !meta.meeting_apps.is_empty();
+    let missing_system: Vec<_> = meta
+        .segments
+        .iter()
+        .filter(|clip| clip.track == Track::Sys && !retained.contains_key(&clip.file))
+        .collect();
+    meta.segments
+        .iter()
+        .filter(|clip| {
+            if !retained.contains_key(&clip.file) || (!meeting && clip.track == Track::Sys) {
+                return false;
+            }
+            // A missing overlapping system track would let its microphone echo pass as speech.
+            clip.track != Track::Mic
+                || !missing_system.iter().any(|sys| {
+                    parse_time(&clip.t_start) < parse_time(&sys.t_end)
+                        && parse_time(&sys.t_start) < parse_time(&clip.t_end)
+                })
+        })
+        .collect()
+}
+
+fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recording>, StoreError> {
+    let mut recordings = Vec::new();
+    for meta in store.conversations_in_range(from, to)?.conversations {
+        if !meta.can_recover_recording()
+            || should_delete(&meta, now(), days, None)
+            || !parse_time(&meta.t_start).is_some_and(|ts| ts >= from && ts < to)
+        {
+            continue;
+        }
+        let present = retained(store, &meta);
+        let mut clips: Vec<_> = eligible(&meta, &present)
+            .into_iter()
+            .map(|segment| Clip {
+                segment: segment.clone(),
+                fingerprint: present[&segment.file].clone(),
+            })
+            .collect();
+        clips.sort_by(|left, right| {
+            parse_time(&left.segment.t_start)
+                .partial_cmp(&parse_time(&right.segment.t_start))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.segment.file.cmp(&right.segment.file))
+        });
+        if !clips.is_empty() {
+            recordings.push(Recording {
+                id: meta.id.clone(),
+                start: meta.t_start.clone(),
+                end: meta.t_end.clone().unwrap_or_default(),
+                reason: meta.status,
+                version: fingerprint(&meta.encoded()?),
+                clips,
+            });
+        }
+    }
+    recordings.sort_by(|a, b| {
+        parse_time(&a.start)
+            .partial_cmp(&parse_time(&b.start))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(recordings)
+}
+
+fn locate(id: &str, start: &str) -> Result<AudioMetadata, String> {
+    let ts = parse_time(start).ok_or(EXPIRED)?;
+    if !valid_id(id) {
+        return Err(EXPIRED.into());
+    }
+    let mut meta = AudioMetadata::with_id(id.into(), ts);
+    meta.t_start = start.into();
+    Ok(meta)
+}
+
+impl Request {
+    pub(crate) fn locator(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.selection.start, self.selection.id, self.nonce
+        )
+    }
+
+    pub(crate) fn take(store: &AudioStore, locator: &str) -> Result<Self, String> {
+        let parts: Vec<_> = locator.split('/').collect();
+        let [start, id, _] = parts.as_slice() else {
+            return Err(EXPIRED.into());
+        };
+        let path = locate(id, start)?;
+        let bytes = store
+            .read_private(&path, REQUEST_FILE)
+            .map_err(|_| EXPIRED)?
+            .ok_or(EXPIRED)?;
+        let request: Request = serde_json::from_slice(&bytes).map_err(|_| EXPIRED)?;
+        if request.locator() != locator {
+            return Err(EXPIRED.into());
+        }
+        std::fs::remove_file(
+            store
+                .directory(&path)
+                .map_err(|_| EXPIRED)?
+                .join(REQUEST_FILE),
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        Ok(request)
+    }
+}
+
+pub(crate) fn resolve(store: &AudioStore, selection: &Selection) -> Result<Resolved, String> {
+    let path = locate(&selection.id, &selection.start)?;
+    let original = store
+        .read_metadata(&store.directory(&path).map_err(|_| EXPIRED)?)
+        .map_err(|_| EXPIRED)?;
+    if !original.can_recover_recording()
+        || fingerprint(&original.encoded().map_err(|_| EXPIRED)?) != selection.version
+        || selection.clips.is_empty()
+    {
+        return Err(EXPIRED.into());
+    }
+    let requested: HashSet<_> = selection
+        .clips
+        .iter()
+        .map(|clip| clip.segment.file.as_str())
+        .collect();
+    if requested.len() != selection.clips.len() {
+        return Err(EXPIRED.into());
+    }
+    let present = retained(store, &original);
+    let allowed = eligible(&original, &present);
+    if selection.clips.iter().any(|clip| {
+        !allowed.contains(&&clip.segment)
+            || present.get(&clip.segment.file) != Some(&clip.fingerprint)
+    }) {
+        return Err(EXPIRED.into());
+    }
+    let mut context = original.clone();
+    context
+        .segments
+        .retain(|clip| present.contains_key(&clip.file));
+    let selected = selection
+        .clips
+        .iter()
+        .map(|clip| (clip.segment.file.clone(), clip.clone()))
+        .collect();
+    Ok(Resolved {
+        original,
+        context,
+        selected,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn audio_recovery_day(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    from: String,
+    to: String,
+) -> Result<RecoveryDay, String> {
+    let (from, to) = (
+        parse_time(&from).ok_or(UNAVAILABLE)?,
+        parse_time(&to).ok_or(UNAVAILABLE)?,
+    );
+    if to <= from || to - from > 27.0 * 3600.0 {
+        return Err(UNAVAILABLE.into());
+    }
+    let (route_lock, route) = state
+        .remote
+        .audio_cleanup_route()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let directory = state.paths.data_dir.clone();
+    let mut recordings = tokio::task::spawn_blocking(move || {
+        let Some(store) = AudioStore::open_existing(&directory)? else {
+            return Ok(Vec::new());
+        };
+        scan(
+            &store,
+            from,
+            to,
+            super::sync::load_retention(&directory).unwrap_or(7),
+        )
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    drop(route_lock);
+    if let Some(device) = route.device.as_deref().filter(|_| !recordings.is_empty()) {
+        if let Ok(policy) = playback_policy(state.inner(), device).await {
+            recordings.retain(|recording| {
+                !policy.delete_conversations.contains(&recording.id)
+                    && parse_time(&recording.end).is_some_and(|end| retained_until(&policy, end))
+            });
+        }
+        let (_lock, current) = state
+            .remote
+            .audio_cleanup_route()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if current != route {
+            return Err(EXPIRED.into());
+        }
+    }
+    if route.device.is_none() {
+        recordings.clear();
+    }
+    Ok(RecoveryDay {
+        scope: route.scope,
+        recordings,
+    })
+}
+
+async fn playback_policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
+    let value = if state.remote.is_remote().await {
+        let session = state.remote.session().await.ok_or(UNAVAILABLE)?;
+        let response = session
+            .send("audio.sync", serde_json::json!({}), Duration::from_secs(20))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if response.status != 200 {
+            return Err(UNAVAILABLE.into());
+        }
+        response.body
+    } else {
+        let port = state.hub.ready_port().ok_or(UNAVAILABLE)?;
+        let token = crate::config::read_token(&state.paths.data_dir).ok_or(UNAVAILABLE)?;
+        let hub =
+            HttpHub::new(&format!("http://127.0.0.1:{port}"), token).map_err(|_| UNAVAILABLE)?;
+        hub.get(&format!("/v1/audio/sync?device={device}"))
+            .await
+            .map_err(|_| UNAVAILABLE)?
+    };
+    parse_sync(&value).map_err(|_| UNAVAILABLE.into())
+}
+
+#[tauri::command]
+pub(crate) async fn audio_recovery_play(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    scope: String,
+    selection: Selection,
+) -> Result<VoiceSample, String> {
+    if selection.clips.len() != 1 {
+        return Err(EXPIRED.into());
+    }
+    let (_route_lock, route) = state
+        .remote
+        .audio_cleanup_route()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if scope != route.scope {
+        return Err(EXPIRED.into());
+    }
+    let policy =
+        playback_policy(state.inner(), route.device.as_deref().ok_or(UNAVAILABLE)?).await?;
+    let directory = state.paths.data_dir.clone();
+    let transcribe = Arc::clone(&state.audio.transcribe);
+    tokio::task::spawn_blocking(move || {
+        let Some(store) = AudioStore::open_existing(&directory).map_err(|_| UNAVAILABLE)? else {
+            return Err(EXPIRED.into());
+        };
+        let _lease = transcribe
+            .try_acquire_cleanup(Some(&directory))
+            .ok_or(BUSY)?;
+        let resolved = resolve(&store, &selection)?;
+        if !allowed_by_policy(&policy, &resolved.original) {
+            return Err(EXPIRED.into());
+        }
+        let audio = read_exact(&store, &resolved.original, &selection.clips[0])?;
+        use base64::Engine;
+        Ok(VoiceSample {
+            mime: "audio/wav".into(),
+            data: base64::engine::general_purpose::STANDARD
+                .encode(crate::transcribe::logic::wav(&audio)),
+        })
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+}
+
+#[tauri::command]
+pub(crate) async fn audio_recovery_retry(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    scope: String,
+    selection: Selection,
+) -> Result<(), String> {
+    let transcribe = &state.audio.transcribe;
+    let _worker = transcribe.try_acquire_worker().ok_or(BUSY)?;
+    let (_route_lock, route) = state
+        .remote
+        .audio_cleanup_route()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if scope != route.scope {
+        return Err(EXPIRED.into());
+    }
+    let directory = &state.paths.data_dir;
+    if launcher::WorkerLock::is_locked(directory) {
+        return Err(BUSY.into());
+    }
+    let remote = if state.remote.is_remote().await {
+        Some(state.remote.session().await.ok_or(UNAVAILABLE)?)
+    } else {
+        None
+    };
+    let port = if remote.is_none() {
+        Some(state.hub.ready_port().ok_or(UNAVAILABLE)?)
+    } else {
+        None
+    };
+    let path = locate(&selection.id, &selection.start)?;
+    let request = Request {
+        selection,
+        nonce: super::logic::ulid(),
+    };
+    let locator = request.locator();
+    let directory_worker = directory.clone();
+    let request_file = tokio::task::spawn_blocking(move || {
+        let store = AudioStore::open_existing(&directory_worker)
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(EXPIRED)?;
+        store
+            .write_private(
+                &path,
+                REQUEST_FILE,
+                &serde_json::to_vec(&request).map_err(|_| UNAVAILABLE)?,
+            )
+            .map_err(|_| EXPIRED)?;
+        store
+            .directory(&path)
+            .map(|p| p.join(REQUEST_FILE))
+            .map_err(|_| EXPIRED.to_string())
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    let result = launcher::launch_recovery(
+        directory,
+        remote,
+        port,
+        &mut state.shutdown_tx.subscribe(),
+        &locator,
+    )
+    .await;
+    let _ = std::fs::remove_file(request_file);
+    transcribe.conversation_closed();
+    state.audio.wake_sync();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::{codec, logic::iso};
+    use crate::transcribe::worker::{Inference, InferenceError, Recognition, Worker, WorkerError};
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    struct FakeHub {
+        replies: Mutex<Vec<(String, Value)>>,
+        deleted: Mutex<Vec<String>>,
+    }
+    impl Hub for FakeHub {
+        async fn get(&self, _: &str) -> Result<Value, WorkerError> {
+            Ok(
+                json!({ "retention_days": 7, "voiceprint": null, "sample_requests": [],
+                "delete_conversations": *self.deleted.lock().unwrap() }),
+            )
+        }
+        async fn post(&self, path: &str, body: Value) -> Result<Value, WorkerError> {
+            self.replies.lock().unwrap().push((path.into(), body));
+            Ok(json!({ "accepted": 1, "duplicates": 0, "rejected": [] }))
+        }
+    }
+
+    #[derive(Default)]
+    struct Models {
+        calls: usize,
+        after: Option<Box<dyn FnOnce()>>,
+    }
+    impl Inference for Models {
+        fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
+            let mut result = vec![0.0; 512];
+            result[usize::from(samples[0] < 0.0)] = 1.0;
+            Ok(result)
+        }
+        fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+            self.calls += 1;
+            if let Some(after) = self.after.take() {
+                after();
+            }
+            let text = if samples[0] < 0.0 {
+                "合成的第一段"
+            } else {
+                "合成的第二段"
+            };
+            Ok(Recognition {
+                text: text.into(),
+                confidence: None,
+                language: None,
+            })
+        }
+    }
+
+    fn conversation(
+        store: &AudioStore,
+        start: f64,
+        meeting: bool,
+        exhausted: bool,
+    ) -> AudioMetadata {
+        let mut meta = AudioMetadata::new(start);
+        meta.meeting_apps = if meeting {
+            vec!["fictional-meeting.exe".into()]
+        } else {
+            vec![]
+        };
+        for (i, track, value) in [
+            (0, Track::Mic, -0.2),
+            (1, Track::Sys, 0.5),
+            (2, Track::Mic, 0.3),
+        ] {
+            let begin = start + f64::from(i) * 5.0;
+            let clip = AudioSegment::new(
+                format!("{}-{i:04}.enc", track.prefix()),
+                track,
+                begin,
+                begin + 4.0,
+                -20.0,
+            );
+            store
+                .write_segment(
+                    &meta,
+                    &clip.file,
+                    &codec::encode(&vec![value; 64_000]).unwrap(),
+                )
+                .unwrap();
+            meta.segments.push(clip);
+        }
+        meta.t_end = Some(iso(start + 14.0));
+        meta.transition(AudioStatus::Closed, start + 14.0, None)
+            .unwrap();
+        if exhausted {
+            for _ in 0..3 {
+                meta.transition(
+                    AudioStatus::Failed,
+                    start + 14.0,
+                    Some("synthetic failure".into()),
+                )
+                .unwrap();
+            }
+        } else {
+            meta.transition(AudioStatus::Skipped, start + 14.0, None)
+                .unwrap();
+        }
+        store.write_metadata(&meta).unwrap();
+        meta
+    }
+
+    fn worker(store: AudioStore) -> Worker<FakeHub, Models> {
+        Worker {
+            store,
+            hub: FakeHub {
+                replies: Mutex::default(),
+                deleted: Mutex::default(),
+            },
+            inference: Models::default(),
+            device: "win-fixture01".into(),
+            report: Box::new(|_| {}),
+            peak_memory: || 0,
+            uploaded: false,
+        }
+    }
+
+    fn select(recording: &Recording, clips: Vec<Clip>) -> Selection {
+        Selection {
+            id: recording.id.clone(),
+            start: recording.start.clone(),
+            version: recording.version.clone(),
+            clips,
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_bypasses_only_automatic_gating_and_saves_the_selected_clips_once() {
+        for failed in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+            let original = conversation(&store, now() - 60.0, false, failed);
+            let found = scan(&store, 0.0, now(), 7).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].reason,
+                if failed {
+                    AudioStatus::Failed
+                } else {
+                    AudioStatus::Skipped
+                }
+            );
+            assert_eq!(found[0].clips.len(), 2, "ordinary system audio is excluded");
+            let picked = select(&found[0], vec![found[0].clips[1].clone()]);
+            let forbidden = &original.segments[1];
+            let (fingerprint, _) = store.recovery_segment(&original, &forbidden.file).unwrap();
+            let system = Clip {
+                segment: forbidden.clone(),
+                fingerprint,
+            };
+            assert!(resolve(&store, &select(&found[0], vec![system])).is_err());
+            let mut worker = worker(store);
+            assert_eq!(worker.run().await.unwrap(), 0);
+            assert_eq!(worker.inference.calls, 0);
+            let playback = resolve(&worker.store, &picked).unwrap();
+            assert!(
+                !read_exact(&worker.store, &playback.original, &picked.clips[0])
+                    .unwrap()
+                    .is_empty()
+            );
+            let path = worker.store.directory(&original).unwrap();
+            std::fs::remove_file(path.join(&found[0].clips[0].segment.file)).unwrap();
+            assert!(resolve(
+                &worker.store,
+                &select(&found[0], vec![found[0].clips[0].clone()])
+            )
+            .is_err());
+            let req = Request {
+                selection: picked.clone(),
+                nonce: super::super::logic::ulid(),
+            };
+            worker
+                .store
+                .write_private(&original, REQUEST_FILE, &serde_json::to_vec(&req).unwrap())
+                .unwrap();
+            worker.recover(&req.locator()).await.unwrap();
+            assert!(!path.join(REQUEST_FILE).exists());
+            assert!(matches!(
+                worker.recover_selection(&picked).await,
+                Err(WorkerError::RecoveryExpired)
+            ));
+            let results = worker.hub.replies.lock().unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].0, "/v1/ingest");
+            let inserted = &results[0].1["records"][0];
+            assert_eq!(inserted["source_ref"], original.id);
+            assert!(inserted["body"].as_str().unwrap().contains("合成的第二段"));
+            assert!(!inserted["body"].as_str().unwrap().contains("合成的第一段"));
+            let meta = worker.store.read_metadata(&path).unwrap();
+            assert_eq!(meta.status, AudioStatus::Done);
+            assert_eq!(meta.segments, original.segments);
+            assert_eq!(meta.manually_recovered, Some(true));
+            assert_eq!(worker.inference.calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_rechecks_retention_and_file_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [1; 32]).unwrap();
+        let original = conversation(&store, now() - 8.0 * 86400.0, true, true);
+        assert!(scan(&store, 0.0, now(), 7).unwrap().is_empty());
+        let found = scan(&store, 0.0, now(), 0).unwrap();
+        assert_eq!(found[0].clips.len(), 3, "meeting audio stays eligible");
+        let picked = select(&found[0], vec![found[0].clips[1].clone()]);
+        let mut worker = worker(store);
+        let mut extended = original.clone();
+        let end = parse_time(original.t_end.as_deref().unwrap()).unwrap();
+        let appended = AudioSegment::new("mic-0009.enc".into(), Track::Mic, end, end + 4.0, -25.0);
+        worker
+            .store
+            .write_segment(
+                &extended,
+                &appended.file,
+                &codec::encode(&vec![0.1; 64_000]).unwrap(),
+            )
+            .unwrap();
+        extended.t_end = Some(iso(end + 4.0));
+        extended.segments.push(appended);
+        worker.store.update_metadata(&extended).unwrap();
+        assert!(
+            resolve(&worker.store, &picked).is_err(),
+            "a previous approval cannot cover appended audio"
+        );
+        worker.store.update_metadata(&original).unwrap();
+        assert!(matches!(
+            worker.recover_selection(&picked).await,
+            Err(WorkerError::RecoveryExpired)
+        ));
+        assert_eq!(worker.inference.calls, 0);
+        let directory = worker.store.directory(&original).unwrap();
+        std::fs::write(directory.join(&picked.clips[0].segment.file), [1, 2, 3]).unwrap();
+        assert!(resolve(&worker.store, &picked).is_err());
+        assert_eq!(
+            scan(&worker.store, 0.0, now(), 0).unwrap()[0].clips.len(),
+            2
+        );
+    }
+}

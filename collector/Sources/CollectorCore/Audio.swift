@@ -29,6 +29,8 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   public private(set) var saved_transcript_id: String?
   /// Written before unlinking segments so worker retries never read partly removed audio.
   public private(set) var removing_original_audio: Bool?
+  /// The successful retry may cover only part of the retained conversation.
+  public private(set) var manually_recovered: Bool?
 
   public init(id: String = ULID.make(), start: Date) {
     self.id = id; t_start = LocalTime.iso(start); t_end = nil; segments = []; meeting_apps = []
@@ -47,6 +49,16 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
     self.error = next == .failed ? error : nil; status = next; updated_at = LocalTime.iso(date)
   }
 
+  public var canRecoverRecording: Bool {
+    removing_original_audio != true && (status == .skipped || (status == .failed && attempts == 3))
+  }
+
+  /// An explicitly selected recovery completed. Automatic transitions retain their existing retry limit.
+  public mutating func finishRecovery(at date: Date) throws {
+    guard canRecoverRecording else { throw AudioError.invalidTransition }
+    status = .done; error = nil; updated_at = LocalTime.iso(date); manually_recovered = true
+  }
+
   public mutating func confirmSavedTranscript(_ recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool) {
     if hasSpeech, receipt.accepted == 1 { recordSavedTranscript(recordID) }
   }
@@ -57,7 +69,7 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   }
 
   public mutating func beginOriginalAudioRemoval() throws {
-    guard status == .done, saved_transcript_id != nil else { throw AudioError.invalidTransition }
+    guard status == .done, saved_transcript_id != nil, manually_recovered != true else { throw AudioError.invalidTransition }
     removing_original_audio = true
   }
   public func encoded() throws -> Data {

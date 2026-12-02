@@ -34,6 +34,7 @@ struct Arguments {
     data_dir: PathBuf,
     device: String,
     transport: Transport,
+    retry: Option<String>,
 }
 
 fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
@@ -41,12 +42,14 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
         return Err(WorkerError::Arguments);
     }
     let (mut data_dir, mut device, mut hub, mut transport_flag) = (None, None, None, None);
+    let mut retry = None;
     for pair in args.chunks(2) {
         let slot = match pair[0].as_str() {
             "--data-dir" => &mut data_dir,
             "--device" => &mut device,
             "--hub" => &mut hub,
             "--transport" => &mut transport_flag,
+            "--retry" => &mut retry,
             _ => return Err(WorkerError::Arguments),
         };
         if slot.replace(pair[1].clone()).is_some() {
@@ -66,6 +69,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
         data_dir: PathBuf::from(data_dir.ok_or(WorkerError::Arguments)?),
         device,
         transport,
+        retry,
     })
 }
 
@@ -78,6 +82,8 @@ pub fn worker_main(args: &[String]) -> Option<i32> {
     Some(match run_worker(&args[2..]) {
         Ok(0) => 0,
         Ok(_) => 1,
+        Err(WorkerError::RecoveryExpired) => 10,
+        Err(WorkerError::RecoveryNoSpeech) => 11,
         Err(_) => {
             // Fixed words only: a lower-level error can carry request content.
             eprintln!("transcription worker failed (arguments, sync or local resources unavailable)");
@@ -93,6 +99,7 @@ fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
         .enable_all()
         .build()
         .map_err(|_| WorkerError::Http(0))?;
+    let retry = arguments.retry.as_deref();
     match arguments.transport {
         Transport::Http(url) => {
             let token = read_token(&arguments.data_dir).ok_or(WorkerError::Arguments)?;
@@ -106,7 +113,7 @@ fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
                 peak_memory: worker::peak_memory_bytes,
                 uploaded: false,
             };
-            runtime.block_on(worker.run())
+            runtime.block_on(async { if let Some(locator) = retry { worker.recover(locator).await.map(|()| 0) } else { worker.run().await } })
         }
         Transport::Stdio => {
             let mut worker = Worker {
@@ -118,7 +125,7 @@ fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
                 peak_memory: worker::peak_memory_bytes,
                 uploaded: false,
             };
-            runtime.block_on(worker.run())
+            runtime.block_on(async { if let Some(locator) = retry { worker.recover(locator).await.map(|()| 0) } else { worker.run().await } })
         }
     }
 }

@@ -204,6 +204,7 @@ fn candidates(
     let mut candidates = OriginalAudioCandidates::default();
     for meta in store.conversations()?.conversations {
         if meta.status != AudioStatus::Done
+            || meta.manually_recovered == Some(true)
             || meta
                 .transcript_device
                 .as_ref()

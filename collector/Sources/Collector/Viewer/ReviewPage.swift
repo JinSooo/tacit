@@ -202,6 +202,10 @@ private struct ReviewDayContent: View {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
+        if let delegate = store.controls as? AppDelegate {
+          RecordingRecoveryLine(audio: delegate.audio, day: day, refresh: refresh) { reading.refresh += 1 }
+            .id(day)
+        }
       }
       SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
                      health: localSetup == nil ? reading.setup?.readiness.health : nil,
