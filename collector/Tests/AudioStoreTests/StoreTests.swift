@@ -4,6 +4,76 @@ import CryptoKit
 import CollectorCore
 @testable import AudioStore
 
+#if DEBUG
+@Test func recoveryListingReusesFingerprintsAcrossRefreshes() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let end = Date()
+  let samples = (0..<64_000).map { Float(sin(Double($0) * 0.08) * 0.15) }
+  let aac = try AudioCodec.encode(samples)
+  for index in 0..<8 {
+    let start = end.addingTimeInterval(Double(-60 * (index + 1)))
+    let stop = start.addingTimeInterval(4)
+    var meta = AudioMetadata(start: start)
+    let tracks: [(String, AudioTrack)] = [("mic-0001.enc", .mic), ("sys-0001.enc", .sys), ("mic-0002.enc", .mic)]
+    for (file, track) in tracks {
+      meta.segments.append(.init(file: file, track: track, start: start, end: stop, dbfs: -20))
+      try store.writeSegment(aac, file: file, meta: meta)
+    }
+    meta.t_end = LocalTime.iso(stop)
+    try meta.transition(to: .closed, at: stop)
+    try meta.transition(to: .skipped, at: stop)
+    try store.writeMetadata(meta)
+  }
+  func scan() throws -> [RecoverableRecording] {
+    try store.recoverableRecordings(from: end.addingTimeInterval(-600), to: end,
+                                    retentionDays: 7, purgeBefore: nil, deleting: [])
+  }
+  let cold = try scan()
+  let coldReads = store.recoverySegmentReads
+  let warm = try scan()
+  let warmReads = store.recoverySegmentReads - coldReads
+  print("Recovery listing fixture: \(coldReads) cold full reads, \(warmReads) warm full reads")
+  #expect(cold.count == 8)
+  #expect(warm.map { $0.clips.map(\.fingerprint) } == cold.map { $0.clips.map(\.fingerprint) })
+  #expect(coldReads == 24)
+  #expect(warmReads == 0)
+
+  let row = try #require(warm.first)
+  #expect(row.clips.count == 2)
+  #expect(row.clips.allSatisfy { $0.segment.track == .mic })
+  let clip = try #require(row.clips.first)
+  let request = row.request(for: [clip])
+  let original = try store.resolveRecovery(request).original
+  #expect(try store.readRecoveryClip(clip, in: original) == aac)
+
+  let directory = try store.directory(for: original)
+  let path = directory.appendingPathComponent(clip.id)
+  let attributes = try FileManager.default.attributesOfItem(atPath: path.path)
+  let modified = try #require(attributes[.modificationDate] as? Date)
+  let size = try #require(attributes[.size] as? NSNumber)
+  // Re-encrypt the same bytes at the same path and restore the old modification time.
+  try store.writeSegment(aac, file: clip.id, meta: original)
+  try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path.path)
+  #expect(try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? NSNumber == size)
+  #expect(throws: RecordingRecoveryError.expired) { try store.readRecoveryClip(clip, in: original) }
+  #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(request) }
+  let replacementScanStart = store.recoverySegmentReads
+  let updatedRow = try #require(try scan().first)
+  #expect(store.recoverySegmentReads - replacementScanStart == 1)
+  let updated = try #require(updatedRow.clips.first { $0.id == clip.id })
+  #expect(updated.fingerprint != clip.fingerprint)
+  let updatedRequest = updatedRow.request(for: [updated])
+  #expect(try store.resolveRecovery(updatedRequest).selected[clip.id]?.fingerprint == updated.fingerprint)
+
+  // The mic is still intact, but without its overlapping system segment it cannot be approved.
+  try FileManager.default.removeItem(at: directory.appendingPathComponent("sys-0001.enc"))
+  #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(updatedRequest) }
+  #expect(try scan().count == 7)
+}
+#endif
+
 @Test func metadataAndSpeakerCacheMigrateInPlaceAndAuthenticate() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }

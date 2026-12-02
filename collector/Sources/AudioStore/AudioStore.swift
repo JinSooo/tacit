@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 import Security
 import CollectorCore
 
@@ -8,6 +9,11 @@ public final class AudioStore {
   public let root: URL
   private let key: SymmetricKey
   private let fm = FileManager.default
+  #if DEBUG
+  private let recoveryReadLock = NSLock()
+  private var recoveryReadCount = 0
+  var recoverySegmentReads: Int { recoveryReadLock.withLock { recoveryReadCount } }
+  #endif
   public init(dataDirectory: URL, key: SymmetricKey? = nil) throws {
     root = dataDirectory.appendingPathComponent("audio", isDirectory: true)
     self.key = try key ?? Self.loadKey()
@@ -132,16 +138,51 @@ public final class AudioStore {
     return result
   }
   /// 采集端每 30 秒盘点一次全部对话。逐个解密上千份 meta.json 是空闲时的主要 CPU 开销（2026-11-18 实测），
-  /// 文件没换（inode、大小、修改时间都相同）就沿用上次解密校验过的结果；任何写入都是原子替换，会换 inode。
-  private struct FileStamp: Equatable { let inode: UInt64; let size: UInt64; let modified: Date }
+  /// 采集端的原子写入会换 inode。变更时间也能发现保留了修改时间的原地改写。
+  private struct FileStamp: Equatable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let modified: FileTime
+    let changed: FileTime
+  }
+  private struct FileTime: Equatable {
+    let seconds: Int
+    let nanoseconds: Int
+    init(_ time: timespec) { seconds = time.tv_sec; nanoseconds = time.tv_nsec }
+  }
   private var metaCache: [String: (stamp: FileStamp, meta: AudioMetadata)] = [:]
   private let cacheLock = NSLock()
+  private var recoveryListingCache: [URL: (stamp: FileStamp, fingerprint: String)] = [:]
+  private let recoveryListingLock = NSLock()
+
   private func stamp(_ url: URL) throws -> FileStamp {
-    let attributes = try fm.attributesOfItem(atPath: url.path)
-    if attributes[.type] as? FileAttributeType == .typeSymbolicLink { throw AudioError.invalidPath }
-    return FileStamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
-                     size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
-                     modified: attributes[.modificationDate] as? Date ?? .distantPast)
+    var info = stat()
+    guard url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0 else {
+      throw POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+    guard info.st_mode & S_IFMT == S_IFREG else { throw AudioError.invalidPath }
+    return .init(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                 modified: .init(info.st_mtimespec), changed: .init(info.st_ctimespec))
+  }
+
+  /// Retain only authenticated fingerprints from the last listing. Explicit playback and retry
+  /// read the original files directly, including any segments needed to check microphone echo.
+  func withRecoveryListing<T>(_ scan: ((URL) -> String?) throws -> T) rethrows -> T {
+    try recoveryListingLock.withLock {
+      var current: [URL: (stamp: FileStamp, fingerprint: String)] = [:]
+      defer { recoveryListingCache = current }
+      return try scan { url in
+        guard let before = try? stamp(url) else { return nil }
+        if let hit = recoveryListingCache[url], hit.stamp == before {
+          current[url] = hit
+          return hit.fingerprint
+        }
+        guard let verified = try? readRecoverySegment(at: url).fingerprint else { return nil }
+        if (try? stamp(url)) == before { current[url] = (before, verified) }
+        return verified
+      }
+    }
   }
   func recoveryMetadata(from: Date, to: Date) throws -> [AudioMetadata] {
     // The directory date is the clock at capture. Include neighboring dates after a time-zone change.
@@ -195,6 +236,9 @@ public final class AudioStore {
 
   func readRecoverySegment(at url: URL) throws -> (fingerprint: String, data: Data) {
     try rejectLink(url)
+    #if DEBUG
+    recoveryReadLock.withLock { recoveryReadCount += 1 }
+    #endif
     let encrypted = try Data(contentsOf: url)
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
     return (Data(SHA256.hash(data: encrypted)).base64EncodedString(), data)

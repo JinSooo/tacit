@@ -17,14 +17,20 @@ use crate::config::{atomic_write, is_redirected};
 use crate::outbox::{default_cipher, OutboxCipher};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
+use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 pub const KEY_FILE: &str = "audio-key.dpapi";
 const DOC_HEADER: &[u8] = b"RAAE1";
 const NONCE: usize = 12;
 const TAG: usize = 16;
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static RECOVERY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -122,6 +128,69 @@ type Stamp = (u64, Option<std::time::SystemTime>);
 #[derive(Default)]
 pub struct MetaCache {
     map: std::collections::HashMap<PathBuf, (Stamp, AudioMetadata)>,
+}
+
+/// Only used by the timeline scan. Playback and transcription reopen and validate every needed file.
+#[derive(Default)]
+pub(crate) struct RecoveryListingCache {
+    pub(super) key_fingerprint: String,
+    fingerprints: HashMap<PathBuf, (RecoveryStamp, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RecoveryStamp {
+    device: u64,
+    file: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+#[cfg(windows)]
+fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
+    };
+
+    let handle = HANDLE(file.as_raw_handle());
+    let mut identity = BY_HANDLE_FILE_INFORMATION::default();
+    let mut times = FILE_BASIC_INFO::default();
+    // Both queries use the live std::fs::File handle and write into initialized output structs.
+    unsafe {
+        GetFileInformationByHandle(handle, &mut identity).ok()?;
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&mut times as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        ).ok()?;
+    }
+    let combine = |high, low| (u64::from(high) << 32) | u64::from(low);
+    let id = combine(identity.nFileIndexHigh, identity.nFileIndexLow);
+    // Without a stable identity or change time, keep validating this volume on every scan.
+    (id != 0 && times.ChangeTime > 0).then_some(RecoveryStamp {
+        device: u64::from(identity.dwVolumeSerialNumber),
+        file: id,
+        length: combine(identity.nFileSizeHigh, identity.nFileSizeLow),
+        modified: (times.LastWriteTime, 0),
+        changed: (times.ChangeTime, 0),
+    })
+}
+
+#[cfg(unix)]
+fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let info = file.metadata().ok()?;
+    Some(RecoveryStamp {
+        device: info.dev(),
+        file: info.ino(),
+        length: info.len(),
+        modified: (info.mtime(), info.mtime_nsec()),
+        changed: (info.ctime(), info.ctime_nsec()),
+    })
 }
 
 pub struct AudioStore {
@@ -364,11 +433,45 @@ impl AudioStore {
     }
 
     pub(crate) fn recovery_segment(&self, meta: &AudioMetadata, file: &str) -> Result<(String, Vec<f32>), StoreError> {
-        use sha2::{Digest, Sha256};
         self.validate_file(file)?;
         let path = self.directory(meta)?.join(file);
         reject_link(&path)?;
-        let ciphertext = fs::read(path)?;
+        self.read_recovery_segment(&mut fs::File::open(path)?)
+    }
+
+    pub(super) fn listing_recovery_fingerprint(
+        &self,
+        path: PathBuf,
+        prior: &RecoveryListingCache,
+        current: &mut RecoveryListingCache,
+    ) -> Result<String, StoreError> {
+        let info = fs::symlink_metadata(&path)?;
+        if !info.is_file() || is_redirected(&info) {
+            return Err(AudioError::InvalidPath.into());
+        }
+        let mut file = fs::File::open(&path)?;
+        let before = recovery_stamp(&file);
+        if let (Some(before), Some((cached, fingerprint))) = (&before, prior.fingerprints.get(&path)) {
+            if before == cached {
+                current.fingerprints.insert(path, (*before, fingerprint.clone()));
+                return Ok(fingerprint.clone());
+            }
+        }
+        let (fingerprint, _) = self.read_recovery_segment(&mut file)?;
+        if let Some(before) = before {
+            if recovery_stamp(&file).as_ref() == Some(&before) {
+                current.fingerprints.insert(path, (before, fingerprint.clone()));
+            }
+        }
+        Ok(fingerprint)
+    }
+
+    fn read_recovery_segment(&self, file: &mut fs::File) -> Result<(String, Vec<f32>), StoreError> {
+        use sha2::{Digest, Sha256};
+        #[cfg(test)]
+        RECOVERY_READS.set(RECOVERY_READS.get() + 1);
+        let mut ciphertext = Vec::new();
+        file.read_to_end(&mut ciphertext)?;
         let token = crate::device::envelope::encode_base64url(&Sha256::digest(&ciphertext));
         let samples = codec::decode(&open(&self.key, &ciphertext, b"")?)?;
         Ok((token, samples))
