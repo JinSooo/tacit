@@ -26,10 +26,10 @@ function environment() {
 }
 async function run(dir: string, args: string[], input: string, extra: Record<string, string> = {}, preload?: string) {
   const start = performance.now();
-  const process = Bun.spawn([Bun.which("bun")!, ...(preload ? ["--preload", preload] : []), cli, ...args], {
+  const child = Bun.spawn([process.execPath, ...(preload ? ["--preload", preload] : []), cli, ...args], {
     env: { ...Bun.env, HOME: dir, RA_DATA_DIR: dir, RA_PORT: "1", LC_ALL: "en_US.UTF-8", ...extra }, stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
   });
-  const [stdout, stderr, code] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited]);
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect(stdout).not.toContain(token); expect(stderr).not.toContain(token);
   return { stdout, stderr, code, ms: performance.now() - start };
 }
@@ -157,7 +157,7 @@ test("旧的 hook session-start 命令不输出任何内容并立即退出 0", a
   const ctx = environment();
   try {
     for (const tool of ["codex", "claude-code", "antigravity"]) {
-      const child = Bun.spawn([Bun.which("bun")!, cli, "hook", "session-start", "--tool", tool], {
+      const child = Bun.spawn([process.execPath, cli, "hook", "session-start", "--tool", tool], {
         env: { ...Bun.env, HOME: ctx.dir, RA_DATA_DIR: ctx.dir, RA_PORT: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
       });
       const watchdog = setTimeout(() => child.kill(), 3000);
@@ -177,6 +177,7 @@ test("hub 不可达：MCP 返回 isError", async () => {
   } finally { ctx.cleanup(); }
 });
 
+// Windows cold starts for the Bun children and the hub's Git probe can exceed the default test budget.
 test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展及空内容和审计", async () => {
   const ctx = setup();
   let handler: ReturnType<typeof createHandler>;
@@ -251,7 +252,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(contexts.map(a => [a.tool, a.cwd, a.project, a.event])).toEqual([["claude-code", "/synthetic/src", "p", undefined], ["claude-code", "/synthetic-other", undefined, undefined]]);
     expect(contexts[0].session).toMatch(/^[0-9a-f-]{36}$/);
   } finally { await server.stop(true); ctx.cleanup(); }
-});
+}, process.platform === "win32" ? 20_000 : undefined);
 
 test.skipIf(bindDenied)("Agent 跟随远端绑定，私钥和端口与本机隔离，旧的离线摘要缓存被删掉", async () => {
   const ctx = environment();
