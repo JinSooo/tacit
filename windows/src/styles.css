@@ -314,9 +314,18 @@ textarea { width: 100%; resize: vertical; }
 .activity[data-draft="true"] .activity-title { font-weight: 400; }
 .activity-description { color: var(--reading); }
 .activity-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: var(--caption); }
-.source-icons { display: inline-flex; align-items: center; gap: 6px; }
+.source-icons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .source-icon { display: inline-flex; align-items: center; color: var(--muted); }
 .source-icon img { display: block; object-fit: contain; }
+.source-icon-plate {
+  display: grid; place-items: center; border-radius: 4px;
+  color: var(--plate, var(--muted)); background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.source-icon-plate[data-kind="browser"] { --plate: light-dark(#3b6e97, #9bc3e6); }
+.source-icon-plate[data-kind="editor"] { --plate: light-dark(#785298, #cdb0e6); }
+.source-icon-plate[data-kind="terminal"] { --plate: light-dark(#77613a, #d0bb87); }
+.source-icon-plate[data-kind="ai"] { --plate: light-dark(#8a5b43, #e0ad91); }
+.source-icon-plate[data-kind="chat"] { --plate: light-dark(#45775d, #90c8a5); }
 .activity-caret { margin: 4px 0 0 12px; color: var(--muted); transition: rotate var(--quick); }
 .activity-button:hover { background: var(--fill); }
 [data-expanded="true"] .activity-caret { rotate: 180deg; }

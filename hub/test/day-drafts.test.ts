@@ -162,6 +162,11 @@ test("HTTP 当天无存储行也返回草稿字段，历史日期和 MCP 不返�
   try {
     const today = localDateString(Date.now());
     expect(await (await get(`/v1/days/${today}`)).json()).toEqual({ date: today, detail: null, drafts: [] });
+    const current = fixture({ source: "codex.session", source_ref: "greenhouse#1", t_start: new Date(Date.now() - 2_000).toISOString(),
+      title: "Codex · Greenhouse · Check the labels", body: "[我] Please check that the greenhouse labels match the trays.", context: { app: "codex" } });
+    expect(ctx.db.ingest([current]).accepted).toBe(1);
+    const withDraft = await (await get(`/v1/days/${today}`)).json();
+    expect(withDraft.drafts[0].apps).toEqual([{ source: "codex.session", app: "codex", name: "Codex" }]);
     const store = new DistillStore(ctx.db);
     store.upsertDay({ date, detail: { summary: "标好了育苗区。", items: [] } });
     store.upsertDay({ date: today, detail: { summary: "完成了盘点。", items: [] } });

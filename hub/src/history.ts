@@ -3,6 +3,7 @@ import { InputError } from "./input-error.ts";
 import { conversationList } from "./conversations.ts";
 import { recordDeviceFilter } from "./record-sources.ts";
 import { unionSeconds } from "./durations.ts";
+import { recordedAppName } from "../../packages/record/recorded-app-name.ts";
 export { unionSeconds } from "./durations.ts";
 
 /**
@@ -49,6 +50,10 @@ function appOf(context: string | null): string | null {
   catch { return null; }
 }
 
+function appGroup({ app, name, source }: Item) {
+  return app && !/^unknown$/i.test(app) ? app : JSON.stringify([source, name?.toLowerCase() ?? null]);
+}
+
 export function historySegments(hub: HubDB, params: URLSearchParams, include = (_id: string) => true): { segments: Segment[]; conversations: ReturnType<typeof conversationList> } {
   const from = Date.parse(params.get("from") ?? ""), to = Date.parse(params.get("to") ?? "");
   if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) throw new InputError("需要有效的 from 和 to");
@@ -71,10 +76,12 @@ export function historySegments(hub: HubDB, params: URLSearchParams, include = (
   for (const r of rows) {
     const start = r.t_start_ms, parsedEnd = r.t_end ? Date.parse(r.t_end) : NaN;
     const app0 = appOf(r.context), sep = r.title.indexOf(" · ");
-    const item: Item = { id: r.id,source: r.source,app: app0,name: app0 && sep > 0 ? r.title.slice(0,sep).trim() || null : null,start,end: Number.isFinite(parsedEnd) ? Math.max(start,parsedEnd) : start,private: r.sensitivity === "private" };
+    const name = !app0 || /^unknown$/i.test(app0) ? recordedAppName(r.source, app0, r.title) ?? null
+      : sep > 0 ? r.title.slice(0,sep).trim() || null : null;
+    const item: Item = { id: r.id,source: r.source,app: app0,name,start,end: Number.isFinite(parsedEnd) ? Math.max(start,parsedEnd) : start,private: r.sensitivity === "private" };
     // 归属的线程已不存在时（例如被合并删掉）按未提炼处理，不让记录从列表里消失。
     const thread = r.thread_id ? threads.get(r.thread_id) ?? null : null;
-    const app = item.app ?? item.source;
+    const app = appGroup(item);
     const key = thread ? `thread:${thread.id}` : `app:${app}`;
     let g = open.get(key);
     if (!g || start - g.last > SEGMENT_GAP_MS) {
@@ -87,7 +94,7 @@ export function historySegments(hub: HubDB, params: URLSearchParams, include = (
   const segments = groups.map((g): Segment => {
     const apps = new Map<string, { app: string | null; source: string; items: Item[] }>();
     for (const it of g.items) {
-      const k = it.app ?? it.source;
+      const k = appGroup(it);
       const entry = apps.get(k) ?? { app: it.app,source: it.source,items: [] };
       entry.items.push(it); apps.set(k,entry);
     }

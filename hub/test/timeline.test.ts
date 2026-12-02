@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
 import type { ReviewItem } from "../src/distill/day-review.ts";
+import appIcons from "../../schema/fixtures/timeline-app-icons.json";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -26,6 +27,24 @@ function timelineFixture() {
   });
   return { ...ctx, store, send, async cleanup() { await server.stop(true); ctx.cleanup(); } };
 }
+
+test("day and project reads recover app names from records cited in an old review", async () => {
+  const ctx = timelineFixture();
+  try {
+    const cases = appIcons.cases.filter(row => ["helper-without-bundle", "unidentified-window", "browser-from-another-computer"].includes(row.id));
+    const records = cases.map(row => fixture({ source: row.source, kind: "span", t_start: at(10), t_end: at(11),
+      context: { app: row.app }, title: `${row.name ?? "unknown"} · Greenhouse layout` }));
+    expect(ctx.db.ingest(records).accepted).toBe(3);
+    ctx.store.upsertDay({ date: day, detail: { items: [{ ...segment("planting", records.map(row => row.id)),
+      evidence: records.map(row => ({ id: row.id, source: row.source, at: row.t_start, title: "Legacy excerpt" })),
+    }] } });
+    const expected = cases.map(row => ({ source: row.source, app: row.app, ...(row.name ? { name: row.name } : {}) }));
+    const projected = await (await ctx.send(`/v1/days/${day}`)).json();
+    expect(projected.detail.items[0].apps).toEqual(expected);
+    const project = await (await ctx.send("/v1/timeline?project_id=trail")).json();
+    expect(project.days[0].items[0].apps).toEqual(expected);
+  } finally { await ctx.cleanup(); }
+});
 
 test("时间线按项目和搜索词分页，按记录编号定位跨午夜段或全天原文", async () => {
   const ctx = timelineFixture();

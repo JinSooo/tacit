@@ -10,7 +10,7 @@ pub(crate) async fn app_icon(exe: String) -> Option<String> {
             || stem.contains("..")
             || !stem
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" -_.".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b" -_.()".contains(&b))
         {
             return None;
         }
@@ -144,6 +144,10 @@ mod windows {
             "firefox.exe" => r"Mozilla Firefox\firefox.exe",
             "brave.exe" => r"BraveSoftware\Brave-Browser\Application\brave.exe",
             "code.exe" => r"Microsoft VS Code\Code.exe",
+            "zen.exe" => r"Zen Browser\zen.exe",
+            "zed.exe" => r"Zed\zed.exe",
+            "t3 code.exe" => r"T3 Code\T3 Code.exe",
+            "t3 code (nightly).exe" => r"T3 Code (Nightly)\T3 Code (Nightly).exe",
             "claude.exe" => r"Claude\Claude.exe",
             "antigravity.exe" => r"Antigravity\Antigravity.exe",
             _ => return running_app(exe),
