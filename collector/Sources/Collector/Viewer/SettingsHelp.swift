@@ -82,6 +82,7 @@ private struct HelpBubble<Content: View>: NSViewRepresentable {
 
 private final class HelpBubbleAnchor: NSView {
   private final class Panel: NSPanel {
+    var dismissHelp: (() -> Void)?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
   }
@@ -147,6 +148,7 @@ private final class HelpBubbleAnchor: NSView {
     panel.hasShadow = true
     panel.isExcludedFromWindowsMenu = true
     panel.animationBehavior = .none
+    panel.dismissHelp = { [weak self] in self?.dismiss() }
     self.panel = panel
 
     let center = NotificationCenter.default
@@ -162,7 +164,11 @@ private final class HelpBubbleAnchor: NSView {
       [weak self, weak parent, weak panel] event in
       guard let self, let parent, let panel else { return event }
       if event.type == .keyDown {
-        if event.window === parent, event.keyCode == 53 { self.dismiss(); return nil }
+        if event.window === parent, event.keyCode == 53 {
+          // A parked pointer and keyboard focus may each be showing help.
+          for case let child as Panel in parent.childWindows ?? [] { child.dismissHelp?() }
+          return nil
+        }
       } else if event.window !== panel,
                 event.window !== parent || !self.convert(self.bounds, to: nil).contains(event.locationInWindow) {
         self.dismiss()

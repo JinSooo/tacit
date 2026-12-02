@@ -78,11 +78,37 @@ func bubbles() -> [UInt32] {
   }
 }
 
-func hasNote(_ element: AXUIElement, _ notes: Set<String>, depth: Int = 0) -> Bool {
-  guard depth < 20 else { return false }
-  if attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole, notes.contains(label(element)) { return true }
+func find(_ element: AXUIElement, depth: Int = 0, matching predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+  guard depth < 20 else { return nil }
+  if predicate(element) { return element }
   let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
-  return children.contains { hasNote($0, notes, depth: depth + 1) }
+  for child in children {
+    if let match = find(child, depth: depth + 1, matching: predicate) { return match }
+  }
+  return nil
+}
+
+func hasNote(_ topic: Topic) -> Bool {
+  find(app) { attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole && topic.notes.contains(label($0)) } != nil
+}
+
+func helpCenter(_ topic: Topic) throws -> CGPoint {
+  guard let button = find(app, matching: {
+    attribute($0, kAXRoleAttribute) as? String == kAXButtonRole && topic.help.matches(label($0))
+  }), let position = attribute(button, kAXPositionAttribute), let size = attribute(button, kAXSizeAttribute) else {
+    throw Failure("Could not locate the help button for \(topic.help.names)")
+  }
+  var point = CGPoint.zero
+  var dimensions = CGSize.zero
+  guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { throw Failure("Could not read help button bounds") }
+  return CGPoint(x: point.x + dimensions.width / 2, y: point.y + dimensions.height / 2)
+}
+
+func movePointer(to point: CGPoint) {
+  CGWarpMouseCursorPosition(point)
+  CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
+    .post(tap: .cghidEventTap)
 }
 
 func key(_ code: CGKeyCode, shift: Bool = false) throws {
@@ -142,7 +168,7 @@ func reach(_ target: Control) throws {
 func open(_ topic: Topic, backwards: Bool = false) throws {
   try key(48, shift: backwards)
   guard wait(for: { !bubbles().isEmpty }),
-        wait(for: { hasNote(app, topic.notes) }) else {
+        wait(for: { hasNote(topic) }) else {
     throw Failure("Help text did not appear after \(backwards ? "Shift+Tab" : "Tab")")
   }
   log(backwards ? "Shift+Tab → help" : "Tab → help")
@@ -168,19 +194,37 @@ func verifyTab(_ topic: Topic, index: Int) throws {
   screenshot("tab-\(index)-previous")
 }
 
+func dismissWithEscape(_ topic: Topic, screenshotName: String) throws {
+  try key(53)
+  let dismissed = wait(0.3, for: { bubbles().isEmpty })
+  log("After one Escape")
+  guard dismissed else { throw Failure("One Escape did not dismiss help") }
+  let reopened = wait(1.1, for: { !bubbles().isEmpty })
+  log("After up to 1.1 s")
+  screenshot(screenshotName)
+  guard !reopened else { throw Failure("Help reopened after one Escape") }
+  guard topic.help.matches(focus()) else { throw Failure("Escape moved focus off the help button") }
+}
+
 func verifyEscape(_ topic: Topic, index: Int) throws {
   try reach(topic.previous)
   try open(topic)
-  try key(53)
-  guard wait(0.3, for: { bubbles().isEmpty }) else { throw Failure("One Escape did not dismiss help") }
-  let reopened = wait(1.1, for: { !bubbles().isEmpty })
-  log("After one Escape and up to 1.1 s")
-  screenshot("escape-\(index)-after-one")
-  guard !reopened else { throw Failure("Help reopened after one Escape") }
-  guard topic.help.matches(focus()) else { throw Failure("Escape moved focus off the help button") }
+  try dismissWithEscape(topic, screenshotName: "escape-\(index)-after-one")
   try leave(topic.help, for: topic.next, backwards: false)
   try open(topic, backwards: true)
   screenshot("escape-\(index)-refocused")
+}
+
+func verifyEscapeWhileAnotherHelpIsHovered() throws {
+  let hovered = topics[0], keyboard = topics[1]
+  try reach(keyboard.previous)
+  guard let originalPointer = CGEvent(source: nil)?.location else { throw Failure("Could not read pointer location") }
+  defer { movePointer(to: originalPointer) }
+  movePointer(to: try helpCenter(hovered))
+  guard wait(for: { hasNote(hovered) }) else { throw Failure("Pointer hover did not open the first help") }
+  try open(keyboard)
+  screenshot("escape-hover-before")
+  try dismissWithEscape(keyboard, screenshotName: "escape-hover-after-one")
 }
 
 if let screenshots { try FileManager.default.createDirectory(at: screenshots, withIntermediateDirectories: true) }
@@ -196,6 +240,15 @@ for (index, topic) in topics.enumerated() {
   } catch {
     failures += 1
     print("FAIL \(args[3]) \(topic.help.names.joined(separator: " / ")): \(error)")
+  }
+}
+if args[3] == "escape", failures == 0 {
+  do {
+    try verifyEscapeWhileAnotherHelpIsHovered()
+    print("PASS escape with another help hovered")
+  } catch {
+    failures += 1
+    print("FAIL escape with another help hovered: \(error)")
   }
 }
 exit(failures == 0 ? 0 : 1)
