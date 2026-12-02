@@ -49,6 +49,11 @@ struct TimelineIconFixtures: Decodable {
   #expect(TimelineSourceIdentity(source: "windows.screen", app: "ZED.EXE").nativeBundles == ["dev.zed.Zed"])
   #expect(TimelineSourceIdentity(source: "windows.screen", app: "editor-lookalike.exe", name: "Zed").nativeBundles.isEmpty)
   #expect(TimelineSourceIdentity(source: "codex.session", app: "unknown").nativeBundles.isEmpty)
+  #expect(TimelineSourceIdentity(source: "codex.session", app: "unknown").symbol == "open-ai-logo")
+  #expect(TimelineSourceIdentity(source: "opencode.session", app: nil).symbol == "terminal-window")
+  #expect(TimelineSourceIdentity(source: "mac.screen", app: "unknown").symbol == "app-window")
+  #expect(TimelineSourceIdentity(source: "android.usage", app: nil).symbol == "device-mobile")
+  #expect(TimelineSourceIdentity(source: "android.notification", app: nil).symbol == "chat-circle-dots")
 }
 
 @MainActor @Test(ChineseUITrait()) func searchAndOriginalKeepLegacyWindowNamesWithoutPromotingUnknownIdentifiers() throws {

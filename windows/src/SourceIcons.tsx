@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import { AsteriskIcon, BrowserIcon, ChatCircleIcon, CodeIcon, DesktopIcon, DeviceMobileIcon, MicrophoneIcon, NoteIcon, OpenAiLogoIcon, SparkleIcon, TerminalWindowIcon } from "@phosphor-icons/react";
-import { AGENT_SESSION_NAMES } from "../../packages/record/agent-tools";
+import {
+  AppWindowIcon, AsteriskIcon, ChatCircleDotsIcon, ChatsCircleIcon, CircleDashedIcon, CodeIcon,
+  DeviceMobileIcon, DeviceMobileSpeakerIcon, GlobeIcon, MicrophoneIcon, NotePencilIcon, OpenAiLogoIcon,
+  PencilSimpleLineIcon, SparkleIcon, TerminalWindowIcon,
+} from "@phosphor-icons/react";
+import { AGENT_SESSIONS, AGENT_SESSION_NAMES } from "../../packages/record/agent-tools";
 import { recordedAppName } from "../../packages/record/recorded-app-name";
 import catalog from "../../packages/record/timeline-apps.json";
 import { api, native } from "./api";
@@ -31,10 +35,17 @@ export const isSkeleton = (source: string) => skeleton.has(source);
 const appTitleSources = new Set(["mac.screen", "windows.screen", "mac.app"]);
 
 const glyphs = {
-  browser: BrowserIcon, editor: CodeIcon, terminal: TerminalWindowIcon, ai: SparkleIcon, chat: ChatCircleIcon,
-  app: DesktopIcon, phoneAudio: DeviceMobileIcon, audio: MicrophoneIcon, note: NoteIcon, record: NoteIcon,
+  browser: GlobeIcon, editor: CodeIcon, terminal: TerminalWindowIcon, ai: SparkleIcon, chat: ChatsCircleIcon,
+  app: AppWindowIcon, phoneAudio: DeviceMobileSpeakerIcon, audio: MicrophoneIcon, note: PencilSimpleLineIcon,
+  phoneUsage: DeviceMobileIcon, notification: ChatCircleDotsIcon, correction: NotePencilIcon, record: CircleDashedIcon,
 };
 type Kind = keyof typeof glyphs;
+
+const toolSymbols = new Map([["asterisk", AsteriskIcon], ["open-ai-logo", OpenAiLogoIcon]]);
+const sessionGlyphs = new Map(AGENT_SESSIONS.map(({ source, symbol }) =>
+  [source, toolSymbols.get(symbol ?? "") ?? TerminalWindowIcon] as const));
+sessionGlyphs.set("claude.desktop", AsteriskIcon);
+sessionGlyphs.set("claude-desktop.session", AsteriskIcon);
 
 function sourceInfo(source: string, lang: Lang): { label: string; kind: Kind } {
   const zh = lang === "zh";
@@ -44,12 +55,16 @@ function sourceInfo(source: string, lang: Lang): { label: string; kind: Kind } {
     kind: "ai",
   };
   if (source.endsWith(".browser")) return { label: zh ? "浏览器" : "Browser", kind: "browser" };
+  if (source === "android.usage") return { label: zh ? "手机应用" : "Phone apps", kind: "phoneUsage" };
+  if (source === "android.notification") return { label: zh ? "手机聊天" : "Phone chats", kind: "notification" };
   if (isSkeleton(source)) return { label: zh ? "应用活动" : "App activity", kind: "app" };
   if (source === "android.audio") return { label: zh ? "手机录音" : "Phone recording", kind: "phoneAudio" };
   if (source.endsWith(".audio")) return { label: zh ? "录音" : "Recording", kind: "audio" };
   if (source.includes("wechat")) return { label: zh ? "微信" : "WeChat", kind: "chat" };
   if (source.endsWith(".shell")) return { label: zh ? "终端" : "Terminal", kind: "terminal" };
   if (source === "manual.note") return { label: zh ? "补写" : "Note", kind: "note" };
+  if (source === "manual.agent") return { label: zh ? "AI 补写" : "AI note", kind: "note" };
+  if (source === "manual.correction") return { label: zh ? "修正" : "Correction", kind: "correction" };
   return { label: zh ? "原始记录" : "Record", kind: "record" };
 }
 
@@ -112,9 +127,7 @@ export function searchSourceName(source: string, lang: Lang) {
   if (["mac", "windows"].includes(platform) && Object.hasOwn(names, kind)) {
     return (platform === "mac" ? "Mac" : "Windows") + " · " + names[kind];
   }
-  if (source === "android.audio" || source === "manual.note") return sourceInfo(source, lang).label;
-  if (source === "manual.correction") return zh ? "修正" : "Correction";
-  if (source === "manual.agent") return zh ? "AI 补写" : "AI note";
+  if (["android.audio", "android.usage", "android.notification", "manual.note", "manual.agent", "manual.correction"].includes(source)) return sourceInfo(source, lang).label;
   return source;
 }
 
@@ -164,7 +177,7 @@ export function SourceIcon({ app, lang, size = 14 }: { app: SourceApp; lang: Lan
       window.removeEventListener("focus", load);
     };
   }, [names]);
-  const Glyph = app.source === "codex.session" ? OpenAiLogoIcon : app.source.startsWith("claude") ? AsteriskIcon : glyphs[kind];
+  const Glyph = sessionGlyphs.get(app.source) ?? glyphs[kind];
   return <span className="source-icon" title={label} aria-label={label} role="img">
     {image?.names === names ? <img alt="" src={image.png} width={size} height={size} />
       : <span className="source-icon-plate" data-kind={kind} style={{ width: size, height: size }}><Glyph size={size * .78} aria-hidden /></span>}
