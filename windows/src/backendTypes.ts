@@ -391,3 +391,23 @@ export interface StatusSnapshot {
   audio: AudioRun;
   wechat: WeChatRun;
 }
+export interface DecisionHistoryOriginalPage {
+  id: string;
+  text: string;
+  next_offset: number | null;
+}
+
+export type DecisionHistoryEvidence =
+  | ({ kind: "record" } & DecisionHistoryOriginalPage)
+  | { kind: "quote" | "proposal" | "confirmation"; text: string };
+
+export interface DecisionHistorySide {
+  at: string;
+  evidence: DecisionHistoryEvidence[];
+}
+
+export interface DecisionHistory {
+  previous: DecisionHistorySide & { text: string };
+  current: DecisionHistorySide;
+  reason?: string;
+}

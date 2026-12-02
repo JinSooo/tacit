@@ -23,6 +23,7 @@ protocol ViewerDataSource: Sendable {
   func projectContext(_ id: String) async throws -> [HubThread]
   func projectEvidence(_ project: String) async throws -> [ProjectEvidence]
   func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse
   func thread(_ id: String, level: String) async throws -> EntityDetail
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation
@@ -40,6 +41,9 @@ protocol ViewerDataSource: Sendable {
 
 extension ViewerDataSource {
   func recordSources(from: String, to: String) async throws -> [String] { [] }
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
+    DecisionHistoryResponse(factIds: [], history: nil, record: nil)
+  }
 
   func projectEvidence(_ project: String) async throws -> [ProjectEvidence] { [] }
 
@@ -79,6 +83,9 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
   func projectEvidence(_ project: String) async throws -> [ProjectEvidence] { try await api.projectEvidence(project) }
   func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
     try await api.projectEvidenceRecord(id, project: project)
+  }
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
+    try await api.decisionHistory(request)
   }
   func thread(_ id: String, level: String) async throws -> EntityDetail { try await api.thread(id, level: level) }
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult {
@@ -203,6 +210,12 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   func projectEvidence(_ project: String) async throws -> [ProjectEvidence] {
     let payload = try await sync.projectEvidence(project)
     return try HubJSON.decoder().decode(ProjectEvidence.Result.self, from: payload.bodyData).records
+  }
+
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
+    let payload = try await sync.decisionHistory(thread: request.thread, fact: request.fact,
+                                                  record: request.record, offset: request.offset)
+    return try HubJSON.decoder().decode(DecisionHistoryResponse.self, from: payload.bodyData)
   }
 
   func thread(_ id: String, level: String) async throws -> EntityDetail {
@@ -1097,6 +1110,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
   func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
     try await route({ try await $0.projectEvidenceRecord(id, project: project) },
                     fallback: { try await $0.projectEvidenceRecord(id, project: project) })
+  }
+
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
+    try await route({ try await $0.decisionHistory(request) }, fallback: { try await $0.decisionHistory(request) })
   }
 
   func thread(_ id: String, level: String) async throws -> EntityDetail {

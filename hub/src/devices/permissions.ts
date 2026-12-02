@@ -14,7 +14,7 @@ const collectOps = new Set([
   "audio.skipped", "audio.samples", "audio.lines", "conversations", "conversations.put", "collector.status", "relay",
 ]);
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
-export const freshRecordReads = new Set(["records.quote", "records.agent-reads"]);
+export const freshRecordReads = new Set(["records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
 export const projectionReads = new Set(["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", ...freshRecordReads]);
 const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
 const statusOps = new Set(["status.get", "diagnostics.get"]);

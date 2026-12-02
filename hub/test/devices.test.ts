@@ -6,6 +6,7 @@ import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { conversationStep } from "../src/distill/run.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite } from "../src/devices/envelope.ts";
@@ -192,6 +193,172 @@ test("desktop project evidence stays live across summary catch-up, private corre
     expect((await hub.admin(`/v1/records/${removed.record.id}`, "DELETE")).status).toBe(200);
     expect((await hub.admin(removedPath)).status).toBe(404);
     expect(JSON.stringify(await (await hub.admin(path)).json())).not.toContain(removed.record.id);
+  } finally { await hub.dispose(); }
+});
+
+test("desktop decision history uses only the live direct predecessor over HTTP and paired reads", async () => {
+  const hub = await runningHub();
+  try {
+    const store = new DistillStore(hub.db);
+    const project = { id: "garden", name: "Community garden", keys: { repos: [], hosts: [], chats: [] } };
+    store.upsertProject(project);
+    store.upsertProject({ ...project, id: "other", name: "Other project" });
+    for (const id of ["sunday", "monday", "thursday", "independent"]) {
+      store.upsertThread({ id, title: "苗圃试点", project_id: project.id, domain: "work", status: "active", needs_regen: 0 });
+    }
+    function record(thread: string, body: string, time: string, sourceRef?: string) {
+      const row = fixture({ source: sourceRef ? "codex.session" : "manual.note",
+        ...(sourceRef ? { source_ref: sourceRef, kind: "span" } : {}), body, t_start: time, t_end: time });
+      expect(hub.db.ingest([row]).rejected).toEqual([]);
+      store.createFrame({ id: row.id, key: "decision-fixture", record_ids: [row.id], t_start_ms: Date.parse(time),
+        t_end_ms: Date.parse(time), chars: body.length, private: 0, status: "new" });
+      store.assign(row.id, thread, "user", 1);
+      return row;
+    }
+    function fact(thread: string, text: string, evidence: { id: string; t_start: string }[], reason?: string) {
+      const id = ulid(), at = evidence.at(-1)?.t_start ?? "2026-11-26T18:00:00Z";
+      store.writeFact({ id, thread_id: thread, project_id: project.id, text, kind: "decision", evidence: evidence.map(row => row.id),
+        reason, valid_at: at, created_at: at, origin: "llm" });
+      return id;
+    }
+    const sunday = record("sunday", "苗圃 v1 先选五家。", "2026-11-22T09:00:00Z");
+    const proposal = "建议苗圃 v1 先选十家。";
+    const confirmation = "可以，按你说的来。";
+    const priorPart = record("monday", `[AI] ${proposal}`, "2026-11-23T12:59:00Z", "garden#2026-11-23T12:59:00Z");
+    const monday = record("monday", `[我] ${confirmation}`, "2026-11-23T13:00:00Z", "garden#2026-11-23T12:59:00Z#2");
+    const thursday = record("thursday", "苗圃 v1 改为三家，因为本周人手有限。", "2026-11-26T14:00:00Z");
+    const otherVersion = record("independent", "苗圃 v2 保留十家。", "2026-11-26T12:00:00Z");
+    const earliest = fact("sunday", "五家", [sunday]);
+    const previous = fact("monday", "十家", [priorPart, monday]);
+    const current = fact("thursday", "三家", [thursday], "本周人手有限");
+    const independent = fact("independent", "十家", [otherVersion]);
+    store.invalidateFact(earliest, previous, "llm", monday.t_start);
+    const reconcile = projectDecisions(store, project.id);
+    const ref = (prefix: string, id: string) => Object.entries(reconcile.refs).find(([key, value]) => key.startsWith(prefix) && value === id)![0];
+    reconcile.apply([
+      { old_fact_id: ref("d", independent), new_fact_id: ref("d", current), scope: { object: "苗圃", version: "v1" },
+        old: { record_id: ref("q", otherVersion.id), quote: otherVersion.body }, newer: { record_id: ref("q", thursday.id), quote: thursday.body } },
+      { old_fact_id: ref("d", previous), new_fact_id: ref("d", current), scope: { object: "苗圃", version: "v1" },
+        old: { record_id: ref("q", monday.id), quote: confirmation }, newer: { record_id: ref("q", thursday.id), quote: thursday.body } },
+    ]);
+    expect(store.fact(previous)?.superseded_by).toBe(current);
+    expect(store.fact(independent)?.superseded_by).toBeNull();
+    const listPath = "/v1/threads/thursday/decision-history", itemPath = `${listPath}/${current}`;
+    const request = { thread_id: "thursday", fact_id: current };
+    const viewer = await hub.pair("view", "mac");
+    const admin = await hub.pair("admin", "windows");
+    const collector = await hub.pair("collect");
+    const { agent } = await localClients(hub);
+    const expected = { history: {
+      previous: { text: "十家", at: new Date(monday.t_start).toISOString(), evidence: [
+        { kind: "proposal", text: proposal }, { kind: "confirmation", text: confirmation },
+      ] },
+      current: { at: new Date(thursday.t_start).toISOString(), evidence: [{ kind: "quote", text: thursday.body }] },
+      reason: "本周人手有限",
+    } };
+    const http = await hub.admin(itemPath);
+    expect(http.headers.get("cache-control")).toBe("no-store");
+    expect(await http.json()).toEqual(expected);
+    expect(await (await hub.admin(listPath)).json()).toEqual({ fact_ids: [current] });
+    expect(await (await hub.admin("/v1/threads/independent/decision-history")).json()).toEqual({ fact_ids: [] });
+    expect(await (await hub.admin("/v1/threads/monday/decision-history")).json()).toEqual({ fact_ids: [] });
+    for (const client of [viewer, admin]) {
+      expect(await client.send("decision.history", request)).toEqual({ status: 200, body: { fact_ids: [current] } });
+      expect(await client.send("decision.history.get", request)).toEqual({ status: 200, body: expected });
+      expect((await client.send("decision.history.get", { ...request, thread_id: "independent" })).status).toBe(404);
+    }
+    for (const client of [collector, agent]) {
+      expect((await client.send("decision.history", request)).status).toBe(403);
+      expect((await client.send("decision.history.get", request)).status).toBe(403);
+    }
+    expect((await fetch(hub.origin + itemPath, { headers: { authorization: `Bearer ${hub.config.agentToken}` } })).status).toBe(403);
+    expect((await admin.send("decision.history.get", { ...request, include_private: true })).status).toBe(400);
+    const snapshot = (await viewer.send("projection.pull", { cursor: 0 })).body;
+    expect(JSON.stringify(snapshot)).not.toContain(confirmation);
+
+    store.upsertThread({ ...store.thread("thursday")!, detail: { progress: "已更新的摘要" }, brief: "摘要已更新" });
+    expect((await viewer.send("decision.history.get", request)).body).toEqual(expected);
+    store.moveThreadFacts("monday", "monday", "other");
+    expect((await viewer.send("decision.history.get", request)).status).toBe(404);
+    store.moveThreadFacts("monday", "monday", project.id);
+    expect((await viewer.send("decision.history.get", request)).status).toBe(200);
+
+    const expired = await hub.invite("view");
+    const expiredClient = await DeviceClient.fromInvite(expired, hub.lan);
+    hub.advance(10 * minute);
+    expect((await expiredClient.pair(expired, "mac")).status).toBe(403);
+    const replacement = await hub.pair("view", "mac");
+    expect((await hub.settings("/" + viewer.device, "DELETE")).status).toBe(200);
+    await expect(viewer.send("decision.history.get", request)).rejects.toThrow();
+    expect((await replacement.send("decision.history.get", request)).body).toEqual(expected);
+    expect((await hub.settings("/" + replacement.device + "/role", "PUT", { role: "collect" })).status).toBe(200);
+    expect((await replacement.send("decision.history.get", request)).status).toBe(403);
+
+    expect((await hub.admin(`/v1/records/${monday.id}`, "DELETE")).status).toBe(200);
+    expect((await hub.admin(itemPath)).status).toBe(404);
+    expect((await admin.send("decision.history.get", request)).status).toBe(404);
+    expect(await (await hub.admin(listPath)).json()).toEqual({ fact_ids: [] });
+    expect(store.decisionCitations(previous, current)).toBeNull();
+  } finally { await hub.dispose(); }
+});
+
+test("a legacy decision reads scoped originals only while both sides and every correction ancestor are public", async () => {
+  const hub = await runningHub();
+  try {
+    const store = new DistillStore(hub.db), project_id = "orchard";
+    store.upsertProject({ id: project_id, name: "Orchard", keys: { repos: [], hosts: [], chats: [] } });
+    for (const id of ["before", "current"]) {
+      store.upsertThread({ id, title: "Fruit order", project_id, domain: "work", status: "active", needs_regen: 0 });
+    }
+    const time = (day: number) => `2026-11-${day}T10:00:00Z`;
+    const prefix = "🍐".repeat(2000);
+    const old = fixture({ source: "manual.note", t_start: time(23), body: prefix + "Order ten crates." });
+    const now = fixture({ source: "manual.note", t_start: time(26), body: "Order three crates." });
+    const privateRoot = fixture({ source: "manual.note", t_start: time(20), sensitivity: "private" });
+    const publicChild = fixture({ source: "manual.correction", corrects: privateRoot.id, t_start: time(21) });
+    const publicRoot = fixture({ source: "manual.note", t_start: time(19) });
+    const privateMiddle = fixture({ source: "manual.correction", corrects: publicRoot.id, t_start: time(21), sensitivity: "private" });
+    const publicLeaf = fixture({ source: "manual.correction", corrects: privateMiddle.id, t_start: time(22) });
+    expect(hub.db.ingest([old, now, privateRoot, publicChild, publicRoot, privateMiddle, publicLeaf]).accepted).toBe(7);
+    function fact(thread_id: string, valid_at: string, evidence: string[], text: string) {
+      const id = ulid();
+      store.writeFact({ id, thread_id, project_id, kind: "decision", origin: "llm", valid_at, created_at: valid_at,
+        text, reason: "Model guessed a reason", evidence });
+      return id;
+    }
+    const latest = fact("current", now.t_start, [now.id], "Three crates");
+    for (const evidence of [[], [publicChild.id], [publicLeaf.id]]) {
+      const unsupported = fact("before", time(22), evidence.length ? evidence : [old.id], "Hidden previous decision");
+      if (!evidence.length) hub.db.db.prepare("UPDATE facts SET evidence='[]' WHERE id=?").run(unsupported);
+      store.invalidateFact(unsupported, latest, "llm", now.t_start);
+      const response = await hub.admin(`/v1/threads/current/decision-history/${latest}`);
+      expect(response.status).toBe(404);
+    }
+    const previous = fact("before", old.t_start, [old.id], "Ten crates");
+    store.invalidateFact(previous, latest, "llm", now.t_start);
+    const base = "/v1/threads/current/decision-history", path = `${base}/${latest}`;
+    const viewer = await hub.pair("view", "windows");
+    const request = { thread_id: "current", fact_id: latest };
+    expect(await (await hub.admin(base)).json()).toEqual({ fact_ids: [latest] });
+    const expected = { history: {
+      previous: { text: "Ten crates", at: old.t_start, evidence: [{ id: old.id, kind: "record", text: prefix, next_offset: 2000 }] },
+      current: { at: now.t_start, evidence: [{ id: now.id, kind: "record", text: now.body, next_offset: null }] },
+    } };
+    expect(await (await hub.admin(path)).json()).toEqual(expected);
+    expect((await viewer.send("decision.history.get", request)).body).toEqual(expected);
+    const original = { ...request, record_id: old.id, offset: 2000 };
+    expect(await (await hub.admin(`${path}?record_id=${old.id}&offset=2000`)).json()).toEqual({
+      record: { id: old.id, text: "Order ten crates.", next_offset: null },
+    });
+    expect((await viewer.send("decision.history.get", original)).body).toEqual({
+      record: { id: old.id, text: "Order ten crates.", next_offset: null },
+    });
+    expect((await viewer.send("decision.history.get", { ...original, record_id: publicRoot.id })).status).toBe(404);
+    const correction = fixture({ source: "manual.correction", corrects: old.id, t_start: time(27), sensitivity: "private" });
+    expect((await (await hub.admin("/v1/records", "POST", correction)).json()).accepted).toBe(1);
+    expect(await (await hub.admin(base)).json()).toEqual({ fact_ids: [] });
+    expect((await hub.admin(path)).status).toBe(404);
+    expect((await viewer.send("decision.history.get", original)).status).toBe(404);
   } finally { await hub.dispose(); }
 });
 

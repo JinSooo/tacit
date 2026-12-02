@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { HubDB, StoredRecord } from "../db.ts";
 import { parseTranscript } from "../conversations.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES } from "../record-sources.ts";
@@ -9,6 +10,13 @@ import { cleanUserText } from "../../../packages/record/session-text.ts";
 import type { DistillStore, Fact } from "./store.ts";
 
 export interface DecisionExcerpt { text: string; start: number; end: number; confirmed_proposal?: string }
+
+export interface DecisionCitation {
+  record_id: string;
+  offset: number;
+  length: number;
+  hash: string;
+}
 
 export function isDecision(fact: { kind: string }) {
   return fact.kind === "decision" || fact.kind === "rejected";
@@ -97,6 +105,27 @@ export function quoteBounds(turns: DecisionExcerpt[], quote: string) {
     start: Math.min(...matches.map(turn => turn.start)),
     end: Math.max(...matches.map(turn => turn.end)),
   } : null;
+}
+
+export function decisionCitation(store: DistillStore, recordId: string, quote: string): DecisionCitation | null {
+  const offset = store.hub.get(recordId)?.body.indexOf(quote) ?? -1;
+  return offset >= 0 ? { record_id: recordId, offset, length: quote.length, hash: citationHash(quote) } : null;
+}
+
+const citationHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+export function citedDecision(store: DistillStore, fact: Fact, cite: DecisionCitation | null | undefined) {
+  if (!cite || !fact.evidence.includes(cite.record_id)) return null;
+  const record = publicEvidenceRecord(store.hub, cite.record_id);
+  const quote = record?.body.slice(cite.offset, cite.offset + cite.length);
+  if (!quote?.trim() || quote.length !== cite.length || citationHash(quote) !== cite.hash) return null;
+  const entry = decisionEvidenceReader(store)(fact).find(r => r.id === cite.record_id);
+  const matches = entry?.turns.filter(turn => turn.text.includes(quote)) ?? [];
+  if (matches.length !== 1 || !quoteBounds(matches, quote)) return null;
+  const turn = matches[0]!;
+  const proposal = turn.text === quote ? turn.confirmed_proposal : undefined;
+  if (proposal && !fact.evidence.some(id => publicEvidenceRecord(store.hub, id)?.body.includes(proposal))) return null;
+  return { quote, proposal, turn: turn.text, at: new Date(turn.start).toISOString() };
 }
 
 export function decisionExcerpts(turns: DecisionExcerpt[]) {

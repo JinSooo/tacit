@@ -7,7 +7,7 @@ import { localDay, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
 import type { RecordSearchSnippet } from "../../packages/record/search-snippet";
 import type { RecordV1 } from "../../packages/record/index";
-import type { ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
+import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -149,6 +149,17 @@ export const api = {
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
   task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
   taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
+  decisionHistoryLinks: async (thread: string) => (
+    await hubRequest<{ fact_ids: string[] }>(entry("/v1/threads", thread) + "/decision-history")
+  ).fact_ids,
+  decisionHistory: async (thread: string, fact: string) => (
+    await hubRequest<{ history: DecisionHistory }>(entry(entry("/v1/threads", thread) + "/decision-history", fact))
+  ).history,
+  decisionHistoryOriginal: async (thread: string, fact: string, record: string, offset: number) => (
+    await hubRequest<{ record: DecisionHistoryOriginalPage }>(entry(entry("/v1/threads", thread) + "/decision-history", fact), {
+      query: { record_id: record, offset: String(offset) },
+    })
+  ).record,
   taskEvidence: (id: string) => hubRequest<TaskEvidence>(entry("/v1/threads", id), { query: { level: "evidence" } }),
   correctFact: (fact: Fact, text: string) => hubRequest<Fact>("/v1/facts", {
     method: "POST",

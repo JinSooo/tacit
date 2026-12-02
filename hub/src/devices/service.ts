@@ -691,8 +691,7 @@ export class DeviceService {
     const remember = (result: Result) => {
       const limited = limitReply(result);
       if (context && typeof input?.op === "string" && freshRecordReads.has(input.op)) {
-        // Keep the nonce and request hash, never the quote or audit page. A duplicate
-        // delivery must go through current permissions and the live lookup again.
+        // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
       }

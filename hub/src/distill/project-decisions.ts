@@ -1,4 +1,4 @@
-import { decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
+import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
 import { redactString } from "../redact.ts";
 import { excerpt } from "./prompts.ts";
 import type { DistillStore } from "./store.ts";
@@ -162,7 +162,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         if (!matching.length || !matching.every(mentionsScope)) return null;
         const bounds = quoteBounds(matching, cite.quote);
         if (!bounds) return null;
-        return { fact, bounds };
+        return { fact, bounds, cite: decisionCitation(store, record.id, cite.quote) };
       };
       const affected = new Set<string>();
       for (const link of replacements) {
@@ -173,6 +173,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         if (!old || !newer || old.fact.origin !== "llm" || !isDecision(newer.fact) || old.fact.id === newer.fact.id
           || newer.bounds.start <= old.bounds.end) continue;
         store.invalidateFact(old.fact.id, newer.fact.id, "llm", new Date(newer.bounds.end).toISOString());
+        store.setDecisionCitations(old.fact.id, newer.fact.id, { previous: old.cite, current: newer.cite });
         for (const row of store.supersessionDependents([old.fact.id])) if (row.thread_id && row.project_id === projectId) affected.add(row.thread_id);
       }
       for (const id of affected) {

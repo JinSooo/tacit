@@ -480,6 +480,66 @@ async function registerNavigationTests() {
     } finally { await unmount(); }
   });
 
+  test("the decided row waits for a live history match and withdraws expanded wording on recheck", async () => {
+    const load = api.taskDetail;
+    const detail = spyOn(api, "taskDetail").mockImplementation(async id => ({
+      ...await load(id),
+      facts: [
+        { id: "current", kind: "decision", text: "Pilot v1 will include three gardens.", evidence: ["now"], origin: "llm" },
+        { id: "independent", kind: "decision", text: "Pilot v2 will include ten gardens.", evidence: ["elsewhere"], origin: "llm" },
+      ],
+    }));
+    const checked = deferred<string[]>();
+    const available = spyOn(api, "decisionHistoryLinks").mockReturnValue(checked.promise);
+    const oldTime = "2026-11-23T09:00:00Z", newTime = "2026-11-26T09:00:00Z";
+    const history = spyOn(api, "decisionHistory").mockResolvedValue({
+      previous: { text: "Pilot v1 was going to include ten gardens.", at: oldTime, evidence: [
+        { kind: "proposal", text: "Let's start Pilot v1 with ten gardens." },
+        { kind: "confirmation", text: "Agreed." },
+      ] },
+      current: { at: newTime, evidence: [{ kind: "record", id: "now", text: "Make it three gardens.", next_offset: 19 }] },
+    });
+    const more = spyOn(api, "decisionHistoryOriginal").mockResolvedValue({
+      id: "now", text: "\nThat's what we can cover.", next_offset: null,
+    });
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      const project = currentPage(container);
+      await click(project.querySelector(".project-task-button"));
+      await click(byText(project, "button", "What AI remembers"));
+      const page = currentPage(container);
+      expect(page.querySelector(".decision-history")).toBeNull();
+      expect(history).not.toHaveBeenCalled();
+      await act(async () => checked.resolve(["current"]));
+
+      const row = byText(page, ".fact-row", "Pilot v1 will include three gardens.");
+      expect(page.querySelectorAll(".decision-history")).toHaveLength(1);
+      expect(row?.querySelector("blockquote")).toBeNull();
+      await click(byText(row!, "button", "Previous decision"));
+      expect(history.mock.calls.map(args => args[1])).toEqual(["current"]);
+      expect([...row!.querySelectorAll("time")].map(time => time.dateTime)).toEqual([oldTime, newTime]);
+      expect([...row!.querySelectorAll("blockquote")].map(quote => quote.textContent)).toEqual([
+        "Let's start Pilot v1 with ten gardens.", "Agreed.", "Make it three gardens.",
+      ]);
+      expect(row!.textContent).toContain("Supporting record");
+      expect(row!.textContent).not.toContain("Reason for the change");
+      await click(byText(row!, "button", "Load more"));
+      expect(more.mock.calls.map(args => args.slice(1))).toEqual([["current", "now", 19]]);
+      expect(row!.textContent).toContain("That's what we can cover.");
+
+      history.mockRejectedValue(new Error("withdrawn"));
+      available.mockResolvedValue([]);
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(row!.querySelector(".decision-history")).toBeNull();
+      expect(row!.textContent).not.toContain("Agreed.");
+    } finally {
+      checked.resolve([]);
+      await unmount();
+      detail.mockRestore(); available.mockRestore(); history.mockRestore(); more.mockRestore();
+    }
+  });
+
   test("the task header shows status without a project when the linked project is absent from the list", async () => {
     const load = api.taskDetail;
     const taskDetail = spyOn(api, "taskDetail").mockImplementation(async id => ({

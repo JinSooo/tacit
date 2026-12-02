@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
 import { defaultLimits } from "../../relay/src/core.ts";
+import { ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { localDateString } from "../src/local-date.ts";
@@ -624,6 +625,17 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     hub.db.ingest([record]);
     store.upsertProject({ id: "garden", name: "试验苗圃", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
     projectionThread(store, "relay-evidence", [record]);
+    const previousDay = new Date(Date.parse(record.t_start) - dayMs).toISOString();
+    const previous = fixture({ source: "manual.note", body: "Earlier plan: build two beds.", t_start: previousDay });
+    expect(hub.db.ingest([previous]).accepted).toBe(1);
+    projectionThread(store, "previous-beds", [previous]);
+    store.setState("digest:previous-beds", { frames: ["frame-previous-beds"], brief_frames: ["frame-previous-beds"] });
+    const oldFact = ulid(), currentFact = ulid();
+    for (const [id, thread_id, row] of [[oldFact, "previous-beds", previous], [currentFact, "relay-evidence", record]] as const) {
+      store.writeFact({ id, thread_id, project_id: "garden", kind: "decision", origin: "llm",
+        text: "Bed allocation", evidence: [row.id], valid_at: row.t_start, created_at: row.t_start });
+    }
+    store.invalidateFact(oldFact, currentFact, "llm", record.t_start);
     store.setState("digest:relay-evidence", { frames: [], brief_frames: [], records: 0 });
     const t_end = date + "T08:01:00.123Z";
     const active_intervals = [{ start: new Date(record.t_start).toISOString(), end: t_end }];
@@ -654,15 +666,22 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     expect((await reply(viewer, config, evidenceList)).body).toMatchObject({ records: [{ id: record.id }] });
     const evidenceRecord = await submit(config, viewer, "project.evidence.get", { ...project, record_id: record.id }, hub.time());
     expect((await reply(viewer, config, evidenceRecord)).body).toMatchObject({ records: [{ body: record.body }] });
+    const decision = { thread_id: "relay-evidence", fact_id: currentFact };
+    const decisionId = await submit(config, viewer, "decision.history.get", decision, hub.time());
+    expect((await reply(viewer, config, decisionId)).body).toMatchObject({
+      history: { previous: { evidence: [{ kind: "record", text: previous.body }] } },
+    });
     expect(hub.db.delete(record.id)).toBe(true);
     const withdrawal = await pushed("projection.invalidate");
     expect(withdrawal.value.items).toContainEqual({ kind: "record_gone", id: record.id });
     expect(JSON.stringify(withdrawal.value)).not.toContain(record.body);
     expect((await remote(config, config.down, "GET", delta.message.id)).status).toBe(404);
-    for (const id of [readId, evidenceList, evidenceRecord]) {
+    for (const id of [readId, evidenceList, evidenceRecord, decisionId]) {
       expect((await remote(config, config.down, "GET", id)).status).toBe(404);
     }
     expect(await list(config)).toEqual([withdrawal.message]);
+    const withdrawnDecision = await submit(config, viewer, "decision.history.get", decision, hub.time());
+    expect((await reply(viewer, config, withdrawnDecision)).status).toBe(404);
 
     const publicRows = Array.from({ length: 12 }, (_, index) => fixture({ source: "manual.note", t_start: date + "T10:00:00Z", title: `苗床编号 ${index}` }));
     hub.db.ingest(publicRows);

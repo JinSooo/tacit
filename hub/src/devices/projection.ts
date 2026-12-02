@@ -7,6 +7,7 @@ import { conversationDetail } from "../conversations.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
+import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
 import { localDateString, localDayStartAt } from "../local-date.ts";
 import { DistillStore, type Project, type Thread } from "../distill/store.ts";
 import { historySegments } from "../history.ts";
@@ -304,6 +305,22 @@ export class Projection {
     })();
   }
 
+  decisionHistory(body: Record<string, unknown>, detail: boolean) {
+    const thread = body.thread_id;
+    if (typeof thread !== "string" || !/^[\w-]{1,128}$/.test(thread)) throw new InputError("事项 ID 无效");
+    const fact = detail ? recordID(body.fact_id) : undefined;
+    const links = decisionHistory(this.store, thread, id => this.public(id), fact);
+    if (!detail) return { fact_ids: links.map(link => link.current.id) };
+    const link = links[0];
+    if (!link) throw new WireError(404, "此前的决定已不可读");
+    const original = body.record_id === undefined ? undefined : {
+      id: recordID(body.record_id), offset: integer(body.offset, 0, 200_000, "offset"),
+    };
+    const result = readDecisionHistory(this.store, link, original);
+    if (!result) throw new WireError(404, "记录不存在");
+    return result;
+  }
+
   private inputs(date: string) {
     if (!this.dayInputs.has(date)) this.dayInputs.set(date, (this.store.day(date) as StoredDay | null)?.detail ?? null);
     return this.dayInputs.get(date) ?? null;
@@ -463,6 +480,8 @@ export class Projection {
     const allowedItem = (date: string, item: ReviewItem) => this.dayItem(date, item);
     let result: object;
     switch (op) {
+      case "decision.history": return this.decisionHistory(body, false);
+      case "decision.history.get": return this.decisionHistory(body, true);
       case "project.evidence": return this.projectEvidence(body.project_id);
       case "project.evidence.get": {
         const id = recordID(body.record_id);

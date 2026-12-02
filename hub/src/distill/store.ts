@@ -14,7 +14,7 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordSpans, unionSeconds } from "../durations.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
-import { publicEvidenceRecord } from "./decision-evidence.ts";
+import { publicEvidenceRecord, type DecisionCitation } from "./decision-evidence.ts";
 
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
@@ -192,6 +192,26 @@ export class DistillStore {
     const row = this.sql.prepare("SELECT * FROM facts WHERE id=?").get(id) as Row | undefined;
     return row ? decode<Fact>(row) : null;
   }
+  directDecisionPredecessors(threadId: string, factId?: string) {
+    return this.sql.prepare(`SELECT old.id AS previous, current.id AS current
+      FROM facts current JOIN threads owner ON owner.id=current.thread_id AND owner.project_id=current.project_id
+      JOIN facts old ON old.project_id=current.project_id AND old.superseded_by=current.id
+      WHERE current.thread_id=? AND (? IS NULL OR current.id=?) AND current.kind='decision'
+        AND current.invalid_at IS NULL AND current.superseded_by IS NULL AND old.invalid_at IS NOT NULL
+      ORDER BY current.id, julianday(old.valid_at) DESC, old.id DESC`).all(threadId, factId ?? null, factId ?? null) as
+      { previous: string; current: string }[];
+  }
+  evidenceStillAssigned(threadId: string, recordId: string) {
+    return !this.sql.prepare(`SELECT 1 FROM frame_records r LEFT JOIN assignments a ON a.frame_id=r.frame_id
+      WHERE r.record_id=? AND a.thread_id IS NOT ?`).get(recordId, threadId);
+  }
+  decisionCitations(previous: string, current: string) {
+    return this.getState<{ previous: DecisionCitation | null; current: DecisionCitation | null }>(
+      `decision_cites:${previous}:${current}`);
+  }
+  setDecisionCitations(previous: string, current: string, cites: NonNullable<ReturnType<DistillStore["decisionCitations"]>>) {
+    this.setState(`decision_cites:${previous}:${current}`, cites);
+  }
   decisionCandidates(projectId: string, order: "created_at" | "valid_at", limit: number): Fact[] {
     return (this.sql.prepare(`SELECT * FROM facts WHERE project_id=? AND invalid_at IS NULL AND thread_id IS NOT NULL
       AND kind IN ('decision','rejected','open','next') ORDER BY julianday(${order}) DESC,id DESC LIMIT ?`)
@@ -227,10 +247,12 @@ export class DistillStore {
   }
   /** 重新分类和合并都可能让决定离开原项目。先撤下引用它的事项，再移动事实。 */
   moveThreadFacts(source: string, target: string, projectId: string | null) {
-    const moved = this.sql.prepare<[string, string | null], { id: string }>(
-      "SELECT id FROM facts WHERE thread_id=? AND project_id IS NOT ?").all(source, projectId);
-    this.withdrawDependentThreads(moved.map(f => f.id), source);
-    this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, projectId, source);
+    projectionWithdrawal(this.sql, () => {
+      const moved = this.sql.prepare<[string, string | null], { id: string }>(
+        "SELECT id FROM facts WHERE thread_id=? AND project_id IS NOT ?").all(source, projectId);
+      this.withdrawDependentThreads(moved.map(f => f.id), source);
+      this.sql.prepare("UPDATE facts SET thread_id=?,project_id=? WHERE thread_id=?").run(target, projectId, source);
+    });
   }
   writeFact(fact: Fact, supersedes?: string) {
     this.sql.transaction(() => {
@@ -696,6 +718,12 @@ export class DistillStore {
       if (f.thread_id) affected.add(f.thread_id);
       if (f.project_id) projects.add(f.project_id);
       this.sql.prepare("DELETE FROM facts WHERE id=?").run(f.id);
+    }
+    if (facts.length) {
+      const ids = JSON.stringify(facts.map(f => f.id));
+      this.sql.prepare(`DELETE FROM distill_state WHERE k GLOB 'decision_cites:*' AND EXISTS (
+        SELECT 1 FROM json_each(?) WHERE instr(k, 'decision_cites:' || value || ':')=1
+          OR substr(k, -length(':' || value))=':' || value)`).run(ids);
     }
     for (const tid of affected) this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(tid),tid);
     this.clearReviewEvidence([...removed], true);
