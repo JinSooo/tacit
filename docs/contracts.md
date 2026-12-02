@@ -303,7 +303,9 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`project_id`，有明确事项时附 `thread_id`。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。历史日期和 Agent 视图省略 `drafts`。
 
-`detail.items` 与 `drafts` 的可选 `active_intervals: [{ start, end }]` 直接在原有日时间线响应里顺带返回整理或切段阶段已算好的在场时段，不新增端点、额外读取、模型调用、设置项或历史回填。`start`、`end` 使用带时区且保留毫秒的 ISO 时间；值为正时长半开区间 `[start, end)` 按时间正序排列的并集，只合并相交或紧邻区间，零时长事件不产生区间但仍留在正文列表。Mac 与 Windows 简约档将各段区间裁剪到当前选中的本地自然日内绘制活动条：字段显式为 `[]` 时不画、不用 `active_seconds` 补画；旧 JSON 缺少该字段时沿用原规则，只在累计时长能证明覆盖整段时绘制，稀疏段留白。详细档、Android 与桌面小组件规则不变；Agent 查询接口不返回该字段。
+中枢用同一组在场区间生成 `active_intervals` 和 `active_seconds`。区间按 `[start, end)` 计，端点是保留毫秒、带时区的 ISO 8601 时间。数组按起点升序排列，相交或首尾相接的区间合并，空档保留。`active_seconds` 是并集总长四舍五入后的秒数。`[]` 表示没有正时长区间。
+
+Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长为零的活动只在列表中显示。旧日记缺少 `active_intervals` 时，仅在累计时长能确认整段连续的情况下画条。配对响应达到大小上限时优先保留正文，可省略在场区间。Agent 读取日记时省略此字段。
 
 增量整理按草稿的切段结果取材，每次最多送 50 段，保留 `continues`、项目名和段内依据编号等字段。校验省略时沿用全天规则。每个段成功处理后记下成员快照，代码不会再次送出成员和边界未变的段。内部 `days.detail.polished_segments` 保存处理过的段（含省略段）的稳定 ID、当前锚点、边界、成员和依赖记录；待重润色的段附 `pending`。内部 `overview_input` 保存概述输入摘要，`overview_checked_ms` 记录检查时刻。这些内部字段不由接口返回，跨天收尾用全天结果替换它们。
 
