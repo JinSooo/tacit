@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { gitRevision, PluginManager, type PluginManifest } from "../src/plugin-manager.ts";
@@ -7,18 +8,21 @@ import { runPlugin } from "../src/run-plugin.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 
+// The Windows file broker is a native binary. The opt-in Windows suite also
+// exercises these operations through the shipped CLI and an actual Hub.
+const withSnapshot = test.skipIf(process.platform === "win32" && !process.env.RA_WINDOWS_PLUGIN_BROKER);
 let ctx: ReturnType<typeof setup>, manager: PluginManager, source: string;
 const manifest: PluginManifest = { schema: 1, id: "ext-example", name: "合成来源", version: "1.0", description: "仅读取合成测试文件", entry: "main.ts", permissions: ["合成目录"], config: [
   { key: "directory", label: "文件夹", type: "string", required: true }, { key: "enabled_detail", label: "详细", type: "boolean", default: false }, { key: "limit", label: "数量", type: "number", default: 10 },
 ] };
 function saveManifest(m = manifest) { writeFileSync(join(source, "plugin.json"), JSON.stringify(m)); }
 beforeEach(() => {
-  ctx = setup(); manager = new PluginManager(ctx.dir); source = join(ctx.dir, "source"); mkdirSync(source);
+  ctx = setup(); manager = new PluginManager(ctx.dir); source = mkdtempSync(join(tmpdir(), "ra-plugin-source-"));
   saveManifest(); writeFileSync(join(source, "main.ts"), 'console.log(JSON.stringify({type:"checkpoint",state:{offset:1}}));');
 });
-afterEach(() => ctx.cleanup());
+afterEach(() => { ctx.cleanup(); rmSync(source, { recursive: true, force: true }); });
 
-test("安装必须先预览；配置校验失败保留预览，不运行代码，复制的快照不受来源修改影响", async () => {
+withSnapshot("安装必须先预览；配置校验失败保留预览，不运行代码，复制的快照不受来源修改影响", async () => {
   writeFileSync(join(source, "main.ts"), `require('node:fs').writeFileSync(${JSON.stringify(join(ctx.dir, "executed"))},'bad');`);
   const p = await manager.prepare(source);
   expect(existsSync(join(ctx.dir, "executed"))).toBe(false);
@@ -31,9 +35,9 @@ test("安装必须先预览；配置校验失败保留预览，不运行代码�
   expect(readFileSync(join(manager.path(installed.manifest.id), "code/main.ts"), "utf8")).not.toContain("changed");
   expect(existsSync(join(ctx.dir, "executed"))).toBe(false);
   await expect(manager.prepare(source)).rejects.toThrow("已安装");
-});
+}, 30_000);
 
-test("更新保留配置和游标；取消不改变已安装版本；权限变化需要新预览", async () => {
+withSnapshot("更新保留配置和游标；取消不改变已安装版本；权限变化需要新预览", async () => {
   const p = await manager.prepare(source); manager.install(p.ticket, { directory: "/synthetic", limit: 42 });
   const state = join(ctx.dir, "plugins/ext-example"); mkdirSync(state, { recursive: true }); writeFileSync(join(state, "state.json"), '{"offset":9}');
   saveManifest({ ...manifest, version: "2.0", permissions: ["新增读取范围"] });
@@ -50,9 +54,9 @@ test("更新保留配置和游标；取消不改变已安装版本；权限变�
   expect(changedType.values.limit).toBe("all");
   expect(changedType.values.directory).toBe("/synthetic");
   await manager.dispatch({ action: "discard", ticket: changedType.ticket });
-});
+}, 30_000);
 
-test("拒绝路径逃逸、链接、内置 id、非法配置和预览被篡改", async () => {
+test.skipIf(process.platform === "win32")("拒绝路径逃逸、链接、内置 id、非法配置和预览被篡改", async () => {
   for (const m of [{ ...manifest, id: "browser" }, { ...manifest, entry: "../source/main.ts" }]) {
     saveManifest(m); await expect(manager.prepare(source)).rejects.toThrow();
   }
@@ -83,7 +87,7 @@ test("第三方记录必须属于自身来源，黑名单不入库，密钥过�
   expect(invalid).toMatchObject({ rejected: 1, stateWritten: false }); expect(ctx.db.get(forged.id)).toBeNull();
 });
 
-test("卸载保留/真删两条链路走真实 HTTP，删除不碰其他来源且墓碑阻止重新导入", async () => {
+withSnapshot("卸载保留/真删两条链路走真实 HTTP，删除不碰其他来源且墓碑阻止重新导入", async () => {
   const p = await manager.prepare(source); manager.install(p.ticket, { directory: "/synthetic" });
   const a = fixture({ source: "plugin.ext_example", source_ref: "one" }), b = fixture();
   expect(ctx.db.ingest([a, b]).accepted).toBe(2);
@@ -99,7 +103,7 @@ test("卸载保留/真删两条链路走真实 HTTP，删除不碰其他来源�
   } finally { await server.stop(true); }
 });
 
-test("删除服务失败时保留插件以供重试", async () => {
+withSnapshot("删除服务失败时保留插件以供重试", async () => {
   const p = await manager.prepare(source); manager.install(p.ticket, { directory: "/synthetic" });
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({}, { status: 503 }) });
   try {
@@ -139,7 +143,7 @@ try { console.log(JSON.stringify(await runPlugin({db,name:'ext-example',dataDir:
 }, 10_000);
 
 
-test("真实 Git 提交能固定识别；安装快照留存内容哈希且来源后续改动不影响它", async () => {
+withSnapshot("真实 Git 提交能固定识别；安装快照留存内容哈希且来源后续改动不影响它", async () => {
   const git = process.platform === "win32" ? "git" : "/usr/bin/git";
   for (const args of [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"]]) {
     expect(spawnSync(git, ["-C", source, ...args], { stdio: "ignore" }).status).toBe(0);

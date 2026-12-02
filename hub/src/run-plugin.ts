@@ -1,5 +1,5 @@
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
-import { sandboxLaunch, type PluginSandbox } from "./plugin-sandbox.ts";
+import { sandboxLaunch, windowsSandboxLaunch, type PluginSandbox } from "./plugin-sandbox.ts";
 import { logFailure } from "./diagnostics.ts";
 import { mkdirSync, writeFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { replaceFile, removeFile, unlinkFile } from "./file-operations.ts";
@@ -104,9 +104,18 @@ export async function runPlugin(options: {
   const dir = join(options.dataDir, "plugins", options.name);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, "state.json");
-  const launch = options.sandbox ? sandboxLaunch({ sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command }) : options;
-  const child = spawn(launch.command[0]!, [...launch.command.slice(1), "--device", device, "--state", stateFile],
-    { stdio: ["ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd, detached: process.platform !== "win32", windowsHide: true });
+  const isolation = options.sandbox && { sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command };
+  const windowsSandbox = isolation && process.platform === "win32" ? windowsSandboxLaunch(isolation) : undefined;
+  const launch = windowsSandbox ?? (isolation ? sandboxLaunch(isolation) : options);
+  const args = launch.command.slice(1);
+  if (!windowsSandbox) args.push("--device", device, "--state", stateFile);
+  const child = spawn(launch.command[0]!, args,
+    { stdio: [windowsSandbox ? "pipe" : "ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd,
+      detached: process.platform !== "win32", windowsHide: true });
+  if (windowsSandbox) {
+    child.stdin!.on("error", () => {}); // Spawn/exit and the sandbox handshake report launch failures.
+    child.stdin!.end(windowsSandbox.input(device));
+  }
   let diagnostic = "";
   child.stderr!.setEncoding("utf8");
   child.stderr!.on("data", (chunk: string) => { diagnostic = (diagnostic + chunk).slice(0, 8192); });
@@ -239,7 +248,10 @@ export async function runPlugin(options: {
       (process.stdin as { unref?: () => void }).unref?.();
     }
   }
-  if (summary.exitCode !== 0) summary.failure = options.sandbox && /sandbox-exec:|sandbox_init/i.test(diagnostic) ? "sandbox" : /EACCES|EPERM|permission denied/i.test(diagnostic) ? "permission"
+  const sandboxFailed = windowsSandbox
+    ? diagnostic.includes("TACIT_PLUGIN_SANDBOX") || !/TACIT_PLUGIN_READY|^EACCES/m.test(diagnostic)
+    : options.sandbox && /sandbox-exec:|sandbox_init/i.test(diagnostic);
+  if (summary.exitCode !== 0) summary.failure = sandboxFailed ? "sandbox" : /EACCES|EPERM|permission denied/i.test(diagnostic) ? "permission"
     : /ENOENT|no such file/i.test(diagnostic) ? "missing_file"
     : /ETIMEDOUT|ECONNREFUSED|ENOTFOUND|fetch failed/i.test(diagnostic) ? "network"
     : interrupted ? "interrupted" : "process";

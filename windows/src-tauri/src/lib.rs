@@ -1,6 +1,7 @@
 mod app_icons;
 mod autostart;
 mod history_verification;
+mod extension_sources;
 mod hub_api;
 mod recording_pause;
 mod settings_cmds;
@@ -71,6 +72,7 @@ pub struct StatusSnapshot {
     pub screen: ScreenRun,
     pub audio: AudioSnapshot,
     pub wechat: WeChatRun,
+    pub(crate) extension_sources: extension_sources::ExtensionSources,
 }
 
 pub struct AppState {
@@ -160,6 +162,7 @@ impl AppState {
             screen,
             audio: self.audio.snapshot(),
             wechat: self.wechat.snapshot(),
+            extension_sources: extension_sources::snapshot(self).await,
         }
     }
 }
@@ -491,6 +494,9 @@ pub fn run() {
             settings_cmds::settings_local_space,
             settings_cmds::settings_export_keys,
             history_verification::settings_pick_history_backup,
+            extension_sources::extension_pick_path,
+            extension_sources::extension_manage,
+            extension_sources::extension_run,
             history_verification::settings_verify_history_backup,
             settings_cmds::settings_open_status,
             screen_text::screen_text_open_language_settings,

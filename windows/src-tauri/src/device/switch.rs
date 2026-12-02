@@ -248,6 +248,18 @@ impl RemoteCoordinator {
         result.map_err(|_| unavailable.into())
     }
 
+    pub(crate) async fn local_extension_delete_guard(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let lock = self.switch_lock.lock().await;
+        let saved = read_hub_binding(&self.paths.data_dir).map_err(|_| "background_unavailable")?;
+        if self.binding_error.read().await.is_some()
+            || saved != *self.binding.read().await
+            || !matches!(saved.phase, BindingPhase::Local)
+        {
+            return Err("background_unavailable".into());
+        }
+        Ok(lock)
+    }
+
     pub(crate) async fn audio_cleanup_route(&self) -> Result<(tokio::sync::MutexGuard<'_, ()>, AudioCleanupRoute), String> {
         let lock = self.switch_lock.lock().await;
         let unavailable = "local_space_unavailable";

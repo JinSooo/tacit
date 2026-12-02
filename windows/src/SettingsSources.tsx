@@ -5,6 +5,7 @@ import { api } from "./api";
 import { audioWords } from "./audioWords";
 import type { Source, StatusSnapshot } from "./backendTypes";
 import { stringsFor, type Lang } from "./i18n";
+import { SettingsExtensions, extensionStatus } from "./SettingsExtensions";
 import { AudioDetail } from "./SettingsAudio";
 import { Actions, dateTime, Row, Section, Switch } from "./SettingsControls";
 import { settingsWords } from "./words";
@@ -13,8 +14,9 @@ const sourceKeys = { "agent-sessions": "agentSessions", browser: "browser", scre
 export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: StatusSnapshot; update: (snapshot: StatusSnapshot) => void }) {
   const t = settingsWords(lang);
   const s = stringsFor(lang);
-  const [page, choose] = useState<Source | "add">();
+  const [page, choose] = useState<Source | "add" | { extension: string }>();
   const [screenRun, setScreenRun] = useState<{ time: string; result: string }>();
+  const extensions = snapshot?.extensionSources;
   const wechatAdded = snapshot?.settings.wechatAdded ?? false;
   const titles = { "agent-sessions": s.aiSessions, browser: s.browser, screen: s.screen, ocr: s.screenText, audio: s.audio, wechat: s.wechat };
   const a = audioWords(lang);
@@ -78,7 +80,7 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
       return <>
         <header className="settings-page-heading settings-source-list-heading">
           <h1>{t.sources}</h1>
-          {snapshot && !wechatAdded && <button type="button" className="text-button" disabled={busy} onClick={() => choose("add")}>
+          {snapshot && (!wechatAdded || extensions) && <button type="button" className="text-button" disabled={busy} onClick={() => choose("add")}>
             <Plus size={14} aria-hidden="true" /> {t.addSource}
           </button>}
         </header>
@@ -92,19 +94,41 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
             <CaretRight size={14} aria-hidden="true" />
           </button>}>{toggle(id, current.enabled)}</Row>;
         })}</Section>)}
+        {!!extensions?.items.length && <Section title={t.l("本地文件插件", "Local file plugins")}>
+          {extensions.items.map(item => {
+            const summary = extensionStatus(item, Boolean(snapshot?.paused), lang);
+            const time = dateTime(item.lastRunAt, lang);
+            return <Row key={item.id} title={<button type="button" className="settings-source-link"
+              aria-label={item.name} aria-description={summary} onClick={() => choose({ extension: item.id })}>
+              <span className="settings-source-label">{item.name}
+                <span className={item.enabled && item.error ? "row-sub attention" : "row-sub"}>{summary}</span>
+              </span>
+              {time && <span className="row-sub">{time}</span>}
+              <CaretRight size={14} aria-hidden="true" />
+            </button>}>
+              <Switch label={item.name} checked={item.enabled} disabled={busy || !extensions.available && !item.enabled}
+                change={() => void run(async () => {
+                  await api.manageExtension({ action: "enable", id: item.id, enabled: !item.enabled });
+                  update(await api.status());
+                })} />
+            </Row>;
+          })}
+        </Section>}
       </>;
     }
 
     const adding = page === "add";
+    const extension = typeof page === "object" ? extensions?.items.find(item => item.id === page.extension) : undefined;
+    const openExtension = (id: string) => choose({ extension: id });
     const heading = <div className="settings-source-heading">
       <button type="button" className="text-button neutral" disabled={adding && busy} onClick={() => choose(undefined)}>
         <CaretLeft size={12} aria-hidden="true" /> {t.l("全部数据源", "All sources")}
       </button>
-      <h2>{adding ? t.addSource : titles[page]}</h2>
+      <h2>{adding ? t.addSource : typeof page === "string" ? titles[page] : extension?.name}</h2>
     </div>;
     if (adding) return <>
       {heading}
-      <Section>
+      {!wechatAdded && <Section>
         <Row title={titles.wechat} detail={notes.wechat}>
           <button type="button" className="text-button" disabled={busy || !snapshot || wechatAdded}
             onClick={() => void run(async () => {
@@ -112,8 +136,13 @@ export function Sources({ lang, snapshot, update }: { lang: Lang; snapshot?: Sta
               choose(undefined);
             })}>{t.addAndEnableSource}</button>
         </Row>
-      </Section>
+      </Section>}
+      {extensions && <SettingsExtensions key="add" lang={lang} snapshot={snapshot} update={update}
+        close={() => choose(undefined)} open={openExtension} />}
     </>;
+
+    if (typeof page === "object") return <>{heading}{extension && <SettingsExtensions key={extension.id}
+      lang={lang} snapshot={snapshot} source={extension} update={update} close={() => choose(undefined)} open={openExtension} />}</>;
 
     const source = page;
     const selected = status(source);

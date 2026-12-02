@@ -46,7 +46,7 @@ pub(crate) async fn settings_pick_history_backup(
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "unavailable")?.0 as usize;
-        tauri::async_runtime::spawn_blocking(move || pick_file(owner))
+        tauri::async_runtime::spawn_blocking(move || pick_local_path(owner, false))
             .await
             .map_err(|_| "unavailable")?
     }
@@ -55,7 +55,7 @@ pub(crate) async fn settings_pick_history_backup(
 }
 
 #[cfg(windows)]
-fn pick_file(owner: usize) -> Result<Option<String>, &'static str> {
+pub(crate) fn pick_local_path(owner: usize, directory: bool) -> Result<Option<String>, &'static str> {
     use windows::Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
         System::Com::{
@@ -64,7 +64,7 @@ fn pick_file(owner: usize) -> Result<Option<String>, &'static str> {
         },
         UI::Shell::{
             FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
-            FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+            FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
         },
     };
     struct Apartment;
@@ -84,7 +84,7 @@ fn pick_file(owner: usize) -> Result<Option<String>, &'static str> {
         dialog
             .SetOptions(
                 FOS_FORCEFILESYSTEM
-                    | FOS_FILEMUSTEXIST
+                    | if directory { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST }
                     | FOS_PATHMUSTEXIST
                     | FOS_DONTADDTORECENT
                     | FOS_NOCHANGEDIR,

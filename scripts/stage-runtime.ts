@@ -18,6 +18,7 @@ export const BUN_WINDOWS = {
   sha256: "3c081c73865e7a3453a9d514cc2ba3d699880621bcf67bb17241ff5194cb1d4b",
 } as const;
 export const WINDOWS_PREBUILD = "win32-x64.node";
+const WINDOWS_ONLY_PACKAGES = new Set(["quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"]);
 
 export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -31,6 +32,7 @@ export function stageRuntime(source: string, destination: string, options: { pre
     cpSync(join(source, part), join(destination, part), { recursive: true, dereference: true,
       filter: p => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p) });
   }
+  const prebuild = options.prebuild ?? `${process.platform}-${process.arch}.node`;
   const copied = new Set<string>();
   const copyDependency = (name: string, from: string, into: string) => {
     let root = from, found: string | null = null;
@@ -45,7 +47,7 @@ export function stageRuntime(source: string, destination: string, options: { pre
     copied.add(target);
     let keepPrebuild: string | null = null;
     if (name === SQLITE_PKG) {
-      keepPrebuild = options.prebuild ?? `${process.platform}-${process.arch}.node`;
+      keepPrebuild = prebuild;
       const prebuildPath = join(found, "prebuilds", keepPrebuild);
       if (!existsSync(prebuildPath) || !statSync(prebuildPath).isFile()) {
         throw new Error(`缺少当前平台的 SQLite 原生模块：${SQLITE_PKG}/prebuilds/${keepPrebuild}`);
@@ -67,7 +69,9 @@ export function stageRuntime(source: string, destination: string, options: { pre
     for (const dep of Object.keys(manifest.dependencies ?? {})) copyDependency(dep, found, target);
   };
   const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-  for (const name of Object.keys(manifest.dependencies)) copyDependency(name, source, destination);
+  for (const name of Object.keys(manifest.dependencies)) {
+    if (prebuild.startsWith("win32-") || !WINDOWS_ONLY_PACKAGES.has(name)) copyDependency(name, source, destination);
+  }
 }
 /** 取 Bun 的 Windows 压缩包：先看 `zip` 或缓存里有没有符合校验值的，没有才下载；任何来源都必须校验通过。 */
 export async function fetchBunWindows(cacheDir: string, zip?: string): Promise<Uint8Array> {

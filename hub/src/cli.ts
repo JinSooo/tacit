@@ -2,7 +2,7 @@ import { InputError } from "./input-error.ts";
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { closeSync, constants, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -295,7 +295,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     if (Boolean(hub) === Boolean(transport)) throw new Error(cliText("插件运行参数无效", "Invalid plugin arguments"));
     const dataDir = dataDirOf(), manager = new PluginManager(dataDir), plugin = manager.installed(name);
-    const code = join(manager.path(name), "code");
+    if (process.platform === "win32" && plugin.enabled !== true) {
+      console.log(JSON.stringify({ failure: "disabled" }));
+      process.exitCode = 1;
+      return;
+    }
+    const code = join(realpathSync(dataDir), "extensions", name, "code");
     const summary = await runPlugin({ name, dataDir, hub, transport, device, allowedSource: pluginSource(name),
       sandbox: { code, manifest: plugin.manifest, values: plugin.values },
       command: [process.execPath, "--no-install", "--no-env-file", join(code, plugin.manifest.entry), ...argv.slice(idx)], cwd: code,
