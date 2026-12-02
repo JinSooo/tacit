@@ -1456,14 +1456,15 @@ test("设备日记和项目时间线下推精确区间，响应放不下时仍�
     const intervals = [{ start: at(600, 123), end: at(603, 456) }, { start: at(605, 0), end: at(610, 0) }];
     const current = fixture({ source: "codex.session", source_ref: "lighthouse#1", kind: "span",
       t_start: new Date(now - minute).toISOString(), t_end: new Date(now - 234).toISOString(),
-      title: "核对灯塔图纸", body: "[我] 已核对东侧灯塔图纸。" });
+      title: "Codex · 灯塔 · 核对图纸", body: "[我] 已核对东侧灯塔图纸。", context: { app: "codex" } });
     const publicSource = (minutes: number) => fixture({ source: "manual.note", t_start: at(minutes, 123) });
-    const precise = publicSource(600), legacy = publicSource(630), hidden = { ...publicSource(660), sensitivity: "private" as const };
+    const precise = { ...publicSource(600), source: "mac.screen", title: "Lighthouse Planner · 东侧灯塔", context: { app: "org.example.planner" } };
+    const legacy = publicSource(630), hidden = { ...publicSource(660), sensitivity: "private" as const };
     expect(hub.db.ingest([current, precise, legacy, hidden]).accepted).toBe(4);
     const store = new DistillStore(hub.db);
     const project_id = "lighthouse";
     store.upsertProject({ id: project_id, name: "合成灯塔", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
-    const item = (r: typeof precise): ReviewItem => ({
+    const item = (r: ReturnType<typeof fixture>): ReviewItem => ({
       id: r.id, title: "灯塔巡检", description: "核对了灯塔入口。", t_start: r.t_start,
       t_end: new Date(Date.parse(r.t_start) + 10 * minute - 123).toISOString(),
       active_seconds: 499, sources: [r.source], apps: [], project_id, record_ids: [r.id],
@@ -1490,8 +1491,10 @@ test("设备日记和项目时间线下推精确区间，响应放不下时仍�
     const live = todayChange.data as DayPayload;
     expect(previous.detail?.items.map(row => row.id)).toEqual([precise.id, legacy.id]);
     expect(previous.detail?.items[0]?.active_intervals).toEqual(intervals);
+    expect(previous.detail?.items[0]?.apps).toEqual([{ source: "mac.screen", app: "org.example.planner", name: "Lighthouse Planner" }]);
     expect(previous.detail?.items[1]).not.toHaveProperty("active_intervals");
     expect(live.drafts).toMatchObject([{ id: current.id, active_intervals: [{ start: current.t_start, end: current.t_end }] }]);
+    expect(live.drafts?.[0]?.apps).toEqual([{ source: "codex.session", app: "codex", name: "Codex" }]);
     expect(JSON.stringify(synced.body)).not.toContain(nestedMarker);
 
     const byProject = await viewer.send<{ days: { date: string; items: ReviewItem[] }[]; next_cursor: string | null }>(

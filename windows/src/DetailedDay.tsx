@@ -7,7 +7,7 @@ import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane
 import { localDay, shiftDay } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
-import { SourceIcon, sourceLabel } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { RecordInspector } from "./RecordInspector";
 import { unionRanges } from "./timeRanges";
@@ -28,9 +28,9 @@ interface Block {
 type Selection = { kind: "segment"; id: string } | { kind: "record"; id: string; search?: RecordSearchFocus };
 
 function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
-  const raw = record.title.trim();
+  const raw = recordDisplayTitle(record, lang);
   const [head, ...parts] = raw.split(" · ").map(part => part.trim());
-  if (!parts.length) return raw || sourceLabel(record, lang);
+  if (!parts.length) return raw || sourceLabel(recordSourceApp(record), lang);
   const separator = lang === "zh" ? "，" : ", ";
   const colon = lang === "zh" ? "：" : ": ";
   if (["mac.screen", "windows.screen", "mac.app"].includes(record.source)) {
@@ -42,10 +42,6 @@ function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
   }
   if (record.source.endsWith(".audio")) return sourceLabel(record, lang);
   return head + colon + parts.join(separator);
-}
-
-function appLabel(app: Block["app"], lang: Lang) {
-  return app.name || sourceLabel(app, lang);
 }
 
 function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang): Block[] {
@@ -60,8 +56,8 @@ function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang)
     }).sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start));
     const first = members[0];
     if (!first) return;
-    const icon = group?.apps[0] ?? { source: first.source, app: first.context?.app };
-    const title = group?.thread?.title || conversation || appLabel(icon, lang);
+    const icon = group?.apps[0] ?? recordSourceApp(first);
+    const title = group?.thread?.title || conversation || sourceLabel(icon, lang);
     const windows = members.filter(record => !record.source.endsWith(".audio"))
       .map(record => record.context?.window || recordTitle(record, lang, true));
     const subtitle = [...new Set(windows.filter(window => window && ![title, "无标题", "（无标题）"].includes(window)))]
@@ -299,7 +295,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
                       const duration = unionDuration(block.records.filter(record => record.source === app.source &&
                         (record.context?.app ?? null) === (app.app ?? null)), [block.start, endOf(block)]);
                       return <span key={app.source + ":" + (app.app ?? "")}>
-                        <SourceIcon size={12} app={app} lang={lang} />{appLabel(app, lang)}
+                        <SourceIcon size={12} app={app} lang={lang} />{sourceLabel(app, lang)}
                         {duration >= 60_000 && <span className="mono-numbers">{durationText(duration, lang)}</span>}
                       </span>;
                     })}

@@ -12,7 +12,7 @@ import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
 import { RecordLiveActions } from "./RecordLiveActions";
 import type { RecordSearchFocus } from "./backendTypes";
 import { searchHitRange } from "../../packages/record/search-snippet";
-import { SourceIcon, sourceLabel } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel } from "./SourceIcons";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -70,7 +70,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const currentHit = matched === current?.id ? range : undefined;
   const originalHit = matched === record?.id ? range : undefined;
   const showOriginal = originalVisible ?? Boolean(originalHit);
-  const icon = { source: record?.source ?? "", app: record?.context?.app };
+  const icon = recordSourceApp(record);
   const detail = conversation.data;
   const start = detail?.start ?? record?.t_start;
   const end = detail?.end ?? (record?.kind === "event" ? undefined : record?.t_end);
@@ -87,7 +87,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   return <Container className="history-inspector">
     {back && <button className="text-button inspector-back" onClick={back.select}><CaretLeftIcon size={12} aria-hidden />{back.title}</button>}
     <div className="inspector-heading">
-      {record && <h2>{detail?.title || record.title || sourceLabel(icon, lang)}</h2>}
+      {record && <h2>{detail?.title || recordDisplayTitle(record, lang) || sourceLabel(icon, lang)}</h2>}
       {close && <div className="inspector-controls">
         {record && toggleReading && <button className="icon-button" title={reading ? t.returnToDetails : t.readRecord}
           aria-label={reading ? t.returnToDetails : t.readRecord} onClick={toggleReading}>
