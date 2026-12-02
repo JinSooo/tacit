@@ -308,6 +308,7 @@ struct MenuBarPanel: View {
 
 /// 最近的一段（见 RecentRuns）：开始时刻、时间轴节点、标题，下面一行最新的内容。微信按聊天合成一行，标题是聊天名。
 struct RecentRow: View {
+  @Environment(\.viewerAccent) private var accent
   /// 带正文的一行大约的高度，读取前占位用。
   static let height: CGFloat = 46
   let run: [HistoryRecord]
@@ -362,7 +363,7 @@ struct RecentRow: View {
       }
       if index == 0 {
         let ring = CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)
-        context.stroke(Path(ellipseIn: ring), with: .color(Palette.accent), lineWidth: 1.5)
+        context.stroke(Path(ellipseIn: ring), with: .color(accent), lineWidth: 1.5)
         let core = CGRect(x: x - 1, y: y - 1, width: 2, height: 2)
         context.fill(Path(ellipseIn: core), with: .color(Palette.dynamic(0xB8B0A5, 0xF2EFEA)))
       } else {
@@ -399,6 +400,7 @@ struct RecentRow: View {
 
 /// 近 1 小时的活动带：有记录的时段涂深，右端是现在。
 struct HourBar: View {
+  @Environment(\.viewerAccent) private var accent
   let records: [HistoryRecord]
   let range: ClosedRange<Date>
 
@@ -419,7 +421,7 @@ struct HourBar: View {
           let markWidth = max(1.5, width - 2 * inset)
           let x = max(0, min(startX + inset, size.width - markWidth))
           let rect = CGRect(x: x, y: 0, width: markWidth, height: size.height)
-          context.fill(Capsule().path(in: rect), with: .color(Palette.accent))
+          context.fill(Capsule().path(in: rect), with: .color(accent))
         }
       }
       .frame(height: 6)
@@ -434,19 +436,6 @@ struct HourBar: View {
       }
       .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(.secondary)
     }
-  }
-}
-
-enum ActiveTime {
-  /// 并集时长：重叠的时段只算一次；给了 range 时只算落在其中的部分。
-  static func seconds(_ rows: [HistoryRecord], within range: ClosedRange<Date>? = nil) -> TimeInterval {
-    let spans = rows.compactMap { record -> DateInterval? in
-      guard let end = record.end else { return nil }
-      let from = max(record.start, range?.lowerBound ?? record.start)
-      let to = min(end, range?.upperBound ?? end)
-      return to > from ? DateInterval(start: from, end: to) : nil
-    }
-    return TimelineActivity.union(spans).reduce(0) { $0 + $1.duration }
   }
 }
 
@@ -529,10 +518,7 @@ struct PanelButtonStyle: ButtonStyle {
       self?.open(page)
     }, onSize: { [weak self] size in self?.resize(to: size) })
     let store = store
-    let host = NSHostingView(rootView: AnyView(AppLanguageScope { content.environment(store) }))
-    let backdrop = Self.backdrop(around: host)
-    p.contentView = backdrop
-    host.layoutSubtreeIfNeeded()
+    let host = Self.installContent(content.environment(store), in: p, preferences: store.preferences)
     top = anchor.minY - 6
     centerX = anchor.midX
     generation += 1
@@ -599,6 +585,20 @@ struct PanelButtonStyle: ButtonStyle {
   func clearCachedReads() {
     model.clearCachedReads()
     close()
+  }
+
+  /// The glass belongs to AppKit, while the content reads the same SwiftUI preferences as the main window.
+  static func installContent<Content: View>(_ content: Content, in panel: NSPanel, preferences: UserDefaults) -> NSView {
+    let mode = preferences.string(forKey: ViewerAppearance.preferenceKey).flatMap(ViewerAppearance.init(rawValue:)) ?? .system
+    switch mode {
+    case .system: panel.appearance = nil
+    case .light: panel.appearance = NSAppearance(named: .aqua)
+    case .dark: panel.appearance = NSAppearance(named: .darkAqua)
+    }
+    let host = NSHostingView(rootView: AppLanguageScope { ViewerAppearanceScope { content } }.defaultAppStorage(preferences))
+    panel.contentView = backdrop(around: host)
+    host.layoutSubtreeIfNeeded()
+    return host
   }
 
   static let cornerRadius: CGFloat = Radius.floating

@@ -376,7 +376,7 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
      "apps":[{"app":"com.synthetic.chat","source":"mac.screen","records":1,"seconds":120}],"active_seconds":120,"record_ids":["3"],"private":1},
     {"id":"t:1","kind":"thread","start_ms":1794106800000,"end_ms":1794108600000,
      "thread":{"id":"ta","title":"合成线程","brief":"在写合成功能","status":"active","domain":null,"project_id":"p","project_name":"合成项目"},
-     "apps":[{"app":null,"source":"codex.session","records":2,"seconds":1500}],"active_seconds":1500,"record_ids":["1","2"],"private":0}
+     "apps":[{"app":null,"source":"codex.session","records":1,"seconds":1200},{"app":null,"source":"android.audio","records":1,"seconds":300}],"active_seconds":1500,"record_ids":["1","2"],"private":0}
   ]}
   """#
   struct R: Decodable { let segments: [HistorySegment] }
@@ -388,7 +388,7 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
 
   let rows = [
     try record("1", "codex.session", "合成会话", "2026-11-08T11:00:00+08:00", "2026-11-08T11:20:00+08:00"),
-    try record("2", "codex.session", "合成会话", "2026-11-08T11:25:00+08:00", "2026-11-08T11:30:00+08:00"),
+    try record("2", "android.audio", "虚构的育苗对话", "2026-11-08T11:25:00+08:00", "2026-11-08T11:30:00+08:00"),
     try record("3", "mac.screen", "Chat · 合成群", "2026-11-08T11:02:00+08:00", "2026-11-08T11:04:00+08:00"),
     // 两次读取之间新到的记录，不在任何段里。
     try record("4", "mac.shell", "合成命令", "2026-11-08T12:00:00+08:00"),
@@ -401,6 +401,13 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   let filtered = SegmentBlocks.join(segments, records: rows, visible: ["1", "3"])
   #expect(filtered.map(\.id) == ["a:3", "t:1"])
   #expect(filtered[1].records.map(\.id) == ["1"])
+  #expect(filtered[1].segment.apps.map(\.source) == ["codex.session"])
+  #expect(filtered[1].segment.activeSeconds == 1200)
+  let phone = try #require(SegmentBlocks.join(segments, records: rows, visible: ["2"]).first)
+  #expect(phone.segment.id == "t:1")
+  #expect(phone.segment.apps.map(\.source) == ["android.audio"])
+  #expect(phone.segment.recordIds == ["2"])
+  #expect(phone.segment.activeSeconds == 300)
 }
 
 @Test func minorSegmentsFoldOnlyInRunsOfThree() {

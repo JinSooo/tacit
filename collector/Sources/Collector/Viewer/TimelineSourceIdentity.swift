@@ -28,14 +28,14 @@ struct TimelineSourceIdentity {
 
   init(source: String, app: String?, name: String? = nil) {
     self.source = source
-    self.app = Self.usable(app)
+    self.app = RecordedApplication.usable(app)
     self.hasExplicitApp = app?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-    self.name = Self.usable(name)
+    self.name = RecordedApplication.usable(name)
     self.known = TimelineAppCatalog.entry(for: self.app)
   }
 
   init(record: HistoryRecord) {
-    self.init(source: record.source, app: record.contextText("app"), name: Self.recordedAppName(record))
+    self.init(source: record.source, app: record.contextText("app"), name: RecordedApplication.name(record))
   }
 
   var kind: Kind? {
@@ -79,13 +79,6 @@ struct TimelineSourceIdentity {
   var isDesktopWindow: Bool { Self.desktopWindows.contains(source) }
   private static let desktopWindows: Set<String> = ["mac.screen", "windows.screen", "mac.app"]
 
-  /// Window titles have an application prefix in old records, even when the bundle ID is unknown.
-  static func recordedAppName(_ record: HistoryRecord) -> String? {
-    if let name = usable(record.contextText("name")) { return name }
-    guard desktopWindows.contains(record.source), let separator = record.title.range(of: " · ") else { return nil }
-    return usable(String(record.title[..<separator.lowerBound]))
-  }
-
   @MainActor var appLabel: String? {
     if let name, !isIdentifier(name) { return name }
     if let known { return known.label }
@@ -108,13 +101,5 @@ struct TimelineSourceIdentity {
     // A bundle/executable carried through as a title is still an identifier.
     name.contains(".") && (name.caseInsensitiveCompare(app ?? "") == .orderedSame ||
       TimelineAppCatalog.entry(for: name) != nil || name.lowercased().hasSuffix(".exe"))
-  }
-
-  private static let placeholders: Set<String> = ["", "unknown", "unknown app", "null", "n/a", "未知", "未知应用"]
-
-  static func usable(_ value: String?) -> String? {
-    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !placeholders.contains(value.lowercased()) else { return nil }
-    return value
   }
 }

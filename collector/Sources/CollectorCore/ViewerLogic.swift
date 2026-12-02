@@ -380,6 +380,36 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
   }
 }
 
+public enum ActiveTime {
+  /// 并集时长：重叠的时段只算一次；给了 range 时只算落在其中的部分。
+  public static func seconds(_ rows: [HistoryRecord], within range: ClosedRange<Date>? = nil) -> TimeInterval {
+    let spans = rows.compactMap { record -> DateInterval? in
+      guard let end = record.end else { return nil }
+      let from = max(record.start, range?.lowerBound ?? record.start)
+      let to = min(end, range?.upperBound ?? end)
+      return to > from ? DateInterval(start: from, end: to) : nil
+    }
+    return TimelineActivity.union(spans).reduce(0) { $0 + $1.duration }
+  }
+}
+
+public enum RecordedApplication {
+  /// Window titles have an application prefix in old records, even when the bundle ID is unknown.
+  public static func name(_ record: HistoryRecord) -> String? {
+    if let name = usable(record.contextText("name")) { return name }
+    guard ["mac.screen", "windows.screen", "mac.app"].contains(record.source), let separator = record.title.range(of: " · ") else { return nil }
+    return usable(String(record.title[..<separator.lowerBound]))
+  }
+
+  private static let placeholders: Set<String> = ["", "unknown", "unknown app", "null", "n/a", "未知", "未知应用"]
+
+  public static func usable(_ value: String?) -> String? {
+    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !placeholders.contains(value.lowercased()) else { return nil }
+    return value
+  }
+}
+
 /// History 列表里的一块：一段活动和它当前可见的记录（新的在前）。
 public struct SegmentBlock: Identifiable, Hashable, Sendable {
   public let segment: HistorySegment
@@ -389,6 +419,29 @@ public struct SegmentBlock: Identifiable, Hashable, Sendable {
 }
 
 public enum SegmentBlocks {
+  /// Keep the original group ID and thread while describing only the records still in the list.
+  private static func projected(_ segment: HistorySegment, rows: [HistoryRecord]) -> HistorySegment {
+    enum AppKey: Hashable { case app(String), source(String, name: String?) }
+    let groups = Dictionary(grouping: rows) { record -> AppKey in
+      if let id = RecordedApplication.usable(record.contextText("app")) { return .app(id.lowercased()) }
+      return .source(record.source, name: RecordedApplication.name(record)?.lowercased())
+    }
+    let apps: [HistorySegment.App] = groups.values.compactMap { records in
+      guard let first = records.first else { return nil }
+      return .init(app: first.contextText("app"), name: records.lazy.compactMap(RecordedApplication.name).first,
+                   source: first.source, records: records.count, seconds: ActiveTime.seconds(records))
+    }.sorted { a, b in
+      if a.seconds != b.seconds { return a.seconds > b.seconds }
+      if a.records != b.records { return a.records > b.records }
+      return (a.app ?? a.source, a.name ?? "") < (b.app ?? b.source, b.name ?? "")
+    }
+    let start = rows.map(\.start).min() ?? segment.start
+    let end = rows.map { $0.end ?? $0.start }.max() ?? start
+    return HistorySegment(id: segment.id, kind: segment.kind, startMs: start.timeIntervalSince1970 * 1000,
+      endMs: end.timeIntervalSince1970 * 1000, thread: segment.thread, apps: apps, activeSeconds: ActiveTime.seconds(rows),
+      recordIds: rows.map(\.id), privateCount: rows.filter { $0.sensitivity == "private" }.count)
+  }
+
   /// 把 hub 给的活动段和当天读到的记录对上，按开始时间从新到旧排列。
   /// visible 不为 nil 时只保留其中的记录，一条都不剩的段不显示。
   /// 不在任何段里的记录（两次读取之间新到的）各自成一段，不让记录从列表里消失。
@@ -400,7 +453,9 @@ public enum SegmentBlocks {
     for s in segments {
       covered.formUnion(s.recordIds)
       let rows = s.recordIds.compactMap { byID[$0] }.filter { keep($0.id) }
-      if !rows.isEmpty { blocks.append(SegmentBlock(segment: s, records: rows.sorted { ($0.start, $0.id) > ($1.start, $1.id) })) }
+      guard !rows.isEmpty else { continue }
+      let subset = visible != nil && rows.count < s.recordIds.count ? projected(s, rows: rows) : s
+      blocks.append(SegmentBlock(segment: subset, records: rows.sorted { ($0.start, $0.id) > ($1.start, $1.id) }))
     }
     for r in records where !covered.contains(r.id) && keep(r.id) {
       let s = HistorySegment(id: "r:\(r.id)", kind: "app", startMs: r.start.timeIntervalSince1970 * 1000,

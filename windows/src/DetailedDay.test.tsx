@@ -15,8 +15,15 @@ mock.module("./api", () => ({
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
     // The day list only holds records that start on that day.
-    dayRecords: async () => [morning, screen],
-    historyGroups: async () => ({
+    dayRecords: async (day: string) => day === "2026-01-13" ? [
+      { ...morning, t_start: "2026-01-13T10:02:00", t_end: "2026-01-13T10:08:00" },
+      { ...screen, t_start: "2026-01-13T10:00:00", t_end: "2026-01-13T10:12:00" },
+    ] : [morning, screen],
+    historyGroups: async (day: string) => day === "2026-01-13" ? {
+      segments: [{ id: "mixed", thread: null, record_ids: ["screen", "morning"],
+        apps: [{ source: screen.source, app: screen.context.app, name: "Firefox" }, { source: morning.source }] }],
+      conversations: [],
+    } : ({
       segments: [{ id: "labels", thread: { id: "task", title: "Label the seed jars", brief: "Labeled the spring seeds.", project_name: "Seed library" },
         record_ids: ["morning"], apps: [{ source: "codex.session" }] }],
       conversations: [],
@@ -120,4 +127,29 @@ test("without a focus, records from the previous day do not appear in the list",
   await settle(50);
   expect(view.container.textContent).not.toContain("Late seed list session");
   await view.unmount();
+});
+
+test("the detailed row and its inspector show only apps from the selected device", async () => {
+  const view = await render(<DetailedDay day="2026-01-13" lang="en" omitted={[]} changed={() => {}} />);
+  try {
+    await settle();
+    const row = () => view.container.querySelector<HTMLButtonElement>(".history-segment-row")!;
+    const inspector = () => view.container.querySelector<HTMLElement>(".history-inspector")!;
+    await click(row());
+    expect(row().querySelector(".history-marker [role=img]")?.getAttribute("aria-label")).toBe("Firefox");
+    expect(inspector().querySelectorAll(".segment-inspector-apps li")).toHaveLength(2);
+    const device = view.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')!;
+    await act(async () => {
+      device.value = morning.device;
+      device.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(row().querySelector("strong")?.textContent).toBe("Codex");
+    expect(row().querySelector(".history-marker [role=img]")?.getAttribute("aria-label")).toBe("Codex");
+    expect(row().textContent).not.toContain("Seed calendar");
+    expect(inspector().querySelector("h2")?.textContent).toBe("Codex");
+    expect(inspector().querySelector(".segment-inspector-apps")?.textContent).toBe("Codex");
+    expect(inspector().textContent).not.toContain("Firefox");
+    await click(byText(view.container, ".history-filter-chip", morning.device));
+    expect(inspector().querySelectorAll(".segment-inspector-apps li")).toHaveLength(2);
+  } finally { await view.unmount(); }
 });
