@@ -139,7 +139,7 @@ Keep the update private key at `~/.config/tacit/tauri-updater.key` on the Mac an
 
 ### Android
 
-1. Update `versionName` in `android/app/build.gradle.kts` and increment `versionCode`. Set the `android` entry in `site/src/latest.json` to the same version and the new release tag page. `scripts/release-version.test.ts` checks both. Commit and tag `android-v<version>`.
+1. Update `versionName` in `android/app/build.gradle.kts` and increment `versionCode`. Commit and tag `android-v<version>`.
 2. Run `scripts/release-apk.sh` with the release signing key configured, a clean working tree, and the tag on the current commit. It writes `dist/Tacit-<version>.apk` and its `.sha256` file. The APK targets `arm64-v8a`.
 3. Push the tag and upload both files to the release.
 
@@ -147,6 +147,8 @@ Keep the update private key at `~/.config/tacit/tauri-updater.key` on the Mac an
    gh release create android-v<version> dist/Tacit-<version>.apk dist/Tacit-<version>.apk.sha256 --prerelease --latest=false --title "Tacit v<version> - Android" --notes-file <notes-file>
    ```
 
-   `--latest=false` keeps GitHub from marking Android as the latest release. GitHub's `releases/latest` returns 404 while all releases are prereleases. The README links to the release list. The site links to the individual release tags. Rebuild and deploy it after the APK is available. The phone reads `latest.json` daily and shows Update available at the top of its timeline when a newer build is listed, after any recording problem. The version line at the bottom of Settings also checks on demand. The request includes no cookies or device details.
+4. Once the APK is available on GitHub, run `bun scripts/publish-android-update.ts`. It verifies the local APK checksum and the public download URL, then writes the version, download URL and SHA-256 to `site/src/latest.json`. Commit the change, build the site and deploy it. Check that both download pages link to the APK and that the live `/latest.json` contains its checksum.
+
+   The phone checks this feed daily and shows an available update on the timeline. Recording problems take priority. Users can also choose **Check for updates** at the bottom of Settings. The request includes no cookies or device details.
 
 macOS accessibility, screen recording, and microphone permissions are tied to Tacit's self-signed certificate. Android upgrades likewise require the same release signing key. Back up both offline. The release scripts fail if the signing material is missing. Android debug builds fall back to the default debug key when the release key is unavailable.

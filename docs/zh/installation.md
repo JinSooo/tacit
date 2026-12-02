@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 15e5390ec0d59171019efee185921d50d0d8d710 -->
+<!-- source: docs/installation.md @ 0365adbab921f2353c0b5abfd314e6601cfdca94 -->
 
 [English](../installation.md) | 简体中文
 
@@ -136,8 +136,16 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
 
 ### Android
 
-1. 改 `android/app/build.gradle.kts` 的 `versionName`，`versionCode` 加 1，`site/src/latest.json` 的 `android` 条目改成同一版本和新 tag 的 Release 页面（`scripts/release-version.test.ts` 检查）。提交并打 `android-v<版本号>` tag。
+1. 改 `android/app/build.gradle.kts` 的 `versionName`，把 `versionCode` 加 1。提交并打 `android-v<版本号>` tag。
 2. 在已配置 Android 正式签名钥匙的环境下运行 `scripts/release-apk.sh`，前提条件同上，输出 `dist/Tacit-<版本号>.apk` 和 `.sha256`，只打 arm64-v8a。
-3. 推送 tag，建 Release 并上传这两个文件：`gh release create android-v<版本号> dist/Tacit-<版本号>.apk dist/Tacit-<版本号>.apk.sha256 --prerelease --latest=false --title "Tacit v<版本号> - Android" --notes-file <说明>`。`--latest=false` 免得 Android 版被标成最新。注意 GitHub 的 `releases/latest` 不认预发布版，两端都是预发布时这个地址是 404，所以 README 的下载链接指向 `releases` 列表页，官网下载按钮指向各端的新 tag 页面。APK 上传完成后重新构建并部署官网：手机每天读一次 `latest.json`，比自己新就在首页顶部提示“可以更新了”（录音有问题时先显示录音问题），设置页底部的版本行也能手动检查；同样不带 Cookie 和本机信息。
+3. 推送 tag，创建 Release 并上传两个文件。
+
+   ```sh
+   gh release create android-v<版本号> dist/Tacit-<版本号>.apk dist/Tacit-<版本号>.apk.sha256 --prerelease --latest=false --title "Tacit v<版本号> - Android" --notes-file <说明>
+   ```
+
+4. 确认 GitHub 上能下载 APK 后，运行 `bun scripts/publish-android-update.ts`。它会核对本地 APK 的校验值和公开下载地址，再把版本、下载地址和 SHA-256 写入 `site/src/latest.json`。提交后构建并部署官网，核对中英文下载页都能直达 APK，线上 `/latest.json` 里的校验值也与安装包一致。
+
+   手机每天检查一次更新。有新版时，时间线顶部会提示「可以更新了」。录音有问题时会先提示录音问题。也可以在设置页底部点 **检查更新**。检查请求不带 Cookie 和本机信息。
 
 > 签名一致性说明：macOS 用户授予的辅助功能、录屏、麦克风等系统权限绑定在固定的自签名代码签名证书上；Android 覆盖升级同样依赖同一把正式签名钥匙。证书和签名钥匙需妥善离线备份，缺失时发布脚本会直接失败而不会自动新建。未配置正式 Android 钥匙的机器，调试构建会自动退回 Android 默认调试钥匙。
