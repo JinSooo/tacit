@@ -88,7 +88,7 @@ fn known_messages() -> &'static [(&'static str, String, String)] {
         add("unreachable", unreachable_message(Lang::Zh), unreachable_message(Lang::En));
         add("upload_queue_full", crate::uploader::queue_full_message(Lang::Zh), crate::uploader::queue_full_message(Lang::En));
         for (code, failure) in [("plugin_permission", Some("permission")), ("plugin_missing_file", Some("missing_file")),
-            ("plugin_network", Some("network")), ("plugin_timeout", Some("timeout")), ("plugin_failed", None)] {
+            ("plugin_network", Some("network")), ("plugin_sandbox", Some("sandbox")), ("plugin_timeout", Some("timeout")), ("plugin_failed", None)] {
             add(code, plugin_failure_message(failure, Lang::Zh), plugin_failure_message(failure, Lang::En));
         }
         table

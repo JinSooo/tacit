@@ -1,3 +1,4 @@
+import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentState, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
@@ -103,6 +104,9 @@ export const api = {
   conversation: (recordId: string) => hubRequest<ConversationDetail | null>(entry("/v1/conversations", recordId), { missing: null }),
   purgeAudio: () => hubRequest("/v1/audio/purge", { method: "POST" }),
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
+  pickExtensionPath: (directory: boolean) => command<string | null>("extension_pick_path", { directory }),
+  manageExtension: (request: ExtensionRequest) => command<ExtensionResponse>("extension_manage", { request }),
+  runExtension: (id: string) => command<StatusSnapshot>("extension_run", { id }),
   syncAll: () => command<StatusSnapshot>("settings_sync_all"),
   importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),

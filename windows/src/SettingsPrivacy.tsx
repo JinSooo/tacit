@@ -11,7 +11,7 @@ export function SettingsPrivacy({ lang, snapshot, setPause }: {
 }) {
   const t = settingsWords(lang);
   const capture = words(lang);
-  const recording = enabledSourceCount(snapshot?.settings) > 0;
+  const recording = enabledSourceCount(snapshot?.settings, snapshot?.extensionSources) > 0;
   const until = snapshot?.pausedUntil && new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en",
     { hour: "numeric", minute: "2-digit" }).format(new Date(snapshot.pausedUntil));
   return <Actions lang={lang}>{(run, busy) => <>

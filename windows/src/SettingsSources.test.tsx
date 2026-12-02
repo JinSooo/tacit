@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { useState } from "react";
+import { enabledSourceCount } from "./captureSources";
+import type { ExtensionRequest, ExtensionResponse, InstalledPlugin } from "./extensionTypes";
 import type { StatusSnapshot } from "./backendTypes";
 import { byText, click, installDom, removeDom, render, settle } from "./testing";
 
 let applyMockSource = false;
+let extensionRequest: ((request: ExtensionRequest) => ExtensionResponse | undefined) | undefined;
+let picker: ((directory: boolean) => string | null) | undefined;
+let currentExtensionSnapshot: (() => StatusSnapshot) | undefined;
 const calls = { sources: [] as [string, boolean][], language: 0 };
 mock.module("./api", () => ({
   native: false,
@@ -14,6 +19,9 @@ mock.module("./api", () => ({
       : snapshot();
     },
     openLanguageSettings: async () => { calls.language += 1; },
+    pickExtensionPath: async (directory: boolean) => picker?.(directory),
+    manageExtension: async (request: ExtensionRequest) => extensionRequest?.(request),
+    status: async () => currentExtensionSnapshot?.() ?? snapshot(),
   },
 }));
 const { Sources } = await import("./SettingsSources");
@@ -160,4 +168,69 @@ test("an enabled WeChat source is shown directly in the Chinese list", async () 
   expect(view.container.textContent).toContain("等待在微信中打开聊天");
   expect(byText(view.container, "button", "添加数据源")).toBeUndefined();
   await view.unmount();
+});
+
+
+test("Windows preview shows the chosen input before installing off, and extensions count only while enabled", async () => {
+  const plugin: InstalledPlugin = {
+    manifest: {
+      id: "ext-paper-kite", name: "Paper Kite Import", version: "1.0", description: "Reads fictional notes",
+      permissions: ["Read one file"], access: { readFiles: ["path"] },
+      config: [{ key: "path", label: "Input file", type: "string", required: true }],
+    },
+    origin: "C:\\Synthetic\\plugin",
+    values: {},
+  };
+  const input = "C:\\Synthetic\\paper-kite.txt";
+  let installed = false, enabled = false;
+  const extensions = (): NonNullable<StatusSnapshot["extensionSources"]> => ({
+    available: true,
+    items: installed ? [{ id: plugin.manifest.id, name: plugin.manifest.name, enabled, running: false }] : [],
+  });
+  currentExtensionSnapshot = () => ({
+    ...snapshot(),
+    settings: { ...snapshot().settings, wechatAdded: true, wechat: true },
+    extensionSources: extensions(),
+  });
+  picker = directory => directory ? plugin.origin : input;
+  extensionRequest = request => {
+    if (request.action === "prepare") return { preview: { ...plugin, ticket: "fake-preview-ticket", updating: false } };
+    if (request.action === "install") {
+      expect(request.values).toEqual({ path: input });
+      installed = true;
+      plugin.values = request.values;
+      return { plugin };
+    }
+    if (request.action === "enable") { enabled = request.enabled; return { plugin }; }
+    return { plugin };
+  };
+  function Fixture() {
+    const [state, update] = useState(currentExtensionSnapshot!);
+    return <Sources lang="en" snapshot={state} update={update} />;
+  }
+  const view = await render(<Fixture />);
+  try {
+    await click(byText(view.container, "button", "Add data source"));
+    await click(byText(view.container, "button", "Choose plugin folder…"));
+    const install = byText(view.container, "button", "Confirm install") as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    expect(view.container.textContent).toContain("Read-only access");
+    expect(view.container.textContent).toContain("Read one file");
+    await click(byText(view.container, "button", "Choose file…"));
+    expect(view.container.textContent).toContain(input);
+    expect(install.disabled).toBe(false);
+    await click(install);
+    const toggle = view.container.querySelector('button[role="switch"][aria-label="Paper Kite Import"]');
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    expect(enabledSourceCount(currentExtensionSnapshot().settings, extensions())).toBe(6);
+    await click(toggle);
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(enabledSourceCount(currentExtensionSnapshot().settings, extensions())).toBe(7);
+    expect(enabledSourceCount(currentExtensionSnapshot().settings)).toBe(6);
+  } finally {
+    await view.unmount();
+    picker = undefined;
+    extensionRequest = undefined;
+    currentExtensionSnapshot = undefined;
+  }
 });

@@ -55,7 +55,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
   const recent = projects.filter(project => (project.last_ms ?? 0) >= since);
   const older = projects.filter(project => (project.last_ms ?? 0) < since);
   const earlierOpen = earlierExpanded || older.some(project => route.page === "project" && project.id === route.id);
-  const sourceCount = enabledSourceCount(snapshot?.settings);
+  const sourceCount = enabledSourceCount(snapshot?.settings, snapshot?.extensionSources);
   const allOff = sourceCount === 0;
   const statusDetail = snapshot?.hub.state === "failed" ? t.hubUnavailable
     : snapshot?.paused ? undefined : t.enabledSources(sourceCount);
