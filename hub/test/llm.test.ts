@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawn as nodeSpawn } from "node:child_process";
-import { chmod, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -18,10 +18,14 @@ const noSystemProxy = systemProxyEnv({ exceptions: [] });
 const dirs: string[] = [];
 const originalFetch = globalThis.fetch;
 const originalCodexHome = process.env.CODEX_HOME;
+const originalPath = process.env.PATH;
 // Codex 后端会读用户的 config.toml；测试指向不存在的目录，不受开发机自己的配置影响。
 beforeEach(() => { process.env.CODEX_HOME = join(tmpdir(), "llm-test-no-codex-home"); });
 afterEach(async () => {
   if (originalCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = originalCodexHome;
+  if (process.platform === "win32") {
+    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+  }
   globalThis.fetch = originalFetch; await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 const schema = { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false };
 const request: LLMRequest = { tier: "minute", system: "只返回合成结果", prompt: "把合成词语你好译成英文", schema };
@@ -61,9 +65,10 @@ async function configure(dir: string, provider: string, extra = {}) {
 async function fixture(provider = "claude-cli", mode = "success") {
   const dir = await directory();
   if (provider !== "claude-cli") await configure(dir, provider);
-  const log = join(dir, "calls.jsonl"), script = join(dir, provider === "codex-cli" ? "codex" : "claude");
-  // 独立可执行脚本记录真实 argv、stdin、cwd 和进程时序；全部内容是合成数据。
-  await writeFile(script, `#!${process.execPath}
+  const command = provider === "codex-cli" ? "codex" : "claude";
+  const log = join(dir, "calls.jsonl"), script = join(dir, command + ".ts");
+  // 子进程记录真实 argv、stdin、cwd 和进程时序；全部内容是合成数据。
+  await writeFile(script, `
 import { appendFileSync, writeFileSync, readFileSync, statSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 const args = process.argv.slice(2), mode = process.env.TEST_MODE, log = process.env.TEST_LOG;
@@ -102,9 +107,15 @@ if (args[0] === "exec") {
   ...(mode === "brief-null" ? { structured_output:null } : {}), usage:{input_tokens:12, output_tokens:3}}));
 appendFileSync(log, JSON.stringify({event:"end", at:Date.now()})+"\\n");
 `);
-  await chmod(script, 0o700);
+  if (process.platform === "win32") {
+    // Windows 在调用 spawn 之前查找命令。占位文件只供查找，下面的 spawn 始终用 Bun 运行夹具。
+    await writeFile(join(dir, command + ".exe"), "");
+    process.env.PATH = dir + ";" + (process.env.PATH ?? "");
+  }
   const rows: UsageRow[] = [];
-  const spawn: Spawn = (command, args, options) => nodeSpawn(script, args, { ...options, env: { ...options.env, TEST_MODE: mode, TEST_LOG: log } });
+  const spawn: Spawn = (_command, args, options) => nodeSpawn(process.execPath, [script, ...args], {
+    ...options, env: { ...options.env, TEST_MODE: mode, TEST_LOG: log },
+  });
   const llm = createLLM({ dataDir: dir, recordUsage: row => { rows.push(row); }, spawn });
   const logs = async () => (await readFile(log, "utf8")).trim().split("\n").map(s => JSON.parse(s));
   return { dir, rows, llm, logs, spawn };

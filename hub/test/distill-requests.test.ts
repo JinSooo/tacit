@@ -11,6 +11,7 @@ import { createHandler } from "../src/server.ts";
 import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
 
 // 合成数据 + 假模型（一律返回失败），不调用任何真实模型。
+const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 let ctx: ReturnType<typeof setup>, store: DistillStore, requests: DistillRequests;
 beforeEach(() => { ctx = setup(); updateGeneral(ctx.db, { language: "zh" }); store = new DistillStore(ctx.db); requests = new DistillRequests(ctx.db); });
 afterEach(() => ctx.cleanup());
@@ -144,7 +145,6 @@ test("一次性 --backfill 不受按范围整理影响，仍只跑一次", () =>
 test("CLI distill --slice-only --backfill --from --to 按范围切片，参数不全拒绝", () => {
   store.setState("enabled_ms", localDayStart("2026-11-08")!);
   ctx.db.ingest([rec(day("2026-11-03")), rec(day("2026-11-05"))]);
-  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const env = { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey };
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, "distill", ...args], { env, encoding: "utf8", timeout: 10000 });
   const ok = run("--slice-only", "--backfill", "--from", "2026-11-05", "--to", "2026-11-06");
@@ -162,7 +162,6 @@ test("补整理午夜跳时的日期时，不切入次日凌晨的记录", () =>
   expect(ctx.db.ingest([included, excluded]).accepted).toBe(2);
   store.setState("enabled_ms", Date.parse("2018-11-06T02:00:00Z"));
   store.setState("last_rowid", (ctx.db.db.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number }).n);
-  const cli = new URL("../src/cli.ts", import.meta.url).pathname;
   const env = { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey, TZ: "America/Sao_Paulo" };
   const result = spawnSync(process.execPath, [cli, "distill", "--slice-only", "--backfill",
     "--from", "2018-11-04", "--to", "2018-11-04"], { env, encoding: "utf8", timeout: 10000 });

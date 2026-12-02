@@ -1,4 +1,4 @@
-import { pathToFileURL } from "node:url";
+import { sep } from "node:path";
 
 /** 固定位置 + 受限的类型/错误码；绝不记录消息、堆栈、路径或请求内容。 */
 export function diagnostic(error: unknown, location: string) {
@@ -11,7 +11,7 @@ export function logFailure(location: string, error: unknown) {
 }
 
 // 安装包保留 runtime/hub/src，所以以正在运行的源码目录为准。
-const sourceRoots = [`${import.meta.dir}/`, pathToFileURL(`${import.meta.dir}/`).href];
+const sourceRoots = [import.meta.dir.replaceAll(sep, "/") + "/", new URL("./", import.meta.url).href];
 
 /** 只返回异常类型、固定格式错误码和第一帧中枢源码的位置。 */
 export function exceptionLocation(error: unknown) {
@@ -24,7 +24,7 @@ export function exceptionLocation(error: unknown) {
     for (const line of error.stack.split("\n").slice(error.message.split("\n").length)) {
       const position = /^\s+at (?:[^\n]*? \()?(.+?):(\d+):\d+\)?$/.exec(line);
       if (!position) continue;
-      const path = position[1]!;
+      const path = position[1]!.replaceAll(sep, "/");
       const root = sourceRoots.find(prefix => path.startsWith(prefix));
       const relative = root && path.slice(root.length);
       if (!relative || !/^(?:[\w-]+\/)*[\w.-]+\.ts$/.test(relative)) continue;

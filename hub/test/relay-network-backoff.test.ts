@@ -230,8 +230,8 @@ test("a ten-minute outage probes fresh connections at most hourly and never chan
   const proxy = "http://private.example.invalid:8080";
   try {
     process.env.https_proxy = proxy;
-    process.env.no_proxy = "relay.example.invalid";
     delete process.env.NO_PROXY;
+    process.env.no_proxy = "relay.example.invalid";
     await f.relay.kick();
     delete process.env.no_proxy;
     for (const delay of [30, 60, 120, 240]) {
@@ -298,8 +298,8 @@ test("recovery clears route changes before the next outage", async () => {
   const saved = keys.map(key => process.env[key]);
   try {
     process.env.https_proxy = "http://private.example.invalid:8080";
-    process.env.no_proxy = "relay.example.invalid";
     delete process.env.NO_PROXY;
+    process.env.no_proxy = "relay.example.invalid";
     await f.relay.kick();
     delete process.env.no_proxy;
     f.advance(30_000);

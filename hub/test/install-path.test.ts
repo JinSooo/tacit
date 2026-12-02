@@ -3,6 +3,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {homedir} from "node:os";
 import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 
 test.skipIf(process.platform !== "darwin")("旧应用在用户应用目录时原地改名，保护同名第三方应用及符号链接", () => {
   const root = mkdtempSync(join(homedir(), ".ra-app-test-"));
@@ -10,7 +11,7 @@ test.skipIf(process.platform !== "darwin")("旧应用在用户应用目录时原
   const installed = join(user, "Record Anything.app");
   const foreign = join(system, "Tacit.app");
   const desired = join(user, "Tacit.app");
-  const helpers = new URL("../../scripts/mac-app.sh", import.meta.url).pathname;
+  const helpers = fileURLToPath(new URL("../../scripts/mac-app.sh", import.meta.url));
   const writeBundle = (path: string, id: string) => {
     const contents = join(path, "Contents");
     mkdirSync(contents, { recursive: true });
