@@ -87,8 +87,8 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
   };
 
   return <>
-    <header className="window-toolbar">
-      <button className="icon-button" aria-label={t.sidebar} aria-expanded={!collapsed} title={t.sidebar} onClick={toggle}>
+    <header className="window-toolbar" data-tauri-drag-region>
+      <button className="icon-button sidebar-toggle" aria-label={t.sidebar} aria-expanded={!collapsed} title={t.sidebar} onClick={toggle}>
         <SidebarSimpleIcon size={18} aria-hidden />
       </button>
       {backButton}
@@ -101,6 +101,7 @@ export function Sidebar({ route, go, projects, lang, snapshot, collapsed, toggle
       {collapsed && !settingsNav && <button className="icon-button settings-entry" title={t.settings} aria-label={t.settings} onClick={() => go({ page: "settings" })}>
         <GearSixIcon size={18} aria-hidden />
       </button>}
+      <span className="toolbar-drag-space" data-tauri-drag-region aria-hidden />
       {activeProject && <details className="project-menu" key={activeProject.id}>
         <summary className="icon-button" aria-label={t.more}><DotsThreeIcon size={20} aria-hidden /></summary>
         <div className="context-menu"><button className="nav-row attention" onClick={event => {

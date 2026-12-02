@@ -35,6 +35,7 @@ let relayData: RelaySettings = {
 };
 
 let securityEventsData: SecurityEvent[] = [];
+let relayTestFails = false;
 
 mock.module("./api", () => ({
   native: false,
@@ -67,6 +68,7 @@ mock.module("./api", () => ({
     relaySettings: async () => relayData,
     testRelay: async (url: string) => {
       calls.relayTested.push(url);
+      if (relayTestFails) throw new Error("unavailable");
       return { tacit_relay: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
     },
     saveRelay: async (body: unknown) => {
@@ -139,6 +141,7 @@ beforeEach(() => {
     used_bytes: null, unprocessable: 0, devices: [], usage: null, retiring: [],
   };
   securityEventsData = [];
+  relayTestFails = false;
 });
 
 test("remote backend wizard walks through invite check, paired-device confirmation, and switch commit", async () => {
@@ -215,6 +218,10 @@ test("remote backend view shows import controls, local backup delete, and switch
 test("relay settings tests and saves a custom relay URL", async () => {
   const view = await render(<SettingsRelay lang="en" ready revision={0} />);
   await settle();
+  const details = view.container.querySelector("details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")?.textContent).toContain("Off");
+  details.open = true;
   await setSelect(view.container.querySelector("select") as HTMLSelectElement, "custom");
   await settle();
   await setInput(view.container.querySelector("input[type=url]") as HTMLInputElement, "https://relay.example.test");
@@ -228,6 +235,22 @@ test("relay settings tests and saves a custom relay URL", async () => {
   await click(byText(view.container, "button", "Save"));
   await settle();
   expect(calls.relaySaved).toEqual([{ mode: "custom", url: "https://relay.example.test" }]);
+  expect(details.querySelector("summary")?.textContent).toContain("Configured");
+  await view.unmount();
+});
+
+test("relay errors stay visible when connection details are closed", async () => {
+  relayTestFails = true;
+  relayData = { ...relayData, mode: "custom", url: "https://relay.example.test" };
+  const view = await render(<SettingsRelay lang="en" ready revision={0} />);
+  await settle();
+  const details = view.container.querySelector("details")!;
+  details.open = true;
+  await click(byText(view.container, "button", "Test connection"));
+  details.open = false;
+  expect(view.container.querySelector("[role=alert]")?.textContent).toContain("Could not reach this relay mailbox.");
+  expect(details.querySelector("[role=alert]")).toBeNull();
+  expect(view.container.querySelector("[role=status]")?.textContent).toContain("Relay mailbox disconnected.");
   await view.unmount();
 });
 

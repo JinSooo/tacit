@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { TrayIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "./api";
 import type { Lang } from "./i18n";
-import { dateTime, Row, Section, SettingsError } from "./SettingsControls";
+import { ConnectionDetails, dateTime, Help, Row, SettingsError } from "./SettingsControls";
 import type { RelaySettings } from "./settingsTypes";
 import { useResource } from "./useResource";
 import { settingsWords } from "./words";
@@ -10,45 +11,28 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
   const t = settingsWords(lang);
   const l = t.l;
   const { data, error } = useResource("relay-settings:" + revision, api.relaySettings, 15_000, ready);
-  const [localData, setLocalData] = useState<RelaySettings>();
-  const current = localData ?? data;
-  const [mode, setMode] = useState<"off" | "custom">("off");
-  const [url, setUrl] = useState("");
-  const [code, setCode] = useState("");
-  const [initialized, setInitialized] = useState(false);
+  const [localData, setLocalData] = useState<{ base: typeof data; saved: RelaySettings }>();
+  const current = localData?.base === data ? localData?.saved ?? data : data;
+  const [draft, setDraft] = useState<{ mode: RelaySettings["mode"]; url: string; code: string }>();
   const [busy, setBusy] = useState(false);
   const [testNote, setTestNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setLocalData(undefined);
-    setInitialized(false);
-    setTestNote(null);
-    setSaveError(null);
-  }, [revision]);
-
-  useEffect(() => {
-    if (!current || initialized) return;
-    setMode(current.mode);
-    setUrl(current.url ?? "");
-    setInitialized(true);
-  }, [current, initialized]);
-
   if (!ready) return null;
   if (error && !current) {
-    return <Section title={l("中转信箱", "Relay mailbox")}><SettingsError lang={lang} /></Section>;
+    return <><Row title={l("中转信箱", "Relay mailbox")} /><SettingsError lang={lang} /></>;
   }
   if (!current) return null;
 
+  const fields = draft ?? { mode: current.mode, url: current.url ?? "", code: "" };
+  const { mode, url, code } = fields;
   const dirty = mode !== current.mode || (mode === "custom" && (url.trim() !== (current.url ?? "") || code.trim().length > 0));
   const pausedUntil = current.paused_until ? dateTime(current.paused_until, lang) : null;
-  const statusText = current.mode === "off"
-    ? l("已关闭", "Off")
-    : pausedUntil
-      ? l(`已限流，${pausedUntil} 后重试`, `Rate limited, retrying after ${pausedUntil}`)
-      : current.connected
-        ? l("已连接", "Connected")
-        : l("未连接", "Disconnected");
+  const title = l("中转信箱", "Relay mailbox");
+  const statusText = current.mode === "off" ? l("已关闭", "Off") : l("已配置", "Configured");
+  const connectionError = current.mode === "off" ? null : pausedUntil
+    ? l(`已限流，${pausedUntil} 后重试`, `Rate limited, retrying after ${pausedUntil}`)
+    : !current.connected ? l("信箱未连接。", "Relay mailbox disconnected.") : null;
 
   async function runTest() {
     if (!url.trim()) return;
@@ -86,10 +70,8 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
       const next = mode === "off"
         ? await api.saveRelay({ mode: "off" })
         : await api.saveRelay({ mode: "custom", url: url.trim(), ...(code.trim() ? { code: code.trim() } : {}) });
-      setLocalData(next);
-      setMode(next.mode);
-      setUrl(next.url ?? "");
-      setCode("");
+      setLocalData({ base: data, saved: next });
+      setDraft(undefined);
     } catch (err) {
       const status = err instanceof RequestError ? err.status : 0;
       setSaveError(
@@ -104,25 +86,18 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
     }
   }
 
-  return (
-    <Section
-      title={l("中转信箱", "Relay mailbox")}
-      footer={
-        <span className="muted">
-          {l(
-            "不在同一局域网时通过中转信箱收发端到端加密消息，中转服务看不到内容；私密记录绝不经过信箱。",
-            "When devices are on different networks, end-to-end encrypted envelopes pass through the relay. The relay cannot read content, and private records never cross it.",
-          )}
-        </span>
-      }
-    >
-      <Row title={l("模式", "Mode")} detail={statusText}>
+  return <>
+    <ConnectionDetails title={<><TrayIcon size={16} aria-hidden /> {title}</>} value={statusText}>
+      <Row title={<>{l("模式", "Mode")} <Help lang={lang} label={title}>{l(
+        "无法直连时，信箱可以代存端到端加密消息。私密记录不会经过信箱。",
+        "The relay stores end-to-end encrypted messages when devices can’t connect directly. Private records stay off the relay.",
+      )}</Help></>}>
         <select
           aria-label={l("中转信箱模式", "Relay mode")}
           value={mode}
           disabled={busy}
           onChange={event => {
-            setMode(event.target.value as "off" | "custom");
+            setDraft({ ...fields, mode: event.target.value as RelaySettings["mode"] });
             setSaveError(null);
             setTestNote(null);
           }}
@@ -141,7 +116,7 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
               placeholder="https://relay.example.com"
               value={url}
               disabled={busy}
-              onChange={event => setUrl(event.target.value)}
+              onChange={event => setDraft({ ...fields, url: event.target.value })}
             />
           </Row>
           <Row title={l("开通码（可选）", "Creation code (optional)")}>
@@ -151,7 +126,7 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
               placeholder={l("需要时填写", "If required by relay")}
               value={code}
               disabled={busy}
-              onChange={event => setCode(event.target.value)}
+              onChange={event => setDraft({ ...fields, code: event.target.value })}
             />
           </Row>
         </>
@@ -196,12 +171,11 @@ export function SettingsRelay({ lang, ready, revision }: { lang: Lang; ready: bo
         </div>
       )}
 
-      {testNote && (
-        <p className={`settings-message ${testNote.ok ? "muted" : "attention"}`} role="status">
-          {testNote.text}
-        </p>
-      )}
-      {saveError && <p className="settings-message attention" role="alert">{saveError}</p>}
-    </Section>
-  );
+      {testNote?.ok && <p className="settings-message muted" role="status">{testNote.text}</p>}
+    </ConnectionDetails>
+    {error && <SettingsError lang={lang} />}
+    {connectionError && <p className="settings-message attention" role="status">{connectionError}</p>}
+    {testNote && !testNote.ok && <p className="settings-message attention" role="alert">{testNote.text}</p>}
+    {saveError && <p className="settings-message attention" role="alert">{saveError}</p>}
+  </>;
 }

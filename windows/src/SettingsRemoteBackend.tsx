@@ -3,7 +3,7 @@ import { api } from "./api";
 import type { CheckedTarget, PairedChannel, ParsedInvitation, RemoteBackendSnapshot, RemoteChannel, SwitchPreview } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Lang } from "./i18n";
-import { dateTime, Row, Section } from "./SettingsControls";
+import { dateTime, Help, Row, Section } from "./SettingsControls";
 import { settingsWords } from "./words";
 
 type Step = "choose" | "target" | "confirm";
@@ -285,10 +285,7 @@ export function SettingsRemoteBackend({
   const backup = remote?.local_backup;
 
   return <>
-    <Section
-      title={t.background}
-      footer={!isRemote && !step ? <span className="muted">{l("本机后台服务只在 127.0.0.1 监听，配对其他设备后才开放局域网端口。", "The local backend listens on 127.0.0.1 until you pair another device.")}</span> : undefined}
-    >
+    <Section title={t.background}>
       {isRemote ? (
         <Row
           title={l(`已连接到 ${remoteName}`, `Connected to ${remoteName}`)}
@@ -297,7 +294,10 @@ export function SettingsRemoteBackend({
           <span className="muted">{channelLabel(remote?.channel, lang)}</span>
         </Row>
       ) : (
-        <Row title={l("当前后台", "Current backend")}>
+        <Row title={<>{l("当前后台", "Current backend")} <Help lang={lang} label={t.background}>{l(
+          "本机后台服务只在 127.0.0.1 监听，配对其他设备后才开放局域网端口。",
+          "The local backend listens on 127.0.0.1 until you pair another device.",
+        )}</Help></>}>
           <span className="muted">{l("这台电脑", "This computer")}</span>
           {!step && (
             <button type="button" className="text-button" disabled={busy} onClick={() => openWizard(false)}>
@@ -349,7 +349,7 @@ export function SettingsRemoteBackend({
             <input
               type="password"
               aria-label={l("邀请链接", "Invitation link")}
-              placeholder={l("在另一台电脑的“设备”设置里复制管理邀请链接", "Copy an admin invitation link from Devices on the other computer")}
+              placeholder={l("在另一台电脑的“设备与连接”里复制管理邀请链接", "Copy an admin invitation link from Devices & connections on the other computer")}
               value={inviteText}
               disabled={busy}
               onChange={event => setInviteText(event.target.value)}
@@ -367,8 +367,8 @@ export function SettingsRemoteBackend({
               <Row title={l("有效期至", "Expires")}><span>{dateTime(parsed.expires_at, lang)}</span></Row>
             </>
           )}
-          {offerManual && (
-            <Row title={l("直连地址", "Direct address")}>
+          {(parsed || offerManual) && (
+            <Row title={l("直连地址（可选）", "Direct address (optional)")}>
               <input
                 type="url"
                 aria-label={l("直连地址", "Direct address")}
