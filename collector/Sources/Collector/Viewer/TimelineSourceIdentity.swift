@@ -63,7 +63,11 @@ struct TimelineSourceIdentity {
     return [SourceApplication.bundle(app: app, source: source)].compactMap { $0 }
   }
 
-  var symbol: String { kind?.symbol ?? SourceInfo.symbol(source) }
+  var symbol: String {
+    if let tool = AgentTools.session(source: source) { return tool.symbol }
+    if known != nil, let kind { return kind.symbol }
+    return SourceInfo.symbol(source)
+  }
 
   var groupKey: String {
     switch kind {

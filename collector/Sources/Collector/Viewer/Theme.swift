@@ -46,7 +46,7 @@ enum SourceInfo {
   static func symbol(_ s: String) -> String {
     if let tool = AgentTools.session(source: s) { return tool.symbol }
     switch s {
-    case "mac.screen", "windows.screen", "mac.app": return "browser"
+    case "mac.screen", "windows.screen", "mac.app": return "app-window"
     case "mac.browser", "windows.browser": return "globe"
     case "mac.shell": return "terminal-window"
     case "mac.git": return "git-branch"

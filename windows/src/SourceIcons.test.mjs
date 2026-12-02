@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
+import {
+  AppWindowIcon, ChatCircleDotsIcon, ChatsCircleIcon, DeviceMobileIcon, DeviceMobileSpeakerIcon,
+  GlobeIcon, NotePencilIcon, OpenAiLogoIcon, SparkleIcon, TerminalWindowIcon,
+} from "@phosphor-icons/react";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import fixture from "../../schema/fixtures/timeline-app-icons.json";
-import { recordDisplayTitle, recordSourceApp, sourceLabel, sourcePresentation, timelineSourceApps } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel, sourcePresentation, timelineSourceApps } from "./SourceIcons";
 
 test("app and source names that match Object.prototype members are plain text", () => {
   expect(sourceLabel({ source: "windows.screen", app: "constructor" }, "en")).toBe("constructor");
@@ -21,6 +27,25 @@ for (const fixtureCase of fixture.cases) {
     expect(sourcePresentation(fixtureCase, "zh")).toMatchObject({ label: fixtureCase.label, kind: fixtureCase.kind });
   });
 }
+
+test("records without a local icon display the same source symbol as the other clients", () => {
+  for (const [app, glyph] of [
+    [{ source: "mac.screen", app: "unknown" }, AppWindowIcon],
+    [{ source: "windows.screen", app: "zen.exe" }, GlobeIcon],
+    [{ source: "mac.wechat" }, ChatsCircleIcon],
+    [{ source: "android.audio" }, DeviceMobileSpeakerIcon],
+    [{ source: "android.usage" }, DeviceMobileIcon],
+    [{ source: "android.notification" }, ChatCircleDotsIcon],
+    [{ source: "manual.correction" }, NotePencilIcon],
+    [{ source: "codex.session" }, OpenAiLogoIcon],
+    [{ source: "opencode.session" }, TerminalWindowIcon],
+    [{ source: "mac.screen", app: "com.t3tools.t3code" }, SparkleIcon],
+  ]) {
+    const icon = renderToStaticMarkup(createElement(SourceIcon, { app, lang: "en" }));
+    const symbol = renderToStaticMarkup(createElement(glyph, { size: 14 * .78, "aria-hidden": true }));
+    expect(icon).toContain(symbol);
+  }
+});
 
 test("compact and project rows retain different applications from the same source", () => {
   const apps = fixture.cases.filter(row => row.id.startsWith("distinct-uninstalled-app"));

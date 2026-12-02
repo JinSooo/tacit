@@ -42,7 +42,8 @@ internal fun sourceGlyph(source: String): Int = when (source) {
     "mac.audio", "windows.audio" -> R.drawable.ph_microphone
     "mac.wechat", "windows.wechat" -> R.drawable.ph_chats_circle
     "mac.browser", "windows.browser" -> R.drawable.ph_globe
-    "mac.screen", "windows.screen", "mac.app" -> R.drawable.ph_browser
+    "mac.shell" -> R.drawable.ph_terminal_window
+    "mac.screen", "windows.screen", "mac.app" -> R.drawable.ph_app_window
     Sources.NOTIFICATION -> R.drawable.ph_chat_circle_dots
     Sources.USAGE -> R.drawable.ph_device_mobile
     Sources.NOTE, "manual.agent" -> R.drawable.ph_pencil_simple_line
