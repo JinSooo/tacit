@@ -93,11 +93,16 @@ test("段保留连续活动的实际时长、全部原文和模型引用，排�
     expect(review.detail.cutoff).toBe(toLocalIso(now));
     const [a,b] = review.detail.items;
     expect(review.detail.items).toHaveLength(3);
+    expect(agentDay.item.detail.items[0]).not.toHaveProperty("active_intervals");
     expect(a).toMatchObject({ id: first.id, title: "排定导览图", active_seconds: 10 * 60, t_start: point(0), t_end: point(10),
       sources: ["codex.session"], apps: [{ source: "codex.session", app: null }],
       record_ids: [first.id, screen.id, browser.id, followup.id], project_id: "museum",
       evidence: [{ id: first.id, at: first.t_start, source: first.source, title: first.title }, { id: followup.id }] });
-    expect(b).toMatchObject({ title: "约定车站集合", active_seconds: 6 * 60, t_start: point(50), t_end: point(57) });
+    expect(b).toMatchObject({ title: "约定车站集合", active_seconds: 6 * 60, t_start: point(50), t_end: point(57),
+      active_intervals: [
+        { start: new Date(point(50)).toISOString(), end: new Date(point(53)).toISOString() },
+        { start: new Date(point(54)).toISOString(), end: new Date(point(57)).toISOString() },
+      ] });
     expect(review.detail.omitted_record_ids).toEqual(expect.arrayContaining([misc.id, lateSession.id]));
     expect(ctx.db.get(misc.id)?.title).toBe(misc.title);
     expect(review.detail.items.flatMap((item: { record_ids: string[] }) => item.record_ids)).not.toContain(privateChat.id);
@@ -743,24 +748,33 @@ for (const scenario of ["ten", "interrupted", "forty", "sparse"] as const) {
         span(duration+gap,duration+gap+25, { source: "codex.session", source_ref: "synthetic-right", body: "[我] 展板已经试排。" })];
       if (scenario === "sparse") records[1] = span(15,20, { source: "codex.session", source_ref: "synthetic-right", body: "[我] 展板已经试排。" });
       ctx.db.ingest(records); assignSyntheticThread(ctx, records);
-      // 单独读每段，模拟模型省略了中间候选后剩下的两个输出。
-      const segments = records.map(r => reviewInput(ctx.db, Date.parse(r.t_start), Date.parse(r.t_end!)+1)[0]!);
-      if (scenario === "interrupted") {
-        const middle = span(21,29, { source: "codex.session", source_ref: "synthetic-middle", body: "[我] 另一展厅已经核对。" });
+      let segments = records.map(r => reviewInput(ctx.db, Date.parse(r.t_start), Date.parse(r.t_end!)+1)[0]!);
+      const middle = scenario === "ten" || scenario === "interrupted"
+        ? span(21,29, { source: "codex.session", source_ref: "synthetic-middle", body: "[我] 另一展厅已经核对。" })
+        : null;
+      if (middle) {
         ctx.db.ingest([middle]);
-        segments.splice(1,0,reviewInput(ctx.db,base+21*min,base+29*min+1)[0]!);
+        segments = reviewInput(ctx.db, base, base + 120 * min);
+        expect(segments).toHaveLength(3);
       }
       segments.forEach((s,i) => s.key = `a${i+1}`);
       const material = reviewMaterial(segments);
-      const detail = composeReview(segments, { highlight: null, items: material.map((s,i) => ({ activity:s.key,
+      const omitted = scenario === "ten" ? material[1]!.key : null;
+      const detail = composeReview(segments, { highlight: null, items: material.filter(s => s.key !== omitted).map((s,i) => ({ activity:s.key,
         title:`合成结果${i}`, description:i===0?"图例已经核对。余下文字。":"展板已经试排。第二句。",
-        refs:[s.evidence[0]!.key], content:"result" })) },base+120*min,point(120),[],[])!;
+        refs:[s.evidence[0]!.key], content:"result" })),
+        omissions: omitted ? [{ activity: omitted, reason: "empty", title: "", description: "", refs: [] }] : [],
+      },base+120*min,point(120),[],[])!;
       expect(detail.items).toHaveLength(scenario === "ten" ? 1 : segments.length);
       if (scenario === "ten") {
         expect(detail.items[0]).toMatchObject({title:"合成结果1", active_seconds:2700,
           description:"展板已经试排。 图例已经核对。"});
         expect(detail.items[0]!.record_ids).toEqual(records.map(r=>r.id));
         expect(detail.items[0]!.evidence).toHaveLength(2);
+        expect(detail.items[0]!.active_intervals).toEqual(records.map(r => ({
+          start: new Date(r.t_start).toISOString(), end: new Date(r.t_end!).toISOString(),
+        })));
+        expect(detail.omitted_record_ids).toContain(middle!.id);
       }
     } finally { ctx.cleanup(); }
   });

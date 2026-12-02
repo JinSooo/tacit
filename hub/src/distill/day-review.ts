@@ -6,7 +6,7 @@ import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { speechUnits, summaryLength } from "../i18n/units.ts";
 import type { HubDB } from "../db.ts";
-import { unionSeconds } from "../durations.ts";
+import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
@@ -41,6 +41,7 @@ type Candidate = Piece & { primary: ReviewRecord[]; seconds: number; spans: Span
 export interface ReviewItem {
   id: string; title: string; description: string; t_start: string; t_end: string;
   active_seconds: number; sources: string[]; evidence: DayReference[];
+  active_intervals?: { start: string; end: string }[];
   apps: { source: string; app: string | null }[]; record_ids: string[]; project_id: string | null;
 }
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
@@ -61,6 +62,12 @@ type PolishedSegment = {
   id: string; anchor: string; start: number; end: number;
   record_ids: string[]; dependencies: string[]; model_dependencies?: string[]; pending?: true;
 };
+
+function activeIntervals(spans: Span[]) {
+  return unionSpans(spans).map(([start, end]) => ({
+    start: new Date(start).toISOString(), end: new Date(end).toISOString(),
+  }));
+}
 
 // 采集成功不等于有值得阅读的内容。旧回顾在读取时也使用同一个筛选规则。
 const CAPTURE_ONLY = new Set([
@@ -663,6 +670,7 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
     ?? mine[0] ?? others[0] ?? "";
   return {
     id, t_start: toLocalIso(a.start), t_end: toLocalIso(a.end), active_seconds: a.seconds,
+    active_intervals: activeIntervals(a.spans),
     title, ...(conversation ? { title_kind: "conversation" } : {}), excerpt, sources: [...new Set(apps.map(app => app.source))], apps,
     record_ids: recordIds, project_id: a.activity.projectId,
     ...(threads.size === 1 ? { thread_id: [...threads][0]! } : {}),
@@ -828,6 +836,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     const segment: ReviewItem = {
       id: a.id, title: model.title, description: model.description, t_start: toLocalIso(a.start), t_end: toLocalIso(a.end),
       active_seconds: a.seconds, sources: [...new Set(apps.map(r => r.source))], evidence: model.evidence,
+      active_intervals: activeIntervals(a.spans),
       apps, record_ids: [...new Set(a.records.map(r => r.id))], project_id: a.activity.projectId,
     };
     return [{ a, segment, summaryKeys: !excluded && a.seconds > 0 ? [a.key] : [] }];
@@ -856,6 +865,7 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
     x.segment = { ...x.segment, title: preferred.title,
       description: mergedDescription(preferred.description, other.description, lang),
       t_end: y.segment.t_end, active_seconds: x.a.seconds, apps,
+      active_intervals: activeIntervals(x.a.spans),
       sources: [...new Set([...x.segment.sources, ...y.segment.sources])],
       record_ids: [...new Set([...x.segment.record_ids, ...y.segment.record_ids])],
       evidence: [...new Map([...x.segment.evidence, ...y.segment.evidence].map(e => [e.id, e])).values()] };

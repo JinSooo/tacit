@@ -1,6 +1,7 @@
 import { summaryLength } from "../src/i18n/units.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
+import type { ReviewDetail, ReviewItem } from "../src/distill/day-review.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { localDateString, localDayStart } from "../src/local-date.ts";
 import { dayStep, distillRound, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -100,6 +101,45 @@ test("快轮只润色最后活动严格早于 30 分钟的草稿，保留锚点�
   expect(data(polishCalls()[1]!).recent).toEqual([{ title: "苗圃进展", description: "小禾确认了这处苗床的安排。" }]);
   expect(view(555).drafts.map((item: { id: string }) => item.id)).toEqual([open.id]);
   covers(555, [done, omitted, boundary, open, noise]);
+});
+
+test("草稿和润色段保留有空档的毫秒区间，继续读取时沿用已保存的区间", async () => {
+  const iso = (minute: number, ms: number) => new Date(at(minute) + ms).toISOString();
+  const session = (source_ref: string, t_start: string, t_end: string) => fixture({
+    source: "codex.session", kind: "span", source_ref, t_start, t_end,
+    title: "核对温室布局", body: "[我] 已核对温室里的育苗架。",
+  });
+  const intervals = [
+    { start: iso(480, 123), end: iso(492, 250) },
+    { start: iso(497, 375), end: iso(504, 625) },
+  ];
+  const first = session("glasshouse#1", intervals[0]!.start, iso(486, 456));
+  const fractional = session("seed-tray#1", iso(520, 120), iso(520, 499));
+  const instant = fixture({ source: "manual.note", t_start: iso(510, 0), body: "已记下新的花苗编号。" });
+  save(first, session("glasshouse#2", iso(484, 0), iso(490, 500)),
+    session("glasshouse#3", iso(490, 500), intervals[0]!.end),
+    session("glasshouse#4", intervals[1]!.start, intervals[1]!.end), instant, fractional);
+  const expected = [
+    { id: first.id, active_seconds: 1140, active_intervals: intervals },
+    { id: instant.id, active_seconds: 0, active_intervals: [] },
+    { id: fractional.id, active_seconds: 0, active_intervals: [{ start: fractional.t_start, end: fractional.t_end! }] },
+  ];
+  expect(view(600).drafts).toMatchObject(expected);
+
+  await round(600);
+  expect(view(600).detail.items).toMatchObject(expected);
+  expect(view(600).drafts).toEqual([]);
+  expect(polishCalls()).toHaveLength(1);
+
+  const stored: ReviewDetail = store.day(date)!.detail;
+  const legacy: ReviewItem = { ...stored.items[1] };
+  delete legacy.active_intervals;
+  store.upsertDay({ date, detail: { ...stored, items: [stored.items[0]!, legacy, stored.items[2]!] } });
+  await round(615);
+  expect(polishCalls()).toHaveLength(1);
+  expect(view(615).detail.items[0].active_intervals).toEqual(intervals);
+  expect(view(615).detail.items[1]).not.toHaveProperty("active_intervals");
+  expect(store.day(date)!.detail.items[1]).not.toHaveProperty("active_intervals");
 });
 
 test("迟到成员只重润色一段，落在截止前空档的独立记录也会出现在草稿", async () => {

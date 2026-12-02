@@ -214,10 +214,13 @@ export class Projection {
   }
 
   private cleanItem(item: ReviewItem | DraftItem) {
-    const { id, title, t_start, t_end, active_seconds, sources, apps, record_ids, project_id } = item;
+    const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id } = item;
     const thread = (item as DraftItem).thread_id;
     const fields = { id, title, t_start, t_end, active_seconds, sources, apps: apps?.map(({ source, app }) => ({ source, app })),
       record_ids, project_id: project_id && this.projectData(project_id) ? project_id : null,
+      ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
+        typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
+      ) } : {}),
       ...(thread && this.threadAccess(thread) !== "hidden" ? { thread_id: thread } : {}) };
     return "excerpt" in item ? { ...fields, excerpt: item.excerpt } : { ...fields, description: item.description,
       evidence: item.evidence.map(({ id, at, source, title }) => ({ id, at, source, title })) };
@@ -301,7 +304,7 @@ export class Projection {
       const change: Change = { seq: row.seq, rev: row.rev, kind: row.kind, id: row.entity_id,
         op: data ? "upsert" : "delete", ...(data ? { data } : {}) };
       const budget = max - 1024; // Leave room for page and unsolicited delta envelopes.
-      if (data && bytes(change) > budget) this.compact(change, budget);
+      if (data && bytes(change) + 1 > budget) this.compact(change, budget - 1);
       const size = bytes(change) + 1;
       if (total + size > budget) { page.more = true; return page; }
       page.changes.push(change);
@@ -316,6 +319,12 @@ export class Projection {
   // Atomic cache rows cannot be split; drop optional detail on a single pathological entity.
   private compact(change: Change, budget: number) {
     const data = change.data as Record<string, unknown>;
+    if (change.kind === "day") {
+      const day = change.data as NonNullable<ReturnType<Projection["dayData"]>>;
+      // Keep the readable rows and drafts when dropping the optional precision is enough.
+      for (const item of [...(day.detail?.items ?? []), ...(day.drafts ?? [])]) delete item.active_intervals;
+      if (bytes(change) <= budget) return;
+    }
     change.truncated = true;
     const detail = object(data.detail);
     for (const field of ["facts", "drafts", "detail", "keys", "text", "threads", "thread_ids"] as const) {
@@ -378,8 +387,9 @@ export class Projection {
         for (const day of page.days) {
           const clean = { date: day.date, items: day.items.map(item => this.cleanItem(item)) };
           if (!fits({ days: [...days, clean], next_cursor: day.date }, max)) {
-            if (!days.length) throw new WireError(413, "单日时间线超过响应上限");
-            return { days, next_cursor: days.at(-1)!.date };
+            if (days.length) return { days, next_cursor: days.at(-1)!.date };
+            for (const item of clean.items) delete item.active_intervals;
+            if (!fits({ days: [clean], next_cursor: day.date }, max)) throw new WireError(413, "单日时间线超过响应上限");
           }
           days.push(clean as typeof day);
         }
