@@ -67,18 +67,24 @@ export function sourceLabel(app: SourceApp, lang: Lang): string {
   return app.app && !app.app.includes(".") ? app.app : fallback;
 }
 
-export function searchSourceChoices(lang: Lang) {
+/** A filter identifies the recorded source even when several computers use the same source label in the reader. */
+export function searchSourceName(source: string, lang: Lang) {
   const zh = lang === "zh";
-  const rows: [string, string][] = [...agentApps].map(([source, [label]]) => [source, label]);
-  rows.push(["android.audio", zh ? "手机录音" : "Phone recording"], ["manual.note", zh ? "补写" : "Note"],
-    ["manual.agent", zh ? "AI 补写" : "AI note"], ["manual.correction", zh ? "修正" : "Correction"]);
-  for (const [prefix, platform] of [["mac", "Mac"], ["windows", "Windows"]]) {
-    for (const [kind, label] of [["audio", zh ? "录音" : "recording"], ["wechat", zh ? "微信" : "WeChat"],
-      ["browser", zh ? "浏览器" : "Browser"], ["screen", zh ? "屏幕" : "Screen"]]) {
-      rows.push([prefix + "." + kind, platform + " · " + label]);
-    }
+  const agent = agentApps.get(source);
+  if (agent) return agent[0];
+  const [platform, kind] = source.split(".");
+  const names: Record<string, string> = {
+    audio: zh ? "录音" : "recording", screen: zh ? "屏幕" : "Screen", browser: zh ? "浏览器" : "Browser",
+    wechat: zh ? "微信" : "WeChat", app: zh ? "应用" : "Apps", file: zh ? "文件" : "Files",
+    shell: zh ? "终端" : "Terminal", git: "Git", clipboard: zh ? "剪贴板" : "Clipboard", calendar: zh ? "日历" : "Calendar",
+  };
+  if (["mac", "windows"].includes(platform) && Object.hasOwn(names, kind)) {
+    return (platform === "mac" ? "Mac" : "Windows") + " · " + names[kind];
   }
-  return rows.sort((a, b) => a[1].localeCompare(b[1], lang));
+  if (source === "android.audio" || source === "manual.note") return sourceInfo(source, lang).label;
+  if (source === "manual.correction") return zh ? "修正" : "Correction";
+  if (source === "manual.agent") return zh ? "AI 补写" : "AI note";
+  return source;
 }
 
 const icons = new Map<string, Promise<string | null>>();

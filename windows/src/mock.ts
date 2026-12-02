@@ -430,6 +430,7 @@ function request(args: Record<string, unknown>): HubResponse {
     }
   }
   if (parts[2] === "days" && id) return days.has(id) ? response(days.get(id)) : response(null, 404);
+  if (path === "/v1/records/sources") return response({ sources: [...new Set(listRecords(query).map(row => row.source))] });
   if (parts[2] === "records" && id) {
     if (!records.has(id)) return response(null, 404);
     if (method === "DELETE") {

@@ -1550,6 +1550,12 @@ public actor ProjectionSync {
     try await cachedRead(op: "records.list", body: params, invalidateOnAnyRecordGone: true, useCache: useCache)
   }
 
+  public func recordSources(from: String, to: String, includePrivate: Bool) async throws -> DeviceResponsePayload {
+    var body: [String: DeviceJSON] = ["from": .string(from), "to": .string(to)]
+    if includePrivate { body["include_private"] = .bool(true) }
+    return try await cachedRead(op: "records.sources", body: body, invalidateOnAnyRecordGone: true, useCache: false)
+  }
+
   public func projectEvidence(_ project: String) async throws -> DeviceResponsePayload {
     try await cachedRead(op: "project.evidence", body: ["project_id": .string(project)],
                          invalidateOnAnyRecordGone: true, useCache: false)

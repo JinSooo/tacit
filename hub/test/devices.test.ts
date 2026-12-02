@@ -1539,3 +1539,27 @@ test("历史导入仅远端管理 Mac 可用，拒绝冒充现有或导入授权
     expect(hub.db.get(record.id)).toBeNull();
   } finally { await hub.dispose(); }
 });
+
+test("browsing by day lists only the sources this reader can search, including file plugins", async () => {
+  const h = await runningHub();
+  try {
+    const when = "2026-11-26T10:00:00.000Z";
+    const bounded = { from: "2026-11-26T00:00:00.000Z", to: "2026-11-26T23:59:59.999Z" };
+    const wanted = fixture({ source: "mac.audio", t_start: when, body: "温室风机有低频共振。" });
+    const other = fixture({ source: "plugin.field", t_start: bounded.to, body: "叶片已经展开。" });
+    const privateRow = fixture({ source: "manual.note", t_start: when, sensitivity: "private" });
+    const later = fixture({ source: "mac.screen", t_start: "2026-11-27T00:00:00.000Z" });
+    expect(h.db.ingest([wanted, other, privateRow, later]).accepted).toBe(4);
+    const before = await h.admin("/v1/records/sources?" + new URLSearchParams(bounded));
+    expect(await before.json()).toEqual({ sources: ["mac.audio", "manual.note", "plugin.field"] });
+    const reader = await h.pair("view");
+    expect(await reader.send("records.sources", bounded)).toEqual({ status: 200, body: { sources: ["mac.audio", "plugin.field"] } });
+    const browse = (await reader.send("records.list", { ...bounded, source: "mac.audio", body: true })).body as { records: { id: string; body: string }[] };
+    expect(browse.records.map(row => [row.id, row.body])).toEqual([[wanted.id, wanted.body]]);
+    expect((await reader.send("records.sources", { ...bounded, include_private: true })).status).toBe(403);
+    const hidden = fixture({ source: "manual.correction", corrects: wanted.id, t_start: when, sensitivity: "private" });
+    expect(h.db.ingest([hidden]).accepted).toBe(1);
+    expect((await reader.send("records.sources", bounded)).body).toEqual({ sources: ["plugin.field"] });
+    expect((await reader.send("records.sources", { from: bounded.to, to: bounded.from })).status).toBe(400);
+  } finally { await h.dispose(); }
+});

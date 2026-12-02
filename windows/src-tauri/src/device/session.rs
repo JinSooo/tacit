@@ -825,6 +825,7 @@ fn prepare_relay_read(request: &mut RequestPlaintext) -> bool {
         request.op.as_str(),
         "records.get"
             | "records.list"
+            | "records.sources"
             | "history.segments"
             | "conversations.detail"
             | "timeline.locate"

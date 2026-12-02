@@ -26,6 +26,7 @@ protocol ViewerDataSource: Sendable {
   func thread(_ id: String, level: String) async throws -> EntityDetail
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation
+  func recordSources(from: String, to: String) async throws -> [String]
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage
   func day(_ day: Date) async throws -> [HistoryRecord]
   func record(_ id: String) async throws -> RecordDetail
@@ -38,6 +39,8 @@ protocol ViewerDataSource: Sendable {
 }
 
 extension ViewerDataSource {
+  func recordSources(from: String, to: String) async throws -> [String] { [] }
+
   func projectEvidence(_ project: String) async throws -> [ProjectEvidence] { [] }
 
   func projectEvidenceRecord(_ id: String, project: String) async throws -> RecordDetail {
@@ -82,6 +85,9 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     try await api.timeline(projectId: projectId, threadId: threadId, query: query, before: before)
   }
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation { try await api.timelineLocation(record: id) }
+  func recordSources(from: String, to: String) async throws -> [String] {
+    try await api.get(RecordSources.self, "/v1/records/sources", ["from": from, "to": to]).sources
+  }
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage { try await api.records(query, cursor: cursor) }
   func day(_ day: Date) async throws -> [HistoryRecord] { try await api.day(day) }
   func record(_ id: String) async throws -> RecordDetail { try await api.record(id) }
@@ -285,6 +291,11 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation {
     let payload = try await sync.timelineLocate(recordID: id, includePrivate: await privateReadAllowed())
     return try HubJSON.decoder().decode(HubAPI.TimelineLocation.self, from: payload.bodyData)
+  }
+
+  func recordSources(from: String, to: String) async throws -> [String] {
+    let payload = try await sync.recordSources(from: from, to: to, includePrivate: await privateReadAllowed())
+    return try HubJSON.decoder().decode(RecordSources.self, from: payload.bodyData).sources
   }
 
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage {
@@ -1098,6 +1109,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     try await route({ try await $0.timelineLocation(record: id) }, fallback: { try await $0.timelineLocation(record: id) }, requiresDirect: true)
   }
 
+  func recordSources(from: String, to: String) async throws -> [String] {
+    try await route({ try await $0.recordSources(from: from, to: to) }, fallback: { try await $0.recordSources(from: from, to: to) })
+  }
+
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage {
     try await route({ try await $0.records(query, cursor: cursor) }, fallback: { try await $0.records(query, cursor: cursor) })
   }
@@ -1140,3 +1155,5 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     )
   }
 }
+
+private struct RecordSources: Decodable { let sources: [String] }

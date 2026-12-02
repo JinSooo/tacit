@@ -32,7 +32,7 @@ enum SourceInfo {
     return L10n.text(zh: names[s] ?? s, en: englishNames[s] ?? names[s] ?? s)
   }
   static func searchSources(including additional: [String]) -> [String] {
-    let sources = Set(names.keys).union(AgentTools.sessionSources).union(additional).subtracting([""])
+    let sources = Set(additional).subtracting([""])
     return sources.sorted { filterName($0).localizedStandardCompare(filterName($1)) == .orderedAscending }
   }
 
