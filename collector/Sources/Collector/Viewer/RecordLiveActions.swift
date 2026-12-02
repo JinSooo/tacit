@@ -32,10 +32,15 @@ struct RecordQuote: Decodable {
 
   @MainActor static func canSelect(record: HistoryRecord, version: HistoryRecord, project: String?,
                                    api: HubAPI, binding: HubBinding.Route) async throws -> Bool {
-    guard let body = version.body, let first = body.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) else { return false }
-    // The immutable version can be checked through the live quote API without fetching the whole body again.
-    let quote = try await api.recordQuote(record.id, version: version.id, range: NSRange(first, in: body), project: project, binding: binding)
-    return quote.matches(record: record, version: version, selection: String(body[first]))
+    guard let body = version.body else { return false }
+    let scalars = body.unicodeScalars
+    // JavaScript trim treats a BOM as whitespace and U+0085 as text. A single scalar also keeps the probe bounded.
+    guard let first = scalars.firstIndex(where: { scalar in
+      scalar.value != 0xFEFF && (!scalar.properties.isWhitespace || scalar.value == 0x0085)
+    }) else { return false }
+    let range = NSRange(first..<scalars.index(after: first), in: body)
+    let quote = try await api.recordQuote(record.id, version: version.id, range: range, project: project, binding: binding)
+    return quote.matches(record: record, version: version, selection: String(scalars[first]))
   }
 
   @MainActor static func copy(
