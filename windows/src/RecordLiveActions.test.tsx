@@ -25,6 +25,64 @@ async function registerTests() {
   const { RecordInspector } = await import("./RecordInspector");
   const { RecordLiveAccess } = await import("./RecordLiveActions");
   afterAll(async () => { clearMocks(); delete global.isTauri; await removeDom(); });
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 100 && !check(); i++) await settle(10);
+    expect(check()).toBe(true);
+  }
+
+  test("WebView2 focus withdraws an open quote and audit when another device makes the record private", async () => {
+    const hub = await recordDetailFixture();
+    const { id } = hub.original;
+    const hold = deferred<void>();
+    let waiting = false;
+    mockIPC(async (_command, raw) => {
+      const { path, query } = raw as { path: string; query?: Record<string, string> };
+      const response = await hub.call(path + (query ? "?" + new URLSearchParams(query) : ""));
+      const result = { status: response.status, body: await response.json() };
+      if (path.endsWith("/quote") && Number(query?.end) - Number(query?.start) === sentence.length) {
+        waiting = true;
+        await hold.promise;
+      }
+      return result;
+    });
+    const view = await render(<RecordLiveAccess.Provider value={{ generation: 0, revision: 0, quote: true, audit: true }}>
+      <RecordInspector id={id} search={{ version: hub.old.id, query: "violet rack" }} lang="en" deleted={() => {}} />
+    </RecordLiveAccess.Provider>);
+    const button = (label: string) => byText(view.container, "button", label);
+    const field = () => view.container.querySelector<HTMLTextAreaElement>("textarea");
+    const history = () => view.container.querySelector(".record-read-history li");
+    try {
+      await until(() => !!button("Select a quote"));
+      await click(button("Select a quote"));
+      await until(() => !!field());
+      await click(button("AI read history"));
+      await until(() => !!history());
+      const input = field()!;
+      const index = input.value.indexOf(sentence);
+      expect(index).toBeGreaterThanOrEqual(0);
+      input.setSelectionRange(index, index + sentence.length);
+      await navigator.clipboard.writeText("unchanged");
+      await click(button("Copy quote with source"));
+      await until(() => waiting);
+      await hub.makePrivate();
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      hold.resolve();
+      await settle();
+      expect(!!field()).toBe(false);
+      expect(!!history()).toBe(false);
+      expect(await navigator.clipboard.readText()).toBe("unchanged");
+      await click(button("Select a quote"));
+      await until(() => !!view.container.querySelector('[role="alert"]'));
+      expect(field()).toBeNull();
+      await click(button("AI read history"));
+      await until(() => !!view.container.querySelector(".record-read-history [role=alert]"));
+      expect(history()).toBeNull();
+    } finally {
+      hold.resolve();
+      await view.unmount();
+      await hub.stop();
+    }
+  });
 
   test("a focused old version copies exact selected text and refreshes permission, body and binding", async () => {
     const hub = await recordDetailFixture();
@@ -50,7 +108,10 @@ async function registerTests() {
         const response = await hub.call(path + (query ? "?" + new URLSearchParams(query) : ""), token, method);
         result = { status: response.status, body: await response.json() };
       }
-      if (hold && kind === "quote") { held = true; await hold.promise; }
+      if (hold && kind === "quote" && Number(query?.end) - Number(query?.start) === sentence.length) {
+        held = true;
+        await hold.promise;
+      }
       return result;
     });
     const inspector = (audit = true) => <RecordLiveAccess.Provider value={{ generation, quote: true, audit, revision: 0 }}>
@@ -59,10 +120,6 @@ async function registerTests() {
     const view = await render(inspector());
     const { container } = view;
     const button = (label: string) => byText(container, "button", label);
-    async function until(predicate: () => boolean) {
-      for (let i = 0; i < 100 && !predicate(); i++) await settle(10);
-      expect(predicate()).toBe(true);
-    }
     const chooseSentence = () => {
       const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
       const start = field.value.indexOf(sentence);
@@ -75,6 +132,7 @@ async function registerTests() {
       expect({ quotes, reads }).toEqual({ quotes: 0, reads: 0 });
       await click(button("Select a quote"));
       expect(container.querySelector("select")?.value).toBe(hub.old.id);
+      await until(() => !!container.querySelector("textarea"));
       chooseSentence();
       await copy();
       await until(() => container.querySelector('[role="status"]')?.textContent === "Copied");
@@ -122,6 +180,7 @@ async function registerTests() {
       held = false;
       hold = deferred<void>();
       await click(button("Select a quote"));
+      await until(() => !!container.querySelector("textarea"));
       chooseSentence();
       await copy();
       await until(() => held);
@@ -145,10 +204,22 @@ async function registerTests() {
       await act(async () => view.rerender(inspector(false)));
       expect(button("AI read history")).toBeUndefined();
       await click(button("Select a quote"));
+      await until(() => !!container.querySelector("textarea"));
       chooseSentence();
       await copy();
       await until(() => container.querySelector('[role="status"]')?.textContent === "Copied");
       await navigator.clipboard.writeText("clipboard sentinel");
+      paired = undefined;
+      token = "expired-fixture-token";
+      await copy();
+      await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
+      expect(!!container.querySelector("textarea")).toBe(false);
+      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
+      token = hub.token;
+      await click(button("Close quote selection"));
+      await click(button("Select a quote"));
+      await until(() => !!container.querySelector("textarea"));
+      chooseSentence();
       expect((await hub.call("/v1/records/" + hub.old.id, undefined, "DELETE")).status).toBe(200);
       await copy();
       await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
@@ -156,15 +227,8 @@ async function registerTests() {
       await hub.makePrivate();
       const originalVersion = container.querySelector("select")!;
       await act(async () => { originalVersion.value = id; originalVersion.dispatchEvent(new Event("change", { bubbles: true })); });
-      chooseSentence();
-      await copy();
       await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
-      expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
-
-      paired = undefined;
-      token = "expired-fixture-token";
-      await copy();
-      await until(() => container.querySelector(".record-quote-panel [role=alert]") !== null);
+      expect(!!container.querySelector(".record-quote-panel textarea")).toBe(false);
       expect(await navigator.clipboard.readText()).toBe("clipboard sentinel");
     } finally {
       hold?.resolve();

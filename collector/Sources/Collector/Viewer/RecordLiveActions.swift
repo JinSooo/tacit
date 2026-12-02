@@ -25,6 +25,19 @@ struct RecordQuote: Decodable {
     return text + "\n\n" + (provenance + version).joined(separator: "\n")
   }
 
+  private func matches(record: HistoryRecord, version: HistoryRecord, selection: String) -> Bool {
+    versionId == version.id && text.utf8.elementsEqual(selection.utf8)
+      && (record.source == "manual.correction" || recordId == record.id)
+  }
+
+  @MainActor static func canSelect(record: HistoryRecord, version: HistoryRecord, project: String?,
+                                   api: HubAPI, binding: HubBinding.Route) async throws -> Bool {
+    guard let body = version.body, let first = body.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) else { return false }
+    // The immutable version can be checked through the live quote API without fetching the whole body again.
+    let quote = try await api.recordQuote(record.id, version: version.id, range: NSRange(first, in: body), project: project, binding: binding)
+    return quote.matches(record: record, version: version, selection: String(body[first]))
+  }
+
   @MainActor static func copy(
     record: HistoryRecord, version: HistoryRecord, range: NSRange, project: String?, api: HubAPI,
     binding: HubBinding.Route, pasteboard: NSPasteboard = .general, active: () -> Bool
@@ -36,8 +49,7 @@ struct RecordQuote: Decodable {
     let quote = try await api.recordQuote(record.id, version: version.id, range: range, project: project, binding: binding)
     try Task.checkCancellation()
     guard active(), api.currentBinding == binding else { throw CancellationError() }
-    guard quote.versionId == version.id, quote.text.utf8.elementsEqual(selection.utf8),
-          record.source == "manual.correction" || quote.recordId == record.id else {
+    guard quote.matches(record: record, version: version, selection: selection) else {
       throw HubError(status: 0, kind: .badResponse)
     }
     pasteboard.clearContents()
@@ -73,6 +85,8 @@ struct RecordLiveActions: View {
   @Environment(ViewerStore.self) private var store
   @State private var quoteOpen = false
   @State private var pickedVersion: String?
+  @State private var verifiedVersion: String?
+  @State private var versionUnavailable = false
   @State private var selection = NSRange()
   @State private var copied = false
   @State private var quoteError = false
@@ -81,6 +95,7 @@ struct RecordLiveActions: View {
   @State private var page: RecordAgentReadPage?
   @State private var readsError = false
   @State private var readsTask: Task<Void, Never>?
+  @State private var readsCursor: String?
 
   private var versions: [HistoryRecord] {
     ([detail.record] + detail.corrections).filter { $0.sensitivity != "private" && !($0.body ?? "").isEmpty }
@@ -107,8 +122,18 @@ struct RecordLiveActions: View {
           }
           .buttonStyle(.accentLink)
         }
-        if quoteOpen, let version { quotePicker(version) }
-        if readsOpen { readHistory }
+        if quoteOpen, let version {
+          quotePicker(version).task(id: version.id) { await verifyVersion(version) }
+        }
+        if readsOpen {
+          readHistory.task {
+            while !Task.isCancelled {
+              await WindowVisibility.pause(.seconds(30))
+              guard !Task.isCancelled, readsOpen else { return }
+              loadReads(readsCursor)
+            }
+          }
+        }
       }
       .font(.system(size: TextSize.body))
       .onDisappear { closeQuote(); closeReads() }
@@ -134,16 +159,20 @@ struct RecordLiveActions: View {
           }
         }
       }
-      RecordQuoteField(text: version.body ?? "", label: label, selection: $selection) { copy($0, version: version) }
-        .id(version.id)
-        .frame(height: 170)
-      HStack(spacing: 8) {
-        Button(L10n.text(zh: "复制原话与出处", en: "Copy quote with source")) { copy(selection, version: version) }
-          .disabled(selection.length == 0 || selection.length > 4096 || quoteTask != nil)
-        if quoteTask != nil { ProgressView().controlSize(.small) }
-        if copied { Text(L10n.copied).foregroundStyle(Palette.muted) }
+      if verifiedVersion == version.id {
+        RecordQuoteField(text: version.body ?? "", label: label, selection: $selection) { copy($0, version: version) }
+          .id(version.id)
+          .frame(height: 170)
+        HStack(spacing: 8) {
+          Button(L10n.text(zh: "复制原话与出处", en: "Copy quote with source")) { copy(selection, version: version) }
+            .disabled(selection.length == 0 || selection.length > 4096 || quoteTask != nil)
+          if quoteTask != nil { ProgressView().controlSize(.small) }
+          if copied { Text(L10n.copied).foregroundStyle(Palette.muted) }
+        }
+      } else if !versionUnavailable {
+        ProgressView().controlSize(.small)
       }
-      if quoteError { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
+      if quoteError || versionUnavailable { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
         .foregroundStyle(Palette.attention) }
     }
   }
@@ -176,6 +205,25 @@ struct RecordLiveActions: View {
     selection = NSRange()
     copied = false
     quoteError = false
+    verifiedVersion = nil
+    versionUnavailable = false
+  }
+
+  private func verifyVersion(_ version: HistoryRecord) async {
+    let revision = store.revision
+    while !Task.isCancelled {
+      let available = try? await RecordQuote.canSelect(record: detail.record, version: version, project: project,
+        api: store.api, binding: binding)
+      guard !Task.isCancelled, quoteOpen, !versionUnavailable, self.version?.id == version.id, revision == store.revision,
+            store.api.currentBinding == binding else { return }
+      guard available == true else {
+        resetSelection()
+        versionUnavailable = true
+        return
+      }
+      verifiedVersion = version.id
+      await WindowVisibility.pause(.seconds(30))
+    }
   }
 
   private func closeQuote() {
@@ -189,11 +237,12 @@ struct RecordLiveActions: View {
     readsTask?.cancel()
     readsTask = nil
     page = nil
+    readsCursor = nil
     readsError = false
   }
 
   private func copy(_ range: NSRange, version: HistoryRecord) {
-    guard quoteOpen, quoteTask == nil else { return }
+    guard quoteOpen, verifiedVersion == version.id, quoteTask == nil else { return }
     let revision = store.revision
     copied = false
     quoteError = false
@@ -202,11 +251,16 @@ struct RecordLiveActions: View {
       do {
         try await RecordQuote.copy(record: detail.record, version: version, range: range, project: project,
           api: store.api, binding: binding) {
-            quoteOpen && revision == store.revision && store.canReadLiveProjectEvidence
+            quoteOpen && verifiedVersion == version.id && revision == store.revision && store.canReadLiveProjectEvidence
           }
         copied = true
       } catch {
-        if !Task.isCancelled { quoteError = true }
+        guard !Task.isCancelled else { return }
+        if let error = error as? HubError, [401, 403, 404].contains(error.status) {
+          verifiedVersion = nil
+          versionUnavailable = true
+          closeReads()
+        } else { quoteError = true }
       }
     }
   }
@@ -222,10 +276,15 @@ struct RecordLiveActions: View {
         try Task.checkCancellation()
         guard readsOpen, revision == store.revision, store.canReadLiveProjectEvidence, store.api.currentBinding == binding else { return }
         page = result
+        readsCursor = cursor
       } catch {
         guard !Task.isCancelled else { return }
         page = nil
         readsError = true
+        if quoteOpen, let error = error as? HubError, [401, 404].contains(error.status) {
+          resetSelection()
+          versionUnavailable = true
+        }
       }
     }
   }
