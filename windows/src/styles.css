@@ -75,16 +75,20 @@
     --sidebar: Canvas;
     --sidebar-native: Canvas;
     --selected: Highlight;
+    --on-selected: HighlightText;
   }
   :is(.nav-row[aria-current], .icon-button[aria-current]) { forced-color-adjust: none; color: HighlightText; }
-  /* These controls use the shared pressed fill and inherit their label or icon color. */
-  .window-toolbar .sidebar-toggle:is(:hover, :active),
-  button:is(.icon-button, .nav-row, .text-button):not(:disabled):active {
+  /* The date, weekday and caret use different text colors at rest, but share one pressed background. */
+  .window-toolbar .sidebar-toggle:hover,
+  :root[data-theme] :is(button:not(:disabled, .switch), summary):active {
     background: Highlight;
     color: HighlightText;
+    --ink: HighlightText;
+    --reading: HighlightText;
+    --muted: HighlightText;
+    --faint: HighlightText;
   }
   .nav-row[aria-current] > svg { color: inherit; }
-  .nav-row:not(:disabled):active > svg { color: HighlightText; }
 }
 
 * { box-sizing: border-box; }
@@ -865,7 +869,7 @@ dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
 .settings-nav { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
 .settings-nav button { padding: 6px 8px; color: var(--muted); text-align: left; }
 .settings-nav button:hover { background: var(--fill); }
-.settings-nav button[aria-current], .settings-nav button[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
+.settings-nav button[aria-current], .settings-nav button[aria-pressed="true"] { background: var(--selected); color: var(--on-selected, var(--ink)); }
 .settings-page .row { flex-wrap: wrap; gap: 8px 16px; }
 .settings-page .row-text { flex: 1 1 120px; }
 .settings-page .row-text:empty { display: none; }
