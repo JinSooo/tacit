@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { act } from "react";
 import { click, installDom, removeDom, render, settle } from "./testing";
 import type { UpdateCheck } from "./settingsTypes";
 
@@ -28,9 +29,39 @@ const { SettingsGeneral } = await import("./SettingsGeneral");
 beforeAll(installDom);
 afterAll(removeDom);
 beforeEach(() => {
+  localStorage.clear();
   state.check = { status: "current" };
   state.installCalls = 0;
   state.installFails = false;
+});
+
+test("appearance and accent apply to the entire reader and survive reopening settings", async () => {
+  const general = <SettingsGeneral lang="en" preference="auto" setPreference={async () => {}} />;
+  const view = await render(general);
+  await click([...view.container.querySelectorAll('input[name="tacit-appearance"]')][2]);
+  await click(view.container.querySelector('input[aria-label="Mist blue"]'));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(document.documentElement.dataset.accent).toBe("blue");
+  await view.unmount();
+
+  const reopened = await render(general);
+  expect(reopened.container.querySelector<HTMLInputElement>('input[aria-label="Mist blue"]')?.checked).toBe(true);
+  expect([...reopened.container.querySelectorAll<HTMLInputElement>('input[name="tacit-appearance"]')][2].checked).toBe(true);
+  await reopened.unmount();
+});
+
+test("setting help opens on focus and click and closes with Escape", async () => {
+  const view = await render(<SettingsGeneral lang="en" preference="auto" setPreference={async () => {}} />);
+  const help = view.container.querySelector<HTMLButtonElement>('button[aria-label="About Start at sign-in"]')!;
+  const tooltip = document.getElementById(help.getAttribute("aria-describedby")!)!;
+  expect(tooltip.hidden).toBe(true);
+  await act(async () => help.focus());
+  expect(tooltip.hidden).toBe(false);
+  await act(async () => help.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(tooltip.hidden).toBe(true);
+  await click(help);
+  expect(tooltip.hidden).toBe(false);
+  await view.unmount();
 });
 
 test("General version row offers an in-app update button when a newer build is found", async () => {

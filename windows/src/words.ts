@@ -230,7 +230,7 @@ export const settingsWords = (lang: Lang) => {
     privacy: l("隐私", "Privacy"),
     maintenance: l("维护", "Maintenance"),
     background: l("后台服务", "Background service"),
-    backendAndConnection: l("后台与连接", "Background service and connection"),
+    devicesAndConnection: l("设备与连接", "Devices & connections"),
     failed: l("操作未完成，请稍后重试。", "Couldn’t finish. Try again later."),
     unavailable: l("后台服务暂时不可用。", "The background service is unavailable."),
     cancel: l("取消", "Cancel"),

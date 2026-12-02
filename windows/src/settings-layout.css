@@ -68,3 +68,43 @@
 .settings-language input:checked + span { background: var(--selected); }
 .settings-language input:focus-visible + span { outline: 2px solid var(--accent); }
 .settings-language input:disabled + span { opacity: .6; }
+
+.settings-appearance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; }
+.appearance-option { position: relative; cursor: pointer; }
+.appearance-option input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+.settings-appearance .appearance-option span {
+  display: grid; justify-items: center; gap: 6px; padding: 10px 4px; text-align: center;
+  border-radius: var(--control); border: 1px solid var(--line);
+}
+.settings-appearance .appearance-option input:checked + span { border-color: var(--accent); color: var(--accent); background: var(--fill); }
+.appearance-option input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-swatches { display: flex; gap: 5px; }
+.settings-swatches .appearance-option span {
+  display: block; width: 24px; height: 24px; border: 3px solid var(--paper); border-radius: 50%;
+  background: var(--swatch); forced-color-adjust: none;
+}
+.settings-swatches .appearance-option input:checked + span { box-shadow: 0 0 0 1px var(--accent); }
+.settings-swatches [data-swatch="jade"] { --swatch: #548476; }
+.settings-swatches [data-swatch="blue"] { --swatch: light-dark(#42658b, #91b2d8); }
+.settings-swatches [data-swatch="plum"] { --swatch: light-dark(#80536e, #d0a1c0); }
+
+.settings-help { position: relative; display: inline-flex; vertical-align: middle; }
+.settings-help-button { display: grid; place-items: center; padding: 3px; color: var(--muted); }
+.settings-help-button:hover { background: var(--fill); }
+.settings-help-text {
+  position: absolute; z-index: 4; inset-block-start: 100%; inset-inline-start: calc(100% - 12px);
+  width: min(260px, 48vw); padding: 8px 10px; background: var(--raised); color: var(--reading);
+  border: 1px solid var(--line); border-radius: var(--control); font-weight: 400;
+  box-shadow: 0 6px 20px rgb(0 0 0 / .12);
+}
+.connection-details > summary:hover { background: var(--fill); }
+.connection-details + .connection-details { border-top: 1px solid var(--line); }
+.connection-details[open] > summary > .settings-actions svg { rotate: 180deg; }
+.connection-guide { padding: 2px 10px 10px; color: var(--reading); }
+.agent-session-list { padding-block: 10px; }
+.connection-guide p + p { margin-top: 6px; }
+
+@media (forced-colors: active) {
+  .settings-appearance .appearance-option input:checked + span,
+  .settings-language input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}

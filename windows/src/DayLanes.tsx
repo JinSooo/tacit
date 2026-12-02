@@ -142,7 +142,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   useEffect(() => {
     const element = canvas.current;
     if (!element || !plotWidth) return;
-    const theme = matchMedia("(prefers-color-scheme: dark)");
+    const contrast = matchMedia("(forced-colors: active)");
     function draw() {
       if (!element) return;
       const scale = window.devicePixelRatio || 1;
@@ -154,6 +154,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
       const style = getComputedStyle(element);
       const accent = style.getPropertyValue("--accent");
       const ink = style.getPropertyValue("--ink");
+      const dark = document.documentElement.dataset.theme === "dark";
       const x = (time: number) => fraction(time) * plotWidth;
       const line = (px: number, top: number, color: string, alpha = 1) => {
         ctx.globalAlpha = alpha;
@@ -180,7 +181,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           const rect = [left, y + inset, width, rowHeight - 2 * inset] as const;
           const dim = (source && source !== name) || (filter && !overlaps(range, filter));
           ctx.globalAlpha = dim ? .25 : .9;
-          ctx.fillStyle = record.id === selected ? accent : colors[name][theme.matches ? 1 : 0] || style.getPropertyValue("--muted");
+          ctx.fillStyle = record.id === selected ? accent : contrast.matches ? ink : colors[name][dark ? 1 : 0] || style.getPropertyValue("--muted");
           roundedBar(ctx, ...rect);
           ctx.fill();
           if (record.id === selected) selectedBar = [...rect];
@@ -212,9 +213,14 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
         ctx.fill();
       }
     }
-    theme.addEventListener("change", draw);
+    const theme = new MutationObserver(draw);
+    theme.observe(document.documentElement, { attributeFilter: ["data-theme", "data-accent"] });
+    contrast.addEventListener("change", draw);
     draw();
-    return () => theme.removeEventListener("change", draw);
+    return () => {
+      theme.disconnect();
+      contrast.removeEventListener("change", draw);
+    };
   });
 
   function show(position: number, length: number) {
