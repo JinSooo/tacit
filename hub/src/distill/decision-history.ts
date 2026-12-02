@@ -1,5 +1,5 @@
 import type { StoredRecord } from "../db.ts";
-import { citedDecision, isDecision, type DecisionCitation } from "./decision-evidence.ts";
+import { citedDecision, type DecisionCitation } from "./decision-evidence.ts";
 import type { DistillStore, Fact } from "./store.ts";
 
 export function decisionHistory(store: DistillStore, threadId: string, visible: (id: string) => boolean, factId?: string) {
@@ -36,7 +36,7 @@ export function decisionHistory(store: DistillStore, threadId: string, visible: 
     if (!previous || !current?.project_id || previous.id === current.id) return [];
     const oldTime = Date.parse(previous.valid_at), newTime = Date.parse(current.valid_at);
     const citations = store.decisionCitations(previous.id, current.id);
-    if (!citations && (!isDecision(previous) || !(newTime > oldTime)
+    if (!citations && (!(newTime > oldTime)
       || previous.evidence.every(id => current.evidence.includes(id)))) return [];
     const oldRecords = evidence(previous, current.project_id), newRecords = evidence(current, current.project_id);
     if (!oldRecords || !newRecords) return [];

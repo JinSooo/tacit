@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
-import { DistillStore } from "../src/distill/store.ts";
+import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { conversationStep } from "../src/distill/run.ts";
@@ -215,9 +215,10 @@ test("desktop decision history uses only the live direct predecessor over HTTP a
       store.assign(row.id, thread, "user", 1);
       return row;
     }
-    function fact(thread: string, text: string, evidence: { id: string; t_start: string }[], reason?: string) {
+    function fact(thread: string, text: string, evidence: { id: string; t_start: string }[],
+      { kind = "decision", reason }: { kind?: Fact["kind"]; reason?: string } = {}) {
       const id = ulid(), at = evidence.at(-1)?.t_start ?? "2026-11-26T18:00:00Z";
-      store.writeFact({ id, thread_id: thread, project_id: project.id, text, kind: "decision", evidence: evidence.map(row => row.id),
+      store.writeFact({ id, thread_id: thread, project_id: project.id, text, kind, evidence: evidence.map(row => row.id),
         reason, valid_at: at, created_at: at, origin: "llm" });
       return id;
     }
@@ -226,11 +227,13 @@ test("desktop decision history uses only the live direct predecessor over HTTP a
     const confirmation = "可以，按你说的来。";
     const priorPart = record("monday", `[AI] ${proposal}`, "2026-11-23T12:59:00Z", "garden#2026-11-23T12:59:00Z");
     const monday = record("monday", `[我] ${confirmation}`, "2026-11-23T13:00:00Z", "garden#2026-11-23T12:59:00Z#2");
+    const question = record("thursday", "苗圃 v1 到底要选几家？", "2026-11-25T12:00:00Z");
     const thursday = record("thursday", "苗圃 v1 改为三家，因为本周人手有限。", "2026-11-26T14:00:00Z");
     const otherVersion = record("independent", "苗圃 v2 保留十家。", "2026-11-26T12:00:00Z");
     const earliest = fact("sunday", "五家", [sunday]);
     const previous = fact("monday", "十家", [priorPart, monday]);
-    const current = fact("thursday", "三家", [thursday], "本周人手有限");
+    const open = fact("thursday", question.body, [question], { kind: "open" });
+    const current = fact("thursday", "三家", [thursday], { reason: "本周人手有限" });
     const independent = fact("independent", "十家", [otherVersion]);
     store.invalidateFact(earliest, previous, "llm", monday.t_start);
     const reconcile = projectDecisions(store, project.id);
@@ -240,8 +243,11 @@ test("desktop decision history uses only the live direct predecessor over HTTP a
         old: { record_id: ref("q", otherVersion.id), quote: otherVersion.body }, newer: { record_id: ref("q", thursday.id), quote: thursday.body } },
       { old_fact_id: ref("d", previous), new_fact_id: ref("d", current), scope: { object: "苗圃", version: "v1" },
         old: { record_id: ref("q", monday.id), quote: confirmation }, newer: { record_id: ref("q", thursday.id), quote: thursday.body } },
+      { old_fact_id: ref("d", open), new_fact_id: ref("d", current), scope: { object: "苗圃", version: "v1" },
+        old: { record_id: ref("q", question.id), quote: question.body }, newer: { record_id: ref("q", thursday.id), quote: thursday.body } },
     ]);
     expect(store.fact(previous)?.superseded_by).toBe(current);
+    expect(store.decisionCitations(open, current)?.previous).toBeTruthy();
     expect(store.fact(independent)?.superseded_by).toBeNull();
     const listPath = "/v1/threads/thursday/decision-history", itemPath = `${listPath}/${current}`;
     const request = { thread_id: "thursday", fact_id: current };
@@ -314,19 +320,23 @@ test("a legacy decision reads scoped originals only while both sides and every c
     const prefix = "🍐".repeat(2000);
     const old = fixture({ source: "manual.note", t_start: time(23), body: prefix + "Order ten crates." });
     const now = fixture({ source: "manual.note", t_start: time(26), body: "Order three crates." });
+    const next = fixture({ source: "manual.note", t_start: time(25), body: "Check how many crates to order." });
     const privateRoot = fixture({ source: "manual.note", t_start: time(20), sensitivity: "private" });
     const publicChild = fixture({ source: "manual.correction", corrects: privateRoot.id, t_start: time(21) });
     const publicRoot = fixture({ source: "manual.note", t_start: time(19) });
     const privateMiddle = fixture({ source: "manual.correction", corrects: publicRoot.id, t_start: time(21), sensitivity: "private" });
     const publicLeaf = fixture({ source: "manual.correction", corrects: privateMiddle.id, t_start: time(22) });
-    expect(hub.db.ingest([old, now, privateRoot, publicChild, publicRoot, privateMiddle, publicLeaf]).accepted).toBe(7);
-    function fact(thread_id: string, valid_at: string, evidence: string[], text: string) {
+    expect(hub.db.ingest([old, now, next, privateRoot, publicChild, publicRoot, privateMiddle, publicLeaf]).accepted).toBe(8);
+    function fact(thread_id: string, valid_at: string, evidence: string[], text: string, kind: Fact["kind"] = "decision") {
       const id = ulid();
-      store.writeFact({ id, thread_id, project_id, kind: "decision", origin: "llm", valid_at, created_at: valid_at,
+      store.writeFact({ id, thread_id, project_id, kind, origin: "llm", valid_at, created_at: valid_at,
         text, reason: "Model guessed a reason", evidence });
       return id;
     }
     const latest = fact("current", now.t_start, [now.id], "Three crates");
+    const task = fact("before", next.t_start, [next.id], next.body, "next");
+    store.invalidateFact(task, latest, "llm", now.t_start);
+    expect(await (await hub.admin("/v1/threads/current/decision-history")).json()).toEqual({ fact_ids: [] });
     for (const evidence of [[], [publicChild.id], [publicLeaf.id]]) {
       const unsupported = fact("before", time(22), evidence.length ? evidence : [old.id], "Hidden previous decision");
       if (!evidence.length) hub.db.db.prepare("UPDATE facts SET evidence='[]' WHERE id=?").run(unsupported);
