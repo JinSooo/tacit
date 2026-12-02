@@ -37,6 +37,13 @@ import top.jinso.tacit.sync.rejectedRecordCategories
 import top.jinso.tacit.sync.syncError
 import top.jinso.tacit.ui.components.*
 
+internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefresh: Boolean): Int = when {
+    !paired -> R.string.relay_after_pairing
+    needsRefresh -> R.string.relay_status_disabled
+    configured -> R.string.relay_status_enabled
+    else -> R.string.relay_status_off
+}
+
 @Composable internal fun MacConnectionPage(app: TacitApp) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -106,7 +113,9 @@ import top.jinso.tacit.ui.components.*
         if (granted) scan() else recoverPermission(Manifest.permission.CAMERA, strings.text(R.string.camera_ungranted))
     }
 
-    var manualOpen by remember { mutableStateOf(false) }
+    var manualOpen by rememberSaveable { mutableStateOf(false) }
+    var tailscaleOpen by rememberSaveable { mutableStateOf(false) }
+    var mailboxOpen by rememberSaveable { mutableStateOf(false) }
     val current = status
     val connected = current?.name != null && !current.removed
     if (current != null && connected) {
@@ -131,32 +140,7 @@ import top.jinso.tacit.ui.components.*
                     }
                 }
             }
-            GroupDivider()
-            SettingsRow(
-                strings.text(R.string.relay_mailbox),
-                status = strings.text(R.string.follows_mac),
-                value = strings.text(when {
-                    current.relayDisabled -> R.string.relay_status_disabled
-                    current.relayConfigured -> R.string.relay_status_enabled
-                    else -> R.string.relay_status_off
-                }),
-            )
-            GroupDivider()
-            SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) }, expanded = manualOpen,
-                onClick = { manualOpen = !manualOpen })
-            Reveal(manualOpen) {
-                Column(
-                    Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MacAddressField(displayAddress, { address = it }, busy)
-                    Reveal(displayAddress != current.manual) {
-                        TonalButton(strings.text(R.string.save_address), { action { app.sync.updateManual(displayAddress); address = null } }, enabled = !busy)
-                    }
-                }
-            }
         }
-        if (current.relayDisabled) Caption(strings.text(R.string.relay_disabled))
     } else if (current != null) {
         if (current.removed) {
             Caption(strings.text(R.string.mac_removed), color = tacitColors.attention)
@@ -181,14 +165,39 @@ import top.jinso.tacit.ui.components.*
                         autoCorrectEnabled = false))
                 TonalButton(strings.text(R.string.connect), { pair(link) }, enabled = linkValid && !busy)
             }
-            GroupDivider()
-            SettingsRow(strings.text(R.string.mac_address), expanded = manualOpen, onClick = { manualOpen = !manualOpen })
+        }
+    }
+
+    if (current != null) {
+        SectionLabel(strings.text(R.string.sync_methods))
+        GroupCard {
+            SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
+                expanded = manualOpen, onClick = { manualOpen = !manualOpen })
             Reveal(manualOpen) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MacAddressField(displayAddress, { address = it }, busy)
+                    if (connected && displayAddress != current.manual) {
+                        TonalButton(strings.text(R.string.save_address), { action { app.sync.updateManual(displayAddress); address = null } }, enabled = !busy)
+                    }
                 }
             }
+            GroupDivider()
+            SettingsRow(strings.text(R.string.tailscale_connect), expanded = tailscaleOpen, onClick = { tailscaleOpen = !tailscaleOpen })
+            Reveal(tailscaleOpen) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Caption(strings.text(R.string.tailscale_setup))
+                    Caption(strings.text(R.string.mac_address_tailscale_hint))
+                }
+            }
+            GroupDivider()
+            val relayState = mailboxStatusLabel(connected, current.relayConfigured, current.relayDisabled)
+            SettingsRow(strings.text(R.string.relay_mailbox), value = strings.text(relayState), expanded = mailboxOpen,
+                onClick = { mailboxOpen = !mailboxOpen })
+            Reveal(mailboxOpen) {
+                Caption(strings.text(R.string.relay_computer_hint), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+            }
         }
+        if (connected && current.relayDisabled) Caption(strings.text(R.string.relay_disabled))
     }
 
     val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
@@ -248,6 +257,5 @@ private fun MacAddressField(address: String, update: (String) -> Unit, busy: Boo
     val strings = uiStrings()
     OutlinedTextField(address, { update(it.take(512)) }, Modifier.fillMaxWidth(),
         enabled = !busy, label = { Text(strings.text(R.string.mac_address)) }, placeholder = { Text(strings.text(R.string.address_empty_hint)) }, singleLine = true,
-        supportingText = { Text(strings.text(R.string.mac_address_tailscale_hint)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
 }

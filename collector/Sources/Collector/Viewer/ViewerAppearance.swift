@@ -29,8 +29,8 @@ enum ViewerTheme: String, CaseIterable {
   var accent: Color {
     switch self {
     case .jade: Palette.accent
-    case .blue: Palette.dynamic(0x456894, 0x9BB9E5)
-    case .plum: Palette.dynamic(0x82516F, 0xDAA9CA)
+    case .blue: Palette.dynamic(0x42658B, 0x91B2D8)
+    case .plum: Palette.dynamic(0x80536E, 0xD0A1C0)
     }
   }
 

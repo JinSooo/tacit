@@ -1,14 +1,37 @@
 package top.jinso.tacit.data
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 internal const val DEFAULT_AUDIO_RETENTION_DAYS = 7
 internal const val MAX_AUDIO_RETENTION_DAYS = 365
 
+internal enum class DisplayMode(val dark: Boolean?) { SYSTEM(null), LIGHT(false), DARK(true) }
+internal enum class ThemeAccent { JADE, BLUE, PLUM }
+internal data class Appearance(val mode: DisplayMode, val accent: ThemeAccent)
+
 class Preferences(context: Context) {
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     internal companion object { const val FILE = "settings" }
+
+    private val appearanceState = MutableStateFlow(Appearance(
+        DisplayMode.entries.find { it.name.equals(prefs.getString("appearance.mode", null), true) } ?: DisplayMode.SYSTEM,
+        ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.JADE,
+    ))
+    internal val appearance = appearanceState.asStateFlow()
+
+    internal fun setDisplayMode(mode: DisplayMode) {
+        prefs.edit().putString("appearance.mode", mode.name.lowercase()).apply()
+        appearanceState.update { it.copy(mode = mode) }
+    }
+
+    internal fun setThemeAccent(accent: ThemeAccent) {
+        prefs.edit().putString("appearance.accent", accent.name.lowercase()).apply()
+        appearanceState.update { it.copy(accent = accent) }
+    }
 
     internal var hubLanguage: String?
         get() = prefs.getString("hub_language", null)

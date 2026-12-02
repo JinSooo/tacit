@@ -30,6 +30,17 @@ class UiFormatTest {
         assertEquals("1,234 records", strings.quantity(R.plurals.record_count, 1234, "1,234"))
     }
 
+    @Test fun windowsRecordsUseTheSameRecognizableSymbolsAndNamesAsMacRecords() {
+        val english = UiFormat(TestStrings(AppLang.EN), AppLang.EN, use24Hour = true)
+        for ((kind, icon) in mapOf("wechat" to R.drawable.ph_chats_circle, "audio" to R.drawable.ph_microphone,
+            "browser" to R.drawable.ph_globe, "screen" to R.drawable.ph_browser)) {
+            assertEquals(icon, top.jinso.tacit.ui.components.sourceGlyph("windows.$kind"))
+            for (format in listOf(chinese, english)) {
+                assertEquals(format.sourceName("mac.$kind"), format.sourceName("windows.$kind"))
+            }
+        }
+    }
+
     @Test fun sourceNamesUseUserFacingLabels() {
         assertEquals("手机录音", chinese.sourceName("android.audio"))
         assertEquals("对话", chinese.sourceName("mac.audio"))

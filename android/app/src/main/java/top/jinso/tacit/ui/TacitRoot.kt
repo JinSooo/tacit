@@ -32,7 +32,7 @@ import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
 @Composable
-fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme {
+fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.collectAsState().value) {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current as ViewModelStoreOwner

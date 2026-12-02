@@ -10,8 +10,8 @@
     <string name="acceleration_validating">Checking hardware acceleration</string>
     <string name="activity_notifications">Background notifications</string>
     <string name="address_empty_hint">Leave blank for automatic discovery</string>
-    <string name="mac_address_tailscale_hint">For Tailscale, enter your computer’s Tailscale address and device port, for example 100.101.102.103:47824.</string>
-    <string name="ai_summaries">AI summaries</string>
+    <string name="mac_address_tailscale_hint">If needed, enter the host’s Tailscale address and device port under Direct address, for example 100.101.102.103:47824.</string>
+    <string name="ai_summaries">Phone conversation summaries</string>
     <string name="ai_summary_disabled">AI summaries are off</string>
     <string name="ai_summary_enabled">AI summaries are on</string>
     <string name="ai_summary_hint">This service receives non-private transcripts to summarize. You can use a local service.</string>
@@ -51,7 +51,7 @@
     <string name="connect_mac">Connect to a computer</string>
     <string name="connect_scan">Scan to connect</string>
     <string name="connecting_mac">Connecting to computer…</string>
-    <string name="connection_hint">On your computer, go to Settings › Background service and connection › Devices in Tacit to get a QR code or invite link.</string>
+    <string name="connection_hint">On your Mac or Windows PC, open Tacit Settings › Devices &amp; connections › Devices › Add device to get an invite.</string>
     <string name="pairing_transcript_scope">New transcripts sync to this computer. When you switch computers, eligible past transcripts with no private versions also sync. Audio stays on the phone. Earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
@@ -110,7 +110,7 @@
     <string name="local_recordings">Local recordings</string>
     <string name="lock_recents">Keep in recent apps</string>
     <string name="lock_recents_hint">Touch and hold Tacit in recent apps, then lock it</string>
-    <string name="mac_address">Computer address</string>
+    <string name="mac_address">Direct address</string>
     <string name="mac_removed">This phone was removed. Add it again in Tacit on your computer.</string>
     <string name="mac_removed_notice">Add this phone again in Tacit on your computer</string>
     <string name="maker_phone">%1$s phone</string>
@@ -210,10 +210,10 @@
     <string name="rejection_invalid_time">Invalid time</string>
     <string name="rejection_source">Unsupported source</string>
     <string name="rejection_too_long">Record too long</string>
-    <string name="relay_disabled">The relay mailbox is off. Sync resumes on the same network as your computer.</string>
+    <string name="relay_disabled">The mailbox settings will refresh when this phone can reach the host directly.</string>
     <string name="relay_mailbox">Relay mailbox</string>
-    <string name="relay_status_disabled">Paused</string>
-    <string name="relay_status_enabled">On</string>
+    <string name="relay_status_disabled">Needs direct sync</string>
+    <string name="relay_status_enabled">Configured</string>
     <string name="relay_status_off">Off</string>
     <string name="removed">Removed</string>
     <string name="retention_days">Days to keep</string>
@@ -269,7 +269,7 @@
     <string name="sync_network_mismatch">Your phone and computer may be on different networks</string>
     <string name="sync_pair_failed">Couldn\'t connect. Create a new invite on your computer.</string>
     <string name="sync_pair_rate_limited">The relay mailbox reached its daily request limit. Try later, or join the same network as your computer.</string>
-    <string name="sync_pair_relay_full">The relay mailbox is full. Try later, or join the same network as your computer.</string>
+    <string name="sync_pair_relay_full">The mailbox is full. Try later or connect directly over Wi-Fi or Tailscale.</string>
     <string name="sync_queued">Can\'t reach your computer. Records are queued for sync.</string>
     <string name="sync_relay_full">The relay mailbox is full. Sync will resume after your computer retrieves the records.</string>
     <string name="sync_relay_rate_limited">The relay mailbox reached its daily request limit. Tacit will retry.</string>
@@ -408,4 +408,18 @@
     <string name="summary_address_https">A public service address must start with https://.</string>
     <string name="summary_address_components">Remove credentials, query parameters or the # fragment from the service address.</string>
     <string name="recording_background_limited">Battery restrictions may interrupt recording. Check background operation settings.</string>
+    <string name="appearance">Appearance</string>
+    <string name="appearance_mode">Display mode</string>
+    <string name="appearance_system">Follow system</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="theme_accent">Accent color</string>
+    <string name="accent_jade">Jade</string>
+    <string name="accent_blue">Mist blue</string>
+    <string name="accent_plum">Plum</string>
+    <string name="sync_methods">Connection options</string>
+    <string name="tailscale_connect">Tailscale</string>
+    <string name="tailscale_setup">Connect this phone and the computer running the Tacit background service to the same Tailscale network. You can then sync over cellular while the computer is online.</string>
+    <string name="relay_after_pairing">After pairing</string>
+    <string name="relay_computer_hint">An admin sets up the mailbox in Tacit on a computer. When a direct connection is unavailable, the mailbox holds encrypted records until delivery.</string>
 </resources>

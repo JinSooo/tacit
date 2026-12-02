@@ -1,18 +1,25 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.jinso.tacit.data.Appearance
+import top.jinso.tacit.data.ThemeAccent
 
-internal class TacitPalette(
+internal data class TacitPalette(
     val paper: Color, val raised: Color, val ink: Color, val readingBody: Color,
     val muted: Color, val faint: Color, val line: Color, val fill: Color,
     val accent: Color, val onAccent: Color, val accentContainer: Color, val attention: Color,
@@ -48,14 +55,31 @@ private val tacitShapes = Shapes(
     extraLarge = RoundedCornerShape(14.dp),
 )
 
+internal fun paletteFor(accent: ThemeAccent, isDark: Boolean): TacitPalette {
+    val base = if (isDark) dark else light
+    return when (accent) {
+        ThemeAccent.JADE -> base
+        ThemeAccent.BLUE -> if (isDark) base.copy(accent = Color(0xFF91B2D8), accentContainer = Color(0xFF304662))
+            else base.copy(accent = Color(0xFF42658B), accentContainer = Color(0xFFE4ECF4))
+        ThemeAccent.PLUM -> if (isDark) base.copy(accent = Color(0xFFD0A1C0), accentContainer = Color(0xFF543A4B))
+            else base.copy(accent = Color(0xFF80536E), accentContainer = Color(0xFFF3E7EF))
+    }
+}
+
 @Composable
-fun TacitTheme(content: @Composable () -> Unit) {
-    val isDark = isSystemInDarkTheme()
-    val palette = if (isDark) dark else light
+internal fun TacitTheme(appearance: Appearance, content: @Composable () -> Unit) {
+    val isDark = appearance.mode.dark ?: isSystemInDarkTheme()
+    val palette = paletteFor(appearance.accent, isDark)
+    val activity = LocalActivity.current as? ComponentActivity
+    LaunchedEffect(activity, isDark) {
+        val clear = android.graphics.Color.TRANSPARENT
+        val bars = if (isDark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+        activity?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+    }
     val base = if (isDark) darkColorScheme() else lightColorScheme()
     val colors = with(palette) {
         base.copy(
-            primary = ink, onPrimary = paper, primaryContainer = fill, onPrimaryContainer = ink,
+            primary = accent, onPrimary = onAccent, primaryContainer = accentContainer, onPrimaryContainer = ink,
             secondary = ink, onSecondary = paper, secondaryContainer = fill, onSecondaryContainer = ink,
             background = paper, onBackground = ink, surface = paper, onSurface = ink,
             surfaceVariant = raised, onSurfaceVariant = muted, outline = faint, outlineVariant = line,

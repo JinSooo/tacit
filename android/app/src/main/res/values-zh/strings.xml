@@ -10,8 +10,8 @@
     <string name="acceleration_validating">正在验证芯片加速转写</string>
     <string name="activity_notifications">运行通知</string>
     <string name="address_empty_hint">留空自动发现</string>
-    <string name="mac_address_tailscale_hint">使用 Tailscale 时，填电脑的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
-    <string name="ai_summaries">AI 总结</string>
+    <string name="mac_address_tailscale_hint">连不上时，在「直连地址」填中枢的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
+    <string name="ai_summaries">手机对话总结</string>
     <string name="ai_summary_disabled">AI 总结已关闭</string>
     <string name="ai_summary_enabled">AI 总结已开启</string>
     <string name="ai_summary_hint">开启后，非私密对话的转写文字会发给此服务写总结，也可填本机或局域网服务。</string>
@@ -51,7 +51,7 @@
     <string name="connect_mac">连接电脑</string>
     <string name="connect_scan">扫码连接</string>
     <string name="connecting_mac">正在连接电脑…</string>
-    <string name="connection_hint">在电脑的 Tacit 里打开“设置 › 后台与连接 › 设备”，获取二维码或邀请链接。</string>
+    <string name="connection_hint">在 Mac 或 Windows 的 Tacit 中打开「设置 › 设备与连接 › 设备 › 添加设备」，获取邀请。</string>
     <string name="pairing_transcript_scope">新转写会同步到这台电脑。换电脑时也会补发可同步的非私密旧转写。原录音留在手机，之前的电脑保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
@@ -110,7 +110,7 @@
     <string name="local_recordings">本机录音</string>
     <string name="lock_recents">最近任务锁定</string>
     <string name="lock_recents_hint">在最近任务里长按 Tacit 卡片并锁定</string>
-    <string name="mac_address">电脑地址</string>
+    <string name="mac_address">直连地址</string>
     <string name="mac_removed">这台手机已被移除，请在电脑的 Tacit 中重新添加。</string>
     <string name="mac_removed_notice">这台手机已被移除，请在电脑的 Tacit 中重新添加</string>
     <string name="maker_phone">%1$s 手机</string>
@@ -210,10 +210,10 @@
     <string name="rejection_invalid_time">时间格式异常</string>
     <string name="rejection_source">来源不支持</string>
     <string name="rejection_too_long">单条内容过长</string>
-    <string name="relay_disabled">中转信箱已停用，回到和电脑同一个网络后会自动同步。</string>
+    <string name="relay_disabled">手机与中枢恢复直连后，会自动更新信箱设置。</string>
     <string name="relay_mailbox">中转信箱</string>
-    <string name="relay_status_disabled">已停用</string>
-    <string name="relay_status_enabled">已启用</string>
+    <string name="relay_status_disabled">待直连更新</string>
+    <string name="relay_status_enabled">已配置</string>
     <string name="relay_status_off">未启用</string>
     <string name="removed">已移除</string>
     <string name="retention_days">保留天数</string>
@@ -269,7 +269,7 @@
     <string name="sync_network_mismatch">手机和电脑可能不在同一网络</string>
     <string name="sync_pair_failed">无法完成连接，请在电脑上重新生成邀请</string>
     <string name="sync_pair_rate_limited">中转信箱今日请求已达上限，请稍后再试，或和电脑连到同一网络后重试</string>
-    <string name="sync_pair_relay_full">中转信箱空间已满，请稍后再试，或和电脑连到同一网络后重试</string>
+    <string name="sync_pair_relay_full">信箱已满。稍后重试，或通过局域网或 Tailscale 直连。</string>
     <string name="sync_queued">暂时连不上电脑，记录已排队等待同步</string>
     <string name="sync_relay_full">中转信箱空间已满，等电脑取走后会自动继续</string>
     <string name="sync_relay_rate_limited">中转信箱今日请求已达上限，稍后会自动重试</string>
@@ -396,4 +396,18 @@
     <string name="summary_address_https">公网服务地址必须以 https:// 开头。</string>
     <string name="summary_address_components">请去掉服务地址里的账号密码、查询参数或 # 后的内容。</string>
     <string name="recording_background_limited">系统省电限制可能中断录音，请检查后台运行设置。</string>
+    <string name="appearance">外观</string>
+    <string name="appearance_mode">显示模式</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_light">浅色</string>
+    <string name="appearance_dark">深色</string>
+    <string name="theme_accent">主题色</string>
+    <string name="accent_jade">铜绿</string>
+    <string name="accent_blue">雾蓝</string>
+    <string name="accent_plum">梅紫</string>
+    <string name="sync_methods">连接方式</string>
+    <string name="tailscale_connect">Tailscale</string>
+    <string name="tailscale_setup">让手机和运行 Tacit 后台的电脑加入同一个 Tailscale 网络。电脑在线时，手机用流量也能同步。</string>
+    <string name="relay_after_pairing">配对后可用</string>
+    <string name="relay_computer_hint">管理员在电脑的 Tacit 中设置信箱。无法直连时，信箱会暂存加密记录，等电脑上线后投递。</string>
 </resources>
