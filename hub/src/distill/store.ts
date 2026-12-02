@@ -195,7 +195,7 @@ export class DistillStore {
   directDecisionPredecessors(threadId: string, factId?: string) {
     return this.sql.prepare(`SELECT old.id AS previous, current.id AS current
       FROM facts current JOIN threads owner ON owner.id=current.thread_id AND owner.project_id=current.project_id
-      JOIN facts old ON old.project_id=current.project_id AND old.superseded_by=current.id
+      JOIN facts old ON old.project_id=current.project_id AND old.superseded_by=current.id AND old.kind IN ('decision','rejected')
       WHERE current.thread_id=? AND (? IS NULL OR current.id=?) AND current.kind='decision'
         AND current.invalid_at IS NULL AND current.superseded_by IS NULL AND old.invalid_at IS NOT NULL
       ORDER BY current.id, julianday(old.valid_at) DESC, old.id DESC`).all(threadId, factId ?? null, factId ?? null) as
