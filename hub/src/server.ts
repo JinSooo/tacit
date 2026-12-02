@@ -180,6 +180,16 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         const value = recordId ? projection.projectEvidenceRecord(projectId, recordId) : projection.projectEvidence(projectId);
         return Response.json(value, { headers: { "cache-control": "no-store" } });
       }
+      const priorDecision = /^\/v1\/threads\/([\w-]{1,128})\/decision-history(?:\/([0-9A-HJKMNP-TV-Z]{26}))?$/.exec(url.pathname);
+      if (method === "GET" && priorDecision) {
+        const [, thread_id, fact_id] = priorDecision;
+        const record_id = url.searchParams.get("record_id") ?? undefined;
+        const offset = url.searchParams.has("offset") ? Number(url.searchParams.get("offset")) : undefined;
+        const value = db.db.transaction(() =>
+          new Projection(db, Date.now()).decisionHistory({ thread_id, fact_id, record_id, offset }, !!fact_id),
+        )();
+        return Response.json(value, { headers: { "cache-control": "no-store" } });
+      }
       const entity = /^\/v1\/(threads|projects)\/([^/]+)$/.exec(url.pathname);
       if (method === "GET" && entity) {
         const level = url.searchParams.get("level") ?? "brief";

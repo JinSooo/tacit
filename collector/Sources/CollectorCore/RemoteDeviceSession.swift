@@ -777,7 +777,8 @@ public actor RemoteDeviceSession {
   }
 
   private static func isLiveRead(_ op: String) -> Bool {
-    ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads"].contains(op)
+    ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads",
+     "decision.history", "decision.history.get"].contains(op)
   }
 
   private static func relayAllowed(_ op: String) -> Bool {

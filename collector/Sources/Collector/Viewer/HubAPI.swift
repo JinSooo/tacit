@@ -390,6 +390,12 @@ final class HubAPI: @unchecked Sendable {
       device: binding.remote == nil ? nil : .init("records.agent-reads", parameters), expectedBinding: binding))
   }
 
+  func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
+    let suffix = request.fact.map { "/\($0)" } ?? ""
+    return try await get(DecisionHistoryResponse.self, "/v1/threads/\(request.thread)/decision-history\(suffix)",
+                         ["record_id": request.record, "offset": request.offset.map(String.init)])
+  }
+
   func pending() async throws -> [PendingItem] {
     struct R: Decodable { let pending: [PendingItem] }
     return try await get(R.self, "/v1/pending", device: .init("pending.list")).pending

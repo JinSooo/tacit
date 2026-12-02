@@ -155,6 +155,16 @@ export function words(lang: Lang) {
     taskEvidence: text("依据", "Based on"),
     taskGoal: text("目标", "Goal"),
     taskProgress: text("进展", "Progress"),
+    decisionHistory: text("此前怎么定的", "Previous decision"),
+    previousDecision: text("上一次决定", "Previous decision"),
+    currentDecision: text("当前决定", "Current decision"),
+    decisionChangeReason: text("变更原因", "Reason for the change"),
+    decisionEvidence: {
+      proposal: text("原提议", "Original proposal"),
+      confirmation: text("确认原话", "Original confirmation"),
+      quote: text("决定原话", "Original words"),
+      record: text("依据原文", "Supporting record"),
+    },
     taskStatus: {
       active: text("进行中", "In progress"),
       paused: text("已暂停", "Paused"),

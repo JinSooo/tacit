@@ -166,7 +166,7 @@ struct ThreadPage: View {
           .overlay(alignment: .leading) { Rectangle().fill(Palette.hairline).frame(width: 2) }
       case 1:
         DetailBody(detail: d, progressLabel: L10n.progress, progress: d.detail?.progress)
-        FactsView(facts: d.facts ?? [], loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
+        FactsView(thread: id, facts: d.facts ?? [], loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
       default:
         EvidenceList(loader: evidence) { Task { await loadEvidence() } }
       }
@@ -243,11 +243,14 @@ struct ArtifactChip: View {
 
 /// 下一步 / 未决 / 已定 / 推测 / 否决，各自一组；失效的不显示。
 struct FactsView: View {
+  let thread: String
   let facts: [Fact]
   let loadEvidence: () async throws -> [Evidence]
   let onChanged: () -> Void
   @State private var correcting: Fact?
   @State private var evidence = Loader<[Evidence]>()
+  @Environment(ViewerStore.self) private var store
+  @State private var historyLinks: (revision: Int, checkedAt: Date, ids: Set<String>)?
 
   var body: some View {
     let live = facts.filter { $0.invalidAt == nil && $0.supersededBy == nil }
@@ -255,22 +258,42 @@ struct FactsView: View {
       ForEach(SourceInfo.factLabels, id: \.kind) { g in
         let rows = live.filter { $0.kind == g.kind }
         if !rows.isEmpty {
-          FactGroup(kind: g.kind, label: L10n.factKind(g.kind, chinese: g.label), symbol: g.symbol, rows: rows, evidence: evidence, loadEvidence: loadEvidence, onChanged: onChanged) { correcting = $0 }
+          FactGroup(thread: thread, kind: g.kind, label: L10n.factKind(g.kind, chinese: g.label), symbol: g.symbol,
+                    rows: rows, evidence: evidence, loadEvidence: loadEvidence, history: availableHistory,
+                    onChanged: onChanged) { correcting = $0 }
         }
       }
     }
     .sheet(item: $correcting) { f in FactCorrectionSheet(fact: f) { onChanged() } }
+    .task(id: store.canReadLiveProjectEvidence && live.contains(where: { $0.kind == "decision" }) ? store.revision : nil) {
+      historyLinks = nil
+      guard store.canReadLiveProjectEvidence, live.contains(where: { $0.kind == "decision" }) else { return }
+      let revision = store.revision
+      while !Task.isCancelled {
+        let result = try? await store.dataSource.decisionHistory(.init(thread: thread))
+        guard !Task.isCancelled, revision == store.revision, store.canReadLiveProjectEvidence else { return }
+        historyLinks = result?.factIds.map { (revision, Date(), Set($0)) }
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+  }
+
+  private var availableHistory: (checkedAt: Date, ids: Set<String>)? {
+    guard store.canReadLiveProjectEvidence, let historyLinks, historyLinks.revision == store.revision else { return nil }
+    return (historyLinks.checkedAt, historyLinks.ids)
   }
 }
 
 /// 一组事实最新的在前（中枢按 created_at 升序返回），默认只列 5 条，其余点"展开全部"再看。
 struct FactGroup: View {
+  let thread: String
   let kind: String
   let label: String
   let symbol: String
   let rows: [Fact]
   let evidence: Loader<[Evidence]>
   let loadEvidence: () async throws -> [Evidence]
+  let history: (checkedAt: Date, ids: Set<String>)?
   let onChanged: () -> Void
   let onCorrect: (Fact) -> Void
   @State private var expanded = false
@@ -287,7 +310,9 @@ struct FactGroup: View {
       }
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(shown.enumerated()), id: \.element.id) { i, f in
-          FactRow(fact: f, evidence: evidence, loadEvidence: loadEvidence, onCorrect: { onCorrect(f) }, onChanged: onChanged)
+          FactRow(thread: thread, fact: f, evidence: evidence, loadEvidence: loadEvidence,
+                  historyCheckedAt: history.flatMap { $0.ids.contains(f.id) ? $0.checkedAt : nil },
+                  onCorrect: { onCorrect(f) }, onChanged: onChanged)
           if i < shown.count - 1 { Divider().padding(.leading, 16) }
         }
       }
@@ -301,9 +326,11 @@ struct FactGroup: View {
 }
 
 struct FactRow: View {
+  let thread: String
   let fact: Fact
   let evidence: Loader<[Evidence]>
   let loadEvidence: () async throws -> [Evidence]
+  let historyCheckedAt: Date?
   let onCorrect: () -> Void
   let onChanged: () -> Void
   @Environment(ViewerStore.self) private var store
@@ -343,6 +370,9 @@ struct FactRow: View {
       }
       .font(.system(size: TextSize.caption))
       .padding(.top, 4)
+      if let historyCheckedAt {
+        DecisionHistoryDisclosure(thread: thread, fact: fact.id, checkedAt: historyCheckedAt)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, 16).padding(.vertical, 12)

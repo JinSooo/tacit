@@ -370,12 +370,7 @@ impl DeviceSession {
             return Err(DeviceError::Offline);
         };
 
-        let reseal = if direct_attempted && is_live_record_read(op) {
-            plaintext.nonce = random_nonce_base64url();
-            true
-        } else {
-            prepare_relay_read(&mut plaintext)
-        };
+        let reseal = prepare_relay_read(&mut plaintext, direct_attempted);
         let envelope = if reseal {
             seal_request(
                 &self.hub_pk_bytes,
@@ -824,13 +819,16 @@ impl DeviceSession {
     }
 }
 
-// When a direct read falls back to the mailbox, request only public data.
-// Give the changed request a fresh nonce in case the direct reply was lost.
 fn is_live_record_read(op: &str) -> bool {
-    matches!(op, "records.quote" | "records.agent-reads")
+    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get")
 }
 
-fn prepare_relay_read(request: &mut RequestPlaintext) -> bool {
+// Keep mailbox reads public and give a live read its own nonce after a direct attempt.
+fn prepare_relay_read(request: &mut RequestPlaintext, direct_attempted: bool) -> bool {
+    if direct_attempted && is_live_record_read(&request.op) {
+        request.nonce = random_nonce_base64url();
+        return true;
+    }
     if !matches!(
         request.op.as_str(),
         "records.get"
@@ -860,6 +858,23 @@ mod relay_read_tests {
     use super::*;
 
     #[test]
+    fn live_reads_start_a_fresh_request_when_switching_channels() {
+        for op in ["decision.history", "decision.history.get", "records.quote", "records.agent-reads"] {
+            let body = json!({ "thread_id": "garden" });
+            let mut request = RequestPlaintext {
+                op: op.into(),
+                ts: Utc::now().to_rfc3339(),
+                nonce: "direct".into(),
+                body: body.clone(),
+            };
+            assert!(!prepare_relay_read(&mut request, false));
+            assert!(prepare_relay_read(&mut request, true));
+            assert_eq!(request.body, body);
+            assert_ne!(request.nonce, "direct");
+        }
+    }
+
+    #[test]
     fn a_private_capable_direct_lookup_reseals_as_a_public_read_on_fallback() {
         let mut request = RequestPlaintext {
             op: "timeline.locate".into(),
@@ -867,11 +882,11 @@ mod relay_read_tests {
             nonce: "direct".into(),
             body: json!({"record_id": "sample", "include_private": true}),
         };
-        assert!(prepare_relay_read(&mut request));
+        assert!(prepare_relay_read(&mut request, true));
         assert_eq!(request.body, json!({"record_id": "sample"}));
         assert_ne!(request.nonce, "direct");
         let nonce = request.nonce.clone();
-        assert!(!prepare_relay_read(&mut request));
+        assert!(!prepare_relay_read(&mut request, true));
         assert_eq!(request.nonce, nonce);
     }
 }

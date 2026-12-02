@@ -474,6 +474,20 @@ async fn remote_request(
                 }),
             }
         }
+        (Method::GET, ["threads", id, "decision-history", rest @ ..]) if rest.len() <= 1 => {
+            let reply = if let [fact] = rest {
+                let mut args = query_map(query, &["record_id"], &["offset"], &[]);
+                args.insert("thread_id".into(), json!(id));
+                args.insert("fact_id".into(), json!(fact));
+                send_op(&session, "decision.history.get", Value::Object(args), timeout).await?
+            } else {
+                send_op(&session, "decision.history", json!({ "thread_id": id }), timeout).await?
+            };
+            if !state.remote.session().await.is_some_and(|current| Arc::ptr_eq(&current, &session)) {
+                return Err("background_unavailable".into());
+            }
+            Ok(reply)
+        }
         (Method::GET, ["now"]) => {
             ensure_projection_synced(&proj, &session).await;
             Ok(HubResponse {

@@ -1557,6 +1557,54 @@ private func locateBun() -> String? {
     - after deleting \(seeded.ids.recT2) & \(seeded.ids.recT3): gone=\(afterDeleteSync.goneRecordIDs), today_items_after=\(cacheAfterDelete?.detail?.items?.count ?? 0), widget_segments_before=\(widgetBeforeDelete.segments.count) -> after=\(widgetAfterDelete.segments.count)
     """)
 
+    // History is a live read even when the surrounding thread uses the projection.
+    let historyThread = seeded.ids.threadA
+    let previousID = ULID.make(), currentID = ULID.make()
+    let previousTime = "2026-11-23T09:00:00.000Z", currentTime = "2026-11-26T09:00:00Z"
+    let firstPage = String(repeating: "梨", count: 2000)
+    for (id, at, body) in [(previousID, previousTime, firstPage + "周一选十家。"), (currentID, currentTime, "周四改为三家。")] {
+      try await api.saveManual([
+        "id": id, "schema": 1, "device": "mac", "source": "manual.note", "kind": "event",
+        "t_start": at, "title": "合成苗圃试点", "body": body, "sensitivity": "normal", "capture": ["method": "manual"],
+      ])
+    }
+    func historyFact(_ text: String, record: String, at: String, supersedes: String? = nil) async throws -> Fact {
+      var body: [String: Any] = ["kind": "decision", "text": text, "evidence": [record], "valid_at": at,
+                                 "thread_id": historyThread, "project_id": seeded.ids.projA]
+      if let supersedes { body["supersedes"] = supersedes }
+      return try await api.call(Fact.self, "POST", "/v1/facts", body)
+    }
+    let before = try await historyFact("试点十家", record: previousID, at: previousTime)
+    let after = try await historyFact("试点三家", record: currentID, at: currentTime, supersedes: before.id)
+    let links = DecisionHistoryRequest(thread: historyThread)
+    let history = DecisionHistoryRequest(thread: historyThread, fact: after.id)
+    let continuation = DecisionHistoryRequest(thread: historyThread, fact: after.id, record: previousID, offset: 2000)
+    for client: any ViewerDataSource in [httpSource, adaptiveSource] {
+      #expect(try await client.decisionHistory(links).factIds == [after.id])
+      let read = try #require(try await client.decisionHistory(history).history)
+      #expect(read.previous.text == "试点十家")
+      #expect(ViewerTime.parse(read.previous.at) == ViewerTime.parse(previousTime))
+      #expect(ViewerTime.parse(read.current.at) == ViewerTime.parse(currentTime))
+      #expect(read.previous.evidence.first?.text == firstPage)
+      #expect(try await client.decisionHistory(continuation).record?.text == "周一选十家。")
+    }
+    try await api.saveManual([
+      "id": ULID.make(), "schema": 1, "device": "mac", "source": "manual.correction", "kind": "event",
+      "t_start": "2026-11-27T09:00:00Z", "title": "合成私密修正", "body": "仅供测试", "corrects": previousID,
+      "sensitivity": "private", "capture": ["method": "manual"],
+    ])
+    for client: any ViewerDataSource in [httpSource, adaptiveSource] {
+      #expect(try await client.decisionHistory(links).factIds == [])
+      for request in [history, continuation] {
+        do {
+          _ = try await client.decisionHistory(request)
+          Issue.record("Revoked decision history was readable")
+        } catch let error as HubError { #expect(error.status == 404) }
+      }
+    }
+    try await api.deleteRecord(previousID)
+    try await api.deleteRecord(currentID)
+
     let httpDay = try #require(TimelineDay.date(seeded.actionsDates[0]))
     let deviceDay = try #require(TimelineDay.date(seeded.actionsDates[1]))
     let httpSegment = try #require(try await api.diary(httpDay)?.detail?.items?.first)

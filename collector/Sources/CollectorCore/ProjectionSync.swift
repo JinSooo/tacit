@@ -1571,6 +1571,17 @@ public actor ProjectionSync {
     return result
   }
 
+  public func decisionHistory(thread: String, fact: String?, record: String?, offset: Int?) async throws -> DeviceResponsePayload {
+    var body: [String: DeviceJSON] = ["thread_id": .string(thread)]
+    if let fact { body["fact_id"] = .string(fact) }
+    if let record, let offset {
+      body["record_id"] = .string(record)
+      body["offset"] = .int(Int64(offset))
+    }
+    return try await cachedRead(op: fact == nil ? "decision.history" : "decision.history.get", body: body,
+                                invalidateOnAnyRecordGone: true, useCache: false)
+  }
+
   /// 按需调用 `history.segments`，结果缓存在内存 LRU。
   public func historySegments(from: String, to: String, device: String? = nil, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
     var body: [String: DeviceJSON] = ["from": .string(from), "to": .string(to)]
@@ -1664,7 +1675,8 @@ public actor ProjectionSync {
         throw error
       }
       try validateCacheWrite()
-    } while (op == "conversations.detail" || op == "project.evidence") && revision != correctionRevision
+    } while (op == "conversations.detail" || op == "project.evidence" || op == "decision.history" ||
+             op == "decision.history.get") && revision != correctionRevision
     if useCache {
       var recordIDs = extraRecordIDs
       if let ids = payload.body["record_ids"]?.arrayValue {

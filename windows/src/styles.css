@@ -806,6 +806,10 @@ dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
 .fact-reason, .fact-actions { font-size: var(--caption); }
 .fact-reason { margin-top: 4px; }
 .fact-actions, .fact-corrections { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+.decision-history { margin-top: 4px; font-size: var(--caption); }
+.decision-history-content { display: grid; gap: 12px; padding-block: 8px; }
+.decision-history-original { margin-top: 4px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.decision-history-original blockquote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fact-corrections { opacity: 0; }
 .fact-row:hover .fact-corrections, .fact-row:focus-within .fact-corrections { opacity: 1; }
 .fact-menu { position: fixed; min-width: 156px; }

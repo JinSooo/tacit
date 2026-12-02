@@ -5,6 +5,7 @@ import { api } from "./api";
 import type { Fact, Project } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DelayedMessage } from "./DelayedMessage";
+import { DecisionHistoryDisclosure } from "./DecisionHistory";
 import type { Lang } from "./i18n";
 import { StoryUpdates } from "./StoryUpdates";
 import { useResource } from "./useResource";
@@ -35,9 +36,10 @@ export function TaskStory({ id, lang, openRecord, openTaskDetail, changed }: {
 const levels = ["brief", "detail", "evidence"] as const;
 const kinds = ["next", "open", "decision", "inference", "rejected"] as const;
 
-export function TaskDetailPage({ id, lang, changed, openRecord, projects, openProject }: {
+export function TaskDetailPage({ id, lang, changed, openRecord, projects, openProject, historyReady = true }: {
   id: string; lang: Lang; changed: () => void; openRecord: OpenRecord;
   projects: Project[]; openProject: (id: string) => void;
+  historyReady?: boolean;
 }) {
   const t = words(lang);
   const [level, setLevel] = useState<(typeof levels)[number]>("detail");
@@ -46,6 +48,11 @@ export function TaskDetailPage({ id, lang, changed, openRecord, projects, openPr
   const load = useCallback(() => api.taskDetail(id), [id]);
   const { data, error } = useResource(id, load, 0, true, revision);
   const live = (data?.facts ?? []).filter(fact => !fact.invalid_at && !fact.superseded_by && !hidden.has(fact.id)).reverse();
+  const loadHistory = useCallback(() => api.decisionHistoryLinks(id), [id]);
+  const [historyVisit, setHistoryVisit] = useState(0);
+  const canReadHistory = historyReady && level === "detail" && live.some(fact => fact.kind === "decision");
+  const history = useResource(`${id}:${revision}:${historyVisit}`, loadHistory, 30_000, canReadHistory);
+  useEffect(() => { if (!canReadHistory) setHistoryVisit(visit => visit + 1); }, [canReadHistory]);
 
   function updated(fact: Fact) {
     setHidden(previous => new Set([...previous, fact.id]));
@@ -90,8 +97,8 @@ export function TaskDetailPage({ id, lang, changed, openRecord, projects, openPr
       {!live.length && !data.detail?.goal?.trim() && !data.detail?.progress?.trim() && <p className="muted">{t.noFacts}</p>}
       {kinds.map(kind => {
         const facts = live.filter(fact => fact.kind === kind);
-        return facts.length > 0 && <FactGroup key={kind} facts={facts} kind={kind} lang={lang} updated={updated}
-          openRecord={openRecord} evidenceChanged={refresh} />;
+        return facts.length > 0 && <FactGroup key={kind} thread={id} facts={facts} kind={kind} lang={lang} updated={updated}
+          openRecord={openRecord} evidenceChanged={refresh} historyIds={kind === "decision" && !history.error ? history.data : undefined} />;
       })}
     </div>}
     {level === "evidence" && <TaskEvidenceList id={id} lang={lang} revision={revision} openRecord={openRecord} changed={refresh} />}
@@ -125,14 +132,16 @@ function TaskEvidenceList({ id, lang, revision, openRecord, changed }: {
   </div>;
 }
 
-function FactGroup({ facts, kind, lang, updated, openRecord, evidenceChanged }: {
+function FactGroup({ thread, facts, kind, lang, updated, openRecord, evidenceChanged, historyIds }: {
+  thread: string; historyIds?: string[];
   facts: Fact[]; kind: Fact["kind"]; lang: Lang; updated: (fact: Fact) => void; openRecord: OpenRecord; evidenceChanged: () => void;
 }) {
   const t = words(lang);
   const [showAll, setShowAll] = useState(false);
   return <section className="fact-group">
     <h2>{t.factKinds[kind]}</h2>
-    {(showAll ? facts : facts.slice(0, 5)).map(fact => <FactRow key={fact.id} fact={fact} lang={lang} updated={updated} openRecord={openRecord} evidenceChanged={evidenceChanged} />)}
+    {(showAll ? facts : facts.slice(0, 5)).map(fact => <FactRow key={fact.id} thread={thread} fact={fact} lang={lang} updated={updated}
+      openRecord={openRecord} evidenceChanged={evidenceChanged} historyIds={historyIds} />)}
     {facts.length > 5 && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
       {showAll ? t.collapse : t.expandAll}
     </button>}
@@ -141,7 +150,8 @@ function FactGroup({ facts, kind, lang, updated, openRecord, evidenceChanged }: 
 
 type Action = "correct" | "detach";
 
-function FactRow({ fact, lang, updated, openRecord, evidenceChanged }: {
+function FactRow({ thread, fact, lang, updated, openRecord, evidenceChanged, historyIds }: {
+  thread: string; historyIds?: string[];
   fact: Fact; lang: Lang; updated: (fact: Fact) => void; openRecord: OpenRecord; evidenceChanged: () => void;
 }) {
   const t = words(lang);
@@ -222,6 +232,7 @@ function FactRow({ fact, lang, updated, openRecord, evidenceChanged }: {
       </button>}
       <span className="fact-corrections">{actions("text-button")}</span>
     </div>
+    {historyIds?.includes(fact.id) && <DecisionHistoryDisclosure thread={thread} fact={fact.id} lang={lang} historyIds={historyIds} />}
     {evidence && <RecentRecords ids={fact.evidence.join(",")} lang={lang} openRecord={openRecord} changed={evidenceChanged} />}
     {menu && <div ref={menuRef} className="context-menu fact-menu" style={{ left: menu.x, top: menu.y }}>{actions("nav-row")}</div>}
     {action && <ConfirmDialog title={action === "detach" ? t.detachTitle : t.thisIsWrong} close={() => { if (!busy) setAction(undefined); }}>

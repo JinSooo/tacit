@@ -334,7 +334,7 @@ export default function App() {
         }} />}
         {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} openTaskDetail={openTaskDetail} />}
         {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord}
-          projects={visibleProjects} openProject={id => go({ page: "project", id })} />}
+          projects={visibleProjects} openProject={id => go({ page: "project", id })} historyReady={evidenceReady && !covered} />}
       </section>
     </div>;
   }
