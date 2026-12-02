@@ -622,7 +622,11 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     const date = localDateString(Date.parse(hub.time()) - 2 * dayMs);
     const record = fixture({ source: "manual.note", title: "等待撤回的苗床", body: "清点种植架完成。", t_start: date + "T08:00:00Z" });
     hub.db.ingest([record]);
-    projectionDay(store, date, [record]);
+    const t_end = date + "T08:01:00.123Z";
+    const active_intervals = [{ start: new Date(record.t_start).toISOString(), end: t_end }];
+    store.upsertDay({ date, detail: {
+      record_ids: [record.id], items: [{ ...projectionItem(record), t_end, active_intervals }],
+    } });
     const pushed = async (kind: string, timeout?: number) => await eventually(async () => {
       for (const message of await list(config)) {
         const response = await remote(config, config.down, "GET", message.id);
@@ -633,6 +637,11 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     }, timeout);
     const delta = await pushed("projection.delta");
     expect(JSON.stringify(delta.value)).toContain(record.body);
+    expect(delta.value.changes).toContainEqual(expect.objectContaining({
+      kind: "day", id: date, data: expect.objectContaining({
+        detail: expect.objectContaining({ items: [expect.objectContaining({ active_intervals })] }),
+      }),
+    }));
     expect(await list(config)).toHaveLength(1);
 
     const readId = await submit(config, viewer, "records.get", { ids: [record.id] }, hub.time());

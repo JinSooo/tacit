@@ -159,7 +159,7 @@ export class DistillStore {
     const reading = !agent && adjusted ? this.readingItems(adjusted) : undefined;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;
-      const { apps: _apps, record_ids: _ids, project_id: _project, ...existing } = item;
+      const { apps: _apps, record_ids: _ids, project_id: _project, active_intervals: _intervals, ...existing } = item;
       return existing;
     }) : reading;
     const visibleIds = new Set(reading?.flatMap(item => item.record_ids ?? []) ?? []);
