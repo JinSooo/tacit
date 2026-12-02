@@ -285,11 +285,11 @@ private struct ReviewDayContent: View {
   private var dateControls: some View {
     HStack(spacing: 16) {
       HStack(spacing: 0) {
-        Button { shift(-1) } label: { PhIcon("caret-left", size: 14) }
+        Button { $selectedDay.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: 14) }
           .help(L10n.previousDay).accessibilityLabel(L10n.previousDay).keyboardShortcut("[", modifiers: .command)
-        Button(L10n.today) { selectedDay = today }.disabled(selectedDay == today).keyboardShortcut("t", modifiers: .command)
-        Button { shift(1) } label: { PhIcon("caret-right", size: 14) }
-          .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).keyboardShortcut("]", modifiers: .command).disabled(selectedDay == today)
+        Button(L10n.today) { selectedDay = today }.disabled(selectedDay >= today).keyboardShortcut("t", modifiers: .command)
+        Button { $selectedDay.shiftDay(by: 1, through: today) } label: { PhIcon("caret-right", size: 14) }
+          .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).keyboardShortcut("]", modifiers: .command).disabled(selectedDay >= today)
       }
       .buttonStyle(ReviewDateButtonStyle())
       .font(.system(size: TextSize.body)).fixedSize()
@@ -325,11 +325,6 @@ private struct ReviewDayContent: View {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(selected ? .isSelected : [])
-  }
-
-  private func shift(_ delta: Int) {
-    guard let next = Calendar.current.date(byAdding: .day, value: delta, to: selectedDay), next <= today else { return }
-    selectedDay = next
   }
 
   @ViewBuilder private var headline: some View {
