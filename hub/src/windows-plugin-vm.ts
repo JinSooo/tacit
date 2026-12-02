@@ -87,11 +87,25 @@ async function main() {
       return contains(root, target) ? target : { error: denied() };
     });
 
+    // QuickJS's C-string helpers stop at NUL. The bundled text plugin uses NUL
+    // between the path and contents in its digest. Preserve all code units.
+    using json = vm.getProp(vm.global, "JSON");
+    using quote = vm.getProp(json, "stringify");
+    using parse = vm.getProp(json, "parse");
     const str = (value: QuickJSHandle | undefined) => {
       if (!value || vm.typeof(value) !== "string") throw denied();
-      const string = vm.getString(value);
-      if (string.length > MAX_BYTES) throw denied();
-      return string;
+      using length = vm.getProp(value, "length");
+      const size = vm.getNumber(length);
+      if (size > MAX_BYTES) throw denied();
+      const text = vm.getString(value);
+      if (text.length === size) return text;
+      using literal = vm.unwrapResult(vm.callFunction(quote, vm.undefined, value));
+      return JSON.parse(vm.getString(literal)) as string;
+    };
+    const toGuestString = (value: string) => {
+      if (!value.includes("\0")) return vm.newString(value);
+      using literal = vm.newString(JSON.stringify(value));
+      return vm.unwrapResult(vm.callFunction(parse, vm.undefined, literal));
     };
     using bridge = vm.newObject();
     const bind = (name: string, fn: (...args: QuickJSHandle[]) => QuickJSHandle | void) => {
@@ -118,11 +132,11 @@ async function main() {
       const name = str(method);
       const values: unknown = JSON.parse(str(args));
       if (!Array.isArray(values) || values.length > 50 || !values.every(v => typeof v === "string" && v.length < 32_768)) throw denied();
-      if (name === "resolve") return vm.newString(win32.resolve(root, ...values));
+      if (name === "resolve") return toGuestString(win32.resolve(root, ...values));
       const key = name === "basename" ? "base" : name;
       if (!Object.hasOwn(textOptions, key)) throw denied();
       const fn = textOptions[key as keyof typeof textOptions] as (...args: string[]) => string | boolean;
-      return vm.newString(String(fn(...values)));
+      return toGuestString(String(fn(...values)));
     });
     bind("parseArgs", options => {
       const input = JSON.parse(str(options));
@@ -139,7 +153,7 @@ async function main() {
       const mask = flags && vm.typeof(flags) === "number" ? vm.getNumber(flags) : 0;
       if (!value) throw denied();
       using bytes = vm.getArrayBuffer(value);
-      return vm.newString(new TextDecoder("utf-8", { fatal: !!(mask & 1), ignoreBOM: !!(mask & 2) }).decode(bytes.value));
+      return toGuestString(new TextDecoder("utf-8", { fatal: !!(mask & 1), ignoreBOM: !!(mask & 2) }).decode(bytes.value));
     });
     bind("output", value => {
       const line = str(value);

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,13 +81,24 @@ accept("Windows native file and chat plugins import through the Hub, preserve st
     expect(record?.body).not.toContain(secret);
     expect((await runPlugin(id)).value).toMatchObject({ accepted: 0, duplicates: 0 });
     expect((await runPlugin(id, ["--since", "2020-01-01T00:00:00Z"])).value).toMatchObject({ duplicates: 1, stateWritten: true });
+    const edited = "纸鸢换了新的尾巴 🪁";
+    writeFileSync(path, edited);
+    expect((await runPlugin(id)).value).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+    const versions = context.db.list(new URLSearchParams({ source: "plugin.ext_text_file" })).records;
+    expect(versions).toHaveLength(2);
+    expect(versions.map(row => context.db.get(row.id!)?.body)).toContain(edited);
+    expect(JSON.parse(readFileSync(cursor, "utf8")).digest).toBe(createHash("sha256").update(path + "\0" + edited).digest("hex"));
+    expect((await runPlugin(id)).value).toMatchObject({ accepted: 0, duplicates: 0 });
     const checkpoint = readFileSync(cursor, "utf8");
     expect((await manage("enable", { id, enabled: false })).code).toBe(0);
     writeFileSync(path, "A new paper kite note");
     expect((await runPlugin(id)).value.failure).toBe("disabled");
     expect(readFileSync(cursor, "utf8")).toBe(checkpoint);
 
-    writeFileSync(join(source, "main.ts"), original);
+    writeFileSync(join(source, "main.ts"), original + `\n
+      const sample = "Kite\\0🪁";
+      if (new TextDecoder().decode(new TextEncoder().encode(sample)) !== sample) throw Error("UTF-8 round trip");
+    `);
     const manifestFile = join(source, "plugin.json");
     writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(readFileSync(manifestFile, "utf8")), version: "1.1.0" }));
     const { value: { preview } } = await manage("prepare", { source, id });
@@ -94,6 +106,8 @@ accept("Windows native file and chat plugins import through the Hub, preserve st
     expect((await manage("install", { id, ticket: preview.ticket, values: preview.values })).value.plugin)
       .toMatchObject({ enabled: false, manifest: { version: "1.1.0" } });
     expect(readFileSync(cursor, "utf8")).toBe(checkpoint);
+    expect((await manage("enable", { id, enabled: true })).code).toBe(0);
+    expect((await runPlugin(id)).value).toMatchObject({ accepted: 1, stateWritten: true });
     expect((await manage("uninstall", { id, deleteRecords: false })).code).toBe(0);
     expect(existsSync(cursor)).toBe(false);
     expect(context.db.get(record!.id)).not.toBeNull();
