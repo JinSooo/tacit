@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { TimelineItem } from "./backendTypes";
+import { formatTime } from "./i18n";
+import presence from "../../schema/fixtures/timeline-presence.json";
 if (process.env.RA_WINDOWS_READER_TEST === "1") {
   await registerNavigationTests();
 } else {
@@ -41,7 +43,8 @@ async function registerNavigationTests() {
       return {
         date,
         detail: { items: [
-          { ...item("Seed inventory", "09:00", "11:00", 1_200), active_intervals: [interval("09:00", "09:10"), interval("10:50", "11:00")] },
+          { ...item("Seed inventory", presence.t_start, presence.t_end, presence.active_seconds),
+            active_intervals: presence.active_intervals.map(({ start, end }) => interval(start, end)) },
           { ...item("Legacy notes", "09:30", "10:30", 600), description: "Marked two shelves for donations." },
           { ...item("Empty intervals", "12:00", "12:10", 600), active_intervals: [] },
         ] },
@@ -51,6 +54,10 @@ async function registerNavigationTests() {
     const { container, unmount } = await mount();
     try {
       const bars = [...container.querySelectorAll<HTMLElement>(".day-activity-strip b")];
+      const date = days.mock.calls[0][0];
+      const clock = (time: string) => formatTime(`${date}T${time}:00`, "en");
+      const expected = [...presence.expected, { start: "11:30", end: "11:40" }];
+      expect(bars.map(bar => bar.title)).toEqual(expected.map(({ start, end }) => clock(start) + "–" + clock(end)));
       expect(bars.map(bar => parseFloat(bar.style.left))).toEqual([0, 68.75, 93.75]);
       expect(bars.map(bar => parseFloat(bar.style.width))).toEqual([6.25, 6.25, 6.25]);
       expect(container.querySelector(".activities")?.textContent).toContain("Marked two shelves for donations.");
