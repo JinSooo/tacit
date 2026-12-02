@@ -65,7 +65,7 @@ console.log(JSON.stringify({type:'checkpoint',state:{offset:1}}));`);
     const invalid = spawnSync(process.execPath, [cli, "not-a-command"], { env, encoding: "utf8" });
     expect(invalid.status).toBe(1);
   } finally { ctx.cleanup(); }
-});
+}, process.platform === "win32" ? 20_000 : undefined);
 
 test.skipIf(bindDenied)("CLI HTTP 模式支持 token-file，不打开本地数据库或读取密钥；清理错误返回非零", async () => {
   const ctx = setup();
