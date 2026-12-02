@@ -414,3 +414,39 @@ pub fn main(args: &[String]) -> i32 {
         Err(_) => 4,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, offset_of, size_of};
+    use windows::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO;
+
+    #[test]
+    fn lists_short_names_after_multiple_native_directory_batches() {
+        assert_eq!(
+            align_of::<DirectoryEntry>(),
+            align_of::<FILE_ID_BOTH_DIR_INFO>()
+        );
+        assert_eq!(
+            size_of::<DirectoryEntry>(),
+            size_of::<FILE_ID_BOTH_DIR_INFO>()
+        );
+        assert_eq!(
+            offset_of!(DirectoryEntry, name),
+            offset_of!(FILE_ID_BOTH_DIR_INFO, FileName)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected: Vec<_> = (0..1500).map(|n| format!("fixture-{n:04}.txt")).collect();
+        // NTFS orders these short names at the end of the final batch.
+        expected.extend(["z".into(), "zz".into(), "zzz".into()]);
+        for name in &expected {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let (_, canonical) = open(dir.path().to_str().unwrap(), "inspect").unwrap();
+        let (directory, _) = open(&canonical, "list").unwrap();
+        let mut actual = list(&directory).unwrap();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+}

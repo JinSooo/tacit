@@ -65,6 +65,13 @@ pub(crate) enum RunResult {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunSkipReason {
+    Inactive,
+    BackendUnavailable,
+    Busy,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PluginExecOutcome {
     Cancelled,
@@ -247,34 +254,6 @@ impl PluginRunner {
         self.ready_port.borrow().is_some()
     }
 
-    async fn can_start_on_port(&self, name: &str) -> Option<u16> {
-        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
-            return None;
-        }
-        if !self.is_source_enabled(name).await {
-            return None;
-        }
-        *self.ready_port.borrow()
-    }
-
-    async fn active_remote_session(
-        &self,
-        name: &str,
-    ) -> Option<Arc<crate::device::session::DeviceSession>> {
-        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
-            return None;
-        }
-        if !self.is_source_enabled(name).await {
-            return None;
-        }
-        let remote = self.remote.as_ref()?;
-        if !remote.is_remote().await {
-            return None;
-        }
-        let session = remote.session().await?;
-        (!session.is_frozen().await).then_some(session)
-    }
-
     pub async fn run_one(&self, name: &str, on_change: &Arc<dyn Fn() + Send + Sync>) {
         self.run_one_since(name, None, on_change).await;
     }
@@ -299,44 +278,63 @@ impl PluginRunner {
         wait: bool,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) -> RunResult {
+        self.run_with_skip_reason(name, since, wait, on_change)
+            .await
+            .unwrap_or(RunResult::Skipped)
+    }
+
+    pub(crate) async fn run_with_skip_reason(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        wait: bool,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<RunResult, RunSkipReason> {
         let (lock, cancel_tx) = if let (Some(lock), Some(cancel_tx)) = (self.locks.get(name), self.cancel_txs.get(name)) {
             (Arc::clone(lock), cancel_tx.clone())
         } else if extension_id(name) && self.is_source_enabled(name).await {
             self.extension_control(name)
         } else {
-            return RunResult::Skipped;
+            return Err(RunSkipReason::Inactive);
         };
         let mut shutdown_rx = self.shutdown.clone();
         let _guard = if wait {
             tokio::select! {
                 guard = lock.lock() => guard,
-                _ = wait_for_shutdown(&mut shutdown_rx) => return RunResult::Cancelled,
+                _ = wait_for_shutdown(&mut shutdown_rx) => return Ok(RunResult::Cancelled),
             }
         } else {
             match lock.try_lock() {
                 Ok(guard) => guard,
-                Err(_) => return RunResult::Skipped,
+                Err(_) => return Err(RunSkipReason::Busy),
             }
         };
         // Subscribe BEFORE checking paused/enabled/shutdown so no concurrent cancel can be missed.
         let mut cancel_rx = cancel_tx.subscribe();
 
-        let remote_session = self.active_remote_session(name).await;
-        let local_port = if remote_session.is_none() {
-            let is_remote = match self.remote {
-                Some(ref r) => r.is_remote().await,
-                None => false,
-            };
-            if is_remote {
-                return RunResult::Skipped;
+        if *self.shutdown.borrow()
+            || self.paused.load(Ordering::SeqCst)
+            || !self.is_source_enabled(name).await
+        {
+            return Err(RunSkipReason::Inactive);
+        }
+        let remote_session = match &self.remote {
+            Some(remote) if remote.is_remote().await => {
+                let session = remote
+                    .session()
+                    .await
+                    .ok_or(RunSkipReason::BackendUnavailable)?;
+                if session.is_frozen().await {
+                    return Err(RunSkipReason::BackendUnavailable);
+                }
+                Some(session)
             }
-            match self.can_start_on_port(name).await {
-                Some(p) => Some(p),
-                None => return RunResult::Skipped,
-            }
-        } else {
-            None
+            _ => None,
         };
+        let local_port = *self.ready_port.borrow();
+        if remote_session.is_none() && local_port.is_none() {
+            return Err(RunSkipReason::BackendUnavailable);
+        }
 
         {
             let mut map = self.statuses.write().await;
@@ -380,7 +378,7 @@ impl PluginRunner {
             }
         };
         on_change();
-        result
+        Ok(result)
     }
 
     pub async fn sync_enabled(self: &Arc<Self>, on_change: Arc<dyn Fn() + Send + Sync>) {
@@ -1225,6 +1223,49 @@ mod tests {
         std::fs::remove_file(args_file).unwrap();
         write_installed(Some(false));
         assert_eq!(runner.run_checked("ext-paper-kite", None, false, &notify).await, RunResult::Skipped);
+    }
+
+    #[tokio::test]
+    async fn manual_extension_run_distinguishes_inactive_backend_unavailable_and_busy() {
+        let dir = tempdir().unwrap();
+        let id = "ext-paper-kite";
+        let installed_file = dir.path().join("extensions").join(id).join("installed.json");
+        std::fs::create_dir_all(installed_file.parent().unwrap()).unwrap();
+        let set_enabled = |enabled| {
+            std::fs::write(
+                &installed_file,
+                serde_json::json!({"manifest": {"id": id, "name": "Paper Kite"}, "enabled": enabled})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        let (runner, paused, port, _shutdown) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| panic!("unexpected run"));
+
+        set_enabled(false);
+        assert_eq!(
+            runner.run_with_skip_reason(id, None, false, &notify).await,
+            Err(RunSkipReason::Inactive)
+        );
+        set_enabled(true);
+        paused.store(true, Ordering::SeqCst);
+        assert_eq!(
+            runner.run_with_skip_reason(id, None, false, &notify).await,
+            Err(RunSkipReason::Inactive)
+        );
+        paused.store(false, Ordering::SeqCst);
+        assert_eq!(
+            runner.run_with_skip_reason(id, None, false, &notify).await,
+            Err(RunSkipReason::BackendUnavailable)
+        );
+        port.send_replace(Some(49363));
+        let _running = runner.extension_run_lock(id).lock_owned().await;
+        assert_eq!(
+            runner.run_with_skip_reason(id, None, false, &notify).await,
+            Err(RunSkipReason::Busy)
+        );
+        assert!(runner.status(id).await.last_run_at.is_none());
     }
 
     #[test]
