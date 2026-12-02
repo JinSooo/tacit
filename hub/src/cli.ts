@@ -153,6 +153,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, name] = argv;
   if (command === "--help" || command === "-h") { console.log(usage()); return; }
   if (command === "history-export") return (await import("./history-export.ts")).runHistoryExport(argv.slice(1));
+  if (command === "history-verify") {
+    try { return await (await import("./history-verify.ts")).runHistoryVerify(argv.slice(1)); }
+    catch { console.log('{"status":"unavailable"}'); return; }
+  }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "serve") return serve(argv.slice(1));
   if (command === "run") {

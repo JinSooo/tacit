@@ -13,6 +13,31 @@ export const KEY_ACCOUNTS = [
   { account: "audio-key-hex", label: "音频" },
   { account: DEVICE_KEY_ACCOUNT, label: "设备" },
 ] as const;
+const WINDOWS_BACKUP_HEADER = "# Tacit Windows 密钥备份。把下一行存进密码管理器，与数据备份分开保存。";
+const DB_KEY_FORMAT = /^[0-9a-f]{32,128}$/i;
+
+/** Extract the selected backup key without executing a command or opening the current secret store. */
+export function parseHistoryBackupKey(input: string, format: "database" | "sealed"): string | null {
+  const text = input.trim();
+  if (format === "sealed") {
+    const key = text.startsWith(WINDOWS_BACKUP_HEADER)
+      ? /^\s*([0-9a-f]{64})(?=\s*#|\s*$)/i.exec(text.slice(WINDOWS_BACKUP_HEADER.length))?.[1]
+      : text;
+    return key && /^[0-9a-f]{64}$/i.test(key) ? key : null;
+  }
+  if (DB_KEY_FORMAT.test(text)) return text;
+  const keys = [...text.matchAll(/(?:^|\s)(?:\/usr\/bin\/)?security\s+add-generic-password\s+-U\s+-s\s+(?:tacit|record-anything)\s+-a\s+db-key\s+-w\s+'([0-9a-f]{32,128})'(?=\s|$)/gi)];
+  return keys.length === 1 ? keys[0]![1]! : null;
+}
+
+/** The verifier supplies a private copy of the sealed store. Never bind this root to the OS. */
+export function readHistoryBackupDbKey(directory: string, key: string): string | null {
+  const root = Buffer.from(key, "hex");
+  try {
+    const dbKey = sealedFileStore({ dataDir: directory }, root).read("db-key");
+    return dbKey && DB_KEY_FORMAT.test(dbKey) ? dbKey : null;
+  } finally { root.fill(0); }
+}
 
 export type ReadKey = (account: string) => { status: number | null; value: string };
 
@@ -127,7 +152,7 @@ export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platf
     const store = sealedFileStore({ dataDir }, root);
     return {
       text: [
-        "# Tacit Windows 密钥备份。把下一行存进密码管理器，与数据备份分开保存。",
+        WINDOWS_BACKUP_HEADER,
         root.toString("hex"),
         `# 恢复：拷回数据目录（含 history.db 和 ${SECRETS_FILE}）。将旧的 ${DPAPI_FILE} 移到备份目录外另行保留。`,
         "# 运行 bun hub/src/cli.ts keys import-master-key，粘贴上面的密钥并结束标准输入，再启动 Tacit。",
@@ -158,7 +183,7 @@ export function importDbKey(
   options: { env?: NodeJS.ProcessEnv; dataDir?: string; store?: SecretStore; platform?: NodeJS.Platform; runDpapi?: DpapiRun } = {},
 ): { backend: SecretStore["backend"]; status: "imported" | "unchanged" } {
   const key = rawKey.trim().toLowerCase();
-  if (!/^[0-9a-f]{32,128}$/.test(key)) {
+  if (!DB_KEY_FORMAT.test(key)) {
     throw Object.assign(new Error("数据库密钥格式无效，必须是 32–128 位十六进制字符"), { code: "invalid_key" });
   }
   const env = options.env ?? process.env;

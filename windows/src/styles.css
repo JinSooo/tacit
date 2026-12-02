@@ -185,6 +185,8 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / .2); }
 dialog p, dialog textarea { margin-top: 12px; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.backup-verification-fields { display: grid; gap: 8px; margin-top: 16px; }
+.backup-verification-label { display: grid; gap: 4px; }
 input, textarea { background: var(--fill); border: 1px solid var(--line); border-radius: var(--control); padding: 8px; }
 textarea { width: 100%; resize: vertical; }
 

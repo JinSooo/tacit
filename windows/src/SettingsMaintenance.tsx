@@ -8,6 +8,7 @@ import type { Lang } from "./i18n";
 import { maintenanceErrorText } from "./maintenanceErrors";
 import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsFreeSpace } from "./SettingsFreeSpace";
+import { SettingsHistoryBackup } from "./SettingsHistoryBackup";
 import { SettingsRunLog } from "./SettingsRunLog";
 import type { OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
@@ -128,6 +129,7 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
           setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });
         })}>{l("导出", "Export")}</button>
       </Row>
+      <SettingsHistoryBackup lang={lang} />
     </Section>
     {error && <p className="settings-message attention" role="alert">{error}</p>}
     {!!busy && <DelayedMessage text={t.working} />}
