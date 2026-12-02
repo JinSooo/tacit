@@ -406,31 +406,58 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     fun render(record: String, fallback: String, mac: MacVoiceprint? = null): String =
-        renderAll(mapOf(record to fallback), mac).getValue(record)
+        renderDetails(mapOf(record to fallback), mac).getValue(record).body
 
     /**
      * Renders many transcripts with one pass over the index: a long conversation has dozens of records, and looking
      * each one's transcript, conversation and voices up from scratch (and re-deciding "is this me" from the stored
      * vector every line) made opening it take seconds.
      */
-    fun renderAll(records: Map<String, String>, mac: MacVoiceprint? = null): Map<String, String> {
-        val rows = store.transcripts().filter { it.getString("recordId") in records }.associateBy { it.getString("recordId") }
+    fun renderDetails(
+        records: Map<String, String>,
+        mac: MacVoiceprint? = null,
+        retentionDays: Int = 0,
+        now: Long = System.currentTimeMillis(),
+        hasPlayableRecord: ((String, String) -> Boolean)? = null,
+    ): Map<String, TranscriptDetail> {
+        val rows = store.transcripts().filter { it.getString("recordId") in records }.groupBy { it.getString("recordId") }
+        val clipsById by lazy { store.clips().associateBy { it.getString("id") } }
         val conversationsById by lazy { conversations.objects().associateBy { it.getString("id") } }
         val speakersById by lazy { store.speakers().associateBy { it.getString("id") } }
         val me = HashMap<String, Boolean>()
         val isMe = { voice: JSONObject -> me.getOrPut(voice.getString("id")) { isMeSpeaker(voice, mac) } }
         return records.mapValues { (record, fallback) ->
-            val row = rows[record] ?: return@mapValues fallback
+            val row = rows[record]?.singleOrNull() ?: return@mapValues TranscriptDetail(fallback)
+            val utterances = row.getJSONArray("utterances").objects()
+            val published = utterances.mapIndexedNotNull { index, utterance ->
+                publishedUtteranceText(utterance)?.let { index to it }
+            }
+            if (published.isEmpty()) return@mapValues TranscriptDetail(fallback)
+            // The immutable History body may have additional redactions. Never replace those with ledger text.
+            if (hasPlayableRecord != null && fallback.lines().map { it.substringAfter('：', "") } != published.map { it.second }) {
+                return@mapValues TranscriptDetail(fallback)
+            }
             val conversation = conversationsById[row.getString("conversationId")]
-            val lines = row.getJSONArray("utterances").objects().mapNotNull { u ->
-                // Same rule as publishing: a line of only punctuation ("。") is recognition noise.
-                val text = u.optString("text"); if (text.none(Char::isLetterOrDigit)) return@mapNotNull null
+            val lines = published.map { (index, text) ->
+                val u = utterances[index]
                 val name = participantName(conversation, u.getInt("label"), u.getString("speaker"), mac,
                     { speakersById[it] }, isMe)
-                "$name：$text"
+                "${transcriptSpeakerPrefix(name)}：$text"
             }
-            lines.takeIf { it.isNotEmpty() }?.joinToString("\n") ?: fallback
+            val clip = if (hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
+            val audio = if (clip == null || hasPlayableRecord == null) emptyMap()
+                else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord)
+            TranscriptDetail(lines.joinToString("\n"), buildMap {
+                published.forEachIndexed { line, (index, _) -> audio[index]?.let { put(line, it) } }
+            })
         }
+    }
+
+    fun retainedUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean): RetainedUtterance? {
+        val row = store.transcripts().singleOrNull { it.getString("recordId") == target.recordId } ?: return null
+        val clip = store.clips().singleOrNull { it.getString("id") == target.clipId } ?: return null
+        return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord)
+            .get(target.utterance)?.takeIf { it.audio == target }
     }
 
     /** When each conversation was last heard, without building the full conversation list. */

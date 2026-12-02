@@ -15,7 +15,12 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-class Vault(context: Context, private val prefs: Preferences, private val onSendableChange: () -> Unit = {}) {
+class Vault(
+    context: Context,
+    private val prefs: Preferences,
+    private val onTranscriptInvalidated: (String) -> Unit = {},
+    private val onSendableChange: () -> Unit = {},
+) {
     private val db: SQLiteDatabase
     val changes = MutableStateFlow(0L)
     /**
@@ -237,6 +242,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         if (row == -1L) return ref?.let {
             db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
         }
+        draft.corrects?.let(onTranscriptInvalidated)
         changes.value++
         if (draft.source in Sources.UPLOADABLE && connection.liveDestination() != null) onSendableChange()
         return id
@@ -348,6 +354,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
         }
         var count = 0
         for (target in ids) {
+            onTranscriptInvalidated(target)
             tombstone("id:" + target)
             db.rawQuery("SELECT source,ref FROM records WHERE id=?", arrayOf(target)).use { c ->
                 if (c.moveToFirst() && !c.isNull(1)) tombstone(c.getString(0) + ":" + c.getString(1))
@@ -379,6 +386,11 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
                 wire.optString("device") == prefs.device && wire.optJSONObject("capture")?.optString("method") == "asr"
             }
         }
+
+    @Synchronized internal fun hasPlayableAudioTranscript(clipId: String, recordId: String): Boolean =
+        hasLocalAudioTranscript(clipId, recordId) && db.rawQuery(
+            "SELECT 1 FROM records WHERE corrects=? LIMIT 1", arrayOf(recordId),
+        ).use { !it.moveToFirst() }
 
     private fun hasTombstone(key: String): Boolean =
         db.rawQuery("SELECT 1 FROM tombstones WHERE hash=?", arrayOf(hash(key))).use { it.moveToFirst() }
@@ -623,6 +635,7 @@ class Vault(context: Context, private val prefs: Preferences, private val onSend
             put("sync_hub", destination.hub)
         }
         db.insertOrThrow("records", null, values)
+        onTranscriptInvalidated(parent)
         setSyncState(id, "remote")
     }
 

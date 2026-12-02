@@ -8,7 +8,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,14 +19,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
-import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.*
 
 
-private data class ConversationPart(val record: HistoryRecord, val text: String, val original: String, val sensitive: Boolean)
+private data class ConversationPart(
+    val record: HistoryRecord,
+    val transcript: TranscriptDetail,
+    val original: String,
+    val sensitive: Boolean,
+    val corrected: Boolean,
+)
 
 @Composable
 internal fun ConversationDetail(
@@ -37,8 +42,10 @@ internal fun ConversationDetail(
     val format = uiFormat()
     val strings = uiStrings()
     val ordered = remember(records) { records.sortedBy { it.start } }
+    val audio = remember(app) { AudioController(app) }
+    val audioChanges by audio.changes.collectAsState()
     val changes by vault.changes.collectAsState()
-    val parts by produceState<List<ConversationPart>?>(null, ordered, changes) {
+    val parts by produceState<List<ConversationPart>?>(null, ordered, changes, audioChanges) {
         // Stops between records when a newer change restarts the load, so reloads never pile up behind each other.
         value = withContext(Dispatchers.IO) {
             val current = ordered.mapNotNull { previous ->
@@ -47,19 +54,22 @@ internal fun ConversationDetail(
                 record to vault.corrections(record.id).maxWithOrNull(correctionOrder)
             }
             ensureActive()
-            val audio = current.filter { (_, latest) -> latest == null }.associate { (record, _) -> record.id to record.body }
-            val rendered = if (audio.isEmpty()) emptyMap()
-                else runCatching { AudioController(app).renderTranscripts(audio).get() }.getOrDefault(audio)
+            val originals = current.filter { (record, latest) -> record.source == Sources.AUDIO && latest == null }
+                .associate { (record, _) -> record.id to record.body }
+            val rendered = if (originals.isEmpty()) emptyMap()
+                else runCatching { audio.transcriptDetails(originals).get() }.getOrDefault(emptyMap())
             current.map { (record, latest) ->
-                ConversationPart(record, latest?.body ?: readableTranscript(rendered[record.id] ?: record.body),
-                    latest?.body ?: record.body,
-                    record.sensitivity == "private" || latest?.sensitivity == "private")
+                val original = latest?.body ?: record.body
+                ConversationPart(record, rendered[record.id] ?: TranscriptDetail(original), original,
+                    record.sensitivity == "private" || latest?.sensitivity == "private", corrected = latest != null)
             }
         }
     }
     var expanded by rememberSaveable(ordered.first().id) { mutableStateOf(false) }
     val context = LocalContext.current
     val wholeText = remember(parts) { parts.orEmpty().joinToString("\n\n") { it.original } }
+    val details = remember(parts) { parts.orEmpty().map { it.transcript } }
+    val player = rememberTranscriptPlayer(audio, details, notify)
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
             IconButton(enabled = wholeText.isNotBlank(), onClick = {
@@ -94,9 +104,16 @@ internal fun ConversationDetail(
                     summary.points.forEach { Text("· $it", Modifier.padding(top = 6.dp), color = tacitColors.muted) }
                     Spacer(Modifier.height(20.dp))
                 }
-                val body = current.joinToString("\n\n") { it.text }.trim()
-                if (body.isBlank()) Caption(strings.text(R.string.conversation_no_transcript))
-                else ReadingBody(body, transcript = true)
+                val reading = current.filter { it.transcript.body.isNotBlank() }
+                if (reading.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
+                else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                    reading.forEach { part ->
+                        key(part.record.id) {
+                            if (part.corrected) ReadingBody(part.transcript.body, transcript = true)
+                            else TranscriptReading(part.transcript, player)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 DetailLink(strings.quantity(R.plurals.original_transcript_count, current.size, countLabel(current.size)), expanded) { expanded = !expanded }
                 Reveal(expanded) {

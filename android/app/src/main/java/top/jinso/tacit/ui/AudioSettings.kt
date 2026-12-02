@@ -385,7 +385,7 @@ private fun SpeakerPlay(speaker: AudioSpeaker, enabled: Boolean, playing: Boolea
 internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Unit): (String) -> Unit {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
-    DisposableEffect(audio) { onDispose { audio.stopPlayback() } }
+    DisposableEffect(audio) { onDispose { audio.stopSamplePlayback() } }
     return { id ->
         val loading = audio.playSample(id)
         scope.launch {

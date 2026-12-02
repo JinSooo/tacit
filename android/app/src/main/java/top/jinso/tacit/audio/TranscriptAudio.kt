@@ -1,0 +1,54 @@
+package top.jinso.tacit.audio
+
+import org.json.JSONObject
+
+internal data class TranscriptAudio(
+    val recordId: String,
+    val clipId: String,
+    val utterance: Int,
+    val startSample: Int,
+    val endSample: Int,
+) {
+    val key: String get() = "transcript:$recordId:$clipId:$utterance"
+}
+
+internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?)
+
+internal data class TranscriptDetail(val body: String, val audio: Map<Int, RetainedUtterance> = emptyMap())
+
+internal fun retainedTranscriptAudio(
+    clip: JSONObject,
+    transcript: JSONObject,
+    days: Int,
+    now: Long,
+    exists: (String) -> Boolean,
+    hasLocalRecord: (String, String) -> Boolean,
+): Map<Int, RetainedUtterance> {
+    val clipId = clip.getString("id")
+    val clipStart = clip.getLong("start")
+    if (transcript.getString("clipId") != clipId || AudioPolicy.expired(clipStart, now, days) ||
+        !exists(clipId) || !publishedAudioClip(clip, listOf(transcript), hasLocalRecord)) return emptyMap()
+    val expiresAt = if (days > 0) clipStart + days * 86_400_000L + 1 else null
+    val recordId = transcript.getString("recordId")
+    val samples = clip.getInt("samples")
+    val rows = transcript.getJSONArray("utterances").objects()
+    val ranges = rows.map { row ->
+        val from = row.getInt("start")
+        val length = row.getInt("length")
+        if (from !in 0 until samples || length !in 1..(samples - from)) return emptyMap()
+        from until (from + length)
+    }
+    return buildMap {
+        rows.forEachIndexed { index, row ->
+            val text = row.optString("text")
+            if (text.none(Char::isLetterOrDigit) || "[已脱敏" in text) return@forEachIndexed
+            val range = ranges[index]
+            // A diarization overlap can contain a different speaker or a redacted line. Never replay the overlap.
+            val overlapping = ranges.withIndex().filter { (other, span) ->
+                other != index && span.first <= range.last && range.first <= span.last
+            }
+            if (overlapping.isNotEmpty()) return@forEachIndexed
+            put(index, RetainedUtterance(TranscriptAudio(recordId, clipId, index, range.first, range.last + 1), expiresAt))
+        }
+    }
+}

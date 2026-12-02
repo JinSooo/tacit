@@ -8,6 +8,7 @@ import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.sync.SyncWorker
 import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.audio.AudioRuntime
 
 class TacitApp : Application() {
     lateinit var prefs: Preferences; private set
@@ -15,7 +16,9 @@ class TacitApp : Application() {
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = synchronized(this) {
-        opened ?: Vault(this, prefs) { SyncWorker.enqueue(this, newRecord = true) }.also { opened = it }
+        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript) {
+            SyncWorker.enqueue(this, newRecord = true)
+        }.also { opened = it }
     }
 
     internal fun resumeSummaryWorker() {

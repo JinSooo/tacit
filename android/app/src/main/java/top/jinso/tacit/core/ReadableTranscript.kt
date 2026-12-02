@@ -56,18 +56,25 @@ internal fun transcriptLine(line: String): TranscriptLine {
 }
 
 /** Display-only cleanup within one <=30s record. Original text stays available verbatim. */
-fun readableTranscript(body: String): String {
-    val turns = mutableListOf<TranscriptLine>()
-    for (line in body.lineSequence()) {
+fun readableTranscript(body: String): String = readableTranscriptTurns(body).joinToString("\n\n") { (line) ->
+    if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
+}
+
+internal data class TranscriptTurn(val line: TranscriptLine, val sourceLines: List<Int>)
+
+internal fun readableTranscriptTurns(body: String): List<TranscriptTurn> {
+    val turns = mutableListOf<TranscriptTurn>()
+    for ((index, line) in body.lineSequence().withIndex()) {
         if (line.isBlank()) continue
         val turn = transcriptLine(line)
         if (turn.speaker.isEmpty()) {
-            turns += turn
+            turns += TranscriptTurn(turn, listOf(index))
             continue
         }
         val compact = turn.text.replace(noise, "")
         if (compact.isEmpty() || filler.matches(compact)) continue
-        val previous = turns.lastOrNull()
+        val lastTurn = turns.lastOrNull()
+        val previous = lastTurn?.line
         if (previous?.speaker == turn.speaker) {
             val last = previous.text.last()
             val left = previous.text.codePoints().toArray().lastOrNull(Character::isLetterOrDigit)
@@ -79,8 +86,9 @@ fun readableTranscript(body: String): String {
                 cjk -> "，"
                 else -> " "
             }
-            turns[turns.lastIndex] = previous.copy(text = previous.text + separator + turn.text)
-        } else turns += turn
+            turns[turns.lastIndex] = TranscriptTurn(previous.copy(text = previous.text + separator + turn.text),
+                lastTurn.sourceLines + index)
+        } else turns += TranscriptTurn(turn, listOf(index))
     }
-    return turns.joinToString("\n\n") { (speaker, text) -> if (speaker.isBlank()) text else "$speaker：$text" }
+    return turns
 }
