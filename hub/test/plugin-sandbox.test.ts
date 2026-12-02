@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { pluginReadAccess, sandboxLaunch, validatePluginAccess } from "../src/plugin-sandbox.ts";
 import { PluginManager } from "../src/plugin-manager.ts";
 import { runPlugin } from "../src/run-plugin.ts";
@@ -137,7 +138,7 @@ test.skipIf(process.platform !== "darwin")("已安装 plugin-run 真实 CLI 经�
       console.log(JSON.stringify({type:'record',record:${JSON.stringify(record)}}));console.log(JSON.stringify({type:'checkpoint',state:{offset:1}}));`);
     const manager=new PluginManager(ctx.dir), p=await manager.prepare(source);manager.install(p.ticket,{path:allowed});
     for(const expected of [{accepted:1,duplicates:0},{accepted:0,duplicates:1}]) {
-      const child=Bun.spawn([process.execPath,new URL('../src/cli.ts',import.meta.url).pathname,'plugin-run','ext-example','--hub',`http://127.0.0.1:${server.port}`],{env:{...process.env,RA_DATA_DIR:ctx.dir},stdout:'pipe',stderr:'pipe'});
+      const child=Bun.spawn([process.execPath,fileURLToPath(new URL('../src/cli.ts',import.meta.url)),'plugin-run','ext-example','--hub',`http://127.0.0.1:${server.port}`],{env:{...process.env,RA_DATA_DIR:ctx.dir},stdout:'pipe',stderr:'pipe'});
       const [output,error,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
       expect({code,error}).toEqual({code:0,error:""}); expect(JSON.parse(output)).toMatchObject({...expected,stateWritten:true,exitCode:0});
     }

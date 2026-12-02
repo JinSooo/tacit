@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { exceptionLocation } from "../src/diagnostics.ts";
 import { distillTick, type Deps, type LoopState } from "../src/distill/run.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { ModelError } from "../src/llm/error-category.ts";
@@ -26,6 +28,18 @@ function addConversation() {
     body: `[11:30:00] 我：${"这是合成的展板试排讨论。".repeat(30)}`,
   })]);
 }
+
+test("源码的本机路径和文件网址只留下相对位置，忽略异常消息和源码外的帧", () => {
+  const source = new URL("../src/distill/run.ts", import.meta.url);
+  const outside = new URL("../src-other/private.ts", import.meta.url);
+  for (const file of [source.href, fileURLToPath(source)]) {
+    const error = new TypeError(`合成消息\n    at ${file}:9:3`);
+    error.stack = `TypeError: ${error.message}\n    at other (${fileURLToPath(outside)}:7:2)`;
+    expect(exceptionLocation(error)).toEqual({ name: "TypeError" });
+    error.stack += `\n    at distill (${file}:42:3)`;
+    expect(exceptionLocation(error)).toEqual({ name: "TypeError", frame: "distill/run.ts:42" });
+  }
+});
 
 test("常规整理中断记录实际步骤、异常类型和仓库相对位置", async () => {
   addConversation();
