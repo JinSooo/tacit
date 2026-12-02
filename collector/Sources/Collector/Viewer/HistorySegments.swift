@@ -5,14 +5,20 @@ import CollectorCore
 /// 活动段的显示文字：事项名，还没整理的用应用名。
 @MainActor enum SegmentText {
   static func appName(_ a: HistorySegment.App) -> String {
-    if let name = AppIcons.name(a.app) { return name }
-    if let app = a.app, !app.contains(".") { return app }
-    return SourceInfo.name(a.source)
+    TimelineSourceIdentity(source: a.source, app: a.app, name: a.name).label
+  }
+
+  static func appName(_ app: HistorySegment.App, in block: SegmentBlock) -> String {
+    guard TimelineSourceIdentity.usable(app.name) == nil,
+          let name = block.records.lazy.filter({ $0.source == app.source && $0.contextText("app") == app.app })
+            .compactMap(TimelineSourceIdentity.recordedAppName).first else { return appName(app) }
+    return TimelineSourceIdentity(source: app.source, app: app.app, name: name).label
   }
 
   static func title(_ block: SegmentBlock) -> String {
     if let t = block.segment.thread, !t.title.isEmpty { return t.title }
-    return block.segment.apps.first.map(appName) ?? block.records.first.map { SourceInfo.name($0.source) } ?? ""
+    if let lead = block.segment.apps.first { return appName(lead, in: block) }
+    return block.records.first.map { TimelineSourceIdentity(record: $0).label } ?? ""
   }
 
   /// 没提炼的段没有摘要，用记录标题里窗口那一截（去掉"应用名 · "前缀）说明在看什么。
@@ -20,8 +26,10 @@ import CollectorCore
     // "无标题"和与应用名相同的窗口名（如"Claude · Claude"）不提供信息，不显示。
     var seen: Set<String> = ["无标题", "（无标题）", title(block)], out: [String] = []
     for r in block.records where !AudioSource.isAudio(r.source) {
-      guard let t = RecordTitles.display(r.title, source: r.source, appShown: true), seen.insert(t).inserted else { continue }
-      out.append(t)
+      guard TimelineSourceIdentity.usable(r.title) != nil else { continue }
+      let title = RecordText.title(r, appShown: true)
+      guard seen.insert(title).inserted else { continue }
+      out.append(title)
       if out.count == limit { break }
     }
     return out.isEmpty ? nil : out.joined(separator: L10n.listSeparator)
@@ -58,7 +66,7 @@ struct SegmentRow: View {
           .padding(.top, 2)
         Group {
           if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22) }
-          else { SourceGlyph(source: block.records.first?.source ?? "", size: 22) }
+          else if let record = block.records.first { SourceGlyph(record: record) }
         }
         .frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
@@ -126,7 +134,7 @@ struct SegmentRow: View {
       ForEach(segment.apps.prefix(n), id: \.self) { a in
         HStack(spacing: 4) {
           SourceGlyph(source: a.source, app: a.app, size: 12)
-          Text(SegmentText.appName(a))
+          Text(SegmentText.appName(a, in: block))
           if a.seconds >= 60 { Text(Fmt.duration(a.seconds)).monospacedDigit() }
         }
         .fixedSize()
@@ -207,7 +215,7 @@ struct SegmentInspector: View {
         ForEach(segment.apps, id: \.self) { a in
           HStack(spacing: 8) {
             SourceGlyph(source: a.source, app: a.app, size: 16)
-            Text(SegmentText.appName(a)).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
+            Text(SegmentText.appName(a, in: block)).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
             Spacer()
             Text(a.seconds >= 60 ? Fmt.duration(a.seconds) : L10n.recordCount(a.records, grouped: false))
               .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
@@ -229,7 +237,12 @@ struct MinorSegmentsRow: View {
   /// 按出现次数排的应用，同一应用只算一次。
   var apps: [HistorySegment.App] {
     var seen = Set<String>(), out: [HistorySegment.App] = []
-    for b in blocks { for a in b.segment.apps where seen.insert(a.app ?? a.source).inserted { out.append(a) } }
+    for block in blocks {
+      for app in block.segment.apps {
+        let identity = TimelineSourceIdentity(source: app.source, app: app.app, name: app.name)
+        if seen.insert(identity.groupKey).inserted { out.append(app) }
+      }
+    }
     return out
   }
 

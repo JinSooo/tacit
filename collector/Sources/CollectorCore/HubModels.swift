@@ -343,7 +343,10 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public struct App: Decodable, Hashable, Sendable {
       public let source: String
       public let app: String?
-      public init(source: String, app: String?) { self.source = source; self.app = app }
+      public let name: String?
+      public init(source: String, app: String?, name: String? = nil) {
+        self.source = source; self.app = app; self.name = name
+      }
     }
 
     public let id: String
@@ -461,11 +464,12 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
 public struct HistorySegment: Decodable, Identifiable, Hashable, Sendable {
   public struct App: Decodable, Hashable, Sendable {
     public let app: String?
+    public let name: String?
     public let source: String
     public let records: Int
     public let seconds: Double
-    public init(app: String?, source: String, records: Int, seconds: Double) {
-      self.app = app; self.source = source; self.records = records; self.seconds = seconds
+    public init(app: String?, name: String? = nil, source: String, records: Int, seconds: Double) {
+      self.app = app; self.name = name; self.source = source; self.records = records; self.seconds = seconds
     }
   }
   public struct ThreadRef: Decodable, Hashable, Sendable {

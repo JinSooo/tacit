@@ -104,18 +104,27 @@ struct SourceGlyph: View {
   var size: CGFloat = 22
   var showsTile = false
   var symbol: String? = nil
+
+  init(source: String, app: String? = nil, size: CGFloat = 22, showsTile: Bool = false, symbol: String? = nil) {
+    self.source = source; self.app = app; self.size = size; self.showsTile = showsTile; self.symbol = symbol
+  }
+
+  init(record: HistoryRecord, size: CGFloat = 22) {
+    self.init(source: record.source, app: record.contextText("app"), size: size)
+  }
+
   var body: some View {
-    let bundle = AgentTools.session(source: source) == nil ? app : SourceApplication.bundle(app: app, source: source)
-    if let image = AppIcons.icon(bundle) {
+    let identity = TimelineSourceIdentity(source: source, app: app)
+    if let image = identity.nativeBundles.lazy.compactMap(AppIcons.icon).first {
       Image(nsImage: image).resizable().interpolation(.high).frame(width: size + 4, height: size + 4).padding(-2)
-    } else if showsTile || size >= 20 {
+    } else if showsTile || size >= 20 || identity.kind != nil {
       // 没有应用图标时画来源符号：底色只用暖灰，和真实应用图标一样大。
       RoundedRectangle(cornerRadius: min(Radius.control, size * 0.3), style: .continuous)
         .fill(Palette.fill)
-        .overlay(PhIcon(symbol ?? SourceInfo.symbol(source), size: (size * 0.62).rounded()).foregroundStyle(Palette.muted))
+        .overlay(PhIcon(symbol ?? identity.symbol, size: (size * 0.76).rounded()).foregroundStyle(Palette.ink))
         .frame(width: size, height: size)
     } else {
-      PhIcon(symbol ?? SourceInfo.symbol(source), size: size).foregroundStyle(Palette.muted)
+      PhIcon(symbol ?? identity.symbol, size: size).foregroundStyle(Palette.muted)
     }
   }
 }

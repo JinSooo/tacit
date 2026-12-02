@@ -130,28 +130,25 @@ struct TimelineSourceIcons: View {
   var size: CGFloat = 16
 
   private var icons: [DayDiary.Item.App] {
-    let apps = (item.apps ?? []).filter { $0.app?.isEmpty == false }
+    let apps = item.apps ?? []
     let appSources = Set(apps.map(\.source))
     let candidates = apps + item.sources.filter { !appSources.contains($0) }
       .map { DayDiary.Item.App(source: $0, app: nil) }
     var seen = Set<String>()
     return candidates.filter {
-      seen.insert(SourceApplication.bundle(app: $0.app, source: $0.source)?.lowercased() ?? $0.source).inserted
+      seen.insert(TimelineSourceIdentity(source: $0.source, app: $0.app, name: $0.name).groupKey).inserted
     }
   }
 
   private func label(for app: DayDiary.Item.App) -> String {
-    let bundle = SourceApplication.bundle(app: app.app, source: app.source)
-    if let name = AppIcons.name(bundle) { return name }
-    if let raw = app.app, !raw.isEmpty, !raw.contains(".") { return raw }
-    return SourceInfo.name(app.source)
+    TimelineSourceIdentity(source: app.source, app: app.app, name: app.name).label
   }
 
   var body: some View {
     HStack(spacing: size == 20 ? 8 : 6) {
       ForEach(Array(icons.prefix(3)), id: \.self) { app in
         let text = label(for: app)
-        SourceGlyph(source: app.source, app: SourceApplication.bundle(app: app.app, source: app.source), size: size, showsTile: true)
+        SourceGlyph(source: app.source, app: app.app, size: size, showsTile: true)
           .help(text).accessibilityLabel(text)
       }
     }
@@ -256,10 +253,7 @@ struct TimelineSegmentRecords: View {
   private func sourceTitle(for record: HistoryRecord, count: Int) -> String? {
     guard TimelinePresence.repeatsTitle(recordCount: item.recordIds?.count ?? count,
       recordTitle: record.title, segmentTitle: item.title) else { return nil }
-    let bundle = SourceApplication.bundle(app: record.contextText("app"), source: record.source)
-    if let name = AppIcons.name(bundle) { return name }
-    if let raw = record.contextText("app"), !raw.contains(".") { return raw }
-    return SourceInfo.name(record.source)
+    return TimelineSourceIdentity(record: record).label
   }
 
   private func load() async {
