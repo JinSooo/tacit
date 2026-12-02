@@ -77,7 +77,7 @@
   line-height: 16px;
   border-radius: var(--control);
 }
-.task-level-picker .density button[aria-pressed="true"] { color: var(--ink); background: var(--selected); }
+.task-level-picker .density button[aria-pressed="true"] { color: var(--on-selected, var(--ink)); background: var(--selected); }
 .task-brief {
   padding-inline-start: 16px;
   border-inline-start: 2px solid var(--line);

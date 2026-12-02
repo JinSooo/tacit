@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
 
-const stylesheet = (await Bun.file(new URL("./styles.css", import.meta.url)).text())
+const styles = await Promise.all(["detail-navigation.css", "styles.css", "settings-layout.css"].map(
+  file => Bun.file(new URL(file, import.meta.url)).text(),
+));
+const stylesheet = styles.join("\n")
   // Model the Windows palette and pointer states missing from Happy DOM.
   .replaceAll(/\bHighlightText\b/gi, "#263b50")
   .replaceAll(/\bHighlight\b/gi, "#8ee3f0")
@@ -25,7 +28,14 @@ test.each(["light", "dark"] as const)("toolbar controls keep readable interactio
           <button class="icon-button sidebar-toggle" aria-expanded="true"><svg fill="currentColor"></svg></button>
           <button class="icon-button" data-active>Back</button>
           <button class="icon-button" data-active disabled>Disabled</button>
+          <details class="project-menu"><summary class="icon-button" data-active data-hover><svg fill="currentColor"></svg></summary></details>
         </header>
+        <button class="settings-help-button" data-active>Help</button>
+        <button class="date-button" data-active><span class="weekday">Mon</span><svg class="date-caret"></svg></button>
+        <div class="density"><button aria-pressed="false" data-active data-hover>Detailed</button></div>
+        <div class="search-page"><button class="search-clear" data-active data-hover>Clear</button></div>
+        <nav class="settings-nav"><button aria-current="page">First</button><button data-active>Second</button></nav>
+        <div class="task-level-picker"><div class="density"><button aria-pressed="true">Brief</button></div></div>
         <button class="nav-row" data-active><svg fill="currentColor"></svg>Search</button>
         <button class="nav-row" aria-current="page">Timeline</button>
         <button class="text-button neutral" data-active>Show details</button>
@@ -51,6 +61,16 @@ test.each(["light", "dark"] as const)("toolbar controls keep readable interactio
         toggle.removeAttribute(state);
       }
       if (forcedColors === "active") {
+        for (const selector of [
+          ".project-menu summary", ".settings-help-button", ".date-button", ".density button[data-active]",
+          ".search-clear", ".settings-nav button[data-active]", ".settings-nav button[aria-current]",
+          ".task-level-picker button[aria-pressed]",
+        ]) {
+          expect(colorOf(selector), selector).toEqual(highlight);
+        }
+        for (const selector of [".project-menu summary svg", ".weekday", ".date-caret"]) {
+          expect(colorOf(selector)[1], selector).toBe(highlight[1]);
+        }
         expect(colorOf(".icon-button[data-active]:not(:disabled)")).toEqual(highlight);
         expect(colorOf(".nav-row[data-active]")).toEqual(highlight);
         expect(colorOf(".nav-row[data-active] > svg")[1]).toBe(highlight[1]);
