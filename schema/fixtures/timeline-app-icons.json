@@ -1,0 +1,16 @@
+{
+  "cases": [
+    { "id": "browser-from-another-computer", "source": "mac.screen", "app": "app.zen-browser.zen", "name": "Zen", "kind": "browser", "label": "Zen" },
+    { "id": "editor-without-a-recorded-name", "source": "mac.screen", "app": "dev.zed.Zed", "name": null, "kind": "editor", "label": "Zed" },
+    { "id": "terminal-without-an-installed-counterpart", "source": "mac.screen", "app": "com.cmuxterm.app", "name": "cmux", "kind": "terminal", "label": "cmux" },
+    { "id": "recorded-edition-wins", "source": "mac.screen", "app": "com.t3tools.t3code", "name": "T3 Code (Nightly)", "kind": "ai", "label": "T3 Code (Nightly)" },
+    { "id": "editor-from-windows", "source": "windows.screen", "app": "ZED.EXE", "name": null, "kind": "editor", "label": "Zed" },
+    { "id": "helper-without-bundle", "source": "mac.screen", "app": "unknown", "name": "orchard-test-helper", "kind": "app", "label": "orchard-test-helper" },
+    { "id": "unidentified-window", "source": "mac.screen", "app": "unknown", "name": null, "kind": "app", "label": "应用活动" },
+    { "id": "distinct-uninstalled-app-a", "source": "windows.screen", "app": "fieldnotes.exe", "name": "Field Notes", "kind": "app", "label": "Field Notes" },
+    { "id": "distinct-uninstalled-app-b", "source": "windows.screen", "app": "seedbox.exe", "name": "Seed Box", "kind": "app", "label": "Seed Box" },
+    { "id": "chat-from-windows", "source": "windows.wechat", "app": "weixin.exe", "name": "微信", "kind": "chat", "label": "微信" },
+    { "id": "desktop-recording", "source": "windows.audio", "app": null, "name": null, "kind": "audio", "label": "录音" },
+    { "id": "phone-recording", "source": "android.audio", "app": null, "name": null, "kind": "phoneAudio", "label": "手机录音" }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "apps": [
+    { "label": "Zen", "kind": "browser", "mac": ["app.zen-browser.zen"], "windows": ["zen.exe"] },
+    { "label": "Zed", "kind": "editor", "mac": ["dev.zed.Zed"], "windows": ["zed.exe"] },
+    { "label": "Visual Studio Code", "kind": "editor", "mac": ["com.microsoft.VSCode"], "windows": ["code.exe"] },
+    { "label": "cmux", "kind": "terminal", "mac": ["com.cmuxterm.app"], "windows": [] },
+    { "label": "Terminal", "kind": "terminal", "mac": ["com.apple.Terminal"], "windows": [] },
+    { "label": "Windows Terminal", "kind": "terminal", "mac": [], "windows": ["WindowsTerminal.exe"] },
+    { "label": "T3 Code", "kind": "ai", "mac": ["com.t3tools.t3code"], "windows": ["T3 Code.exe", "T3 Code (Nightly).exe"] },
+    { "label": "Google Chrome", "kind": "browser", "mac": ["com.google.Chrome"], "windows": ["chrome.exe"] },
+    { "label": "Firefox", "kind": "browser", "mac": ["org.mozilla.firefox"], "windows": ["firefox.exe"] },
+    { "label": "Microsoft Edge", "kind": "browser", "mac": ["com.microsoft.edgemac"], "windows": ["msedge.exe"] },
+    { "label": "Brave", "kind": "browser", "mac": ["com.brave.Browser"], "windows": ["brave.exe"] },
+    { "label": "Safari", "kind": "browser", "mac": ["com.apple.Safari"], "windows": [] },
+    { "label": "WeChat", "kind": "chat", "mac": ["com.tencent.xinWeChat"], "windows": ["weixin.exe", "wechat.exe"] },
+    { "label": "Tacit", "kind": "app", "mac": ["top.jinso.tacit"], "windows": ["Tacit.exe"] }
+  ]
+}
