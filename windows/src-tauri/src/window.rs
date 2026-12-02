@@ -26,13 +26,33 @@ pub(crate) fn open_or_focus_window(app: &AppHandle) {
                 .resizable(true)
                 .center();
         #[cfg(windows)]
-        let builder = builder.transparent(true).effects(
+        let builder = builder.visible(false).transparent(true).effects(
             tauri::window::EffectsBuilder::new()
                 .effect(tauri::window::Effect::Mica)
                 .build(),
         );
         match builder.build() {
             Ok(window) => {
+                #[cfg(windows)]
+                {
+                    let handle = window.clone();
+                    if window
+                        .with_webview(move |webview| {
+                            let mut parent = Default::default();
+                            if let Ok(hwnd) = handle.hwnd() {
+                                if unsafe { webview.controller().ParentWindow(&mut parent) }.is_ok()
+                                {
+                                    caption::extend(hwnd.0.cast(), parent.0.cast());
+                                }
+                            }
+                            let _ = handle.show();
+                            let _ = handle.set_focus();
+                        })
+                        .is_err()
+                    {
+                        let _ = window.show();
+                    }
+                }
                 if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
                     state.remote.set_foreground(true).await;
                 }
@@ -54,6 +74,10 @@ pub(crate) fn open_or_focus_window(app: &AppHandle) {
         }
     });
 }
+
+#[cfg(windows)]
+#[path = "window_caption.rs"]
+mod caption;
 
 use crate::{
     config::CollectorSettings, plugins::PluginRunStatus, screen_text::logic::OcrLanguage,

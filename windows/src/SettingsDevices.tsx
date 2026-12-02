@@ -207,7 +207,6 @@ export function SettingsDevices({ lang, ready, revision }: { lang: Lang; ready: 
           const isCurrent = device.id === data.current_device_id;
           const roles = offeredRoles(device);
           const subtitle = [
-            isCurrent ? l("这台电脑", "This computer") : roleLabel(device.role, lang),
             device.records > 0 ? l(`${device.records.toLocaleString()} 条记录`, `${device.records.toLocaleString()} records`) : null,
             device.last_seen ? `${l("最近活跃", "Last seen")} ${dateTime(device.last_seen, lang)}` : null,
           ].filter(Boolean).join(" · ");
@@ -223,6 +222,7 @@ export function SettingsDevices({ lang, ready, revision }: { lang: Lang; ready: 
               }
               detail={subtitle}
             >
+              {isCurrent && <span className="muted">{l("本机", "This computer")} · {roleLabel(device.role, lang)}</span>}
               {!isCurrent && roles.length > 1 && (
                 <select
                   aria-label={l(`${device.name} 权限`, `Role for ${device.name}`)}

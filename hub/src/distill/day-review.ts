@@ -1,4 +1,5 @@
 import { toLocalIso } from "../../../packages/record/index.ts";
+import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
@@ -14,6 +15,7 @@ import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
 import { DAY_DESCRIPTION_WORDS } from "./prompts/en.ts";
+import { timelineApps, type TimelineApp } from "./timeline-apps.ts";
 
 const MINUTE = 60_000;
 const MISC_SECONDS = 5 * 60;
@@ -25,7 +27,7 @@ const terse = (text: string, max: number) => Array.from(text.replace(/\s+/g, " "
 type ReviewRecord = DayReference & {
   start: number; end: number; lastActivity: number; key: string; thread: string | null; projectId: string | null; session: string | null;
   projectName: string | null;
-  related?: ReviewRecord[]; app: string | null; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
+  related?: ReviewRecord[]; app: string | null; name?: string; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
   /** AI 会话批次里一句“我”都没有：是上一条输入那一轮的回复，不是自动续跑。 */
   replyOnly?: boolean;
 };
@@ -42,7 +44,7 @@ export interface ReviewItem {
   id: string; title: string; description: string; t_start: string; t_end: string;
   active_seconds: number; sources: string[]; evidence: DayReference[];
   active_intervals?: { start: string; end: string }[];
-  apps: { source: string; app: string | null }[]; record_ids: string[]; project_id: string | null;
+  apps: TimelineApp[]; record_ids: string[]; project_id: string | null;
 }
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
 export interface ReviewDetail {
@@ -145,6 +147,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
       key, lastActivity: Math.min(end, finish), thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, evidence,
       replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
       app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
+      name: recordedAppName(row.source, context?.app, title),
       chatApp: row.source, device: row.device,
     };
     // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
@@ -571,7 +574,7 @@ function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLim
   return selected.map((a, i) => {
     const limit = baseLimit + (extraEvidence.get(a) ?? 0);
     const overlapping = overlappingRecords(rows, a);
-    const apps = [...new Map(overlapping.map(({ source, app }) => [JSON.stringify([source, app]), { source, app }])).values()];
+    const apps = timelineApps(overlapping);
     const records = recordMembership(a, overlapping);
     const primaryIds = new Set(a.primary.map(r => r.id));
     const entries = [...new Map(records.flatMap(r => r.evidence.filter(entry => evidenceInPiece(entry, r, a))).map(e => [JSON.stringify([e.reference.id,e.at,e.role,e.text]),e])).values()];
@@ -655,8 +658,7 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
   });
   const primary = speaking[0]!.record;
   const entries = speaking.flatMap(s => s.entries);
-  const apps = [...new Map(speaking.map(({ record: { source, app } }) =>
-    [JSON.stringify([source, app]), { source, app }])).values()];
+  const apps = timelineApps(speaking.map(({ record }) => record));
   const threads = new Set(speaking.flatMap(({ record }) => record.thread ?? []));
   const conversation = AUDIO_SOURCES.has(primary.source);
   const title = conversation ? "一场对话"
@@ -831,8 +833,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     const model = modelItem(a, item ?? (omission ? { ...omission, content: "result" } : undefined), lang);
     if (!model) return [];
     const cited = new Set(model.evidence.map(r => r.id));
-    const apps = [...new Map(a.records.filter(r => cited.has(r.id))
-      .map(({ source, app }) => [JSON.stringify([source, app]), { source, app }])).values()];
+    const apps = timelineApps(a.records.filter(r => cited.has(r.id)));
     const segment: ReviewItem = {
       id: a.id, title: model.title, description: model.description, t_start: toLocalIso(a.start), t_end: toLocalIso(a.end),
       active_seconds: a.seconds, sources: [...new Set(apps.map(r => r.source))], evidence: model.evidence,

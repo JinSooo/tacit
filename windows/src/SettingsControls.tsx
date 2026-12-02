@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CaretDownIcon, QuestionIcon } from "@phosphor-icons/react";
 import { settingsWords } from "./words";
 import type { Lang } from "./i18n";
 
@@ -15,6 +16,53 @@ export function Row({ title, detail, children }: { title: ReactNode; detail?: Re
     <div className="row-text">{title}{detail && <div className="row-sub">{detail}</div>}</div>
     {children != null && <div className="settings-actions">{children}</div>}
   </div>;
+}
+
+export function Help({ lang, label, children }: { lang: Lang; label: string; children: ReactNode }) {
+  const id = useId();
+  const tooltip = useRef<HTMLSpanElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const open = pinned || (!dismissed && (hovered || focused));
+  const hide = () => { setPinned(false); setDismissed(true); };
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !tooltip.current?.contains(event.target)) hide();
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") hide();
+    }
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return <span className="settings-help" ref={tooltip}
+    onPointerEnter={event => { if (event.pointerType !== "touch") { setHovered(true); setDismissed(false); } }}
+    onPointerLeave={() => setHovered(false)}>
+    <button type="button" className="settings-help-button" aria-describedby={id} aria-expanded={open}
+      aria-label={settingsWords(lang).l(`${label}说明`, `About ${label}`)}
+      onFocus={() => { setFocused(true); setDismissed(false); }}
+      onBlur={() => { setFocused(false); setPinned(false); }}
+      onClick={() => { if (pinned) hide(); else setPinned(true); }}>
+      <QuestionIcon size={16} aria-hidden />
+    </button>
+    <span id={id} role="tooltip" className="settings-help-text" hidden={!open}>{children}</span>
+  </span>;
+}
+
+export function ConnectionDetails({ title, value, children }: { title: ReactNode; value: ReactNode; children: ReactNode }) {
+  return <details className="connection-details">
+    <summary className="row"><span className="row-text">{title}</span>
+      <span className="settings-actions muted">{value}<CaretDownIcon size={14} aria-hidden /></span>
+    </summary>
+    {children}
+  </details>;
 }
 
 export function Switch({ label, checked, change, disabled }: { label: string; checked: boolean; change: () => void; disabled?: boolean }) {

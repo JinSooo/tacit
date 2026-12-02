@@ -11,10 +11,13 @@ import { frameRecordsSchema, frameRejectionsSchema } from "./schema.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { ulid } from "../../../packages/record/index.ts";
+import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { recordSpans, unionSeconds } from "../durations.ts";
+import { redactString } from "../redact.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
 import { publicEvidenceRecord, type DecisionCitation } from "./decision-evidence.ts";
+import { timelineApps } from "./timeline-apps.ts";
 
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
@@ -125,8 +128,8 @@ export class DistillStore {
   readingItems(items: StoredReviewItem[]) {
     const readable = items.filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence));
     const ids = [...new Set(readable.flatMap(item => item.evidence.map(ref => ref.id)))];
-    const rows = this.sql.prepare<[string], { id: string; source: string; app: string | null; thread_id: string | null; project_id: string | null }>(`
-      SELECT r.id,r.source,json_extract(r.context,'$.app') app,a.thread_id,t.project_id FROM records r
+    const rows = this.sql.prepare<[string], { id: string; app: string | null; title: string | null; thread_id: string | null; project_id: string | null }>(`
+      SELECT r.id,json_extract(r.context,'$.app') app,CASE WHEN r.sensitivity<>'private' THEN r.title END AS title,a.thread_id,t.project_id FROM records r
       LEFT JOIN frame_records fr ON fr.record_id=r.id
       LEFT JOIN assignments a ON a.frame_id=fr.frame_id LEFT JOIN threads t ON t.id=a.thread_id
       WHERE r.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
@@ -137,10 +140,11 @@ export class DistillStore {
       const threads = new Set(assigned.map(row => row.thread_id));
       const thread = threads.size === 1 && assigned.every(row => row.project_id === item.project_id)
         ? assigned[0]!.thread_id : null;
-      const apps = [...new Map(item.evidence.map(ref => {
+      const apps = timelineApps(item.evidence.map(ref => {
         const row = records.get(ref.id), source = ref.source, app = row?.app ?? null;
-        return [JSON.stringify([source, app]), { source, app }];
-      })).values()];
+        const name = row?.title && recordedAppName(source, app, row.title);
+        return { source, app, ...(name ? { name: redactString(name).text } : {}) };
+      }));
       return { ...item, ...(thread ? { thread_id: thread } : {}),
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) };
     });

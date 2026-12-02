@@ -35,7 +35,7 @@ test("settings uses Mac group order and reopens the selected group", async () =>
   const view = await render(<Categories initial="privacy" />);
   const buttons = [...view.container.querySelectorAll(".settings-groups button")];
   expect(buttons.map(button => button.textContent)).toEqual([
-    "Back", "General", "Sources", "AI models", "AI tools", "Background service and connection", "Privacy", "Maintenance",
+    "Back", "General", "Sources", "AI models", "AI tools", "Devices & connections", "Privacy", "Maintenance",
   ]);
   expect(buttons.every(button => button.querySelector('svg[aria-hidden="true"]'))).toBe(true);
   await click(buttons[3]);

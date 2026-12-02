@@ -7,7 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { isConversation } from "./ConversationDetail";
 import { formatTime, type Lang } from "./i18n";
 import type { SearchHitRange } from "../../packages/record/search-snippet";
-import { isSkeleton, SourceIcon, sourceLabel } from "./SourceIcons";
+import { isSkeleton, recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel } from "./SourceIcons";
 import { DelayedMessage } from "./DelayedMessage";
 import { useDisclosure } from "./ReaderState";
 import { useResource } from "./useResource";
@@ -123,13 +123,13 @@ export function RecordRow({ record, lang, open, sameTitle = false, aligned = fal
   record: RecordSummary; lang: Lang; open: (id: string) => void; sameTitle?: boolean; aligned?: boolean;
 }) {
   const t = words(lang);
-  const app = { source: record.source, app: record.context?.app };
+  const app = recordSourceApp(record);
   const source = sourceLabel(app, lang);
   const start = formatTime(record.t_start, lang);
   const end = formatTime(record.t_end, lang);
   const time = start === end || !end ? start : start + "–" + end;
   const duration = recordDuration(record);
-  const title = sameTitle ? source : record.title || source;
+  const title = sameTitle ? source : recordDisplayTitle(record, lang) || source;
   const detail = [sameTitle ? undefined : source, time, duration > 0 ? durationText(duration, lang) : undefined]
     .filter(Boolean).join(" · ");
   return <div className="original-record">
