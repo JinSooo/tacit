@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { HubDB } from "../db.ts";
+import { OperationLog } from "../operation-log.ts";
 import { InputError } from "../input-error.ts";
 import { insertEvents, outcomes, retentionMs, safeOperationAttrs, tracePattern,
   type CollectorOrigin, type JournalEvent, type Outcome, type Phase } from "../operation-events.ts";
@@ -53,6 +54,44 @@ export function takeOperationContext(name: string, body: Record<string, unknown>
   if (!publisher || !context || !only(context,["operation","trace_key","seq"]) ||
       typeof context.operation !== "string" || !names.has(context.operation) || !key(context.trace_key) || !integer(context.seq,3)) return undefined;
   return {...origin(publisher,context.operation,context.trace_key,Date.now()), seq:context.seq};
+}
+
+// Phone records queue and retry independently. Positions refer only to this authenticated batch.
+export function startUploadBatch(hub: HubDB, device: string, body: Record<string,unknown>, transport: string) {
+  const contexts = body.operation_contexts;
+  if (!Array.isArray(body.records) || !Array.isArray(contexts) || contexts.length !== body.records.length || contexts.length > 200) return;
+  const publisher = journalPublisher(device,false);
+  const origins = contexts.map(value => takeOperationContext("ingest",{operation_context:value},publisher));
+  const keys = origins.flatMap(o => o ? [o.span.trace_id] : []);
+  if (!keys.length || new Set(keys).size !== keys.length) return;
+  const log = new OperationLog(hub);
+  const steps = origins.map(origin => origin && log.start("ingest",{transport,record_count:1},{origin,device,component:"device"}));
+  const unlinked = origins.length - keys.length;
+  const rest = unlinked ? log.start("ingest",{transport,record_count:unlinked},{root:true,device,component:"device"}) : undefined;
+  return {
+    finishResponse(status: number, body: object) {
+      const receipt = body as {accepted?:number; duplicates?:number; rejected?:{index:number}[]};
+      if (status >= 400 || !Array.isArray(receipt.rejected)) {
+        for (const step of [...steps,rest]) step?.finishResponse(status,receipt);
+        return;
+      }
+      const rejected = new Set(receipt.rejected.map(r => r.index));
+      let unlinkedRejected = 0;
+      steps.forEach((step,index) => {
+        const failed = rejected.has(index);
+        if (!step) { if (failed) unlinkedRejected++; return; }
+        // Mixed success receipts identify rejected positions but give only aggregate duplicate counts.
+        step.finish(failed ? "failed" : "succeeded",{
+          status_code:status, rejected:Number(failed), error_code:failed ? "invalid_input" : undefined,
+          accepted:failed ? 0 : receipt.duplicates === 0 ? 1 : receipt.accepted === 0 ? 0 : undefined,
+          duplicates:failed ? 0 : receipt.accepted === 0 ? 1 : receipt.duplicates === 0 ? 0 : undefined,
+        });
+      });
+      rest?.finish(unlinkedRejected ? "failed" : "succeeded",{status_code:status,rejected:unlinkedRejected,
+        error_code:unlinkedRejected ? "invalid_input" : undefined});
+    },
+    fail(error: unknown) { for (const step of [...steps,rest]) step?.fail(error); },
+  };
 }
 
 function readEvent(p: Publisher, raw: unknown, now: number): JournalEvent {

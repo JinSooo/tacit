@@ -23,6 +23,7 @@ actor OperationPublishing {
   private let writeGate: RemoteSwitchWriteGate?
   private var sending = false
   private var nextTry = Date.distantPast
+  private var nextCleanup = Date.distantPast
 
   init(config: Config, session: HostDeviceSession, writeGate: RemoteSwitchWriteGate?) {
     self.config = config
@@ -31,6 +32,10 @@ actor OperationPublishing {
   }
 
   func flush() async {
+    if Date() >= nextCleanup {
+      nextCleanup = Date().addingTimeInterval(86_400)
+      OperationRecorder.removeExpiredFiles(in: config.dataDir)
+    }
     guard !sending, Date() >= nextTry, writeGate?.isPaused != true, let route = try? config.hubRoute() else { return }
     sending = true
     defer { sending = false; nextTry = Date().addingTimeInterval(30) }

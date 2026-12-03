@@ -41,7 +41,7 @@ class RelaySyncTest {
 
     @Test fun directOperationPublishIsSealedAndRetriesTheSameEventsAfterLostReply() {
         val disk = OperationDisk()
-        disk.update { uploadAttempt(listOf("fixture raw record id")) }
+        disk.update { uploadAttempts(listOf("fixture raw record id")) }
         val acceptedByHub = mutableListOf<String>()
         val client = DeviceClient(hubKey, phone, { wire ->
             val request = openRequest(wire)
@@ -62,7 +62,7 @@ class RelaySyncTest {
 
     @Test fun publishingOnAnOldHubKeepsEvidenceAndDoesNotDisableThePairedClient() {
         val disk = OperationDisk()
-        disk.update { uploadAttempt(listOf("fixture")) }
+        disk.update { uploadAttempts(listOf("fixture")) }
         val ops = mutableListOf<String>()
         val client = DeviceClient(hubKey, phone, { wire ->
             val request = openRequest(wire)
@@ -80,7 +80,7 @@ class RelaySyncTest {
 
     @Test fun relayDepositAndRestartWaitForAnAuthenticatedOperationReceipt() {
         val disk = OperationDisk()
-        disk.update { uploadAttempt(listOf("fixture raw record id")) }
+        disk.update { uploadAttempts(listOf("fixture raw record id")) }
         lateinit var body: JSONObject
         fake.onPut = { _, wire ->
             val request = openRequest(wire)

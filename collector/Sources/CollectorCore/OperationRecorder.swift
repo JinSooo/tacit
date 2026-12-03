@@ -131,9 +131,23 @@ public struct OperationRecorder: Sendable {
     var gap: Gap?
     var sending: Batch?
 
-    mutating func trim(at: Int64) {
-      let cutoff = at - 30 * 86_400_000
-      traces = traces.filter { $0.value.at >= cutoff }
+    mutating func expire(before cutoff: Int64) -> Bool {
+      let traceCount = traces.count, eventCount = events.count
+      let expiredGap = gap.map { $0.from_ms <= cutoff } ?? false
+      var changedBatch = false
+      if let batch = sending {
+        let fresh = Batch(events: batch.events.filter { $0.at_ms > cutoff },
+                          gaps: batch.gaps.filter { $0.from_ms > cutoff })
+        changedBatch = fresh.events.count != batch.events.count || fresh.gaps.count != batch.gaps.count
+        if changedBatch { sending = fresh.isEmpty ? nil : fresh }
+      }
+      traces = traces.filter { $0.value.at > cutoff }
+      events.removeAll { $0.at_ms <= cutoff }
+      if expiredGap { gap = nil }
+      return traceCount != traces.count || eventCount != events.count || changedBatch || expiredGap
+    }
+
+    mutating func trim() {
       if traces.count > 512 {
         let oldest = traces.sorted { a, b in
           if a.value.finished != b.value.finished { return a.value.finished }
@@ -142,7 +156,7 @@ public struct OperationRecorder: Sendable {
         for item in oldest.prefix(traces.count - 512) { traces.removeValue(forKey: item.key) }
       }
       let protected = sending?.events.count ?? 0
-      while events.count > 512 || (events.indices.contains(protected) && events[protected].at_ms < cutoff) {
+      while events.count > 512 {
         let event = events.remove(at: protected)
         var loss = gap ?? Gap(id: OperationRecorder.id(), from_ms: event.at_ms, to_ms: event.at_ms, dropped: 0)
         loss.from_ms = min(loss.from_ms, event.at_ms)
@@ -167,6 +181,19 @@ public struct OperationRecorder: Sendable {
 
     private let lock = NSLock()
     private var entries: [URL: Entry] = [:]
+    private var losses: [URL: Gap] = [:]
+
+    func missed(_ file: URL, at: Int64) {
+      lock.withLock {
+        var gap = losses[file] ?? Gap(id: OperationRecorder.id(), from_ms: at, to_ms: at, dropped: 0)
+        gap.from_ms = min(gap.from_ms, at)
+        gap.to_ms = max(gap.to_ms, at)
+        gap.dropped += 1
+        losses[file] = gap
+      }
+    }
+    func loss(_ file: URL) -> Gap? { lock.withLock { losses[file] } }
+    func savedLoss(_ file: URL) { lock.withLock { _ = losses.removeValue(forKey: file) } }
 
     func get(_ file: URL) -> Writer {
       lock.withLock {
@@ -206,12 +233,30 @@ public struct OperationRecorder: Sendable {
     value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
   }
 
+  public static func removeExpiredFiles(in directory: URL, at now: Date = Date()) {
+    let cutoff = now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970
+    try? BindingFile.withDirectory(directory, missing: ()) { dir in
+      guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { return }
+      defer { _ = flock(dir, LOCK_UN) }
+      for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+        let prefix = "operation-outbox-", suffix = ".enc"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix),
+              isID(String(name.dropFirst(prefix.count).dropLast(suffix.count))) else { continue }
+        var info = stat()
+        if fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+           info.st_uid == getuid(), Double(info.st_mtimespec.tv_sec) < cutoff {
+          _ = unlinkat(dir, name, 0)
+        }
+      }
+    }
+  }
+
   public func trace(_ operation: DiagnosticOperation, subject: String = OperationRecorder.id()) -> OperationTrace {
     OperationTrace(recorder: self, operation: operation, subject: subject)
   }
 
   // The worker and host share the encrypted snapshot. Never wait for another process's file lock.
-  private func transaction<T>(_ change: (inout State, SymmetricKey) throws -> (T, Bool)) throws -> T? {
+  private func transaction<T>(now: Date = Date(), _ change: (inout State, SymmetricKey) throws -> (T, Bool)) throws -> T? {
     guard let base = readKey() else { return nil }
     let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: base, info: Data(name.utf8), outputByteCount: 32)
     return try BindingFile.withDirectory(directory, missing: nil) { dir in
@@ -224,9 +269,21 @@ public struct OperationRecorder: Sendable {
         let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad)
         state = try JSONDecoder().decode(State.self, from: plain)
       }
+      let cutoff = Int64(now.timeIntervalSince1970 * 1000) - 30 * 86_400_000
+      let expired = state.expire(before: cutoff)
+      let file = directory.appendingPathComponent(name)
+      let missed = Self.writers.loss(file)
+      if let missed, missed.to_ms > cutoff {
+        var gap = state.gap ?? Gap(id: missed.id, from_ms: max(missed.from_ms,cutoff+1), to_ms: missed.to_ms, dropped: 0)
+        gap.from_ms = min(gap.from_ms,max(missed.from_ms,cutoff+1))
+        gap.to_ms = max(gap.to_ms,missed.to_ms)
+        gap.dropped += missed.dropped
+        state.gap = gap
+      }
       let (value, changed) = try change(&state, key)
-      if changed, let sealed = try AES.GCM.seal(JSONEncoder().encode(state), using: key, authenticating: aad).combined {
+      if (expired || changed || missed != nil), let sealed = try AES.GCM.seal(JSONEncoder().encode(state), using: key, authenticating: aad).combined {
         try BindingFile.write(sealed, named: name, in: directory, limit: Self.limit)
+        if missed != nil { Self.writers.savedLoss(file) }
       }
       return value
     }
@@ -234,13 +291,14 @@ public struct OperationRecorder: Sendable {
 
   fileprivate func append(_ op: DiagnosticOperation, subject: String, date: Date, phase: Phase?,
                           outcome: Outcome, attrs: Attributes?) -> OperationContext? {
-    (try? transaction { state, key in
+    enum AppendResult { case ignored, recorded(OperationContext) }
+    let result: AppendResult? = try? transaction { state, key in
       // Queue identifiers stay local as keyed digests. The wire trace key is independently random.
       let input = Data("\(op.rawValue)\n\(subject)".utf8)
       let slot = DeviceProtocol.hexEncode(Data(HMAC<SHA256>.authenticationCode(for: input, using: key)))
       let at = Int64(date.timeIntervalSince1970 * 1000)
       var trace = state.traces[slot] ?? Trace(key: Self.id(), seq: 0, at: at, finished: false)
-      guard !trace.finished, trace.seq == 0 || phase != nil else { return (nil, false) }
+      guard !trace.finished, trace.seq == 0 || phase != nil else { return (.ignored, false) }
       func append(_ phase: Phase, _ outcome: Outcome, _ attrs: Attributes?) {
         trace.seq += 1
         state.events.append(Event(trace_key: trace.key, operation: op, seq: trace.seq,
@@ -254,15 +312,18 @@ public struct OperationRecorder: Sendable {
       trace.at = max(trace.at, at)
       trace.finished = phase == .result
       state.traces[slot] = trace
-      state.trim(at: at)
-      return (OperationContext(trace_key: trace.key, operation: op, seq: trace.seq), true)
-    }) ?? nil
+      state.trim()
+      return (.recorded(OperationContext(trace_key: trace.key, operation: op, seq: trace.seq)), true)
+    }
+    if case .recorded(let context) = result { return context }
+    if result == nil { Self.writers.missed(directory.appendingPathComponent(name), at: Int64(date.timeIntervalSince1970 * 1000)) }
+    return nil
   }
 
-  public func batch() async -> Batch? {
+  public func batch(at now: Date = Date()) async -> Batch? {
     await withCheckedContinuation { continuation in
       writer.queue.async {
-        let value = try? transaction { state, _ in
+        let value = try? transaction(now: now) { state, _ in
           if let batch = state.sending { return (batch, false) }
           let batch = Batch(events: Array(state.events.prefix(64)), gaps: [state.gap].compactMap { $0 })
           guard !batch.isEmpty else { return (batch, false) }

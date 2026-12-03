@@ -183,7 +183,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.canRetryUpload(destination, id) } },
                 onResubmit = { delivery ->
                     if (delivery.op == "ingest") vault.withOperationJournal(destination) {
-                        uploadAttempt(delivery.ids.filter { id ->
+                        uploadResubmitted(delivery.ids.filter { id ->
                             vault.wire(id)?.let { JSONObject(it).optString("sensitivity") != "private" } == true
                         })
                     }
@@ -579,10 +579,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val batch = vault.uploadBatch(destination, journal.inFlight("ingest"))
             if (batch.isEmpty()) break
             val ids = batch.map { it.first }
-            val context = vault.withOperationJournal(destination) { uploadAttempt(tracedUploadIds(batch)) }
-                .takeIf { ids.size == 1 }
+            val body = JSONObject().put("records", JSONArray(batch.map { it.second }))
+            attachUploadContexts(destination,batch,body)
             try {
-                val body = JSONObject().put("records", JSONArray(batch.map { it.second })).put("operation_context", context)
                 vault.applyUploadReceipt(destination, ids, client.send("ingest", body))
             } catch (error: Exception) {
                 uploadFailed(destination, ids, error)
@@ -615,14 +614,13 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + oversized)
             if (batch.isEmpty()) break
             val limit = messageLimit ?: mailbox.messageBytes.also { messageLimit = it }
-            val upload = relayUpload(protocol, batch, limit)
+            val upload = relayUpload(protocol, batch, limit) { selected, body -> attachUploadContexts(destination,selected,body) }
             if (upload == null) {
                 // A record too large for this mailbox can still go directly to the Mac.
                 oversized += batch.first().first
                 continue
             }
             val ids = batch.take(upload.count).map { it.first }
-            vault.withOperationJournal(destination) { uploadAttempt(tracedUploadIds(batch.take(upload.count))) }
             try {
                 relay.sendWrite("ingest", upload.request, ids)
             } catch (error: Exception) {
@@ -632,6 +630,11 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 messageLimit = minOf(limit, upload.request.json.size - 1)
             }
         }
+    }
+
+    private fun attachUploadContexts(destination: SyncDestination, batch: List<Pair<String, JSONObject>>, body: JSONObject) {
+        val contexts = vault.withOperationJournal(destination) { uploadAttempts(tracedUploadIds(batch)) }.orEmpty()
+        attachRecordContexts(body,batch.map { it.first },contexts)
     }
 
     private fun tracedUploadIds(batch: List<Pair<String, JSONObject>>) =

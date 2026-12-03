@@ -27,7 +27,7 @@ import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type 
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
 import { currentOperation, inOperation, OperationLog, type OperationContext } from "../operation-log.ts";
-import { journalPublisher, publishOperations, takeOperationContext } from "./operation-publisher.ts";
+import { journalPublisher, publishOperations, startUploadBatch, takeOperationContext } from "./operation-publisher.ts";
 
 import { httpOrigin } from "./http-origin.ts";
 import { pairReceiptKey, pairRequestHash, prunePairReceipts, recoverPairReceipt, savePairReceipt } from "./pair-receipt.ts";
@@ -709,7 +709,9 @@ export class DeviceService {
       return limited;
     };
     let operation: OperationContext | undefined;
+    let batch: ReturnType<typeof startUploadBatch>;
     const finish = (result: Result | null) => {
+      if (result) batch?.finishResponse(result.status,result.body);
       if (result) operation?.finishResponse(result.status, result.body);
       return result;
     };
@@ -730,7 +732,9 @@ export class DeviceService {
           // Viewing diagnostics must not generate more entries in the report being viewed.
           if (device && !name.startsWith("operations.") && !name.startsWith("diagnostic.") && name !== "diagnostics.get") {
             const origin = takeOperationContext(name,body,journalPublisher(device,false));
-            operation = new OperationLog(this.hub).start(name, {transport:context ? "relay" : "direct"}, {device,component:"device",root:true,origin});
+            const transport = context ? "relay" : "direct";
+            if (!origin && name === "ingest") batch = startUploadBatch(this.hub,device,body,transport);
+            if (!batch) operation = new OperationLog(this.hub).start(name,{transport},{device,component:"device",root:true,origin});
           }
           const dispatched = device === null ? fail(400, "配对信封只允许 pair") :
             inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes));
@@ -760,6 +764,7 @@ export class DeviceService {
       if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove")) this.devicePermissionsChanged();
       return result;
     } catch (error) {
+      batch?.fail(error);
       operation?.fail(error);
       if (error instanceof InputError || error instanceof WireError) return remember(fail(400, error.message));
       if (isDatabaseBusy(error)) throw error;
