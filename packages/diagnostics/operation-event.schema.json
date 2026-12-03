@@ -129,6 +129,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "control": {
+          "enum": ["pause", "source", "permission"]
+        },
+        "target": {
+          "enum": ["collector", "screen", "ocr", "audio", "wechat", "agent-sessions", "browser", "extension"]
+        },
+        "value": {
+          "enum": ["paused", "resumed", "enabled", "disabled", "granted", "denied", "undetermined", "not_required", "unknown"]
+        },
+        "source_ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
         "kind": {
           "enum": [
             "now",

@@ -7,6 +7,7 @@ struct OperationReportPreview {
     struct Summary: Decodable {
       struct Failure: Decodable { let eventId, operation, step, errorCode: String }
       let traceCount, eventCount: Int
+      let captureCount: Int?
       let incomplete: Bool
       let failures: [Failure]
     }
@@ -22,6 +23,8 @@ struct OperationReportPreview {
       let events: [Event]
     }
     let id, schema: String
+    let from, to: String?
+    let captureHistory: CaptureHistoryView.History?
     let summary: Summary
     let traces: [Trace]
   }
@@ -32,6 +35,7 @@ struct OperationReportPreview {
 
 private func operationText(_ name: String) -> String {
   switch name {
+  case "capture.state": L10n.text(zh: "采集状态", en: "Capture state")
   case "settings.models.test": L10n.text(zh: "测试模型连接", en: "Test model connection")
   case "model.call": L10n.text(zh: "模型调用", en: "Model call")
   case "distill.request": L10n.text(zh: "手动整理", en: "Manual summary")
@@ -76,6 +80,8 @@ struct OperationReportSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var category = "all"
   @State private var minutes = 15
+  @State private var from = Calendar.current.dateInterval(of: .minute, for: Date().addingTimeInterval(-3600))!.start
+  @State private var to = Calendar.current.dateInterval(of: .minute, for: Date())!.start
   @State private var preview: OperationReportPreview?
   @State private var error: String?
   @State private var busy = false
@@ -88,9 +94,15 @@ struct OperationReportSheet: View {
       if let preview {
         Text(verbatim: preview.report.id).font(.caption.monospaced()).textSelection(.enabled)
           .accessibilityLabel(L10n.text(zh: "诊断编号 \(preview.report.id)", en: "Report ID \(preview.report.id)"))
-        Text(L10n.text(zh: "\(preview.summary.traceCount) 次操作，共 \(preview.summary.eventCount) 条事件",
-                       en: "\(preview.summary.traceCount) operations, \(preview.summary.eventCount) events"))
-        if preview.summary.traceCount == 0 {
+        let captureCount = preview.summary.captureCount ?? 0
+        if (category == "capture" || minutes == 0), let start = preview.report.from.flatMap(ViewerTime.parse), let end = preview.report.to.flatMap(ViewerTime.parse) {
+          Text(verbatim: "\(start.formatted(date: .abbreviated, time: .shortened)) – \(end.formatted(date: .abbreviated, time: .shortened))")
+        }
+        if preview.summary.traceCount > 0 || captureCount == 0 {
+          Text(L10n.text(zh: "\(preview.summary.traceCount) 次操作，共 \(preview.summary.eventCount) 条事件",
+                         en: "\(preview.summary.traceCount) operations, \(preview.summary.eventCount) events"))
+        }
+        if preview.summary.traceCount == 0 && captureCount == 0 {
           Text(L10n.text(zh: "这段时间内，中枢没有收到符合条件的操作，无法确认原因。", en: "The hub received no matching operations in this time range. The cause is unknown."))
             .foregroundStyle(Palette.attention)
         } else if preview.summary.incomplete {
@@ -102,6 +114,9 @@ struct OperationReportSheet: View {
             Text(verbatim: item.operation == item.step ? operationText(item.step) : "\(operationText(item.operation)) → \(operationText(item.step))")
             Text(item.step == "model.call" ? ModelErrorText.plain(item.errorCode) : operationText(item.errorCode))
           }.textSelection(.enabled)
+        }
+        if let history = preview.report.captureHistory, captureCount > 0 {
+          CaptureHistoryView(history: history, expanded: category == "capture" || preview.report.traces.isEmpty)
         }
         if !preview.report.traces.isEmpty {
           DisclosureGroup(L10n.text(zh: "操作经过", en: "Operation history")) {
@@ -135,9 +150,15 @@ struct OperationReportSheet: View {
           Text(L10n.text(zh: "最近 15 分钟", en: "Last 15 minutes")).tag(15)
           Text(L10n.text(zh: "最近 1 小时", en: "Last hour")).tag(60)
           Text(L10n.text(zh: "最近 24 小时", en: "Last 24 hours")).tag(1440)
+          Text(L10n.text(zh: "自选时间段", en: "Custom range")).tag(0)
         }.disabled(busy)
+        if minutes == 0 {
+          DatePicker(L10n.start, selection: $from, in: ...Date(), displayedComponents: [.date, .hourAndMinute]).disabled(busy)
+          DatePicker(L10n.end, selection: $to, in: ...Date(), displayedComponents: [.date, .hourAndMinute]).disabled(busy)
+        }
         Picker(L10n.text(zh: "操作类型", en: "Operation type"), selection: $category) {
           Text(L10n.text(zh: "全部操作", en: "All operations")).tag("all")
+          Text(L10n.text(zh: "采集状态", en: "Capture state")).tag("capture")
           Text(L10n.modelSummaries).tag("model")
           Text(L10n.text(zh: "设备同步", en: "Device sync")).tag("sync")
           Text(L10n.text(zh: "录音转写", en: "Transcription")).tag("audio")
@@ -160,11 +181,16 @@ struct OperationReportSheet: View {
         } else {
           if busy { ProgressView().controlSize(.small) }
           Button(L10n.text(zh: "生成诊断包", en: "Generate report")) {
+            guard minutes != 0 || (from <= to && to <= Date() && to.timeIntervalSince(from) <= 7 * 86_400) else {
+              error = L10n.text(zh: "请选择过去的起止时间，范围最长 7 天。", en: "Choose a past time range of up to seven days.")
+              return
+            }
+            let range = minutes == 0 ? from...to : nil
             error = nil
             busy = true
             task = Task {
               defer { busy = false }
-              do { preview = try await api.operationReport(category: category, minutes: minutes) }
+              do { preview = try await api.operationReport(category: category, minutes: minutes, range: range) }
               catch is CancellationError {}
               catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
             }

@@ -272,3 +272,68 @@ test("invalid or untrusted publications cannot store content, replace receipts o
   expect(log.trace(legacy.headers.get("x-tacit-trace-id")!).run?.operation).toBe("ingest");
   expect(log.list(new URLSearchParams({operation:"operations.publish"})).runs).toEqual([]);
 });
+
+function reading(id: number, at_ms: number, control: string, target: string, value: string, extra = {}) {
+  return {operation:"capture.state", trace_key:id.toString(16).padStart(32,"0"), seq:1, at_ms,
+    phase:"result", outcome:"succeeded", attrs:{control,target,value,...extra}};
+}
+
+test("a historical capture case keeps the last observation for each control and device, then late changes in device time", async () => {
+  const request = api(), start = Date.now()-3_600_000, end = start+900_000;
+  const range = {category:"capture", from:new Date(start).toISOString(), to:new Date(end).toISOString()};
+  const publish = async (device: string, events: object[], gaps: object[] = []) => {
+    expect(await (await request("/v1/operations/publish","POST",{device,events,gaps})).json()).toEqual({accepted:events.length,gaps:gaps.length});
+  };
+  const pause = reading(1,start-120_000,"pause","collector","paused");
+  await publish("mac",[reading(2,end+1,"pause","collector","resumed"),pause,reading(3,start-180_000,"pause","collector","resumed")]);
+  await publish("windows",[reading(1,start-30_000,"pause","collector","resumed")]);
+  const cases = new DiagnosticCases(ctx.db);
+  const first = cases.create(range);
+  const initial = cases.get(first.id);
+  expect(initial).toMatchObject({summary:{capture_count:2,incomplete:false,failures:[]},capture_history:{before:[
+    {device:"windows",value:"resumed",uncertain:false}, {device:"mac",value:"paused",at_ms:pause.at_ms,uncertain:false},
+  ],during:[]}});
+  expect(Date.parse(first.expires_at)).toBe(pause.at_ms+retentionMs);
+  const disabled = reading(4,start,"source","audio","disabled");
+  const restored = reading(5,end,"source","audio","enabled");
+  await publish("mac",[restored,disabled,disabled],[{id:"2".repeat(32),from_ms:start-90_000,to_ms:start-60_000,dropped:1}]);
+  expect(cases.get(first.id)).toEqual(initial);
+  const report = cases.get(cases.create(range).id);
+  expect(report).toMatchObject({summary:{capture_count:4,incomplete:true,failures:[]},capture_history:{before:[
+    {device:"windows",uncertain:false},{device:"mac",value:"paused",uncertain:true},
+  ],during:[{value:"disabled",at_ms:start},{value:"enabled",at_ms:end}]}});
+  expect(cases.create({...range,category:"model"}).summary).not.toHaveProperty("capture_count");
+  const log = new OperationLog(ctx.db);
+  const id = log.list(new URLSearchParams({operation:"capture.state"})).runs.find(run => run.started_ms === end)!.trace_id;
+  const detail = log.trace(id);
+  expect(detail).toMatchObject({incomplete:false,root_causes:[],run:{attrs:{control:"source",value:"enabled"}}});
+  expect(cases.get(cases.create({...range,trace_ids:[id]}).id)).not.toHaveProperty("capture_history");
+  expect(cases.create({category:"capture",from:new Date(start-300_000).toISOString(),to:new Date(start-200_000).toISOString()}).summary)
+    .toMatchObject({capture_count:0,incomplete:true});
+  pruneOperationLog(ctx.db.db,pause.at_ms+retentionMs);
+  expect(cases.get(first.id)).toBeNull();
+});
+
+test("capture reports keep extension identity scoped, reject invalid readings atomically and mark contradictory observations unknown", async () => {
+  const request = api(), now = Date.now()-500, ref = "fe".repeat(16);
+  const publish = (device: string, events: object[]) => request("/v1/operations/publish","POST",{device,events});
+  const ext = reading(50,now,"source","extension","enabled",{source_ref:ref});
+  for (const invalid of [
+    reading(1,now,"source","extension","enabled"),reading(2,now,"source","/private/example","disabled"),
+    reading(3,now,"source","screen","paused"),reading(4,now,"permission","collector","granted"),
+    reading(5,now,"pause","collector","paused",{note:"fictional private content"}),{...ext,seq:3},
+    {...ext,phase:"intent",outcome:"running"},{...ext,operation:"sync.upload"},
+  ]) expect((await publish("mac",[ext,invalid])).status).toBe(400);
+  const log = new OperationLog(ctx.db);
+  expect(log.list(new URLSearchParams({operation:"capture.state"})).runs).toEqual([]);
+  expect((await publish("mac",[ext,reading(51,now,"source","extension","disabled",{source_ref:ref})])).status).toBe(200);
+  expect((await publish("windows",[ext])).status).toBe(200);
+  expect((await publish("mac",[ext])).status).toBe(200);
+  const cases = new DiagnosticCases(ctx.db);
+  const report = cases.get(cases.create({category:"capture"}).id) as {capture_history:{during:{device:string;source_ref:string;value:string;uncertain:boolean}[]}};
+  const [mac,win] = report.capture_history.during;
+  expect(mac).toMatchObject({device:"mac",value:"unknown",uncertain:true});
+  expect(win).toMatchObject({device:"windows",value:"enabled",uncertain:false});
+  expect(mac!.source_ref).not.toBe(win!.source_ref);
+  expect(JSON.stringify(report)).not.toContain(ref);
+});

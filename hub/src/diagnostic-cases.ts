@@ -4,10 +4,12 @@ import { InputError } from "./input-error.ts";
 import { casePattern, retentionMs, tracePattern } from "./operation-events.ts";
 import { OperationLog, timeBound } from "./operation-log.ts";
 import { hasPendingEvents } from "./operation-outbox.ts";
+import { captureHistory } from "./capture-history.ts";
 
 const maxTraces = 50;
 const maxEvents = 240;
 const categories: Record<string, string[]> = {
+  capture:["capture.state"],
   model:["model.*", "distill.*", "settings.models.*"],
   sync:["sync", "sync.*", "ingest", "collector.status", "projection.*", "relay", "settings.relay.*"],
   audio:["audio.*", "collector.status", "conversations", "conversations.put"],
@@ -36,11 +38,13 @@ export class DiagnosticCases {
     if (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.length > maxTraces ||
         ids.some(id => typeof id !== "string" || !tracePattern.test(id)))) throw new InputError("trace_ids 无效");
     const wanted = [...new Set(ids as string[] | undefined)];
+    const showCaptureHistory = !wanted.length && (category === "all" || category === "capture");
     const log = new OperationLog(this.hub);
     // The report is an immutable snapshot. New attempts and later retries cannot change what someone previewed.
     return this.hub.db.transaction(() => {
-      const rows = this.hub.db.prepare(`SELECT e.trace_id FROM operation_events e JOIN operation_runs r ON r.trace_id=e.trace_id
+      const rows = category === "capture" && showCaptureHistory ? [] : this.hub.db.prepare(`SELECT e.trace_id FROM operation_events e JOIN operation_runs r ON r.trace_id=e.trace_id
         WHERE r.started_ms>? AND e.event_ms BETWEEN ? AND ?
+          ${showCaptureHistory ? "AND r.operation!='capture.state'" : ""}
           ${names.length ? "AND (" + names.map(() => "(r.operation GLOB ? OR e.operation GLOB ?)").join(" OR ") + ")" : ""} ${wanted.length ? `AND e.trace_id IN (${wanted.map(()=>"?").join(",")})` : ""}
         GROUP BY e.trace_id ORDER BY MAX(e.outcome='failed') DESC,MAX(e.event_ms) DESC,MAX(e.sequence) DESC LIMIT ?`).all(now-retentionMs,from,to,...names.flatMap(pattern=>[pattern,pattern]),...wanted,maxTraces+1) as { trace_id: string }[];
       if (wanted.length && wanted.length !== rows.length) throw new InputError("所选操作在该时间段没有可用事件");
@@ -55,7 +59,13 @@ export class DiagnosticCases {
         truncated ||= trace.truncated;
         traces.push(trace);
       }
-      const includeDeviceLoss = wanted.length || ["all","sync","audio","plugin"].includes(category);
+      const history = showCaptureHistory ? captureHistory(this.hub.db,from,to,now-retentionMs,remaining) : undefined;
+      const captureCount = history ? history.before.length + history.during.length : 0;
+      if (history) {
+        oldest = Math.min(oldest,history.oldest);
+        truncated ||= history.truncated;
+      }
+      const includeDeviceLoss = wanted.length || ["all","capture","sync","audio","plugin"].includes(category);
       const gaps = this.hub.db.prepare(`SELECT min(from_ms) AS oldest, COALESCE(sum(dropped),0) AS dropped FROM (
         SELECT from_ms,to_ms,dropped FROM operation_gaps
         ${includeDeviceLoss ? `UNION ALL SELECT from_ms,to_ms,dropped FROM operation_device_gaps
@@ -64,15 +74,19 @@ export class DiagnosticCases {
         .get(...(wanted.length ? [JSON.stringify(wanted)] : []), now-retentionMs,from,to) as { oldest: number | null; dropped: number };
       const pending = hasPendingEvents(this.hub);
       const summary = { trace_count: traces.length, event_count: maxEvents-remaining, truncated, dropped_events: gaps.dropped,
+        ...(history ? {capture_count:captureCount} : {}),
         failures: traces.flatMap(trace => trace.root_causes.map(e => ({
           trace_id:e.trace_id, event_id:e.event_id, at:e.event_at, operation:trace.run!.operation, step:e.operation,
           error_code:e.attrs.error_code ?? "unknown",
         }))),
-        pending_events: pending, incomplete: !traces.length || truncated || pending || !!gaps.dropped || from < now-retentionMs || traces.some(trace => trace.incomplete) };
+        pending_events: pending, incomplete: (!traces.length && !captureCount) || truncated || pending || !!gaps.dropped ||
+          from < now-retentionMs || traces.some(trace => trace.incomplete) ||
+          !!history?.before.some(sample => sample.uncertain) || !!history?.during.some(sample => sample.uncertain) };
       const expires = Math.min(oldest,gaps.oldest ?? now) + retentionMs, id = ulid(now);
       const header = { schema:"tacit.diagnostic.v1", id, created_at:new Date(now).toISOString(), expires_at:new Date(expires).toISOString(),
         from:new Date(from).toISOString(), to:new Date(to).toISOString(), category, trace_ids:traces.map(trace=>trace.run!.trace_id), summary };
-      this.hub.db.prepare("INSERT INTO diagnostic_cases(id,expires_ms,report_json) VALUES(?,?,?)").run(id,expires,JSON.stringify({...header,traces}));
+      const report = {...header, traces, ...(history ? {capture_history:{before:history.before,during:history.during}} : {})};
+      this.hub.db.prepare("INSERT INTO diagnostic_cases(id,expires_ms,report_json) VALUES(?,?,?)").run(id,expires,JSON.stringify(report));
       return header;
     }).immediate();
   }
