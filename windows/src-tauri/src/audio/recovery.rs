@@ -556,7 +556,7 @@ mod tests {
     }
 
     fn whisper_clip(samples: &[f32]) -> Result<Recognition, InferenceError> {
-        let text = if samples[0] < 0.0 { "合成的第一段" } else { "合成的第二段" };
+        let text = if samples[0] < 0.0 { "合成的第一段" } else { "合成的第二段\r\nAtlas\n\n计划\r周五\u{2028}完成" };
         Ok(Recognition { text: text.into(), confidence: None, language: Some("zh".into()) })
     }
 
@@ -791,8 +791,10 @@ mod tests {
             assert_eq!(results[0].0, "/v1/ingest");
             let inserted = &results[0].1["records"][0];
             assert_eq!(inserted["source_ref"], original.id);
-            assert!(inserted["body"].as_str().unwrap().contains("合成的第二段"));
-            assert!(!inserted["body"].as_str().unwrap().contains("合成的第一段"));
+            let body = inserted["body"].as_str().unwrap();
+            assert_eq!(body.lines().count(), 1);
+            assert!(body.ends_with("：合成的第二段 Atlas 计划 周五 完成"));
+            assert!(!body.contains("合成的第一段"));
             let meta = worker.store.read_metadata(&path).unwrap();
             assert_eq!(meta.status, AudioStatus::Done);
             assert_eq!(meta.segments, original.segments);

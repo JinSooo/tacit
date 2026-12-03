@@ -5,14 +5,33 @@ import AudioStore
 import CollectorCore
 @testable import Collector
 
-@Test func modelPreparationUsesTheLocalRecoveryCommandAndReportsDownloadFailure() async throws {
+@Test func recoveryChecksTheRuntimeAndSelectedClipBeforeStartingTheModelCommand() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   defer { try? FileManager.default.removeItem(at: root) }
+  let contents = root.appendingPathComponent("Fixture.app/Contents")
+  let worker = contents.appendingPathComponent("MacOS/ra-audio-worker")
+  let frameworks = contents.appendingPathComponent("Frameworks")
+  try FileManager.default.createDirectory(at: frameworks, withIntermediateDirectories: true)
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let end = Date(), start = end.addingTimeInterval(-4)
+  var meta = AudioMetadata(start: start)
+  let clip = AudioSegment(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)
+  meta.segments = [clip]
+  meta.t_end = LocalTime.iso(end)
+  try meta.transition(to: .closed, at: end)
+  try meta.transition(to: .skipped, at: end)
+  let sample = try AudioCodec.encode([Float](repeating: 0.1, count: 16_000))
+  try store.writeSegment(sample, file: clip.file, meta: meta)
+  try store.writeMetadata(meta)
+  let rows = try store.recoverableRecordings(from: start.addingTimeInterval(-1), to: end, retentionDays: 7, purgeBefore: nil, deleting: [])
+  let row = try #require(rows.first)
+  let request = row.request(for: row.clips)
   let bun = root.appendingPathComponent("bun-fixture")
   let script = """
   #!/bin/sh
   [ "$#" = 2 ] && [ "$1" = "$RA_DATA_DIR/hub/src/cli.ts" ] && [ "$2" = recovery-models ] || exit 3
+  touch "$RA_DATA_DIR/model-command-started"
   [ -f "$RA_DATA_DIR/retry" ] && exit 0
   printf '%s\\n' 'audio_models_error:checksum' >&2
   exit 1
@@ -20,10 +39,39 @@ import CollectorCore
   try script.write(to: bun, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bun.path)
   let config = Config(dataDir: root, repo: root.path, bun: bun.path)
-  await #expect(throws: RecoveryModelDownloadError.checksum) { try await AudioModelDownload.prepareRecovery(config: config) }
+  let marker = root.appendingPathComponent("model-command-started")
+  func prepare() async throws {
+    try await AudioModelDownload.prepareRecovery(config: config, workerURL: worker, store: store, request: request)
+  }
 
+  await #expect(throws: RecoveryModelDownloadError.installation) { try await prepare() }
+  let runtime = root.appendingPathComponent("runtime-fixture")
+  try Data("fixture".utf8).write(to: runtime)
+  try FileManager.default.createSymbolicLink(at: frameworks.appendingPathComponent("libtacit_whisper.dylib"), withDestinationURL: runtime)
+  let segment = try store.directory(for: meta).appendingPathComponent(clip.file)
+  let original = try Data(contentsOf: segment)
+  try store.writeSegment(sample, file: clip.file, meta: meta)
+  await #expect(throws: RecordingRecoveryError.expired) { try await prepare() }
+  try FileManager.default.removeItem(at: segment)
+  await #expect(throws: RecordingRecoveryError.expired) { try await prepare() }
+  #expect(!FileManager.default.fileExists(atPath: marker.path))
+
+  try original.write(to: segment)
+  await #expect(throws: RecoveryModelDownloadError.checksum) { try await prepare() }
   try Data().write(to: root.appendingPathComponent("retry"))
-  try await AudioModelDownload.prepareRecovery(config: config)
+  try await prepare()
+  #expect(FileManager.default.fileExists(atPath: marker.path))
+}
+
+@Test func recoverySignalsAreDistinctFromExpiredAndSilentWorkerExits() throws {
+  for signal in [SIGBUS, SIGSEGV, SIGPIPE] {
+    #expect(throws: RecordingRecoveryError.unavailable) {
+      try AudioCoordinator.recoveryResult(reason: .uncaughtSignal, status: signal).get()
+    }
+  }
+  #expect(throws: RecordingRecoveryError.expired) { try AudioCoordinator.recoveryResult(reason: .exit, status: 10).get() }
+  #expect(throws: RecordingRecoveryError.noSpeech) { try AudioCoordinator.recoveryResult(reason: .exit, status: 11).get() }
+  try AudioCoordinator.recoveryResult(reason: .exit, status: 0).get()
 }
 
 @Test(arguments: [55.0, 65.0])

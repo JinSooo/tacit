@@ -1,3 +1,4 @@
+import CollectorCore
 import Darwin
 import Foundation
 
@@ -15,21 +16,11 @@ final class Whisper: Transcription {
   private let recognize: Transcribe
   private let close: Close
 
-  private static let libraryName = "libtacit_whisper.dylib"
-  private static var libraryURL: URL {
-    if let contents = Bundle.main.executableURL?.deletingLastPathComponent().deletingLastPathComponent(),
-       contents.lastPathComponent == "Contents", contents.deletingLastPathComponent().pathExtension == "app" {
-      return contents.appendingPathComponent("Frameworks/\(libraryName)")
-    }
-    // SwiftPM workers run outside an application bundle. Use this build's vendor directory.
-    return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-      .deletingLastPathComponent().appendingPathComponent("vendor/whisper/\(libraryName)")
-  }
-
   init(modelDirectory: URL) throws {
     let model = modelDirectory.appendingPathComponent("whisper/ggml-large-v3-turbo-q5_0.bin")
+    let libraryURL = whisperLibraryURL(for: Bundle.main.executableURL)
     guard FileManager.default.isReadableFile(atPath: model.path),
-          let library = dlopen(Self.libraryURL.path, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST) else {
+          let library = dlopen(libraryURL.path, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST) else {
       throw WorkerError.models
     }
     guard let openSymbol = dlsym(library, "tacit_whisper_open"),
