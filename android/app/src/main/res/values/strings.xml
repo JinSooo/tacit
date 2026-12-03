@@ -25,6 +25,8 @@
     <string name="free_up_space">Free up space</string>
     <string name="timeline_cache">Timeline cache</string>
     <string name="timeline_cache_cleanup_hint">Downloads again when this device syncs with the hub.</string>
+    <string name="device_filter">Filter by device</string>
+    <string name="all_devices">All devices</string>
     <string name="clear_cache">Clear</string>
     <string name="transcribed_recordings">Transcribed recordings</string>
     <string name="audio_cleanup_hint">Removes audio stored on this device and keeps the transcripts.</string>

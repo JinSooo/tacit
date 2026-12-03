@@ -29,8 +29,8 @@ const request = (ctx: ReturnType<typeof setup>, route: string, method = "GET") =
 test("段保留连续活动的实际时长、全部原文和模型引用，排除私密与零碎记录", async () => {
   const ctx = setup(), store = new DistillStore(ctx.db), now = base + 110 * min;
   const first = span(0, 10, { source: "codex.session", source_ref: "demo#0", title: "核对导览图", body: "[我] 入口改到北门。\n\n[AI] 请补齐图例。" });
-  const screen = span(1, 4, { title: "展板编辑", body: "屏幕正文应排除" });
-  const browser = span(1, 2, { source: "mac.browser", source_ref: "map-preview", title: "地图预览", body: "浏览器正文应排除" });
+  const screen = span(1, 4, { device: "windows-test", title: "展板编辑", body: "屏幕正文应排除" });
+  const browser = span(1, 2, { device: "android-test", source: "mac.browser", source_ref: "map-preview", title: "地图预览", body: "浏览器正文应排除" });
   const followup = span(3, 8, { source: "codex.session", source_ref: "demo#22", body: "[我] 已补齐图例，明天才印刷。" });
   const conversation = span(50, 53, { source: "mac.audio", body: "[10:50:05] 我：周六九点集合。" });
   const conversationEnd = span(54, 57, { source: "mac.audio", body: "[10:54:05] 合成向导：周六九点在车站见。\n[10:54:10] 对方 1：我搭早班车。" });
@@ -96,7 +96,7 @@ test("段保留连续活动的实际时长、全部原文和模型引用，排�
     expect(agentDay.item.detail.items[0]).not.toHaveProperty("active_intervals");
     expect(a).toMatchObject({ id: first.id, title: "排定导览图", active_seconds: 10 * 60, t_start: point(0), t_end: point(10),
       sources: ["codex.session"], apps: [{ source: "codex.session", app: null }],
-      record_ids: [first.id, screen.id, browser.id, followup.id], project_id: "museum",
+      record_ids: [first.id, screen.id, browser.id, followup.id], devices: ["android-test", "mac", "windows-test"], project_id: "museum",
       evidence: [{ id: first.id, at: first.t_start, source: first.source, title: first.title }, { id: followup.id }] });
     expect(b).toMatchObject({ title: "约定车站集合", active_seconds: 6 * 60, t_start: point(50), t_end: point(57),
       active_intervals: [

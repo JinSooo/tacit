@@ -2,11 +2,13 @@ import Foundation
 import Testing
 @testable import CollectorCore
 
-private func segment(_ id: String, project: String?) throws -> DayDiary.Item {
+private func segment(_ id: String, project: String?, devices: [String]? = nil) throws -> DayDiary.Item {
   let value: [String: Any] = ["id": id, "title": "修复示例", "description": "更新了示例页面",
     "t_start": "2026-11-17T09:00:00+09:00", "t_end": "2026-11-17T09:30:00+09:00",
     "active_seconds": 1800, "sources": [], "evidence": [], "project_id": project as Any? ?? NSNull()]
-  return try HubJSON.decoder().decode(DayDiary.Item.self, from: JSONSerialization.data(withJSONObject: value))
+  var encoded = value
+  if let devices { encoded["devices"] = devices }
+  return try HubJSON.decoder().decode(DayDiary.Item.self, from: JSONSerialization.data(withJSONObject: encoded))
 }
 
 @Test func labelsOnlyDisambiguateMultipleProjectsWithinOneDay() throws {
@@ -17,6 +19,19 @@ private func segment(_ id: String, project: String?) throws -> DayDiary.Item {
   #expect(!TimelineProjectLabels.showsNames(in: [a, a, unassigned]))
   #expect(TimelineProjectLabels.showsNames(in: [a, b, unassigned]))
   #expect(!TimelineProjectLabels.showsNames(in: [a, b], projectFiltered: true))
+}
+
+@Test func deviceFilterListsAndMatchesProjectedDevices() throws {
+  let computer = try segment("computer", project: nil, devices: ["win-computer"])
+  let mixed = try segment("mixed", project: nil, devices: ["android-phone", "win-computer"])
+  let legacy = try segment("legacy", project: nil)
+
+  #expect(TimelineDeviceFilter.devices(in: [computer, mixed]) == ["android-phone", "win-computer"])
+  #expect(TimelineDeviceFilter.matches(computer, selection: nil))
+  #expect(TimelineDeviceFilter.matches(computer, selection: "win-computer"))
+  #expect(!TimelineDeviceFilter.matches(computer, selection: "android-phone"))
+  #expect(TimelineDeviceFilter.matches(mixed, selection: "android-phone"))
+  #expect(TimelineDeviceFilter.matches(legacy, selection: "android-phone"))
 }
 
 @Test func dedicatedSourcesResolveInstalledAppIdentityWithoutOverridingExplicitApps() {

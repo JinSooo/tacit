@@ -124,10 +124,18 @@ export class DistillStore {
   project(id: string): Project | null { const r = this.sql.prepare("SELECT * FROM projects WHERE id=?").get(id); return r ? decode(r as Row) : null; }
   thread(id: string): Thread | null { const r = this.sql.prepare("SELECT * FROM threads WHERE id=?").get(id); return r ? decode(r as Row) : null; }
   day(date: string): Row | null { const r = this.sql.prepare("SELECT * FROM days WHERE date=?").get(date); return r ? decode(r as Row) : null; }
+  recordDevices(ids: string[] | undefined) {
+    const unique = [...new Set(ids ?? [])];
+    if (!unique.length) return [] as string[];
+    const rows = this.sql.prepare<[string], { device: string }>(
+      "SELECT DISTINCT device FROM records WHERE id IN (SELECT value FROM json_each(?)) ORDER BY device",
+    ).all(JSON.stringify(unique));
+    return rows.map(row => row.device);
+  }
   /** 给人看的投影。按引用原文的现有归属串联事项，不按相似标题猜测。 */
   readingItems(items: StoredReviewItem[]) {
     const readable = items.filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence));
-    const ids = [...new Set(readable.flatMap(item => item.evidence.map(ref => ref.id)))];
+    const ids = [...new Set(readable.flatMap(item => [...item.evidence.map(ref => ref.id), ...(item.record_ids ?? [])]))];
     const rows = this.sql.prepare<[string], { id: string; app: string | null; title: string | null; thread_id: string | null; project_id: string | null }>(`
       SELECT r.id,json_extract(r.context,'$.app') app,CASE WHEN r.sensitivity<>'private' THEN r.title END AS title,a.thread_id,t.project_id FROM records r
       LEFT JOIN frame_records fr ON fr.record_id=r.id
@@ -146,7 +154,8 @@ export class DistillStore {
         return { source, app, ...(name ? { name: redactString(name).text } : {}) };
       }));
       return { ...item, ...(thread ? { thread_id: thread } : {}),
-        ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) };
+        devices: this.recordDevices(item.record_ids),
+        ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
   dayView(date: string, { agent = false, now = Date.now() } = {}): Row | null {
@@ -181,10 +190,10 @@ export class DistillStore {
       // 旧回顾没有 cutoff 时，以已展示的最晚段尾为界。
       const at = Date.parse(cutoff);
       const legacyEnds = Number.isFinite(at) ? [] : (reading ?? []).map(item => Date.parse(item.t_end)).filter(Number.isFinite);
-      drafts = plan?.drafts() ?? dayDrafts(this.hub, localDayStart(date)!, now + 1, {
+      drafts = (plan?.drafts() ?? dayDrafts(this.hub, localDayStart(date)!, now + 1, {
         cutoff: Number.isFinite(at) ? at : legacyEnds.length ? Math.max(...legacyEnds) : undefined,
         covered: visibleIds,
-      });
+      })).map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
     }
     return { ...row, ...(!agent && Array.isArray(items) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(!agent && (Array.isArray(omitted_record_ids) || hiddenIds.length) ? { omitted_record_ids: omitted } : {}) } : null,

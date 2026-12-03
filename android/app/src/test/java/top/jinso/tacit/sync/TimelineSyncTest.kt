@@ -215,6 +215,18 @@ class TimelineSyncTest {
         assertEquals("", item.description)
     }
 
+    @Test fun projectedItemsExposeDevicesAndOldItemsStayVisibleWhenFiltering() {
+        val change = day(today, 1)
+        val item = change.getJSONObject("data").getJSONObject("detail").getJSONArray("items").getJSONObject(0)
+        item.put("devices", JSONArray(listOf("mac-test", "android-test")))
+        cache.apply(1, 1, JSONArray(listOf(change)))
+        val projected = cache.snapshots.value.days.getValue(today).items.single()
+        assertEquals(setOf("mac-test", "android-test"), projected.devices)
+        assertTrue(projected.matchesDevice("android-test"))
+        assertFalse(projected.matchesDevice("windows-test"))
+        assertTrue(TimelineItem("legacy", Instant.EPOCH, "", "", emptyList(), emptySet(), emptySet()).matchesDevice("windows-test"))
+    }
+
     // 回归（2026-11-24 审查第 7 条）
     @Test fun pullAndAckConflictsRetryFromCommittedCursorWithoutWipingOtherDays() = runBlocking {
         cache.apply(1, 1, JSONArray(listOf(day(today, 1))))
@@ -254,7 +266,8 @@ class TimelineSyncTest {
     private fun day(date: LocalDate, seq: Long): JSONObject {
         val item = JSONObject().put("id", "fixture-item").put("title", "梳理虚构展览")
             .put("description", "确认合成示例的顺序").put("t_start", "${date}T14:30:00+08:00")
-            .put("sources", JSONArray(listOf("mac.wechat"))).put("record_ids", JSONArray(listOf("fixture-record")))
+            .put("sources", JSONArray(listOf("mac.wechat"))).put("devices", JSONArray(listOf("mac-test")))
+            .put("record_ids", JSONArray(listOf("fixture-record")))
         val data = JSONObject().put("detail", JSONObject().put("summary", "安排展览").put("items", JSONArray(listOf(item))))
         return change(seq, "day", date.toString()).put("op", "upsert").put("data", data)
     }

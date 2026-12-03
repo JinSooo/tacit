@@ -44,7 +44,7 @@ export interface ReviewItem {
   id: string; title: string; description: string; t_start: string; t_end: string;
   active_seconds: number; sources: string[]; evidence: DayReference[];
   active_intervals?: { start: string; end: string }[];
-  apps: TimelineApp[]; record_ids: string[]; project_id: string | null;
+  apps: TimelineApp[]; record_ids: string[]; devices?: string[]; project_id: string | null;
 }
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
 export interface ReviewDetail {

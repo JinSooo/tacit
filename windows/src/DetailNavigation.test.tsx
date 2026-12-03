@@ -70,6 +70,33 @@ async function registerNavigationTests() {
     } finally { days.mockRestore(); await unmount(); }
   });
 
+  test("the simple timeline filters projected segments by device and hides the unscoped overview", async () => {
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date,
+      detail: {
+        summary: "Combined activity from the computer and phone.",
+        items: [
+          { id: "computer", title: "Computer work", description: "Finished the desktop task.", t_start: `${date}T09:00:00Z`, t_end: `${date}T09:10:00Z`, active_seconds: 600, sources: ["codex.session"], record_ids: ["computer-record"], devices: ["win-computer"] },
+          { id: "phone", title: "Phone recording", description: "Captured the field conversation.", t_start: `${date}T10:00:00Z`, t_end: `${date}T10:10:00Z`, active_seconds: 600, sources: ["android.audio"], record_ids: ["phone-record"], devices: ["android-phone"] },
+        ],
+      },
+      drafts: [],
+    }));
+    const { container, unmount } = await mount();
+    try {
+      const filter = container.querySelector<HTMLSelectElement>('select[aria-label="Device"]');
+      expect(filter).not.toBeNull();
+      expect(container.querySelector(".overview")?.textContent).toContain("Combined activity");
+      await act(async () => {
+        filter!.value = "android-phone";
+        filter!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(container.querySelector(".overview")).toBeNull();
+      expect(container.querySelector(".activities")?.textContent).toContain("Phone recording");
+      expect(container.querySelector(".activities")?.textContent).not.toContain("Computer work");
+    } finally { days.mockRestore(); await unmount(); }
+  });
+
   test("both timeline modes offer local recovery only with clips, then submit only the confirmed snapshot", async () => {
     const clip = (file: string, t_start: string) => ({
       segment: { file, track: "mic" as const, t_start, t_end: "2026-01-01T09:30:00Z", dbfs: -22 },

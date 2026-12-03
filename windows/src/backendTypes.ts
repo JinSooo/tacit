@@ -111,6 +111,7 @@ export interface TimelineItem {
   sources: string[];
   apps?: SourceApp[];
   record_ids?: string[];
+  devices?: string[];
   project_id?: string | null;
   thread_id?: string | null;
 }
