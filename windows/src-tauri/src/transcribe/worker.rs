@@ -104,6 +104,13 @@ pub trait Inference {
     fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError>;
 }
 
+pub(crate) type RecognizeClip<'a> = dyn FnMut(&[f32]) -> Result<Recognition, InferenceError> + 'a;
+
+struct SelectedSpeech<'a> {
+    clips: &'a HashMap<String, crate::audio::recovery::Clip>,
+    recognize: &'a mut RecognizeClip<'a>,
+}
+
 /// The local background service (admin token), as far as the worker uses it.
 #[allow(async_fn_in_trait)]
 pub trait Hub {
@@ -449,7 +456,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
     }
 
     fn transcribe(&mut self, meta: &AudioMetadata, windows: &[VoiceWindow], skipping: &BTreeSet<usize>,
-        selected: Option<&HashMap<String, crate::audio::recovery::Clip>>) -> Result<Vec<TranscriptLine>, WorkerError> {
+        mut selected: Option<SelectedSpeech<'_>>) -> Result<Vec<TranscriptLine>, WorkerError> {
         let meeting = !meta.meeting_apps.is_empty();
         let mut lines = Vec::new();
         for (i, segment) in meta.segments.iter().enumerate() {
@@ -460,13 +467,17 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             if skipping.contains(&i) {
                 continue;
             }
-            let samples = if let Some(selected) = selected {
-                let Some(clip) = selected.get(&segment.file) else { continue };
-                crate::audio::recovery::read_exact(&self.store, meta, clip).map_err(|_| WorkerError::RecoveryExpired)?
+            let (samples, recognition) = if let Some(selected) = selected.as_mut() {
+                let Some(clip) = selected.clips.get(&segment.file) else { continue };
+                let samples = crate::audio::recovery::read_exact(&self.store, meta, clip)
+                    .map_err(|_| WorkerError::RecoveryExpired)?;
+                let recognition = (selected.recognize)(&samples)?;
+                (samples, recognition)
             } else {
-                self.audio(meta, segment)?
+                let samples = self.audio(meta, segment)?;
+                let recognition = self.inference.transcribe(&samples)?;
+                (samples, recognition)
             };
-            let recognition = self.inference.transcribe(&samples)?;
             if !recognition.text.is_empty() {
                 lines.push(TranscriptLine {
                     segment: segment.clone(),
@@ -482,7 +493,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
     }
 
     fn speech(&mut self, meta: &AudioMetadata, cache: &SpeakerCache,
-        selected: Option<&HashMap<String, crate::audio::recovery::Clip>>) -> Result<Vec<TranscriptLine>, WorkerError> {
+        selected: Option<SelectedSpeech<'_>>) -> Result<Vec<TranscriptLine>, WorkerError> {
         let meeting = !meta.meeting_apps.is_empty();
         let candidates = self.bleed_segments(meta, &cache.windows)?;
         let nothing = BTreeSet::new();
@@ -604,12 +615,13 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         Ok(())
     }
 
-    pub(crate) async fn recover(&mut self, locator: &str) -> Result<(), WorkerError> {
+    pub(crate) async fn recover(&mut self, locator: &str, recognize: &mut RecognizeClip<'_>) -> Result<(), WorkerError> {
         let request = crate::audio::recovery::Request::take(&self.store, locator).map_err(|_| WorkerError::RecoveryExpired)?;
-        self.recover_selection(&request.selection).await
+        self.recover_selection(&request.selection, recognize).await
     }
 
-    pub(crate) async fn recover_selection(&mut self, selection: &crate::audio::recovery::Selection) -> Result<(), WorkerError> {
+    pub(crate) async fn recover_selection(&mut self, selection: &crate::audio::recovery::Selection,
+        recognize: &mut RecognizeClip<'_>) -> Result<(), WorkerError> {
         use crate::audio::recovery::{allowed_by_policy, resolve, Resolved};
         let sync_path = format!("/v1/audio/sync?device={}", self.device);
         let sync = parse_sync(&self.hub.get(&sync_path).await?)?;
@@ -618,7 +630,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         if !allowed_by_policy(&sync, &original) { return Err(WorkerError::RecoveryExpired); }
         sort_segments(&mut context);
         let cache = self.compute_clusters(&context)?;
-        let speech = self.speech(&context, &cache, Some(&selected))?;
+        let speech = self.speech(&context, &cache, Some(SelectedSpeech { clips: &selected, recognize }))?;
         if speech.is_empty() { return Err(WorkerError::RecoveryNoSpeech); }
         let mut labels = HashMap::from([(String::new(), "未知说话人".to_string())]);
         for speaker in &cache.speakers {
