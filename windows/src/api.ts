@@ -194,7 +194,9 @@ export const api = {
   day: (date: string, skipMissingSync = false) => hubRequest<DayView | null>(entry("/v1/days", date), {
     missing: null, ...(skipMissingSync && { query: { skip_missing_sync: "1" } }),
   }),
-  activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
+  activeDays: (month: string, timeZone?: string) => hubRequest<{ month: string; dates: string[]; time_zone?: string }>("/v1/days/active", {
+    query: timeZone ? { month, time_zone: timeZone } : { month },
+  }),
   latestRecordDay: async (from?: string, to?: string) => {
     const query: Query = { limit: "1" };
     if (from) query.from = from;

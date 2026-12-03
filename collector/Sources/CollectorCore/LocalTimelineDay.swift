@@ -100,7 +100,7 @@ public struct LocalTimelineDay: Sendable {
 
   public func project(_ diaries: [DayDiary], now: Date) -> DayDiary? {
     let sameDate = diaries.first { $0.date == key }
-    let sources = diaries.sorted { $0.date > $1.date }.map { ($0, Self.boundaries(of: $0)) }
+    let sources = diaries.sorted { $0.date < $1.date }.map { ($0, Self.boundaries(of: $0)) }
     let matching = sources.filter { $0.1.exact == interval }.map(\.0)
     var items: [DayDiary.Item] = []
     var drafts: [DayDiary.Draft] = []
@@ -175,13 +175,8 @@ public struct LocalTimelineDay: Sendable {
   }
 
   private static func summary(from items: [DayDiary.Item]) -> String? {
-    var parts: [String] = []
+    var sentences: [String] = []
     var seen = Set<String>()
-    let hasCJK = items.contains { item in
-      let text = item.description.isEmpty ? item.title : item.description
-      return text.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]"#, options: .regularExpression) != nil
-    }
-    var remaining = hasCJK ? 160 : 70
     for item in items {
       let description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
       let text = (description.isEmpty ? item.title : description).split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -189,16 +184,22 @@ public struct LocalTimelineDay: Sendable {
         .map { String(text[..<$0.upperBound]) } ?? text
       let normalized = sentence.trimmingCharacters(in: .punctuationCharacters).lowercased()
       guard !normalized.isEmpty, seen.insert(normalized).inserted else { continue }
+      sentences.append(sentence)
+      if sentences.count == 4 { break }
+    }
+    let hasCJK = sentences.contains { $0.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]"#, options: .regularExpression) != nil }
+    var remaining = hasCJK ? 160 : 70
+    var parts: [String] = []
+    for sentence in sentences {
       let units = hasCJK ? sentence.ranges(of: #/[A-Za-z0-9]+(?:[._\/+:-][A-Za-z0-9]+)*|[^\s]/#)
         : sentence.ranges(of: #/[\p{L}\p{N}]+(?:[._\/+:-][\p{L}\p{N}]+)*/#)
       if units.count <= remaining {
         parts.append(sentence)
         remaining -= units.count
-      } else if parts.isEmpty, remaining > 1 {
-        parts.append(String(sentence[..<units[remaining - 2].upperBound]) + "…")
+      } else {
+        if parts.isEmpty { parts.append(String(sentence[..<units[remaining - 2].upperBound]) + "…") }
         break
       }
-      if parts.count == 4 { break }
     }
     return parts.isEmpty ? nil : parts.joined(separator: " ")
   }

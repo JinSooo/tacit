@@ -1,12 +1,14 @@
+/// <reference lib="esnext.temporal" />
 import { projectionWithdrawal } from "./devices/projection-store.ts";
 import type { HubDB } from "./db.ts";
+import { isValidTimeZone } from "./hub-json.ts";
 import { InputError } from "./input-error.ts";
 import { localDateString, localDayStart, localDayStartAt, localMonthBounds } from "./local-date.ts";
-import { isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./distill/day-review.ts";
-import { applyTimelineCorrections, DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
+import { isReadableReviewItem, type ReviewDetail, type ReviewItem, type DraftItem } from "./distill/day-review.ts";
+import { DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
 import { redactString } from "./redact.ts";
 
-type DayRow = { date: string; detail: string; corrections: string | null };
+type DayRow = { date: string; detail: string };
 type TimelineDay = { date: string; items: ReviewItem[] };
 
 const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
@@ -14,36 +16,68 @@ const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
 export interface ActiveDaysOptions {
   dayItem?: (date: string, item: ReviewItem) => boolean;
   daySummaryVisible?: (date: string, detail: Partial<ReviewDetail>, visibleItems: ReviewItem[], readableItems: StoredReviewItem[]) => boolean;
+  dayDraft?: (item: DraftItem) => boolean;
   recordFilter?: string;
 }
 
-export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDaysOptions = {}): { month: string; dates: string[] } {
+export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDaysOptions = {}, timeZone?: unknown) {
   const bounds = localMonthBounds(month);
   if (!bounds) throw new InputError("month 必须是 YYYY-MM");
+  if (timeZone !== undefined && !isValidTimeZone(timeZone)) throw new InputError("time_zone 必须是有效 IANA 时区");
+  // Compute each midnight separately, including 23/25-hour days and skipped local dates.
+  const intervals = new Map<string, [number, number]>();
+  let firstDate = bounds.firstDate, lastDate = bounds.lastDate;
+  const zone = typeof timeZone === "string" ? timeZone : undefined;
+  if (zone) {
+    const first = Temporal.PlainDate.from(firstDate);
+    for (let day = first; day.month === first.month; day = day.add({ days: 1 })) {
+      const start = day.toZonedDateTime(zone).epochMilliseconds;
+      const end = day.add({ days: 1 }).toZonedDateTime(zone).epochMilliseconds;
+      if (end > start) intervals.set(day.toString(), [start, end]);
+    }
+    // Saved pages use the hub zone in effect at write time. UTC-12 and UTC+14 can be two date labels apart.
+    firstDate = first.subtract({ days: 2 }).toString();
+    lastDate = Temporal.PlainDate.from(lastDate).add({ days: 2 }).toString();
+  } else {
+    for (let start = bounds.start; start < bounds.end;) {
+      const end = localDayStartAt(start, 1);
+      intervals.set(localDateString(start), [start, end]);
+      start = end;
+    }
+  }
 
   const active = new Set<string>();
   const store = new DistillStore(hub);
 
+  const dateInZone = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone!).toPlainDate().toString();
   const dayRows = hub.db.prepare<[string, string], DayRow>(`
-    SELECT d.date, d.detail, c.v AS corrections
-    FROM days d
-    LEFT JOIN distill_state c ON c.k = 'timeline_corrections:' || d.date
+    SELECT d.date, d.detail FROM days d
     WHERE d.detail IS NOT NULL AND d.date BETWEEN ? AND ?
     ORDER BY d.date ASC
-  `).all(bounds.firstDate, bounds.lastDate);
+  `).all(firstDate, lastDate);
 
   for (const row of dayRows) {
     const detail = JSON.parse(row.detail) as Partial<ReviewDetail> & { items?: StoredReviewItem[] } | null;
     if (!detail || typeof detail !== "object") continue;
-    const corrections = row.corrections ? JSON.parse(row.corrections) as TimelineCorrections : null;
-    const adjusted = Array.isArray(detail.items) ? applyTimelineCorrections(detail.items, corrections) : undefined;
+    const adjusted = Array.isArray(detail.items) ? store.correctedTimelineItems(row.date, detail.items) : undefined;
     const readable = adjusted ? store.readingItems(adjusted) : [];
     const visibleItems = (options.dayItem
       ? readable.filter(item => options.dayItem!(row.date, item as ReviewItem))
       : readable) as ReviewItem[];
-    if (visibleItems.length > 0) {
-      active.add(row.date);
+    if (visibleItems.length) {
+      if (!zone) active.add(row.date);
+      else for (const item of visibleItems) {
+        const start = Date.parse(item.t_start);
+        if (!Number.isFinite(start)) continue;
+        const date = dateInZone(start);
+        if (intervals.has(date)) active.add(date);
+      }
       continue;
+    }
+    if (zone) {
+      const interval = intervals.get(row.date);
+      if (!interval || !detail.day_start || !detail.day_end ||
+          interval[0] !== Date.parse(detail.day_start) || interval[1] !== Date.parse(detail.day_end)) continue;
     }
     const rawSummary = typeof detail.summary === "string" ? detail.summary.trim() : "";
     const hiddenHeading = !!adjusted?.some(item => !isReadableReviewItem(item) && detail.summary === item.title);
@@ -57,14 +91,23 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
   const hasRecordOnDay = hub.db.prepare<[number, number], { found: number }>(
     `SELECT 1 AS found FROM records r WHERE r.t_start_ms >= ? AND r.t_start_ms < ?${filter} LIMIT 1`,
   );
-  for (let dayStart = bounds.start; dayStart < bounds.end;) {
-    const date = localDateString(dayStart);
-    const dayEnd = localDayStartAt(dayStart, 1);
-    if (!active.has(date) && hasRecordOnDay.get(dayStart, dayEnd)) active.add(date);
-    dayStart = dayEnd;
+  for (const [date, [start, end]] of intervals) {
+    if (!active.has(date) && hasRecordOnDay.get(start, end)) active.add(date);
   }
 
-  return { month, dates: [...active].sort() };
+  if (zone) {
+    const now = Date.now();
+    const possible = [dateInZone(localDayStartAt(now)), dateInZone(localDayStartAt(now, 1) - 1)];
+    if (possible.some(date => intervals.has(date) && !active.has(date))) {
+      for (const draft of (store.dayView(localDateString(now), { now })?.drafts ?? []) as DraftItem[]) {
+        if (options.dayDraft && !options.dayDraft(draft)) continue;
+        const date = dateInZone(Date.parse(draft.t_start));
+        if (intervals.has(date)) active.add(date);
+      }
+    }
+  }
+
+  return { month, dates: [...active].sort(), ...(zone && { time_zone: zone }) };
 }
 
 export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_date: string, _item: ReviewItem) => true) {
@@ -83,16 +126,14 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
   const days: TimelineDay[] = [];
   const store = new DistillStore(hub);
   const rows = hub.db.prepare<[string | null, string | null, string | null, string | null], DayRow>(`
-    SELECT d.date,d.detail,c.v corrections FROM days d
-    LEFT JOIN distill_state c ON c.k='timeline_corrections:' || d.date
+    SELECT d.date,d.detail FROM days d
     WHERE d.detail IS NOT NULL AND (? IS NULL OR d.date<?)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(d.detail,'$.items') i WHERE json_extract(i.value,'$.project_id')=?))
     ORDER BY d.date DESC`).iterate(before,before,project,project);
   for (const row of rows) {
     const detail = JSON.parse(row.detail) as { items?: StoredReviewItem[] };
     if (!Array.isArray(detail.items)) continue;
-    const corrections = row.corrections ? JSON.parse(row.corrections) as TimelineCorrections : null;
-    const items = store.readingItems(applyTimelineCorrections(detail.items, corrections)).filter(isTimelineItem).filter(item => {
+    const items = store.readingItems(store.correctedTimelineItems(row.date, detail.items)).filter(isTimelineItem).filter(item => {
       if (!visible(row.date, item)) return false;
       if (project) return item.project_id === project;
       if (thread) return "thread_id" in item && item.thread_id === thread;
@@ -142,8 +183,11 @@ export function correctTimelineSegment(store: DistillStore, date: string, id: st
   return projectionWithdrawal(store.hub.db, () => {
     const item = findSegment(store,date,id);
     if (!item) return null;
-    const key = timelineCorrectionKey(date), corrections = store.getState<TimelineCorrections>(key);
-    store.setState(key, { ...corrections, [id]: { record_ids: item.record_ids, description: text } });
+    for (const owner of store.correctionDates(date, item)) {
+      const key = timelineCorrectionKey(owner);
+      const corrections = store.getState<TimelineCorrections>(key);
+      store.setState(key, { ...corrections, [id]: { record_ids: item.record_ids, description: text } });
+    }
     return { item: { ...item, description: text } };
   });
 }

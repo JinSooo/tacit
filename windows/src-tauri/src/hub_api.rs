@@ -383,7 +383,7 @@ async fn remote_request(
     match (method, segs.as_slice()) {
         // --- Projection-backed views (`day`, `projects`, `project_context`, `threads`, `now`) ---
         (Method::GET, ["days", "active"]) => {
-            let mut m = query_map(query, &["month"], &[], &[]);
+            let mut m = query_map(query, &["month", "time_zone"], &[], &[]);
             if session.channel().await == SessionChannel::Offline {
                 let month = m.get("month").and_then(Value::as_str).unwrap_or_default();
                 if month.len() != 7 || NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").is_err() {

@@ -212,6 +212,26 @@ private func locateBun() -> String? {
 
 @Suite(.serialized) struct ViewerDataSourceTests {
 
+  @Test func backfillReadsTheHubZoneBeforeSubmittingTheSelectedLocalDay() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    StubURLProtocol.handler = { request in
+      if request.url?.path == "/v1/status" {
+        return (200, Data(#"{"timezone":{"current":"Asia/Taipei"}}"#.utf8))
+      }
+      #expect(request.url?.path == "/v1/distill/requests" && request.httpMethod == "POST")
+      let body = try JSONDecoder().decode([String: String].self, from: readBody(request))
+      #expect(body == ["kind": "backfill", "from": "2026-12-03", "to": "2026-12-04"])
+      return (202, Data(#"{"id":"example","kind":"backfill","status":"queued","created_at":"2026-12-05T00:00:00Z"}"#.utf8))
+    }
+    defer { StubURLProtocol.handler = nil }
+    let api = HubAPI(base: { URL(string: "http://example.invalid")! }, token: { "fixture" }, configuration: config)
+    var viewer = Calendar(identifier: .gregorian)
+    viewer.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    let selected = try #require(ViewerTime.parse("2026-12-04T12:30:00+09:00"))
+    #expect(try await api.requestBackfill(start: selected, end: selected, calendar: viewer).status == "queued")
+  }
+
   @Test func spaceCleanupFencesLiveCacheAndRefillsFromZero() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1933,7 +1953,7 @@ private func locateBun() -> String? {
     ], calendar: calendar)
     #expect(groups.map(\.date) == ["2026-12-04"])
     #expect(groups.first?.items.map(\.title) == ["Dock paperwork", "Dock survey"])
-    #expect(groups.first?.items.map(\.canonicalDate) == ["2026-12-04", "2026-12-04"])
+    #expect(groups.first?.items.map(\.canonicalDate) == ["2026-12-04", "2026-12-03"])
     #expect(Set(groups.first?.items.map(\.timelineRowKey) ?? []).count == 2)
   }
 
