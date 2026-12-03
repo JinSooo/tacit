@@ -408,6 +408,35 @@ final class HubAPI: @unchecked Sendable {
       device: binding.remote == nil ? nil : .init("records.quote", parameters), expectedBinding: binding))
   }
 
+  func quoteMarks(query: String, bounds: RecordQuery, cursor: String?, binding: HubBinding.Route) async throws -> QuoteMarkPage {
+    let query = ["q": query, "from": bounds.from, "to": bounds.to, "source": bounds.source, "cursor": cursor]
+    let fields = query.compactMapValues { $0.map(DeviceJSON.string) }
+    return try decode(QuoteMarkPage.self, from: await request("/v1/quote-marks", query: query,
+      device: binding.remote == nil ? nil : .init("quote-marks.list", fields), expectedBinding: binding))
+  }
+
+  func quoteMark(_ link: QuoteMarkLink) async throws -> QuoteMark {
+    try decode(QuoteMark.self, from: await request("/v1/quote-marks/\(link.id)",
+      device: link.binding.remote == nil ? nil : .init("quote-marks.get", ["id": .string(link.id)]), expectedBinding: link.binding))
+  }
+
+  func quoteMarkSelection(_ record: String, version: String, range: NSRange, binding: HubBinding.Route,
+                          marked: Bool? = nil) async throws -> QuoteMarkState {
+    let path = "/v1/quote-marks/selection"
+    let fields: [String: DeviceJSON] = ["record_id": .string(record), "version_id": .string(version),
+      "start": .int(Int64(range.location)), "end": .int(Int64(NSMaxRange(range)))]
+    if let marked {
+      let body: [String: Any] = ["record_id": record, "version_id": version, "start": range.location,
+                                "end": NSMaxRange(range), "marked": marked]
+      return try await call(QuoteMarkState.self, "PUT", path, body,
+        device: binding.remote == nil ? nil : .init("quote-marks.set"), expectedBinding: binding)
+    }
+    let query: [String: String?] = ["record_id": record, "version_id": version,
+                                  "start": String(range.location), "end": String(NSMaxRange(range))]
+    return try decode(QuoteMarkState.self, from: await request(path, query: query,
+      device: binding.remote == nil ? nil : .init("quote-marks.selection", fields), expectedBinding: binding))
+  }
+
   func recordAgentReads(_ id: String, cursor: String?, binding: HubBinding.Route) async throws -> RecordAgentReadPage {
     var parameters: [String: DeviceJSON] = ["record_id": .string(id)]
     if let cursor { parameters["cursor"] = .string(cursor) }

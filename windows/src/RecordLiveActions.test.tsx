@@ -23,12 +23,104 @@ async function registerTests() {
   const global = globalThis as typeof globalThis & { isTauri?: boolean };
   global.isTauri = true;
   const { RecordInspector } = await import("./RecordInspector");
+  const { SearchPage } = await import("./SearchPage");
   const { RecordLiveAccess } = await import("./RecordLiveActions");
   afterAll(async () => { clearMocks(); delete global.isTauri; await removeDom(); });
   async function until(check: () => boolean) {
     for (let i = 0; i < 100 && !check(); i++) await settle(10);
     expect(check()).toBe(true);
   }
+
+  test("the Windows quote picker marks an exact range and search reopens only its live version", async () => {
+    const hub = await recordDetailFixture();
+    const { id } = hub.original;
+    // Keep the old raw detail in the bridge to prove it cannot reopen a withdrawn mark.
+    const cached = await (await hub.call("/v1/records/" + id)).json();
+    let offline = false;
+    mockIPC(async (command, raw) => {
+      if (command !== "hub_request") throw new Error("Unexpected command");
+      const { path, query, method, body } = raw as { path: string; query?: Record<string, string>; method: string; body?: object };
+      if (path === "/v1/records/" + id) return { status: 200, body: cached };
+      if (path.startsWith("/v1/quote-marks")) {
+        expect(query?.backend_generation).toBe("0");
+        if (offline) return { status: 503, body: {} };
+      }
+      const response = await hub.call(path + (query ? "?" + new URLSearchParams(query) : ""), undefined, method, body);
+      return { status: response.status, body: await response.json() };
+    });
+    const access = { generation: 0, revision: 0, quote: true, audit: true, mark: true };
+    const inspector = (mark?: { id: string; generation: number }) => <RecordLiveAccess.Provider value={access}>
+      <RecordInspector id={id} search={{ version: hub.old.id, query: "violet rack" }} marked={mark}
+        evidenceReady lang="en" deleted={() => {}} />
+    </RecordLiveAccess.Provider>;
+    const view = await render(inspector());
+    const { container } = view;
+    const button = (text: string) => byText(container, "button", text) as HTMLButtonElement | undefined;
+    const selectSentence = async () => {
+      await until(() => !!container.querySelector("textarea"));
+      const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      const start = field.value.indexOf(sentence);
+      await act(async () => {
+        field.focus();
+        field.setSelectionRange(start, start + sentence.length);
+        field.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Shift" }));
+      });
+    };
+    const findMarks = async () => {
+      let link: { id: string; generation: number } | undefined;
+      await act(async () => view.rerender(<RecordLiveAccess.Provider value={access}>
+        <SearchPage lang="en" query="violet rack" ready projects={[]} setQuery={() => {}}
+          open={() => {}} openTask={() => {}} openRecord={() => {}} openMarked={(record, mark) => {
+            expect(record).toBe(id);
+            link = mark;
+          }} />
+      </RecordLiveAccess.Provider>));
+      await click(container.querySelector('input[type="checkbox"]'));
+      await until(() => container.querySelectorAll(".search-record").length === 1);
+      await click(container.querySelector(".search-record"));
+      expect(link).toBeDefined();
+      return link!;
+    };
+    try {
+      await until(() => !!button("Select a quote"));
+      await click(button("Select a quote"));
+      await selectSentence();
+      await until(() => button("Mark as important")?.disabled === false);
+      await click(button("Mark as important"));
+      await until(() => button("Unmark as important")?.disabled === false);
+      const link = await findMarks();
+      await act(async () => view.rerender(inspector(link)));
+      await until(() => container.querySelector(".raw-body mark")?.textContent === sentence);
+      await click(button("Select a quote"));
+      await until(() => button("Unmark as important")?.disabled === false);
+      const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(sentence);
+      expect(container.querySelector("select")?.value).toBe(hub.old.id);
+      await click(button("Unmark as important"));
+      await until(() => button("Mark as important")?.disabled === false);
+      expect((await (await hub.call("/v1/quote-marks")).json()).marks).toEqual([]);
+      await click(button("Mark as important"));
+      await until(() => button("Unmark as important")?.disabled === false);
+
+      // Another admin changes visibility while the search and reader still know the old version.
+      const freshLink = await findMarks();
+      await hub.makePrivate();
+      await act(async () => view.rerender(inspector(freshLink)));
+      await until(() => container.querySelector("[role=alert]")?.textContent?.includes("withdrawn") === true);
+      expect(container.querySelector(".raw-body")).toBeNull();
+      offline = true;
+      await act(async () => view.rerender(<RecordLiveAccess.Provider value={access}>
+        <SearchPage lang="en" query="" ready projects={[]} setQuery={() => {}}
+          open={() => {}} openTask={() => {}} openRecord={() => {}} openMarked={() => {}} />
+      </RecordLiveAccess.Provider>));
+      await click(container.querySelector('input[type="checkbox"]'));
+      await until(() => !!container.querySelector(".timeline-message.attention"));
+      expect(container.querySelector(".search-record")).toBeNull();
+    } finally {
+      await view.unmount();
+      await hub.stop();
+    }
+  });
 
   test("WebView2 focus withdraws an open quote and audit when another device makes the record private", async () => {
     const hub = await recordDetailFixture();

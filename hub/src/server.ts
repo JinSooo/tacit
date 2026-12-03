@@ -1,3 +1,4 @@
+import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
 import { WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
@@ -261,6 +262,24 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         if (!record || typeof record !== "object" || typeof (record as { source?: unknown }).source !== "string"
           || !(record as { source: string }).source.startsWith("manual.")) throw new InputError("手动记录的 source 必须是 manual.*");
         return Response.json(db.ingest([record]));
+      }
+      if (url.pathname === "/v1/quote-marks" && method === "GET") {
+        return Response.json(new QuoteMarks(db).list(quoteMarkQuery(url.searchParams)), { headers: { "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/v1/quote-marks/selection") {
+        const marks = new QuoteMarks(db);
+        if (method === "GET") {
+          return Response.json({ ...marks.selection(quoteMarkQuery(url.searchParams)), can_mark: true }, { headers: { "cache-control": "no-store" } });
+        }
+        if (method === "PUT") {
+          const body = await readJSON();
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("重点参数无效");
+          return Response.json(marks.set(body as Record<string, unknown>));
+        }
+      }
+      const quoteMark = /^\/v1\/quote-marks\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
+      if (quoteMark && method === "GET") {
+        return Response.json(new QuoteMarks(db).get(quoteMark[1]), { headers: { "cache-control": "no-store" } });
       }
       const recordRead = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})\/(quote|agent-reads)$/.exec(url.pathname);
       if (recordRead && method === "GET") {

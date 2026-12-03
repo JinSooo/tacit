@@ -14,6 +14,7 @@ import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStor
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
 import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
+import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
 import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
@@ -964,9 +965,11 @@ export class DeviceService {
           !["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.locate", "days.active"].includes(op))) {
         throw new InputError("include_private 无效");
       }
+      if (op === "quote-marks.selection") return ok({ ...new QuoteMarks(this.hub).selection(body), can_mark: role === "admin" });
       return ok(projection.read(op, body, max, includePrivate));
     }
     const isDesktop = access.platform === "mac" || access.platform === "windows";
+    if (op === quoteMarkWrite) return ok(new QuoteMarks(this.hub).set(body));
     if (op === "agent.enroll") {
       if (!isDesktop || local_only) return this.denied(device, op);
       const device_id = enrollRemoteAgent(this.sql, device, body.agent_pk, this.clock());

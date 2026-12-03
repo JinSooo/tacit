@@ -14,11 +14,22 @@ struct RecordInspector: View {
   var back: Back? = nil
   var search: RecordSearchFocus? = nil
   var pendingProject: String? = nil
+  var marked: QuoteMarkLink? = nil
   let onDelete: ([String]) -> Void
   @Environment(ViewerStore.self) private var store
   @State private var reload = 0
+  @State private var verifiedMark: QuoteMark?
+  @State private var active = NSApplication.shared.isActive
 
-  private var detail: RecordDetail? { reading.loadedRevision == store.revision ? reading.detail : nil }
+  private var markAvailable: Bool {
+    guard let marked else { return true }
+    return active && store.canReadLiveProjectEvidence && marked.binding == store.api.currentBinding
+  }
+
+  private var detail: RecordDetail? {
+    guard reading.loadedRevision == store.revision, marked == nil || verifiedMark != nil && markAvailable else { return nil }
+    return reading.detail
+  }
   private var conversation: ConversationDetail? { reading.conversation }
   @State private var correcting = false
   @State private var confirmDelete = false
@@ -29,20 +40,26 @@ struct RecordInspector: View {
 
   var body: some View {
     Group {
-      if pendingProject != nil && !store.canReadLiveProjectEvidence { Placeholder(kind: .empty("file-text", L10n.recordNotFound)) }
+      if !markAvailable || pendingProject != nil && !store.canReadLiveProjectEvidence {
+        Placeholder(kind: .empty("file-text", L10n.recordNotFound))
+      }
       else if let detail { ScrollViewReader { scroll in content(detail, scroll: scroll) } }
       else if let error = reading.error { Placeholder(kind: .error(error) { reload += 1 }) }
       else { Placeholder(kind: .loading) }
     }
-    .task(id: [reload, store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0]) {
-      guard pendingProject != nil else {
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false; verifiedMark = nil }
+    .onDisappear { verifiedMark = nil }
+    .task(id: [reload, store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0, markAvailable ? 1 : 0]) {
+      guard pendingProject != nil || marked != nil else {
         if reading.loadedRevision != store.revision || reload > 0 { await load() }
         return
       }
+      verifiedMark = nil
       reading.detail = nil
       reading.conversation = nil
       reading.error = nil
-      guard store.canReadLiveProjectEvidence else { return }
+      guard store.canReadLiveProjectEvidence, markAvailable else { return }
       while !Task.isCancelled {
         await load()
         await WindowVisibility.pause(.seconds(30))
@@ -72,8 +89,16 @@ struct RecordInspector: View {
         // 读不到整场对话时退回显示这条记录的原文，不报错。
         transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
       }
+      // A normal record read can use the viewer cache. Recheck the mark after it returns.
+      var mark: QuoteMark?
+      if let marked {
+        let live = try await store.api.quoteMark(marked)
+        guard live.id == marked.id, live.isIn(d) else { throw HubError(status: 404, kind: .badResponse) }
+        mark = live
+      }
       try Task.checkCancellation()
-      guard revision == store.revision, binding == store.api.currentBinding else { return }
+      guard revision == store.revision, binding == store.api.currentBinding, markAvailable else { return }
+      verifiedMark = mark
       withAnimation(detail == nil ? Motion.standard : nil) {
         reading.conversation = transcript
         reading.detail = d
@@ -85,7 +110,10 @@ struct RecordInspector: View {
     catch is CancellationError {}
     catch {
       guard !Task.isCancelled, revision == store.revision else { return }
-      let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      verifiedMark = nil
+      let message = marked == nil
+        ? UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+        : L10n.text(zh: "重点原话已撤下，或暂时无法核对。", en: "The marked quote was withdrawn or could not be verified.")
       Motion.animate {
         reading.detail = nil
         reading.conversation = nil
@@ -96,8 +124,11 @@ struct RecordInspector: View {
 
   func content(_ d: RecordDetail, scroll: ScrollViewProxy) -> some View {
     let r = d.record, cur = d.current
-    let version = search.flatMap { focus in focus.version == r.id ? r : d.corrections.first { $0.id == focus.version } }
-    let range = search.flatMap { SearchSnippet.hitRange(in: version?.body ?? "", query: $0.query) }
+    let version = (verifiedMark?.versionId ?? search?.version).flatMap { id in id == r.id ? r : d.corrections.first { $0.id == id } }
+    let text = version?.body ?? ""
+    let range = verifiedMark?.range ?? search.flatMap { focus in
+      SearchSnippet.hitRange(in: text, query: focus.query).map { NSRange($0, in: text) }
+    }
     let matched = range == nil ? nil : version?.id
     let showOriginal = reading.showOriginal ?? (matched == r.id)
     let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
@@ -116,7 +147,7 @@ struct RecordInspector: View {
         header(d)
         if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
           let preferred = version?.id ?? (id == r.id ? cur.id : id)
-          RecordLiveActions(detail: d, preferredVersion: preferred, project: pendingProject, binding: binding)
+          RecordLiveActions(detail: d, preferredVersion: preferred, project: pendingProject, binding: binding, initialRange: verifiedMark?.range)
             .id([r.id, preferred, String(binding.generation), String(reload), String(store.revision)])
         }
         if cur.id != r.id {
@@ -332,7 +363,7 @@ private struct RecordBodyText: View {
   @Environment(\.viewerAccent) private var accent
   let text: String
   let source: String
-  var searchRange: Range<String.Index>? = nil
+  var searchRange: NSRange? = nil
   @State private var showAll = false
 
   var body: some View {
@@ -355,18 +386,19 @@ private struct RecordBodyText: View {
     }
   }
 
-  private func searchText(_ range: Range<String.Index>) -> some View {
-    // Anchor at the start of the matching line. In a long wrapped line keep the hit near the anchor.
-    let near = text.index(range.lowerBound, offsetBy: -80, limitedBy: text.startIndex) ?? text.startIndex
-    let newline = text[near..<range.lowerBound].lastIndex(where: \.isNewline)
-    let start = newline.map { text.index(after: $0) } ?? near
+  private func searchText(_ range: NSRange) -> some View {
+    // Keep the anchor close to the hit and preserve the original UTF-16 selection.
+    let body = text as NSString
+    let near = body.rangeOfComposedCharacterSequence(at: max(0, range.location - 80)).location
+    let newline = body.rangeOfCharacter(from: .newlines, options: .backwards,
+                                        range: NSRange(location: near, length: range.location - near))
+    let start = newline.location == NSNotFound ? near : NSMaxRange(newline)
+    let before = newline.location == NSNotFound ? near : newline.location
     return VStack(alignment: .leading, spacing: 0) {
-      if let before = newline ?? (start == text.startIndex ? nil : start), before > text.startIndex {
-        Text(String(text[..<before])).recordReadingStyle()
-      }
-      (Text(String(text[start..<range.lowerBound]))
-        + Text(String(text[range])).foregroundStyle(accent).bold()
-        + Text(String(text[range.upperBound...]))).recordReadingStyle()
+      if before > 0 { Text(body.substring(to: before)).recordReadingStyle() }
+      (Text(body.substring(with: NSRange(location: start, length: range.location - start)))
+        + Text(body.substring(with: range)).foregroundStyle(accent).bold()
+        + Text(body.substring(from: NSMaxRange(range)))).recordReadingStyle()
         .id(RecordTextAnchor.searchHit)
     }
   }

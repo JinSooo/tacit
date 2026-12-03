@@ -22,11 +22,17 @@ struct TimelineSearchPage: View {
   @State private var resultAction: Task<Void, Never>?
 
   private typealias Results = TimelineSearchReading.Results
-  private struct QueryKey: Equatable {
+  private struct QueryKey: Hashable {
     let text: String
     let filter: TimelineSearchReading.Filter?
     let revision: Int
     let retry: Int
+    let markedOnly: Bool
+  }
+
+  private struct MarkedSearchKey: Equatable, Hashable {
+    let query: QueryKey
+    let binding: HubBinding.Route
   }
 
   private var reading: TimelineSearchReading { store.reading.state { TimelineSearchReading() } }
@@ -37,7 +43,7 @@ struct TimelineSearchPage: View {
   var body: some View {
     @Bindable var store = store
     let reading = self.reading
-    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, retry: retry)
+    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, retry: retry, markedOnly: reading.markedOnly)
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         HStack(spacing: 10) {
@@ -62,10 +68,15 @@ struct TimelineSearchPage: View {
         .padding(.horizontal, TimelineReadingLayout.edge)
         searchFilters
           .padding(.horizontal, TimelineReadingLayout.edge)
-        if !key.text.isEmpty || key.filter != nil { content }
+        if key.markedOnly, let binding = store.api.currentBinding {
+          QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding)
+            .id(MarkedSearchKey(query: key, binding: binding))
+        } else if key.markedOnly {
+          Placeholder(kind: .error(L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable.")) { retry += 1 })
+        } else if !key.text.isEmpty || key.filter != nil { content }
       }
       .modifier(TimelineReadingWidth())
-      .rememberReadingPosition(reading.position, ready: key.text.isEmpty && key.filter == nil || result != nil)
+      .rememberReadingPosition(reading.position, ready: key.markedOnly || key.text.isEmpty && key.filter == nil || result != nil)
     }
     .background(Palette.paper)
     .navigationTitle("")
@@ -87,8 +98,10 @@ struct TimelineSearchPage: View {
   }
 
   @ViewBuilder private var searchFilters: some View {
-    let reading = self.reading
+    @Bindable var reading = self.reading
     VStack(alignment: .leading, spacing: 8) {
+      Toggle(L10n.text(zh: "只看重点", en: "Marked quotes only"), isOn: $reading.markedOnly)
+        .toggleStyle(.checkbox)
       Button(reading.filter == nil ? L10n.text(zh: "按日期和来源查找", en: "Filter by date and source")
              : L10n.text(zh: "清除筛选", en: "Clear filters")) {
         reading.filter = reading.filter == nil ? .init() : nil
@@ -196,6 +209,11 @@ struct TimelineSearchPage: View {
     let id = UUID()
     request = id
     let reading = self.reading
+    if key.markedOnly {
+      loading = false
+      openingRecord = nil
+      return
+    }
     if key.retry == 0, result?.query == key.text, result?.filter == key.filter, result?.revision == key.revision {
       loading = false
       openingRecord = nil

@@ -1013,7 +1013,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     }
     do {
       let reply: DeviceResponsePayload
-      if op == "records.quote" || op == "records.agent-reads" {
+      if op == "records.quote" || op == "records.agent-reads" || op.hasPrefix("quote-marks.") && op != "quote-marks.set" {
         reply = try await session.sync.liveRecordRead(op, body: body, timeout: timeout)
       } else {
         reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
