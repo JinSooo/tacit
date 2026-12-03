@@ -218,8 +218,10 @@ test("删除锚点和修正原文会撤下同批润色的段，剩余成员重�
   save(anchor, kept, separate);
   await round(580, true);
   expect(view(580).detail.summary).toBeTruthy();
+  expect(Object.keys(store.day(date)!.detail.item_claims)).toHaveLength(2);
   expect(ctx.db.delete(anchor.id)).toBe(true);
   expect(store.day(date)!.detail.items).toEqual([]);
+  expect(store.day(date)!.detail.item_claims).toEqual({});
   expect(store.day(date)!.detail.summary).toBeNull();
   expect(view(580).drafts[0]).toMatchObject({ id: anchor.id, record_ids: [kept.id] });
   await round(595);

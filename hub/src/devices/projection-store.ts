@@ -103,10 +103,13 @@ PRAGMA user_version=15;
 export function ensureTimelineCorrectionProjections(sql: SQL) {
   if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='projection_edited_day_update'").get()) return;
   const prefix = "'timeline_corrections:'";
+  // At most four neighboring pages can contain a duplicate. Read their saved IDs
+  // directly so the same triggers also work on historical database snapshots.
   const siblings = (from: string, edits: string, date: string) => enqueue("day", "dates.date", "'upsert'", `FROM (
-    SELECT DISTINCT r.owner_id AS date FROM ${from}json_each(${edits}) e
-    CROSS JOIN derived_record_refs r ON r.record_id=json_extract(e.value,'$.record_ids[0]') AND r.kind='day'
-    WHERE r.owner_id BETWEEN date(${date},'-2 days') AND date(${date},'+2 days') AND r.owner_id<>${date}
+    SELECT DISTINCT d.date FROM ${from}json_each(${edits}) edit CROSS JOIN days d
+    WHERE d.date BETWEEN date(${date},'-2 days') AND date(${date},'+2 days') AND d.date<>${date}
+      AND EXISTS (SELECT 1 FROM json_each(d.detail,'$.items') item
+                  WHERE item.type='object' AND json_extract(item.value,'$.id')=edit.key)
   ) dates`, "1", "1");
   for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
     const row = event === "DELETE" ? "OLD" : "NEW";
