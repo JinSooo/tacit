@@ -1,3 +1,4 @@
+import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./quoteMarks";
 import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -150,6 +151,20 @@ export const api = {
       backend_generation: String(generation), version_id: version, start: String(start), end: String(end),
       ...(project ? { project_id: project } : {}),
     } }),
+  listQuoteMarks: (filter: MarkFilter, generation: number, cursor?: string) =>
+    hubRequest<MarkPage>("/v1/quote-marks", { query: {
+      backend_generation: String(generation), ...filter, ...(cursor ? { cursor } : {}),
+    } }),
+  quoteMark: (id: string, generation: number) =>
+    hubRequest<QuoteMark>(entry("/v1/quote-marks", id), { query: { backend_generation: String(generation) } }),
+  quoteMarkSelection: ({ record_id, version_id, start, end }: QuoteSelection, generation: number) =>
+    hubRequest<{ marked: boolean; can_mark: boolean }>("/v1/quote-marks/selection", { query: {
+      backend_generation: String(generation), record_id, version_id, start: String(start), end: String(end),
+    } }),
+  setQuoteMark: (selection: QuoteSelection, marked: boolean, generation: number) =>
+    hubRequest<{ marked: boolean }>("/v1/quote-marks/selection", {
+      method: "PUT", query: { backend_generation: String(generation) }, body: { ...selection, marked },
+    }),
   recordAgentReads: (id: string, generation: number, cursor?: string) =>
     hubRequest<RecordAgentReadPage>(entry("/v1/records", id) + "/agent-reads", { query: {
       backend_generation: String(generation), ...(cursor ? { cursor } : {}),

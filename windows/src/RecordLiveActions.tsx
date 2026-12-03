@@ -5,19 +5,22 @@ import type { HistoryRecord, RecordAgentReadPage, RecordQuote } from "./backendT
 import { formatReadingDate } from "./dates";
 import type { Lang } from "./i18n";
 import { useReaderVersion } from "./ReaderState";
+import { QuoteMarkAction } from "./QuoteMarkAction";
+import type { QuoteSelection } from "./quoteMarks";
+import type { SearchHitRange } from "../../packages/record/search-snippet";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-export const RecordLiveAccess = createContext<{ generation: number; revision: number; quote: boolean; audit: boolean } | undefined>(undefined);
+export const RecordLiveAccess = createContext<{ generation: number; revision: number; quote: boolean; audit: boolean; mark?: boolean } | undefined>(undefined);
 
-export function RecordLiveActions({ record, preferred, project, lang }: {
-  record: HistoryRecord; preferred: string; project?: string; lang: Lang;
+export function RecordLiveActions({ record, preferred, project, lang, initialRange }: {
+  record: HistoryRecord; preferred: string; project?: string; lang: Lang; initialRange?: SearchHitRange;
 }) {
   const access = useContext(RecordLiveAccess);
   const readerVersion = useReaderVersion();
   if (!(access?.quote || access?.audit) || record.sensitivity === "private" || record.corrections?.at(-1)?.sensitivity === "private") return null;
-  return <LiveActions key={JSON.stringify([readerVersion, access.generation, access.revision, access.quote, access.audit, record.id, preferred, project])}
-    record={record} preferred={preferred} project={project} lang={lang} access={access} />;
+  return <LiveActions key={JSON.stringify([readerVersion, access.generation, access.revision, access.quote, access.audit, access.mark, record.id, preferred, project, initialRange])}
+    record={record} preferred={preferred} project={project} lang={lang} access={access} initialRange={initialRange} />;
 }
 
 function clipboardText(quote: RecordQuote, lang: Lang) {
@@ -60,8 +63,8 @@ function PublicQuoteVersion({ record, version, generation, project, lang, active
   return children;
 }
 
-function LiveActions({ record, preferred, project, lang, access }: {
-  record: HistoryRecord; preferred: string; project?: string; lang: Lang;
+function LiveActions({ record, preferred, project, lang, access, initialRange }: {
+  record: HistoryRecord; preferred: string; project?: string; lang: Lang; initialRange?: SearchHitRange;
   access: NonNullable<React.ContextType<typeof RecordLiveAccess>>;
 }) {
   const t = words(lang);
@@ -70,6 +73,7 @@ function LiveActions({ record, preferred, project, lang, access }: {
   const [pickedVersion, setPickedVersion] = useState(preferred);
   const version = versions.find(row => row.id === pickedVersion) ?? versions.at(-1);
   const field = useRef<HTMLTextAreaElement>(null);
+  const [selection, setSelection] = useState<QuoteSelection>();
   const panel = useRef<HTMLDivElement>(null);
   const quoteRequest = useRef<AbortController>(null);
   const readsRequest = useRef<AbortController>(null);
@@ -100,6 +104,7 @@ function LiveActions({ record, preferred, project, lang, access }: {
     function hideDetails() {
       cancelRequests();
       setQuoteOpen(false);
+      setSelection(undefined);
       setCopyState(undefined);
       closeReads();
     }
@@ -119,6 +124,7 @@ function LiveActions({ record, preferred, project, lang, access }: {
   }, [closeReads]);
 
   function resetQuote() {
+    setSelection(undefined);
     quoteRequest.current?.abort();
     quoteRequest.current = null;
     setCopyState(undefined);
@@ -126,6 +132,24 @@ function LiveActions({ record, preferred, project, lang, access }: {
 
   const stillOpen = useCallback((signal: AbortSignal) =>
     !signal.aborted && document.visibilityState !== "hidden" && !!panel.current?.isConnected && !panel.current.closest("[inert]"), []);
+
+  const selected = useCallback((input: HTMLTextAreaElement) => {
+    if (!version || !access.mark) return;
+    const start = rawOffset(version.body, input.selectionStart), end = rawOffset(version.body, input.selectionEnd);
+    const value = end - start <= 4096 && version.body.slice(start, end).trim()
+      ? { record_id: record.id, version_id: version.id, start, end } : undefined;
+    setSelection(previous => previous?.version_id === value?.version_id && previous?.start === value?.start
+      && previous?.end === value?.end ? previous : value);
+  }, [access.mark, record.id, version]);
+
+  const attachField = useCallback((input: HTMLTextAreaElement | null) => {
+    field.current = input;
+    if (!input || !version || version.id !== preferred || !initialRange) return;
+    // Map stored UTF-16 offsets back to the textarea's LF line endings.
+    const displayed = (offset: number) => version.body.slice(0, offset).replace(/\r\n?/g, "\n").length;
+    input.setSelectionRange(displayed(initialRange.start), displayed(initialRange.end));
+    selected(input);
+  }, [initialRange, preferred, selected, version]);
 
   async function copy() {
     const input = field.current;
@@ -233,9 +257,13 @@ function LiveActions({ record, preferred, project, lang, access }: {
       </select></label>}
       {copyState === "unavailable" ? <span className="attention" role="alert">{t.quoteUnavailable}</span> :
       <PublicQuoteVersion key={version.id} record={record} version={version} generation={access.generation} project={project} lang={lang} active={stillOpen}>
-        <textarea ref={field} readOnly aria-label={t.exactText} value={version.body.replace(/\r\n?/g, "\n")}
+        <textarea ref={attachField} onSelect={event => selected(event.currentTarget)} readOnly aria-label={t.exactText} value={version.body.replace(/\r\n?/g, "\n")}
           onCopy={event => { event.preventDefault(); void copy(); }} />
-        <button className="text-button" disabled={copyState === "busy"} onClick={() => void copy()}>{t.copyQuote}</button>
+        <div className="record-inspector-actions">
+          <button className="text-button" disabled={copyState === "busy"} onClick={() => void copy()}>{t.copyQuote}</button>
+          {selection?.version_id === version.id && <QuoteMarkAction key={JSON.stringify(selection)}
+            selection={selection} generation={access.generation} lang={lang} />}
+        </div>
         {copyState === "copied" && <span className="muted" role="status">{t.copied}</span>}
         {copyState === "busy" && <span className="muted" role="status">{t.readingRecords}</span>}
         {copyState === "selection" && <span className="muted" role="status">{t.quoteSelectionRequired}</span>}

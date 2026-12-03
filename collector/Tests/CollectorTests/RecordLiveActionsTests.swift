@@ -130,6 +130,32 @@ private actor QuoteReplyHold {
     }
   }, hubRoute: { route })
   #expect(try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route).reads.map(\.kind) == [.get, .get, .search])
+  #expect(try await local.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: .local, marked: true).marked)
+  #expect(try await remote.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: route, marked: true).marked)
+  #expect(try await remote.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: route).marked)
+  var bounds = HubAPI.RecordQuery()
+  bounds.source = detail.record.source
+  bounds.from = detail.record.tStart
+  bounds.to = detail.record.tStart
+  let hits = try await remote.quoteMarks(query: "VIOLET rack", bounds: bounds, cursor: nil, binding: route)
+  #expect(hits.marks.count == 1)
+  let searchHit = try #require(hits.marks.first)
+  let oldLink = QuoteMarkLink(id: searchHit.id, binding: route)
+  let liveMark = try await remote.quoteMark(oldLink)
+  #expect(liveMark.versionId == old.id)
+  #expect(liveMark.range == oldRange)
+  #expect(liveMark.isIn(detail))
+  let reopened = NSHostingView(rootView: RecordQuoteField(text: old.body ?? "", label: "Exact text",
+    selection: .constant(liveMark.range)) { _ in })
+  reopened.frame = host.frame
+  reopened.layoutSubtreeIfNeeded()
+  #expect(editor(in: reopened)?.selectedRange() == oldRange)
+
+  #expect(try await local.quoteMarkSelection(fixture.id, version: detail.record.id, range: originalRange, binding: .local, marked: true).marked)
+  let originals = try await local.quoteMarks(query: "", bounds: bounds, cursor: nil, binding: .local)
+  let originalMark = try #require(originals.marks.first { $0.versionId == detail.record.id })
+  let privateLink = QuoteMarkLink(id: originalMark.id, binding: .local)
+
   let sent = QuoteReplyHold()
   hold = sent
   pasteboard.clearContents()
@@ -148,6 +174,7 @@ private actor QuoteReplyHold {
   if !didReceive { pending.cancel() }
   try #require(didReceive)
   await #expect(throws: CancellationError.self) { try await pending.value }
+  await #expect(throws: CancellationError.self) { _ = try await remote.quoteMark(oldLink) }
   #expect(pasteboard.string(forType: .string) == "sentinel")
   hold = nil
   route = remoteBinding
@@ -162,7 +189,12 @@ private actor QuoteReplyHold {
       api: local, binding: .local, pasteboard: pasteboard) { true }
   }
   token = fixture.token
+  await #expect(throws: HubError.self) {
+    _ = try await remote.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: route, marked: false)
+  }
+  #expect(try await remote.quoteMark(oldLink).isIn(detail))
   try await local.deleteRecord(old.id)
+  await #expect(throws: HubError.self) { _ = try await remote.quoteMark(oldLink) }
   await #expect(throws: HubError.self) {
     _ = try await RecordQuote.canSelect(record: detail.record, version: old, project: nil, api: local, binding: .local)
   }
@@ -183,5 +215,7 @@ private actor QuoteReplyHold {
   await #expect(throws: HubError.self) {
     _ = try await RecordQuote.canSelect(record: detail.record, version: detail.record, project: nil, api: remote, binding: route)
   }
+  await #expect(throws: HubError.self) { _ = try await local.quoteMark(privateLink) }
+  #expect(try await local.quoteMarks(query: "", bounds: bounds, cursor: nil, binding: .local).marks.isEmpty)
   #expect(pasteboard.string(forType: .string) == "sentinel")
 }

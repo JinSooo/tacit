@@ -1,3 +1,5 @@
+import { readRecordQuote } from "../record-quote.ts";
+import { QuoteMarks } from "../quote-marks.ts";
 import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
@@ -217,23 +219,8 @@ export class Projection {
   }
 
   recordQuote(id: unknown, body: Record<string, unknown>) {
-    const versionID = recordID(body.version_id);
-    // Both NSTextView and HTML text controls report UTF-16 offsets.
-    const start = integer(body.start, 0, 400_000, "start");
-    const end = integer(body.end, start + 1, Math.min(start + 4096, 400_000), "end");
-    return this.sql.transaction(() => {
-      const root = this.publicRecordRoot(recordID(id));
-      if (this.publicRecordRoot(versionID).id !== root.id) throw new WireError(404, "记录不存在");
-      if (body.project_id !== undefined) this.requireProjectEvidence(body.project_id, root.id);
-      const row = this.sql.prepare<[string], { body: string; source: string; t_start: string }>(
-        "SELECT body,source,t_start FROM records WHERE id=?").get(versionID)!;
-      const splitsPair = (offset: number) => /[\uD800-\uDBFF]/.test(row.body[offset - 1] ?? "") &&
-        /[\uDC00-\uDFFF]/.test(row.body[offset] ?? "");
-      const text = row.body.slice(start, end);
-      if (end > row.body.length || splitsPair(start) || splitsPair(end) || !text.trim()) throw new InputError("原话选区无效");
-      return { record_id: root.id, version_id: versionID, text, source: root.source, t_start: root.t_start,
-        version_source: row.source, version_time: row.t_start };
-    })();
+    return readRecordQuote(this.hub, id, body, body.project_id === undefined ? undefined
+      : root => this.requireProjectEvidence(body.project_id, root)).quote;
   }
 
   recordAgentReads(id: unknown, body: Record<string, unknown>) {
@@ -475,6 +462,8 @@ export class Projection {
       }
       case "records.get": return this.recordsGet(body, max, includePrivate);
       case "records.sources": result = this.recordSources(body.from, body.to, includePrivate); break;
+      case "quote-marks.get": return new QuoteMarks(this.hub).get(body.id);
+      case "quote-marks.list": result = new QuoteMarks(this.hub).list(body); break;
       case "records.quote": return this.recordQuote(body.record_id, body);
       case "records.agent-reads": return this.recordAgentReads(body.record_id, body);
       case "records.list": return this.recordsList(body, max, includePrivate);

@@ -968,7 +968,7 @@ test("别的进程不停写库时不去信箱查信，只有命令行改了设�
   } finally { other.close(); await hub.dispose(); relay.stop(true); }
 }, 20_000);
 
-test("record reads through the relay recheck repeated delivery without keeping a quote or audit reply in receipts", async () => {
+test("record reads through the relay recheck repeated delivery without keeping quotes, marks or audit in receipts", async () => {
   const limits = { ...defaultLimits };
   const hub = await hubFixture(), relay = relayFixture({ limits });
   try {
@@ -1025,5 +1025,19 @@ test("record reads through the relay recheck repeated delivery without keeping a
     });
     expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).status).toBe(404);
     expect((await remote(box, box.down, "GET", withdrawn)).status).toBe(404);
+
+    const marked = fixture({ source: "manual.note", body: "Synthetic iris label." });
+    expect(hub.db.ingest([marked]).accepted).toBe(1);
+    const selection = { record_id: marked.id, version_id: marked.id, start: 0, end: marked.body.length };
+    expect((await reply(admin, box, await submit(box, admin, "quote-marks.set", { ...selection, marked: true }, hub.time()))).body)
+      .toEqual({ marked: true });
+    const list = await reply(admin, box, await submit(box, admin, "quote-marks.list", { q: "iris" }, hub.time()));
+    expect(list.body).toMatchObject({ marks: [{ text: marked.body, version_id: marked.id }] });
+    const markID = (list.body as { marks: { id: string }[] }).marks[0]!.id;
+    const privateReply = await redeliver("quote-marks.get", { id: markID }, async () => {
+      expect(hub.db.ingest([fixture({ source: "manual.correction", corrects: marked.id, sensitivity: "private" })]).accepted).toBe(1);
+    });
+    expect((await reply(admin, box, await submit(box, admin, "quote-marks.get", { id: markID }, hub.time()))).status).toBe(404);
+    expect((await remote(box, box.down, "GET", privateReply)).status).toBe(404);
   } finally { await hub.dispose(); await relay.stop(); }
-}, 15_000);
+}, 20_000);
