@@ -4,11 +4,45 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
+import top.jinso.tacit.sync.TimelineDay
+import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.timelineRange
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 
 class TimelineDatePickerTest {
+    @Test fun todayFollowsTheCurrentZoneAndDstMidnightWhileAChosenDateStaysPut() {
+        val beforeMidnight = Instant.parse("2018-11-04T02:59:59Z")
+        val atMidnight = Instant.parse("2018-11-04T03:00:00Z")
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val before = TimelineClock(beforeMidnight, saoPaulo)
+        val after = TimelineClock(atMidnight, saoPaulo)
+        val third = LocalDate.parse("2018-11-03")
+        val fourth = third.plusDays(1)
+        assertEquals(atMidnight, before.nextChange(emptyList()))
+        assertEquals(1, atMidnight.atZone(saoPaulo).hour)
+        assertEquals(third, before.selectedDay(null))
+        assertEquals(fourth, after.selectedDay(null))
+        assertEquals(third, after.selectedDay(third))
+        assertEquals(third, after.copy(zone = ZoneId.of("America/Lima")).selectedDay(null))
+        assertEquals(third, after.copy(zone = ZoneId.of("America/Lima")).selectedDay(fourth))
+        assertEquals("01:00", UiFormat(TestStrings(AppLang.ZH), AppLang.ZH, true, saoPaulo).clock(atMidnight.toEpochMilli()))
+    }
+
+    @Test fun clockRefreshesWhenTheHubsDraftsExpireBetweenLocalMidnights() {
+        val now = Instant.parse("2026-12-03T15:30:00Z")
+        val date = LocalDate.parse("2026-12-03")
+        val range = date.timelineRange(ZoneId.of("Asia/Taipei"))
+        val zone = ZoneId.of("Asia/Tokyo")
+        val draft = TimelineItem("draft", now.minusSeconds(3600), "展览", "", emptyList(), emptySet(), emptySet(), draft = true)
+        val days = listOf(TimelineDay(null, emptyList(), listOf(draft), range))
+        assertEquals(range.end, TimelineClock(now, zone).nextChange(days))
+        assertEquals(date.plusDays(1).timelineRange(zone).end, TimelineClock(range.end, zone).nextChange(days))
+    }
+
     @Test fun monthGridAlignsFirstWeekdayMarksContentAndDisablesFutureDays() {
         val today = LocalDate.of(2026, 11, 26)
         val selected = LocalDate.of(2026, 11, 24)

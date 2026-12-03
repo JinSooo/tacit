@@ -2,6 +2,10 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.sync.LocalTimelineDay
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** Keep the same privacy boundary as history when one conversation contains mixed records. */
 internal data class AudioConversationRow(
@@ -67,6 +71,15 @@ internal fun audioConversationRows(
 /** A partially represented conversation stays visible so its remaining local records can still be opened. */
 internal fun undisplayedConversations(rows: List<AudioConversationRow>, projectedIds: Set<String>) =
     rows.filterNot { row -> row.records.isNotEmpty() && row.records.all { it.id in projectedIds } }
+
+internal fun localConversationDays(
+    rows: List<AudioConversationRow>, timeline: Map<LocalDate, LocalTimelineDay>, zone: ZoneId,
+): Map<LocalDate, List<AudioConversationRow>> {
+    val projectedIds = timeline.values.asSequence().flatMap { it.entries }.flatMap { it.item.recordIds }.toSet()
+    return undisplayedConversations(rows, projectedIds).groupBy {
+        Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate()
+    }
+}
 
 internal fun matchingLocalConversations(rows: List<AudioConversationRow>, recordIds: Set<String>) =
     rows.filter { row -> !row.private && row.records.any { it.id in recordIds } }
