@@ -47,6 +47,8 @@ bun hub/src/cli.ts backup restore --bundle <backup-directory> --data-dir <empty-
 
 `verify` without a key checks the package files and checksum manifest. Supplying the current data directory or a key on standard input also decrypts and checks the history database. `restore` only accepts an empty target directory, verifies before writing, and is intended for moving the complete text history to another machine or a self-hosted server. It does not merge two data directories. Restore the Mac Keychain key, Windows root key, or the server’s external root key separately according to that platform’s instructions. Original audio must also be restored from the recording device’s own backup.
 
+Restoring a backup carries over a configured Hub timezone. If the old Hub followed system time, the restored Hub follows the new machine’s timezone. An explicit `TZ` on the new machine takes precedence.
+
 ## Built-in exclusions, Private records & secret blocking
 
 ### Automatic capture exclusions

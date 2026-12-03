@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 9821ac0001fdf83394b7efe6e41febc419562d35 -->
+<!-- source: docs/privacy-and-data.md @ 4c16bc5764a2b13ed54a1022a299ffa05eff986d -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -48,6 +48,8 @@ bun hub/src/cli.ts backup restore --bundle <备份目录> --data-dir <空的新�
 ```
 
 `verify` 不带密钥时只检查包文件和校验清单，带当前数据目录或标准输入密钥时还会解密并检查记录库。`restore` 只接受空目标目录，先核验再写入，适合把整套文字历史搬到另一台机器或独立服务端；它不会把不同数据目录自动合并。恢复后仍需把 Mac 钥匙串密钥、Windows 根密钥或服务端的外部根密钥按各平台说明单独恢复，原始录音也要从设备自己的备份恢复。
+
+恢复备份会带回原中枢固定的时区。原来跟随系统时区的，恢复后跟随新电脑的时区。若新电脑显式设置了 `TZ`，则以它为准。
 
 ## 内置排除、私密记录与密钥拦截
 

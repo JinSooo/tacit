@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { openHistoryReadOnly } from "./db.ts";
 import { replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
-import { hubModeOf, resolveTimezone } from "./hub-json.ts";
+import { hubModeOf, isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { parseHistoryBackupKey, readHistoryBackupDbKey } from "./keys.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { SECRETS_FILE } from "./secrets/sealed-file.ts";
@@ -305,6 +305,16 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
     } finally { closeSync(fd); }
     for (const file of verified.manifest.files) {
       copyPrivate(safeBundlePath(source, file.path), join(destination, file.path), created);
+    }
+    if (verified.manifest.files.some(file => file.path === "settings.json")) {
+      const settings = JSON.parse(readFileSync(join(destination, "settings.json"), "utf8"));
+      if (isValidTimeZone(settings?.timezone)) {
+        const config = join(destination, "hub.json");
+        const fd = openSync(config, "wx", 0o600);
+        created.push(config);
+        try { writeFileSync(fd, JSON.stringify({ timezone: settings.timezone }, null, 2) + "\n"); }
+        finally { closeSync(fd); }
+      }
     }
     copyPrivate(pending, join(destination, "backup-manifest.json"), created);
     syncDirectory(destination);
