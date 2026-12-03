@@ -222,3 +222,23 @@ test("deletion recognizes a private copy written by an older preview without pro
     } finally { backup.close(); }
   } finally { ctx.cleanup(); }
 });
+
+test("delete and privacy reconciliation on a frozen legacy v19 file use temporary evidence indexes", () => {
+  const ctx = setup();
+  try {
+    const shared = fixture({ source: "manual.note" }), removed = fixture({ source: "manual.note" });
+    expect(ctx.db.ingest([shared, removed]).accepted).toBe(2);
+    const triggers = ctx.db.db.prepare<[], {name:string}>("SELECT name FROM sqlite_master WHERE type='trigger' AND (name GLOB 'derived_refs_*' OR name GLOB 'frame_spans_*' OR name GLOB 'record_ingest_*' OR name GLOB 'agent_read_version_*')").all();
+    for (const { name } of triggers) ctx.db.db.exec(`DROP TRIGGER "${name}"`);
+    ctx.db.db.exec("DROP TABLE derived_record_refs; DROP TABLE frame_span_cache; DROP TABLE record_ingest_seq; DROP TABLE agent_read_versions");
+    ctx.db.close();
+    const result = reconcileHistory(ctx.file, ctx.config.dbKey, [{ id: shared.id, kind: "private" }, { id: removed.id, kind: "deleted" }]);
+    expect(result.items.map(item => item.status)).toEqual(["applied", "applied"]);
+    const saved = openHistoryReadOnly(ctx.file, ctx.config.dbKey);
+    try {
+      expect(saved.prepare("SELECT 1 FROM records WHERE id=?").get(removed.id)).toBeUndefined();
+      expect(saved.prepare("SELECT sensitivity FROM records WHERE corrects=?").get(shared.id)).toEqual({ sensitivity: "private" });
+      expect(saved.prepare("SELECT name FROM sqlite_master WHERE name IN ('frame_span_cache','derived_record_refs','record_ingest_seq','agent_read_versions')").all()).toEqual([]);
+    } finally { saved.close(); }
+  } finally { ctx.cleanup(); }
+});

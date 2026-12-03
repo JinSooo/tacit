@@ -124,7 +124,8 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     expect(values[3].args).toEqual({ tool: "future-tool", device: "mac", limit: "3", cursor: "next", cwd: expect.any(String), session: values[0].args.session });
     expect(messages[0].result.content[0].text).toBe(JSON.stringify(values[0]));
     expect(messages[4].result.isError).toBe(true); expect(messages[4].result.content[0].text).toContain("503");
-    expect(messages[5].result.content[0].text.length).toBeLessThanOrEqual(40000); expect(messages[5].result.content[0].text).toContain("Result truncated");
+    expect(messages[5].result.isError).toBe(true);
+    expect(JSON.parse(messages[5].result.content[0].text)).toMatchObject({ truncated: true, error: expect.any(String) });
     expect(messages[6].result.isError).toBeUndefined();
     expect(messages[7].result.isError).toBe(true); expect(messages[7].result.content[0].text).toContain("404");
     // project 查 /v1/agent/context，不带 event，直接给 AI 文字；没有项目时说明一句，相对路径拒绝。
@@ -189,9 +190,12 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic"], hosts: [], chats: [] }, brief: "合成摘要", last_ms: 1000 });
     store.upsertThread({ id: "t", title: "合成事项", brief: "合成事项摘要", project_id: "p", domain: "work", status: "active" });
     const pending = reviewEvidence(store, "t");
-    store.setState("now", { brief: "合成当前状态" }); ctx.db.ingest([fixture({ title: "needle 合成活动" })]);
+    const source = fixture({ title: "needle 合成活动" });
+    ctx.db.ingest([source, fixture({ source: "manual.correction", corrects: source.id, body: "本次修正内容" })]);
+    store.setState("now", { brief: "合成当前状态" });
     const env = { RA_PORT: String(server.port) };
-    const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "needle" }), call(4, "timeline"), call(5, "get", { id: "missing" })];
+    const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "needle" }), call(4, "timeline"), call(5, "get", { id: "missing" }),
+      call(6, "search", { source: source.source, device: source.device }), call(7, "get", { id: source.id, version_id: source.id, level: "detail" })];
     const result = await run(ctx.dir, ["mcp", "--tool", "codex"], inputs.join("\n"), env);
     expect(result.code).toBe(0); expect(result.stderr).toBe("");
     const messages = result.stdout.trim().split("\n").map(line => JSON.parse(line).result);
@@ -202,6 +206,8 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
       expect(messages[i].content[0].text).toBe(JSON.stringify(await response.json()));
     }
     expect(messages[4].isError).toBe(true); expect(messages[4].content[0].text).toContain("404");
+    expect(JSON.parse(messages[5].content[0].text).records[0]).toMatchObject({ record_id: source.id, version_id: source.id });
+    expect(JSON.parse(messages[6].content[0].text).item.body).toBe(source.body);
     // 从真实生成的 Desktop 配置启动进程，覆盖带空格的路径及独立审计身份。
     const desktopHome = join(ctx.dir, "desktop home");
     const desktopAppData = join(desktopHome, "AppData", "Roaming");
