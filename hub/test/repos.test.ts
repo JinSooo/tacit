@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync } from "node:fs";
+import { basename, dirname, join, win32 } from "node:path";
+import { homedir, tmpdir } from "node:os";
 import { DistillRules } from "../src/distill/rules.ts";
 import { projectForPath, resolveRepoRoot } from "../src/distill/repos.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -24,8 +24,8 @@ function git(...args: string[]) {
 }
 beforeEach(() => {
   ctx = setup(); store = new DistillStore(ctx.db);
-  repo = join(realpathSync(ctx.dir), "main-repo");
-  worktree = join(realpathSync(ctx.dir), "worktrees", "example");
+  repo = join(realpathSync.native(ctx.dir), "main-repo");
+  worktree = join(realpathSync.native(ctx.dir), "worktrees", "example");
   git("init", repo);
   git("-C", repo, "-c", "user.name=合成用户", "-c", "user.email=synthetic@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "合成初始提交");
   git("-C", repo, "worktree", "add", "--detach", worktree);
@@ -43,6 +43,62 @@ async function context(cwd: string) {
   const response = await new AgentReads(ctx.db).handle("context", new URLSearchParams({ tool: "codex", event: "startup", cwd }));
   expect(response.status).toBe(200); return response.json();
 }
+
+function windowsShortPath(directory: string): string {
+  const result = spawnSync("cmd.exe", ["/d", "/u", "/v:off", "/c", 'for %I in ("%TACIT_TEST_DIRECTORY%") do @echo %~sI'], {
+    env: { ...process.env, TACIT_TEST_DIRECTORY: directory }, windowsVerbatimArguments: true, windowsHide: true,
+  });
+  if (result.status !== 0) throw result.error ?? new Error("无法读取测试目录的 Windows 短路径");
+  return result.stdout.toString("utf16le").trim();
+}
+
+function tempVolumeHasShortNames(): boolean {
+  if (process.platform !== "win32") return false;
+  const dir = mkdtempSync(join(tmpdir(), "tacit-short-name-"));
+  try { return basename(windowsShortPath(dir)).toLowerCase() !== basename(dir).toLowerCase(); }
+  finally { rmdirSync(dir); }
+}
+const testWindowsShortNames = test.skipIf(!tempVolumeHasShortNames());
+
+testWindowsShortNames("Windows 8.3 短路径保存的旧项目从完整路径和工作树访问时复用原项目", async () => {
+  const shortRepo = windowsShortPath(repo), shortWorktree = windowsShortPath(worktree);
+  expect(shortRepo.toLowerCase()).not.toBe(repo.toLowerCase());
+  expect(realpathSync.native(shortRepo)).toBe(repo);
+  const main = store.project("main")!;
+  const rules = new DistillRules(store);
+  for (const saved of [shortRepo, win32.toNamespacedPath(shortRepo)]) {
+    store.upsertProject({ ...main, keys: { ...main.keys, repos: [saved] } });
+    expect(rules.projectForRepo(worktree)?.id).toBe(main.id);
+    expect(repoContainsPath(saved, join(repo, "missing"), "win32", repo)).toBe(false);
+  }
+  expect(rules.projectForRepo(repo)?.id).toBe(main.id);
+  expect(rules.projectForRepo(shortWorktree)?.id).toBe(main.id);
+  expect(rules.projectForFrame(frame(shortRepo))?.id).toBe(main.id);
+  expect(store.project(main.id)?.keys.repos).toHaveLength(2);
+  expect(store.projects()).toHaveLength(1);
+  expect(store.pending()).toHaveLength(0);
+  expect((await context(join(shortWorktree, "missing", "child"))).project_id).toBe(main.id);
+  const outer = { id: "outer", keys: { repos: [dirname(repo)] } };
+  expect(projectForPath(join(repo, "missing"), [outer, store.project(main.id)!])?.id).toBe(main.id);
+
+  const sibling = join(dirname(repo), "main-repo-other");
+  git("init", sibling);
+  expect(projectForPath(windowsShortPath(sibling), store.projects())).toBeNull();
+  const other = rules.projectForRepo(sibling)!;
+  expect(other.id).not.toBe(main.id);
+  expect(store.removeProject(main.id)).toBe(true);
+  expect(rules.projectForRepo(repo)).toBeNull();
+  expect(rules.projectForRepo(windowsShortPath(sibling))?.id).toBe(other.id);
+});
+
+testWindowsShortNames("Windows 8.3 短路径在目录联接处保留原路径和不存在的子目录", () => {
+  const junction = join(dirname(repo), "Synthetic 合成 🚀 Junction");
+  symlinkSync(repo, junction, "junction");
+  const short = windowsShortPath(junction);
+  expect(repositoryPath(join(short, "missing", "child"))).toBe(join(junction, "missing", "child"));
+  expect(repositoryPath(win32.toNamespacedPath(short))).toBe(win32.toNamespacedPath(junction));
+  expect(projectForPath(join(short, "child"), store.projects())).toBeNull();
+});
 
 test("worktree repo key 复用主项目并保存根别名，不新增项目或待确认", () => {
   const rules = new DistillRules(store); active();
@@ -118,7 +174,7 @@ test("git 失败时取最长路径边界，失败缓存不遮蔽新增或合并�
 test("非 .git 公共目录退回工作树根，裸仓库不创建项目", () => {
   const separate = join(ctx.dir, "separate-repo"), metadata = join(ctx.dir, "metadata");
   git("init", `--separate-git-dir=${metadata}`, separate);
-  expect(resolveRepoRoot(separate, [])).toBe(realpathSync(separate));
+  expect(resolveRepoRoot(separate, [])).toBe(realpathSync.native(separate));
   const bare = join(ctx.dir, "bare.git"); git("init", "--bare", bare);
   expect(new DistillRules(store).projectForRepo(bare)).toBeNull();
   expect(store.projects()).toHaveLength(1); expect(store.pending()).toHaveLength(0);
@@ -266,7 +322,7 @@ test("项目整理期间移除项目，旧模型结果不能写回", async () =>
 
 test("项目识别记录无凭据的 origin 并合并不同路径的克隆", () => {
   git("-C", repo, "remote", "add", "origin", "https://synthetic:fictional@example.test/maple/ledger.git?hint=ignored");
-  const second = join(realpathSync(ctx.dir), "second-clone");
+  const second = join(realpathSync.native(ctx.dir), "second-clone");
   git("init", second);
   git("-C", second, "remote", "add", "origin", "git@example.test:maple/ledger.git");
   const rules = new DistillRules(new DistillStore(ctx.db));
@@ -276,7 +332,7 @@ test("项目识别记录无凭据的 origin 并合并不同路径的克隆", () 
   expect(store.projects()).toHaveLength(1);
   expect(store.removeProject("main")).toBe(true);
   expect(store.ignoredProjectKeys().remotes).toEqual(["example.test/maple/ledger"]);
-  const third = join(realpathSync(ctx.dir), "third-clone");
+  const third = join(realpathSync.native(ctx.dir), "third-clone");
   git("init", third);
   git("-C", third, "remote", "add", "origin", "ssh://git@example.test:22/maple/ledger");
   expect(rules.projectForRepo(third)).toBeNull();
@@ -285,10 +341,13 @@ test("项目识别记录无凭据的 origin 并合并不同路径的克隆", () 
 test("Windows 仓库别名按目录边界忽略大小写，并优先匹配最内层仓库", () => {
   const top = { keys: { repos: ["d:/Projects"] } };
   const nested = { keys: { repos: ["D:\\projects\\Pengzhou"] } };
+  expect(projectForPath("d:/Projects/src", [{ keys: { repos: ["D:/"] } }, top], "win32")).toBe(top);
   expect(projectForPath("d:/PROJECTS/PENGZHOU/src", [top, nested], "win32")).toBe(nested);
   expect(projectForPath("D:\\Projects\\Pengzhou-next", [top, nested], "win32")).toBe(top);
   expect(repoContainsPath("d:/Users/Dev", "D:\\Users\\Dev\\notes", "win32", "D:\\USERS\\DEV")).toBe(false);
   expect(repoContainsPath("\\\\BuildHost\\Shared\\Project", "//buildhost/shared/project/src", "win32")).toBe(true);
+  expect(repoContainsPath("\\\\?\\UNC\\BuildHost\\Shared\\Project", "//buildhost/shared/project/src", "win32")).toBe(true);
+  expect(repoContainsPath("\\\\?\\D:\\Projects\\literal.", "D:\\Projects\\literal.\\src", "win32")).toBe(false);
   expect(repositoryPath("d:/Projects/Pengzhou/src/..", "win32")).toBe("D:\\Projects\\Pengzhou");
   expect(repositoryRoot("d:/Projects/Pengzhou/.GIT", "C:\\Worktrees\\Test", "win32")).toBe("D:\\Projects\\Pengzhou");
   expect(repoContainsPath("/Fixture/Project", "/Fixture/project/src", "darwin")).toBe(false);
