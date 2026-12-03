@@ -25,6 +25,7 @@ class Vault(
     private var operationTablesReady = false
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
+    @Volatile private var operationDestination: SyncDestination? = null
     val changes = MutableStateFlow(0L)
     /**
      * Sync bookkeeping (cursors, last sync, relay journal) is saved several times per round. Only pages that show
@@ -70,6 +71,7 @@ class Vault(
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
     }
 
@@ -451,7 +453,10 @@ class Vault(
             }
             writeSyncConnection(data)
         }
-        if (changedDestination) withOperationJournal { }
+        if (changedDestination) {
+            operationDestination = data.liveDestination()
+            withOperationJournal { }
+        }
         syncChanges.value++
         if (syncContentChanged(before, data)) changes.value++
     }
@@ -477,8 +482,8 @@ class Vault(
 
     @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
 
-    @Synchronized internal fun operationDestination(): SyncDestination? =
-        runCatching { syncConnection().liveDestination() }.getOrNull()
+    // Capture observations snapshot this without opening the database or waiting on the Vault lock.
+    internal fun operationDestination(): SyncDestination? = operationDestination
 
     /** Diagnostic storage is best effort and stays outside business transactions. */
     @Synchronized internal fun <T> withOperationJournal(

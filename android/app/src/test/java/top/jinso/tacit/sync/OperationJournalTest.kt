@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.data.AudioOperationResult
+import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.OperationError
 import top.jinso.tacit.data.OperationFailure
 import top.jinso.tacit.data.OperationJournal
@@ -101,5 +102,46 @@ class OperationJournalTest {
         val journal = OperationJournal(null, scope, now)
         repeat(30) { journal.uploadAttempts(listOf("fixture-$it")) }
         assertEquals(64, journal.batch()!!.events.size)
+    }
+
+    @Test fun captureStatePublishesOnlyAllowlistedObservationsAndKeepsTheirOfflineIdentity() {
+        val journal = OperationJournal(null, scope, now)
+        assertTrue(journal.captureState(CaptureState.DISABLED, now))
+        assertTrue(journal.captureState(CaptureState.UNDETERMINED, now))
+        assertFalse(journal.captureState(CaptureState.DISABLED, now + 1))
+        assertTrue(journal.captureState(CaptureState.DENIED, now + 2))
+        assertTrue(journal.captureState(CaptureState.GRANTED, now + 3))
+        assertTrue(journal.captureState(CaptureState.ENABLED, now + 4))
+        assertTrue(journal.captureState(CaptureState.DISABLED, now + 5))
+        val batch = journal.batch()!!
+        val restarted = reopen(journal, now + 10)
+        assertEquals(batch.body().toString(), restarted.batch()!!.body().toString())
+        assertEquals(listOf("disabled", "undetermined", "denied", "granted", "enabled", "disabled"),
+            batch.events.map { it.getJSONObject("attrs").getString("value") })
+        assertEquals(listOf(now, now, now + 2, now + 3, now + 4, now + 5),
+            batch.events.map { it.getLong("at_ms") })
+        assertEquals(batch.events.size, batch.events.map { it.getString("trace_key") }.toSet().size)
+        for (event in batch.events) {
+            assertEquals(setOf("operation", "trace_key", "seq", "at_ms", "phase", "outcome", "attrs"),
+                event.keys().asSequence().toSet())
+            assertEquals("capture.state", event.getString("operation"))
+            assertEquals(1, event.getInt("seq"))
+            assertEquals("result", event.getString("phase"))
+            assertEquals("succeeded", event.getString("outcome"))
+            assertTrue(event.getString("trace_key").matches(Regex("[0-9a-f]{32}")))
+            val attrs = event.getJSONObject("attrs")
+            assertEquals(setOf("control", "target", "value"), attrs.keys().asSequence().toSet())
+            assertEquals("audio", attrs.getString("target"))
+            assertEquals(if (attrs.getString("value") in setOf("disabled", "enabled")) "source" else "permission",
+                attrs.getString("control"))
+        }
+        assertFalse(batch.body().toString().contains(scope))
+        restarted.acknowledge(batch, accepted = 5, gaps = 0)
+        assertEquals(batch.body().toString(), restarted.batch()!!.body().toString())
+        restarted.acknowledge(batch, accepted = 6, gaps = 0)
+        assertNull(restarted.batch())
+        assertFalse(restarted.captureState(CaptureState.DISABLED, now + 86_400_000))
+        assertTrue(restarted.captureState(CaptureState.DISABLED, now + 86_400_005))
+        assertEquals(1, restarted.batch()!!.events.size)
     }
 }

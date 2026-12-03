@@ -7,9 +7,16 @@ import java.security.MessageDigest
 import java.util.UUID
 
 private const val RETENTION_MS = 30 * 86_400_000L
+private const val CAPTURE_RESAMPLE_MS = 86_400_000L
 
 internal enum class Operation(val wire: String) {
-    UPLOAD("sync.upload"), TRANSCRIBE("audio.transcribe"),
+    UPLOAD("sync.upload"), TRANSCRIBE("audio.transcribe"), CAPTURE_STATE("capture.state"),
+}
+
+internal enum class CaptureState(val control: String, val wire: String) {
+    ENABLED("source", "enabled"), DISABLED("source", "disabled"),
+    GRANTED("permission", "granted"), DENIED("permission", "denied"),
+    UNDETERMINED("permission", "undetermined"), UNKNOWN("permission", "unknown"),
 }
 
 internal enum class OperationError(val wire: String) {
@@ -76,6 +83,7 @@ internal class OperationJournal(
     private val prior = state?.takeIf { it.optString("scope") == scope }
     private val traces = prior?.optJSONObject("traces") ?: JSONObject()
     private val events = prior?.optJSONArray("events").entries().toMutableList()
+    private val captureStates = prior?.optJSONObject("captureStates") ?: JSONObject()
     private var frozenGap = prior?.optJSONObject("frozenGap")
     private var pendingGap = prior?.optJSONObject("pendingGap")
     private var unavailableUntil = prior?.optLong("unavailableUntil") ?: 0L
@@ -125,6 +133,7 @@ internal class OperationJournal(
     fun snapshot() = metadata().put("traces", traces).put("events", JSONArray(events))
 
     fun metadata() = JSONObject().put("scope", scope)
+        .put("captureStates", captureStates)
         .put("frozenGap", frozenGap).put("pendingGap", pendingGap).put("mail", mail?.let {
             JSONObject().put("box", it.box).put("body", it.batch.body()).put("wire", it.wire)
                 .put("nonce", it.nonce).put("at", it.at).put("posted", it.posted)
@@ -169,14 +178,33 @@ internal class OperationJournal(
         trace.payload.put("seq", seq).put("at", now)
         if (phase == "result") trace.payload.put("done", true)
         traceUpdates[trace.key] = trace.payload
-        if (events.size >= queueLimit) dropped(1)
-        else {
-            val event = JSONObject().put("trace_key", trace.payload.getString("key")).put("operation", op.wire)
-                .put("seq", seq).put("at_ms", at).put("phase", phase).put("outcome", outcome).put("attrs", attrs)
-            events += event
-            eventUpdates[event.eventKey()] = event
-        }
+        enqueue(op, trace.payload.getString("key"), seq, at, phase, outcome, attrs)
         return seq
+    }
+
+    private fun enqueue(
+        op: Operation, trace: String, seq: Int, at: Long, phase: String, outcome: String, attrs: JSONObject?,
+    ): Boolean {
+        if (events.size >= queueLimit) {
+            dropped(1)
+            return false
+        }
+        val event = JSONObject().put("trace_key", trace).put("operation", op.wire)
+            .put("seq", seq).put("at_ms", at).put("phase", phase).put("outcome", outcome).put("attrs", attrs)
+        events += event
+        eventUpdates[event.eventKey()] = event
+        return true
+    }
+
+    fun captureState(state: CaptureState, at: Long): Boolean {
+        if (at <= now - RETENTION_MS) return false
+        val previous = captureStates.optJSONObject(state.control)
+        if (previous?.optString("value") == state.wire && at - previous.getLong("at") < CAPTURE_RESAMPLE_MS) return false
+        val attrs = JSONObject().put("control", state.control).put("target", "audio").put("value", state.wire)
+        if (!enqueue(Operation.CAPTURE_STATE, token(), 1, at, "result", "succeeded", attrs)) return false
+        captureStates.put(state.control, JSONObject().put("value", state.wire).put("at", at))
+        metadataChanged = true
+        return true
     }
 
     private fun dropped(count: Int) {

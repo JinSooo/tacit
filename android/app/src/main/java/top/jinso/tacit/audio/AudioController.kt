@@ -57,7 +57,10 @@ class AudioController internal constructor(
     }
     fun stop(discardPending: Boolean = false) {
         synchronized(runtime.control) {
-            if (!discardPending) runtime.app.prefs.audioCaptureWanted = false
+            if (!discardPending) {
+                runtime.app.prefs.audioCaptureWanted = false
+                runtime.app.captureState.sourceChanged()
+            }
             runtime.requested = false
             if (discardPending) runtime.generation++
             runtime.message = null

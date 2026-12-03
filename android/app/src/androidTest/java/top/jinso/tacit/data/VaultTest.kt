@@ -69,6 +69,40 @@ class VaultTest {
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
     }
 
+    @Test fun captureObservationsAndDedupSurviveRestartButStayWithTheirPairing() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        var vault = Vault(context, prefs)
+        val at = System.currentTimeMillis()
+        val first = SyncDestination("synthetic hub", "first paired device")
+        val next = SyncDestination(first.hub, "second paired device")
+        fun pair(destination: SyncDestination) =
+            vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", destination.device))
+        try {
+            assertNull(vault.operationDestination())
+            assertNull(vault.withOperationJournal { captureState(CaptureState.DISABLED, at) })
+            pair(first)
+            assertEquals(first, vault.operationDestination())
+            assertEquals(true, vault.withOperationJournal(first) { captureState(CaptureState.DISABLED, at) })
+            val batch = vault.withOperationJournal(first) { batch() }!!
+            vault.close()
+            vault = Vault(context, prefs)
+            assertEquals(first, vault.operationDestination())
+            assertEquals(batch.body().toString(), vault.withOperationJournal(first) { batch()?.body()?.toString() })
+            vault.withOperationJournal(first) { acknowledge(batch, 1, 0) }
+            assertEquals(false, vault.withOperationJournal(first) { captureState(CaptureState.DISABLED, at + 1) })
+            vault.withOperationJournal(first) { captureState(CaptureState.ENABLED, at + 2) }
+            vault.saveSyncConnection(null)
+            assertNull(vault.operationDestination())
+            pair(next)
+            assertEquals(next, vault.operationDestination())
+            assertNull(vault.withOperationJournal(first) { captureState(CaptureState.DISABLED, at + 3) })
+            assertNull(vault.withOperationJournal(next) { batch() })
+            assertEquals(true, vault.withOperationJournal(next) { captureState(CaptureState.DISABLED, at + 4) })
+            assertEquals(1, vault.withOperationJournal(next) { batch() }!!.events.size)
+        } finally { vault.close() }
+    }
+
     @Test fun offlineAudioAndUploadEvidenceSurviveEncryptedVaultRestartAndStayWithTheirPairing() {
         val context = isolated()
         val prefs = Preferences(context)

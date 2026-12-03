@@ -9,10 +9,12 @@ import top.jinso.tacit.sync.SyncWorker
 import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.audio.AudioRuntime
+import top.jinso.tacit.audio.CaptureStateObserver
 
 class TacitApp : Application() {
     lateinit var prefs: Preferences; private set
-    private var opened: Vault? = null
+    @Volatile private var opened: Vault? = null
+    internal val captureState by lazy { CaptureStateObserver(this) { opened } }
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = synchronized(this) {
@@ -37,6 +39,7 @@ class TacitApp : Application() {
         prefs.dropRemovedSettings()
         top.jinso.tacit.sources.Sources.retireRemovedCollectors(this)
         top.jinso.tacit.audio.AudioMaintenanceWorker.schedule(this)
+        captureState.start()
         resumeSummaryWorker()
         Thread({ top.jinso.tacit.data.LegacyFiles.remove(noBackupFilesDir) }, "tacit-legacy-cleanup").apply { isDaemon = true }.start()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
