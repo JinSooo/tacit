@@ -1,7 +1,11 @@
-use crate::config::{read_device_id, AppPaths, CollectorSettings};
+use crate::config::{AppPaths, CollectorSettings};
 use crate::extension_sources::{extension_id, installed, installed_ids};
 use crate::hub_supervisor::{configure_no_window, terminate_child_tree, wait_for_shutdown};
 use crate::locale::Lang;
+use crate::operation_trace::{
+    self, Attrs, Context, Destination, ErrorCode, Journal, Operation, Outcome, RequestError,
+    Status, Trace,
+};
 use crate::record::format_local_iso;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -128,6 +132,7 @@ pub struct PluginRunner {
     settings: Arc<RwLock<CollectorSettings>>,
     ready_port: watch::Receiver<Option<u16>>,
     remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
+    journal: Arc<Journal>,
     shutdown: watch::Receiver<bool>,
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
     locks: HashMap<String, Arc<Mutex<()>>>,
@@ -156,6 +161,7 @@ impl PluginRunner {
             cancel_txs.insert(name.to_string(), tx);
         }
         Self {
+            journal: Journal::new(paths.data_dir.clone()),
             paths,
             lang,
             paused,
@@ -174,6 +180,11 @@ impl PluginRunner {
 
     pub fn with_remote(mut self, remote: Arc<crate::device::switch::RemoteCoordinator>) -> Self {
         self.remote = Some(remote);
+        self
+    }
+
+    pub(crate) fn with_journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = journal;
         self
     }
 
@@ -344,18 +355,32 @@ impl PluginRunner {
         }
         on_change();
 
-        let outcome = if let Some(session) = remote_session {
-            self.exec_plugin_stdio(name, session, since, &mut cancel_rx, &mut shutdown_rx)
-                .await
+        let destination = match remote_session {
+            Some(session) => Some(Destination::Remote(session)),
+            None => local_port.and_then(|port| Destination::local(&self.paths.data_dir, port)),
+        };
+        let started = std::time::Instant::now();
+        let outcome = if let Some(destination) = destination {
+            let trace = self.journal.start(
+                destination.scope(&self.paths.data_dir).await,
+                Operation::Plugin,
+            );
+            let outcome = self
+                .exec_plugin_stdio(
+                    name,
+                    destination,
+                    since,
+                    &mut cancel_rx,
+                    &mut shutdown_rx,
+                    trace.as_ref(),
+                )
+                .await;
+            if let Some(trace) = &trace {
+                observe_plugin(trace, &outcome, started);
+            }
+            outcome
         } else {
-            self.exec_plugin(
-                name,
-                local_port.unwrap(),
-                since,
-                &mut cancel_rx,
-                &mut shutdown_rx,
-            )
-            .await
+            PluginExecOutcome::Finished(None, Some(plugin_failure_message(None, self.lang())))
         };
 
         let result = match outcome {
@@ -536,10 +561,11 @@ impl PluginRunner {
     async fn exec_plugin_stdio(
         &self,
         name: &str,
-        session: Arc<crate::device::session::DeviceSession>,
+        destination: Destination,
         since: Option<&str>,
         cancel_rx: &mut watch::Receiver<u64>,
         shutdown_rx: &mut watch::Receiver<bool>,
+        trace: Option<&Trace>,
     ) -> PluginExecOutcome {
         let bun = &self.paths.bun_exe;
         let cli = self.paths.hub_cli();
@@ -557,7 +583,7 @@ impl PluginRunner {
         {
             return PluginExecOutcome::Cancelled;
         }
-        let device = session.device_id().await;
+        let device = destination.device().await;
         let mut cmd = Command::new(bun);
         cmd.arg(&cli)
             .arg(if extension { "plugin-run" } else { "run-plugin" })
@@ -580,15 +606,63 @@ impl PluginRunner {
             .stderr(Stdio::piped());
         configure_no_window(&mut cmd);
 
+        let timeout = Duration::from_secs(if since.is_some() {
+            PLUGIN_IMPORT_TIMEOUT_SECS
+        } else {
+            PLUGIN_TIMEOUT_SECS
+        });
+        self.run_plugin_process(
+            cmd,
+            name,
+            destination,
+            timeout,
+            cancel_rx,
+            shutdown_rx,
+            trace,
+        )
+        .await
+    }
+
+    async fn run_plugin_process(
+        &self,
+        mut cmd: Command,
+        name: &str,
+        destination: Destination,
+        timeout: Duration,
+        cancel_rx: &mut watch::Receiver<u64>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+        trace: Option<&Trace>,
+    ) -> PluginExecOutcome {
+        if *shutdown_rx.borrow()
+            || self.paused.load(Ordering::SeqCst)
+            || cancel_rx.has_changed().unwrap_or(false)
+        {
+            return PluginExecOutcome::Cancelled;
+        }
+        let device_for_proxy = destination.device().await;
+        let remote = matches!(destination, Destination::Remote(_));
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(_) => {
+            Err(error) => {
+                if let Some(trace) = trace {
+                    trace.error(Attrs {
+                        error_code: Some(if error.kind() == std::io::ErrorKind::PermissionDenied {
+                            ErrorCode::Permission
+                        } else {
+                            ErrorCode::Unknown
+                        }),
+                        ..Attrs::default()
+                    });
+                }
                 return PluginExecOutcome::Finished(
                     None,
                     Some(plugin_failure_message(Some("missing_file"), self.lang())),
                 );
             }
         };
+        if let Some(trace) = trace {
+            trace.processing();
+        }
         let pid = child.id();
         let mut child_stdin = child.stdin.take();
         let child_stdout = child.stdout.take();
@@ -600,8 +674,7 @@ impl PluginRunner {
         });
 
         let plugin_name = name.to_string();
-        let device_for_proxy = device.clone();
-        let proxy_session = Arc::clone(&session);
+        let proxy_trace = trace.cloned();
         let stdout_task = child_stdout.map(|out| {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(out).lines();
@@ -619,8 +692,9 @@ impl PluginRunner {
                         let reply = proxy_plugin_ingest(
                             &plugin_name,
                             &device_for_proxy,
-                            &proxy_session,
+                            &destination,
                             val.get("records"),
+                            proxy_trace.as_ref(),
                         )
                         .await;
                         let wire = match reply {
@@ -654,29 +728,27 @@ impl PluginRunner {
             })
         });
 
-        let timeout = Duration::from_secs(if since.is_some() {
-            PLUGIN_IMPORT_TIMEOUT_SECS
-        } else {
-            PLUGIN_TIMEOUT_SECS
-        });
         let status = tokio::select! {
             biased;
             _ = wait_for_shutdown(shutdown_rx) => {
                 terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stdout_task { h.abort(); let _ = h.await; }
                 if let Some(h) = stderr_task { let _ = h.await; }
                 return PluginExecOutcome::Cancelled;
             }
             _ = cancel_rx.changed() => {
                 terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stdout_task { h.abort(); let _ = h.await; }
                 if let Some(h) = stderr_task { let _ = h.await; }
                 return PluginExecOutcome::Cancelled;
             }
             _ = tokio::time::sleep(timeout) => {
                 terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
+                if let Some(h) = stdout_task { h.abort(); let _ = h.await; }
                 if let Some(h) = stderr_task { let _ = h.await; }
+                if let Some(trace) = trace {
+                    trace.error(Attrs { error_code: Some(ErrorCode::Timeout), ..Attrs::default() });
+                }
                 return PluginExecOutcome::Finished(
                     None,
                     Some(plugin_failure_message(Some("timeout"), self.lang())),
@@ -700,69 +772,15 @@ impl PluginRunner {
                 }
             }
         }
+        if !remote && ok_exit && summary.is_none() {
+            // Preserve the local runner's treatment of an exit-zero process without a summary.
+            return PluginExecOutcome::Finished(None, None);
+        }
         let err = plugin_failure_message(
             summary.as_ref().and_then(|s| s.failure.as_deref()),
             self.lang(),
         );
         PluginExecOutcome::Finished(summary, Some(err))
-    }
-
-    async fn exec_plugin(
-        &self,
-        name: &str,
-        port: u16,
-        since: Option<&str>,
-        cancel_rx: &mut watch::Receiver<u64>,
-        shutdown_rx: &mut watch::Receiver<bool>,
-    ) -> PluginExecOutcome {
-        let bun = &self.paths.bun_exe;
-        let cli = self.paths.hub_cli();
-        let entry = self.paths.plugin_entry(name);
-        let extension = extension_id(name);
-        if !bun.exists() || !cli.exists() || (!extension && !entry.exists()) {
-            return PluginExecOutcome::Finished(
-                None,
-                Some(plugin_failure_message(Some("missing_file"), self.lang())),
-            );
-        }
-
-        let hub_url = format!("http://127.0.0.1:{port}");
-
-        let mut cmd = Command::new(bun);
-        cmd.arg(&cli)
-            .arg(if extension { "plugin-run" } else { "run-plugin" })
-            .arg(name)
-            .arg("--hub")
-            .arg(&hub_url);
-        if let Some(device) = read_device_id(&self.paths.data_dir) {
-            cmd.arg("--device").arg(device);
-        }
-        if extension {
-            Self::set_extension_environment(&mut cmd, &self.paths);
-        } else {
-            cmd.arg("--").arg(bun).arg(&entry);
-        }
-        // 与 Mac 的 PluginImport.arguments 一致：--since 跟在插件命令后面，交给插件本身。
-        if let Some(since) = since {
-            cmd.arg("--since").arg(since);
-        }
-        cmd.env("RA_DATA_DIR", &self.paths.data_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_no_window(&mut cmd);
-
-        self.exec_plugin_command(
-            cmd,
-            Duration::from_secs(if since.is_some() {
-                PLUGIN_IMPORT_TIMEOUT_SECS
-            } else {
-                PLUGIN_TIMEOUT_SECS
-            }),
-            cancel_rx,
-            shutdown_rx,
-        )
-        .await
     }
 
     fn set_extension_environment(cmd: &mut Command, paths: &AppPaths) {
@@ -773,98 +791,7 @@ impl PluginRunner {
         cmd.current_dir(&paths.runtime_dir);
     }
 
-    pub(crate) async fn exec_plugin_command(
-        &self,
-        mut cmd: Command,
-        timeout: Duration,
-        cancel_rx: &mut watch::Receiver<u64>,
-        shutdown_rx: &mut watch::Receiver<bool>,
-    ) -> PluginExecOutcome {
-        if *shutdown_rx.borrow()
-            || self.paused.load(Ordering::SeqCst)
-            || cancel_rx.has_changed().unwrap_or(false)
-        {
-            return PluginExecOutcome::Cancelled;
-        }
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => {
-                return PluginExecOutcome::Finished(
-                    None,
-                    Some(plugin_failure_message(Some("missing_file"), self.lang())),
-                );
-            }
-        };
-        let pid = child.id();
-
-        let stdout_task = child.stdout.take().map(|mut out| {
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let _ = out.read_to_end(&mut buf).await;
-                String::from_utf8_lossy(&buf).into_owned()
-            })
-        });
-        let stderr_task = child.stderr.take().map(|mut err| {
-            tokio::spawn(async move {
-                let mut sink = Vec::new();
-                let _ = err.read_to_end(&mut sink).await;
-            })
-        });
-
-        let status = tokio::select! {
-            biased;
-            _ = wait_for_shutdown(shutdown_rx) => {
-                terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
-                if let Some(h) = stderr_task { let _ = h.await; }
-                return PluginExecOutcome::Cancelled;
-            }
-            changed = cancel_rx.changed() => {
-                let _ = changed;
-                terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
-                if let Some(h) = stderr_task { let _ = h.await; }
-                return PluginExecOutcome::Cancelled;
-            }
-            _ = tokio::time::sleep(timeout) => {
-                terminate_child_tree(&mut child, pid).await;
-                if let Some(h) = stdout_task { let _ = h.await; }
-                if let Some(h) = stderr_task { let _ = h.await; }
-                return PluginExecOutcome::Finished(
-                    None,
-                    Some(plugin_failure_message(Some("timeout"), self.lang())),
-                );
-            }
-            res = child.wait() => res,
-        };
-
-        let stdout = match stdout_task {
-            Some(h) => h.await.unwrap_or_default(),
-            None => String::new(),
-        };
-        if let Some(h) = stderr_task {
-            let _ = h.await;
-        }
-
-        let Ok(exit_status) = status else {
-            return PluginExecOutcome::Finished(
-                None,
-                Some(plugin_failure_message(None, self.lang())),
-            );
-        };
-
-        let summary = parse_plugin_summary(&stdout);
-        let error = match &summary {
-            Some(s) if s.failure.is_some() => {
-                Some(plugin_failure_message(s.failure.as_deref(), self.lang()))
-            }
-            Some(s) if s.exit_code != 0 => Some(plugin_failure_message(None, self.lang())),
-            None if !exit_status.success() => Some(plugin_failure_message(None, self.lang())),
-            _ => None,
-        };
-        PluginExecOutcome::Finished(summary, error)
-    }
 }
 
 fn plugin_source_allowed(plugin: &str, source: &str) -> bool {
@@ -879,11 +806,49 @@ fn plugin_source_allowed(plugin: &str, source: &str) -> bool {
     }
 }
 
+fn observe_plugin(trace: &Trace, result: &PluginExecOutcome, started: std::time::Instant) {
+    let mut attrs = Attrs {
+        duration_ms: Some(operation_trace::elapsed(started)),
+        ..Attrs::default()
+    };
+    let outcome = match result {
+        PluginExecOutcome::Cancelled => {
+            attrs.status = Some(Status::Interrupted);
+            Outcome::Cancelled
+        }
+        PluginExecOutcome::Finished(summary, error) => {
+            if let Some(summary) = summary {
+                attrs.accepted = Some(summary.accepted);
+                attrs.duplicates = Some(summary.duplicates);
+                attrs.rejected = Some(summary.rejected);
+            }
+            if error.is_some() {
+                attrs.error_code =
+                    summary
+                        .as_ref()
+                        .and_then(|summary| match summary.failure.as_deref() {
+                            Some("permission" | "sandbox") => Some(ErrorCode::Permission),
+                            Some("storage") => Some(ErrorCode::Storage),
+                            Some("protocol") => Some(ErrorCode::InvalidInput),
+                            _ => None,
+                        });
+                Outcome::Failed
+            } else if summary.is_some() {
+                Outcome::Succeeded
+            } else {
+                Outcome::Unknown
+            }
+        }
+    };
+    trace.finish(outcome, attrs);
+}
+
 async fn proxy_plugin_ingest(
     plugin: &str,
     device: &str,
-    session: &crate::device::session::DeviceSession,
+    destination: &Destination,
     records_val: Option<&serde_json::Value>,
+    trace: Option<&Trace>,
 ) -> Result<serde_json::Value, (u16, &'static str)> {
     let Some(records_arr) = records_val.and_then(|v| v.as_array()) else {
         return Err((400, "invalid_records"));
@@ -891,13 +856,17 @@ async fn proxy_plugin_ingest(
     let mut sanitized = Vec::with_capacity(records_arr.len());
     for item in records_arr {
         let Some(mut obj) = item.as_object().cloned() else {
+            if matches!(destination, Destination::Local { .. }) {
+                sanitized.push(item.clone());
+                continue;
+            }
             return Err((400, "invalid_records"));
         };
         let source = obj
             .get("source")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if !plugin_source_allowed(plugin, source) {
+        if matches!(destination, Destination::Remote(_)) && !plugin_source_allowed(plugin, source) {
             return Err((403, "source_not_allowed"));
         }
         obj.insert(
@@ -907,7 +876,11 @@ async fn proxy_plugin_ingest(
         sanitized.push(serde_json::Value::Object(obj));
     }
     // Split sub-batches to respect relay 640 KiB cap if currently on relay.
-    let max_bytes = session.max_batch_bytes().await.saturating_sub(32 * 1024);
+    let max_bytes = match destination {
+        Destination::Remote(session) => session.max_batch_bytes().await,
+        Destination::Local { .. } => crate::uploader::BATCH_BYTE_LIMIT,
+    }
+    .saturating_sub(32 * 1024);
     let mut accepted = 0usize;
     let mut duplicates = 0usize;
     let mut rejected: Vec<serde_json::Value> = Vec::new();
@@ -926,20 +899,46 @@ async fn proxy_plugin_ingest(
             idx += 1;
         }
         let chunk_len = chunk.len();
-        let reply = session
-            .send(
-                "ingest",
-                serde_json::json!({ "records": chunk }),
-                Duration::from_secs(30),
-            )
+        let mut body = serde_json::json!({ "records": chunk });
+        Context::attach(
+            trace.and_then(|trace| trace.sending(Some(chunk_len))),
+            &mut body,
+        );
+        let (status, reply) = destination
+            .send("ingest", "/v1/ingest", body, Duration::from_secs(30))
             .await
-            .map_err(|_| (503, "network"))?;
-        if reply.status != 200 {
-            return Err((reply.status, "storage"));
+            .map_err(|error| {
+                if let Some(trace) = trace {
+                    trace.error(error.attrs());
+                }
+                (error.status.unwrap_or(503), "network")
+            })?;
+        if status != 200 {
+            if let Some(trace) = trace {
+                trace.error(RequestError::http(status).attrs());
+            }
+            return Err((status, "storage"));
         }
-        let raw_bytes = serde_json::to_vec(&reply.body).map_err(|_| (502, "protocol"))?;
+        let raw_bytes = serde_json::to_vec(&reply).map_err(|_| (502, "protocol"))?;
         let receipt = crate::uploader::DeliveryReceipt::parse(&raw_bytes, chunk_len)
-            .ok_or((502, "protocol"))?;
+            .ok_or_else(|| {
+                if let Some(trace) = trace {
+                    trace.error(Attrs {
+                        error_code: Some(ErrorCode::Unknown),
+                        ..Attrs::default()
+                    });
+                }
+                (502, "protocol")
+            })?;
+        if let Some(trace) = trace {
+            trace.state(Attrs {
+                status: Some(Status::Acknowledged),
+                accepted: Some(receipt.accepted as u64),
+                duplicates: Some(receipt.duplicates as u64),
+                rejected: Some(receipt.rejected.len() as u64),
+                ..Attrs::default()
+            });
+        }
         accepted += receipt.accepted;
         duplicates += receipt.duplicates;
         for rej in receipt.rejected {
@@ -993,6 +992,12 @@ mod tests {
         watch::Sender<Option<u16>>,
         watch::Sender<bool>,
     ) {
+        std::fs::write(
+            dir.join("windows-device.json"),
+            r#"{"device":"win-fixture2"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("token"), "synthetic-fixture-token").unwrap();
         let paths = AppPaths {
             data_dir: dir.to_path_buf(),
             runtime_dir: dir.join("runtime"),
@@ -1246,7 +1251,10 @@ mod tests {
         write_installed(Some(true));
         runner.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&notify)).await.unwrap();
         let args = std::fs::read_to_string(&args_file).unwrap();
-        assert!(args.contains("plugin-run ext-paper-kite --hub http://127.0.0.1:49363"), "{args}");
+        assert!(
+            args.contains("plugin-run ext-paper-kite --transport stdio --device win-fixture2"),
+            "{args}"
+        );
         assert!(args.contains("--since 2026-01-01T00:00:00Z"), "{args}");
         std::fs::remove_file(args_file).unwrap();
         write_installed(Some(false));
@@ -1335,6 +1343,59 @@ mod tests {
         assert!(!disabled.status("browser").await.running);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_plugin_child_forwards_ingest_and_journals_its_result() {
+        use crate::operation_trace::test_support::{assert_local, events, serve};
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let (port, server) = serve(1, |headers, body| {
+            assert_local(headers, "POST /v1/ingest ");
+            assert_eq!(body["device"], "win-fixture2");
+            assert_eq!(body["records"][0]["device"], "win-fixture2");
+            assert_eq!(body["operation_context"]["operation"], "plugin.run");
+            assert_eq!(body["operation_context"]["seq"], 4);
+            (200, json!({"accepted":1,"duplicates":0,"rejected":[]}))
+        })
+        .await;
+        let (runner, _, _ptx, _stx) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(port));
+        let entry = runner.paths.plugin_entry("browser");
+        let cli = runner.paths.hub_cli();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(entry, "").unwrap();
+        std::fs::write(cli, "").unwrap();
+        std::fs::write(&runner.paths.bun_exe, r#"#!/bin/sh
+printf '%s\n' '{"type":"ingest","id":1,"records":[{"source":"windows.browser","title":"synthetic title"}]}'
+IFS= read -r reply || exit 1
+case "$reply" in
+  *'"ok":true'*) printf '%s\n' '{"accepted":1,"exitCode":0,"warnings":["synthetic warning"]}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(
+            &runner.paths.bun_exe,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        assert_eq!(
+            runner.run_checked("browser", None, false, &notify).await,
+            RunResult::Done
+        );
+        server.await.unwrap();
+        let events = events(&runner.journal, dir.path());
+        assert_eq!(events[2]["attrs"]["status"], "processing");
+        assert_eq!(events[4]["attrs"]["status"], "acknowledged");
+        assert_eq!(events[5]["outcome"], "succeeded");
+        assert_eq!(events[5]["attrs"]["accepted"], 1);
+        assert!(!events.to_string().contains("synthetic"));
+        assert!(!events.to_string().contains("browser"));
+    }
+
     #[tokio::test]
     async fn pause_or_disable_terminates_running_plugin_without_committing_cursor() {
         let dir = tempdir().unwrap();
@@ -1353,11 +1414,14 @@ mod tests {
 
         let start = Instant::now();
         let outcome = runner
-            .exec_plugin_command(
+            .run_plugin_process(
                 cmd,
+                "agent-sessions",
+                Destination::local(dir.path(), 47921).unwrap(),
                 Duration::from_secs(30),
                 &mut cancel_rx,
                 &mut shutdown_rx,
+                None,
             )
             .await;
         killer.await.unwrap();
@@ -1391,11 +1455,14 @@ mod tests {
 
         let start = Instant::now();
         let outcome = runner
-            .exec_plugin_command(
+            .run_plugin_process(
                 cmd,
+                "browser",
+                Destination::local(dir.path(), 47921).unwrap(),
                 Duration::from_secs(30),
                 &mut cancel_rx,
                 &mut shutdown_rx,
+                None,
             )
             .await;
         stopper.await.unwrap();

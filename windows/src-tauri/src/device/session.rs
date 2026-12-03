@@ -510,10 +510,12 @@ impl DeviceSession {
     ) -> Result<DeviceReply, DeviceError> {
         let client = build_http_client(Duration::from_secs(15)).map_err(|_| DeviceError::Offline)?;
         let (tx, rx) = oneshot::channel();
-        self.pending_relay
-            .lock()
-            .await
-            .insert(nonce.to_string(), tx);
+        {
+            let mut pending = self.pending_relay.lock().await;
+            // A worker or collector task can be cancelled while the mailbox is awaiting its reply.
+            pending.retain(|_, waiter| !waiter.is_closed());
+            pending.insert(nonce.to_string(), tx);
+        }
 
         let put_url = format!(
             "{}/v1/spaces/{}/boxes/{}/messages/{}",

@@ -11,6 +11,7 @@ pub mod config;
 pub mod device;
 pub mod hub_supervisor;
 pub mod locale;
+mod operation_trace;
 pub mod outbox;
 pub mod plugins;
 pub mod policy;
@@ -583,7 +584,8 @@ pub fn run() {
                     ready_port_rx,
                     shutdown_rx.clone(),
                 )
-                .with_remote(Arc::clone(&remote)),
+                .with_remote(Arc::clone(&remote))
+                .with_journal(Arc::clone(&uploader.journal)),
             );
 
             let notify_handle = app.handle().clone();
@@ -614,12 +616,19 @@ pub fn run() {
                 shutdown_rx.clone(),
             );
             let transcribe_handle = audio.spawn_transcriber(
+                Arc::clone(&uploader.journal),
                 uploader.ready_port_rx(),
                 Some(Arc::clone(&remote)),
                 shutdown_rx.clone(),
             );
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
+            let operations_handle = tauri::async_runtime::spawn(operation_trace::publish_loop(
+                Arc::clone(&uploader.journal),
+                uploader.ready_port_rx(),
+                Arc::clone(&remote),
+                shutdown_rx.clone(),
+            ));
             let hub_handle =
                 Arc::clone(&hub).spawn(shutdown_rx.clone(), Arc::clone(&on_change));
             let plugin_handle = Arc::clone(&plugins).spawn_scheduler(Arc::clone(&on_change));
@@ -686,7 +695,15 @@ pub fn run() {
                 quitting,
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
-                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle, remote_handle]),
+                bg_handles: Mutex::new(vec![
+                    uploader_handle,
+                    hub_handle,
+                    plugin_handle,
+                    audio_handle,
+                    transcribe_handle,
+                    remote_handle,
+                    operations_handle,
+                ]),
             });
 
             setup_tray(app, &state)?;
