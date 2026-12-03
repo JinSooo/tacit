@@ -78,7 +78,7 @@ struct RecordingRecoveryLine: View {
       }
       Button(text("取消", "Cancel"), role: .cancel) {}
     } message: { _ in
-      Text(text("每场录音保存为一条原文。请一次选好片段，这台 Mac 会把它们转成文字并保存到当前后台。", "Choose all the clips you want from this recording. This Mac transcribes them and saves them together as one record on the current background service."))
+      Text(text("每场录音只保存一条原文，请一次选好片段。首次补转需下载约 574 MB 的 Whisper 模型。音频留在这台 Mac，文字保存到当前后台。", "Choose all the clips you want to save as one record. The first transcription downloads a Whisper model of about 574 MB. Audio stays on this Mac and the text is saved to the current background service."))
     }
   }
 
@@ -151,6 +151,7 @@ struct RecordingRecoveryLine: View {
 
   private func message(_ error: Error) -> String {
     switch error {
+    case let download as RecoveryModelDownloadError: return download.localizedDescription
     case RecordingRecoveryError.expired: return text("录音已过期或片段已变化。", "This recording expired or its clips changed.")
     case RecordingRecoveryError.noSpeech: return text("所选片段没有可保存的文字。", "No transcript could be saved from the selection.")
     case RecordingRecoveryError.pending: return text("文字已排队，后台尚未确认。", "The transcript is waiting for confirmation from the background service.")

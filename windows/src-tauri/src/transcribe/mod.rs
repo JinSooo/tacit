@@ -15,13 +15,14 @@
 pub mod launcher;
 pub mod logic;
 pub mod sherpa;
+pub(crate) mod whisper;
 pub mod worker;
 
 use crate::audio::store::AudioStore;
 use crate::config::read_token;
 use std::path::PathBuf;
 use std::sync::Arc;
-use worker::{HttpHub, StdioHub, Worker, WorkerError};
+use worker::{HttpHub, Hub, StdioHub, Worker, WorkerError};
 
 pub const SUBCOMMAND: &str = "audio-worker";
 
@@ -100,34 +101,32 @@ fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
         .enable_all()
         .build()
         .map_err(|_| WorkerError::Http(0))?;
-    let retry = arguments.retry.as_deref();
-    match arguments.transport {
+    match &arguments.transport {
         Transport::Http(url) => {
             let token = read_token(&arguments.data_dir).ok_or(WorkerError::Arguments)?;
-            let hub = HttpHub::new(&url, token)?;
-            let mut worker = Worker {
-                store,
-                hub,
-                inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
-                device: arguments.device,
-                report: Box::new(|line| eprintln!("{line}")),
-                peak_memory: worker::peak_memory_bytes,
-                uploaded: false,
-            };
-            runtime.block_on(async { if let Some(locator) = retry { worker.recover(locator).await.map(|()| 0) } else { worker.run().await } })
+            let hub = HttpHub::new(url, token)?;
+            runtime.block_on(run_with_hub(arguments, store, hub))
         }
-        Transport::Stdio => {
-            let mut worker = Worker {
-                store,
-                hub: StdioHub::new(),
-                inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
-                device: arguments.device,
-                report: Box::new(|line| eprintln!("{line}")),
-                peak_memory: worker::peak_memory_bytes,
-                uploaded: false,
-            };
-            runtime.block_on(async { if let Some(locator) = retry { worker.recover(locator).await.map(|()| 0) } else { worker.run().await } })
-        }
+        Transport::Stdio => runtime.block_on(run_with_hub(arguments, store, StdioHub::new())),
+    }
+}
+
+async fn run_with_hub(arguments: Arguments, store: AudioStore, hub: impl Hub) -> Result<u32, WorkerError> {
+    let mut worker = Worker {
+        store,
+        hub,
+        inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
+        device: arguments.device,
+        report: Box::new(|line| eprintln!("{line}")),
+        peak_memory: worker::peak_memory_bytes,
+        uploaded: false,
+    };
+    if let Some(locator) = arguments.retry {
+        let mut whisper = whisper::Whisper::new(&arguments.data_dir);
+        worker.recover(&locator, &mut |samples| whisper.transcribe(samples)).await?;
+        Ok(0)
+    } else {
+        worker.run().await
     }
 }
 

@@ -46,6 +46,14 @@ export const AUDIO_MODELS: Model[] = [
     archive: { url: `${GITHUB}/asr-models/${SENSE}.tar.bz2`, member: `${SENSE}/tokens.txt` } },
 ];
 
+// Desktop manual recovery has its own download lifecycle. Recording startup never requests it.
+const WHISPER = "ggml-large-v3-turbo-q5_0.bin";
+export const RECOVERY_MODELS: Model[] = [
+  { file: WHISPER, sha256: ["394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"],
+    urls: [`${MODELSCOPE}/iceCream2025/whisper.cpp/resolve/7a197569abec2d6035db01d32c09c408c5af9418/${WHISPER}`,
+      `https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/${WHISPER}`] },
+];
+
 /** Windows 端混合屏幕识字用的 PP-OCRv6_small ONNX 识别模型与字典文件，落到 <data dir>/models/ocr/。 */
 export const OCR_MODELS: Model[] = [
   { file: "ppocrv6_small_rec.onnx", sha256: ["5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"],
@@ -268,21 +276,29 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
   return ensureModels(dir, options, AUDIO_MODELS, "语音模型校验失败");
 }
 
-const STALE_OCR_STAGING_MS = 60 * 60 * 1000;
-
-/** Windows 识字模型：复用同一套测速、校验和原子替换逻辑。 */
-export async function ensureOcrModels(dir: string, options: Options = {}): Promise<void> {
+function clearOldDownloads(dir: string) {
   mkdirSync(dir, { recursive: true });
-  const cutoff = Date.now() - STALE_OCR_STAGING_MS;
-  // Range resumes within one invocation's freshly created staging dir. A later invocation
-  // never reuses it. Keep this cleanup scoped to OCR so it does not touch audio downloads.
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  // Each optional model uses its own directory. A later invocation never resumes old staging.
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith(".download-")) continue;
     const path = join(dir, entry.name);
-    const info = statSync(path, { throwIfNoEntry: false });
-    if (!info || info.mtimeMs >= cutoff) continue;
-    // 清不掉（比如被杀毒软件占着）不影响校验和下载，下次再清。
-    try { removeFile(path, { recursive: true, force: true }); } catch { /* 留到下次 */ }
+    try {
+      if (statSync(path).mtimeMs >= cutoff) continue;
+      // Writing a large file can keep it active for longer than an hour.
+      if (readdirSync(path).some(name => statSync(join(path, name)).mtimeMs >= cutoff)) continue;
+      removeFile(path, { recursive: true, force: true });
+    } catch { /* Another process may have finished or still hold the file. */ }
   }
+}
+
+export async function ensureRecoveryModels(dir: string, options: Options = {}): Promise<void> {
+  clearOldDownloads(dir);
+  return ensureModels(dir, options, RECOVERY_MODELS, "补转模型校验失败");
+}
+
+/** Windows 识字模型：复用同一套测速、校验和原子替换逻辑。 */
+export async function ensureOcrModels(dir: string, options: Options = {}): Promise<void> {
+  clearOldDownloads(dir);
   return ensureModels(dir, options, OCR_MODELS, "识字模型校验失败");
 }

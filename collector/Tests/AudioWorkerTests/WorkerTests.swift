@@ -8,14 +8,23 @@ import AudioStore
 
 final class FakeModels: Inference {
   var transcriptions = 0
+  var embeddings = 0
   var text: ([Float]) -> String = { _ in "合成测试文字" }
   var vector: ([Float]) -> [Float] = { _ in [1] + Array(repeating: 0, count: 511) }
   var afterTranscribe: () throws -> Void = {}
-  func embedding(_ samples: [Float]) throws -> [Float] { vector(samples) }
+  func embedding(_ samples: [Float]) throws -> [Float] { embeddings += 1; return vector(samples) }
   func transcribe(_ samples: [Float]) throws -> Recognition {
     transcriptions += 1
     try afterTranscribe()
     return Recognition(text: text(samples), confidence: 0.9)
+  }
+}
+final class FakeRecoveryTranscriber: Transcription {
+  var inputs: [Float] = []
+  var recognize: () throws -> Recognition = { Recognition(text: "补转专用合成文字", confidence: nil, language: "zh") }
+  func transcribe(_ samples: [Float]) throws -> Recognition {
+    inputs.append(try #require(samples.first))
+    return try recognize()
   }
 }
 final class FakeHub: HubTransport {
@@ -326,14 +335,15 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
 func vendorWorkerSmoke() async throws {
   let env = ProcessInfo.processInfo.environment
   let source = URL(fileURLWithPath: env["RA_WORKER_SMOKE_VENDOR"]!)
-  func read(_ name: String) throws -> [Float] {
-    let file = try AVAudioFile(forReading: source.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/test_wavs/\(name).wav"))
+  func read(_ path: URL) throws -> [Float] {
+    let file = try AVAudioFile(forReading: path)
     #expect(file.processingFormat.sampleRate == 16000)
     let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buffer)
     return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
   }
-  let (root, store, meta) = try fixture([read("zh"), read("en")], meetings: ["us.zoom.xos"])
+  let examples = source.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/test_wavs")
+  let (root, store, meta) = try fixture(["zh", "en"].map { try read(examples.appendingPathComponent("\($0).wav")) }, meetings: ["us.zoom.xos"])
   defer { try? FileManager.default.removeItem(at: root) }
   let models = URL(fileURLWithPath: env["RA_WORKER_SMOKE_MODELS"]!)
   let transport: any HubTransport
@@ -343,6 +353,24 @@ func vendorWorkerSmoke() async throws {
   #expect(try await worker.run() == 0)
   #expect(try store.conversations().first?.status == .done)
   #expect(try store.conversations().first?.id == meta.id)
+
+  // Opt-in large weights exercise the same one-shot request as the confirmation dialog.
+  if env["RA_WORKER_SMOKE_WHISPER"] != nil {
+    let clips = try ["notebook", "lantern", "bicycle"].map { try read(models.appendingPathComponent("\($0).wav")) }
+    let (otherRoot, recoveryStore, closed) = try fixture(clips, meetings: ["test.meeting"])
+    defer { try? FileManager.default.removeItem(at: otherRoot) }
+    var skipped = closed
+    try skipped.transition(to: .skipped, at: Date())
+    try recoveryStore.updateMetadata(skipped)
+    let rows = try recoveryStore.recoverableRecordings(from: .distantPast, to: .distantFuture,
+                                                       retentionDays: 7, purgeBefore: nil, deleting: [])
+    let row = try #require(rows.first)
+    let request = row.request(for: Array(row.clips.prefix(2)))
+    try recoveryStore.saveRecoveryRequest(request)
+    let recoveryWorker = Worker(store: recoveryStore, hub: transport, device: "mac-test") { try Models(directory: models) }
+    try await recoveryWorker.recover(request.locator) { try Whisper(modelDirectory: models) }
+    #expect(try recoveryStore.conversations().first?.manually_recovered == true)
+  }
 }
 
 // 沙箱没有 AAC 编码服务或监听权限时，单独测真实模型；不冒充完整加密/AAC/HTTP 链路。
@@ -678,12 +706,12 @@ func workerDiscardsTranscriptionWhenAudioWasDeleted(remove: Bool) async throws {
 
 @Test(arguments: [false, true])
 func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async throws {
-  let input = Array(repeating: Float(0.25), count: 64_000)
-  let (root, store, closed) = try fixture([input, input, input], encode: { _ in Data([1]) })
+  let input = (1...7).map { Array(repeating: Float($0) / 10, count: 64_000) }
+  let (root, store, closed) = try fixture(input, encode: { Data([UInt8(input.firstIndex(of: $0)!)]) })
   defer { try? FileManager.default.removeItem(at: root) }
-  let hub = FakeHub(), models = FakeModels()
+  let hub = FakeHub(), models = FakeModels(), recovery = FakeRecoveryTranscriber()
   hub.hit = false
-  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in input }) { models }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { input[Int($0[0])] }) { models }
   if exhausted {
     var failed = closed
     for _ in 0..<3 { try failed.transition(to: .failed, at: Date(), error: "synthetic failure") }
@@ -700,30 +728,37 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
                                              retentionDays: 7, purgeBefore: nil, deleting: [])
   let listed = try #require(list.first)
   #expect(listed.reason == (exhausted ? .failed : .skipped))
-  #expect(listed.clips.map(\.segment.track) == [.mic, .mic])
-  let request = listed.request(for: [listed.clips[1]])
+  #expect(listed.clips.map(\.segment.track) == [.mic, .mic, .mic, .mic])
+  let request = listed.request(for: [listed.clips[1], listed.clips[3]])
   let preview = try store.resolveRecovery(request)
   let exact = try #require(preview.selected[listed.clips[1].id])
-  #expect(try store.readRecoveryClip(exact, in: preview.original) == Data([1]))
+  #expect(try store.readRecoveryClip(exact, in: preview.original) == Data([2]))
   let removed = try store.directory(for: closed).appendingPathComponent(listed.clips[0].id)
   try FileManager.default.removeItem(at: removed)
   #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(listed.request(for: [listed.clips[0]])) }
 
   try store.saveRecoveryRequest(request)
-  try await worker.recover(request.locator)
+  let previousEmbeddings = models.embeddings
+  var recoveryLoads = 0
+  try await worker.recover(request.locator) {
+    recoveryLoads += 1
+    return recovery
+  }
   #expect(hub.records.count == 1)
   #expect(hub.records.first?["id"] as? String == closed.id)
   #expect(hub.records.first?["source_ref"] as? String == closed.id)
-  #expect((hub.records.first?["body"] as? String)?.contains("合成测试文字") == true)
-  #expect(models.transcriptions == 1)
+  #expect((hub.records.first?["body"] as? String)?.contains("补转专用合成文字") == true)
+  #expect((hub.records.first?["capture"] as? [String: Any])?["confidence"] == nil)
+  #expect(recoveryLoads == 1 && recovery.inputs == [0.3, 0.7])
+  #expect(models.transcriptions == 0 && models.embeddings > previousEmbeddings)
   #expect(hub.uploads.isEmpty && hub.samples.isEmpty && hub.lineUploads.isEmpty)
   let stored = try store.readMetadata(at: store.directory(for: closed))
   #expect(stored.status == .done && stored.manually_recovered == true)
   #expect(stored.segments == closed.segments)
   #expect(try store.previewSavedAudio(pendingSamples: [], legacyRecords: [closed.id: closed.id]).bytes == 0)
-  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) }
+  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) { recovery } }
   #expect(try await worker.run() == 0)
-  #expect(models.transcriptions == 1)
+  #expect(models.transcriptions == 0)
   #expect(hub.records.count == 1)
 }
 
@@ -734,19 +769,44 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   var skipped = closed
   try skipped.transition(to: .skipped, at: Date())
   try store.updateMetadata(skipped)
-  let hub = FakeHub(), models = FakeModels()
+  let hub = FakeHub(), models = FakeModels(), recovery = FakeRecoveryTranscriber()
   let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in input }) { models }
   let listed = try #require(try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
       retentionDays: 7, purgeBefore: nil, deleting: []).first)
   let request = listed.request(for: listed.clips)
   hub.duplicate = true
-  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) }
+  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) { recovery } }
   hub.ingestOverride = ["accepted": 0, "duplicates": 1, "verified_duplicates": 0, "rejected": []]
-  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) }
+  await #expect(throws: RecordingRecoveryError.unconfirmedSelection) { try await worker.recover(request) { recovery } }
   #expect(try store.readMetadata(at: store.directory(for: closed)).status == .skipped)
   hub.ingestOverride?["verified_duplicates"] = 1
-  try await worker.recover(request)
+  try await worker.recover(request) { recovery }
   #expect(try store.readMetadata(at: store.directory(for: closed)).status == .done)
+}
+
+@Test func explicitRecoveryDoesNotConsumeTheRecordingWhenTheModelFails() async throws {
+  let input = Array(repeating: Float(0.25), count: 64_000)
+  let (root, store, original) = try fixture([input], encode: { _ in Data([1]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var skipped = original
+  try skipped.transition(to: .skipped, at: Date())
+  try store.updateMetadata(skipped)
+  let hub = FakeHub(), models = FakeModels(), recovery = FakeRecoveryTranscriber()
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in input }) { models }
+  let listed = try #require(try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
+      retentionDays: 7, purgeBefore: nil, deleting: []).first)
+  let failed = listed.request(for: listed.clips)
+  try store.saveRecoveryRequest(failed)
+  await #expect(throws: WorkerError.models) { try await worker.recover(failed.locator) { throw WorkerError.models } }
+  #expect(hub.records.isEmpty && models.transcriptions == 0)
+  #expect(try store.readMetadata(at: store.directory(for: original)).status == .skipped)
+  #expect(throws: RecordingRecoveryError.expired) { try store.takeRecoveryRequest(failed.locator) }
+
+  let retry = listed.request(for: listed.clips)
+  try store.saveRecoveryRequest(retry)
+  try await worker.recover(retry.locator) { recovery }
+  #expect(hub.records.count == 1 && recovery.inputs == [0.25])
+  #expect(try store.readMetadata(at: store.directory(for: original)).status == .done)
 }
 
 @Test func explicitRecoveryRejectsChangedAndExpiredClipsBeforeIngest() async throws {
@@ -756,24 +816,32 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   var skipped = closed
   try skipped.transition(to: .skipped, at: Date())
   try store.updateMetadata(skipped)
-  let hub = FakeHub(), models = FakeModels()
+  let hub = FakeHub(), models = FakeModels(), recovery = FakeRecoveryTranscriber()
   let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in input }) { models }
   let list = try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
                                              retentionDays: 7, purgeBefore: nil, deleting: [])
   let available = try #require(list.first)
   let request = available.request(for: available.clips)
   hub.purgeBefore = LocalTime.iso(Date().addingTimeInterval(600))
-  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) }
-  #expect(models.transcriptions == 0)
+  await #expect(throws: RecordingRecoveryError.expired) {
+    try await worker.recover(request) {
+      Issue.record("An expired selection must not load the recovery model")
+      return recovery
+    }
+  }
+  #expect(recovery.inputs.isEmpty)
   hub.purgeBefore = nil
-  models.afterTranscribe = { hub.deleted = [closed.id] }
-  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) }
-  #expect(models.transcriptions == 1)
+  recovery.recognize = {
+    hub.deleted = [closed.id]
+    return Recognition(text: "这是要删除的虚构记录", confidence: nil)
+  }
+  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) { recovery } }
+  #expect(recovery.inputs.count == 1)
   #expect(hub.records.isEmpty)
   hub.deleted = []
   try store.writeSegment(Data([2]), file: available.clips[0].id, meta: closed)
-  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) }
-  #expect(models.transcriptions == 1)
+  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(request) { recovery } }
+  #expect(recovery.inputs.count == 1)
 
   let updated = try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
                                                 retentionDays: 7, purgeBefore: nil, deleting: [])
@@ -783,8 +851,8 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   skipped.t_end = LocalTime.iso(end.addingTimeInterval(4))
   try store.writeSegment(Data([3]), file: "mic-0002.enc", meta: skipped)
   try store.updateMetadata(skipped)
-  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(snapshot.request(for: snapshot.clips)) }
-  #expect(models.transcriptions == 1)
+  await #expect(throws: RecordingRecoveryError.expired) { try await worker.recover(snapshot.request(for: snapshot.clips)) { recovery } }
+  #expect(recovery.inputs.count == 1 && models.transcriptions == 0)
   #expect(hub.records.isEmpty)
 }
 
