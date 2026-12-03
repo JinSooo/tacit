@@ -3,6 +3,26 @@ import Testing
 import CollectorCore
 @testable import Collector
 
+@MainActor @Test func recentDeletionAuthorizationCannotMoveAcrossHubGenerations() async throws {
+  let next = try JSONDecoder().decode(HubBinding.Route.self, from: Data(#"{"generation":1,"remote":null}"#.utf8))
+  var route = HubBinding.Route.local
+  var changeDuringRead = false
+  let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil }, deviceAction: { op, _, _, requested in
+    #expect(op == "settings.security-events.list" && requested == route)
+    if changeDuringRead { route = next }
+    let body: [String: DeviceJSON] = ["events": .array([])]
+    return try .init(status: 200, body: body, bodyData: JSONEncoder().encode(body))
+  }, hubRoute: { route })
+  let access = TimelineSecurityEventState()
+  #expect(access.adminBinding == nil)
+  changeDuringRead = true
+  await access.refresh(using: api)
+  #expect(access.adminBinding == nil)
+  changeDuringRead = false
+  await access.refresh(using: api)
+  #expect(access.adminBinding == next)
+}
+
 @Test func recentDeletionConfirmationIsBoundToThePreviewedHub() async throws {
   var route = HubBinding.Route.local
   var operations: [String] = []

@@ -76,6 +76,13 @@ private struct ReviewDayContent: View {
 
   private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
 
+  private var recentDeletionBinding: HubBinding.Route? {
+    guard selectedDay == today, localSetup == nil, store.remoteBackend?.frozen != true,
+          store.remoteBackend?.recovering != true, let binding = store.api.currentBinding,
+          securityEvents.adminBinding == binding else { return nil }
+    return binding
+  }
+
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { store.timelineDensity }
   private var current: Bool { reading.loadedRevision == store.revision }
@@ -116,6 +123,9 @@ private struct ReviewDayContent: View {
     .animation(Motion.standard, value: store.pending.isEmpty)
     .animation(Motion.standard, value: localSetup)
     .onChange(of: selectedDay) { old, new in dateEdge = new < old ? .leading : .trailing }
+    .onChange(of: recentDeletionBinding) { _, binding in
+      if deletionRequest?.binding != binding { deletionRequest = nil }
+    }
     .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
     .onDisappear { staleTimer?.cancel() }
     .task(id: LoadKey(day: selectedDay, refresh: refresh, revision: store.revision, density: density, backendReady: localSetup == nil)) {
@@ -322,8 +332,7 @@ private struct ReviewDayContent: View {
 
   private var dateControls: some View {
     HStack(spacing: 16) {
-      if selectedDay == today, localSetup == nil, store.remoteBackend?.frozen != true,
-         store.remoteBackend?.recovering != true, let binding = store.api.currentBinding {
+      if let binding = recentDeletionBinding {
         Button(RecentDeletionSheet.title + "…") { deletionRequest = .init(binding: binding) }
           .buttonStyle(ReviewDateButtonStyle()).font(.system(size: TextSize.body))
       }

@@ -5,6 +5,7 @@ import enum CollectorCore.ViewerTime
 import enum CollectorCore.ViewerFormat
 import enum CollectorCore.UserFacingError
 import struct CollectorCore.HubError
+import struct CollectorCore.HubBinding
 
 struct TimelineSecurityEvent: Decodable, Identifiable {
   enum Action: String, Decodable {
@@ -32,21 +33,31 @@ struct TimelineSecurityEvent: Decodable, Identifiable {
   private(set) var events: [TimelineSecurityEvent] = []
   private(set) var acknowledging = false
   private(set) var error: String?
+  // A successful read of this admin-only feed confirms the current device can manage this Hub.
+  private(set) var adminBinding: HubBinding.Route?
   private var revision = 0
 
   func refresh(using api: HubAPI) async {
-    guard !acknowledging else { return }
-    let requestRevision = revision
-    do {
-      let pending = try await api.pendingSecurityEvents()
-      guard !Task.isCancelled, requestRevision == revision else { return }
-      events = pending
-    } catch let problem as HubError where problem.status == 403 || problem.status == 404 {
-      guard !Task.isCancelled, requestRevision == revision else { return }
+    let current = api.currentBinding
+    if let previous = adminBinding, previous != current {
+      adminBinding = nil
       events = []
       error = nil
+    }
+    guard !acknowledging, let binding = current else { return }
+    let requestRevision = revision
+    do {
+      let pending = try await api.pendingSecurityEvents(on: binding)
+      guard !Task.isCancelled, requestRevision == revision else { return }
+      events = pending
+      adminBinding = binding
     } catch {
-      // Keep the current prompt if the connection is briefly unavailable.
+      guard !Task.isCancelled, requestRevision == revision, api.currentBinding == binding else { return }
+      adminBinding = nil
+      if let problem = error as? HubError, problem.status == 403 || problem.status == 404 {
+        events = []
+        self.error = nil
+      }
     }
   }
 
