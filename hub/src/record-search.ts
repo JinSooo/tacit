@@ -53,11 +53,55 @@ function listCursor(cursor: string | null, prioritized: boolean): { tier: number
 }
 
 const isSingleHan = (term: string) => /^[\u3400-\u9fff\uf900-\ufaff]$/.test(term);
-const ftsPhrase = (word: string) => `"${bigram(word).trim().replace(/\s+/g, " ").replaceAll('"', '""')}"`;
+const ftsQuote = (text: string) => `"${text.replaceAll('"', '""')}"`;
+const ftsPhrase = (word: string) => ftsQuote(bigram(word).trim().replace(/\s+/g, " "));
 const ftsMatch = (row: string) => `EXISTS (SELECT 1 FROM records_fts WHERE records_fts MATCH ? AND rowid=${row}.rowid)`;
 const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
 const sparseProbeLimit = 8192;
+const hanScanLimit = 32_768;
+const hanBigramRanges = [[0x3400, 0xa000], [0xf900, 0xfb00]] as const;
+
+function ftsPostings(hub: HubDB) {
+  return hub.db.prepare<[string, number], number>(
+    "SELECT rowid FROM records_fts WHERE records_fts MATCH ? ORDER BY rowid LIMIT ?",
+  ).pluck();
+}
+
+/** undefined means the index could not supply a small, complete candidate set. */
+function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
+  const schema = hub.db.prepare<[], string>(
+    "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='records_fts'",
+  ).pluck().get();
+  if (!schema || !/^CREATE VIRTUAL TABLE records_fts USING fts5\(title,\s*body,\s*tokenize='unicode61'\)$/i.test(schema)) return;
+
+  try {
+    const postings = ftsPostings(hub);
+    const candidates = new Set(postings.all(ftsQuote(han), ftsProbeSize + 1));
+    if (candidates.size > ftsProbeSize) return;
+
+    // bigram() pads the run with spaces. An indexed Han is either alone or
+    // part of an adjacent pair. unicode61 doesn't fold these ranges; an
+    // unassigned or symbol neighbor can only split the pair.
+    // Use bounded exact OR queries. Vocabulary range seeks can read through
+    // a frequent term's entire posting list just to find the next term.
+    for (const [start, end] of hanBigramRanges) {
+      for (let base = start; base < end; base += 128) {
+        const terms: string[] = [];
+        for (let code = base; code < Math.min(base + 128, end); code++) {
+          const neighbor = String.fromCodePoint(code);
+          terms.push(ftsQuote(neighbor + han), ftsQuote(han + neighbor));
+        }
+        for (const rowid of postings.all(terms.join(" OR "), ftsProbeSize + 1)) candidates.add(rowid);
+        if (candidates.size > ftsProbeSize) return;
+      }
+    }
+    return [...candidates];
+  } catch (error) {
+    if ((error as { code?: string }).code === "SQLITE_ERROR") return;
+    throw error;
+  }
+}
 
 export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: RecordListOptions) {
   const { collapseScreenMatches = false, prioritizeContent = false, recordFilter = "" } = options;
@@ -67,6 +111,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const source = params.get("source");
   const device = params.get("device");
   const scopePredicates: Predicate[] = [];
+  const datePredicates: Predicate[] = [];
   if (device !== null) scopePredicates.push((row, args) => {
     args.push(device);
     return recordDeviceFilter(device).replaceAll("r.device", `${row}.device`);
@@ -75,8 +120,9 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   for (const [field, operator] of [["from", ">="], ["to", "<="]] as const) if (params.has(field)) {
     const time = Date.parse(params.get(field)!);
     if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
-    scopePredicates.push((row, args) => { args.push(time); return `${row}.t_start_ms ${operator} ?`; });
+    datePredicates.push((row, args) => { args.push(time); return `${row}.t_start_ms ${operator} ?`; });
   }
+  scopePredicates.push(...datePredicates);
   const matchPredicates: Predicate[] = [];
   if (recordFilter) matchPredicates.push(row => row === "r" ? `(${recordFilter})` :
     `EXISTS (SELECT 1 FROM records r WHERE r.rowid=${row}.rowid AND (${recordFilter}))`);
@@ -99,11 +145,14 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
 
   // A small complete posting list can drive the query directly. Large lists usually
   // fill a page faster from the time index, with a postings fallback for sparse filters.
-  const postings = match ? hub.db.prepare<[string, number], number>(
-    "SELECT rowid FROM records_fts WHERE records_fts MATCH ? ORDER BY rowid LIMIT ?",
-  ).pluck().all(match, ftsProbeSize + 1) : [];
+  const postings = match ? ftsPostings(hub).all(match, ftsProbeSize + 1) : [];
   if (match && postings.length === 0) return { keys, hasMore: false };
   const small = postings.length > 0 && postings.length <= ftsProbeSize;
+  // This core block was assigned before Unicode 6.1. The broader legacy
+  // single-character syntax also accepts symbols and unassigned code points.
+  const han = terms.length === 1 && /^[\u4e00-\u9fa5]$/.test(terms[0]!) ? terms[0] : undefined;
+  let hanPostings: number[] | undefined;
+  let triedHanIndex = false;
 
   function collapse(args: unknown[]) {
     if (!collapseScreenMatches || (source !== null && !SCREEN_SOURCES.has(source))) return "";
@@ -134,13 +183,48 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     const representativeArgs: unknown[] = [];
     const representative = canContainScreen ? collapse(representativeArgs) : "";
     const query = (sql: string, bindings: unknown[]) => hub.db.prepare<unknown[], RecordPageKey>(sql).all(...bindings);
+    const fromSmallPostings = (rowids: number[]) => query(
+      `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
+        ${condition([...where, representative].filter(Boolean))} ${ordered} LIMIT ?`,
+      [JSON.stringify(rowids), ...args, ...representativeArgs, remaining]);
     if (!match) {
+      if (han) {
+        if (hanPostings === undefined) {
+          // Probe the recent time slice before looking up possible pairs for a
+          // common character. Match and collapse against the full query scope.
+          const timeArgs: unknown[] = [];
+          const recent = datePredicates.map(predicate => predicate("r", timeArgs));
+          if (layer === cursor.tier && cursor.position) {
+            recent.push(`${timeKey("r")} < (?,?)`);
+            timeArgs.push(...cursor.position);
+          }
+          const timeBoundary = hub.db.prepare<unknown[], { t_start_ms: number; id: string }>(
+            `SELECT r.t_start_ms,r.id FROM records r INDEXED BY records_time
+              ${condition(recent)} ${ordered} LIMIT 1 OFFSET ?`,
+          );
+          const boundary = timeBoundary.get(...timeArgs, orderedProbeSize - 1);
+          const withinProbe = boundary ? [`${timeKey("r")} >= (?,?)`] : [];
+          const probe = query(`SELECT ${columns} FROM records r
+            ${condition([...where, ...withinProbe, representative].filter(Boolean))} ${ordered} LIMIT ?`,
+          [...args, ...(boundary ? [boundary.t_start_ms, boundary.id] : []), ...representativeArgs, remaining]);
+          if (!boundary || probe.length === remaining) {
+            keys.push(...probe);
+            continue;
+          }
+          if (!triedHanIndex && timeBoundary.get(...timeArgs, hanScanLimit - 1)) {
+            hanPostings = singleHanPostings(hub, han);
+            triedHanIndex = true;
+          }
+        }
+        if (hanPostings) {
+          if (hanPostings.length) keys.push(...fromSmallPostings(hanPostings));
+          continue;
+        }
+      }
       keys.push(...query(`SELECT ${columns} FROM records r ${condition([...where, representative].filter(Boolean))}
         ${ordered} LIMIT ?`, [...args, ...representativeArgs, remaining]));
     } else if (small) {
-      keys.push(...query(`SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
-        ${condition([...where, representative].filter(Boolean))} ${ordered} LIMIT ?`,
-      [JSON.stringify(postings), ...args, ...representativeArgs, remaining]));
+      keys.push(...fromSmallPostings(postings));
     } else {
       // Bound the part of the time index examined by the FTS probe. The time
       // ordering allows LIMIT to stop at the last match even within this bound.
