@@ -44,6 +44,11 @@ export function RecordingRecoveryLine({ day, lang, changed }: { day: string; lan
     switch (error) {
       case "recovery_expired": return t("录音已过期或片段已变化。", "This recording expired or its clips changed.");
       case "recovery_busy": return t("录音正在处理，请稍后再试。", "A recording is being processed. Try again shortly.");
+      case "recovery_model_missing_install": return t("补转组件缺失，请重新安装 Tacit。", "Transcription components are missing. Reinstall Tacit.");
+      case "recovery_model_network": return t("补转模型下载失败，请检查网络后重试。", "The transcription model couldn’t download. Check your connection and try again.");
+      case "recovery_model_disk": return t("无法保存补转模型，请检查磁盘空间和权限后重试。", "The transcription model couldn’t be saved. Check disk space and permissions, then try again.");
+      case "recovery_model_checksum":
+      case "recovery_model_failed": return t("无法准备补转模型，请重试。", "The transcription model couldn’t be prepared. Try again.");
       case "recovery_no_speech": return t("所选片段没有可保存的文字。", "No transcript could be saved from the selection.");
       case "recovery_unconfirmed_selection": return t("后台已处理过这场录音。请到当天的原文里核对保存了哪些片段。",
         "The background service has already handled this recording. Check the original records for that day to see which clips were saved.");
@@ -143,8 +148,8 @@ export function RecordingRecoveryLine({ day, lang, changed }: { day: string; lan
     </details>}
     {feedback && <p className="muted" role="status">{feedback}</p>}
     {confirmation && <ConfirmDialog title={t("补转录音", "Transcribe recording")} close={() => setConfirmation(undefined)}>
-      <p>{t("每场录音保存为一条原文。请一次选好片段，这台电脑会把它们转成文字并保存到当前后台。",
-        "Choose all the clips you want from this recording. This PC transcribes them and saves them together as one record on the current background service.")}</p>
+      <p>{t("请一次选好这场录音要补转的片段。首次使用需下载约 574 MB 的 Whisper 模型。音频留在这台电脑上，转成的文字会合为一条原文，保存到当前后台。",
+        "Choose all the clips you want from this recording. The first use requires a Whisper model download of about 574 MB. Audio stays on this PC. The transcript is saved as one record on the current background service.")}</p>
       <div className="dialog-actions">
         <button className="secondary" onClick={() => setConfirmation(undefined)}>{t("取消", "Cancel")}</button>
         <button className="primary" onClick={() => void retry()}>{t("补转所选", "Transcribe selection")}</button>

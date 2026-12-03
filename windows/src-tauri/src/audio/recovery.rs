@@ -3,7 +3,7 @@ use super::logic::{
 };
 use super::store::{AudioStore, RecoveryListingCache, StoreError};
 use crate::transcribe::{
-    launcher,
+    launcher, whisper,
     worker::{parse_sync, HttpHub, Hub, Sync},
     VoiceSample,
 };
@@ -323,7 +323,7 @@ pub(crate) async fn audio_recovery_day(
     .map_err(|_| UNAVAILABLE)?;
     drop(route_lock);
     if let Some(device) = route.device.as_deref().filter(|_| !recordings.is_empty()) {
-        if let Ok(policy) = playback_policy(state.inner(), device).await {
+        if let Ok(policy) = recovery_policy(state.inner(), device).await {
             recordings.retain(|recording| {
                 !policy.delete_conversations.contains(&recording.id)
                     && parse_time(&recording.end).is_some_and(|end| retained_until(&policy, end))
@@ -347,7 +347,7 @@ pub(crate) async fn audio_recovery_day(
     })
 }
 
-async fn playback_policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
+async fn recovery_policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
     let value = if state.remote.is_remote().await {
         let session = state.remote.session().await.ok_or(UNAVAILABLE)?;
         let response = session
@@ -388,7 +388,7 @@ pub(crate) async fn audio_recovery_play(
         return Err(EXPIRED.into());
     }
     let policy =
-        playback_policy(state.inner(), route.device.as_deref().ok_or(UNAVAILABLE)?).await?;
+        recovery_policy(state.inner(), route.device.as_deref().ok_or(UNAVAILABLE)?).await?;
     let directory = state.paths.data_dir.clone();
     let transcribe = Arc::clone(&state.audio.transcribe);
     tokio::task::spawn_blocking(move || {
@@ -420,9 +420,9 @@ pub(crate) async fn audio_recovery_retry(
     scope: String,
     selection: Selection,
 ) -> Result<(), String> {
-    let transcribe = &state.audio.transcribe;
-    let _worker = transcribe.try_acquire_worker().ok_or(BUSY)?;
-    let (_route_lock, route) = state
+    // Only manual requests share this guard. Downloading can run alongside automatic ASR and cleanup.
+    let _request = state.audio.recovery_request.try_lock().map_err(|_| BUSY)?;
+    let (route_lock, route) = state
         .remote
         .audio_cleanup_route()
         .await
@@ -431,6 +431,34 @@ pub(crate) async fn audio_recovery_retry(
         return Err(EXPIRED.into());
     }
     let directory = &state.paths.data_dir;
+    let policy = recovery_policy(state.inner(), route.device.as_deref().ok_or(UNAVAILABLE)?).await?;
+    drop(route_lock);
+
+    let candidate = selection.clone();
+    let local_data = directory.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = AudioStore::open_existing(&local_data).map_err(|_| UNAVAILABLE)?.ok_or(EXPIRED)?;
+        let resolved = resolve(&store, &candidate)?;
+        if !allowed_by_policy(&policy, &resolved.original) {
+            return Err(EXPIRED.into());
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+
+    if !whisper::library_path().is_some_and(|path| path.is_file()) {
+        return Err("recovery_model_missing_install".into());
+    }
+    let mut shutdown = state.shutdown_tx.subscribe();
+    super::models::prepare_recovery_model(&state.paths, &mut shutdown).await?;
+
+    let transcribe = &state.audio.transcribe;
+    let _worker = transcribe.try_acquire_worker().ok_or(BUSY)?;
+    let (_route_lock, current) = state.remote.audio_cleanup_route().await.map_err(|_| UNAVAILABLE)?;
+    if current != route {
+        return Err(EXPIRED.into());
+    }
     if launcher::WorkerLock::is_locked(directory) {
         return Err(BUSY.into());
     }
@@ -469,14 +497,8 @@ pub(crate) async fn audio_recovery_retry(
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
-    let result = launcher::launch_recovery(
-        directory,
-        remote,
-        port,
-        &mut state.shutdown_tx.subscribe(),
-        &locator,
-    )
-    .await;
+    // The worker rechecks the exact selection and fetches current retention before reading and saving it.
+    let result = launcher::launch_recovery(directory, remote, port, &mut shutdown, &locator).await;
     let _ = std::fs::remove_file(request_file);
     transcribe.conversation_closed();
     state.audio.wake_sync();
@@ -514,32 +536,28 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Models {
+    struct AutomaticModels {
         calls: usize,
-        after: Option<Box<dyn FnOnce()>>,
     }
-    impl Inference for Models {
+    impl Inference for AutomaticModels {
         fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
             let mut result = vec![0.0; 512];
             result[usize::from(samples[0] < 0.0)] = 1.0;
             Ok(result)
         }
-        fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        fn transcribe(&mut self, _: &[f32]) -> Result<Recognition, InferenceError> {
             self.calls += 1;
-            if let Some(after) = self.after.take() {
-                after();
-            }
-            let text = if samples[0] < 0.0 {
-                "合成的第一段"
-            } else {
-                "合成的第二段"
-            };
             Ok(Recognition {
-                text: text.into(),
-                confidence: None,
-                language: None,
+                text: "自动转写用的虚构原文".into(),
+                confidence: Some(0.9),
+                language: Some("zh".into()),
             })
         }
+    }
+
+    fn whisper_clip(samples: &[f32]) -> Result<Recognition, InferenceError> {
+        let text = if samples[0] < 0.0 { "合成的第一段" } else { "合成的第二段" };
+        Ok(Recognition { text: text.into(), confidence: None, language: Some("zh".into()) })
     }
 
     fn conversation(
@@ -596,7 +614,7 @@ mod tests {
         meta
     }
 
-    fn worker(store: AudioStore) -> Worker<FakeHub, Models> {
+    fn worker(store: AudioStore) -> Worker<FakeHub, AutomaticModels> {
         Worker {
             store,
             hub: FakeHub {
@@ -604,7 +622,7 @@ mod tests {
                 deleted: Mutex::default(),
                 receipt: json!({ "accepted": 1, "duplicates": 0, "rejected": [] }),
             },
-            inference: Models::default(),
+            inference: AutomaticModels::default(),
             device: "win-fixture01".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,
@@ -682,7 +700,7 @@ mod tests {
         assert_eq!(remaining[0].clips[0].segment.file, overlapping.segments[2].file);
         let mut worker = worker(store);
         assert!(matches!(
-            worker.recover_selection(&updated_selection).await,
+            worker.recover_selection(&updated_selection, &mut |_| panic!("expired clip reached manual ASR")).await,
             Err(WorkerError::RecoveryExpired)
         ));
         assert_eq!(worker.inference.calls, 0);
@@ -698,13 +716,13 @@ mod tests {
         let picked = select(&found[0], vec![found[0].clips[0].clone()]);
         let mut worker = worker(store);
         worker.hub.receipt = json!({ "accepted": 0, "duplicates": 1, "rejected": [] });
-        assert!(matches!(worker.recover_selection(&picked).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
+        assert!(matches!(worker.recover_selection(&picked, &mut whisper_clip).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
         worker.hub.receipt["verified_duplicates"] = json!(0);
-        assert!(matches!(worker.recover_selection(&picked).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
+        assert!(matches!(worker.recover_selection(&picked, &mut whisper_clip).await, Err(WorkerError::RecoveryUnconfirmedSelection)));
         let path = worker.store.directory(&original).unwrap();
         assert_eq!(worker.store.read_metadata(&path).unwrap().status, AudioStatus::Skipped);
         worker.hub.receipt["verified_duplicates"] = json!(1);
-        worker.recover_selection(&picked).await.unwrap();
+        worker.recover_selection(&picked, &mut whisper_clip).await.unwrap();
         assert_eq!(worker.store.read_metadata(&path).unwrap().status, AudioStatus::Done);
         assert!(worker.hub.replies.lock().unwrap().iter().all(|(_, body)| body["verify_audio_duplicate"] == true));
     }
@@ -758,10 +776,14 @@ mod tests {
                 .store
                 .write_private(&original, REQUEST_FILE, &serde_json::to_vec(&req).unwrap())
                 .unwrap();
-            worker.recover(&req.locator()).await.unwrap();
+            let mut manual_calls = 0;
+            worker.recover(&req.locator(), &mut |samples| {
+                manual_calls += 1;
+                whisper_clip(samples)
+            }).await.unwrap();
             assert!(!path.join(REQUEST_FILE).exists());
             assert!(matches!(
-                worker.recover_selection(&picked).await,
+                worker.recover_selection(&picked, &mut |_| panic!("completed selection reached manual ASR")).await,
                 Err(WorkerError::RecoveryExpired)
             ));
             let results = worker.hub.replies.lock().unwrap();
@@ -775,8 +797,41 @@ mod tests {
             assert_eq!(meta.status, AudioStatus::Done);
             assert_eq!(meta.segments, original.segments);
             assert_eq!(meta.manually_recovered, Some(true));
-            assert_eq!(worker.inference.calls, 1);
+            assert_eq!(manual_calls, 1);
+            assert_eq!(worker.inference.calls, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn missing_whisper_never_uses_automatic_asr_and_the_same_selection_can_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+        let original = conversation(&store, now() - 60.0, false, false);
+        let found = scan(&store, 0.0, now(), 7).unwrap();
+        let picked = select(&found[0], found[0].clips.clone());
+        let mut worker = worker(store);
+        let mut missing = whisper::Whisper::new(temp.path());
+        assert!(matches!(
+            worker.recover_selection(&picked, &mut |pcm| missing.transcribe(pcm)).await,
+            Err(WorkerError::Inference(InferenceError::Models))
+        ));
+        assert!(worker.hub.replies.lock().unwrap().is_empty());
+        let folder = worker.store.directory(&original).unwrap();
+        assert_eq!(worker.store.read_metadata(&folder).unwrap().status, AudioStatus::Skipped);
+
+        let mut calls = 0;
+        worker.recover_selection(&picked, &mut |samples| {
+            assert_eq!(samples.len(), 64_000);
+            calls += 1;
+            whisper_clip(samples)
+        }).await.unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(worker.inference.calls, 0);
+        let replies = worker.hub.replies.lock().unwrap();
+        let transcript = &replies[0].1["records"][0];
+        let body = transcript["body"].as_str().unwrap();
+        assert!(body.contains("合成的第一段") && body.contains("合成的第二段"));
+        assert!(transcript["capture"]["confidence"].is_null());
     }
 
     #[tokio::test]
@@ -809,7 +864,7 @@ mod tests {
         );
         worker.store.update_metadata(&original).unwrap();
         assert!(matches!(
-            worker.recover_selection(&picked).await,
+            worker.recover_selection(&picked, &mut |_| panic!("expired recording reached manual ASR")).await,
             Err(WorkerError::RecoveryExpired)
         ));
         assert_eq!(worker.inference.calls, 0);
