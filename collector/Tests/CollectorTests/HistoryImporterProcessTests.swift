@@ -33,6 +33,7 @@ private final class ImportFixtureKeys: @unchecked Sendable {
   let deviceOrigin = URL(string: "http://127.0.0.1:48727")!
   let invitationFile = tmp.appendingPathComponent("invitation")
   let summaryFile = tmp.appendingPathComponent("summary")
+  let excludeFile = tmp.appendingPathComponent("exclude")
   let removed = ULID.make(), withdrawn = ULID.make(), correction = ULID.make(), hidden = ULID.make(), phone = ULID.make()
 
   func script(_ name: String, _ content: String) throws -> String {
@@ -62,6 +63,8 @@ private final class ImportFixtureKeys: @unchecked Sendable {
 
   let seed = try start(script("source", """
     import { HubDB } from "\(repository.path)/hub/src/db.ts";
+    import { DistillStore } from "\(repository.path)/hub/src/distill/store.ts";
+    import { markDistillExclusions } from "\(repository.path)/hub/src/distill/segment-exclusion.ts";
     import { fixture } from "\(repository.path)/hub/test/helpers.ts";
     const db = new HubDB("\(source.path)/history.db", process.env.RA_DB_KEY!);
     const reply = db.ingest([
@@ -72,6 +75,7 @@ private final class ImportFixtureKeys: @unchecked Sendable {
       fixture({id: "\(phone)", source: "android.audio", device: "android-synthetic"}),
     ]);
     if (reply.accepted !== 5) throw Error("fixture was not ingested");
+    db.db.transaction(() => markDistillExclusions(new DistillStore(db), new Set(["\(withdrawn)"]), Date.now())).immediate();
     db.close();
     """))
   seed.waitUntilExit()
@@ -102,8 +106,11 @@ private final class ImportFixtureKeys: @unchecked Sendable {
   #expect(firstPage.total == 3 && firstPage.private_count == 1)
 
   let server = try start(script("destination", """
-    import { writeFileSync } from "node:fs";
+    import { existsSync, unlinkSync, writeFileSync } from "node:fs";
     import { HubDB } from "\(repository.path)/hub/src/db.ts";
+    import { DistillStore } from "\(repository.path)/hub/src/distill/store.ts";
+    import { excludedDistillRecord, markDistillExclusions } from "\(repository.path)/hub/src/distill/segment-exclusion.ts";
+    import { projectionWithdrawal } from "\(repository.path)/hub/src/devices/projection-store.ts";
     import { startServer } from "\(repository.path)/hub/src/server.ts";
     const hub = new HubDB("\(tmp.path)/destination.db", process.env.RA_DB_KEY!);
     const token = "synthetic-history-admin";
@@ -119,10 +126,17 @@ private final class ImportFixtureKeys: @unchecked Sendable {
     });
     if (!response.ok) throw Error("pairing failed " + response.status);
     writeFileSync("\(invitationFile.path)", (await response.json()).uri, {mode: 0o600});
-    setInterval(() => writeFileSync("\(summaryFile.path)", JSON.stringify({
-      records: hub.db.prepare("SELECT id FROM records ORDER BY id").all().map(r => r.id),
-      batches: hub.db.prepare("SELECT COUNT(*) n FROM history_import_batches").get().n,
-    })), 40);
+    setInterval(() => {
+      if (existsSync("\(excludeFile.path)")) {
+        projectionWithdrawal(hub.db, () => markDistillExclusions(new DistillStore(hub), new Set(["\(removed)"]), Date.now()));
+        unlinkSync("\(excludeFile.path)");
+      }
+      const records = hub.db.prepare("SELECT id FROM records ORDER BY id").all().map(r => r.id);
+      writeFileSync("\(summaryFile.path)", JSON.stringify({
+        records, excludedRoots: records.filter(id => hub.rootId(id) === id && excludedDistillRecord(hub, id)),
+        batches: hub.db.prepare("SELECT COUNT(*) n FROM history_import_batches").get().n,
+      }));
+    }, 40);
     process.on("SIGTERM", async () => { await server.stop(true); hub.close(); process.exit(0); });
     """))
   defer { if server.isRunning { server.terminate(); server.waitUntilExit() } }
@@ -192,11 +206,11 @@ private final class ImportFixtureKeys: @unchecked Sendable {
   #expect(replayed)
   #expect(progress?.confirmed == 3 && progress?.privateCount == 1)
 
-  struct Summary: Decodable, Equatable { let records: [String]; let batches: Int }
+  struct Summary: Decodable, Equatable { let records: [String]; let excludedRoots: [String]; let batches: Int }
   try await waitFor {
     let data = try? Data(contentsOf: summaryFile)
     let current = data.flatMap { try? JSONDecoder().decode(Summary.self, from: $0) }
-    return current == Summary(records: [removed, withdrawn, correction].sorted(), batches: 2)
+    return current == Summary(records: [removed, withdrawn, correction].sorted(), excludedRoots: [withdrawn], batches: 2)
   }
 
   func writeRemote(_ endpoint: String, method: String, body: [String: DeviceJSON]) async throws {
@@ -248,6 +262,13 @@ private final class ImportFixtureKeys: @unchecked Sendable {
   #expect(newState.sessions[oldSession]?.withdrawalOnly == true)
   print("replacement device opened a new import session and confirmed three records already on the hub")
 
+  try Data().write(to: excludeFile)
+  try await waitFor { !FileManager.default.fileExists(atPath: excludeFile.path) }
+  #expect(await app.reconcileForReturn(on: newBinding.route) == .reconciled)
+  let reconciled = try await commands.export(after: nil, limit: 40)
+  #expect(reconciled.records.first(where: { $0["id"]?.stringValue == removed })?["distill_excluded"] == .bool(true))
+  #expect(reconciled.records.first(where: { $0["id"]?.stringValue == removed })?["body"] == .string("Synthetic item to delete"))
+
   try await writeRemote("v1/records", method: "DELETE", body: ["ids": .array([.string(removed)])])
   try await writeRemote("v1/records", method: "POST", body: [
     "id": .string(ULID.make()), "schema": .int(1), "device": .string("mac"), "source": .string("manual.correction"),
@@ -269,5 +290,5 @@ private final class ImportFixtureKeys: @unchecked Sendable {
   #expect(inspection.terminationStatus == 0)
   let inspected = try JSONDecoder().decode([String: DeviceJSON].self, from: result)
   #expect(inspected == ["deleted": .null, "body": .string("Synthetic current revision"), "sensitivity": .string("private")])
-  print("history import resumed after lost receipt; two stored batches, three eligible records; local deletion and privacy withdrawal verified")
+  print("history import resumed after lost receipt; both exclusion directions, original retention, deletion and privacy verified")
 }

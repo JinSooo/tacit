@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { decode, openHistoryReadOnly } from "./db.ts";
 import { historicalSource, type HistoricalIdentity } from "./devices/history-import.ts";
 import { deviceID } from "./devices/envelope.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { readWindowsDevice } from "./windows-device.ts";
 
@@ -23,7 +24,7 @@ function snapshotID(file: string): string {
   if (statSync(file + "-journal", { throwIfNoEntry: false })?.size) throw exportError("snapshot_not_frozen");
   const stat = statSync(file, { bigint: true });
   if (!stat.isFile()) throw exportError("snapshot_not_frozen");
-  return createHash("sha256").update([stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")).digest("hex");
+  return createHash("sha256").update(["distill-exclusions-v1", stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")).digest("hex");
 }
 
 function readCursor(encoded: string | undefined, snapshot: string): Cursor {
@@ -144,8 +145,8 @@ export function exportHistory(file: string, key: string, after?: string, limit =
     db.pragma("temp_store=MEMORY");
     const result = db.transaction(() => {
       const { scope, args, totals } = exportScope(db, dirname(file));
-      const rows = db.prepare<[number, string, number, number, number, number], Parameters<typeof decode>[0] & { export_rowid: number; phase: 0 | 1 }>(exportable + `
-        SELECT r.*,e.export_rowid,e.phase FROM (
+      const rows = db.prepare<[number, string, number, number, number, number], Parameters<typeof decode>[0] & { export_rowid: number; phase: 0 | 1; excluded: number }>(exportable + `
+        SELECT r.*,e.export_rowid,e.phase,(e.phase=0 AND NOT (${eligibleDistillRoot})) excluded FROM (
           SELECT * FROM eligible WHERE phase>? OR (phase=? AND export_rowid>?) ORDER BY phase,export_rowid LIMIT ?
         ) e JOIN records r ON r.rowid=e.export_rowid ORDER BY e.phase,e.export_rowid`
       ).all(...args, cursor[1], cursor[1], cursor[2], limit + 1);
@@ -156,7 +157,7 @@ export function exportHistory(file: string, key: string, after?: string, limit =
       const records = rows.map(row => {
         const { media: _, ...record } = decode(row, true, false);
         if (record.context?.url?.trim().match(/^file:/i)) delete record.context.url;
-        return record;
+        return { ...record, distill_excluded: !!row.excluded };
       });
       return { snapshot_id: snapshot, identities: scope, records, next_cursor, ...totals };
     })();

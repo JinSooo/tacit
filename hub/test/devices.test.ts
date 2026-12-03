@@ -1883,7 +1883,7 @@ test("历史导入仅远端管理 Mac 可用，拒绝冒充现有或导入授权
     expect(started.status).toBe(200);
     hub.db.db.prepare("INSERT INTO issued_device_ids VALUES(?)").run(futureIdentity);
     const record = fixture({ device: futureIdentity });
-    expect(await admin.send("history.import.batch", { session_id: started.body.session_id, batch_number: 1, records: [record] }))
+    expect(await admin.send("history.import.batch", { session_id: started.body.session_id, batch_number: 1, records: [{ ...record, distill_excluded: true }] }))
       .toMatchObject({ status: 200, body: { items: [{ id: record.id, status: "rejected", code: "device_collision" }] } });
     expect(hub.db.get(record.id)).toBeNull();
   } finally { await hub.dispose(); }
