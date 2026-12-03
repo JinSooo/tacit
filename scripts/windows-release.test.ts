@@ -116,7 +116,12 @@ test("更新公钥已写进配置，安装包按当前用户装、不要求管�
   expect(release.targets).toEqual(["nsis"]);
   expect(release.createUpdaterArtifacts).toBe(true);
   expect(release.windows.nsis.installMode).toBe("currentUser");
-  expect(release.resources).toEqual({ "../../dist/windows/stage/runtime": "runtime" });
+  expect(release.resources).toMatchObject({
+    "../../dist/windows/stage/runtime": "runtime",
+    "../vendor/whisper/tacit_whisper.dll": "tacit_whisper.dll",
+    "../vendor/whisper/tacit_whisper_avx2.dll": "tacit_whisper_avx2.dll",
+  });
+  expect(Object.values(release.resources).some(name => String(name).endsWith(".bin"))).toBe(false);
 });
 
 test("安装和卸载只结束安装目录里的 Tacit 与 bun，不碰数据目录", () => {

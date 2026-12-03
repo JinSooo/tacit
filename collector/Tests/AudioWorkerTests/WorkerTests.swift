@@ -335,14 +335,15 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
 func vendorWorkerSmoke() async throws {
   let env = ProcessInfo.processInfo.environment
   let source = URL(fileURLWithPath: env["RA_WORKER_SMOKE_VENDOR"]!)
-  func read(_ name: String) throws -> [Float] {
-    let file = try AVAudioFile(forReading: source.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/test_wavs/\(name).wav"))
+  func read(_ path: URL) throws -> [Float] {
+    let file = try AVAudioFile(forReading: path)
     #expect(file.processingFormat.sampleRate == 16000)
     let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buffer)
     return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
   }
-  let (root, store, meta) = try fixture([read("zh"), read("en")], meetings: ["us.zoom.xos"])
+  let examples = source.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/test_wavs")
+  let (root, store, meta) = try fixture(["zh", "en"].map { try read(examples.appendingPathComponent("\($0).wav")) }, meetings: ["us.zoom.xos"])
   defer { try? FileManager.default.removeItem(at: root) }
   let models = URL(fileURLWithPath: env["RA_WORKER_SMOKE_MODELS"]!)
   let transport: any HubTransport
@@ -352,6 +353,24 @@ func vendorWorkerSmoke() async throws {
   #expect(try await worker.run() == 0)
   #expect(try store.conversations().first?.status == .done)
   #expect(try store.conversations().first?.id == meta.id)
+
+  // Opt-in large weights exercise the same one-shot request as the confirmation dialog.
+  if env["RA_WORKER_SMOKE_WHISPER"] != nil {
+    let clips = try ["notebook", "lantern", "bicycle"].map { try read(models.appendingPathComponent("\($0).wav")) }
+    let (otherRoot, recoveryStore, closed) = try fixture(clips, meetings: ["test.meeting"])
+    defer { try? FileManager.default.removeItem(at: otherRoot) }
+    var skipped = closed
+    try skipped.transition(to: .skipped, at: Date())
+    try recoveryStore.updateMetadata(skipped)
+    let rows = try recoveryStore.recoverableRecordings(from: .distantPast, to: .distantFuture,
+                                                       retentionDays: 7, purgeBefore: nil, deleting: [])
+    let row = try #require(rows.first)
+    let request = row.request(for: Array(row.clips.prefix(2)))
+    try recoveryStore.saveRecoveryRequest(request)
+    let recoveryWorker = Worker(store: recoveryStore, hub: transport, device: "mac-test") { try Models(directory: models) }
+    try await recoveryWorker.recover(request.locator) { try Whisper(modelDirectory: models) }
+    #expect(try recoveryStore.conversations().first?.manually_recovered == true)
+  }
 }
 
 // 沙箱没有 AAC 编码服务或监听权限时，单独测真实模型；不冒充完整加密/AAC/HTTP 链路。
