@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS operation_links (
 );
 CREATE INDEX IF NOT EXISTS operation_links_trace ON operation_links(trace_id,span_id);
 CREATE TABLE IF NOT EXISTS operation_gaps (id TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dropped INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS diagnostic_cases (
+  id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL, report_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS diagnostic_cases_expiry ON diagnostic_cases(expires_ms);
 `;
 
 export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
@@ -110,6 +114,7 @@ export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
     db.prepare(`DELETE FROM operation_links WHERE trace_id IN (${expired}) OR event_id IN (SELECT event_id FROM operation_events WHERE event_ms<=?)`).run(cutoff,cutoff);
     db.prepare(`DELETE FROM operation_events WHERE trace_id IN (${expired}) OR event_ms<=?`).run(cutoff, cutoff);
     db.prepare("DELETE FROM operation_runs WHERE started_ms<=?").run(cutoff);
+    db.prepare("DELETE FROM diagnostic_cases WHERE expires_ms<=?").run(now);
     db.prepare("DELETE FROM operation_gaps WHERE from_ms<=?").run(cutoff);
   }).immediate();
 }

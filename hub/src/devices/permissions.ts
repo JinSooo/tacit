@@ -34,6 +34,7 @@ const adminOps = new Set([
   "settings.keys.put", "settings.keys.delete", "settings.general.get", "settings.general.put",
   "settings.relay.get", "settings.relay.put", "settings.relay.test", "audio.settings.get", "audio.settings.put",
   "runtime.models", "runtime.call", "runtime.background",
+  "operations.list", "operations.trace", "diagnostic.case.create", "diagnostic.case.get",
 ]);
 
 export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" | "unknown" {

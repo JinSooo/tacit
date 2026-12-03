@@ -487,6 +487,26 @@ final class HubAPI: @unchecked Sendable {
   func setRetentionDays(_ days: Int) async throws { try await send("PUT", "/v1/audio/settings", ["retention_days": days], device: .init("audio.settings.put")) }
   func purgeAudio() async throws { try await send("POST", "/v1/audio/purge", device: .init("audio.purge")) }
 
+  func operationReport(category: String, minutes: Int) async throws -> OperationReportPreview {
+    struct Ticket: Decodable { let id: String }
+    let binding = try hubRoute()
+    let body = try JSONSerialization.data(withJSONObject: ["category":category, "minutes":minutes] as [String: Any])
+    // The relay hub may poll only once per minute when its watch is offline.
+    let timeout: TimeInterval? = binding.remote == nil ? nil : 95
+    let ticket = try decode(Ticket.self, from: await request("/v1/diagnostic-cases", method: "POST", body: body, timeout: timeout,
+      device: .init("diagnostic.case.create"), expectedBinding: binding))
+    guard ticket.id.range(of: #"^[0-9A-HJKMNP-TV-Z]{26}$"#, options: .regularExpression) != nil else {
+      throw HubError(status: 0, kind: .badResponse)
+    }
+    let bytes = try await request("/v1/diagnostic-cases/\(ticket.id)", timeout: timeout, device: .init("diagnostic.case.get", ["id":.string(ticket.id)]),
+                                  expectedBinding: binding)
+    let report = try decode(OperationReportPreview.Report.self, from: bytes)
+    guard report.schema == "tacit.diagnostic.v1", report.id == ticket.id else { throw HubError(status: 0, kind: .badResponse) }
+    let object = try JSONSerialization.jsonObject(with: bytes)
+    let formatted = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    return OperationReportPreview(report: report, json: String(decoding: formatted, as: UTF8.self))
+  }
+
   func modelCalls(cursor: String?) async throws -> ModelCallPage {
     var parameters: [String: DeviceJSON] = ["limit": .int(30)]
     if let cursor { parameters["cursor"] = .string(cursor) }

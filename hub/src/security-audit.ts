@@ -1,3 +1,4 @@
+import { currentOperation } from "./operation-log.ts";
 import { randomUUID } from "node:crypto";
 import type { HubDB } from "./db.ts";
 
@@ -60,13 +61,15 @@ export const remoteDeleteLimit = "远程删除达到安全上限，请在中枢�
 export function auditSecurity(sql: SQL, action: Action, event: {
   actor?: string | null; remoteActor?: boolean; target?: string; ok?: boolean; code?: string; now?: number;
 } = {}) {
+  const id = randomUUID();
   sql.prepare(`
     INSERT INTO security_audit(id,at,actor_device,action,target,ok,detail_code,remote_actor)
     VALUES (?,?,?,?,?,?,?,COALESCE(?,EXISTS(SELECT 1 FROM devices WHERE id=? AND local_only=0)))
   `)
-    .run(randomUUID(), new Date(event.now ?? Date.now()).toISOString(), event.actor ?? null, action,
+    .run(id, new Date(event.now ?? Date.now()).toISOString(), event.actor ?? null, action,
       event.target ?? null, event.ok === false ? 0 : 1, event.code ?? null,
       event.remoteActor === undefined ? null : Number(event.remoteActor), event.actor ?? null);
+  currentOperation(sql)?.link("security_event",id);
 }
 
 export function securityAudit(sql: SQL) {

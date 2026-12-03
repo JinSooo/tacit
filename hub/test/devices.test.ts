@@ -1866,3 +1866,24 @@ test("browsing by day lists only the sources this reader can search, including f
     expect((await reader.send("records.sources", { from: bounded.to, to: bounded.from })).status).toBe(400);
   } finally { await h.dispose(); }
 });
+
+test("a paired admin can diagnose a rejected upload over the encrypted device protocol", async () => {
+  const hub = await runningHub();
+  try {
+    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view");
+    const invalid = await viewer.send("ingest",{records:[{body:"fictional-private-record"}]});
+    expect(invalid.status).toBe(200);
+    const ticket = await admin.send<{id:string}>("diagnostic.case.create",{category:"sync",minutes:15});
+    expect(ticket.status).toBe(201);
+    const report = await admin.send("diagnostic.case.get",{id:ticket.body.id});
+    expect(report.status).toBe(200);
+    expect(report.body).toMatchObject({summary:{failures:[{operation:"ingest",error_code:"invalid_input"}]}});
+    expect(JSON.stringify(report.body)).not.toContain("fictional-private-record");
+    for (const op of ["operations.list","diagnostic.case.create","diagnostic.case.get"]) {
+      expect((await viewer.send(op,op.endsWith(".get") ? {id:ticket.body.id} : {})).status).toBe(403);
+    }
+    const secondAdmin = await hub.pair("admin");
+    expect((await secondAdmin.send("devices.role.update", { id: admin.device, role: "view" })).status).toBe(200);
+    expect((await admin.send("diagnostic.case.get", {id:ticket.body.id})).status).toBe(403);
+  } finally { await hub.dispose(); }
+});

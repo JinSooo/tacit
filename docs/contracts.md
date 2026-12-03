@@ -579,6 +579,23 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - 项目进展保存当次实际返回文本，普通 AI 查询只留元数据与当前内容链接。正文存储失败的项目进展仍可返回，审计明确标记正文不可用。默认预算仍为 800 估算 token，条目带摘要截至时间和待整理提示。
 - 新启动的 MCP 进程直接使用安装包内的固定运行目录。
 
+### 操作回溯与诊断包
+
+Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以及管理设备使用同一套 Hub 接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
+
+| 接口 | 输入 | 返回 |
+| --- | --- | --- |
+| GET `/v1/operations` | 可选 `from`、`to`（带时区时间，含端点）、`operation`、`status`、`trace_id`、`cursor`、`limit`（1–200） | `{runs,next_cursor}`，按开始时刻倒序 |
+| GET `/v1/operations/:trace_id` | 操作编号 | `{run,events,links,root_causes,incomplete,truncated}`，最多 500 个事件；过期或不存在返回 404 |
+| POST `/v1/diagnostic-cases` | JSON 对象；默认最近 15 分钟，可给 `minutes` 或 `from/to`，最长 7 天。可选 `category` 为 all、model、sync、audio、agent；可用最多 50 个 `trace_ids` 限定操作 | 201，含 `id,created_at,expires_at,from,to,category,trace_ids,summary,schema` |
+| GET `/v1/diagnostic-cases/:id` | 诊断编号 | 可复制的 `tacit.diagnostic.v1` JSON，在生成时固定，包含上述信息及 `traces`；过期或不存在返回 404 |
+
+- 四个接口只接受本机管理令牌或配对管理设备。诊断编号用于定位，读取仍需鉴权。HTTP 回复标记 `no-store`；经信箱读诊断包时重新核验管理身份。全量内容只在用户选择分享时离开自己的设备和中枢。
+- 有记录的本机操作返回 `X-Tacit-Trace-Id`。手动整理入队后，Hub 的 202 表示已接收；后台领取、重排、模型调用和终态通过持久化的请求编号关联。模型测试和批量接收按实际业务结果记成功或失败。模型运行记录与 Agent 读取审计可带 `trace_id`；升级前的条目返回 null。
+- 事件记录固定动作、阶段、计数、错误类别和不透明编号。正文、错误原文、文件路径、搜索词、项目名和用户填写的模型名不进账本。已接入的边界包括 Hub 启动、Agent 读写、设备同步、转写状态上报和转写结果入库。转写引擎内部和外部 CLI 只以实际观测到的调用边界为据。
+- 每个包最多 50 条链、240 个事件。筛选窗口内有失败事件的链优先。达到上限会标明截断；尚在执行、缺少父步骤、队列丢弃或进程已中断时标明证据不完整。失败原因引用同一条链下最具体的失败事件，成功重试可消除同一步之前的失败。独立操作不会仅凭发生时间相近而串联。
+- Hub 写锁竞争时，事件由旁路加密 SQLite 队列暂存，最多 1024 批。取得写锁后按事件 ID 去重提交，确认后清除。队列满时记丢失时段与数量；若存储本身不可写，进程只能暂存在内存里。操作自开始时起最长保留 30 天，诊断包随其最早依据到期。模型正文和原文删除仍按上节执行。
+
 ## 6. 设备配对与同步（v3，2026-11-19）
 
 Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己采集的记录、它们的删除和修正，以及这些录音的对话总结（手机自己写的往上送，中枢写的往下发）；2026-11-24 起手机可升为查看，额外按 6.9 接收中枢整理的各来源时间线（见 6.9 末尾的 Android 查看端说明）。
@@ -986,6 +1003,8 @@ CREATE TABLE project_context_cache (
 | `audio.sample.get` | GET `/v1/audio/samples/:id` | `{ id }` | `{ mime, data_base64 }`，标准 Base64，保留原 MIME 类型 |
 | `status.get` | GET `/v1/status` | — | 中枢状态，查看角色的 `database.file` 为 `null` |
 | `diagnostics.get` | GET `/v1/runtime/background?source=hub` | — | `{ source, events, skipped, modified_at? }`，中枢的结构化日志摘要 |
+| `operations.list`、`operations.trace` | GET `/v1/operations` 或其 `:trace_id` 子路径 | 可选查询参数或 `{ trace_id }` | 操作列表或单条因果链，仅管理设备 |
+| `diagnostic.case.create`、`diagnostic.case.get` | POST `/v1/diagnostic-cases`、GET `/v1/diagnostic-cases/:id` | 时间范围和类型，或 `{ id }` | 诊断编号或该次预览的完整诊断包，仅管理设备 |
 | `runtime.models` | GET `/v1/runtime/models` | `{ limit?, cursor? }` | `{ calls, next_cursor }` |
 | `runtime.call` | GET `/v1/runtime/calls/:id` | `{ id }` | 一条模型调用及当前仍保留的输入和输出 |
 | `runtime.background` | GET `/v1/runtime/background` | `{ source? }`（`hub` 默认、`distill`、`collector`） | `{ source, events, skipped, modified_at? }` |

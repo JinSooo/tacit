@@ -26,6 +26,7 @@ import { localDateString, localDayStartAt } from "../local-date.ts";
 import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type ViewerOperation } from "./viewer-operations.ts";
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
+import { currentOperation, inOperation, OperationLog, type OperationContext } from "../operation-log.ts";
 
 import { httpOrigin } from "./http-origin.ts";
 import { pairReceiptKey, pairRequestHash, prunePairReceipts, recoverPairReceipt, savePairReceipt } from "./pair-receipt.ts";
@@ -48,6 +49,7 @@ type Identity = Awaited<ReturnType<typeof identityFromRaw>>;
 type Invitation = { code: Buffer; expires: number; relay: RelayConfig | null; role: PairingRole };
 type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revision?: number; authenticating?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Result = { status: number; body: object };
+const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -625,15 +627,15 @@ export class DeviceService {
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"));
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
-    const reading = device !== null && (input?.op === "projection.pull" || input?.op === "runtime.call" || input?.op === "audio.sample.get" ||
-      typeof input?.op === "string" && projectionReads.has(input.op));
+    const reading = device !== null && (input?.op === "projection.pull" || typeof input?.op === "string" && (uncachedReads.has(input.op) || input.op === "diagnostic.case.create" || projectionReads.has(input.op)));
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
-    const result = serialized ? await this.relay.run(execute) : await execute();
+    const result = await inOperation(null, () => serialized ? this.relay.run(execute) : execute());
     if (!result) return null;
     const sealed = await seal(result);
-    if (before && result.status === 200) {
+    const delivered = result.status >= 200 && result.status < 300;
+    if (before && delivered) {
       const current = deviceAccess(this.sql, device!);
       if (!current) throw unpaired();
       if (current.role_revision !== revision) {
@@ -647,7 +649,7 @@ export class DeviceService {
         return await reseal(retry);
       }
     }
-    if (context && before && result.status === 200) context.projectionRead = { ...before, revision: revision! };
+    if (context && before && delivered) context.projectionRead = { ...before, revision: revision! };
     if (context && input?.op === "settings.hub.put" && result.status === 200 &&
         "restarting" in result.body && result.body.restarting === true) {
       context.replyDelivered = this.restartAfterRelayReply;
@@ -672,6 +674,9 @@ export class DeviceService {
       ).get(space!, up!, nonce);
       if (receipt) {
         if (receipt.request_hash !== hash) throw invalidEnvelope();
+        if (device && input?.op === "diagnostic.case.create" && deviceAccess(this.sql, device)?.role !== "admin") {
+          return this.denied(device, input.op);
+        }
         if (receipt.result !== "null") return JSON.parse(receipt.result) as Result;
         retryRead = true;
       }
@@ -702,6 +707,11 @@ export class DeviceService {
       if (context) saveReceipt(JSON.stringify(limited));
       return limited;
     };
+    let operation: OperationContext | undefined;
+    const finish = (result: Result | null) => {
+      if (result) operation?.finishResponse(result.status, result.body);
+      return result;
+    };
     try {
       const { op, body } = validateRequest(input, now, context ? 30 * dayMs : undefined);
       const claim = () => this.sql.prepare("INSERT OR IGNORE INTO device_nonces VALUES (?,?,?)")
@@ -711,12 +721,18 @@ export class DeviceService {
         return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember);
       }
       if (context?.mailbox.state === "pair_reply") return null;
-      const memoryOnly = op === "audio.sample.get" || op === "runtime.call";
+      const memoryOnly = uncachedReads.has(op);
       const result = this.sql.transaction(() => {
         if (!retryRead && !claim()) return replay();
         try {
-          const dispatched = device === null ? fail(400, "配对信封只允许 pair") : this.dispatch(device, op, body, !!context, hubID, requestBytes);
-          if (typeof dispatched !== "function") return remember(dispatched);
+          const name = auditOp(op);
+          // Viewing diagnostics must not generate more entries in the report being viewed.
+          if (device && !name.startsWith("operations.") && !name.startsWith("diagnostic.") && name !== "diagnostics.get") {
+            operation = new OperationLog(this.hub).start(name, {transport:context ? "relay" : "direct"}, {device,component:"device",root:true});
+          }
+          const dispatched = device === null ? fail(400, "配对信封只允许 pair") :
+            inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes));
+          if (typeof dispatched !== "function") return finish(remember(dispatched));
           // An interrupted async mutation must never be replayed. Keep a reply
           // for the caller even if the process stops before the result is recorded.
           if (!retryRead && context) {
@@ -725,23 +741,24 @@ export class DeviceService {
           }
           return dispatched;
         } catch (error) {
-          if (error instanceof InputError) return remember(fail(400, error.message));
+          if (error instanceof InputError) return finish(remember(fail(400, error.message)));
           if (error instanceof RemoteDeleteLimited) {
             auditSecurity(this.sql, "remote.delete", { actor: device, ok: false, code: String(error.count), now });
           }
-          if (error instanceof WireError) return remember(fail(error.status, error.message));
+          if (error instanceof WireError) return finish(remember(fail(error.status, error.message)));
           throw error;
         }
       }).immediate();
       // Network and file settings may await. Keep SQLite transactions synchronous and
       // claim the authenticated nonce before running an async operation.
       if (typeof result === "function") {
-        const reply = limitReply(await result());
-        return memoryOnly ? reply : replaceReceipt(reply);
+        const reply = limitReply(await inOperation(operation,result));
+        return finish(memoryOnly ? reply : replaceReceipt(reply));
       }
       if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove")) this.devicePermissionsChanged();
       return result;
     } catch (error) {
+      operation?.fail(error);
       if (error instanceof InputError || error instanceof WireError) return remember(fail(400, error.message));
       if (isDatabaseBusy(error)) throw error;
       logFailure("devices.operation", error);
@@ -906,6 +923,8 @@ export class DeviceService {
     };
     this.sql.prepare("INSERT INTO distill_state(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
       .run(`collector_status:${device}`, JSON.stringify(payload));
+    currentOperation(this.sql)?.event("state","running",{pending_transcripts:transcription?.pending,
+      failed_transcripts:transcription?.failed, queue_peak, dropped:outbox_dropped});
     return { ok: true };
   }
 

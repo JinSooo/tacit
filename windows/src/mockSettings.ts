@@ -59,8 +59,18 @@ export function createMockSettings(scenario: string, now: string) {
     ],
   };
   const securityEvents: SecurityEvent[] = [];
+  const diagnosticCases = new Map<string, object>();
   return {
     request(path: string, method: string, body: Record<string, unknown>) {
+      if (path === "/v1/diagnostic-cases" && method === "POST") {
+        const id = String(diagnosticCases.size + 1).padStart(26, "0");
+        const to = new Date(now).valueOf(), minutes = Number(body.minutes ?? 15);
+        diagnosticCases.set(id, { schema:"tacit.diagnostic.v1", id, created_at:now, category:body.category ?? "all",
+          from:new Date(to - minutes * 60_000).toISOString(), to:now, expires_at:new Date(to + 30 * 86_400_000).toISOString(),
+          trace_ids:[], traces:[], summary:{trace_count:0,event_count:0,truncated:false,dropped_events:0,pending_events:false,incomplete:true,failures:[]} });
+        return {id};
+      }
+      if (path.startsWith("/v1/diagnostic-cases/") && method === "GET") return diagnosticCases.get(path.split("/").at(-1)!);
       if (path === "/v1/settings/relay") {
         if (method === "PUT") {
           relay = body.mode === "custom"

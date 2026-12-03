@@ -1,3 +1,4 @@
+import { currentOperation } from "./operation-log.ts";
 import { KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
 import { logFailure } from "./diagnostics.ts";
 import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securityAudit, securityEventID } from "./security-audit.ts";
@@ -172,6 +173,7 @@ export function createSettings(deps: SettingsDeps) {
         const result = await llm.complete<{ ok: boolean }>({ tier, task: "connection_test", system: "这是连接测试。只按 schema 返回 {\"ok\": true}。", prompt: "连接测试：返回 ok=true。", schema: TEST_SCHEMA, timeoutMs: TEST_TIMEOUT_MS });
         if (result.ok) { appliedCall(ctx.db,result.call_id); recordModelTestOk(ctx.db, tier, config); }
         const detail = result.ok || ctx.remoteActor ? null : journal.failureDetail(result.call_id);
+        currentOperation(ctx.db.db)?.finishResponse(200,result);
         return Response.json({ ok: result.ok, ms: result.ms, provider: config.provider, model: config.model, error: result.ok ? null : result.error, detail }, noStore);
       } finally { testing = false; }
     }

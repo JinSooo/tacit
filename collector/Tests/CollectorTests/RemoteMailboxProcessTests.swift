@@ -27,14 +27,18 @@ private final class FixtureKeys: @unchecked Sendable {
   try await runRelayProcess(rePair: true)
 }
 
-@MainActor private func runRelayProcess(rePair: Bool) async throws {
+@Test @MainActor func operationReportThroughRelay() async throws {
+  try await runRelayProcess(rePair: false, diagnosticOnly: true)
+}
+
+@MainActor private func runRelayProcess(rePair: Bool, diagnosticOnly: Bool = false) async throws {
   guard ProcessInfo.processInfo.environment["TACIT_RELAY_PROCESS_TEST"] == "1" else { return }
   let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
   let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-mailbox-process-" + UUID().uuidString)
   try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: temporary) }
-  let relayPort = rePair ? 48723 : 48720
+  let relayPort = diagnosticOnly ? 48726 : rePair ? 48723 : 48720
   let adminPort = relayPort + 1, devicePort = relayPort + 2
   let relay = URL(string: "http://127.0.0.1:\(relayPort)")!
   let admin = URL(string: "http://127.0.0.1:\(adminPort)")!
@@ -192,6 +196,26 @@ private final class FixtureKeys: @unchecked Sendable {
     return collector.pendingCount == 0 && collector.sent == 2
   }
   try await waitFor("one row after retry") { (try? String(contentsOf: countFile, encoding: .utf8)) == "1" }
+  if diagnosticOnly {
+    await session.setForeground(true)
+    let items: [String: DeviceJSON] = ["records":.array([.object(["id":.string(ULID.make()), "body":.string("fictional private upload")])])]
+    func fixtureAction(_ op: String, _ body: [String: DeviceJSON], _ route: HubBinding.Route?) async throws -> DeviceResponsePayload? {
+      do { return try await host.send(op: op, body: body, on: route) }
+      catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
+    }
+    let rejected = try await fixtureAction("ingest", items, committed.route)
+    #expect(rejected?.body["rejected"]?.arrayValue?.count == 1)
+    let reports = HubAPI(base: { admin }, token: { nil }, deviceAction: { op, body, timeout, binding in
+      let target = try #require(try await host.connection(for: binding))
+      do { return try await target.client.send(op: op, body: body, timeout: timeout) }
+      catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
+    }, hubRoute: { committed.route })
+    let preview = try await reports.operationReport(category: "sync", minutes: 15)
+    #expect(preview.summary.failures.contains { $0.operation == "ingest" && $0.errorCode == "invalid_input" })
+    #expect(!preview.json.contains("fictional private upload"))
+    #expect(!preview.json.contains("Synthetic e2e"))
+    return
+  }
   if rePair {
     let token = try String(contentsOf: tokenFile, encoding: .utf8)
     func control(_ method: String, _ path: String) async throws -> Data {
@@ -418,7 +442,9 @@ private final class FixtureKeys: @unchecked Sendable {
   try await waitFor("request-level 403 was reported") {
     // Old versions immediately cleared the displayed error by starting the
     // next POST, so the rejection counter is also an observable completion.
-    if collector.lastError == "后台服务拒绝了记录（403）" || collector.rejected > priorRejected { return true }
+    let issue = collector.deliveryIssue
+    if (issue.category == .rejected && issue.message == UploadResponseFailure(status: 403).message)
+      || collector.rejected > priorRejected { return true }
     collector.flush()
     return false
   }

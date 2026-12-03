@@ -8,7 +8,9 @@ import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
 import { classifyModelError, ModelError } from "./llm/error-category.ts";
 import type { LLMRequest, UsageRow, CallObserver } from "./llm/types.ts";
-import { OperationLog } from "./operation-log.ts";
+import { OperationLog, type OperationContext } from "./operation-log.ts";
+
+import { retentionMs } from "./operation-events.ts";
 
 export const SNAPSHOT_DAYS = 7;
 const RETENTION = SNAPSHOT_DAYS * 86400_000;
@@ -169,13 +171,16 @@ export class RuntimeLog {
     }).immediate();
   }
 
-  context(id: string, text: string, ids: string[], revision: number) {
+  context(id: string, text: string, ids: string[], revision: number, parent?: OperationContext) {
     const safe = redactString(JSON.stringify({ text, result_ids: ids })), now = Date.now();
     this.hub.db.transaction(() => {
       expireSnapshots(this.hub, now);
       if (revision !== contentRevision(this.hub)) throw new Error("记录已变化");
       this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,revision,request_json,redactions,provider_state,validation_state,application_state)
         VALUES(?,?,?,'context',?,?,?,'not_applicable','not_applicable','returned')`).run(id,new Date(now).toISOString(),now,revision,safe.text,safe.count);
+      const context = this.operations.start("agent.context", { record_count: ids.length },
+        { component: "agent", parent, link: {type:"runtime_call", id} });
+      context.finish("succeeded");
     }).immediate();
   }
 
@@ -195,8 +200,9 @@ export class RuntimeLog {
       SELECT u.id,u.at,CAST((julianday(u.at)-2440587.5)*86400000 AS INTEGER),u.task,u.tier,u.provider,u.model,NULL,
         CASE WHEN u.ok=1 THEN 'returned' ELSE 'failed' END,CASE WHEN u.ok=1 THEN 'passed' ELSE 'unknown' END,'unknown','not_recorded',u.ms,u.input_tokens,u.output_tokens,u.error
         FROM llm_usage u WHERE NOT EXISTS(SELECT 1 FROM runtime_calls r WHERE r.id=u.id)
-    ) SELECT * FROM calls ${cursor ? "WHERE at_ms<? OR (at_ms=? AND id<?)" : ""} ORDER BY at_ms DESC,id DESC LIMIT ?`;
-    const rows = this.hub.db.prepare(sql).all(...(cursor ? [cursor[0],cursor[0],cursor[1]] : []),limit+1) as Row[];
+    ) SELECT *, (SELECT trace_id FROM operation_links l JOIN operation_runs r USING(trace_id)
+      WHERE l.entity_type='runtime_call' AND l.entity_id=calls.id AND r.started_ms>?) AS trace_id FROM calls ${cursor ? "WHERE at_ms<? OR (at_ms=? AND id<?)" : ""} ORDER BY at_ms DESC,id DESC LIMIT ?`;
+    const rows = this.hub.db.prepare(sql).all(Date.now()-retentionMs,...(cursor ? [cursor[0],cursor[0],cursor[1]] : []),limit+1) as Row[];
     const page = rows.slice(0,limit), last = page.at(-1);
     return { calls: page, next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at_ms,last.id])).toString("base64url") : null };
   }
