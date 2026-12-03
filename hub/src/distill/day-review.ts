@@ -56,7 +56,7 @@ export interface ReviewItem {
 }
 type TimelineFields = "apps" | "record_ids" | "project_id";
 export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
-type TimelineCorrection = { record_ids: string[]; description: string };
+type TimelineCorrection = { record_ids: string[]; description: string; revision?: number };
 export type TimelineCorrections = Record<string, TimelineCorrection>;
 export const timelineCorrectionKey = (date: string) => `timeline_corrections:${date}`;
 

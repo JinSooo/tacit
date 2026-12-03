@@ -62,6 +62,12 @@ test("a manual edit on a historical duplicate follows the same occurrence throug
       expect((await ctx.send(`/v1/days/${date}/segments/${saved.id}`, "PATCH", { description })).status).toBe(200);
       for (const owner of [previousDay, day]) expect((await read(owner))[0].description).toBe(description);
     }
+    const privateContext = fixture({ source: "manual.note", t_start: at(32), sensitivity: "private" });
+    ctx.db.ingest([privateContext]);
+    ctx.store.upsertDay({ date: day, detail: { record_ids: [raw.id, privateContext.id], items: [saved] } });
+    // A later change in the source page's visibility withdraws only its inherited edit.
+    expect((await read(previousDay))[0].description).toBe("Verified the gate on " + previousDay);
+    expect((await read(day))[0].description).toBe("Verified the gate on " + day);
   } finally { await ctx.cleanup(); }
 });
 

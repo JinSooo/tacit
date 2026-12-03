@@ -1,5 +1,5 @@
 /// <reference lib="esnext.temporal" />
-import { projectionWithdrawal } from "./devices/projection-store.ts";
+import { projectionWithdrawal, touchProjectionDay } from "./devices/projection-store.ts";
 import type { HubDB } from "./db.ts";
 import { isValidTimeZone } from "./hub-json.ts";
 import { InputError } from "./input-error.ts";
@@ -183,11 +183,13 @@ export function correctTimelineSegment(store: DistillStore, date: string, id: st
   return projectionWithdrawal(store.hub.db, () => {
     const item = findSegment(store,date,id);
     if (!item) return null;
-    for (const owner of store.correctionDates(date, item)) {
-      const key = timelineCorrectionKey(owner);
-      const corrections = store.getState<TimelineCorrections>(key);
-      store.setState(key, { ...corrections, [id]: { record_ids: item.record_ids, description: text } });
-    }
+    const owners = store.correctionDates(date, item);
+    const prior = owners.map(owner => store.getState<TimelineCorrections>(timelineCorrectionKey(owner)));
+    const revision = 1 + Math.max(...prior.map(edits => edits?.[id]?.revision ?? 0));
+    // Keep the edit at its source. Refresh matching pages so paired devices read
+    // the newest applicable edit using its original evidence and visibility.
+    store.setState(timelineCorrectionKey(date), { ...prior[0], [id]: { record_ids: item.record_ids, description: text, revision } });
+    for (const other of owners) if (other !== date) touchProjectionDay(store.hub.db, other);
     return { item: { ...item, description: text } };
   });
 }

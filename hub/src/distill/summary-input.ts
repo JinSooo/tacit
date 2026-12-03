@@ -54,7 +54,7 @@ export function daySummaryInput(store: DistillStore, date: string, start: number
     WHERE ${reviewWindowFilter} AND ${publicRecord}
     ORDER BY r.t_start_ms,r.id`).all(...reviewWindowArgs(start, end));
   return JSON.stringify([
-    records, [...ownership], day, store.getState(timelineCorrectionKey(date)),
+    records, [...ownership], day, store.getState(timelineCorrectionKey(date)), store.timelineCorrections(date, day?.detail?.items ?? []),
     readGeneral(store.hub).language, localMacDeviceIds(store.hub),
   ]);
 }
