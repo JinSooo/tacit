@@ -341,6 +341,11 @@ class TimelineSyncTest {
             .getValue(today).overview
         assertEquals("Confirmed the exhibit date. The artists chose a venue that was close to transit and had rooms for several " +
             "simultaneous workshops… Ordered the posters. The invites went out.", overview)
+        val lines = "甲乙丙丁".map { it + "育苗标签".repeat(11) + "。" }
+        val rows = lines.mapIndexed { i, line -> item("bed-$i", "${today}T10:0$i:00+08:00", line) }
+        cache.apply(1, 2, JSONArray(listOf(day(today, 2, "+08:00", null, rows))))
+        assertEquals(lines.take(3).joinToString(""), cache.snapshots.value
+            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
     }
 
     // 回归（2026-11-24 审查第 2 条）

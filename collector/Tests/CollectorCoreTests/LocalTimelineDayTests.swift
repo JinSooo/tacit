@@ -88,6 +88,13 @@ import Testing
     """.utf8))
   let local = LocalTimelineDay(now, calendar: tokyo)
   #expect(local.project([cached], now: now)?.summary == "Loaded the gear. Fallback title Checked the tide. Packed the v2.1 meter.")
+  let longRows = rows.replacingOccurrences(of: "Loaded the gear.", with: String(repeating: "survey ", count: 76) + "completed.")
+  let longDiary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
+     "detail":{"items":[\(longRows)]}}
+    """.utf8))
+  let shortened = try #require(local.project([longDiary], now: now)?.summary)
+  #expect(shortened.contains("survey") && shortened.split(separator: " ").count <= 70)
   #expect(LocalTimelineDay(local.interval.start.addingTimeInterval(-1), calendar: tokyo)
     .project([cached], now: now)?.detail?.items?.isEmpty ?? true)
 }

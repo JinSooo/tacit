@@ -118,7 +118,20 @@ function overviewLines(items: LocatedItem[]) {
     if (!lines.has(key)) lines.set(key, line);
     if (lines.size === 4) break;
   }
-  return [...lines.values()];
+  const sentences = [...lines.values()];
+  const cjk = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(sentences.join(""));
+  let remaining = cjk ? 160 : 70;
+  return sentences.filter(sentence => {
+    // Timeline adds terminal punctuation when a segment supplied a title.
+    const text = /[。！？.!?…]$/u.test(sentence) ? sentence : sentence + ".";
+    const units = cjk
+      ? text.match(/[A-Za-z0-9]+(?:[._/+:\-][A-Za-z0-9]+)*|[^\s]/gu)
+      : text.match(/[\p{L}\p{N}]+(?:[._/+:\-][\p{L}\p{N}]+)*/gu);
+    const cost = units?.length ?? 0;
+    if (cost > remaining) return false;
+    remaining -= cost;
+    return true;
+  });
 }
 
 export async function readLocalTimeline(day: string, options: DayReadOptions) {
