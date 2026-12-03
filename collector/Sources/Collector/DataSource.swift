@@ -42,10 +42,19 @@ enum SystemPermissions {
   }
 
   static func microphone() -> SourcePermission {
+    switch microphoneAccess() {
+    case .granted: return .granted
+    case .undetermined: return .notDetermined
+    default: return .denied
+    }
+  }
+
+  static func microphoneAccess() -> CaptureStateObservation.Permission {
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized: return .granted
-    case .notDetermined: return .notDetermined
-    default: return .denied
+    case .notDetermined: return .undetermined
+    case .denied, .restricted: return .denied
+    @unknown default: return .unknown
     }
   }
   static func requestMicrophone() {
@@ -55,10 +64,22 @@ enum SystemPermissions {
 
   /// 没有公开的完全磁盘访问查询接口：尝试打开 Safari 历史库（不读内容，立刻关闭）。没装 Safari 历史时视为不需要。
   static func safariHistoryReadable() -> SourcePermission {
+    switch safariHistoryAccess() {
+    case .granted: return .granted
+    case .notRequired: return .notNeeded
+    default: return .denied
+    }
+  }
+
+  static func safariHistoryAccess() -> CaptureStateObservation.Permission {
     let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Safari/History.db").path
-    let fd = open(path, O_RDONLY)
+    let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     if fd >= 0 { close(fd); return .granted }
-    return errno == ENOENT ? .notNeeded : .denied
+    switch errno {
+    case ENOENT: return .notRequired
+    case EPERM, EACCES: return .denied
+    default: return .unknown
+    }
   }
 }
 

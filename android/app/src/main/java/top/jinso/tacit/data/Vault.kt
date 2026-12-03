@@ -22,6 +22,10 @@ class Vault(
     private val onSendableChange: () -> Unit = {},
 ) {
     private val db: SQLiteDatabase
+    private var operationTablesReady = false
+    private var operationJournal: OperationJournal? = null
+    private var clearedUnpairedOperations = false
+    @Volatile private var operationDestination: SyncDestination? = null
     val changes = MutableStateFlow(0L)
     /**
      * Sync bookkeeping (cursors, last sync, relay journal) is saved several times per round. Only pages that show
@@ -67,6 +71,8 @@ class Vault(
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        operationDestination = syncConnection().liveDestination()
+        withOperationJournal { }
     }
 
     private fun migrateDeliveryScope() {
@@ -244,7 +250,13 @@ class Vault(
         }
         draft.corrects?.let(onTranscriptInvalidated)
         changes.value++
-        if (draft.source in Sources.UPLOADABLE && connection.liveDestination() != null) onSendableChange()
+        val destination = connection.liveDestination()
+        if (draft.source in Sources.UPLOADABLE && destination != null) {
+            if (!draft.private) withOperationJournal(destination) {
+                if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) uploadQueued(id)
+            }
+            onSendableChange()
+        }
         return id
     }
     @Synchronized fun list(query: String = "", source: String? = null, limit: Int = 500, from: Long? = null, until: Long? = null): List<HistoryRecord> {
@@ -431,14 +443,19 @@ class Vault(
     }
 
     private fun storeSyncConnection(before: JSONObject?, data: JSONObject?) {
+        val changedDestination = data.liveDestination() != before.liveDestination()
         transaction {
             val destination = data.liveDestination()
-            if (destination != before.liveDestination()) {
+            if (changedDestination) {
                 db.delete("sync_deletes", null, null)
                 db.delete("mac_summaries", null, null)
                 destination?.let { bindUnassignedRecords(it.hub) }
             }
             writeSyncConnection(data)
+        }
+        if (changedDestination) {
+            operationDestination = data.liveDestination()
+            withOperationJournal { }
         }
         syncChanges.value++
         if (syncContentChanged(before, data)) changes.value++
@@ -464,6 +481,88 @@ class Vault(
     }
 
     @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
+
+    // Capture observations snapshot this without opening the database or waiting on the Vault lock.
+    internal fun operationDestination(): SyncDestination? = operationDestination
+
+    /** Diagnostic storage is best effort and stays outside business transactions. */
+    @Synchronized internal fun <T> withOperationJournal(
+        destination: SyncDestination? = null, block: OperationJournal.() -> T,
+    ): T? {
+        return try {
+            val active = syncConnection().liveDestination()
+            if (destination != null && active != destination) return null
+            if (!operationTablesReady) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS operation_journal(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS operation_traces(key TEXT PRIMARY KEY, data TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS operation_events(trace TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(trace,seq))")
+                operationTablesReady = true
+            }
+            if (active == null) {
+                if (!clearedUnpairedOperations) clearOperationJournal()
+                clearedUnpairedOperations = true
+                return null
+            }
+            clearedUnpairedOperations = false
+            val journal = operationJournal(active)
+            journal.advance(System.currentTimeMillis())
+            val result = journal.block()
+            if (journal.changed) persistOperations(journal)
+            result
+        } catch (_: Exception) {
+            // A failed write leaves the database as the source of truth on the next call.
+            operationJournal = null
+            null
+        }
+    }
+
+    private fun clearOperationJournal() {
+        operationJournal = null
+        transaction {
+            db.delete("operation_events", null, null)
+            db.delete("operation_traces", null, null)
+            db.delete("operation_journal", null, null)
+        }
+    }
+
+    private fun operationJournal(destination: SyncDestination): OperationJournal {
+        val scope = operationScope(destination)
+        operationJournal?.let { if (it.scope == scope) return it }
+        val meta = db.rawQuery("SELECT data FROM operation_journal WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+        }
+        val state = if (meta?.optString("scope") == scope) {
+            val traces = JSONObject()
+            db.rawQuery("SELECT key,data FROM operation_traces", emptyArray<String>()).use { rows ->
+                while (rows.moveToNext()) traces.put(rows.getString(0), JSONObject(rows.getString(1)))
+            }
+            val events = JSONArray()
+            db.rawQuery("SELECT data FROM operation_events ORDER BY rowid", emptyArray<String>()).use { rows ->
+                while (rows.moveToNext()) events.put(JSONObject(rows.getString(0)))
+            }
+            meta.put("traces", traces).put("events", events)
+        } else {
+            if (meta != null) clearOperationJournal()
+            null
+        }
+        return OperationJournal(state, scope, System.currentTimeMillis()).also { operationJournal = it }
+    }
+
+    private fun persistOperations(journal: OperationJournal) {
+        transaction {
+            for ((key, value) in journal.traceUpdates) {
+                if (value == null) db.delete("operation_traces", "key=?", arrayOf(key))
+                else db.execSQL("INSERT OR REPLACE INTO operation_traces VALUES(?,?)", arrayOf(key, value.toString()))
+            }
+            for ((key, value) in journal.eventUpdates) {
+                if (value == null) db.delete("operation_events", "trace=? AND seq=?", arrayOf(key.trace, key.seq.toString()))
+                else db.execSQL("INSERT INTO operation_events VALUES(?,?,?)", arrayOf<Any>(key.trace, key.seq, value.toString()))
+            }
+            if (journal.metadataChanged) db.execSQL("INSERT OR REPLACE INTO operation_journal VALUES(1,?)",
+                arrayOf(journal.metadata().toString()))
+        }
+        journal.markStored()
+    }
 
     private fun syncState(id: String): String? =
         db.rawQuery("SELECT state FROM sync_records WHERE id=?", arrayOf(id)).use {

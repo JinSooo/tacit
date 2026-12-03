@@ -1,4 +1,5 @@
 import CollectorCore
+import CryptoKit
 import Foundation
 import Testing
 @testable import Collector
@@ -97,5 +98,91 @@ import Testing
     #expect(removal.error == nil)
     #expect(scheduler.installedExtensions().isEmpty)
     #expect(!scheduler.plugins.contains(id))
+  }
+
+  @Test func stdioPluginUsesOneTraceForItsWritesAndRecordsChildFailure() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-plugin-trace-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let command = root.appendingPathComponent("fixture-plugin")
+    try Data("""
+      #!/bin/sh
+      printf '%s\\n' '{"type":"ingest","id":1,"records":[{"source":"mac.browser","title":"synthetic content"}]}'
+      read -r first || exit 20
+      printf '%s\\n' '{"type":"ingest","id":2,"records":[{"source":"mac.browser","title":"synthetic content"}]}'
+      read -r second || exit 21
+      printf '%s\\n' '{"type":"summary","accepted":1,"failure":"synthetic child error"}'
+      exit 1
+      """.utf8).write(to: command)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
+    let config = Config(dataDir: root, repo: root.path, bun: command.path)
+    let hub = Curve25519.KeyAgreement.PrivateKey()
+    let device = Curve25519.KeyAgreement.PrivateKey()
+    let deviceID = "mac-abcd2345"
+    let publicKey = DeviceEnvelope.publicKeyBase64URL(hub.publicKey)
+    let files = LocalDeviceLink.Files(directory: root)
+    try files.write(.collector, JSONEncoder().encode([
+      "hub_id": DeviceJSON.string(try DeviceProtocol.hubID(forPublicKey: hub.publicKey.rawRepresentation)),
+      "hub_pk": .string(publicKey), "device_id": .string(deviceID), "mode": .string("local"),
+      "addrs": .array([.string(config.hubURL.absoluteString)]), "relay": .null,
+    ]))
+    let transport = FixtureTransport(hub: hub, device: device)
+    let keys = LocalDeviceLink.Keys(read: { _ in device.rawRepresentation }, create: { _, _ in })
+    let session = HostDeviceSession(origin: { config.hubURL }, files: files, keys: keys, transport: { _ in transport })
+    let key = SymmetricKey(size: .bits256)
+    let scope = OperationRecorder.scope(route: .local, device: deviceID, identity: publicKey)
+    let recorder = try #require(OperationRecorder(directory: root, scope: scope) { key })
+    let scheduler = PluginScheduler(config: config, deviceSession: session) { value in value == scope ? recorder : nil }
+
+    scheduler.setActive("browser", true)
+    let result = await withCheckedContinuation { continuation in
+      scheduler.run(["browser"], since: nil) { continuation.resume(returning: $0["browser"]) }
+    }
+    #expect(result?.ok == false)
+
+    let requests = await transport.contexts
+    #expect(requests.count == 2)
+    let traceKey = try #require(requests.first?["trace_key"])
+    #expect(requests.allSatisfy { $0["trace_key"] == traceKey && $0["operation"] == .string("plugin.run") })
+
+    let batch = try #require(await recorder.batch())
+    let data = try JSONEncoder().encode(batch)
+    let json = try JSONDecoder().decode([String: DeviceJSON].self, from: data)
+    let events = try #require(json["events"]?.arrayValue)
+    #expect(events.allSatisfy { $0.objectValue?["trace_key"] == traceKey })
+    #expect(events.filter { $0.objectValue?["phase"] == .string("attempt") }.count == 2)
+    #expect(events.contains { $0.objectValue?["attrs"]?.objectValue?["error_code"] == .string("storage_busy") })
+    #expect(events.last?.objectValue?["outcome"] == .string("failed"))
+    let diagnosticText = String(decoding: data, as: UTF8.self)
+    #expect(!diagnosticText.contains("synthetic child error"))
+    #expect(!diagnosticText.contains("synthetic content"))
+    #expect(!diagnosticText.contains("browser"))
+  }
+
+  private actor FixtureTransport: DeviceTransport {
+    let maxEnvelopeBytes = DeviceProtocol.maxEnvelopeBytes
+    let hub: Curve25519.KeyAgreement.PrivateKey
+    let device: Curve25519.KeyAgreement.PrivateKey
+    var contexts: [[String: DeviceJSON]] = []
+
+    init(hub: Curve25519.KeyAgreement.PrivateKey, device: Curve25519.KeyAgreement.PrivateKey) {
+      self.hub = hub
+      self.device = device
+    }
+
+    func send(_ request: SealedDeviceRequest) async throws -> DeviceTransportResponse {
+      let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: request.wireData)
+      let plain = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: hub, senderPublicKey: device.publicKey)
+      let fields = try JSONDecoder().decode([String: DeviceJSON].self, from: plain)
+      #expect(fields["op"] == .string("ingest"))
+      let context = try #require(fields["body"]?.objectValue?["operation_context"]?.objectValue)
+      contexts.append(context)
+      let payload = contexts.count == 1
+        ? #"{"status":200,"body":{"accepted":1,"duplicates":0,"rejected":[]}}"#
+        : #"{"status":503,"body":{"error":"synthetic failure detail"}}"#
+      let sealed = try DeviceEnvelope.sealResponsePlaintext(Data(payload.utf8), requestNonce: request.nonce,
+        senderPrivateKey: hub, recipientPublicKey: device.publicKey)
+      return .init(statusCode: 200, body: try JSONEncoder().encode(sealed))
+    }
   }
 }

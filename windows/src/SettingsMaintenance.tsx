@@ -11,6 +11,7 @@ import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsFreeSpace } from "./SettingsFreeSpace";
 import { SettingsIncrementalBackup } from "./SettingsIncrementalBackup";
 import { SettingsHistoryBackup } from "./SettingsHistoryBackup";
+import { OperationReport } from "./OperationReport";
 import { SettingsRunLog } from "./SettingsRunLog";
 import type { OpenAuditTarget } from "./settingsTypes";
 import { settingsWords } from "./words";
@@ -29,6 +30,7 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
   const [message, setMessage] = useState<{ task: string; text: string }>();
   const [preview, setPreview] = useState<{ title: string; value: string; backup?: boolean }>();
   const [dataBackup, setDataBackup] = useState<{ path: string; records: number }>();
+  const [reporting, setReporting] = useState(false);
   const [logs, setLogs] = useState(false);
   const [revision, refresh] = useState(0);
   const ready = snapshot?.hub.state === "running";
@@ -73,6 +75,8 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
     <Section>
       <Row title={t.runLog}><button type="button" className="text-button" onClick={() => setLogs(true)}>{l("打开", "Open")}</button></Row>
       <Row title={l("诊断信息", "Diagnostics")}>
+        {ready && (snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin") &&
+          <button type="button" className="text-button" onClick={() => setReporting(true)}>{l("报告问题","Report a problem")}</button>}
         <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("diagnostic", showDiagnostic)}>{t.copy}</button>
         <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("logs", api.logs)}>{t.openLogs}</button>
       </Row>
@@ -154,6 +158,9 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
     </Section>
     {error && <p className="settings-message attention" role="alert">{error}</p>}
     {!!busy && <DelayedMessage text={t.working} />}
+    {reporting && ready && (snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin") &&
+      <OperationReport key={`${viewerEpoch}/${snapshot?.remote?.generation ?? 0}`} lang={lang}
+        generation={snapshot?.remote?.generation ?? 0} close={() => setReporting(false)} />}
     {preview && <ConfirmDialog title={preview.title} close={() => setPreview(undefined)}>
       {preview.backup && <p>{l("请把密钥存进密码管理器，和数据备份分开保存。", "Save the key in a password manager, separate from your data backup.")}</p>}
       <pre className="settings-code settings-preview">{preview.value}</pre>

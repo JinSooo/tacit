@@ -13,7 +13,7 @@ export const devicePermissionDenied = "当前设备权限不足";
 
 const collectOps = new Set([
   "ingest", "delete", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings",
-  "audio.skipped", "audio.samples", "audio.lines", "conversations", "conversations.put", "collector.status", "relay",
+  "audio.skipped", "audio.samples", "audio.lines", "conversations", "conversations.put", "collector.status", "relay", "operations.publish",
 ]);
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
 export const freshRecordReads = new Set([...quoteMarkReads, "records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
@@ -37,6 +37,7 @@ const adminOps = new Set([
   "settings.keys.put", "settings.keys.delete", "settings.general.get", "settings.general.put",
   "settings.relay.get", "settings.relay.put", "settings.relay.test", "audio.settings.get", "audio.settings.put",
   "runtime.models", "runtime.call", "runtime.background",
+  "operations.list", "operations.trace", "diagnostic.case.create", "diagnostic.case.get",
 ]);
 
 export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" | "unknown" {

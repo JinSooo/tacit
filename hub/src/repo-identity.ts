@@ -1,12 +1,65 @@
+import { dlopen } from "bun:ffi";
 import { homedir } from "node:os";
 import { basename, dirname, resolve, sep, win32 } from "node:path";
-import { repositoryPath, repositoryPathKey, windowsPathContains } from "../../packages/platform/paths.ts";
+import { repositoryPath as absolutePath, windowsPathContains } from "../../packages/platform/paths.ts";
 
-export { repositoryPath, repositoryPathKey, windowsPathContains };
+export { windowsPathContains };
+
+const windowsNames = process.platform === "win32" ? dlopen("kernel32.dll", {
+  GetLongPathNameW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
+}) : null;
+// Win32 长路径最多 32,767 个 UTF-16 码元。同步调用可共用这个含终止符的缓冲区。
+const longName = windowsNames ? Buffer.alloc(32_768 * 2) : null;
+const fileNamespace = /^\\\\\?\\(?:(UNC)\\|(?=[a-z]:\\))/i;
+// 末尾的点、空格和 DOS 设备名在扩展路径中可作为字面文件名，去掉前缀会改变含义。
+const verbatimName = /[. ](?:\\|$)|\\(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:[.\\]|$)/i;
+
+function windowsComparisonPath(absolute: string): string {
+  const prefix = fileNamespace.exec(absolute);
+  if (!prefix || verbatimName.test(absolute)) return absolute;
+  return (prefix[1] ? "\\\\" : "") + absolute.slice(prefix[0].length);
+}
+
+export function repositoryPath(path: string, platform = process.platform): string {
+  const absolute = absolutePath(path, platform);
+  if (platform !== "win32" || !windowsNames || !longName || absolute.includes("\0")) return absolute;
+  // 只查询文件路径，设备名和命名管道保留原写法。
+  if (/^\\\\[.?]\\/.test(absolute) && !fileNamespace.test(absolute)) return absolute;
+  const root = win32.parse(absolute).root;
+  // 已删除的工作树和未创建的子目录仍可由最近存在的祖先认出。目录联接保留自身名字。
+  for (let prefix = absolute; prefix !== root; prefix = win32.dirname(prefix)) {
+    const namespaced = win32.toNamespacedPath(prefix);
+    const input = Buffer.from(namespaced + "\0", "utf16le");
+    const length = windowsNames.symbols.GetLongPathNameW(input, longName, longName.length / 2);
+    if (length > 0 && length < longName.length / 2) {
+      const expanded = longName.toString("utf16le", 0, length * 2);
+      if (namespaced.toLowerCase() === expanded.toLowerCase()) return absolute;
+      const relative = win32.relative(win32.toNamespacedPath(root), expanded);
+      return win32.join(root, relative) + absolute.slice(prefix.length);
+    }
+  }
+  return absolute;
+}
+
+export function repositoryPathKey(path: string, platform = process.platform): string {
+  const absolute = repositoryPath(path, platform);
+  return platform === "win32" ? windowsComparisonPath(absolute).toLowerCase() : absolute;
+}
+
+function windowsDepth(absolute: string): number {
+  return absolute.split(win32.sep).filter(Boolean).length;
+}
 
 export function repoContainsPath(repo: string, path: string, platform = process.platform, home = homedir()): boolean {
   if (platform === "win32") {
-    return repositoryPathKey(repo, platform) !== repositoryPathKey(home, platform) && windowsPathContains(repo, path);
+    const root = windowsComparisonPath(absolutePath(repo, platform));
+    const target = windowsComparisonPath(absolutePath(path, platform));
+    const volume = win32.parse(root).root.toLowerCase();
+    if (volume !== win32.parse(target).root.toLowerCase()) return false;
+    const userHome = windowsComparisonPath(absolutePath(home, platform));
+    if (windowsDepth(root) === windowsDepth(userHome) && volume === win32.parse(userHome).root.toLowerCase()
+      && repositoryPathKey(repo, platform) === repositoryPathKey(home, platform)) return false;
+    return windowsPathContains(root, target) || windowsPathContains(repositoryPathKey(repo, platform), repositoryPathKey(path, platform));
   }
   const root = resolve(repo), absolute = resolve(path);
   return root !== home && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
@@ -14,9 +67,12 @@ export function repoContainsPath(repo: string, path: string, platform = process.
 
 /** 按路径边界取最长别名，不能把 foo 和 foobar 当成同一仓库。 */
 export function projectForPath<T extends { keys: { repos: string[] } }>(path: string, projects: T[], platform = process.platform): T | null {
-  const absolute = repositoryPath(path, platform);
+  const absolute = absolutePath(path, platform);
   return projects.flatMap(project => project.keys.repos.flatMap(repo => {
-    return repoContainsPath(repo, absolute, platform) ? [{ project, length: repositoryPath(repo, platform).length }] : [];
+    if (!repoContainsPath(repo, absolute, platform)) return [];
+    const root = absolutePath(repo, platform);
+    // 长短名的字符数不同，Windows 按目录层数选最具体的仓库。
+    return [{ project, length: platform === "win32" ? windowsDepth(windowsComparisonPath(root)) : root.length }];
   })).sort((a,b) => b.length - a.length)[0]?.project ?? null;
 }
 

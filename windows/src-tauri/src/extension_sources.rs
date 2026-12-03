@@ -1,12 +1,15 @@
 use crate::{
+    capture_state::Observation,
     config::AppPaths,
     emit_status_changed,
     hub_supervisor::configure_no_window,
     locale::Lang,
+    operation_trace::{Journal, Scope},
     plugins::{plugin_failure_message, PluginRunner},
     window::SourceRun,
     AppState, StatusSnapshot,
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
@@ -75,6 +78,24 @@ pub(crate) async fn installed_ids(data: &Path) -> Vec<String> {
     }
     ids.sort();
     ids
+}
+
+async fn observe_saved_source(paths: &AppPaths, journal: &Journal, id: &str, previous: Option<bool>) {
+    let Some(scope) = Scope::current(&paths.data_dir) else {
+        return;
+    };
+    if let Some(plugin) = installed(&paths.data_dir, id).await {
+        if previous != Some(plugin.enabled) {
+            let at_ms = Utc::now().timestamp_millis();
+            journal.observe_capture(
+                &scope,
+                [
+                    (at_ms, Observation::ExtensionSource(id, plugin.enabled)),
+                    (at_ms, Observation::ExtensionPermission(id)),
+                ],
+            );
+        }
+    }
 }
 
 pub(crate) async fn snapshot(state: &AppState) -> ExtensionSources {
@@ -268,6 +289,7 @@ pub(crate) async fn extension_manage(
     let response = manage_source(
         &state.plugins,
         &state.paths,
+        &state.uploader.journal,
         state.current_lang(),
         &request,
         id,
@@ -283,6 +305,7 @@ pub(crate) async fn extension_manage(
 async fn manage_source(
     plugins: &PluginRunner,
     paths: &AppPaths,
+    journal: &Journal,
     lang: Lang,
     request: &Request,
     id: Option<&str>,
@@ -290,9 +313,17 @@ async fn manage_source(
     on_change: impl Fn(),
 ) -> Result<Value, String> {
     let mut run_guard = None;
+    let mut previous = None;
+    let changes_source = matches!(
+        request,
+        Request::Enable { .. } | Request::Install { .. } | Request::Configure { .. }
+    );
     if let Some(id) = id {
         let uninstall = matches!(request, Request::Uninstall { .. });
-        if uninstall && installed(&paths.data_dir, id).await.is_some() {
+        if uninstall || changes_source {
+            previous = installed(&paths.data_dir, id).await.map(|plugin| plugin.enabled);
+        }
+        if uninstall && previous.is_some() {
             check(
                 management(
                     paths,
@@ -302,6 +333,7 @@ async fn manage_source(
                 )
                 .await?,
             )?;
+            observe_saved_source(paths, journal, id, previous).await;
             on_change();
             plugins.cancel_plugin(id);
         }
@@ -322,6 +354,9 @@ async fn manage_source(
     .await
     .and_then(check);
     if let (Ok(_), Some(id)) = (&response, id) {
+        if changes_source {
+            observe_saved_source(paths, journal, id, previous).await;
+        }
         match request {
             Request::Enable { enabled: false, .. } => {
                 plugins.cancel_plugin(id);
@@ -367,12 +402,14 @@ pub(crate) async fn extension_run(
 mod tests {
     use super::*;
     use crate::config::CollectorSettings;
+    use crate::operation_trace::test_support::{events, local_files};
     use std::{fs, sync::atomic::AtomicBool};
     use tokio::sync::{watch, RwLock};
 
     #[tokio::test]
     async fn rejected_update_waits_for_active_run_and_preserves_enabled_plugin() {
         let data = tempfile::tempdir().unwrap();
+        local_files(data.path());
         let id = "ext-paper-kite";
         let paths = AppPaths {
             data_dir: data.path().into(),
@@ -429,7 +466,10 @@ if ($request.action -eq 'enable') {
             ticket: "expired".into(),
             values: json!({}),
         };
-        let update = manage_source(&plugins, &paths, Lang::En, &request, Some(id), None, || {});
+        let journal = Journal::new(paths.data_dir.clone());
+        let update = manage_source(
+            &plugins, &paths, &journal, Lang::En, &request, Some(id), None, || {},
+        );
         tokio::pin!(update);
         assert!(
             tokio::time::timeout(Duration::from_millis(100), &mut update)
@@ -442,9 +482,43 @@ if ($request.action -eq 'enable') {
 
         assert_eq!(update.await, Err("Preview expired".into()));
         assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(installed_file).unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(&fs::read(&installed_file).unwrap()).unwrap(),
             old
         );
         assert_eq!(fs::read_to_string(cursor).unwrap(), r#"{"position":43}"#);
+
+        for enabled in [false, true, true] {
+            let request = Request::Enable {
+                id: id.into(),
+                enabled,
+            };
+            manage_source(&plugins, &paths, &journal, Lang::En, &request, Some(id), None, || {})
+                .await
+                .unwrap();
+        }
+        let uninstall = Request::Uninstall {
+            id: id.into(),
+            delete_records: false,
+        };
+        let response = manage_source(
+            &plugins, &paths, &journal, Lang::En, &uninstall, Some(id), None, || {},
+        )
+        .await;
+        assert_eq!(response, Err("Preview expired".into()));
+        assert!(!installed(data.path(), id).await.unwrap().enabled);
+        let recorded = events(&journal, data.path());
+        let recorded = recorded.as_array().unwrap();
+        assert_eq!(recorded.len(), 4);
+        let source_ref = &recorded[0]["attrs"]["source_ref"];
+        for (event, (control, value)) in recorded.iter().zip([
+            ("source", "disabled"),
+            ("permission", "unknown"),
+            ("source", "enabled"),
+            ("source", "disabled"),
+        ]) {
+            assert_eq!(event["attrs"], json!({
+                "control": control, "target": "extension", "value": value, "source_ref": source_ref,
+            }));
+        }
     }
 }

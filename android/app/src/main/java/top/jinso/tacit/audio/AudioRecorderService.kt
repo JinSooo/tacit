@@ -34,6 +34,7 @@ class AudioRecorderService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val token = intent?.getLongExtra("generation", -1) ?: -1
         if (intent?.action == "stop") { AudioController(this).stop(); stopSelf(); return START_NOT_STICKY }
+        runtime.app.captureState.microphoneChanged()
         if (!runtime.requested || token != runtime.generation || !runtime.allowed() ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf(); return START_NOT_STICKY
@@ -111,6 +112,7 @@ class AudioRecorderService : Service() {
                 // A stop/pause may race the native start. Only a still-wanted, successful start persists intent.
                 if (!running || !runtime.requested || token != runtime.generation || !runtime.allowed()) return
                 runtime.app.prefs.audioCaptureWanted = true
+                runtime.app.captureState.sourceChanged()
                 runtime.message = null
                 runtime.recording = true
             }
@@ -124,6 +126,7 @@ class AudioRecorderService : Service() {
                 val poll = reads++ % POLL_EVERY_READS == 0
                 if (poll) {
                     allowed = runtime.allowed()
+                    runtime.app.captureState.microphoneChanged(poll = true)
                     if (Build.VERSION.SDK_INT >= 29) input.activeRecordingConfiguration?.let { silence.update(it.isClientSilenced) }
                     // Listing outputs is a heavy audioserver call; only pay for it while something is playing.
                     val music = audioManager.isMusicActive
@@ -169,6 +172,7 @@ class AudioRecorderService : Service() {
                     else R.string.recording_start_failed)
             }
         } finally {
+            runtime.app.captureState.microphoneChanged()
             if (!silence.silenced && used >= SAMPLE_RATE / 2) {
                 val tail=segment.copyOf(used)
                 try { runtime.captured(tail,start,token,final=true) } catch (_: Exception) { runtime.report(R.string.recording_tail_failed) } finally { tail.fill(0) }

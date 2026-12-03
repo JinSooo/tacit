@@ -1,6 +1,8 @@
 package top.jinso.tacit.sync
 
 import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.OperationJournal
+import top.jinso.tacit.data.CaptureState
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +21,7 @@ class HubE2eTest {
         val origin = invite.addresses.single()
         val admin = requireNotNull(System.getenv("TACIT_E2E_ADMIN"))
         val token = requireNotNull(System.getenv("TACIT_E2E_TOKEN"))
-        fun request(path: String, method: String, json: JSONObject? = null): JSONObject {
+        fun request(path: String, method: String, json: JSONObject? = null, status: Int = 200): JSONObject {
             val connection = URI(admin + path).toURL().openConnection() as java.net.HttpURLConnection
             try {
                 connection.requestMethod = method
@@ -31,7 +33,7 @@ class HubE2eTest {
                     connection.doOutput = true
                     connection.outputStream.use { it.write(json.toString().toByteArray()) }
                 }
-                assertEquals(path, 200, connection.responseCode)
+                assertEquals(path, status, connection.responseCode)
                 return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             } finally { connection.disconnect() }
         }
@@ -52,14 +54,39 @@ class HubE2eTest {
         val badSource = note("mac.screen")
         val originals = listOf(original, deleted, phoneDeleted, badSource)
         val records = JSONArray(originals.map { sendingCopy(it.toString(), device) })
+        val operations = OperationJournal(null, "fixture-pairing", System.currentTimeMillis())
+        val ids = originals.map { it.getString("id") }
         val body = JSONObject().put("records", records)
+        attachRecordContexts(body,ids,operations.uploadAttempts(ids))
         val first = phone.send("ingest", body)
         assertEquals(3, first.getInt("accepted"))
         assertEquals(setOf(3), uploadReceipt(first, records.length()).keys)
+        attachRecordContexts(body,ids,operations.uploadAttempts(ids))
         val duplicate = phone.send("ingest", body)
         assertEquals(3, duplicate.getInt("duplicates"))
         assertEquals(setOf(3), uploadReceipt(duplicate, records.length()).keys)
         assertEquals("local-device", original.getString("device"))
+        operations.uploadReceipt(ids,setOf(3),accepted = 0,duplicates = 3)
+        val start = System.currentTimeMillis() - 60_000
+        assertTrue(operations.captureState(CaptureState.DISABLED, start - 5_000))
+        assertTrue(operations.captureState(CaptureState.ENABLED, start + 1_000))
+        assertTrue(operations.captureState(CaptureState.DENIED, start + 2_000))
+        val operationsBatch = operations.batch()!!
+        assertTrue(operationsBatch.acknowledgedBy(phone.send(PUBLISH_OPERATIONS, operationsBatch.body())))
+        val report = request("/v1/diagnostic-cases","POST",JSONObject().put("category","sync"),status = 201)
+        val causes = report.getJSONObject("summary").getJSONArray("failures")
+        assertEquals(1, causes.length())
+        assertEquals("sync.upload", causes.getJSONObject(0).getString("operation"))
+        assertEquals("ingest", causes.getJSONObject(0).getString("step"))
+        val capture = request("/v1/diagnostic-cases", "POST", JSONObject().put("category", "capture")
+            .put("from", Instant.ofEpochMilli(start).toString()).put("to", Instant.ofEpochMilli(start + 3_000).toString()), status = 201)
+        val history = request("/v1/diagnostic-cases/" + capture.getString("id"), "GET").getJSONObject("capture_history")
+        assertEquals("disabled", history.getJSONArray("before").getJSONObject(0).getString("value"))
+        val during = history.getJSONArray("during")
+        assertEquals(2, during.length())
+        assertEquals("enabled", during.getJSONObject(0).getString("value"))
+        assertEquals(device, during.getJSONObject(1).getString("device"))
+        assertEquals("denied", during.getJSONObject(1).getString("value"))
 
         val correction = note("manual.correction", original.getString("id")).put("device", "mac")
         assertEquals(1, request("/v1/records", "POST", correction)
@@ -117,7 +144,11 @@ class HubE2eTest {
                 .put("body", "[10:00:00] 我：这是合成的测试录音。")
             val id = record.getString("id")
             val batch = listOf(id to record)
-            val upload = requireNotNull(relayUpload(protocol, batch, mailbox.messageBytes))
+            val mobile = OperationJournal(null,"synthetic-relay",System.currentTimeMillis())
+            val upload = requireNotNull(relayUpload(protocol,batch,mailbox.messageBytes) { selected, body ->
+                val ids = selected.map { it.first }
+                attachRecordContexts(body,ids,mobile.uploadAttempts(ids))
+            })
             var confirmed = false
             val exchange = RelayExchange(protocol, journal, mailbox, { delivery, receipt ->
                 assertEquals(listOf(id), delivery.ids)
@@ -128,6 +159,21 @@ class HubE2eTest {
             val receipt = exchange.sendWrite("ingest", upload.request, listOf(id))
             assertEquals(1, receipt.getInt("accepted"))
             assertTrue(confirmed)
+            mobile.uploadReceipt(listOf(id), emptySet(), accepted = 1, duplicates = 0)
+            val publisher = OperationPublisher({ block -> mobile.block(); true })
+            publisher.relay(protocol,mailbox)
+            val submitted = requireNotNull(mobile.mail)
+            requireNotNull(mailbox.await(submitted.nonce,System.currentTimeMillis()+10_000,System::currentTimeMillis))
+            publisher.relay(protocol,mailbox)
+            assertNull(mobile.mail)
+            assertNull(mobile.batch())
+            val sync = request("/v1/diagnostic-cases","POST",JSONObject().put("category","sync"),status = 201)
+            val chains = request("/v1/diagnostic-cases/" + sync.getString("id"),"GET").getJSONArray("traces")
+            val joined = (0 until chains.length()).map(chains::getJSONObject).single {
+                it.getJSONObject("run").optString("device") == paired.id && it.getJSONObject("run").getString("operation") == "sync.upload"
+            }
+            assertFalse(joined.getBoolean("incomplete"))
+            assertTrue(joined.getJSONArray("events").toString().contains("\"transport\":\"relay\""))
             assertTrue(journal.deliveries().isEmpty())
             assertNull(mailbox.get(upload.request.nonce))
             assertFalse(exchange.send("sync", JSONObject().put("cursor", 0)).getBoolean("more"))

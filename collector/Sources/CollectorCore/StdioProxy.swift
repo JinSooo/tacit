@@ -178,7 +178,11 @@ public enum AudioProxy {
               let ref = encoded.removingPercentEncoding, !ref.isEmpty else {
           throw StdioChannelError.invalidRequest
         }
-        return ("audio.skipped", ["conversation_ref": .string(ref)])
+        var payload: [String: DeviceJSON] = ["conversation_ref": .string(ref)]
+        if let context = OperationContext.audioAttempt(try decodeBody()["operation_context"]) {
+          payload["operation_context"] = context
+        }
+        return ("audio.skipped", payload)
       }
       throw StdioChannelError.unsupportedOp
     }
@@ -201,10 +205,12 @@ public enum AudioProxy {
       }
       var request: [String: DeviceJSON] = ["records": .array(stamped)]
       if body["verify_audio_duplicate"] == .bool(true) { request["verify_audio_duplicate"] = .bool(true) }
+      request["operation_context"] = OperationContext.audioAttempt(body["operation_context"])
       return request
     }
     var cleaned = body
     cleaned.removeValue(forKey: "device")
+    cleaned["operation_context"] = OperationContext.audioAttempt(body["operation_context"])
     return cleaned
   }
 

@@ -1,5 +1,5 @@
 import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
-import { WireError } from "./devices/envelope.ts";
+import { object, WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { BusyResponses, isDatabaseBusy } from "./db-busy.ts";
@@ -22,8 +22,11 @@ import { DEFAULT_LAN_PORT, DEFAULT_PORT, dataDirOf, hubModeOf, resolveLanPort, t
 import { createSettings, type SettingsDeps } from "./settings.ts";
 import { DeviceService, type DeviceDeps } from "./devices/service.ts";
 import { Projection } from "./devices/projection.ts";
-import type { ViewerActor } from "./devices/viewer-operations.ts";
+import { localOperationName, type ViewerActor } from "./devices/viewer-operations.ts";
 import { RuntimeLog, backgroundLog } from "./runtime-log.ts";
+import { currentOperation, inOperation, OperationLog } from "./operation-log.ts";
+import { DiagnosticCases } from "./diagnostic-cases.ts";
+import { acceptsOperationContext, journalPublisher, publishOperations, takeOperationContext } from "./devices/operation-publisher.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
 import { excludeTimelineSegment } from "./distill/segment-exclusion.ts";
 
@@ -76,6 +79,8 @@ function authorized(request: Request, token: string): boolean {
 export function createHandler(options: { db: HubDB; token: string; agentToken?: string; port?: number; webDir?: string; settings?: SettingsDeps; devices?: DeviceService; mode?: HubMode; env?: NodeJS.ProcessEnv; deviceOnly?: boolean }) {
   if (!options.token) throw new Error("本地 token 不能为空");
   const { db, token } = options;
+  const operations = new OperationLog(db);
+  const cases = new DiagnosticCases(db);
   const env = options.env ?? options.settings?.env ?? process.env;
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
   const settingsDataDir = options.settings?.dataDir ?? dataDirOf(env);
@@ -99,11 +104,23 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     if (!admin && !agent) return Response.json({ error: "需要有效的 Bearer token" }, { status: 401 });
     if (!admin && !(method === "GET" && /^\/v1\/agent\/(now|get|search|timeline|context)$/.test(url.pathname)
       || method === "POST" && url.pathname === "/v1/agent/append")) return Response.json({ error: "此令牌仅允许 AI 查询与追加" }, { status: 403 });
-    const readJSON = async (): Promise<unknown> => {
-      try { return await request.json(); } catch { throw new InputError("请求体必须是 JSON"); }
-    };
-    return await handleRoute(method, url, readJSON, request.body !== null,
-      host === `127.0.0.1:${port}` ? `http://127.0.0.1:${port}/v1/device` : undefined, undefined, request.headers.get("accept-language"));
+    let payload: Promise<unknown> | undefined;
+    const readJSON = () => payload ??= request.json().catch(() => { throw new InputError("请求体必须是 JSON"); });
+    const operationName = localOperationName(method, url.pathname);
+    let origin;
+    if (operationName && acceptsOperationContext(operationName) && request.body !== null) {
+      // Keep the normal route's validation and error response even if the optional context is unusable.
+      const body = object(await readJSON().catch(() => null));
+      if (body) origin = takeOperationContext(operationName,body,journalPublisher(body.device,true));
+    }
+    const operation = operationName ? operations.start(operationName, {}, {component:"http",root:true,origin}) : null;
+    const response = await inOperation(operation, () => handleRoute(method, url, readJSON, request.body !== null,
+      host === `127.0.0.1:${port}` ? `http://127.0.0.1:${port}/v1/device` : undefined, undefined, request.headers.get("accept-language")));
+    if (operation) {
+      operation.finishResponse(response.status);
+      response.headers.set("X-Tacit-Trace-Id", operation.span.trace_id);
+    }
+    return response;
   };
   // The HTTP entry authenticates its token. DeviceService authorizes its own
   // identity and can enter here only with a route compiled from the op registry.
@@ -114,6 +131,25 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
       if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot());
+      if (method === "POST" && url.pathname === "/v1/operations/publish") {
+        const input = object(await readJSON());
+        const publisher = journalPublisher(input?.device,true);
+        if (!input || !publisher) throw new InputError("本机采集端编号无效");
+        const { device: _, ...batch } = input;
+        return Response.json(publishOperations(db,publisher,batch), {headers:{"Cache-Control":"no-store"}});
+      }
+      if (method === "GET" && url.pathname === "/v1/operations") return Response.json(operations.list(url.searchParams), { headers: { "Cache-Control": "no-store" } });
+      const trace = /^\/v1\/operations\/([0-9a-f]{32})$/.exec(url.pathname);
+      if (method === "GET" && trace) {
+        const value = operations.trace(trace[1]!);
+        return Response.json(value, { status: value.run ? 200 : 404, headers: { "Cache-Control": "no-store" } });
+      }
+      if (method === "POST" && url.pathname === "/v1/diagnostic-cases") return Response.json(cases.create(await readJSON()), { status: 201, headers: { "Cache-Control": "no-store" } });
+      const diagnosticCase = /^\/v1\/diagnostic-cases\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
+      if (method === "GET" && diagnosticCase) {
+        const value = cases.get(diagnosticCase[1]!);
+        return Response.json(value ?? { error: "诊断包不存在或已过期" }, { status: value ? 200 : 404, headers: { "Cache-Control": "no-store" } });
+      }
       if (url.pathname.startsWith("/v1/settings/")) {
         const deviceResponse = await options.devices?.settings(method, url.pathname, hasBody ? readJSON : undefined, loopbackEndpoint, actor);
         if (deviceResponse) return deviceResponse;
@@ -249,7 +285,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           throw new InputError("需要 device 和 records 数组");
         }
         const request = body as { records: unknown[]; verify_audio_duplicate?: boolean };
-        return Response.json(db.ingest(request.records, undefined, undefined, { verifyAudioDuplicate: request.verify_audio_duplicate === true }));
+        const result = db.ingest(request.records, undefined, undefined, {verifyAudioDuplicate:request.verify_audio_duplicate === true});
+        currentOperation(db.db)?.finishResponse(200,result);
+        return Response.json(result);
       }
       if (method === "POST" && (url.pathname === "/v1/privacy/forget/preview" || url.pathname === "/v1/privacy/forget")) {
         const body = await readJSON() as { minutes?: unknown; to?: unknown; selection?: unknown } | null;
@@ -273,7 +311,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         const record = await readJSON();
         if (!record || typeof record !== "object" || typeof (record as { source?: unknown }).source !== "string"
           || !(record as { source: string }).source.startsWith("manual.")) throw new InputError("手动记录的 source 必须是 manual.*");
-        return Response.json(db.ingest([record]));
+        const result = db.ingest([record]);
+        currentOperation(db.db)?.finishResponse(200,result);
+        return Response.json(result);
       }
       if (url.pathname === "/v1/quote-marks" && method === "GET") {
         return Response.json(new QuoteMarks(db).list(quoteMarkQuery(url.searchParams)), { headers: { "cache-control": "no-store" } });
@@ -350,6 +390,20 @@ export function startServer(options: StartServerOptions & { mode: "server" }): R
 export function startServer(options: StartServerOptions & { mode: HubMode }): RunningServer;
 export function startServer(options: StartServerOptions & { mode?: "mac" }): MacRunningServer;
 export function startServer(options: StartServerOptions): RunningServer {
+  const journal = new OperationLog(options.db);
+  journal.recoverInterrupted();
+  const startup = journal.start("hub.start");
+  try {
+    const server = startListeners(options);
+    startup.finish("succeeded");
+    return server;
+  } catch (error) {
+    startup.fail(error);
+    throw error;
+  }
+}
+
+function startListeners(options: StartServerOptions): RunningServer {
   const env = options.env ?? options.settings?.env ?? process.env;
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
   const databaseFile = options.db.db.name;
