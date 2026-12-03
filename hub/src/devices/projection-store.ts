@@ -98,6 +98,38 @@ ${trigger("record_delete", "DELETE", "records", enqueue("record_gone", "OLD.id",
 PRAGMA user_version=15;
 `;
 
+/** Inherited edits depend on both the edit and its original page remaining visible.
+ * A paired viewer may already have cached a duplicate under another date. */
+export function ensureTimelineCorrectionProjections(sql: SQL) {
+  if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='projection_edited_day_update'").get()) return;
+  const prefix = "'timeline_corrections:'";
+  // At most four neighboring pages can contain a duplicate. Read their saved IDs
+  // directly so the same triggers also work on historical database snapshots.
+  const siblings = (from: string, edits: string, date: string) => enqueue("day", "dates.date", "'upsert'", `FROM (
+    SELECT DISTINCT d.date FROM ${from}json_each(${edits}) edit CROSS JOIN days d
+    WHERE d.date BETWEEN date(${date},'-2 days') AND date(${date},'+2 days') AND d.date<>${date}
+      AND EXISTS (SELECT 1 FROM json_each(d.detail,'$.items') item
+                  WHERE item.type='object' AND json_extract(item.value,'$.id')=edit.key)
+  ) dates`, "1", "1");
+  for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
+    const row = event === "DELETE" ? "OLD" : "NEW";
+    const source = `${row}.date`;
+    const edits = `(SELECT v FROM distill_state WHERE k=${prefix} || ${source})`;
+    sql.exec(trigger("edited_day_" + event.toLowerCase(), event, "days", siblings("", edits, source),
+      event === "UPDATE" ? "OLD.detail IS NOT NEW.detail" : "1"));
+
+    // An edit replacement may remove one set of record IDs and introduce another.
+    const versions = event === "UPDATE" ? "(SELECT OLD.v AS v UNION SELECT NEW.v)" : `(SELECT ${row}.v AS v)`;
+    const key = `${row}.k`;
+    sql.exec(trigger("inherited_edit_" + event.toLowerCase(), event, "distill_state",
+      siblings(versions + " versions CROSS JOIN ", "versions.v", `substr(${key},length(${prefix})+1)`),
+      `${key} GLOB 'timeline_corrections:*'` + (event === "UPDATE" ? " AND OLD.v IS NOT NEW.v" : "")));
+  }
+  // Refresh affected copies once for viewers with a cursor from before these triggers existed.
+  sql.exec(siblings("(SELECT k,v FROM distill_state WHERE k GLOB 'timeline_corrections:*') s CROSS JOIN ",
+    "s.v", `substr(s.k,length(${prefix})+1)`));
+}
+
 /** The marker and affected rows share the enclosing write transaction. */
 export function projectionWithdrawal<T>(sql: SQL, write: () => T): T {
   return sql.transaction(() => {

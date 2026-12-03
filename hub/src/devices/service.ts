@@ -22,7 +22,7 @@ import { DistillStore } from "../distill/store.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
 import { directProjectionBytes, flushProjectionDraft, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
-import { localDateString } from "../local-date.ts";
+import { localDateString, localDayStartAt } from "../local-date.ts";
 import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type ViewerOperation } from "./viewer-operations.ts";
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
@@ -547,11 +547,14 @@ export class DeviceService {
     const now = this.clock();
     // The distillation worker has a separate database connection.
     const today = localDateString(now);
-    const day = this.sql.prepare<[], { v: string }>("SELECT v FROM distill_state WHERE k='projection_today'").get()?.v;
-    if (day !== today) this.sql.transaction(() => {
-      if (day) touchProjectionDay(this.sql, day);
+    const marker = today + "/" + localDayStartAt(now);
+    const previous = this.sql.prepare<[], { v: string }>("SELECT v FROM distill_state WHERE k='projection_today'").get()?.v;
+    if (previous !== marker) this.sql.transaction(() => {
+      // Earlier versions stored only the date. A zone switch can change today's window without changing its name.
+      const oldDate = previous?.slice(0, 10);
+      if (oldDate && oldDate !== today) touchProjectionDay(this.sql, oldDate);
       touchProjectionDay(this.sql, today);
-      this.sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES ('projection_today',?)").run(today);
+      this.sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES ('projection_today',?)").run(marker);
     }).immediate();
     flushProjectionDraft(this.sql, now, today);
     const next = projectionHead(this.sql);

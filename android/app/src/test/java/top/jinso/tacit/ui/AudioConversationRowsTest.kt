@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.sync.TimelineDay
+import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.TimelineSnapshot
+import top.jinso.tacit.sync.localDays
+import top.jinso.tacit.sync.timelineRange
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 class AudioConversationRowsTest {
     private fun record(id: String, start: Long, sensitivity: String = "normal") =
@@ -52,6 +60,30 @@ class AudioConversationRowsTest {
             listOf(first, second).associateBy { it.id })
         assertEquals(rows, undisplayedConversations(rows, setOf(first.id)))
         assertEquals(listOf("pending"), undisplayedConversations(rows, setOf(first.id, second.id)).map { it.key })
+    }
+
+    @Test fun localConversationReappearsOnItsLocalDayWhenACachedDraftExpires() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val taipei = ZoneId.of("Asia/Taipei")
+        val tokyo = ZoneId.of("Asia/Tokyo")
+        val start = Instant.parse("2026-12-03T14:45:00Z")
+        val range = third.timelineRange(taipei)
+        val recorded = record("overlapping-record", start.toEpochMilli())
+        val pending = record("local-only", start.plusSeconds(3600).toEpochMilli())
+        val rows = audioConversationRows(listOf(scene("covered", recorded.start, recorded.id), scene("local", pending.start, pending.id)),
+            listOf(recorded, pending).associateBy { it.id })
+        val draft = TimelineItem("segment", start, "展览", "", emptyList(), setOf("phone"), setOf(recorded.id), draft = true)
+        val snapshot = TimelineSnapshot(mapOf(third to TimelineDay(null, emptyList(), listOf(draft), range)))
+
+        val visible = snapshot.localDays(range.end.minusSeconds(1), tokyo)
+        assertEquals(setOf(third), visible.keys)
+        assertEquals(setOf(fourth), localConversationDays(rows, visible, tokyo).keys)
+        val expired = snapshot.localDays(range.end, tokyo)
+        val local = localConversationDays(rows, expired, tokyo)
+        assertEquals("covered", local.getValue(third).single().conversationId)
+        assertEquals("local", local.getValue(fourth).single().conversationId)
+        assertEquals(setOf(third), localConversationDays(rows, expired, taipei).keys)
     }
 
     // 回归（2026-11-24 审查第 5 条）

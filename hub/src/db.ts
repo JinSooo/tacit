@@ -22,7 +22,7 @@ import { ensureSummarySearch } from "./summary-search.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
-import { projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
+import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { historyImportSchema } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
@@ -219,6 +219,7 @@ export class HubDB {
         }
         if (version < 18) this.db.exec(securityEventsSchema);
         if (version < 19) this.db.exec(historyImportSchema);
+        ensureTimelineCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);

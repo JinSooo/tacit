@@ -27,12 +27,15 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.MacStatus
+import top.jinso.tacit.sync.TimelineSnapshot
+import top.jinso.tacit.sync.localDays
 import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
 @Composable
-fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.collectAsState().value) {
+internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock) =
+    TacitTheme(app.prefs.appearance.collectAsState().value) {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current as ViewModelStoreOwner
@@ -47,11 +50,14 @@ fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.col
     val mac by rememberConnection(app, vault, resumed)
     val detail = reading.detail
     val conversation = reading.conversation
-    val timeline by app.sync.timelineSnapshots.collectAsState()
-    var dayEpoch by rememberSaveable { mutableLongStateOf(LocalDate.now().toEpochDay()) }
-    val day = LocalDate.ofEpochDay(dayEpoch)
+    val timelineDays = remember(timeline.days, clock) { timeline.localDays(clock.now, clock.zone) }
+    // A null selection follows the device's today, including after a resume or midnight.
+    var dayEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
+    val day = clock.selectedDay(dayEpoch?.let(LocalDate::ofEpochDay))
     var selectedItem by remember { mutableStateOf<String?>(null) }
-    val timelineItem = timeline.days[day]?.entries(day == LocalDate.now())?.firstOrNull { it.id == selectedItem }
+    val timelineItem = selectedItem?.let { key ->
+        timelineDays.values.firstNotNullOfOrNull { day -> day.entries.firstOrNull { it.key == key } }
+    }
     LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
     val snackbar = remember { SnackbarHostState() }
     fun notify(text: String) { scope.launch { snackbar.showSnackbar(text) } }
@@ -106,7 +112,7 @@ fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.col
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION)
-                timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.id)
+                timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key)
                 !settingsOpen -> Page(PageKind.HOME)
                 else -> Page(PageKind.SETTINGS)
                 }
@@ -121,7 +127,7 @@ fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.col
                 // A page animating out keeps the data it was showing after the state has moved on.
                 val shownDetail = rememberLatest(detail?.takeIf { page.kind == PageKind.RECORD && it.id == page.id })
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
-                val shownItem = rememberLatest(timelineItem?.takeIf { page.kind == PageKind.TIMELINE && it.id == page.id })
+                val shownItem = rememberLatest(timelineItem?.takeIf { page.kind == PageKind.TIMELINE && it.key == page.id })
                 ActiveScope(active) { Box(Modifier.fillMaxSize().background(tacitColors.paper)) {
                     when {
                         page.kind == PageKind.LOCKED -> EmptyState(
@@ -157,11 +163,12 @@ fun TacitRoot(app: TacitApp, resumed: Int) = TacitTheme(app.prefs.appearance.col
                             ConversationDetail(shownConversation, app, store, ::back, ::notify) { reading.detail = it }
                 }
                         page.kind == PageKind.TIMELINE -> if (shownItem != null) {
-                            TimelineDetails(app, shownItem, timeline.invalidation, ::back) { reading.conversation = it }
+                            TimelineDetails(app, shownItem.item, timeline.invalidation, ::back) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
-                            app, resumed, ::notify, ::offerUndo, ::settings, { reading.conversation = it }, timeline,
-                            day, { dayEpoch = it.toEpochDay() }, { selectedItem = it.id },
+                            app, resumed, ::notify, ::offerUndo, ::settings, { reading.conversation = it }, timelineDays,
+                            timeline.staleSync(clock.today, zone = clock.zone), clock, day,
+                            { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() }, { selectedItem = it.key },
                             macRemoved = mac?.status?.removed == true, health = health,
                         )
                 else -> SettingsPage(

@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { AgentState, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { Lang } from "./i18n";
-import { localDay, shiftDay, toDayKey } from "./dates";
+import { localDay, localDayBounds, shiftDay, toDayKey } from "./dates";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
 import type { RecordSearchSnippet } from "../../packages/record/search-snippet";
 import type { RecordV1 } from "../../packages/record/index";
@@ -121,6 +121,7 @@ export const api = {
     command<HistoryBackupVerification>("settings_verify_history_backup", { request }),
   openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
+  hubTimeZone: async () => (await api.serviceStatus()).timezone?.current,
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),
   saveModels: (tiers: ModelTiers) => hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers } }),
   testModel: (tier: Tier, config: ModelConfig, language: Lang) => command<ModelTest>("settings_test_model", { body: { tier, config }, language }),
@@ -190,8 +191,12 @@ export const api = {
     query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),
   timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
-  day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),
-  activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
+  day: (date: string, skipMissingSync = false) => hubRequest<DayView | null>(entry("/v1/days", date), {
+    missing: null, ...(skipMissingSync && { query: { skip_missing_sync: "1" } }),
+  }),
+  activeDays: (month: string, timeZone?: string) => hubRequest<{ month: string; dates: string[]; time_zone?: string }>("/v1/days/active", {
+    query: timeZone ? { month, time_zone: timeZone } : { month },
+  }),
   latestRecordDay: async (from?: string, to?: string) => {
     const query: Query = { limit: "1" };
     if (from) query.from = from;
@@ -240,7 +245,7 @@ export const api = {
   },
   deleteRecord: (id: string) => hubRequest(entry("/v1/records", id), { method: "DELETE", missing: null }),
   record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
-  catchUpToday: () => command<DistillRequest | null>("catch_up_today"),
+  catchUpToday: (canonicalDay: string) => command<DistillRequest | null>("catch_up_today", { canonicalDay }),
   correctSegment: (day: string, id: string, description: string) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
@@ -275,8 +280,9 @@ export const api = {
 };
 
 function dayRange(day: string): Query {
+  const [start, end] = localDayBounds(day);
   return {
-    from: localDay(day).toISOString(),
-    to: new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
+    from: new Date(start).toISOString(),
+    to: new Date(end - 1).toISOString(),
   };
 }

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { TimelineItem, HistoryRecord } from "./backendTypes";
+import { localDayBounds, shiftDay, toDayKey } from "./dates";
 import { formatTime } from "./i18n";
 import presence from "../../schema/fixtures/timeline-presence.json";
 import searchExamples from "../../schema/fixtures/record-search-hits.json";
@@ -73,6 +74,8 @@ async function registerNavigationTests() {
   test("the simple timeline filters projected segments by device and hides the unscoped overview", async () => {
     const days = spyOn(api, "day").mockImplementation(async date => ({
       date,
+      day_start: new Date(localDayBounds(date)[0]).toISOString(),
+      day_end: new Date(localDayBounds(date)[1]).toISOString(),
       detail: {
         summary: "Combined activity from the computer and phone.",
         items: [
@@ -95,6 +98,44 @@ async function registerNavigationTests() {
       expect(container.querySelector(".activities")?.textContent).toContain("Phone recording");
       expect(container.querySelector(".activities")?.textContent).not.toContain("Computer work");
     } finally { days.mockRestore(); await unmount(); }
+  });
+
+  test("a shifted timeline activity uses its canonical date when corrected or deleted", async () => {
+    const oldZone = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    const local = toDayKey();
+    const canonical = shiftDay(local, -1);
+    const activity: TimelineItem = {
+      id: "late-seed-swap", title: "Late seed swap", description: "Confirmed the envelope labels.",
+      t_start: canonical + "T23:30:00+08:00", t_end: local + "T00:10:00+08:00", active_seconds: 2400,
+      sources: ["codex.session"], record_ids: ["seed-evidence"],
+    };
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date, day_start: date + "T00:00:00+08:00", day_end: shiftDay(date, 1) + "T00:00:00+08:00",
+      detail: { summary: "Canonical overview", items: date === canonical ? [activity] : [] },
+    }));
+    const records = spyOn(api, "record").mockResolvedValue({
+      id: "seed-evidence", title: "Seed evidence", t_start: activity.t_start, source: "codex.session", body: "The envelopes are labeled.",
+    });
+    const correct = spyOn(api, "correctSegment").mockResolvedValue({});
+    const remove = spyOn(api, "deleteSegment").mockResolvedValue({});
+    const { container, unmount } = await mount();
+    try {
+      expect(container.querySelector(".overview")?.textContent).toBe(activity.description!);
+      await click(byText(container, ".activity-button", activity.title));
+      await click(byText(container, ".activity-actions button", "This activity is wrong"));
+      await enterText(document.querySelector("dialog textarea")!, "Confirmed the seed packets.");
+      await click(document.querySelector("dialog button[type=submit]"));
+      expect(correct).toHaveBeenCalledWith(canonical, activity.id, "Confirmed the seed packets.");
+      await click(container.querySelector(".delete-activity"));
+      await click(document.querySelector("dialog button[type=submit]"));
+      expect(remove).toHaveBeenCalledWith(canonical, activity.id, activity.record_ids);
+    } finally {
+      await unmount();
+      for (const spy of [days, records, correct, remove]) spy.mockRestore();
+      if (oldZone === undefined) delete process.env.TZ;
+      else process.env.TZ = oldZone;
+    }
   });
 
   test("both timeline modes offer local recovery only with clips, then submit only the confirmed snapshot", async () => {
@@ -609,6 +650,42 @@ async function registerNavigationTests() {
       expect(input.value).toBe("seed exchange");
       expect(result?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
+  });
+
+  test("a search hit on a republished copy opens the original activity in the local timeline", async () => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    const today = toDayKey();
+    const yesterday = shiftDay(today, -1);
+    const old: TimelineItem = {
+      id: "swap-labels", title: "Old label plan", t_start: yesterday + "T23:30:00+08:00",
+      t_end: yesterday + "T23:30:00+08:00", sources: ["codex.session"], active_seconds: 0, record_ids: ["labels"],
+    };
+    const current = { ...old, title: "New label plan", t_start: today + "T00:30:00+09:00" };
+    const search = spyOn(api, "timeline").mockResolvedValue({
+      days: [{ date: today, items: [current] }], next_cursor: null,
+    });
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date, day_start: date + "T00:00:00+09:00", day_end: shiftDay(date, 1) + "T00:00:00+09:00",
+      detail: { items: date === today ? [current] : date === yesterday ? [old] : [] },
+    }));
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".navigation button", "Search"));
+      await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, current.title);
+      await settle(260);
+      await click(byText(container, ".activity-button", current.title));
+      await click(byText(container, ".activity-jump button", "Open in timeline"));
+      const activity = byText(container, ".timeline .activity-button", old.title);
+      expect(activity?.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelectorAll(".timeline .activity")).toHaveLength(1);
+    } finally {
+      await unmount();
+      search.mockRestore();
+      days.mockRestore();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
   });
 
   test("a search result opens the exact correction and scrolls to the separated body hit past line 40", async () => {

@@ -493,43 +493,76 @@ public final class ProjectionCache: @unchecked Sendable {
       }
       let handle = try openDatabaseLocked()
       let key = try resolveKeyLocked()
-      let sql = "SELECT rev, truncated, payload, updated_at_ms FROM projection_entities WHERE kind = ? AND entity_id = ? LIMIT 1;"
-      var stmt: OpaquePointer?
-      try check(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), handle: handle)
-      defer { sqlite3_finalize(stmt) }
-      try bindText(stmt, index: 1, value: kind.rawValue, handle: handle)
-      try bindText(stmt, index: 2, value: id, handle: handle)
-      let step = sqlite3_step(stmt)
-      if step == SQLITE_DONE { return nil }
-      guard step == SQLITE_ROW else { throw sqliteError(step, handle: handle) }
-      let rev = sqlite3_column_int64(stmt, 0)
-      let truncated = sqlite3_column_int(stmt, 1) != 0
-      let blob = readBlob(stmt, column: 2)
-      let updatedAtMs = sqlite3_column_int64(stmt, 3)
-      let plaintext = try ProjectionCacheCrypto.open(blob, kind: kind, entityID: id, using: key)
-      return ProjectionEntityRecord(
-        kind: kind,
-        id: id,
-        rev: rev,
-        truncated: truncated,
-        payloadData: plaintext,
-        updatedAtMs: updatedAtMs
-      )
+      return try entityLocked(handle, key: key, kind: kind, id: id)
     }
   }
 
-  public func list(kind: ProjectionEntityKind) throws -> [ProjectionEntityRecord] {
+  private func entityLocked(_ handle: OpaquePointer, key: SymmetricKey, kind: ProjectionEntityKind,
+                            id: String) throws -> ProjectionEntityRecord? {
+    let sql = "SELECT rev, truncated, payload, updated_at_ms FROM projection_entities WHERE kind = ? AND entity_id = ? LIMIT 1;"
+    var stmt: OpaquePointer?
+    try check(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), handle: handle)
+    defer { sqlite3_finalize(stmt) }
+    try bindText(stmt, index: 1, value: kind.rawValue, handle: handle)
+    try bindText(stmt, index: 2, value: id, handle: handle)
+    let step = sqlite3_step(stmt)
+    if step == SQLITE_DONE { return nil }
+    guard step == SQLITE_ROW else { throw sqliteError(step, handle: handle) }
+    let rev = sqlite3_column_int64(stmt, 0)
+    let truncated = sqlite3_column_int(stmt, 1) != 0
+    let blob = readBlob(stmt, column: 2)
+    let updatedAtMs = sqlite3_column_int64(stmt, 3)
+    let plaintext = try ProjectionCacheCrypto.open(blob, kind: kind, entityID: id, using: key)
+    return ProjectionEntityRecord(
+      kind: kind,
+      id: id,
+      rev: rev,
+      truncated: truncated,
+      payloadData: plaintext,
+      updatedAtMs: updatedAtMs
+    )
+  }
+
+  /// The cache stores canonical dates, so retention must follow the Hub's
+  /// current civil date even when the viewer is already on another date.
+  public func canonicalToday(at now: Date) throws -> String? {
+    try lock.withLock {
+      let handle = try openDatabaseLocked()
+      return try canonicalTodayLocked(handle, key: resolveKeyLocked(), now: now)
+    }
+  }
+
+  private func canonicalTodayLocked(_ handle: OpaquePointer, key: SymmetricKey, now: Date) throws -> String? {
+    let decoder = HubJSON.decoder()
+    var match: String?
+    for id in LocalTimelineDay(now, calendar: calendar).candidateKeys.reversed() {
+      guard let entity = try entityLocked(handle, key: key, kind: .day, id: id),
+            let diary = try? decoder.decode(DayDiary.self, from: entity.payloadData), diary.date == id,
+            let bounds = LocalTimelineDay.canonicalBounds(of: diary),
+            now >= bounds.start, now < bounds.end else { continue }
+      if diary.drafts != nil { return id }
+      if match == nil { match = id }
+    }
+    return match
+  }
+
+  public func list(kind: ProjectionEntityKind, in range: ClosedRange<String>? = nil) throws -> [ProjectionEntityRecord] {
     try lock.withLock {
       guard db != nil || FileManager.default.fileExists(atPath: databaseURL.path) else {
         return []
       }
       let handle = try openDatabaseLocked()
       let key = try resolveKeyLocked()
-      let sql = "SELECT entity_id, rev, truncated, payload, updated_at_ms FROM projection_entities WHERE kind = ? ORDER BY entity_id ASC;"
+      let bounds = range == nil ? "" : " AND entity_id BETWEEN ? AND ?"
+      let sql = "SELECT entity_id, rev, truncated, payload, updated_at_ms FROM projection_entities WHERE kind = ?\(bounds) ORDER BY entity_id ASC;"
       var stmt: OpaquePointer?
       try check(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), handle: handle)
       defer { sqlite3_finalize(stmt) }
       try bindText(stmt, index: 1, value: kind.rawValue, handle: handle)
+      if let range {
+        try bindText(stmt, index: 2, value: range.lowerBound, handle: handle)
+        try bindText(stmt, index: 3, value: range.upperBound, handle: handle)
+      }
       var results: [ProjectionEntityRecord] = []
       while true {
         let step = sqlite3_step(stmt)
@@ -667,7 +700,7 @@ public final class ProjectionCache: @unchecked Sendable {
           invalidatedWidget: widgetRemoved
         )
       }
-      let today = TimelineDay.key(now ?? clock(), calendar: calendar)
+      let todayKeys = Set(LocalTimelineDay(now ?? clock(), calendar: calendar).candidateKeys)
       var deletedCount = 0
       var goneIDs: [String] = []
       var shouldInvalidateWidget = false
@@ -675,7 +708,7 @@ public final class ProjectionCache: @unchecked Sendable {
         for item in items {
           if let entityKind = item.kind.entityKind {
             deletedCount += try deleteEntityLocked(handle, kind: entityKind, id: item.id)
-            if entityKind == .day && item.id == today || entityKind == .now {
+            if entityKind == .day && todayKeys.contains(item.id) || entityKind == .now {
               shouldInvalidateWidget = true
             }
           } else {
@@ -721,8 +754,9 @@ public final class ProjectionCache: @unchecked Sendable {
       let referenceDate = now ?? clock()
 
       // 1. `day` 保留最近 dayRetentionDays 天（含今天，与中枢 window_days 语义一致）。
-      let dayCutoffDate = calendar.date(byAdding: .day, value: -(policy.dayRetentionDays - 1), to: referenceDate) ?? referenceDate
-      let dayCutoffKey = TimelineDay.key(dayCutoffDate, calendar: calendar)
+      let canonicalToday = try canonicalTodayLocked(handle, key: key, now: referenceDate)
+      let todayKey = canonicalToday ?? TimelineDay.key(referenceDate, calendar: calendar)
+      let dayCutoffKey = LocalTimelineDay.shift(canonicalKey: todayKey, byDays: -(policy.dayRetentionDays - 1)) ?? todayKey
 
       // 2. `thread` 保留全部 active / paused，以及近 archivedThreadRetentionDays 天更新的 archived。
       let archivedCutoff = referenceDate.addingTimeInterval(-Double(policy.archivedThreadRetentionDays) * 86_400)
@@ -748,8 +782,7 @@ public final class ProjectionCache: @unchecked Sendable {
         currentBytes = databaseFileSizeLocked()
       }
       if currentBytes > policy.maxDiskBytes {
-        let trimDate = calendar.date(byAdding: .day, value: -policy.diskTrimDayAgeDays, to: referenceDate) ?? referenceDate
-        let trimCutoffKey = TimelineDay.key(trimDate, calendar: calendar)
+        let trimCutoffKey = LocalTimelineDay.shift(canonicalKey: todayKey, byDays: -policy.diskTrimDayAgeDays) ?? todayKey
         let candidateDays = try listDayIDsBeforeLocked(handle, cutoffKey: trimCutoffKey)
         let batchSize = max(1, min(8, candidateDays.count))
         var index = 0
@@ -1035,7 +1068,7 @@ public final class ProjectionCache: @unchecked Sendable {
   ) throws -> ProjectionApplyResult {
     let key = try resolveKeyLocked()
     let nowMs = Int64(now.timeIntervalSince1970 * 1000)
-    let today = TimelineDay.key(now, calendar: calendar)
+    let todayKeys = Set(LocalTimelineDay(now, calendar: calendar).candidateKeys)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
 
@@ -1056,7 +1089,7 @@ public final class ProjectionCache: @unchecked Sendable {
           guard let dataObj = change.data else {
             // 无正文的 upsert 按删除处理，避免写入空占位。
             deletedCount += try deleteEntityLocked(handle, kind: entityKind, id: change.id)
-            if (entityKind == .day && change.id == today) || entityKind == .now {
+            if (entityKind == .day && todayKeys.contains(change.id)) || entityKind == .now {
               shouldInvalidateWidget = true
             }
             continue
@@ -1080,7 +1113,7 @@ public final class ProjectionCache: @unchecked Sendable {
           upsertedCount += 1
         case .delete:
           deletedCount += try deleteEntityLocked(handle, kind: entityKind, id: change.id)
-          if (entityKind == .day && change.id == today) || entityKind == .now {
+          if (entityKind == .day && todayKeys.contains(change.id)) || entityKind == .now {
             shouldInvalidateWidget = true
           }
         }

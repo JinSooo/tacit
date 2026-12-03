@@ -16,8 +16,10 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
-import { localDateString, localDayStart } from "../local-date.ts";
+import { applyTimelineCorrections, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
+  reviewWindowChanged, timelineCorrectionKey, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
+import { readGeneral } from "../general-settings.ts";
+import { localDateString, localDayBounds, localDayStart } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
@@ -27,26 +29,27 @@ export interface Project { id: string; name: string; confirmed?: number; keys: P
 export interface Thread { id: string; domain?: "work" | "life" | null; project_hint?: string | null; project_id?: string | null; status: "active" | "paused" | "done" | "abandoned" | "archived"; title: string; brief?: string | null; detail?: unknown; first_ms?: number; last_ms?: number; active_minutes?: number; sessions?: number; needs_regen?: number; updated_at?: string }
 export interface Fact { id: string; thread_id?: string | null; project_id?: string | null; kind: "decision" | "rejected" | "open" | "next" | "inference"; text: string; reason?: string; evidence: string[]; confidence?: number; origin: "llm" | "user"; valid_at: string; invalid_at?: string | null; superseded_by?: string | null; created_at: string }
 export interface Pending { id: string; kind: "project" | "merge" | "thread_done" | "voice"; payload: Record<string, unknown>; created_at: string; resolved_at?: string | null; resolution?: string | null }
-type TimelineFields = "apps" | "record_ids" | "project_id";
-export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
-type TimelineCorrection = { record_ids: string[]; description: string };
-export type TimelineCorrections = Record<string, TimelineCorrection>;
-export const timelineCorrectionKey = (date: string) => `timeline_corrections:${date}`;
+export { applyTimelineCorrections, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 
-export function isTimelineItem(item: StoredReviewItem): item is ReviewItem {
-  return Array.isArray(item.record_ids);
+function sameTimelineOccurrence(item: StoredReviewItem, other: StoredReviewItem) {
+  if (item.id !== other.id || Date.parse(item.t_start) !== Date.parse(other.t_start) ||
+      !item.record_ids?.length || item.record_ids.length !== other.record_ids?.length) return false;
+  const members = new Set(item.record_ids);
+  return other.record_ids.every(id => members.has(id));
 }
 
-export function applyTimelineCorrections(items: StoredReviewItem[], corrections: TimelineCorrections | null) {
-  if (!corrections) return items;
-  return items.map(item => {
-    const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
-    if (!correction || !isTimelineItem(item)) return item;
-    const members = new Set(item.record_ids);
-    // 新记录可并入原段。旧段被拆成别的活动时，不把原修正套到剩余的一部分。
-    return correction.record_ids.every(id => members.has(id)) ? { ...item, description: correction.description } : item;
-  });
+/** A correction can travel with a duplicate only when the source item itself can be shared. */
+export function canShareTimelineItem(item: StoredReviewItem, detail: Partial<ReviewDetail> | null,
+  isPublic: (id: string) => boolean) {
+  if (!item.evidence?.length || !isReadableReviewItem(item)) return false;
+  const segment = detail?.polished_segments?.find(entry => entry.id === item.id);
+  if (segment?.pending) return false;
+  const deps = segment?.model_dependencies ?? (detail?.polished_segments
+    ? detail.polished_segments.flatMap(entry => entry.dependencies) : detail?.record_ids ?? []);
+  const inputs = new Set([...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id), ...deps]);
+  return [...inputs].every(isPublic);
 }
+
 type Row = Record<string, any>;
 type Span = [number, number];
 type FrameSpans = { frame_id: string; spans: string | null };
@@ -196,17 +199,60 @@ export class DistillStore {
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
+  // A legacy duplicate can hold the only user edit. Resolve it by absolute occurrence
+  // and identical raw members. Additional private context stays with its original page.
+  timelineCorrections(date: string, items: StoredReviewItem[]): TimelineCorrections {
+    const resolved: TimelineCorrections = Object.create(null);
+    if (!items.length) return resolved;
+    const rows = this.sql.prepare(`SELECT substr(c.k,length('timeline_corrections:')+1) AS date,c.v,d.detail FROM distill_state c
+      LEFT JOIN days d ON d.date=substr(c.k,length('timeline_corrections:')+1)
+      WHERE c.k BETWEEN 'timeline_corrections:' || date(?,'-2 days') AND 'timeline_corrections:' || date(?,'+2 days')
+      ORDER BY c.k`).all(date, date) as { date: string; v: string; detail: string | null }[];
+    for (const row of rows) {
+      const corrections = JSON.parse(row.v) as TimelineCorrections | null;
+      if (!corrections) continue;
+      const source = row.date !== date && row.detail ? JSON.parse(row.detail) as Partial<ReviewDetail> : undefined;
+      for (const item of items) {
+        const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
+        if (!correction || !isTimelineItem(item) || !correction.record_ids.every(id => item.record_ids.includes(id))) continue;
+        const previous = resolved[item.id];
+        if (previous && (previous.revision ?? 0) >= (correction.revision ?? 0)) continue;
+        if (row.date !== date) {
+          const copy = source?.items?.find(other => sameTimelineOccurrence(item, other));
+          if (!copy || !canShareTimelineItem({ ...copy, description: correction.description }, source!,
+            id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id))) continue;
+        }
+        resolved[item.id] = correction;
+      }
+    }
+    return resolved;
+  }
+
+  correctedTimelineItems(date: string, items: StoredReviewItem[]) {
+    return applyTimelineCorrections(items, this.timelineCorrections(date, items));
+  }
+
+  correctionDates(date: string, item: ReviewItem) {
+    const rows = this.sql.prepare(`SELECT d.date,d.detail FROM derived_record_refs r JOIN days d ON d.date=r.owner_id
+      WHERE r.record_id=? AND r.kind='day' AND d.date!=?`).all(item.record_ids[0], date) as { date: string; detail: string }[];
+    return [date, ...rows.filter(row => (JSON.parse(row.detail) as Partial<ReviewDetail>).items?.some(other =>
+      sameTimelineOccurrence(item, other))).map(row => row.date)];
+  }
+
   dayView(date: string, { agent = false, now = Date.now() } = {}): Row | null {
     const isToday = !agent && date === localDateString(now);
     const row = this.day(date) ?? (isToday ? { date, detail: null } : null);
     if (!row) return null;
+    // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
+    const bounds = isToday ? localDayBounds(localDayStart(date)!) : !agent && row.detail?.day_start && row.detail?.day_end
+      ? { day_start: row.detail.day_start, day_end: row.detail.day_end } : undefined;
     // 旧库仍可读取日期和时间条，接口只返回当前契约里的字段。
     const plan = isToday && Array.isArray(row.detail?.record_ids)
       ? incrementalReview(this.hub, localDayStart(date)!, now, row.detail) : undefined;
     const { summary, timeline, cutoff } = row.detail ?? {};
     const items = plan?.items ?? row.detail?.items;
     const omitted_record_ids = plan ? plan.omittedIds(plan.items, plan.preserved) : row.detail?.omitted_record_ids;
-    const adjusted = Array.isArray(items) ? applyTimelineCorrections(items, this.getState<TimelineCorrections>(timelineCorrectionKey(date))) : undefined;
+    const adjusted = Array.isArray(items) ? this.correctedTimelineItems(date, items) : undefined;
     const reading = !agent && adjusted ? this.readingItems(adjusted) : undefined;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;
@@ -219,7 +265,9 @@ export class DistillStore {
     const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds])].filter(id => !visibleIds.has(id));
     const hiddenHeading = !agent && adjusted?.some(item => !isReadableReviewItem(item) && summary === item.title);
     const leading = reading && [...reading].sort((a, b) => b.active_seconds - a.active_seconds)[0];
-    const heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
+    const changedWindow = isToday && bounds && reviewWindowChanged(row.detail, bounds);
+    let heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
+    if (changedWindow) heading = overviewFromDayItems(reading ?? [], bounds!, readGeneral(this.hub).language);
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
@@ -233,7 +281,7 @@ export class DistillStore {
         covered: visibleIds,
       })).map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
     }
-    return { ...row, ...(!agent && Array.isArray(items) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
+    return { ...row, ...bounds, ...(!agent && (Array.isArray(items) || changedWindow) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(!agent && (Array.isArray(omitted_record_ids) || hiddenIds.length) ? { omitted_record_ids: omitted } : {}) } : null,
       ...(drafts ? { drafts } : {}),
       ...(this.getState<boolean>(`day_failed:${date}`) ? { failed: true } : {}) };
@@ -702,6 +750,7 @@ export class DistillStore {
         detail.summary = null;
         delete detail.overview_input;
         delete detail.overview_checked_ms;
+        if (detail.item_claims) detail.item_claims = copyItemClaims(detail, items);
       }
       detail.items = items;
       detail.timeline = items.map(item => ({

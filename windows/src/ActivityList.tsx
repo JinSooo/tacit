@@ -3,6 +3,7 @@ import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
 import { formatReadingDate, localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
+import { activityKey, type LocatedItem } from "./localTimeline";
 import { useDisclosure } from "./ReaderState";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
@@ -14,20 +15,23 @@ export function DayHeading({ day, lang, showWeekday = false }: { day: string; la
 }
 
 export function DayActivities({ scope, day, items, lang, projects, changed, openRecord, openTask, jump }: {
-  scope: string; day: string; items: TimelineItem[]; lang: Lang; projects?: Project[];
+  scope: string; day: string; items: LocatedItem[]; lang: Lang; projects?: Project[];
   changed: () => void; openRecord: OpenRecord; openTask?: (id: string, changed: () => void) => void; jump?: (id: string) => void;
 }) {
   const [expanded, setExpanded] = useDisclosure<string | undefined>(`activities:${scope}:${day}`, undefined);
   return <ol className="activities">
-    {items.map(item => <ActivityRow key={item.id} item={item} lang={lang} open={expanded === item.id}
-      project={projects?.find(project => project.id === item.project_id)?.name}
-      toggle={() => setExpanded(expanded === item.id ? undefined : item.id)}>
-      {expanded === item.id && <>
-        <ActivityRecords day={day} item={item} draft={false} lang={lang} changed={changed} openRecord={openRecord} aligned={!jump}
-          taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />
-        {jump && <div className="activity-jump"><button className="text-button" onClick={() => jump(item.id)}>{words(lang).openTimeline}</button></div>}
-      </>}
-    </ActivityRow>)}
+    {items.map(item => {
+      const key = activityKey(item, item.canonicalDate);
+      return <ActivityRow key={key} item={item} lang={lang} open={expanded === key}
+        project={projects?.find(project => project.id === item.project_id)?.name}
+        toggle={() => setExpanded(expanded === key ? undefined : key)}>
+        {expanded === key && <>
+          <ActivityRecords day={item.canonicalDate} item={item} draft={false} lang={lang} changed={changed} openRecord={openRecord} aligned={!jump}
+            taskHistory={openTask && item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />
+          {jump && <div className="activity-jump"><button className="text-button" onClick={() => jump(item.id)}>{words(lang).openTimeline}</button></div>}
+        </>}
+      </ActivityRow>;
+    })}
   </ol>;
 }
 

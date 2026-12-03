@@ -195,8 +195,8 @@ final class HubAPI: @unchecked Sendable {
   }
 
   /// 读完一整天（一天几百条，分页拉全）。
-  func day(_ day: Date) async throws -> [HistoryRecord] {
-    let bounds = ViewerTime.dayQuery(day)
+  func day(_ day: Date, calendar: Calendar = .current) async throws -> [HistoryRecord] {
+    let bounds = ViewerTime.dayQuery(day, calendar: calendar)
     var query = RecordQuery(); query.from = bounds.from; query.to = bounds.to; query.limit = 500
     var all: [HistoryRecord] = [], cursor: String? = nil, pages = 0
     repeat {
@@ -223,9 +223,9 @@ final class HubAPI: @unchecked Sendable {
 
   /// 一天的活动段（hub 按线程或应用聚合，不调用模型）。
   /// 同时返回这一天的对话分场：被静音切开的几条对话记录在列表里合成一行。
-  func segments(_ day: Date, device: String? = nil) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
+  func segments(_ day: Date, device: String? = nil, calendar: Calendar = .current) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
     struct R: Decodable { let segments: [HistorySegment]; let conversations: [ConversationRef]? }
-    let bounds = ViewerTime.dayQuery(day)
+    let bounds = ViewerTime.dayQuery(day, calendar: calendar)
     let r = try await get(R.self, "/v1/history/segments", ["from": bounds.from, "to": bounds.to, "device": device])
     return (r.segments, r.conversations ?? [])
   }
@@ -253,8 +253,14 @@ final class HubAPI: @unchecked Sendable {
   }
 
   func diary(_ day: Date) async throws -> DayDiary? {
+    try await canonicalDiary(TimelineDay.key(day))
+  }
+
+  func canonicalDiary(_ date: String) async throws -> DayDiary? {
     do {
-      return try Self.decodeDiary(await request("/v1/days/\(TimelineDay.key(day))"))
+      let diary = try Self.decodeDiary(await request("/v1/days/\(date)"))
+      guard diary.date == date else { throw HubError(status: 0, kind: .badResponse) }
+      return diary
     } catch let error as HubError where error.status == 404 {
       return nil
     }
@@ -292,13 +298,27 @@ final class HubAPI: @unchecked Sendable {
   }
 
   func correctSegment(day: Date, id: String, description: String) async throws {
-    let date = TimelineDay.key(day)
+    try await correctSegment(date: TimelineDay.key(day), id: id, description: description)
+  }
+
+  func correctSegment(_ item: DayDiary.Item, on day: Date, description: String) async throws {
+    try await correctSegment(date: item.canonicalDate ?? TimelineDay.key(day), id: item.id, description: description)
+  }
+
+  private func correctSegment(date: String, id: String, description: String) async throws {
     try await send("PATCH", "/v1/days/\(date)/segments/\(id)", ["description": description],
                    device: .init("segment.correct", ["date": .string(date), "id": .string(id)]))
   }
 
   func deleteSegment(day: Date, id: String, recordIds: [String]) async throws {
-    let date = TimelineDay.key(day)
+    try await deleteSegment(date: TimelineDay.key(day), id: id, recordIds: recordIds)
+  }
+
+  func deleteSegment(_ item: DayDiary.Item, on day: Date, recordIds: [String]) async throws {
+    try await deleteSegment(date: item.canonicalDate ?? TimelineDay.key(day), id: item.id, recordIds: recordIds)
+  }
+
+  private func deleteSegment(date: String, id: String, recordIds: [String]) async throws {
     try await send("DELETE", "/v1/days/\(date)/segments/\(id)", ["record_ids": recordIds],
                    device: .init("segment.delete", ["date": .string(date), "id": .string(id)]))
   }
@@ -320,6 +340,11 @@ final class HubAPI: @unchecked Sendable {
   struct TimelineLocation: Decodable, Equatable, Sendable {
     let date: String
     let segmentId: String?
+
+    func segment(in diary: DayDiary?) -> DayDiary.Item? {
+      guard let diary, diary.date == date, let segmentId else { return nil }
+      return diary.detail?.reviewedItems?.first { $0.id == segmentId }
+    }
   }
 
   func timelineLocation(record id: String) async throws -> TimelineLocation {
@@ -421,10 +446,20 @@ final class HubAPI: @unchecked Sendable {
   // MARK: 提炼请求（由常驻提炼进程领取执行，见 docs/contracts.md 4.8）
 
   @discardableResult
-  func requestDistill(kind: String, range: DistillDateRange? = nil) async throws -> DistillRequestInfo {
+  func requestBackfill(start: Date, end: Date, calendar: Calendar = .current) async throws -> DistillRequestInfo {
+    struct Status: Decodable { let timezone: RemoteBackendStatus.Timezone? }
+    let route = try hubRoute()
+    let status = try decode(Status.self, from: await request("/v1/status", device: .init("status.get"), expectedBinding: route))
+    let zone = status.timezone.flatMap { TimeZone(identifier: $0.current) }
+    let range = DistillDateRange(start: start, end: end, calendar: calendar, hubTimeZone: zone)
+    return try await requestDistill(kind: "backfill", range: range, expectedBinding: route)
+  }
+
+  @discardableResult
+  func requestDistill(kind: String, range: DistillDateRange? = nil, expectedBinding: HubBinding.Route? = nil) async throws -> DistillRequestInfo {
     var body: [String: Any] = ["kind": kind]
     if let range { body["from"] = range.from; body["to"] = range.to }
-    return try await call(DistillRequestInfo.self, "POST", "/v1/distill/requests", body, device: .init("distill.request"))
+    return try await call(DistillRequestInfo.self, "POST", "/v1/distill/requests", body, device: .init("distill.request"), expectedBinding: expectedBinding)
   }
 
   func distillRequests() async throws -> [DistillRequestInfo] {
@@ -551,9 +586,9 @@ extension HubAPI {
     }
   }
 
-  func call<T: Decodable>(_ type: T.Type, _ method: String, _ path: String, _ json: Any?, timeout: TimeInterval? = nil, device: DeviceOperation? = nil) async throws -> T {
+  func call<T: Decodable>(_ type: T.Type, _ method: String, _ path: String, _ json: Any?, timeout: TimeInterval? = nil, device: DeviceOperation? = nil, expectedBinding: HubBinding.Route? = nil) async throws -> T {
     let body = try json.map { try JSONSerialization.data(withJSONObject: $0) }
-    return try decode(type, from: await request(path, method: method, body: body, timeout: timeout, device: device))
+    return try decode(type, from: await request(path, method: method, body: body, timeout: timeout, device: device, expectedBinding: expectedBinding))
   }
   static func tierJSON(_ t: ModelTierConfig) -> [String: Any] {
     var d: [String: Any] = ["provider": t.provider, "model": t.model]

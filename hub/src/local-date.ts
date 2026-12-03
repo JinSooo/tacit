@@ -1,3 +1,5 @@
+import { toLocalIso } from "../../packages/record/identity.ts";
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** 本地日期 YYYY-MM-DD 的起点（毫秒）；格式或日期不合法返回 null。 */
@@ -35,4 +37,10 @@ export function localDateString(ms: number): string {
 /** 时间戳所在本地日的起点。用本地钟点溢出跨日，每天独立取 0 点。 */
 export function localDayStartAt(ms: number, offset = 0): number {
   return new Date(ms).setHours(offset * 24, 0, 0, 0);
+}
+
+export interface DayBounds { day_start: string; day_end: string }
+
+export function localDayBounds(start: number): DayBounds {
+  return { day_start: toLocalIso(start), day_end: toLocalIso(localDayStartAt(start, 1)) };
 }

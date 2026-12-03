@@ -2,7 +2,8 @@ import { publicRecord } from "../record-catalog.ts";
 import type { DistillStore } from "./store.ts";
 import { timelineCorrectionKey } from "./store.ts";
 import { readGeneral } from "../general-settings.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, localMacDeviceIds, sourceList } from "../record-sources.ts";
+import { localMacDeviceIds } from "../record-sources.ts";
+import { reviewAttribution, reviewWindowArgs, reviewWindowFilter } from "./day-review.ts";
 
 // These snapshots are compared under the write lock. Assignment membership can
 // change without either the record receipt time or the thread's last_ms changing.
@@ -35,10 +36,11 @@ export function projectSummaryInput(store: DistillStore, id: string): string {
   ]);
 }
 
-const LONGEST_REVIEW_RECORD = 48 * 60 * 60_000;
-
-export function daySummaryInput(store: DistillStore, date: string, start: number, end: number): string {
+export function daySummaryInput(store: DistillStore, date: string, start: number, end: number,
+  ownership?: ReturnType<typeof reviewAttribution>["ownership"]): string {
   const sql = store.hub.db;
+  const day = store.day(date);
+  ownership ??= reviewAttribution(store.hub, date, start, end, day?.detail ?? null).ownership;
   // Match day-review's input window and sources, including spans carried over midnight.
   // Only read membership and grouping metadata. Record text is immutable and a
   // correction already invalidates contentRevision.
@@ -47,14 +49,10 @@ export function daySummaryInput(store: DistillStore, date: string, start: number
     LEFT JOIN frame_records fr ON fr.record_id=r.id LEFT JOIN frames f ON f.id=fr.frame_id
     LEFT JOIN assignments a ON a.frame_id=f.id LEFT JOIN threads t ON t.id=a.thread_id
     LEFT JOIN projects p ON p.id=t.project_id
-    WHERE r.t_start_ms<? AND r.t_start_ms>=? AND (r.t_start_ms>=? OR julianday(r.t_end)>julianday(?))
-      AND ${publicRecord}
-      AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
-        OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
-          AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
-    ORDER BY r.t_start_ms,r.id`).all(end, start - LONGEST_REVIEW_RECORD, start, new Date(start).toISOString());
+    WHERE ${reviewWindowFilter} AND ${publicRecord}
+    ORDER BY r.t_start_ms,r.id`).all(...reviewWindowArgs(start, end));
   return JSON.stringify([
-    records, store.day(date), store.getState(timelineCorrectionKey(date)),
+    records, [...ownership], day, store.getState(timelineCorrectionKey(date)), store.timelineCorrections(date, day?.detail?.items ?? []),
     readGeneral(store.hub).language, localMacDeviceIds(store.hub),
   ]);
 }

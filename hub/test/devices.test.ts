@@ -972,6 +972,64 @@ test("agent 仅能拉取 project_context；未落地 op 依矩阵区分越权和
   } finally { await hub.dispose(); }
 });
 
+test.each(["private input", "empty evidence", "pending source", "removed edit", "removed source page"])(
+  "paired timeline withdraws an inherited correction after %s", async reason => {
+    const hub = await runningHub();
+    try {
+      const viewer = await hub.pair("view", "android");
+      const sibling = localDateString(localDayStartAt(hub.time(), -2));
+      const source = localDateString(localDayStartAt(hub.time(), -1));
+      const at = new Date(localDayStartAt(hub.time(), -1) - 30 * minute).toISOString();
+      const raw = fixture({ source: "manual.note", t_start: at, title: "Garden gate" });
+      const extra = fixture({ source: "manual.note", t_start: new Date(localDayStartAt(hub.time(), -1) + 10 * minute).toISOString(),
+        title: "Delivery details" });
+      expect(hub.db.ingest([raw, extra]).accepted).toBe(2);
+      const store = new DistillStore(hub.db);
+      const item = { id: "gate", t_start: at, t_end: at, active_seconds: 0, sources: [raw.source],
+        apps: [], project_id: null, record_ids: [raw.id], title: raw.title, description: "Repaired the gate.",
+        evidence: [{ id: raw.id, at, source: raw.source, title: raw.title }] };
+      store.upsertDay({ date: sibling, detail: { record_ids: [raw.id], items: [item] } });
+      store.upsertDay({ date: source, detail: { record_ids: [raw.id, extra.id], items: [item] } });
+      const description = "Moved the delivery to the west gate.";
+      expect((await hub.admin(`/v1/days/${source}/segments/gate`, "PATCH", { description })).status).toBe(200);
+      const pull = async (cursor: number, epoch?: number) => {
+        const response = await viewer.send<ProjectionPage>("projection.pull", { cursor, epoch });
+        expect(response.status).toBe(200);
+        return response.body;
+      };
+      const cached = await pull(0);
+      for (const date of [source, sibling]) expect(cached.changes.find(c => c.kind === "day" && c.id === date)?.data)
+        .toMatchObject({ detail: { items: [{ description }] } });
+
+      if (reason === "private input") {
+        const correction = fixture({ source: "manual.correction", corrects: extra.id, sensitivity: "private",
+          t_start: new Date(hub.time()).toISOString() });
+        expect((await (await hub.admin("/v1/records", "POST", correction)).json()).accepted).toBe(1);
+      } else if (reason === "empty evidence") {
+        store.upsertDay({ date: source, detail: { record_ids: [raw.id], items: [{ ...item, evidence: [] }] } });
+      } else if (reason === "pending source") {
+        store.upsertDay({ date: source, detail: { record_ids: [raw.id], items: [item], polished_segments: [
+          { id: item.id, anchor: raw.id, start: Date.parse(at), end: Date.parse(at),
+            record_ids: [raw.id], dependencies: [raw.id], pending: true },
+        ] } });
+      } else if (reason === "removed edit") {
+        hub.db.db.prepare("DELETE FROM distill_state WHERE k=?").run("timeline_corrections:" + source);
+      } else {
+        hub.db.db.prepare("DELETE FROM days WHERE date=?").run(source);
+      }
+      const refreshed = await pull(cached.cursor, cached.epoch);
+      expect(refreshed.changes.find(c => c.kind === "day" && c.id === sibling)?.data)
+        .toMatchObject({ detail: { items: [{ description: item.description }] } });
+      expect(JSON.stringify(refreshed.changes)).not.toContain(description);
+      const queued = hub.db.db.prepare<[string], { urgent_seq: number }>(
+        "SELECT urgent_seq FROM projection_changes WHERE kind='day' AND entity_id=?").get(sibling);
+      expect(queued?.urgent_seq).toBeGreaterThan(cached.cursor);
+      const full = await pull(0);
+      expect(JSON.stringify(full.changes)).not.toContain(description);
+    } finally { await hub.dispose(); }
+  },
+);
+
 test("Agent 项目投影和查看端缓存按原文读取权限隔离", async () => {
   const hub = await runningHub();
   try {
@@ -1636,6 +1694,15 @@ test("设备操作 days.active 遵守私密边界与权限控制，并与本机 
     expect(httpBody).toEqual({ month: "2026-08", dates: ["2026-08-03", "2026-08-05", "2026-08-07", "2026-08-09"] });
     expect(await local.send("days.active", { month: "2026-08", include_private: true })).toEqual({ status: 200, body: httpBody });
     expect(await remote.send("days.active", { month: "2026-08", include_private: true })).toEqual({ status: 200, body: httpBody });
+
+    const time_zone = "Asia/Tokyo";
+    const shiftedHttp = await (await hub.admin("/v1/days/active?month=2026-08&time_zone=Asia%2FTokyo")).json();
+    expect(await local.send("days.active", { month: "2026-08", time_zone, include_private: true }))
+      .toEqual({ status: 200, body: shiftedHttp });
+    const tokyoDate = (instant: string) => new Intl.DateTimeFormat("en-CA", { timeZone: time_zone,
+      year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(instant));
+    expect(await viewer.send("days.active", { month: "2026-08", time_zone })).toEqual({ status: 200,
+      body: { month: "2026-08", time_zone, dates: [pubRec, distilledPubRec].map(r => tokyoDate(r.t_start)) } });
 
     // 非法月份参数返回 400
     expect((await viewer.send("days.active", { month: "2026-13" })).status).toBe(400);

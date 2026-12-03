@@ -12,8 +12,10 @@ import java.time.ZoneId
 
 class TimelineSyncTest {
     private val today = LocalDate.parse("2026-11-24")
+    private val taipei = ZoneId.of("Asia/Taipei")
+    private val tokyo = ZoneId.of("Asia/Tokyo")
     private val disk = MemoryDisk()
-    private val cache = TimelineCache(disk) { today }.apply { bind("test-hub:test-phone") }
+    private val cache = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
     private val sync = TimelineSync(cache)
 
     @Test fun originalKeepsItsOffsetTimestampWhenTheBodySpansPages() = runBlocking {
@@ -40,7 +42,7 @@ class TimelineSyncTest {
             .put("reset", false).put("changes", JSONArray(listOf(day(today, 1))))
         sync.applyPage(page, cache.cursor)
 
-        val restored = TimelineCache(disk) { today }.apply { bind("test-hub:test-phone") }
+        val restored = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
         assertNull(restored.snapshots.value.staleSync(today, later, zone))
         restored.refreshFailed()
         assertEquals("已过一小时的今天仍应显示同步时刻", first, restored.snapshots.value.staleSync(today, later, zone))
@@ -80,7 +82,7 @@ class TimelineSyncTest {
         val recent = today.minusDays(29)
         cache.apply(2, 2, JSONArray(listOf(day(today.minusDays(30), 1), day(recent, 2))))
 
-        val restarted = TimelineCache(disk) { today }.apply { bind("test-hub:test-phone") }
+        val restarted = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
         assertEquals(setOf(recent), restarted.snapshots.value.days.keys)
         assertEquals(ProjectionCursor(2, 2), restarted.cursor)
         restarted.bind("other-hub:other-phone")
@@ -165,8 +167,207 @@ class TimelineSyncTest {
             bind("test-hub:test-phone")
             apply(1, 1, JSONArray(listOf(original)))
         }
-        val entries = localCache.snapshots.value.days.getValue(today).entries(today = true)
+        val entries = localCache.snapshots.value.localDays(Instant.parse("2026-11-24T08:00:00Z"), taipei)
+            .getValue(today).entries.map { it.item }
         assertEquals(mapOf(organized.getString("id") to false, "draft" to true), entries.associate { it.id to it.draft })
+    }
+
+    @Test fun adjacentCanonicalDaysRenderByStartInstantAfterOfflineRestore() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val before = item("earlier", "2026-12-03T23:45:00+09:00", "场地已定。这里不用写进概述。")
+        val phone = item("phone", "2026-12-04T00:30:00+09:00", "确认名单", "android-test")
+            .put("t_end", "2026-12-04T01:21:00+09:00").put("active_seconds", 2460)
+        val mac = item("mac", "2026-12-04T00:30:00+09:00", "整理海报。", "mac-test")
+        val midnight = item("midnight", "2026-12-04T01:00:00+09:00", "修改展签。")
+        cache.apply(1, 2, JSONArray(listOf(
+            day(third, 1, "+09:00", "旧日整天概述", listOf(before)),
+            day(fourth, 2, "+09:00", "中枢第四日整天概述", listOf(phone, mac, midnight)),
+        )))
+        val restored = TimelineCache(disk, zone = { taipei }) { fourth }.apply { bind("test-hub:test-phone") }
+        val now = Instant.parse("2026-12-04T04:00:00Z")
+        val snapshot = restored.snapshots.value
+        val androidDays = snapshot.localDays(now, taipei)
+        val androidThird = androidDays.getValue(third)
+        assertEquals(listOf("earlier", "mac", "phone"), androidThird.entries.map { it.item.id })
+        assertEquals("场地已定。整理海报。确认名单。", androidThird.overview)
+        assertEquals(listOf("midnight"), androidDays.getValue(fourth).entries.map { it.item.id })
+        assertEquals(listOf("phone"), androidThird.entries.filter { it.item.matchesDevice("android-test") }.map { it.item.id })
+        val tokyoFourth = snapshot.localDays(now, tokyo).getValue(fourth)
+        assertEquals(listOf("mac", "phone", "midnight"), tokyoFourth.entries.map { it.item.id })
+        assertEquals("中枢第四日整天概述", tokyoFourth.overview)
+        assertEquals(androidThird.entries.last().key, tokyoFourth.entries[1].key)
+        assertEquals(setOf("phone-record"), tokyoFourth.entries[1].item.recordIds)
+        val stored = disk.state!!.getJSONObject("days").getJSONObject(fourth.toString())
+            .getJSONObject("detail").getJSONArray("items").getJSONObject(0)
+        assertEquals("2026-12-04T01:21:00+09:00", stored.getString("t_end"))
+        assertEquals(2460, stored.getInt("active_seconds"))
+        assertEquals(ProjectionCursor(1, 2), restored.cursor)
+
+        restored.invalidate(1, 3, JSONArray(listOf(change(3, "day", fourth.toString()))))
+        assertEquals(listOf("earlier"), restored.snapshots.value.localDays(now, taipei).getValue(third).entries.map { it.item.id })
+        assertEquals(ProjectionCursor(1, 2), restored.cursor)
+        TimelineSync(restored).role("collect")
+        assertTrue(restored.snapshots.value.localDays(now, taipei).isEmpty())
+        assertNull(disk.state)
+    }
+
+    @Test fun draftCanBelongToLocalYesterdayUntilTheCanonicalDayEnds() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val draft = item("draft", "2026-12-03T22:45:00+08:00", "一条草稿")
+        cache.apply(1, 1, JSONArray(listOf(day(third, 1, "+08:00", null, emptyList(), listOf(draft)))))
+        val now = Instant.parse("2026-12-03T15:30:00Z")
+        assertEquals(fourth, now.atZone(tokyo).toLocalDate())
+        val yesterday = cache.snapshots.value.localDays(now, tokyo).getValue(third)
+        val draftKey = yesterday.entries.single().key
+        assertTrue(yesterday.entries.single().item.draft)
+        assertNull(yesterday.overview)
+        val expire = Instant.parse("2026-12-03T16:00:00Z")
+        val restored = TimelineCache(disk, zone = { tokyo }) { fourth }.apply { bind("test-hub:test-phone") }
+        assertTrue(restored.snapshots.value.localDays(expire, tokyo).isEmpty())
+        assertTrue(restored.snapshots.value.localDays(expire.plusSeconds(8 * 3600), taipei).isEmpty())
+
+        val polished = item("draft", "2026-12-03T22:46:00+08:00", "已定场地")
+        cache.apply(1, 2, JSONArray(listOf(day(third, 2, "+08:00", null, listOf(polished), listOf(draft)))))
+        val replaced = cache.snapshots.value.localDays(now, tokyo).getValue(third)
+        assertEquals(draftKey, replaced.entries.single().key)
+        assertFalse(replaced.entries.single().item.draft)
+        assertEquals("已定场地。", replaced.overview)
+    }
+
+    @Test fun repeatedIdsAcrossCanonicalDaysOnlyDeduplicateCopiesAtTheSameInstant() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val first = item("meeting", "2026-12-03T23:30:00+09:00", "先核对清单")
+        val second = item("meeting", "2026-12-04T00:00:00+09:00", "继续讨论")
+        val copy = item("meeting", "2026-12-03T23:30:00+09:00", "重复草稿")
+        cache.apply(1, 2, JSONArray(listOf(
+            day(third, 1, "+09:00", null, listOf(first)),
+            day(fourth, 2, "+09:00", null, listOf(second), listOf(copy)),
+        )))
+        val local = cache.snapshots.value.localDays(Instant.parse("2026-12-03T15:20:00Z"), taipei).getValue(third)
+        assertEquals(listOf("先核对清单", "继续讨论"), local.entries.map { it.item.description })
+        assertEquals(2, local.entries.map { it.key }.distinct().size)
+
+        cache.apply(1, 3, JSONArray(listOf(day(fourth, 3, "+09:00", null, emptyList(), listOf(copy)))))
+        val copies = cache.snapshots.value.localDays(Instant.parse("2026-12-03T15:20:00Z"), taipei).getValue(third)
+        assertEquals("先核对清单", copies.entries.single().item.description)
+        assertFalse(copies.entries.single().item.draft)
+    }
+
+    @Test fun bothZonesUseTheSameSavedEditForARepublishedOccurrence() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val saved = item("harbor", "2026-12-03T23:30:00+08:00", "已修正的巡检结果")
+        val duplicate = item("harbor", "2026-12-04T00:30:00+09:00", "旧副本")
+        // The earlier owner was written before day bounds were saved.
+        cache.apply(1, 2, JSONArray(listOf(
+            day(fourth, 2, "+09:00", null, listOf(duplicate)), day(third, 1, null, null, listOf(saved)),
+        )))
+        val now = Instant.parse("2026-12-03T16:00:00Z")
+        for ((zone, date) in listOf(taipei to third, tokyo to fourth)) {
+            val entry = cache.snapshots.value.localDays(now, zone).getValue(date).entries.single()
+            assertEquals(third, entry.canonicalDate)
+            assertEquals("已修正的巡检结果", entry.item.description)
+        }
+    }
+
+    @Test fun legacyCacheInfersAnOffsetAndUncertainCoverageDoesNotReuseCanonicalOverview() {
+        val end = today.plusDays(1)
+        val draft = item("old-draft", "${today}T23:15:00+08:00", "草稿")
+        val legacy = day(today, 1, null, "旧概述", listOf(item("old", "${today}T08:00:00+08:00", "确定路线")), listOf(draft))
+        val overviewOnly = day(end, 2, null, "未知范围的旧概述", emptyList())
+        cache.apply(1, 2, JSONArray(listOf(legacy, overviewOnly)))
+        val restored = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
+        val now = Instant.parse("2026-11-24T15:30:00Z")
+        val snapshot = restored.snapshots.value
+        assertEquals("旧概述", snapshot.localDays(now, taipei).getValue(today).overview)
+        assertEquals("确定路线。", snapshot.localDays(now, tokyo).getValue(today).overview)
+        assertTrue(snapshot.localDays(now, tokyo).getValue(end).entries.single().item.draft)
+        assertFalse(end in snapshot.localDays(Instant.parse("2026-11-24T16:00:00Z"), tokyo))
+        assertFalse(end in snapshot.localDays(now, taipei))
+
+        val mixed = listOf(item("old", "${today}T08:00:00+08:00", "确定路线"),
+            item("other-offset", "${today}T10:00:00+09:00", "发出通知"))
+        cache.apply(1, 3, JSONArray(listOf(day(today, 3, null, "旧概述", mixed))))
+        assertEquals("确定路线。发出通知。", cache.snapshots.value.localDays(now, taipei).getValue(today).overview)
+    }
+
+    @Test fun matchingDstRangeKeepsWrittenOverviewOnlyWithoutRowsFromAnotherCanonicalDay() {
+        val date = LocalDate.parse("2026-11-01")
+        val end = Instant.parse("2026-11-02T05:00:00Z")
+        val zone = ZoneId.of("America/New_York")
+        val first = item("first", "2026-11-01T01:30:00-04:00", "Tell Dr. Li the vote passed. This need not be repeated.")
+        val second = item("second", "2026-11-01T01:30:00-05:00", "Tell Dr. Li the vote passed.")
+        val day = day(date, 1, "-04:00", "Saved 25-hour overview", listOf(first, second))
+        day.getJSONObject("data").put("day_end", "2026-11-02T00:00:00-05:00")
+        cache.apply(1, 1, JSONArray(listOf(day)))
+        assertEquals("Saved 25-hour overview", cache.snapshots.value.localDays(end, zone).getValue(date).overview)
+
+        val midnight = item("last", "2026-11-02T04:59:59Z", "", title = "Closing remarks")
+        val next = day(date.plusDays(1), 2, "+00:00", null, listOf(midnight))
+        cache.apply(1, 2, JSONArray(listOf(next)))
+        val mixed = cache.snapshots.value.localDays(end, zone).getValue(date)
+        assertEquals(listOf("first", "second", "last"), mixed.entries.map { it.item.id })
+        assertEquals("Tell Dr. Li the vote passed. Closing remarks.", mixed.overview)
+    }
+
+    @Test fun legacyOffsetBeforeADstChangeDoesNotProveTheWholeDayOrExtendDrafts() {
+        val date = LocalDate.parse("2026-03-08")
+        val zone = ZoneId.of("America/Lima")
+        val cache = TimelineCache(disk, zone = { zone }) { date }.apply { bind("test-hub:test-phone") }
+        val beforeSwitch = "2026-03-08T01:10:00-05:00"
+        val polished = item("polished", beforeSwitch, "Confirmed lighting")
+        val draft = item("draft", beforeSwitch, "A new note")
+        cache.apply(1, 1, JSONArray(listOf(day(date, 1, null, "Maybe a 23-hour day", listOf(polished), listOf(draft)))))
+        val endInNewYork = Instant.parse("2026-03-09T04:00:00Z")
+        val snapshot = cache.snapshots.value
+        val live = snapshot.localDays(endInNewYork.minusSeconds(1), zone).getValue(date)
+        assertEquals("Confirmed lighting.", live.overview)
+        assertTrue(live.entries.any { it.item.draft })
+        val expired = snapshot.localDays(endInNewYork, zone).getValue(date)
+        assertEquals(listOf("polished"), expired.entries.map { it.item.id })
+    }
+
+    @Test fun oldestLocalDayCanStillUseThePreviousCanonicalEntity() {
+        val oldest = today.minusDays(29)
+        val previous = oldest.minusDays(1)
+        val zone = ZoneId.of("Asia/Tokyo")
+        val cache = TimelineCache(disk, zone = { zone }) { today }.apply { bind("test-hub:test-phone") }
+        val row = item("edge", "${previous}T23:30:00+08:00", "补录展览")
+        cache.apply(1, 1, JSONArray(listOf(day(previous, 1, "+08:00", null, listOf(row)))))
+        assertEquals(setOf(previous.toString()), disk.state!!.getJSONObject("days").keys().asSequence().toSet())
+        val now = today.atStartOfDay(zone).toInstant()
+        assertEquals("edge", cache.snapshots.value.localDays(now, zone).getValue(oldest).entries.single().item.id)
+    }
+
+    @Test fun localOverviewUsesOnlyFourDistinctShortPolishedSentences() {
+        val descriptions = listOf(
+            "Confirmed the exhibit date. A second sentence to leave in the activity.",
+            "Confirmed the exhibit date.",
+            "The artists chose a venue that was close to transit and had rooms for several simultaneous workshops, " +
+                "alongside space for the full exhibition and its support team.",
+            "", "The invites went out.", "The fifth sentence stays in the activity.",
+        )
+        val items = descriptions.mapIndexed { index, description ->
+            item("fixture-$index", "${today}T10:0$index:00+08:00", description, title = "Ordered the posters")
+        }.reversed()
+        cache.apply(1, 1, JSONArray(listOf(day(today, 1, "+08:00", "Whole day", items))))
+        val overview = cache.snapshots.value.localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo)
+            .getValue(today).overview
+        assertEquals("Confirmed the exhibit date. The artists chose a venue that was close to transit and had rooms for several " +
+            "simultaneous workshops… Ordered the posters. The invites went out.", overview)
+        val lines = "甲乙丙丁".map { it + "育苗标签".repeat(11) + "。" }
+        val rows = lines.mapIndexed { i, line -> item("bed-$i", "${today}T10:0$i:00+08:00", line) }
+        cache.apply(1, 2, JSONArray(listOf(day(today, 2, "+08:00", null, rows))))
+        assertEquals(lines.take(3).joinToString(""), cache.snapshots.value
+            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
+        val words = listOf("A", "B", "C").map { "$it " + "go ".repeat(27) + "on." } + "Done."
+        val english = words.mapIndexed { i, line -> item("row-$i", "${today}T10:0$i:00+08:00", line) }
+        cache.apply(1, 3, JSONArray(listOf(day(today, 3, "+08:00", null, english))))
+        assertEquals(words.take(2).joinToString(" "), cache.snapshots.value
+            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
     }
 
     // 回归（2026-11-24 审查第 2 条）
@@ -274,6 +475,18 @@ class TimelineSyncTest {
 
     private fun change(seq: Long, kind: String, id: String) =
         JSONObject().put("kind", kind).put("id", id).put("seq", seq).put("op", "delete")
+
+    private fun day(date: LocalDate, seq: Long, offset: String?, overview: String?, items: List<JSONObject>, drafts: List<JSONObject> = emptyList()): JSONObject {
+        val data = JSONObject().put("detail", JSONObject().put("summary", overview).put("items", JSONArray(items)))
+            .put("drafts", JSONArray(drafts))
+        if (offset != null) data.put("day_start", "${date}T00:00:00$offset")
+            .put("day_end", "${date.plusDays(1)}T00:00:00$offset")
+        return change(seq, "day", date.toString()).put("op", "upsert").put("data", data)
+    }
+
+    private fun item(id: String, start: String, description: String, device: String = "mac-test", title: String = id) =
+        JSONObject().put("id", id).put("t_start", start).put("title", title).put("description", description)
+            .put("devices", JSONArray(listOf(device))).put("record_ids", JSONArray(listOf("$id-record")))
 
     private class MemoryDisk : TimelineDisk {
         var state: JSONObject? = null
