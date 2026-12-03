@@ -27,10 +27,14 @@ export const SKELETON_SOURCES = new Set([...SCREEN_SOURCES, ...BROWSER_SOURCES, 
 export const sourceList = (sources: Iterable<string>) => [...sources].map(source => `'${source}'`).join(",");
 
 // 只用于用户读筛选。设备鉴权、所有权和同步仍按完整 ID 匹配。
+export function recordDeviceFamily(device: string | null) {
+  const prefix = device === "mac" ? "mac-" : device === "windows" ? "win-" : null;
+  if (prefix) return { start: prefix, end: prefix.slice(0, -1) + ".", glob: prefix + "[a-z2-7]".repeat(8) };
+}
+
 export function recordDeviceFilter(device: string): string {
-  if (device === "mac") return "(r.device=? OR r.device GLOB 'mac-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')";
-  if (device === "windows") return "(r.device=? OR r.device GLOB 'win-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]')";
-  return "r.device=?";
+  const family = recordDeviceFamily(device);
+  return family ? `(r.device=? OR r.device GLOB '${family.glob}')` : "r.device=?";
 }
 
 /** 本机登记的 Mac 设备（platform='mac', local_only=1）与历史 "mac" 共享同一音频身份。 */

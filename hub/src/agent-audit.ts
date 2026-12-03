@@ -4,6 +4,7 @@ import { replaceFile, unlinkFile, syncDirectory } from "./file-operations.ts";
 import { join } from "node:path";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { diagnostic } from "./diagnostics.ts";
+import { recordRoot } from "./record-catalog.ts";
 import type { HubDB } from "./db.ts";
 
 export interface AgentAuditVersion {
@@ -17,15 +18,34 @@ const queues = new WeakMap<HubDB, Queue>();
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT";
 const QUERY_RETENTION_MS = 7 * 86_400_000;
 
+const versionTable = `CREATE TABLE IF NOT EXISTS agent_read_versions(
+  audit_id TEXT NOT NULL,
+  result_id TEXT NOT NULL,
+  version_id TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  PRIMARY KEY(audit_id, result_id, version_id)
+)`;
+
 export function ensureAgentAuditSchema(hub: HubDB): void {
-  hub.db.exec(`
-    CREATE TABLE IF NOT EXISTS agent_read_versions(
-      audit_id TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      version_id TEXT NOT NULL,
-      content_hash TEXT NOT NULL,
-      PRIMARY KEY(audit_id, result_id)
-    );
+  const { db } = hub;
+  const columns = db.pragma("table_info(agent_read_versions)") as { name: string; pk: number }[];
+  if (columns.length && !columns.some(column => column.name === "version_id" && column.pk)) {
+    // The old table indexed a request alias and allowed only one hit per result.
+    // Derive the root only from an actually returned, surviving immutable version.
+    db.exec(`
+      DROP TRIGGER IF EXISTS agent_read_version_insert;
+      DROP TRIGGER IF EXISTS agent_read_version_delete;
+      ALTER TABLE agent_read_versions RENAME TO old_agent_read_versions;
+      ${versionTable};
+      INSERT OR IGNORE INTO agent_read_versions(audit_id,result_id,version_id,content_hash)
+        SELECT v.audit_id,root.id,r.id,v.content_hash FROM old_agent_read_versions v
+        JOIN agent_reads a ON a.id=v.audit_id JOIN records r ON r.id=v.version_id
+        JOIN records root ON root.id=(${recordRoot("r")});
+      DROP TABLE old_agent_read_versions;
+    `);
+  }
+  db.exec(`
+    ${versionTable};
     CREATE INDEX IF NOT EXISTS agent_read_versions_result ON agent_read_versions(result_id);
     CREATE INDEX IF NOT EXISTS agent_read_versions_version ON agent_read_versions(version_id);
     CREATE INDEX IF NOT EXISTS agent_legacy_source_reads ON agent_reads(at DESC,id DESC)
@@ -34,15 +54,28 @@ export function ensureAgentAuditSchema(hub: HubDB): void {
       WHERE kind='search' AND json_type(args,'$.q') IS NOT NULL;
     CREATE TRIGGER IF NOT EXISTS agent_read_version_insert AFTER INSERT ON agent_reads
       WHEN json_type(new.args,'$.result_versions')='array' BEGIN
-      INSERT INTO agent_read_versions(audit_id,result_id,version_id,content_hash)
-        SELECT new.id,v.value->>'result_id',r.id,v.value->>'content_hash'
-        FROM json_each(new.args,'$.result_versions') v JOIN records r ON r.id=v.value->>'version_id';
+      INSERT OR IGNORE INTO agent_read_versions(audit_id,result_id,version_id,content_hash)
+        SELECT new.id,root.id,r.id,v.value->>'content_hash'
+        FROM json_each(new.args,'$.result_versions') v JOIN records r ON r.id=v.value->>'version_id'
+        JOIN records root ON root.id=(${recordRoot("r")});
       UPDATE agent_reads SET args=json_remove(args,'$.result_versions') WHERE id=new.id;
     END;
     CREATE TRIGGER IF NOT EXISTS agent_read_version_delete AFTER DELETE ON records BEGIN
       DELETE FROM agent_read_versions WHERE version_id=old.id OR result_id=old.id;
     END;
   `);
+}
+
+/** Frozen v19 restore does not upgrade the schema. Move proven reads off aliases about to be deleted. */
+export function retainFrozenAuditVersions(hub: HubDB, ids: string[]) {
+  const columns = hub.db.pragma("table_info(agent_read_versions)") as { name: string; pk: number }[];
+  if (!columns.some(column => column.name === "version_id" && !column.pk)) return;
+  hub.db.prepare(`
+    INSERT OR IGNORE INTO agent_read_versions(audit_id,result_id,version_id,content_hash)
+      SELECT v.audit_id,root.id,r.id,v.content_hash FROM json_each(?) ids
+      CROSS JOIN agent_read_versions v ON v.result_id=ids.value
+      JOIN records r ON r.id=v.version_id JOIN records root ON root.id=(${recordRoot("r")})
+      WHERE root.id<>v.result_id`).run(JSON.stringify(ids));
 }
 
 export function auditQueryExpiry(now = Date.now()): string {
@@ -152,6 +185,8 @@ export function flushAgentAudit(hub: HubDB): void {
   try {
     restore(queue);
     if (!queue.rows.size) return;
+    // A savepoint inside a caller's write transaction is not a durable commit.
+    if (hub.db.inTransaction) { retry(hub, queue); return; }
     if (tryWriteWithoutWaiting(hub, () => {
       const insert = insertAgentAudit(hub);
       let cutoff: string | undefined;

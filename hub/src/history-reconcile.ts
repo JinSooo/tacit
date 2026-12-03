@@ -40,13 +40,6 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
   try {
     const tombstone = hub.db.prepare("SELECT 1 FROM tombstones WHERE id=?");
     const present = hub.db.prepare("SELECT 1 FROM records WHERE id=?");
-    const root = hub.db.prepare<[string], { id: string }>(`
-      WITH RECURSIVE ancestors(id, source, corrects) AS (
-        SELECT id,source,corrects FROM records WHERE id=?
-        UNION
-        SELECT r.id,r.source,r.corrects FROM records r JOIN ancestors a ON r.id=a.corrects
-        WHERE a.source='manual.correction'
-      ) SELECT id FROM ancestors WHERE source!='manual.correction'`);
     // Older preview builds used a copy without provenance. Match only the
     // exact fields that their private-copy operation derived from the correction.
     const legacyCopies = hub.db.prepare<[string], { id: string; corrects: string }>(`
@@ -76,13 +69,13 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
             hub.deleteMany([id, ...legacy.map(copy => copy.id)]);
             for (const target of new Set(legacy.map(copy => copy.corrects))) {
               const remaining = hub.effective(target);
-              if (remaining && remaining.sensitivity !== "private") hub.withdrawHistoryPrivacy(target, remaining);
+              if (remaining && remaining.sensitivity !== "private") hub.withdrawHistoryPrivacy(hub.rootId(target)!, remaining);
             }
             return { id, status: "applied" };
           }
           return { id, status: tombstone.get(id) ? "already" : "missing" };
         }
-        const original = root.get(id)?.id;
+        const original = hub.rootId(id);
         const current = original ? hub.effective(original) : null;
         if (!current) return { id, status: "missing" };
         if (current.sensitivity === "private") return { id, status: "already" };

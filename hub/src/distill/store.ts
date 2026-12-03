@@ -1,3 +1,5 @@
+import { correctionFamily, publicRecord } from "../record-catalog.ts";
+import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { sliceFrames, type Frame } from "./frames.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "../devices/projection-store.ts";
@@ -513,13 +515,7 @@ export class DistillStore {
       const history = (this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL
         ORDER BY invalid_at DESC,id DESC LIMIT 20`).all(id) as Row[]).map(row => decode<Fact>(row));
       const historicalIds = [...new Set(history.flatMap(fact => fact.evidence))];
-      const publicHistory = new Set(historicalIds.length ? this.sql.prepare<[string], { id: string }>(`
-        SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
-        JOIN records root ON root.id=COALESCE(NULLIF(r.corrects,''),r.id)
-        WHERE root.sensitivity<>'private' AND r.sensitivity<>'private' AND r.id=COALESCE((
-          SELECT c.id FROM records c WHERE c.corrects=root.id AND c.source='manual.correction'
-          ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1
-        ),r.id)`).all(JSON.stringify(historicalIds)).map(row => row.id) : []);
+      const publicHistory = new Set(historicalIds.filter(id => publicEvidenceRecord(this.hub, id)));
       result.facts.push(...history.filter(fact => fact.evidence.every(id => publicHistory.has(id))));
       const supports = new Set<string>(result.facts.flatMap((f: Fact) => f.evidence));
       const ids = new Set(supports);
@@ -533,7 +529,7 @@ export class DistillStore {
       visit(result.detail);
       result.records = (this.sql.prepare<[string], { id: string; title: string; t_start: string; source: string }>(`
         SELECT r.id,r.title,r.t_start,r.source FROM json_each(?) ids
-        CROSS JOIN records r ON r.id=ids.value ORDER BY ids.key`).all(JSON.stringify([...ids])))
+        CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord} ORDER BY ids.key`).all(JSON.stringify([...ids])))
         .map(r => ({ ...r, relation: supports.has(r.id) ? "support" : "activity" }));
     }
     return result;
@@ -753,16 +749,19 @@ export class DistillStore {
 
   /** 修正不另起一段活动；已有整理必须回到原活动，用新正文重建。 */
   correctRecord(id: string) {
-    const original = this.hub.get(id);
-    if (!original) return;
-    const ids = new Set([id, ...original.corrections.map(r => r.id)]);
+    const root = this.hub.rootId(id);
+    if (!root) return;
+    const original = this.hub.stored(root)!;
+    const family = this.sql.prepare<[string], { id: string }>(`
+      ${correctionFamily("?")} SELECT id FROM family`).all(root);
+    const ids = new Set([root, ...family.map(row => row.id)]);
     const { threads, projects, factIds } = this.evidenceOwners(JSON.stringify([...ids]));
     if (factIds.length) this.sql.prepare(`UPDATE facts SET invalid_at=? WHERE origin='llm' AND invalid_at IS NULL
       AND id IN (SELECT value FROM json_each(?))`).run(new Date().toISOString(), JSON.stringify(factIds));
     this.clearReviewEvidence(ids);
-    if (original.sensitivity === "private" || original.corrections.at(-1)?.sensitivity === "private") this.clearTimelineCorrections(ids);
+    if (this.hub.effective(root)?.sensitivity === "private") this.clearTimelineCorrections(ids);
     this.clearDerived(threads, projects, [original.t_start], { preserveIncrementalDays: true });
-    removeSummariesOf(this.hub, id);
+    removeSummariesOf(this.hub, root);
     const date = localDateString(Date.parse(original.t_start));
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
     touchProjectionDay(this.sql, date);
@@ -774,7 +773,7 @@ export class DistillStore {
   removeRecords(records: { id: string; time: string }[]) {
     const removed = new Set(records.map(r => r.id)), input = JSON.stringify([...removed]);
     for (const {id} of records) {
-      const record = this.hub.get(id);
+      const record = this.hub.stored(id);
       if (record && AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device);
     }
     removeSummariesOf(this.hub, [...removed]);
@@ -789,7 +788,7 @@ export class DistillStore {
         this.sql.prepare("DELETE FROM frame_rejections WHERE frame_id=?").run(row.id);
         this.sql.prepare("DELETE FROM frames WHERE id=?").run(row.id);
       } else {
-        const kept = ids.map(r => this.hub.get(r)!);
+        const kept = ids.map(r => this.hub.stored(r)!);
         this.sql.prepare("UPDATE frames SET record_ids=?,chars=?,private=?,t_start_ms=?,t_end_ms=? WHERE id=?").run(JSON.stringify(ids),kept.reduce((n,r) => n+r.body.length,0),Number(kept.some(r => r.sensitivity === "private")),Math.min(...kept.map(r => Date.parse(r.t_start))),Math.max(...kept.map(r => Date.parse(r.t_end ?? r.t_start))),row.id);
       }
     }

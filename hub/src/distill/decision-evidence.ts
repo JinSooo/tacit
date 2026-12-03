@@ -73,11 +73,8 @@ function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExce
 }
 
 export function publicEvidenceRecord(hub: HubDB, id: string) {
-  const record = hub.get(id);
-  const root = record?.corrects ? hub.get(record.corrects) : record;
-  const latest = root?.corrections.at(-1);
-  return record && root && root.sensitivity !== "private" && record.sensitivity !== "private"
-    && (!latest || latest.id === id) ? record : null;
+  const record = hub.effective(id);
+  return record?.id === id && record.sensitivity !== "private" ? record : null;
 }
 
 export function decisionEvidenceReader(store: DistillStore) {
@@ -108,7 +105,7 @@ export function quoteBounds(turns: DecisionExcerpt[], quote: string) {
 }
 
 export function decisionCitation(store: DistillStore, recordId: string, quote: string): DecisionCitation | null {
-  const offset = store.hub.get(recordId)?.body.indexOf(quote) ?? -1;
+  const offset = store.hub.stored(recordId)?.body.indexOf(quote) ?? -1;
   return offset >= 0 ? { record_id: recordId, offset, length: quote.length, hash: citationHash(quote) } : null;
 }
 

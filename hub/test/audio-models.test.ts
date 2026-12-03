@@ -4,9 +4,25 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureOcrModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
+import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+test("manual recovery verifies its own weights and reuses an intact local copy offline", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-whisper-"));
+  try {
+    const [whisper] = RECOVERY_MODELS;
+    expect(AUDIO_MODELS.some(m => m.file.includes("whisper") || m.file === whisper!.file)).toBe(false);
+    const model = { ...whisper!, sha256: [sha("tested weights")], urls: ["https://fixture.invalid/model"] };
+    const path = join(dir, model.file);
+    const cached = { models: [model], fetcher: async () => { throw new Error("unexpected fetch"); }, wait: async () => {} };
+    writeFileSync(path, "corrupt");
+    expect(await ensureRecoveryModels(dir, { ...cached, fetcher: async () => new Response("invalid") }).catch(audioModelsErrorCategory)).toBe("checksum");
+    await ensureRecoveryModels(dir, { ...cached, fetcher: async () => new Response("tested weights") });
+    await ensureRecoveryModels(dir, cached);
+    expect(readFileSync(path, "utf8")).toBe("tested weights");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test.skipIf(process.platform === "win32")("单独下载失败时从整包取，逐个校验；已校验的文件不再下载", async () => {
   const root = mkdtempSync(join(tmpdir(), "ra-models-")), dir = join(root, "models");

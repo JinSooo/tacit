@@ -916,7 +916,16 @@ export class DeviceService {
       // 远程设备删自己采集的记录不计入：密钥泄露时也只波及这台设备自己的数据，且手机等采集端的删除不能占用共享额度被拦下（6.11.4）。
       const requested = new Set(ids);
       const cross = new Set(rows.filter(row => row.device !== device && requested.has(row.id)).map(row => row.id));
-      const count = rows.filter(row => cross.has(row.id) || (row.corrects !== null && cross.has(row.corrects))).length;
+      const corrections = new Map<string, string[]>();
+      for (const row of rows) {
+        if (row.corrects === null) continue;
+        const children = corrections.get(row.corrects) ?? [];
+        children.push(row.id);
+        corrections.set(row.corrects, children);
+      }
+      // Set iteration includes the newly reached children, including deeper corrections.
+      for (const id of cross) for (const child of corrections.get(id) ?? []) cross.add(child);
+      const count = cross.size;
       if (count && !reserveRemoteDelete(this.sql, device, count, this.clock())) throw new RemoteDeleteLimited(count);
     });
   }

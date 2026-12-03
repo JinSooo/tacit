@@ -526,6 +526,32 @@ test("配对、上传逐条核对来源和归属，中枢删改、同步并确�
   } finally { await hub.dispose(); }
 });
 
+test("correction sync reaches the root device and withholds a currently private branch", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair();
+    const editor = await hub.pair("admin");
+    const original = fixture({ device: phone.device!, source: "manual.note" });
+    const first = fixture({ device: editor.device!, source: "manual.correction", corrects: original.id });
+    const next = (parent: typeof first, seconds: number, sensitivity: "normal" | "private" = "normal") =>
+      fixture({ source: "manual.correction", corrects: parent.id, sensitivity,
+        t_start: new Date(Date.parse(first.t_start) + seconds * 1000).toISOString() });
+    const nested = next(first, 1);
+    expect(hub.db.ingest([original, first, nested]).accepted).toBe(3);
+    const sync = await phone.send<{ cursor: number }>("sync", { cursor: 0 });
+    expect(sync).toMatchObject({ status: 200, body: { changes: [
+      { kind: "correction", record: { id: first.id, corrects: original.id } },
+      { kind: "correction", record: { id: nested.id, corrects: first.id } },
+    ] } });
+    const hidden = next(nested, 2, "private");
+    const inherited = next(hidden, 3);
+    expect(hub.db.ingest([hidden, inherited]).accepted).toBe(2);
+    const withdrawn = await phone.send<{ cursor: number }>("sync", { cursor: sync.body.cursor });
+    expect(withdrawn).toMatchObject({ status: 200, body: { changes: [], more: false } });
+    expect(withdrawn.body.cursor).toBeGreaterThan(sync.body.cursor);
+  } finally { await hub.dispose(); }
+});
+
 test("同步跨 200 条的边界，跳过已删除的修正，按设备和游标确认", async () => {
   const hub = await runningHub();
   try {
@@ -869,36 +895,37 @@ test("远程删除限额按库累计，包含修正、跨重启保留；远程�
     const marker = "合成正文-不进入安全审计";
     const rows = Array.from({ length: 1002 }, () => fixture({ device: phone.device!, body: marker }));
     const correction = fixture({ device: admin.device!, source: "manual.correction", corrects: rows[0]!.id });
+    const nested = fixture({ device: admin.device!, source: "manual.correction", corrects: correction.id });
     const own = fixture({ device: admin.device! });
     const ownPhone = fixture({ device: phone.device! });
-    expect(hub.db.ingest([...rows, correction, own, ownPhone]).accepted).toBe(1005);
+    expect(hub.db.ingest([...rows, correction, nested, own, ownPhone]).accepted).toBe(1006);
     const remove = async (start: number, end: number, client = admin) =>
       client.send("delete", { ids: rows.slice(start, end).map(row => row.id) }, { ts: new Date(hub.time()).toISOString() });
-    expect(await remove(0, 100)).toMatchObject({ status: 200, body: { deleted: 101 } });
-    expect(await remove(100, 199)).toMatchObject({ status: 200, body: { deleted: 99 } });
+    expect(await remove(0, 100)).toMatchObject({ status: 200, body: { deleted: 102 } });
+    expect(await remove(100, 198)).toMatchObject({ status: 200, body: { deleted: 98 } });
     await hub.restart();
-    expect((await remove(199, 200, otherAdmin)).status).toBe(429);
-    expect(hub.db.get(rows[199]!.id)).not.toBeNull();
+    expect((await remove(198, 199, otherAdmin)).status).toBe(429);
+    expect(hub.db.get(rows[198]!.id)).not.toBeNull();
     // 额度用完时，删自己采集的记录照样成功，且不占额度（手机删除不能被共享额度拦下）。
     expect(await admin.send("delete", { ids: [own.id] })).toMatchObject({ status: 200, body: { deleted: 1 } });
     expect(await phone.send("delete", { ids: [ownPhone.id] })).toMatchObject({ status: 200, body: { deleted: 1 } });
-    for (let cursor = 199; cursor < 999; cursor += 200) {
+    for (let cursor = 198; cursor < 998; cursor += 200) {
       hub.advance(minute);
       expect((await remove(cursor, cursor + 100)).body.deleted).toBe(100);
       expect((await remove(cursor + 100, cursor + 200)).body.deleted).toBe(100);
     }
     hub.advance(minute);
-    expect((await remove(999, 1000)).status).toBe(429);
-    expect(hub.db.get(rows[999]!.id)).not.toBeNull();
+    expect((await remove(998, 999)).status).toBe(429);
+    expect(hub.db.get(rows[998]!.id)).not.toBeNull();
     expect((await hub.admin("/v1/records", "DELETE", { ids: [rows[1001]!.id] })).status).toBe(200);
     expect(hub.db.get(rows[1001]!.id)).toBeNull();
     hub.advance(24 * 60 * minute - 5 * minute);
-    expect((await remove(999, 1000)).status).toBe(200);
+    expect((await remove(998, 999)).status).toBe(200);
     const audit = await (await hub.admin("/v1/settings/security-audit")).json();
     expect(JSON.stringify(audit)).not.toContain(marker);
     expect(JSON.stringify(audit)).not.toContain(rows[0]!.id);
     expect(audit.events.filter((e: { action: string }) => e.action === "remote.delete")).toEqual(expect.arrayContaining([
-      expect.objectContaining({ detail_code: "101", target: null, ok: 1 }),
+      expect.objectContaining({ detail_code: "102", target: null, ok: 1 }),
       expect.objectContaining({ detail_code: "1", target: null, ok: 0 }),
     ]));
   } finally { await hub.dispose(); }

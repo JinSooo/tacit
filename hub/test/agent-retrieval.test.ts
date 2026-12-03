@@ -3,9 +3,11 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { AgentReads } from "../src/agent.ts";
+import { AGENT_TEXT_LIMIT } from "../src/agent-response.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString } from "../src/local-date.ts";
-import { sliceStep } from "../src/distill/run.ts";
+import { dayDrafts } from "../src/distill/day-review.ts";
+import { frameView, sliceStep } from "../src/distill/run.ts";
 import { sliceFrames } from "../src/distill/frames.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { Projection } from "../src/devices/projection.ts";
@@ -81,6 +83,30 @@ test("a fragment of a misrecognized quote finds the original with the same date,
   const hit = page.records[0];
   const original = await read("get", { id: hit.record_id, version_id: hit.version_id, level: "detail" });
   expect(original.page.item).toMatchObject({ body, content_hash: hit.content_hash });
+});
+
+test("a control character at the JSON size limit always advances a long-record cursor", async () => {
+  const offset = 199998, body = "a".repeat(offset) + "\u001b\u001b";
+  const cursorAt = (id: string, start: number) => Buffer.from(JSON.stringify([id, id, start])).toString("base64url");
+  const get = (id: string, cursor: string) => read("get", { id, version_id: id, level: "detail", cursor });
+  const sample = fixture({ source: "s.a", body });
+  expect(ctx.db.ingest([sample]).accepted).toBe(1);
+  const { page } = await get(sample.id, cursorAt(sample.id, offset));
+  const oneChar = { ...page, item: { ...page.item, body: "\u001b", body_range: { start: offset, end: offset + 1, total: body.length } },
+    next_cursor: cursorAt(sample.id, offset + 1) };
+  const pad = AGENT_TEXT_LIMIT + 1 - Buffer.byteLength(JSON.stringify(oneChar));
+  const record = fixture({ source: sample.source + "a".repeat(pad), body });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  let response = await get(record.id, cursorAt(record.id, offset));
+  expect(response.status).toBe(200);
+  expect(response.page.item.body_range.end).toBeGreaterThan(offset);
+  let tail = response.page.item.body;
+  if (response.page.next_cursor) {
+    response = await get(record.id, response.page.next_cursor);
+    tail += response.page.item.body;
+  }
+  expect(response.page.next_cursor).toBeNull();
+  expect(tail).toBe(body.slice(offset));
 });
 
 test("filter-only discovery includes repeated screen activity that keyword search groups", async () => {
@@ -189,6 +215,49 @@ test("search-index CLI checks and rebuilds both projections on an encrypted data
   expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("t");
 });
 
+test("an encrypted legacy upgrade preserves the slice checkpoint when its highest row has been deleted", () => {
+  const store = new DistillStore(ctx.db);
+  const history = ["2026-01-01", "2026-11-08", "2026-11-09"].map(date => fixture({
+    source: "manual.note", t_start: date + "T12:00:00Z",
+  }));
+  expect(ctx.db.ingest(history).accepted).toBe(3);
+  const oldHigh = ctx.db.db.prepare<[], { n: number }>("SELECT max(rowid) AS n FROM records").get()!.n;
+  store.setState("last_rowid", oldHigh);
+  store.setState("enabled_ms", Date.parse("2026-11-01T00:00Z"));
+  store.setState("cursor_ms", Date.parse(history[2]!.t_start));
+  expect(ctx.db.delete(history[2]!.id)).toBe(true);
+  ctx.db.db.exec("DROP TRIGGER record_ingest_insert; DROP TRIGGER record_ingest_delete; DROP TABLE record_ingest_seq");
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  const upgraded = new DistillStore(ctx.db), now = Date.parse("2026-11-20T12:00Z");
+  expect(upgraded.getState("last_ingest_seq")).toBe(oldHigh - 1);
+  expect(sliceStep(ctx.db, false, now).frames).toBe(0);
+  expect(upgraded.day("2026-01-01")).toBeNull();
+  const late = fixture({ source: "manual.note", t_start: history[0]!.t_start });
+  expect(ctx.db.ingest([late]).accepted).toBe(1);
+  expect(sliceStep(ctx.db, false, now).frames).toBe(1);
+  expect(upgraded.frames().flatMap(f => f.record_ids)).toEqual([late.id]);
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect(new DistillStore(ctx.db).getState("last_ingest_seq")).toBe(oldHigh);
+  expect(sliceStep(ctx.db, false, now).frames).toBe(0);
+});
+
+test("repairing an existing catalog cannot skip a late arrival below the old rowid checkpoint", () => {
+  const store = new DistillStore(ctx.db), time = "2026-02-10T12:00:00Z";
+  const old = fixture({ source: "manual.note", t_start: time });
+  expect(ctx.db.ingest([old]).accepted).toBe(1);
+  store.setState("last_rowid", 5);
+  store.setState("correction_ingest_seq", 1);
+  store.setState("enabled_ms", Date.parse(time) - 1);
+  store.setState("cursor_ms", Date.parse(time));
+  const late = fixture({ source: "manual.note", t_start: time });
+  expect(ctx.db.ingest([late]).accepted).toBe(1);
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  const repaired = new DistillStore(ctx.db);
+  expect(repaired.getState("last_ingest_seq")).toBe(1);
+  expect(sliceStep(ctx.db, false, Date.parse(time) + 7 * 86400000).frames).toBe(1);
+  expect(repaired.frames().flatMap(f => f.record_ids)).toEqual([late.id]);
+});
+
 test("an unsettled activity survives a restart and three days of sleep after its ingest cursor advanced", () => {
   const store = new DistillStore(ctx.db);
   const at = Date.parse("2026-03-12T12:00:00Z");
@@ -215,4 +284,61 @@ test("many short fields in a legacy detail object cannot overflow one MCP respon
   new DistillStore(ctx.db).upsertThread({ id: "synthetic", status: "active", title: "旧格式事项", detail });
   const { page } = await read("get", { id: "synthetic", level: "detail" });
   expect(page).toMatchObject({ truncated: true, item: { id: "synthetic", title: "旧格式事项" } });
+});
+
+test("branching corrections resolve the newest version, keep old pins and withdraw inherited private text", async () => {
+  const root = fixture({ source: "manual.note", title: "Synthetic root", body: "Launch evidence from the root" });
+  const time = (minutes: number) => new Date(Date.parse(root.t_start) + minutes * 60_000).toISOString();
+  const revision = (corrects: string, n: number, body: string, sensitivity: "normal" | "private" = "normal") =>
+    fixture({ source: "manual.correction", corrects, t_start: time(n), title: body, body, sensitivity });
+  const first = revision(root.id, 1, "Launch evidence from the earlier branch");
+  const sibling = revision(root.id, 2, "Launch evidence from the newer sibling");
+  const nested = revision(first.id, 3, "Launch evidence from the newest branch");
+  expect(ctx.db.ingest([root, first, sibling, nested]).accepted).toBe(4);
+  for (const id of [root.id, first.id, sibling.id, nested.id]) {
+    expect((await read("get", { id, level: "detail" })).page.item).toMatchObject({
+      record_id: root.id, version_id: nested.id, body: nested.body,
+    });
+  }
+  const get = (id: string, version_id: string) => read("get", { id, version_id, level: "detail" });
+  expect((await get(sibling.id, first.id)).page.item.body).toBe(first.body);
+  const projection = () => new Projection(ctx.db, Date.now());
+  expect(projection().recordQuote(first.id, { version_id: sibling.id, start: 0, end: 6 }))
+    .toMatchObject({ record_id: root.id, version_id: sibling.id, text: "Launch" });
+
+  await read("search", { q: "Launch", source: "manual.correction" });
+  const search = new AgentReads(ctx.db).audit(new URLSearchParams()).reads.find(r => r.kind === "search");
+  expect(search?.result_versions).toEqual([first, sibling, nested].map(version => ({
+    result_id: root.id, version_id: version.id,
+    content_hash: createHash("sha256").update(JSON.stringify([version.title, version.body])).digest("hex"),
+  })).sort((a, b) => a.version_id.localeCompare(b.version_id)));
+
+  const start = Date.parse(root.t_start) - 1000, end = Date.parse(time(120));
+  const store = new DistillStore(ctx.db);
+  const frame = { id: "synthetic-frame", key: "note", record_ids: [root.id], t_start_ms: start,
+    t_end_ms: start + 1000, chars: root.body.length, private: 0, status: "new" as const };
+  store.createFrame(frame);
+  store.upsertThread({ id: "synthetic-correction-thread", status: "active", title: "Synthetic launch" });
+  store.assign(frame.id, "synthetic-correction-thread", "user", 1);
+  const view = () => frameView(store, frame, { maxRecords: 10, excerpt: () => 1000 });
+  expect(view().records[0]).toMatchObject({ id: nested.id, excerpt: nested.body });
+  expect(JSON.stringify(dayDrafts(ctx.db, start, end, { covered: new Set() }))).toContain(nested.body);
+
+  const hidden = revision(nested.id, 4, "Synthetic private ancestor", "private");
+  const inherited = revision(hidden.id, 5, "Synthetic private descendant");
+  expect(ctx.db.ingest([hidden, inherited]).accepted).toBe(2);
+  const active = (await read("get", { id: first.id, level: "detail" })).page.item;
+  expect(active).toMatchObject({ record_id: root.id, version_id: inherited.id, body: inherited.body, private: true });
+  expect((await get(sibling.id, root.id)).page.item).toMatchObject({ body: root.body, sensitivity: "private" });
+  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records[0]).toMatchObject({ id: root.id, private: true });
+  expect(projection().read("records.get", { ids: [root.id, inherited.id], include_corrections: true }, 100_000, false))
+    .toMatchObject({ records: [{ id: root.id, redacted_private: true }, { id: inherited.id, redacted_private: true }] });
+  expect(() => projection().recordQuote(root.id, { version_id: sibling.id, start: 0, end: 6 })).toThrow("记录不存在");
+  expect(view()).toMatchObject({ private: true });
+  expect((await read("get", { id: "synthetic-correction-thread", level: "evidence" })).page.item.records).toEqual([]);
+  expect(dayDrafts(ctx.db, start, end, { covered: new Set() })).toEqual([]);
+  expect(ctx.db.deleteMany([first.id])).toBe(4);
+  expect(ctx.db.get(root.id)?.corrections.map(r => r.id)).toEqual([sibling.id]);
+  expect((await read("get", { id: root.id, level: "detail" })).page.item)
+    .toMatchObject({ version_id: sibling.id, sensitivity: "normal", body: sibling.body });
 });

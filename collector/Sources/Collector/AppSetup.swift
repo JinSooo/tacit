@@ -1,4 +1,5 @@
 import AppKit
+import AudioStore
 import CollectorCore
 
 /// 应用包自带的后台运行目录和运行时 Contents/Helpers/Tacit（即 Bun，安装包和 install.sh 构建的应用都有）。
@@ -227,22 +228,66 @@ final class AudioModelDownload {
     }
     running = true; lastFailure = nil; lock.unlock()
     DispatchQueue.global(qos: .utility).async { [self] in
-      let p = Process(), err = Pipe()
-      p.executableURL = URL(fileURLWithPath: config.bun)
-      p.arguments = [repo + "/hub/src/cli.ts", "audio-models"]
-      var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; p.environment = env
-      p.standardOutput = FileHandle.nullDevice; p.standardError = err; p.standardInput = FileHandle.nullDevice
-      var ok = false, reason = ""
-      do {
-        try p.run()
-        let data = err.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
-        ok = p.terminationStatus == 0
-        reason = String(decoding: data, as: UTF8.self)
-      } catch { /* No category was emitted. */ }
+      let result = try? Self.run(config: config, repo: repo, command: "audio-models")
+      let ok = result?.status == 0
       lock.lock(); running = false
-      if !ok { lastFailure = L10n.Settings.speechModelDownloadMessage(stderr: reason) }
+      if !ok { lastFailure = L10n.Settings.speechModelDownloadMessage(stderr: result?.stderr ?? "") }
       lock.unlock()
       completion(ok)
+    }
+  }
+
+  /// Invoked only for a confirmed recording recovery, including when a cached model needs verification.
+  static func prepareRecovery(config: Config, workerURL: URL, store: AudioStore, request: RecordingRecoveryRequest) async throws {
+    let library = whisperLibraryURL(for: workerURL).resolvingSymlinksInPath()
+    let file = try? library.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey])
+    guard file?.isRegularFile == true, file?.isReadable == true,
+          let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun) else {
+      throw RecoveryModelDownloadError.installation
+    }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      DispatchQueue.global(qos: .utility).async {
+        do {
+          _ = try store.resolveRecovery(request)
+          let result = try run(config: config, repo: repo, command: "recovery-models")
+          guard result.status == 0 else { throw RecoveryModelDownloadError(stderr: result.stderr) }
+          continuation.resume()
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+  }
+
+  private static func run(config: Config, repo: String, command: String) throws -> (status: Int32, stderr: String) {
+    let p = Process(), err = Pipe()
+    p.executableURL = URL(fileURLWithPath: config.bun)
+    p.arguments = [repo + "/hub/src/cli.ts", command]
+    var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; p.environment = env
+    p.standardOutput = FileHandle.nullDevice; p.standardError = err; p.standardInput = FileHandle.nullDevice
+    try p.run()
+    let data = err.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+  }
+}
+
+enum RecoveryModelDownloadError: LocalizedError, Equatable {
+  case installation, network, checksum, disk, unknown
+
+  init(stderr: String) {
+    switch stderr.split(whereSeparator: \.isNewline).last {
+    case "audio_models_error:network": self = .network
+    case "audio_models_error:checksum": self = .checksum
+    case "audio_models_error:disk": self = .disk
+    default: self = .unknown
+    }
+  }
+
+  var errorDescription: String? {
+    switch self {
+    case .installation: return L10n.Settings.speechModelInstallationMissing()
+    case .network: return L10n.text(zh: "补转模型下载失败，检查网络后可重新补转。", en: "Couldn't download the model. Check your connection, then retry transcription.")
+    case .checksum: return L10n.text(zh: "补转模型校验失败，请重新补转以再次下载。", en: "Couldn't verify the model. Retry transcription to download it again.")
+    case .disk: return L10n.text(zh: "补转模型无法保存，检查磁盘空间后可重新补转。", en: "Couldn't save the model. Check your free disk space, then retry transcription.")
+    case .unknown: return L10n.text(zh: "补转模型暂时无法准备，请稍后重新补转。", en: "Couldn't prepare the model. Try transcribing again shortly.")
     }
   }
 }

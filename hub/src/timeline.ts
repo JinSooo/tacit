@@ -108,8 +108,7 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
 
 export function timelineRecord(hub: HubDB, id: string, visible = (_date: string, _item: ReviewItem) => true) {
   const record = hub.db.prepare<[string], { id: string; t_start_ms: number }>(`
-    SELECT COALESCE(original.id,r.id) id,COALESCE(original.t_start_ms,r.t_start_ms) t_start_ms
-    FROM records r LEFT JOIN records original ON r.source='manual.correction' AND r.corrects=original.id WHERE r.id=?`).get(id);
+    SELECT id,t_start_ms FROM records WHERE id=?`).get(hub.rootId(id) ?? id);
   if (!record) return null;
   const from = localDateString(record.t_start_ms);
   // Saved segments retain the day key under which their actions and evidence are stored, even after a time zone change.
