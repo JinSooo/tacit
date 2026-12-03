@@ -12,6 +12,7 @@ final class AudioCoordinator: @unchecked Sendable {
   private let snapshotLock = NSLock()
   private var snapshot: [String] = []
   private var shuttingDownState = false
+  private var recoveringRecording = false
   private var activeDeviceObserver: MicrophoneDeviceObserver?
   private var trackedWorker: Process?
   private var isShuttingDown: Bool { snapshotLock.withLock { shuttingDownState } }
@@ -662,7 +663,7 @@ final class AudioCoordinator: @unchecked Sendable {
         self.worker = nil
         self.snapshotLock.withLock { if self.trackedWorker === p { self.trackedWorker = nil } }
         self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
-        if crashed { self.workerCrashedAt = Date() }
+        if crashed, recovery == nil { self.workerCrashedAt = Date() }
         switch p.terminationStatus {
         case 0: completion?(.success(()))
         case 10: completion?(.failure(RecordingRecoveryError.expired))
@@ -787,21 +788,45 @@ final class AudioCoordinator: @unchecked Sendable {
   }
 
   func retryRecording(_ request: RecordingRecoveryRequest, on route: HubBinding.Route) async throws {
+    try snapshotLock.withLock {
+      guard !shuttingDownState else { throw RecordingRecoveryError.unavailable }
+      guard !recoveringRecording else { throw AudioError.busy }
+      recoveringRecording = true
+    }
+    defer { snapshotLock.withLock { recoveringRecording = false } }
+
+    let initial = try await recoveryPolicy(on: route)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      queue.async { [self] in
+        do {
+          _ = try storageForRecovery(request, on: route, policy: initial)
+          continuation.resume()
+        } catch { continuation.resume(throwing: error) }
+      }
+    }
+
+    // Download and verify outside the audio queue, without holding a worker or backend-switch lease.
+    try await AudioModelDownload.prepareRecovery(config: config)
     let policy = try await recoveryPolicy(on: route)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       queue.async { [self] in
-        guard (try? config.hubRoute()) == route, let storage = cleanupStore(on: route) else {
-          continuation.resume(throwing: RecordingRecoveryError.expired); return
-        }
-        guard worker == nil, !maintenance.isRunning else { continuation.resume(throwing: AudioError.busy); return }
-        guard !shuttingDown, !isShuttingDown, FileManager.default.isExecutableFile(atPath: workerURL.path) else {
-          continuation.resume(throwing: RecordingRecoveryError.unavailable); return
-        }
-        // The worker independently checks the selection, retention and pending deletion before inference and delivery.
-        guard !policy.deleting.contains(request.id) else { continuation.resume(throwing: RecordingRecoveryError.expired); return }
-        launchWorker(deviceID: policy.device, on: route, recovery: request, storage: storage) { continuation.resume(with: $0) }
+        do {
+          let storage = try storageForRecovery(request, on: route, policy: policy)
+          guard worker == nil, !maintenance.isRunning else { throw AudioError.busy }
+          // The worker checks retained clip bytes and policy again before inference and delivery.
+          launchWorker(deviceID: policy.device, on: route, recovery: request, storage: storage) { continuation.resume(with: $0) }
+        } catch { continuation.resume(throwing: error) }
       }
     }
+  }
+
+  private func storageForRecovery(_ request: RecordingRecoveryRequest, on route: HubBinding.Route, policy: RecoveryPolicy) throws -> AudioStore {
+    guard (try? config.hubRoute()) == route, let storage = cleanupStore(on: route) else { throw RecordingRecoveryError.expired }
+    guard !shuttingDown, !isShuttingDown, FileManager.default.isExecutableFile(atPath: workerURL.path) else {
+      throw RecordingRecoveryError.unavailable
+    }
+    try policy.check(storage.recoveryMetadata(for: request))
+    return storage
   }
 
   private struct RecoveryPolicy {
