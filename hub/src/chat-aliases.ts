@@ -152,7 +152,7 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
 /** An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid. */
 export function chatAliases(hub: HubDB): ChatAliases {
   const sql = hub.db;
-  const hasState = sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
+  const hasState = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
   const marker = hasState && sql.prepare<[], AliasStamp>("SELECT changed,reset FROM chat_alias_state WHERE k=1");
   const stamp = marker ? marker.get() : undefined;
   const cached = cache.get(hub);
