@@ -3,6 +3,9 @@ package top.jinso.tacit.audio
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.Secrets
+import top.jinso.tacit.data.AudioOperationResult
+import top.jinso.tacit.data.OperationJournal
+import top.jinso.tacit.data.localOperationFailure
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -47,7 +50,9 @@ internal fun microphoneClip(clip: JSONObject): Boolean =
 
 /** Two passes: find voices in ALL retained clips before authorizing ASR for any conversation. */
 internal class AudioProcessor(private val store: AudioStore, private val lock: Any,
-    private val speech: SpeechEngine, private val macVoiceprint: MacVoiceprint? = null) {
+    private val speech: SpeechEngine, private val macVoiceprint: MacVoiceprint? = null,
+    private val journal: (OperationJournal.() -> Unit) -> Unit = {},
+) {
     /** publish must return the existing record ID on a duplicate clipId; null means rejected/tombstoned. */
     fun drain(
         allowed: () -> Boolean,
@@ -59,6 +64,22 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val clips = synchronized(lock) {
             ledger.prepare()
             store.clips().filter { microphoneClip(it) && store.exists(it.getString("id")) }.sortedBy { it.getLong("start") }
+        }
+        synchronized(lock) {
+            journal {
+                for (clip in clips) {
+                    val id = clip.getString("id")
+                    val utterances = clip.getJSONArray("utterances").objects()
+                    if (utterances.isNotEmpty() && utterances.all { it.optBoolean("done") }) {
+                        audioFinished(id, if (utterances.any { it.has("record") }) AudioOperationResult.RECOVERED
+                            else AudioOperationResult.UNKNOWN)
+                    } else if (clip.has("operationScope")) {
+                        // The encrypted clip can survive a process death before the Vault records its capture.
+                        audioCaptured(id, clip.getInt("samples") * 1000L / SAMPLE_RATE,
+                            clip.getString("operationScope"), clip.getLong("capturedAt"), recovering = true)
+                    }
+                }
+            }
         }
         val analyzed = try { analyze(clips, ledger, allowed) } finally { speech.finishAnalysis() }
         if (!analyzed) return
@@ -79,30 +100,41 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 }
                 continue
             }
-            val pcm = synchronized(lock) {
-                val id = clip.getString("id")
-                if (store.exists(id)) store.pcm(id) else null
-            } ?: continue
-            val spans = try { speech.segments(pcm) } finally { pcm.fill(0f) }
+            val id = clip.getString("id")
+            journal { audioAttempt(id) }
             try {
-                synchronized(lock) {
-                    if (!allowed() || !store.exists(clip.getString("id"))) return false
-                    // Only conversations with a voice are worth keeping; silence never waits out the retention period.
-                    if (spans.isEmpty()) { store.discard(clip.getString("id")); return@synchronized }
-                    val utterances = JSONArray()
-                    val voices = mutableSetOf<JSONObject>()
-                    for (span in spans) {
-                        require(span.start >= 0 && span.start + span.samples.size <= clip.getInt("samples"))
-                        val speaker = ledger.assign(span.vector, span.samples.size.toDouble() / SAMPLE_RATE)
-                        voices += speaker
-                        utterances.put(JSONObject().put("start", span.start).put("length", span.samples.size)
-                            .put("speaker", speaker.getString("id")).putVector("vector", span.vector)
-                            .put("done", false))
+                val pcm = synchronized(lock) { if (store.exists(id)) store.pcm(id) else null } ?: continue
+                val spans = try { speech.segments(pcm) } finally { pcm.fill(0f) }
+                try {
+                    synchronized(lock) {
+                        if (!allowed() || !store.exists(id)) {
+                            journal { audioInterrupted(id) }
+                            return false
+                        }
+                        // Only conversations with a voice are worth keeping; silence never waits out the retention period.
+                        if (spans.isEmpty()) {
+                            store.discard(id)
+                            journal { audioFinished(id, AudioOperationResult.SKIPPED) }
+                            return@synchronized
+                        }
+                        val utterances = JSONArray()
+                        val voices = mutableSetOf<JSONObject>()
+                        for (span in spans) {
+                            require(span.start >= 0 && span.start + span.samples.size <= clip.getInt("samples"))
+                            val speaker = ledger.assign(span.vector, span.samples.size.toDouble() / SAMPLE_RATE)
+                            voices += speaker
+                            utterances.put(JSONObject().put("start", span.start).put("length", span.samples.size)
+                                .put("speaker", speaker.getString("id")).putVector("vector", span.vector)
+                                .put("done", false))
+                        }
+                        clip.put("utterances", utterances).put("analyzed", true)
+                        ledger.prepare(listOf(clip), voices)
                     }
-                    clip.put("utterances", utterances).put("analyzed", true)
-                    ledger.prepare(listOf(clip), voices)
-                }
-            } finally { spans.forEach { it.samples.fill(0f) } }
+                } finally { spans.forEach { it.samples.fill(0f) } }
+            } catch (error: Exception) {
+                journal { audioFailure(id, localOperationFailure(error)) }
+                throw error
+            }
         }
         return true
     }
@@ -126,46 +158,72 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
         for (clip in clips) {
             if (!allowed()) return
+            val id = clip.getString("id")
             val utterances = clip.getJSONArray("utterances").objects()
             if (utterances.all { it.optBoolean("done") }) continue
             val convId = clip.optString("conversation")
             val (canProcess, isManual) = synchronized(lock) { eligible(clip) to ledger.isClipConfirmed(clip) }
             if (!canProcess) continue
             if (isManual && convId.isNotEmpty()) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
-            if (!clip.optBoolean("textPrepared")) {
-                val pcm = synchronized(lock) {
-                    val id = clip.getString("id")
-                    if (store.exists(id)) store.pcm(id) else null
-                } ?: continue
-                val texts = try {
-                    utterances.map { u ->
-                        if (!allowed() || (convId.isNotEmpty() && skipConversation(convId))) return
-                        val samples = pcm.copyOfRange(u.getInt("start"), u.getInt("start") + u.getInt("length"))
-                        try { Secrets.redact(speech.transcribe(samples)).text } finally { samples.fill(0f) }
-                    }
-                } finally { pcm.fill(0f) }
-                synchronized(lock) {
-                    if (!eligible(clip)) return
-                    utterances.zip(texts).forEach { (u, text) -> u.put("text", text) }
-                    clip.put("textPrepared", true); store.saveClip(clip)
-                }
-            }
-            val stillPendingManual = synchronized(lock) {
-                if (!eligible(clip)) return
-                val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
-                val record = publication?.let(publish)
-                if (record != null) ledger.persistTranscript(clip, record)
-                utterances.forEach { u ->
-                    if (record != null) u.put("record", record)
-                    u.remove("text")
-                    u.put("done", true)
-                }
-                store.save(clip)
-                isManual && convId.isNotEmpty() && convId in ledger.pendingConfirmedConversationIds()
+            journal { audioAttempt(id) }
+            val stillPendingManual = try {
+                publishClip(clip, utterances, ledger, convId, isManual, allowed, skipConversation, ::eligible, publish) ?: return
+            } catch (error: Exception) {
+                journal { audioFailure(id, localOperationFailure(error)) }
+                throw error
             }
             if (isManual && convId.isNotEmpty() && !stillPendingManual) {
                 onManualStatus(convId, null)
             }
+        }
+    }
+
+    private fun publishClip(
+        clip: JSONObject, utterances: List<JSONObject>, ledger: AudioLedger, convId: String, isManual: Boolean,
+        allowed: () -> Boolean, skipConversation: (String) -> Boolean, eligible: (JSONObject) -> Boolean,
+        publish: (AudioPublication) -> String?,
+    ): Boolean? {
+        val id = clip.getString("id")
+        fun interrupted(): Boolean? {
+            journal { audioInterrupted(id) }
+            return null
+        }
+        if (!clip.optBoolean("textPrepared")) {
+            val pcm = synchronized(lock) {
+                if (store.exists(id)) store.pcm(id) else null
+            } ?: return true // The retained clip disappeared; leave the existing manual status alone.
+            val texts = try {
+                utterances.map { u ->
+                    if (!allowed() || (convId.isNotEmpty() && skipConversation(convId))) return interrupted()
+                    val samples = pcm.copyOfRange(u.getInt("start"), u.getInt("start") + u.getInt("length"))
+                    try { Secrets.redact(speech.transcribe(samples)).text } finally { samples.fill(0f) }
+                }
+            } finally { pcm.fill(0f) }
+            synchronized(lock) {
+                if (!eligible(clip)) return interrupted()
+                utterances.zip(texts).forEach { (u, text) -> u.put("text", text) }
+                clip.put("textPrepared", true); store.saveClip(clip)
+            }
+        }
+        return synchronized(lock) {
+            if (!eligible(clip)) return interrupted()
+            val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
+            val record = publication?.let(publish)
+            if (record != null) ledger.persistTranscript(clip, record)
+            utterances.forEach { u ->
+                if (record != null) u.put("record", record)
+                u.remove("text")
+                u.put("done", true)
+            }
+            store.save(clip)
+            journal {
+                audioFinished(id, when {
+                    record != null -> AudioOperationResult.PUBLISHED
+                    publication == null -> AudioOperationResult.SKIPPED
+                    else -> AudioOperationResult.WITHDRAWN
+                })
+            }
+            isManual && convId.isNotEmpty() && convId in ledger.pendingConfirmedConversationIds()
         }
     }
 }

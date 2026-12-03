@@ -1,3 +1,4 @@
+import { currentOperation, OperationLog } from "../operation-log.ts";
 // 提炼请求队列（契约：docs/contracts.md 4.8）。客户端只往队列里放请求，由常驻的提炼进程领取执行，
 // 避免两个进程同时调用模型、争同一个库。
 import { ulid } from "../../../packages/record/index.ts";
@@ -71,10 +72,18 @@ export class DistillRequests {
     }
     return this.sql.transaction(() => {
       const open = this.sql.prepare("SELECT * FROM distill_requests WHERE kind=? AND status IN ('queued','running') ORDER BY created_at LIMIT 1").get(b.kind) as Row | undefined;
-      if (open) return { request: decode(open), created: false };
+      const parent = currentOperation(this.sql);
+      if (open) {
+        parent?.event("state","running",{status:"coalesced"});
+        return { request:decode(open), created:false };
+      }
       const id = ulid();
       this.sql.prepare("INSERT INTO distill_requests(id,kind,date_from,date_to,status,created_at) VALUES(?,?,?,?,'queued',?)")
         .run(id, b.kind, from, to, new Date(now).toISOString());
+      const operation = parent ?? new OperationLog(this.hub).start("distill.request", {kind:b.kind}, {component:"distill"});
+      operation.link("distill_request",id);
+      operation.event("state","running",{kind:b.kind,status:"queued"});
+      operation.queued = true;
       return { request: this.get(id)!, created: true };
     }).immediate();
   }
@@ -94,6 +103,7 @@ export class DistillRequests {
       const row = this.sql.prepare("SELECT id FROM distill_requests WHERE status='queued' ORDER BY created_at,id LIMIT 1").get() as { id: string } | undefined;
       if (!row) return null;
       this.sql.prepare("UPDATE distill_requests SET status='running',started_at=? WHERE id=?").run(new Date(now).toISOString(), row.id);
+      this.operation(row.id)?.event("attempt","running",{status:"claimed"});
       return this.get(row.id);
     }).immediate();
   }
@@ -114,24 +124,34 @@ export class DistillRequests {
     })();
   }
 
+  operation(id: string) { return new OperationLog(this.hub).linked("distill_request",id); }
+
   requeue(id: string) {
-    this.sql.prepare("UPDATE distill_requests SET status='queued' WHERE id=? AND status='running'").run(id);
+    this.sql.transaction(() => {
+      const update = this.sql.prepare("UPDATE distill_requests SET status='queued' WHERE id=? AND status='running'").run(id);
+      if (update.changes) this.operation(id)?.event("state","running",{status:"requeued",retryable:true});
+    })();
   }
 
   finish(id: string, error?: string, now = Date.now()) {
     this.sql.transaction(() => {
-      this.sql.prepare("UPDATE distill_requests SET status=?,finished_at=?,error=? WHERE id=?")
+      const update = this.sql.prepare("UPDATE distill_requests SET status=?,finished_at=?,error=? WHERE id=? AND status IN ('queued','running')")
         .run(error === undefined ? "done" : "failed", new Date(now).toISOString(), error === undefined ? null : classifyModelError(error), id);
+      if (!update.changes) return;
       this.sql.prepare("DELETE FROM distill_state WHERE k=?").run(regenKey(id));
+      this.operation(id)?.finish(error === undefined ? "succeeded" : "failed", {error_code:error === undefined ? undefined : classifyModelError(error)});
     })();
   }
 
   /** 冷却中崩溃可能来不及重新排队；保留这些请求的续跑位置。 */
   recoverInterrupted(now = Date.now()): number {
     return this.sql.transaction(() => {
+      const running = this.sql.prepare<[], {id:string}>("SELECT id FROM distill_requests WHERE status='running'").all();
       if (this.sql.prepare("SELECT 1 FROM distill_state WHERE k='llm_cooldown'").get()) {
+        for (const {id} of running) this.operation(id)?.event("state","running",{status:"recovered",retryable:true});
         return this.sql.prepare("UPDATE distill_requests SET status='queued' WHERE status='running'").run().changes;
       }
+      for (const {id} of running) this.operation(id)?.finish("abandoned",{error_code:"interrupted"});
       this.sql.prepare("DELETE FROM distill_state WHERE k IN (SELECT 'regen_days_progress:' || id FROM distill_requests WHERE status='running')").run();
       return this.sql.prepare("UPDATE distill_requests SET status='failed',finished_at=?,error='unknown' WHERE status='running'").run(new Date(now).toISOString()).changes;
     }).immediate();

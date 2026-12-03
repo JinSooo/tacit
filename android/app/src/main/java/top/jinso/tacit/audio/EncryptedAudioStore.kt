@@ -136,7 +136,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
-    fun add(samples: ShortArray, start: Long): String {
+    fun add(samples: ShortArray, start: Long, operationScope: String? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         val id = UUID.randomUUID().toString()
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
@@ -146,6 +146,8 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
         val clip = JSONObject().put("id", id).put("start", start)
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
+        if (operationScope != null) clip.put("operationScope", operationScope)
+            .put("capturedAt", System.currentTimeMillis())
         clips.put(clip)
         writeItem(META, clip)
         return id

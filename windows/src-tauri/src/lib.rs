@@ -1,5 +1,6 @@
 mod app_icons;
 mod autostart;
+mod capture_state;
 mod history_verification;
 mod extension_sources;
 mod hub_api;
@@ -11,6 +12,7 @@ pub mod config;
 pub mod device;
 pub mod hub_supervisor;
 pub mod locale;
+mod operation_trace;
 pub mod outbox;
 pub mod plugins;
 pub mod policy;
@@ -26,6 +28,7 @@ mod window;
 
 use crate::audio::{AudioService, AudioSnapshot};
 use crate::capture::{CaptureHandle, CaptureShared};
+use crate::capture_state::{Observation, Target};
 use crate::config::{
     load_collector_settings, save_collector_settings, update_source_enabled_serialized, AppPaths,
     CollectorSettings,
@@ -46,7 +49,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
-use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, RwLock};
+use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, Notify, RwLock};
 
 const TRAY_ID: &str = "tacit-tray";
 const MENU_OPEN: &str = "open";
@@ -212,17 +215,22 @@ fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
 }
 
 fn apply_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction) {
-    let changed = state.recording_pause.apply(action, Utc::now(), |paused| {
-        state.paused.store(paused, Ordering::SeqCst);
-        if paused {
-            state.plugins.cancel_all();
-        }
-        state.audio.wake();
-        #[cfg(windows)]
-        if let Some(thread) = state.capture_shared.wechat_thread.get() {
-            thread.unpark();
-        }
-    });
+    let changed = state.recording_pause.apply_to_collector(
+        action,
+        Utc::now(),
+        &state.paused,
+        &state.uploader.journal,
+        |paused| {
+            if paused {
+                state.plugins.cancel_all();
+            }
+            state.audio.wake();
+            #[cfg(windows)]
+            if let Some(thread) = state.capture_shared.wechat_thread.get() {
+                thread.unpark();
+            }
+        },
+    );
     if changed {
         emit_status_changed(app);
     }
@@ -306,7 +314,7 @@ async fn set_source_enabled(
     source: String,
     enabled: bool,
 ) -> Result<StatusSnapshot, String> {
-    let updated = update_source_enabled_serialized(
+    let _updated = update_source_enabled_serialized(
         &state.paths.data_dir,
         &state.settings,
         &state.settings_write_lock,
@@ -314,16 +322,24 @@ async fn set_source_enabled(
         &state.capture_shared.ocr_enabled,
         &source,
         enabled,
+        |updated, changed| {
+            if source == "audio" {
+                state.audio.set_enabled(updated.audio);
+            }
+            if let (true, Some(target)) = (changed, Target::builtin(&source)) {
+                state
+                    .uploader
+                    .journal
+                    .observe_current_capture(Observation::Source(target, enabled));
+            }
+        },
     )
     .await?;
     if !enabled && matches!(source.as_str(), "agent-sessions" | "browser") {
         state.plugins.cancel_plugin(&source);
     }
-    if source == "audio" {
-        state.audio.set_enabled(updated.audio);
-    }
     #[cfg(windows)]
-    if (updated.screen && updated.ocr) || updated.wechat {
+    if (_updated.screen && _updated.ocr) || _updated.wechat {
         state.ocr_models.ensure_background();
     }
     #[cfg(windows)]
@@ -583,7 +599,8 @@ pub fn run() {
                     ready_port_rx,
                     shutdown_rx.clone(),
                 )
-                .with_remote(Arc::clone(&remote)),
+                .with_remote(Arc::clone(&remote))
+                .with_journal(Arc::clone(&uploader.journal)),
             );
 
             let notify_handle = app.handle().clone();
@@ -614,19 +631,34 @@ pub fn run() {
                 shutdown_rx.clone(),
             );
             let transcribe_handle = audio.spawn_transcriber(
+                Arc::clone(&uploader.journal),
                 uploader.ready_port_rx(),
                 Some(Arc::clone(&remote)),
                 shutdown_rx.clone(),
             );
             let uploader_handle =
                 spawn_uploader_loop(Arc::clone(&uploader), rec_rx, shutdown_rx.clone());
+            let operations_handle = tauri::async_runtime::spawn(operation_trace::publish_loop(
+                Arc::clone(&uploader.journal),
+                uploader.ready_port_rx(),
+                Arc::clone(&remote),
+                shutdown_rx.clone(),
+            ));
             let hub_handle =
                 Arc::clone(&hub).spawn(shutdown_rx.clone(), Arc::clone(&on_change));
             let plugin_handle = Arc::clone(&plugins).spawn_scheduler(Arc::clone(&on_change));
 
             // Start remote runtime (if bound to a remote Hub) and periodic `collector.status` reporter.
             let remote_boot = Arc::clone(&remote);
-            let remote_cb = Arc::clone(&on_change);
+            let capture_binding_changed = Arc::new(Notify::new());
+            let remote_cb = {
+                let capture_binding_changed = Arc::clone(&capture_binding_changed);
+                let on_change = Arc::clone(&on_change);
+                Arc::new(move || {
+                    capture_binding_changed.notify_one();
+                    on_change();
+                })
+            };
             let status_uploader = Arc::clone(&uploader);
             let status_settings = Arc::clone(&settings_lock);
             let mut status_shutdown = shutdown_rx;
@@ -686,11 +718,23 @@ pub fn run() {
                 quitting,
                 tray_pause_item: Mutex::new(None),
                 tray_icon: Mutex::new(None),
-                bg_handles: Mutex::new(vec![uploader_handle, hub_handle, plugin_handle, audio_handle, transcribe_handle, remote_handle]),
+                bg_handles: Mutex::new(vec![
+                    uploader_handle,
+                    hub_handle,
+                    plugin_handle,
+                    audio_handle,
+                    transcribe_handle,
+                    remote_handle,
+                    operations_handle,
+                ]),
             });
 
             setup_tray(app, &state)?;
             app.manage(Arc::clone(&state));
+            let capture_sampler = tauri::async_runtime::spawn(capture_state::run_sampler(
+                Arc::clone(&state),
+                capture_binding_changed,
+            ));
             let timer_app = app.handle().clone();
             let timer_state = Arc::clone(&state);
             let timer = tauri::async_runtime::spawn(async move {
@@ -703,6 +747,7 @@ pub fn run() {
             });
             if let Ok(mut handles) = state.bg_handles.lock() {
                 handles.push(timer);
+                handles.push(capture_sampler);
             }
 
             if !std::env::args().any(|a| a == "--autostart")

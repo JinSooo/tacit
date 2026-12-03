@@ -498,7 +498,15 @@ pub(crate) async fn audio_recovery_retry(
     .await
     .map_err(|_| UNAVAILABLE)??;
     // The worker rechecks the exact selection and fetches current retention before reading and saving it.
-    let result = launcher::launch_recovery(directory, remote, port, &mut shutdown, &locator).await;
+    let result = launcher::launch_recovery(
+        directory,
+        &state.uploader.journal,
+        remote,
+        port,
+        &mut shutdown,
+        &locator,
+    )
+    .await;
     let _ = std::fs::remove_file(request_file);
     transcribe.conversation_closed();
     state.audio.wake_sync();

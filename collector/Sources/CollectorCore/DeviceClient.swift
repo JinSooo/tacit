@@ -629,14 +629,16 @@ public actor DeviceClient {
     try validateRequest()
     let currentDeviceID = deviceID
     let privateKey = try resolvePrivateKey(createIfMissing: currentDeviceID == nil)
-    let sealed = try DeviceEnvelope.makeRequest(
-      op: op,
-      body: body,
-      deviceID: currentDeviceID,
-      hubPublicKey: hubPublicKey,
-      senderPrivateKey: currentDeviceID == nil ? nil : privateKey,
-      timestamp: clock()
-    )
+    func seal(_ payload: [String: DeviceJSON]) throws -> SealedDeviceRequest {
+      try DeviceEnvelope.makeRequest(op: op, body: payload, deviceID: currentDeviceID, hubPublicKey: hubPublicKey,
+        senderPrivateKey: currentDeviceID == nil ? nil : privateKey, timestamp: clock())
+    }
+    var sealed = try seal(body)
+    if sealed.wireData.count > transport.maxEnvelopeBytes, body["operation_context"] != nil {
+      var original = body
+      original.removeValue(forKey: "operation_context")
+      sealed = try seal(original)
+    }
     return try await dispatch(op: op, sealed: sealed, currentDeviceID: currentDeviceID, privateKey: privateKey, timeout: timeout)
   }
 
@@ -789,8 +791,10 @@ public actor DeviceClient {
       let message = parsePlaintextErrorMessage(reply.body)
       switch reply.statusCode {
       case 401 where currentDeviceID != nil:
-        onAuthorizationFailure?()
-        isRemoved = true
+        if op != OperationRecorder.publishOp {
+          onAuthorizationFailure?()
+          isRemoved = true
+        }
         throw DeviceClientError.deviceRemoved(message: message)
       case 413:
         throw DeviceClientError.envelopeTooLarge(message: message)
@@ -810,8 +814,10 @@ public actor DeviceClient {
       await (transport as? RelayDeviceTransport)?.confirmAuthenticatedReply(sealed.nonce)
     }
     if payload.status == 401, currentDeviceID != nil {
-      onAuthorizationFailure?()
-      isRemoved = true
+      if op != OperationRecorder.publishOp {
+        onAuthorizationFailure?()
+        isRemoved = true
+      }
       throw DeviceClientError.deviceRemoved(message: payload.errorMessage)
     }
     if !(200..<300).contains(payload.status) {

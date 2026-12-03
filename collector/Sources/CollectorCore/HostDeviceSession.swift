@@ -7,6 +7,7 @@ public actor HostDeviceSession {
     public let deviceID: String
     public let client: DeviceClient
     public let remoteSession: RemoteDeviceSession?
+    public let diagnosticScope: String
   }
 
   private struct Active {
@@ -83,7 +84,8 @@ public actor HostDeviceSession {
       active = nil
       let client = try await remote.clientInBackground()
       guard try remoteAccess.credentialRevision(for: route) == stamp else { throw HubBinding.Failure.changed }
-      let connection = Connection(route: route, deviceID: link.device_id, client: client, remoteSession: remote)
+      let connection = Connection(route: route, deviceID: link.device_id, client: client, remoteSession: remote,
+                                  diagnosticScope: OperationRecorder.scope(route: route, device: link.device_id, identity: link.hub_pk))
       active = Active(connection: connection, localLink: nil, remoteLink: link,
                       origin: link.addresses.first ?? origin(), credentialRevision: stamp)
       return connection
@@ -107,15 +109,19 @@ public actor HostDeviceSession {
         guard try remoteAccess?.route() ?? .local == route else { throw HubBinding.Failure.changed }
       }
     )
-    let connection = Connection(route: route, deviceID: link.device_id, client: client, remoteSession: nil)
+    let connection = Connection(route: route, deviceID: link.device_id, client: client, remoteSession: nil,
+                                diagnosticScope: OperationRecorder.scope(route: route, device: link.device_id, identity: link.hub_pk))
     active = Active(connection: connection, localLink: link, remoteLink: nil, origin: currentOrigin, credentialRevision: nil)
     return connection
   }
 
-  public func send(op: String, body: [String: DeviceJSON] = [:], on route: HubBinding.Route? = nil) async throws -> DeviceResponsePayload? {
+  public func send(op: String, body: [String: DeviceJSON] = [:], on route: HubBinding.Route? = nil,
+                   diagnosticScope: String? = nil) async throws -> DeviceResponsePayload? {
     try await perform(on: route) { connection in
-      if op == "ingest", let remote = connection.remoteSession { return try await remote.sendIngest(body) }
-      return try await connection.client.send(op: op, body: body)
+      var request = body
+      if diagnosticScope != connection.diagnosticScope { request.removeValue(forKey: "operation_context") }
+      if op == "ingest", let remote = connection.remoteSession { return try await remote.sendIngest(request) }
+      return try await connection.client.send(op: op, body: request)
     }
   }
 
