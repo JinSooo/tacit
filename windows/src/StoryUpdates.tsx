@@ -5,7 +5,7 @@ import { api } from "./api";
 import type { TimelineDay, TimelinePage } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
-import { groupTimelineDays, segmentKey } from "./localTimeline";
+import { activityKey, groupTimelineDays } from "./localTimeline";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -32,7 +32,7 @@ export function StoryUpdates({ id, lang, version = 0, changed, openRecord, shown
   const { data, error } = useResource(id + ":" + (revision + version), load);
   useEffect(() => {
     if (!shown) return;
-    shown(new Set((data ?? []).flatMap(day => day.items.map(item => segmentKey(item.canonicalDate, item.id)))));
+    shown(new Set((data ?? []).flatMap(day => day.items.map(item => activityKey(item, item.canonicalDate)))));
     return () => shown(new Set());
   }, [data, shown]);
   if (error) return <p role="alert" className="attention">{t.couldNotFinish}</p>;

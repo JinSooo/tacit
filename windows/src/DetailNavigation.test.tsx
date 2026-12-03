@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { TimelineItem, HistoryRecord } from "./backendTypes";
-import { shiftDay, toDayKey } from "./dates";
+import { localDayBounds, shiftDay, toDayKey } from "./dates";
 import { formatTime } from "./i18n";
 import presence from "../../schema/fixtures/timeline-presence.json";
 import searchExamples from "../../schema/fixtures/record-search-hits.json";
@@ -74,6 +74,8 @@ async function registerNavigationTests() {
   test("the simple timeline filters projected segments by device and hides the unscoped overview", async () => {
     const days = spyOn(api, "day").mockImplementation(async date => ({
       date,
+      day_start: new Date(localDayBounds(date)[0]).toISOString(),
+      day_end: new Date(localDayBounds(date)[1]).toISOString(),
       detail: {
         summary: "Combined activity from the computer and phone.",
         items: [
@@ -647,6 +649,42 @@ async function registerNavigationTests() {
       expect(input.value).toBe("seed exchange");
       expect(result?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
+  });
+
+  test("a search hit in the old canonical day opens its recomputed activity in the local timeline", async () => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    const today = toDayKey();
+    const yesterday = shiftDay(today, -1);
+    const old: TimelineItem = {
+      id: "swap-labels", title: "Old label plan", t_start: yesterday + "T23:30:00+08:00",
+      t_end: yesterday + "T23:30:00+08:00", sources: ["codex.session"], active_seconds: 0, record_ids: ["labels"],
+    };
+    const current = { ...old, title: "New label plan", t_start: today + "T00:30:00+09:00" };
+    const search = spyOn(api, "timeline").mockResolvedValue({
+      days: [{ date: yesterday, items: [old] }], next_cursor: null,
+    });
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date, day_start: date + "T00:00:00+09:00", day_end: shiftDay(date, 1) + "T00:00:00+09:00",
+      detail: { items: date === today ? [current] : date === yesterday ? [old] : [] },
+    }));
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".navigation button", "Search"));
+      await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, "Old label plan");
+      await settle(260);
+      await click(byText(container, ".activity-button", old.title));
+      await click(byText(container, ".activity-jump button", "Open in timeline"));
+      const activity = byText(container, ".timeline .activity-button", current.title);
+      expect(activity?.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelectorAll(".timeline .activity")).toHaveLength(1);
+    } finally {
+      await unmount();
+      search.mockRestore();
+      days.mockRestore();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
   });
 
   test("a search result opens the exact correction and scrolls to the separated body hit past line 40", async () => {

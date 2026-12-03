@@ -211,6 +211,7 @@ export interface TimelineFocus {
   canonicalDay?: string;
   record?: string;
   segment?: string;
+  segmentStart?: string;
   search?: RecordSearchFocus;
 }
 
