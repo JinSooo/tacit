@@ -123,10 +123,10 @@ function capturePlans(hub: HubDB, run: () => void) {
 test("combined device filters seek sparse sources, content tiers and sparse devices in time order", () => {
   const ctx = setup(), hub = ctx.db;
   try {
-    hub.db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<8000)
+    hub.db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<8033)
       INSERT INTO records(id,schema,device,source,kind,t_start,context,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
-      SELECT printf('%026d',n),1,CASE WHEN n=7 THEN 'mac-zzzzzzzz' WHEN n%3=0 THEN 'mac' ELSE 'mac-abcdefgh' END,
-        CASE WHEN n<11 THEN 'manual.note' ELSE 'mac.screen' END,'event','2025-02-04T12:00:00Z',
+      SELECT printf('%026d',n),1,CASE WHEN n>8000 THEN 'win-abcdefgh' WHEN n=7 THEN 'mac-zzzzzzzz' WHEN n%3=0 THEN 'mac' ELSE 'mac-abcdefgh' END,
+        CASE WHEN n<=100 OR n>8000 THEN 'manual.note' ELSE 'mac.screen' END,'event','2025-02-04T12:00:00Z',
         json_object('app','synthetic','window',n%41),'Fixture','inventory','{}','normal',0,'2025-02-04T12:00:00Z',n FROM seq;
       INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records`);
     const opts = { prioritizeContent: true };
@@ -141,6 +141,17 @@ test("combined device filters seek sparse sources, content tiers and sparse devi
     expect(pagePlans(rare).some(line => line.includes("records_source_time"))).toBe(true);
     expect(pagePlans(common).some(line => line.includes("records_content_time"))).toBe(true);
     expect(pagePlans(tiny).some(line => line.includes("records_device_time"))).toBe(true);
+    // One new Mac record after it wakes up must not make its long screen history look sparse.
+    hub.db.exec("UPDATE records SET device='mac',source='mac.screen' WHERE t_start_ms=8033");
+    expect(pagePlans(rare).some(line => line.includes("records_source_time"))).toBe(true);
+    expect(pagePlans(common).some(line => line.includes("records_content_time"))).toBe(true);
+    const dated = { ...rare, from: new Date(2).toISOString(), to: new Date(8033).toISOString() };
+    checkPages(hub, dated, opts, 2, 50);
+    const plans = capturePlans(hub, () => hub.list(new URLSearchParams({ ...dated,
+      cursor: recordListCursor(50, String(50).padStart(26, "0"), 0), limit: "10" }), opts));
+    const page = plans.find(p => p.sql.includes("SELECT r.rowid,r.t_start_ms,r.id,"));
+    expect(page).toBeDefined();
+    expect(page!.sql).not.toMatch(/r\.t_start_ms\s*<=\s*\?/);
   } finally { ctx.cleanup(); }
 });
 
