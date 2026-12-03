@@ -5,7 +5,7 @@ use crate::audio::{PendingSamples, SavedTranscript};
 use crate::config::{read_device_id, read_token};
 use crate::device::pairing::ParsedInvitation;
 use crate::device::projection::ProjectionCache;
-use crate::device::session::{DeviceError, DeviceSession, SessionChannel};
+use crate::device::session::{DeviceError, DeviceSession, ProjectionPush, SessionChannel};
 use crate::device::switch::{CheckedTarget, RemoteBackendSnapshot, SwitchPreview};
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
@@ -105,6 +105,19 @@ async fn request(
                 return Err("background_unavailable".into());
             }
             reply
+        };
+        return (state.remote.live_read_binding().await == Some(binding))
+            .then_some(reply).ok_or_else(|| "background_unavailable".into());
+    }
+    if method == Method::POST && path.starts_with("/v1/days/") && path.ends_with("/exclude") {
+        let generation = query.as_ref().and_then(|fields| fields.get("backend_generation"))
+            .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
+        let binding = state.remote.live_read_binding().await
+            .filter(|&(current, _)| current == generation).ok_or("background_unavailable")?;
+        let reply = if binding.1 {
+            remote_request(state, method, path, None, body).await?
+        } else {
+            local_request(state, method, path, None, body).await?
         };
         return (state.remote.live_read_binding().await == Some(binding))
             .then_some(reply).ok_or_else(|| "background_unavailable".into());
@@ -650,6 +663,22 @@ async fn remote_request(
             if res.status == 200 {
                 proj.clear_memory().await;
                 proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::POST, ["days", date, "segments", id, "exclude"]) => {
+            let mut m = obj_body();
+            m.insert("date".into(), Value::String((*date).to_string()));
+            m.insert("id".into(), Value::String((*id).to_string()));
+            let res = send_op(&session, "segment.exclude", Value::Object(m), timeout).await?;
+            if res.status == 200 {
+                let invalidation = &res.body["invalidation"];
+                let push = match invalidation["kind"].as_str() {
+                    Some("projection.invalidate") => ProjectionPush::Invalidate(invalidation.clone()),
+                    Some("projection.reset") => ProjectionPush::Reset(invalidation.clone()),
+                    _ => return Err("background_unavailable".into()),
+                };
+                proj.handle_push(push).await;
             }
             Ok(res)
         }

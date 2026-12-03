@@ -49,6 +49,7 @@ export default function App() {
   const [readerEpoch, setReaderEpoch] = useState(0);
   const activeReaderEpoch = useRef(0);
   const bindingGeneration = useRef<number>(undefined);
+  const projectionGeneration = useRef(0);
   const workspace = useRef<HTMLElement>(null);
   const settingsLayer = useRef<HTMLDivElement>(null);
   const settingsOrigin = useRef<{ trigger?: HTMLElement; scrolls: Map<string, number> }>(undefined);
@@ -131,6 +132,9 @@ export default function App() {
     // Polls and command replies can complete after a newer status event.
     if (previous !== undefined && next < previous) return;
     if (previous !== undefined && next !== previous) resetReader();
+    const projection = value.remote?.projection_generation ?? 0;
+    if (next === previous && projection > projectionGeneration.current) setReaderRevision(revision => revision + 1);
+    if (next !== previous || projection > projectionGeneration.current) projectionGeneration.current = projection;
     bindingGeneration.current = next;
     setSnapshot(value);
   }, [resetReader]);

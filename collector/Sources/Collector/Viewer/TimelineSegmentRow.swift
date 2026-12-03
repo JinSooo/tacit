@@ -178,6 +178,16 @@ struct TimelineSegmentRecords: View {
   @State private var deletionMembers: [String]?
   @State private var deleting = false
   @State private var deleteError: String?
+  @State private var confirmsExclusion = false
+  @State private var exclusion: Exclusion?
+  @State private var excluding = false
+
+  private struct Exclusion {
+    let day: Date
+    let item: DayDiary.Item
+    let recordIds: [String]
+    let binding: HubBinding.Route
+  }
 
   struct LoadKey: Equatable {
     let ids: [String]?
@@ -212,6 +222,14 @@ struct TimelineSegmentRecords: View {
         if offersThreadStory, let threadId = item.threadId {
           Button(L10n.taskHistory) { store.path.append(.threadStory(threadId)) }.buttonStyle(.accentLink)
         }
+        if store.canManageBackend, let members = item.recordIds, !members.isEmpty, item.start != nil {
+          Button(L10n.excludeFromSummaries) {
+            guard let binding = store.api.currentBinding else { return }
+            exclusion = Exclusion(day: day, item: item, recordIds: members, binding: binding)
+            deleteError = nil
+            confirmsExclusion = true
+          }.buttonStyle(.accentLink).disabled(excluding || deleting)
+        }
         if !isDraft {
           Button(L10n.thisActivityIsWrong) { correcting = true }.buttonStyle(.accentLink)
           // 删除和记录详情一样：放在右端、只染胭脂色文字，离常用操作远一点。
@@ -238,6 +256,12 @@ struct TimelineSegmentRecords: View {
       Button(L10n.cancel, role: .cancel) {}
     } message: { members in
       Text(L10n.deletingActivityRecords(members.count))
+    }
+    .confirmationDialog(L10n.excludeActivityFromSummaries, isPresented: $confirmsExclusion, titleVisibility: .visible, presenting: exclusion) { selection in
+      Button(L10n.excludeFromSummaries) { Task { await exclude(selection) } }
+      Button(L10n.cancel, role: .cancel) {}
+    } message: { _ in
+      Text(L10n.excludingActivityFromSummaries)
     }
   }
 
@@ -285,6 +309,19 @@ struct TimelineSegmentRecords: View {
       store.revision += 1
     } catch {
       let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      Motion.animate { deleteError = message }
+    }
+  }
+
+  private func exclude(_ selection: Exclusion) async {
+    excluding = true
+    defer { excluding = false }
+    do {
+      try await store.api.excludeSegment(selection.item, on: selection.day, recordIds: selection.recordIds, binding: selection.binding)
+      store.revision += 1
+    } catch {
+      let message = (error as? HubError)?.status == 409 ? L10n.exclusionSegmentChanged :
+        UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       Motion.animate { deleteError = message }
     }
   }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretDownIcon, CaretRightIcon, CopyIcon } from "@phosphor-icons/react";
-import { api } from "./api";
+import { api, RequestError } from "./api";
 import { speakerDisplayName } from "./audioWords";
 import type { HistoryRecord, RecordSummary, TimelineItem } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -169,8 +169,9 @@ export function OriginalRecords({ records, lang, title, aligned = false, memberC
   </>;
 }
 
-export function ActivityRecords({ day, item, draft, lang, changed, openRecord, taskHistory, aligned = true }: {
-  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; openRecord: OpenRecord; taskHistory?: () => void; aligned?: boolean;
+export function ActivityRecords({ day, item, draft, lang, changed, openRecord, taskHistory, exclusionAccess, aligned = true }: {
+  day: string; item: TimelineItem; draft: boolean; lang: Lang; changed: () => void; openRecord: OpenRecord;
+  taskHistory?: () => void; exclusionAccess?: { generation: number; committed: () => void }; aligned?: boolean;
 }) {
   const t = words(lang);
   const memberIds = [...new Set(item.record_ids ?? [])];
@@ -181,22 +182,31 @@ export function ActivityRecords({ day, item, draft, lang, changed, openRecord, t
     .sort((a, b) => aligned
       ? Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id)
       : Date.parse(a.t_start) - Date.parse(b.t_start));
-  const [dialog, setDialog] = useState<"correct" | "delete">();
+  const [dialog, setDialog] = useState<"correct" | "delete" | "exclude">();
   const [membersToDelete, setMembersToDelete] = useState<string[]>([]);
+  const [exclusion, setExclusion] = useState<{ day: string; id: string; start: string; members: string[]; generation: number }>();
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const canExclude = !!exclusionAccess && memberIds.length > 0 && Number.isFinite(Date.parse(item.t_start));
+  const dialogTitle = dialog === "exclude" ? t.excludeActivityFromSummaries : dialog === "delete" ? t.deleteActivity : t.correct;
+  const submitLabel = dialog === "exclude" ? t.excludeFromSummaries : dialog === "delete" ? t.delete : t.save;
 
   async function submit() {
     setBusy(true);
-    setFailure(false);
+    setFailure(undefined);
     try {
       if (dialog === "delete") await api.deleteSegment(day, item.id, membersToDelete);
-      else await api.correctSegment(day, item.id, description.trim());
+      else if (dialog === "exclude") {
+        if (!canExclude || !exclusion || exclusionAccess.generation !== exclusion.generation) throw new RequestError(0);
+        await api.excludeSegment(exclusion.day, exclusion.id, exclusion.start, exclusion.members, exclusion.generation);
+        exclusionAccess.committed();
+      } else await api.correctSegment(day, item.id, description.trim());
       setDialog(undefined);
       changed();
-    } catch {
-      setFailure(true);
+    } catch (error) {
+      setFailure(dialog === "exclude" && error instanceof RequestError && error.status === 409
+        ? t.exclusionSegmentChanged : t.couldNotFinish);
     } finally {
       setBusy(false);
     }
@@ -208,26 +218,32 @@ export function ActivityRecords({ day, item, draft, lang, changed, openRecord, t
     {visible?.length === 0 && <p className="muted">{t.recordUnavailable}</p>}
     {visible && <OriginalRecords records={visible} disclosureKey={day + "/" + item.id} lang={lang} title={item.title} aligned={aligned} memberCount={memberIds.length}
       open={id => openRecord(id, changed)} />}
-    {(taskHistory || !draft && memberKey) && <div className="activity-actions">
+    {(taskHistory || canExclude || !draft && memberKey) && <div className="activity-actions">
       {taskHistory && <button className="text-button" onClick={taskHistory}>{t.taskHistory}</button>}
+      {canExclude && <button className="text-button" onClick={() => {
+        setExclusion({ day, id: item.id, start: item.t_start, members: memberIds, generation: exclusionAccess.generation });
+        setFailure(undefined);
+        setDialog("exclude");
+      }}>{t.excludeFromSummaries}</button>}
       {!draft && memberKey && <>
-        <button className="text-button" onClick={() => { setDescription(item.description ?? ""); setFailure(false); setDialog("correct"); }}>{t.correct}</button>
+        <button className="text-button" onClick={() => { setDescription(item.description ?? ""); setFailure(undefined); setDialog("correct"); }}>{t.correct}</button>
         <button className="text-button attention delete-activity" onClick={() => {
           setMembersToDelete(memberKey.split(","));
-          setFailure(false);
+          setFailure(undefined);
           setDialog("delete");
         }}>{t.delete}</button>
       </>}
     </div>}
-    {dialog && <ConfirmDialog title={dialog === "delete" ? t.deleteActivity : t.correct} close={() => { if (!busy) setDialog(undefined); }}>
+    {dialog && <ConfirmDialog title={dialogTitle} close={() => { if (!busy) setDialog(undefined); }}>
       <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-        {dialog === "delete" ? <p>{t.deleteCount(membersToDelete.length)}</p> :
+        {dialog === "exclude" ? <p>{t.excludeSummaryExplanation}</p> : dialog === "delete" ? <p>{t.deleteCount(membersToDelete.length)}</p> :
           <textarea autoFocus required rows={4} maxLength={160} aria-label={t.correct} value={description} onChange={event => setDescription(event.target.value)} />}
-        {failure && <p role="alert" className="attention">{t.couldNotFinish}</p>}
+        {failure && <p role="alert" className="attention">{failure}</p>}
         <div className="dialog-actions">
-          <button type="button" className="text-button neutral" autoFocus={dialog === "delete"} disabled={busy} onClick={() => setDialog(undefined)}>{t.cancel}</button>
+          <button type="button" className="text-button neutral" autoFocus={dialog !== "correct"} disabled={busy} onClick={() => setDialog(undefined)}>{t.cancel}</button>
           <button type="submit" className={dialog === "delete" ? "text-button attention" : "text-button"}
-            disabled={busy || dialog === "correct" && (!description.trim() || /[\r\n\t]/.test(description.trim()))}>{dialog === "delete" ? t.delete : t.save}</button>
+            disabled={busy || dialog === "exclude" && !canExclude ||
+              dialog === "correct" && (!description.trim() || /[\r\n\t]/.test(description.trim()))}>{submitLabel}</button>
         </div>
       </form>
     </ConfirmDialog>}

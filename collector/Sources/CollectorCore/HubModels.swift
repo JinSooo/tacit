@@ -490,7 +490,7 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
   public let start: String
   public let end: String
   public let app: String?
-  /// ready：有总结；waiting：稍后生成；short：太短不总结；private：私密不总结。
+  /// ready：有总结；waiting：稍后生成；short：太短；private：私密；excluded：已退出整理。
   public let state: String
   public let title: String?
   public let summary: String?

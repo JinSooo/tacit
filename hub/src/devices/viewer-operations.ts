@@ -4,6 +4,7 @@ import { localDayStart } from "../local-date.ts";
 import { GENERAL_DEFAULTS } from "../general-settings.ts";
 import { securityEventID } from "../security-audit.ts";
 import { deviceID } from "./envelope.ts";
+import { validSegmentExclusionDate } from "../distill/segment-exclusion.ts";
 
 type PathCheck = (value: string) => boolean;
 type Route = {
@@ -30,6 +31,7 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["privacy.forget", { method: "POST", path: "/v1/privacy/forget", body: ["minutes", "to", "selection"], native: true }],
   ["segment.correct", { method: "PATCH", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["description"] }],
   ["segment.delete", { method: "DELETE", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["record_ids"], native: true }],
+  ["segment.exclude", { method: "POST", path: "/v1/days/:date/segments/:id/exclude", params: { date: validSegmentExclusionDate, id: segmentID }, body: ["t_start", "record_ids"], native: true }],
   ["project.remove", { method: "DELETE", path: "/v1/projects/:id", params: { id: safeID } }],
   ["pending.list", { method: "GET", path: "/v1/pending" }],
   ["pending.resolve", { method: "POST", path: "/v1/pending/:id", params: { id: safeID }, body: ["action", "name", "target"] }],

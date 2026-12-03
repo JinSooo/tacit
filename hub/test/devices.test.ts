@@ -763,6 +763,47 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
   } finally { await hub.dispose(); }
 });
 
+test("desktop admin exclusion withdraws the viewer's older projection and rejects an uploaded conversation summary replay", async () => {
+  const hub = await runningHub();
+  try {
+    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view"), phone = await hub.pair();
+    const { agent } = await localClients(hub);
+    const begin = hub.time() - 10 * 24 * 60 * minute;
+    const date = localDateString(begin);
+    const original = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:seed-notes", kind: "span",
+      t_start: new Date(begin).toISOString(), t_end: new Date(begin + minute).toISOString(), body: "我：核对种子入库标签。", capture: { method: "asr" } });
+    expect((await phone.send("ingest", { records: [original] })).body).toMatchObject({ accepted: 1 });
+    const id = "inventory:seed";
+    const saved = { title: "Seed inventory summary", summary: "Checked the seed inventory labels.", points: [], id: original.id, record_ids: [original.id] };
+    const upload = () => phone.send("conversations.put", { summarizing: true, summaries: [saved] });
+    expect((await upload()).body).toEqual({ saved: [original.id], stale: [] });
+    new DistillStore(hub.db).upsertDay({ date, detail: { summary: saved.summary, record_ids: [original.id], items: [{
+      id, title: saved.title, description: saved.summary, t_start: original.t_start, t_end: original.t_end, active_seconds: 60,
+      sources: [original.source], apps: [], project_id: null, record_ids: [original.id],
+      evidence: [{ id: original.id, source: original.source, title: original.title, at: original.t_start }],
+    }] } });
+    const initial = await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 });
+    expect(initial.status).toBe(200);
+    expect(JSON.stringify(initial.body.changes)).toContain(saved.summary);
+    await viewer.send("projection.ack", { cursor: initial.body.cursor, epoch: initial.body.epoch });
+    const detail = () => viewer.send("conversations.detail", { record_id: original.id });
+    expect((await detail()).body).toMatchObject({ summary: saved.summary });
+    const selection = { date, id, record_ids: [original.id], t_start: original.t_start };
+    for (const denied of [viewer, phone, agent]) expect((await denied.send("segment.exclude", selection)).status).toBe(403);
+    expect(await admin.send("segment.exclude", selection)).toMatchObject({ status: 200, body: { excluded: 1, invalidation: {
+      kind: "projection.invalidate", items: expect.arrayContaining([{ kind: "day", id: date }, { kind: "record_gone", id: original.id }]),
+    } } });
+    const reconnect = await viewer.send<ProjectionPage>("projection.pull", { cursor: initial.body.cursor, epoch: initial.body.epoch });
+    expect(reconnect.body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "day", id: date, data: expect.objectContaining({ detail: null }) }),
+      expect.objectContaining({ kind: "record_gone", id: original.id, op: "delete" }),
+    ]));
+    expect(JSON.stringify(reconnect.body)).not.toContain(saved.summary);
+    expect((await upload()).body).toEqual({ saved: [], stale: [original.id] });
+    expect((await detail()).body).toMatchObject({ state: "excluded", summary: null, records: [{ body: original.body, id: original.id }] });
+  } finally { await hub.dispose(); }
+});
+
 test("v15 升级 v16，旧查看设备迁为 view、Android 保持 collect，验证后移除备份", () => {
   const hub = setup();
   try {

@@ -22,7 +22,7 @@ export function repairFrameBoundaries(store: DistillStore, frameIds: string[]) {
       if (assignment?.method === 'user' || userFact) { result.protected.push(id); continue; }
       const originals = ids.map(rid => store.hub.get(rid));
       if (originals.some(r => !r)) throw new Error('重分组引用的记录不存在');
-      const next = sliceFrames(originals.map(r => r!), 0, Number.MAX_SAFE_INTEGER, chatAliases(store.hub)).frames;
+      const next = sliceFrames(originals.map(r => r!), 0, Number.MAX_SAFE_INTEGER, chatAliases(store.hub, "distill")).frames;
       if (next.length <= 1) continue;
       const coverage = next.flatMap(f => f.record_ids).sort();
       if (JSON.stringify(coverage) !== JSON.stringify([...ids].sort())) throw new Error('重分组不能增删原始记录');

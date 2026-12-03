@@ -20,6 +20,7 @@ import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
 import { deleteTimelineSegment } from "../timeline.ts";
 import { DistillStore } from "../distill/store.ts";
+import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
 import { directProjectionBytes, flushProjectionDraft, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
@@ -868,8 +869,7 @@ export class DeviceService {
         const row = first.get(item.record_ids[0]!, device);
         const g = row && conversationsIn(this.hub, row.t_start_ms, row.t_start_ms, device).find(g => g.record_ids.includes(item.record_ids[0]!));
         const same = g && g.record_ids.length === item.record_ids.length && g.record_ids.every(id => item.record_ids.includes(id));
-        if (!g || !same || g.private) { stale.push(item.id); continue; }
-        saveSummary(this.hub, g, item);
+        if (!g || !same || g.private || !saveSummary(this.hub, g, item)) { stale.push(item.id); continue; }
         saved.push(item.id);
       }
       return { saved, stale };
@@ -1009,6 +1009,11 @@ export class DeviceService {
         if (!deleted) return fail(404, "内容不存在");
         if (deleted.changed) return fail(409, "这段记录已更新，请刷新后再确认删除");
         return ok(deleted);
+      }
+      case "segment.exclude": {
+        if (!isDesktop) return this.denied(device, op);
+        if (typeof body.date !== "string" || typeof body.id !== "string") throw new InputError("缺少日期或段编号");
+        return ok(excludeTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, this.clock()));
       }
       case "devices.role.update":
         try { return ok(updateDeviceRole(this.sql, body.id, body.role, { actor: device, now: this.clock() })); }

@@ -18,6 +18,7 @@ import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
 import { DAY_DESCRIPTION_WORDS } from "./prompts/en.ts";
 import { timelineApps, type TimelineApp } from "./timeline-apps.ts";
+import { eligibleDistillRoot } from "./segment-exclusion.ts";
 
 const MINUTE = 60_000;
 const MISC_SECONDS = 5 * 60;
@@ -201,7 +202,7 @@ export function reviewAttribution(hub: HubDB, date: string, start: number, end: 
     SELECT d.detail, state.v AS corrections, owners.records FROM (
       SELECT refs.owner_id, json_group_array(r.id) AS records FROM records r
       CROSS JOIN derived_record_refs refs ON refs.record_id=r.id AND refs.kind='day'
-      WHERE ${reviewWindowFilter} AND refs.owner_id<>?
+      WHERE ${reviewWindowFilter} AND ${eligibleDistillRoot} AND refs.owner_id<>?
       GROUP BY refs.owner_id
     ) owners CROSS JOIN days d ON d.date=owners.owner_id
     LEFT JOIN distill_state state ON state.k='${timelineCorrectionKey("")}'||d.date
@@ -226,7 +227,7 @@ export function reviewAttribution(hub: HubDB, date: string, start: number, end: 
     SELECT r.id,r.source,r.source_ref,r.device,r.t_start_ms,r.t_end,
       CASE WHEN r.source IN (${sourceList(AGENT_SESSION_SOURCES)}) AND r.id IN (SELECT value FROM json_each(?))
         THEN substr(r.body,1,4)<>'[我] ' AND instr(r.body,char(10)||'[我] ')=0 ELSE 0 END AS reply_only
-    FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}
+    FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord} AND ${eligibleDistillRoot}
   `).all(JSON.stringify(legacyIds), JSON.stringify(ids)).map(record => [record.id, record]) : []);
   const claimsFor = ({ item, members, claims, anchor }: typeof all[number]) => {
     if (!members.every(id => records.has(id))) return null;
@@ -297,11 +298,11 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     LEFT JOIN projects p ON p.id=t.project_id
     LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE ${reviewWindowFilter}
-      AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')}
+      AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot}
     ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end));
   const records: ReviewRecord[] = [];
   const excluded = new Set<string>();
-  const aliases = chatAliases(hub);
+  const aliases = chatAliases(hub, "distill");
   // 同一条微信消息在聊天名被读成几种写法时存了几遍：只留第一条当原文，其余挂在它下面（2026-11-26）。
   const firstCopy = new Map<string, { record: ReviewRecord; read: string }>();
   const windowStart = Math.max(start, cutoff ?? start);
@@ -364,8 +365,8 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
   // 草稿只读截止之后的记录；评测或发布检查的标记可能只在截止前的批次里，只为截止后出现的会话补查。
   if (queryStart > start) {
     const earlier = hub.db.prepare<[string, string, string, string, number, number], { body: string | null; context: string | null }>(`
-      SELECT body,context FROM records WHERE source=? AND (source_ref=? OR substr(source_ref,1,length(?))=?)
-        AND t_start_ms>=? AND t_start_ms<?`);
+      SELECT body,context FROM records r WHERE source=? AND (source_ref=? OR substr(source_ref,1,length(?))=?)
+        AND t_start_ms>=? AND t_start_ms<? AND ${eligibleDistillRoot}`);
     for (const key of new Set(records.flatMap(r => r.session ? [r.session] : []))) {
       if (excluded.has(key)) continue;
       const [source, ref] = JSON.parse(key) as [string, string], prefix = `${ref}#`;

@@ -394,6 +394,7 @@ impl ProjectionCache {
             let advanced = {
                 let mut lru = self.records_lru.lock().await;
                 apply_changes_locked(&mut state, &mut lru, &changes);
+                generation = state.generation;
                 let changed = resp_epoch != state.epoch
                     || resp_cursor != state.cursor
                     || !changes.is_empty();
@@ -496,6 +497,9 @@ fn apply_changes_locked(
     lru: &mut HashMap<String, MemoryRecord>,
     changes: &[Value],
 ) {
+    if changes.iter().any(|change| change["kind"].as_str() == Some("record_gone")) {
+        state.generation = state.generation.wrapping_add(1);
+    }
     for change in changes {
         let op = change.get("op").and_then(Value::as_str).unwrap_or("");
         let kind = change.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -642,6 +646,19 @@ mod tests {
             .await;
         assert!(reloaded.get_day(&day_key).await.is_none());
         assert!(reloaded.get_cached_record("rec1").await.is_none());
+
+        let before_pull = reloaded.generation().await;
+        reloaded.sync_with(|op, _, _| async move {
+            if op == "projection.pull" {
+                reply(json!({ "epoch": 1, "cursor": 4, "changes": [
+                    { "seq": 4, "op": "delete", "kind": "record_gone", "id": "rec1" }
+                ] }))
+            } else {
+                reply(json!({ "ok": true }))
+            }
+        }).await.unwrap();
+        assert!(reloaded.generation().await > before_pull);
+        assert!(!reloaded.remember_record(before_pull, "rec1".into(), &json!({ "id": "rec1" })).await);
     }
 
     #[tokio::test]
