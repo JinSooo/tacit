@@ -446,10 +446,20 @@ final class HubAPI: @unchecked Sendable {
   // MARK: 提炼请求（由常驻提炼进程领取执行，见 docs/contracts.md 4.8）
 
   @discardableResult
-  func requestDistill(kind: String, range: DistillDateRange? = nil) async throws -> DistillRequestInfo {
+  func requestBackfill(start: Date, end: Date, calendar: Calendar = .current) async throws -> DistillRequestInfo {
+    struct Status: Decodable { let timezone: RemoteBackendStatus.Timezone? }
+    let route = try hubRoute()
+    let status = try decode(Status.self, from: await request("/v1/status", device: .init("status.get"), expectedBinding: route))
+    let zone = status.timezone.flatMap { TimeZone(identifier: $0.current) }
+    let range = DistillDateRange(start: start, end: end, calendar: calendar, hubTimeZone: zone)
+    return try await requestDistill(kind: "backfill", range: range, expectedBinding: route)
+  }
+
+  @discardableResult
+  func requestDistill(kind: String, range: DistillDateRange? = nil, expectedBinding: HubBinding.Route? = nil) async throws -> DistillRequestInfo {
     var body: [String: Any] = ["kind": kind]
     if let range { body["from"] = range.from; body["to"] = range.to }
-    return try await call(DistillRequestInfo.self, "POST", "/v1/distill/requests", body, device: .init("distill.request"))
+    return try await call(DistillRequestInfo.self, "POST", "/v1/distill/requests", body, device: .init("distill.request"), expectedBinding: expectedBinding)
   }
 
   func distillRequests() async throws -> [DistillRequestInfo] {
@@ -576,9 +586,9 @@ extension HubAPI {
     }
   }
 
-  func call<T: Decodable>(_ type: T.Type, _ method: String, _ path: String, _ json: Any?, timeout: TimeInterval? = nil, device: DeviceOperation? = nil) async throws -> T {
+  func call<T: Decodable>(_ type: T.Type, _ method: String, _ path: String, _ json: Any?, timeout: TimeInterval? = nil, device: DeviceOperation? = nil, expectedBinding: HubBinding.Route? = nil) async throws -> T {
     let body = try json.map { try JSONSerialization.data(withJSONObject: $0) }
-    return try decode(type, from: await request(path, method: method, body: body, timeout: timeout, device: device))
+    return try decode(type, from: await request(path, method: method, body: body, timeout: timeout, device: device, expectedBinding: expectedBinding))
   }
   static func tierJSON(_ t: ModelTierConfig) -> [String: Any] {
     var d: [String: Any] = ["provider": t.provider, "model": t.model]

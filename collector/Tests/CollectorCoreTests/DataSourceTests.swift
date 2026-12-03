@@ -175,6 +175,19 @@ private final class Probe {
   #expect(DistillDateRange(start: a, end: b, calendar: cal) == DistillDateRange(from: "2026-02-27", to: "2026-03-01"))
 }
 
+@Test func backfillMapsWholeViewerDaysToTheHubCalendar() throws {
+  var viewer = Calendar(identifier: .gregorian)
+  viewer.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+  let selected = try #require(ViewerTime.parse("2026-12-04T12:30:00+09:00"))
+  let taipei = try #require(TimeZone(identifier: "Asia/Taipei"))
+  #expect(DistillDateRange(start: selected, end: selected, calendar: viewer, hubTimeZone: taipei)
+    == DistillDateRange(from: "2026-12-03", to: "2026-12-04"))
+  viewer.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+  let fallBack = try #require(ViewerTime.parse("2026-11-01T12:00:00-05:00"))
+  #expect(DistillDateRange(start: fallBack, end: fallBack, calendar: viewer, hubTimeZone: .gmt)
+    == DistillDateRange(from: "2026-11-01", to: "2026-11-02"))
+}
+
 @Test(ChineseUITrait()) func decodesDistillRequestsAndStatusText() throws {
   let json = #"""
   {"requests":[

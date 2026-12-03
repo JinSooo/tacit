@@ -256,6 +256,23 @@ class TimelineSyncTest {
         assertFalse(copies.entries.single().item.draft)
     }
 
+    @Test fun bothZonesUseTheSameSavedEditForARepublishedOccurrence() {
+        val third = LocalDate.parse("2026-12-03")
+        val fourth = third.plusDays(1)
+        val saved = item("harbor", "2026-12-03T23:30:00+08:00", "已修正的巡检结果")
+        val duplicate = item("harbor", "2026-12-04T00:30:00+09:00", "旧副本")
+        // The earlier owner was written before day bounds were saved.
+        cache.apply(1, 2, JSONArray(listOf(
+            day(fourth, 2, "+09:00", null, listOf(duplicate)), day(third, 1, null, null, listOf(saved)),
+        )))
+        val now = Instant.parse("2026-12-03T16:00:00Z")
+        for ((zone, date) in listOf(taipei to third, tokyo to fourth)) {
+            val entry = cache.snapshots.value.localDays(now, zone).getValue(date).entries.single()
+            assertEquals(third, entry.canonicalDate)
+            assertEquals("已修正的巡检结果", entry.item.description)
+        }
+    }
+
     @Test fun legacyCacheInfersAnOffsetAndUncertainCoverageDoesNotReuseCanonicalOverview() {
         val end = today.plusDays(1)
         val draft = item("old-draft", "${today}T23:15:00+08:00", "草稿")
@@ -345,6 +362,11 @@ class TimelineSyncTest {
         val rows = lines.mapIndexed { i, line -> item("bed-$i", "${today}T10:0$i:00+08:00", line) }
         cache.apply(1, 2, JSONArray(listOf(day(today, 2, "+08:00", null, rows))))
         assertEquals(lines.take(3).joinToString(""), cache.snapshots.value
+            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
+        val words = listOf("A", "B", "C").map { "$it " + "go ".repeat(27) + "on." } + "Done."
+        val english = words.mapIndexed { i, line -> item("row-$i", "${today}T10:0$i:00+08:00", line) }
+        cache.apply(1, 3, JSONArray(listOf(day(today, 3, "+08:00", null, english))))
+        assertEquals(words.take(2).joinToString(" "), cache.snapshots.value
             .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
     }
 

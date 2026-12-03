@@ -88,13 +88,25 @@ import Testing
     """.utf8))
   let local = LocalTimelineDay(now, calendar: tokyo)
   #expect(local.project([cached], now: now)?.summary == "Loaded the gear. Fallback title Checked the tide. Packed the v2.1 meter.")
-  let longRows = rows.replacingOccurrences(of: "Loaded the gear.", with: String(repeating: "survey ", count: 76) + "completed.")
+  let longRows = rows.replacingOccurrences(of: "Loaded the gear.", with: String(repeating: "survey ", count: 76) + "completed. 次句不计入概述。")
   let longDiary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
     {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
      "detail":{"items":[\(longRows)]}}
     """.utf8))
   let shortened = try #require(local.project([longDiary], now: now)?.summary)
   #expect(shortened.contains("survey") && shortened.split(separator: " ").count <= 70)
+  let titles = ["甲", "乙", "丙"].map { $0 + String(repeating: "育苗标签", count: 13) + "。" } + ["最后完成。"]
+  let titledRows = titles.enumerated().map { i, title in
+    """
+    {"id":"bed-\(i)","title":"\(title)","description":"  ","t_start":"2026-12-04T0\(i):30:00+09:00",
+     "t_end":"2026-12-04T0\(i):30:00+09:00","active_seconds":0,"sources":["manual.note"],"record_ids":["bed-\(i)"],"evidence":[]}
+    """
+  }.joined(separator: ",")
+  let titled = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
+     "detail":{"items":[\(titledRows)]}}
+    """.utf8))
+  #expect(local.project([titled], now: now)?.summary == titles.prefix(2).joined(separator: " "))
   #expect(LocalTimelineDay(local.interval.start.addingTimeInterval(-1), calendar: tokyo)
     .project([cached], now: now)?.detail?.items?.isEmpty ?? true)
 }
@@ -119,7 +131,7 @@ import Testing
   let current = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
     {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+09:00","day_end":"2026-12-05T00:00:00+09:00",
      "detail":{"summary":"Overview from Tokyo","items":[
-       \(item("mirror","2026-12-04T00:35:00+09:00","Sent the report.")),
+       \(item("mirror","2026-12-04T00:35:00+09:00","Uncorrected duplicate.")),
        \(item("shared","2026-12-04T00:45:00+09:00","Checked another dock."))]},
      "drafts":[{"id":"shared","title":"Harbor check draft","excerpt":"Draft copy of a polished entry",
        "t_start":"2026-12-04T00:30:00+09:00","t_end":"2026-12-04T00:32:00+09:00",
@@ -129,7 +141,7 @@ import Testing
   #expect(diary.drafts == nil)
   let rows = try #require(diary.detail?.items)
   #expect(rows.map(\.id) == ["shared", "mirror", "shared"])
-  #expect(rows.map(\.canonicalDate) == ["2026-12-03", "2026-12-04", "2026-12-04"])
+  #expect(rows.map(\.canonicalDate) == ["2026-12-03", "2026-12-03", "2026-12-04"])
   #expect(diary.summary == "Completed the harbor check. Sent the report. Checked another dock.")
 }
 

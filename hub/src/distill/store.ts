@@ -38,16 +38,13 @@ export function isTimelineItem(item: StoredReviewItem): item is ReviewItem {
   return Array.isArray(item.record_ids);
 }
 
-export function applyTimelineCorrections(items: StoredReviewItem[], corrections: TimelineCorrections | null) {
-  if (!corrections) return items;
-  return items.map(item => {
-    const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
-    if (!correction || !isTimelineItem(item)) return item;
-    const members = new Set(item.record_ids);
-    // 新记录可并入原段。旧段被拆成别的活动时，不把原修正套到剩余的一部分。
-    return correction.record_ids.every(id => members.has(id)) ? { ...item, description: correction.description } : item;
-  });
+function sameTimelineOccurrence(item: StoredReviewItem, other: StoredReviewItem) {
+  if (item.id !== other.id || Date.parse(item.t_start) !== Date.parse(other.t_start) ||
+      !item.record_ids?.length || item.record_ids.length !== other.record_ids?.length) return false;
+  const members = new Set(item.record_ids);
+  return other.record_ids.every(id => members.has(id));
 }
+
 type Row = Record<string, any>;
 type Span = [number, number];
 type FrameSpans = { frame_id: string; spans: string | null };
@@ -197,6 +194,50 @@ export class DistillStore {
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
+  // A legacy duplicate can hold the only user edit. Resolve it by absolute occurrence
+  // and identical raw members. Additional private context stays with its original page.
+  private shareableCorrection(item: StoredReviewItem, detail: Partial<ReviewDetail>) {
+    const members = new Set(item.record_ids);
+    const segment = detail.polished_segments?.find(entry => entry.id === item.id);
+    const deps = segment?.model_dependencies ?? (detail.polished_segments
+      ? detail.polished_segments.flatMap(entry => entry.dependencies) : detail.record_ids ?? []);
+    const extra = [...new Set([...deps, ...(item.evidence ?? []).map(ref => ref.id)])].filter(id => !members.has(id));
+    return extra.every(id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id));
+  }
+
+  correctedTimelineItems(date: string, items: StoredReviewItem[]) {
+    if (!items.length) return items;
+    const resolved: TimelineCorrections = Object.create(null);
+    const rows = this.sql.prepare(`SELECT substr(c.k,length('timeline_corrections:')+1) AS date,c.v,d.detail FROM distill_state c
+      LEFT JOIN days d ON d.date=substr(c.k,length('timeline_corrections:')+1)
+      WHERE c.k BETWEEN 'timeline_corrections:' || date(?,'-2 days') AND 'timeline_corrections:' || date(?,'+2 days')
+      ORDER BY c.k`).all(date, date) as { date: string; v: string; detail: string | null }[];
+    for (const row of rows) {
+      const corrections = JSON.parse(row.v) as TimelineCorrections | null;
+      if (!corrections) continue;
+      const source = row.date !== date && row.detail ? JSON.parse(row.detail) as Partial<ReviewDetail> : undefined;
+      for (const item of items) {
+        const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
+        if (!correction || resolved[item.id] || !correction.record_ids.every(id => item.record_ids?.includes(id))) continue;
+        if (row.date !== date) {
+          const copy = source?.items?.find(other => sameTimelineOccurrence(item, other));
+          if (!copy || !this.shareableCorrection(copy, source!)) continue;
+        }
+        resolved[item.id] = correction;
+      }
+    }
+    return items.map(item => resolved[item.id] ? { ...item, description: resolved[item.id].description } : item);
+  }
+
+  correctionDates(date: string, item: ReviewItem) {
+    const original = this.day(date)?.detail;
+    if (!original || !this.shareableCorrection(item, original)) return [date];
+    const rows = this.sql.prepare(`SELECT d.date,d.detail FROM derived_record_refs r JOIN days d ON d.date=r.owner_id
+      WHERE r.record_id=? AND r.kind='day' AND d.date!=?`).all(item.record_ids[0], date) as { date: string; detail: string }[];
+    return [date, ...rows.filter(row => (JSON.parse(row.detail) as Partial<ReviewDetail>).items?.some(other =>
+      sameTimelineOccurrence(item, other))).map(row => row.date)];
+  }
+
   dayView(date: string, { agent = false, now = Date.now() } = {}): Row | null {
     const isToday = !agent && date === localDateString(now);
     const row = this.day(date) ?? (isToday ? { date, detail: null } : null);
@@ -210,7 +251,7 @@ export class DistillStore {
     const { summary, timeline, cutoff } = row.detail ?? {};
     const items = plan?.items ?? row.detail?.items;
     const omitted_record_ids = plan ? plan.omittedIds(plan.items, plan.preserved) : row.detail?.omitted_record_ids;
-    const adjusted = Array.isArray(items) ? applyTimelineCorrections(items, this.getState<TimelineCorrections>(timelineCorrectionKey(date))) : undefined;
+    const adjusted = Array.isArray(items) ? this.correctedTimelineItems(date, items) : undefined;
     const reading = !agent && adjusted ? this.readingItems(adjusted) : undefined;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;

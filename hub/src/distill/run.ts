@@ -13,7 +13,7 @@ import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
 import { activeCooldown, ModelCooldown, withModelCooldown } from "./cooldown.ts";
 import type { LLMRequest, LLMResult } from "../llm/index.ts";
-import { applyTimelineCorrections, DistillStore, timelineCorrectionKey, type Thread, type TimelineCorrections } from "./store.ts";
+import { DistillStore, type Thread } from "./store.ts";
 import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
 import { DistillRequests } from "./requests.ts";
@@ -965,8 +965,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   let calls = 0, error: ModelErrorCode | undefined;
   const mayPolish = polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const segments = mayPolish ? plan.segments() : [];
-  const recentItems = applyTimelineCorrections(plan.items.filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5),
-    store.getState<TimelineCorrections>(timelineCorrectionKey(date)));
+  const recentItems = store.correctedTimelineItems(date, plan.items.filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5));
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
   if (segments.length) progress.step = "day_polish";
   const result = segments.length ? await complete<P.DayOutput>(d, {
@@ -1044,10 +1043,9 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
 
 async function overviewStep(d: Deps, store: DistillStore, date: string, now: number,
   detail: ReviewDetail, stillCurrent: () => boolean, lang: Lang): Promise<DayStepResult> {
-  const corrections = store.getState<TimelineCorrections>(timelineCorrectionKey(date));
   const projects = new Map<string, string | null>();
   // 带上开始时刻并按时间排：同一件事后来解决了，模型才能分清哪句是最新状态。
-  const activities = applyTimelineCorrections(detail.items, corrections).filter(item =>
+  const activities = store.correctedTimelineItems(date, detail.items).filter(item =>
     item.active_seconds > 0 && localDateString(Date.parse(item.t_start)) === date)
     .sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start))
     .map(({ t_start, title, description, project_id }) => {

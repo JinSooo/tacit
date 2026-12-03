@@ -126,7 +126,7 @@ func timelineDayForRecord(
 func localTimelineGroups(_ groups: [HubAPI.TimelineResult.Day], calendar: Calendar = .current) -> [HubAPI.TimelineResult.Day] {
   var byDate: [String: [DayDiary.Item]] = [:]
   var seen = Set<String>()
-  for group in groups.sorted(by: { $0.date > $1.date }) {
+  for group in groups.sorted(by: { $0.date < $1.date }) {
     for raw in group.items {
       let item = raw.inCanonicalDay(group.date)
       guard seen.insert(item.timelineRowKey).inserted else { continue }

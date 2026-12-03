@@ -40,7 +40,8 @@ export function groupTimelineDays(days: TimelineDay[], ascending = false) {
       const day = itemLocalDay(item, date);
       const group = groups.get(day) ?? new Map();
       const key = activityKey(item, date);
-      if (!group.has(key) || date === day && group.get(key)?.canonicalDate !== day) {
+      const existing = group.get(key);
+      if (!existing || date < existing.canonicalDate) {
         group.set(key, { ...item, canonicalDate: date });
       }
       groups.set(day, group);
@@ -71,7 +72,7 @@ export async function recordTimelineFocus(id: string, reader: {
   const original = item ? null : knownRecord && !knownRecord.corrects ? knownRecord : await reader.record(recordId);
   const start = Date.parse(item ? item.t_start : original?.t_start ?? "");
   const day = Number.isFinite(start) ? toDayKey(new Date(start)) : canonicalDay;
-  return { day, ...(day !== canonicalDay && { canonicalDay }), record: recordId, ...(segment && { segment }) };
+  return { day, ...(day !== canonicalDay && { canonicalDay }), record: recordId, ...(segment && { segment }), ...(item && { segmentStart: item.t_start }) };
 }
 
 function datesBetween(from: string, to: string) {
@@ -121,17 +122,19 @@ function overviewLines(items: LocatedItem[]) {
   const sentences = [...lines.values()];
   const cjk = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(sentences.join(""));
   let remaining = cjk ? 160 : 70;
-  return sentences.filter(sentence => {
+  const fitting: string[] = [];
+  for (const sentence of sentences) {
     // Timeline adds terminal punctuation when a segment supplied a title.
     const text = /[。！？.!?…]$/u.test(sentence) ? sentence : sentence + ".";
     const units = cjk
       ? text.match(/[A-Za-z0-9]+(?:[._/+:\-][A-Za-z0-9]+)*|[^\s]/gu)
       : text.match(/[\p{L}\p{N}]+(?:[._/+:\-][\p{L}\p{N}]+)*/gu);
     const cost = units?.length ?? 0;
-    if (cost > remaining) return false;
+    if (cost > remaining) break;
     remaining -= cost;
-    return true;
-  });
+    fitting.push(sentence);
+  }
+  return fitting;
 }
 
 export async function readLocalTimeline(day: string, options: DayReadOptions) {
@@ -149,7 +152,7 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   if (canonicalDay && canonicalDay !== day && !candidates.includes(canonicalDay)) candidates.push(canonicalDay);
   const neighbors = (await Promise.all(candidates.map(date => readDay(date, true)))).filter((page): page is DayView => !!page);
   signal?.throwIfAborted();
-  const pages = [...(primary ? [primary] : []), ...neighbors];
+  const pages = [...(primary ? [primary] : []), ...neighbors].sort((a, b) => a.date.localeCompare(b.date));
   if (!pages.length) return null;
 
   const drafts = await draftReader(pages, options.now ?? Date.now(), options);
@@ -202,20 +205,24 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
 export async function readLocalActiveDays(month: string, options: {
   readDay: DayReader;
   readTimeZone: () => Promise<string | undefined>;
-  activeDays: (month: string) => Promise<string[]>;
+  activeDays: (month: string, timeZone?: string) => Promise<{ dates: string[]; time_zone?: string }>;
   latestRecordDay: (from: string, to: string) => Promise<string | null>;
   signal: AbortSignal;
   offline?: boolean;
   remote?: boolean;
 }) {
   const { offline, signal, activeDays, readDay, latestRecordDay } = options;
+  const zone = offline ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const requested = await activeDays(month, zone);
+  signal.throwIfAborted();
+  if (zone && requested.time_zone === zone) return requested.dates;
   const first = month + "-01";
   const last = shiftDay(shiftMonth(month, 1) + "-01", -1);
   const [start] = localDayBounds(first);
   const [, end] = localDayBounds(last);
   const days = datesBetween(first, last);
   const canonicalMonths = [...new Set(candidateDates(start, end).map(day => day.slice(0, 7)))];
-  const canonicalDays = new Set((await Promise.all(canonicalMonths.map(activeDays))).flat());
+  const canonicalDays = new Set((await Promise.all(canonicalMonths.map(key => key === month ? requested : activeDays(key)))).flatMap(page => page.dates));
   signal.throwIfAborted();
   const active = new Set<string>();
   // The records endpoint uses absolute bounds and preserves the backend's existing visibility rules.

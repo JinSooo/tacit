@@ -530,12 +530,13 @@ export class Projection {
         if (typeof body.month !== "string") throw new InputError("month 必须是 YYYY-MM");
         result = activeDaysInMonth(this.hub, body.month, includePrivate ? undefined : {
           dayItem: allowedItem,
+          dayDraft: item => this.publicEvidence(item.record_ids),
           daySummaryVisible: (_date, detail, visibleItems, readableItems) =>
             visibleItems.length === readableItems.length && this.publicEvidence(
               detail.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? detail.record_ids ?? [],
             ),
           recordFilter: publicRecord,
-        });
+        }, body.time_zone);
         break;
       }
       default: throw new InputError("设备操作无效");

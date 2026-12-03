@@ -40,6 +40,49 @@ test("locate a saved segment by its evidence after the hub moves across a midnig
   } finally { await ctx.cleanup(); }
 });
 
+test("a manual edit on a historical duplicate follows the same occurrence through both dates and search", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: at(30) });
+    ctx.db.ingest([raw]);
+    const saved = segment("garden-work", [raw.id], null, 30);
+    const other = { ...saved, t_start: at(40), id: "later" };
+    ctx.store.upsertDay({ date: previousDay, detail: { items: [saved, other] } });
+    ctx.store.upsertDay({ date: day, detail: { items: [{ ...saved, t_start: new Date(saved.t_start).toISOString() }] } });
+    // Older versions could save a user's only edit on either copy.
+    ctx.store.setState("timeline_corrections:" + day, { [saved.id]: { record_ids: [raw.id], description: "Checked the northern gate." } });
+    const read = async (date: string) => (await (await ctx.send(`/v1/days/${date}`)).json()).detail.items;
+    for (const date of [previousDay, day]) expect((await read(date))[0].description).toBe("Checked the northern gate.");
+    expect((await read(previousDay))[1].description).toBe(other.description);
+    expect((await (await ctx.send("/v1/timeline?q=northern")).json()).days.map((row: { date: string }) => row.date))
+      .toEqual([day, previousDay]);
+    expect(await (await ctx.send(`/v1/timeline/record/${raw.id}`)).json()).toEqual({ date: previousDay, segment_id: saved.id });
+    for (const date of [previousDay, day]) {
+      const description = "Verified the gate on " + date;
+      expect((await ctx.send(`/v1/days/${date}/segments/${saved.id}`, "PATCH", { description })).status).toBe(200);
+      for (const owner of [previousDay, day]) expect((await read(owner))[0].description).toBe(description);
+    }
+  } finally { await ctx.cleanup(); }
+});
+
+test("one calendar response places saved segments, trusted headings and raw records in the viewer month", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: "2026-12-03T23:30:00+08:00" });
+    ctx.db.ingest([raw]);
+    const moved = { ...segment("docks", []), t_start: "2026-11-30T23:40:00+08:00" };
+    ctx.store.upsertDay({ date: "2026-11-30", detail: { items: [moved] } });
+    ctx.store.upsertDay({ date: "2026-12-09", detail: { summary: "Dock closed.", items: [],
+      day_start: "2026-12-09T00:00:00+09:00", day_end: "2026-12-10T00:00:00+09:00" } });
+    ctx.store.upsertDay({ date: "2026-12-10", detail: { summary: "Unknown day bounds.", items: [] } });
+    const calendar = (zone: string) => ctx.send("/v1/days/active?month=2026-12&time_zone=" + encodeURIComponent(zone));
+    expect(await (await calendar("Asia/Tokyo")).json()).toEqual({ month: "2026-12", time_zone: "Asia/Tokyo",
+      dates: ["2026-12-01", "2026-12-04", "2026-12-09"] });
+    expect((await (await calendar("Asia/Taipei")).json()).dates).toEqual(["2026-12-03"]);
+    expect((await calendar("Unknown/Place")).status).toBe(400);
+  } finally { await ctx.cleanup(); }
+});
+
 test("day and project reads recover app names from records cited in an old review", async () => {
   const ctx = timelineFixture();
   try {

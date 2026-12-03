@@ -123,7 +123,7 @@ test("copies with the same ID and instant prefer a polished segment and keep the
   const now = Date.parse("2026-12-04T00:45:00+09:00");
   const result = await readLocalTimeline(current.date, { ...backend([historical, current]), now });
   expect(result?.rows).toEqual([
-    { item: { ...duplicateDraft, canonicalDate: current.date }, draft: true },
+    { item: { ...oldDraft, canonicalDate: historical.date }, draft: true },
     { item: { ...separate, canonicalDate: current.date }, draft: false },
     { item: { ...old, canonicalDate: historical.date }, draft: false },
   ]);
@@ -131,7 +131,7 @@ test("copies with the same ID and instant prefer a polished segment and keep the
     ...backend([historical, { ...current, detail: { items: [duplicate] }, drafts: [] }]), now,
   });
   expect(recomputed?.rows.filter(row => row.item.id === duplicate.id)).toEqual([
-    { item: { ...duplicate, canonicalDate: current.date }, draft: false },
+    { item: { ...old, canonicalDate: historical.date }, draft: false },
   ]);
 });
 
@@ -150,6 +150,7 @@ test("the shifted overview uses up to four distinct polished sentences in start 
   expect((await readLocalTimeline("2026-12-04", backend(pages)))?.overviewLines).toEqual(["Checked the stock.", "two", "three", "four"]);
   const longRows = [..."甲乙丙丁"].map((name, i) =>
     item(name, `2026-12-03T23:3${i}:00+08:00`, name + "温室标签".repeat(15) + "已对齐。"));
+  longRows[3].description = "后来完成。";
   const composed = await readLocalTimeline("2026-12-04", backend([page("2026-12-03", "2026-12-04", "+08:00", longRows)]));
   expect(composed?.overviewLines).toEqual(longRows.slice(0, 2).map(row => row.description!));
 });
@@ -191,7 +192,7 @@ test("calendar markers and historical coverage span canonical month boundaries",
   const months: string[] = [];
   const calendar = {
     ...backend(pages, "Asia/Taipei"),
-    activeDays: async (month: string) => { months.push(month); return month === "2026-11" ? ["2026-11-30"] : []; },
+    activeDays: async (month: string) => { months.push(month); return { dates: month === "2026-11" ? ["2026-11-30"] : [] }; },
     latestRecordDay: async (from: string, to: string) => {
       const at = Date.parse(afterMidnight.t_start);
       return Date.parse(from) <= at && at <= Date.parse(to) ? toDayKey(new Date(at)) : null;
@@ -199,15 +200,25 @@ test("calendar markers and historical coverage span canonical month boundaries",
     signal: new AbortController().signal,
   };
   expect(await readLocalActiveDays("2026-12", calendar)).toEqual(["2026-12-01"]);
-  expect(months).toEqual(["2026-11", "2026-12", "2027-01"]);
+  expect(months).toEqual(["2026-12", "2026-11", "2027-01"]);
   expect(await readLocalActiveDays("2026-12", { ...calendar, offline: true })).toEqual(["2026-12-01"]);
   expect(canonicalRange("2026-12-01", "2026-12-01", "Asia/Taipei")).toEqual({ from: "2026-11-30", to: "2026-12-01" });
+
+  const calls: string[] = [];
+  const allDates = Array.from({ length: 30 }, (_, i) => "2026-12-" + String(i + 1).padStart(2, "0"));
+  const online = { ...calendar,
+    activeDays: async (month: string, timeZone?: string) => { calls.push(month); return { dates: allDates, time_zone: timeZone }; },
+    latestRecordDay: async () => { throw new Error("Unexpected per-day record request"); },
+    readDay: async () => { throw new Error("Unexpected per-day diary request"); },
+  };
+  expect(await readLocalActiveDays("2026-12", online)).toEqual(allDates);
+  expect(calls).toEqual(["2026-12"]);
 
   months.length = 0;
   expect(await readLocalActiveDays("2026-12", {
     ...calendar, readTimeZone: async () => "Asia/Tokyo", latestRecordDay: async () => null,
   })).toEqual(["2026-12-01"]);
-  expect(months).toEqual(["2026-11", "2026-12", "2027-01"]);
+  expect(months).toEqual(["2026-12", "2026-11", "2027-01"]);
 });
 
 test("activity grouping and original-record jumps keep the canonical mutation key", async () => {
@@ -219,12 +230,12 @@ test("activity grouping and original-record jumps keep the canonical mutation ke
     duplicate, later,
   ] }];
   expect(groupTimelineDays(days)).toEqual([
-    { date: "2026-12-04", items: [{ ...later, canonicalDate: "2026-12-04" }, { ...duplicate, canonicalDate: "2026-12-04" }] },
+    { date: "2026-12-04", items: [{ ...later, canonicalDate: "2026-12-04" }, { ...crossing, canonicalDate: "2026-12-03" }] },
   ]);
   expect(withoutShown(days, new Set([activityKey(crossing, days[0].date)]))).toEqual([{ ...days[1], items: [later] }]);
   const fixture = backend([page(days[0].date, days[1].date, "+08:00", [crossing])]);
   expect(await recordTimelineFocus("r", {
     day: fixture.readDay, timelineLocation: async () => ({ date: days[0].date, segment_id: crossing.id }),
     record: async () => { throw new Error("The segment already locates the original."); },
-  })).toEqual({ day: "2026-12-04", canonicalDay: "2026-12-03", segment: "crossing", record: "r" });
+  })).toEqual({ day: "2026-12-04", canonicalDay: "2026-12-03", segment: "crossing", segmentStart: crossing.t_start, record: "r" });
 });

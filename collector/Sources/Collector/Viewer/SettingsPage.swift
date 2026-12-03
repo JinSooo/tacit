@@ -592,7 +592,7 @@ struct MaintenanceSettingsView: View {
   func requestBackfill() async {
     guard store.canManageBackend else { return }
     do {
-      try await store.api.requestDistill(kind: "backfill", range: DistillDateRange(start: backfillFrom, end: backfillTo))
+      try await store.api.requestBackfill(start: backfillFrom, end: backfillTo)
       await loadRequests()
     } catch { requestError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }

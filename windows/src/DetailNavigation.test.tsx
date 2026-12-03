@@ -652,7 +652,7 @@ async function registerNavigationTests() {
     } finally { await unmount(); }
   });
 
-  test("a search hit in the old canonical day opens its recomputed activity in the local timeline", async () => {
+  test("a search hit on a republished copy opens the original activity in the local timeline", async () => {
     const previousZone = process.env.TZ;
     process.env.TZ = "Asia/Tokyo";
     const today = toDayKey();
@@ -663,7 +663,7 @@ async function registerNavigationTests() {
     };
     const current = { ...old, title: "New label plan", t_start: today + "T00:30:00+09:00" };
     const search = spyOn(api, "timeline").mockResolvedValue({
-      days: [{ date: yesterday, items: [old] }], next_cursor: null,
+      days: [{ date: today, items: [current] }], next_cursor: null,
     });
     const days = spyOn(api, "day").mockImplementation(async date => ({
       date, day_start: date + "T00:00:00+09:00", day_end: shiftDay(date, 1) + "T00:00:00+09:00",
@@ -672,11 +672,11 @@ async function registerNavigationTests() {
     const { container, unmount } = await mount();
     try {
       await click(byText(container, ".navigation button", "Search"));
-      await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, "Old label plan");
+      await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, current.title);
       await settle(260);
-      await click(byText(container, ".activity-button", old.title));
+      await click(byText(container, ".activity-button", current.title));
       await click(byText(container, ".activity-jump button", "Open in timeline"));
-      const activity = byText(container, ".timeline .activity-button", current.title);
+      const activity = byText(container, ".timeline .activity-button", old.title);
       expect(activity?.getAttribute("aria-expanded")).toBe("true");
       expect(container.querySelectorAll(".timeline .activity")).toHaveLength(1);
     } finally {

@@ -30,7 +30,6 @@ internal fun TimelineSnapshot.localDays(now: Instant, zone: ZoneId): Map<LocalDa
         (cached.items + drafts).distinctBy { it.id }.map { LocalTimelineItem(date, it) }
     }.sortedWith(compareBy<LocalTimelineItem>(
         { it.item.draft },
-        { days.getValue(it.canonicalDate).range?.contains(it.item.start) != true },
         { it.canonicalDate },
     )).distinctBy { it.item.id to it.item.start }
         .groupBy { it.item.start.atZone(zone).toLocalDate() }
@@ -92,7 +91,7 @@ private fun timelineOverview(items: List<TimelineItem>): String? {
     val cjk = sentences.any(::usesCjk)
     val units = if (cjk) chineseSummaryUnits else englishSummaryWords
     var remaining = if (cjk) 160 else 70
-    val fitting = sentences.filter { sentence ->
+    val fitting = sentences.takeWhile { sentence ->
         val cost = units.findAll(sentence).count()
         if (cost > remaining) false else {
             remaining -= cost

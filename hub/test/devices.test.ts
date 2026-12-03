@@ -1637,6 +1637,15 @@ test("设备操作 days.active 遵守私密边界与权限控制，并与本机 
     expect(await local.send("days.active", { month: "2026-08", include_private: true })).toEqual({ status: 200, body: httpBody });
     expect(await remote.send("days.active", { month: "2026-08", include_private: true })).toEqual({ status: 200, body: httpBody });
 
+    const time_zone = "Asia/Tokyo";
+    const shiftedHttp = await (await hub.admin("/v1/days/active?month=2026-08&time_zone=Asia%2FTokyo")).json();
+    expect(await local.send("days.active", { month: "2026-08", time_zone, include_private: true }))
+      .toEqual({ status: 200, body: shiftedHttp });
+    const tokyoDate = (instant: string) => new Intl.DateTimeFormat("en-CA", { timeZone: time_zone,
+      year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(instant));
+    expect(await viewer.send("days.active", { month: "2026-08", time_zone })).toEqual({ status: 200,
+      body: { month: "2026-08", time_zone, dates: [pubRec, distilledPubRec].map(r => tokyoDate(r.t_start)) } });
+
     // 非法月份参数返回 400
     expect((await viewer.send("days.active", { month: "2026-13" })).status).toBe(400);
     expect((await viewer.send("days.active", {})).status).toBe(400);

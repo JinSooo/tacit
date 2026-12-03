@@ -193,9 +193,13 @@ public struct DistillDateRange: Equatable, Sendable {
     let start = calendar.date(byAdding: .day, value: -(days - 1), to: calendar.startOfDay(for: now))!
     return DistillDateRange(from: format(start, calendar: calendar), to: format(now, calendar: calendar))
   }
-  public init(start: Date, end: Date, calendar: Calendar = .current) {
-    let (a, b) = start <= end ? (start, end) : (end, start)
-    self.init(from: Self.format(a, calendar: calendar), to: Self.format(b, calendar: calendar))
+  public init(start: Date, end: Date, calendar: Calendar = .current, hubTimeZone: TimeZone? = nil) {
+    let viewer = TimelineCalendar.protocolCalendar(from: calendar)
+    var hub = viewer
+    hub.timeZone = hubTimeZone ?? viewer.timeZone
+    let first = viewer.startOfDay(for: min(start, end))
+    let last = viewer.dateInterval(of: .day, for: max(start, end))!.end.addingTimeInterval(-0.001)
+    self.init(from: Self.format(first, calendar: hub), to: Self.format(last, calendar: hub))
   }
   public static func format(_ date: Date, calendar: Calendar = .current) -> String {
     let c = calendar.dateComponents([.year, .month, .day], from: date)
