@@ -124,7 +124,9 @@ test("没有新活动的用户纠错先更新详细版，再派生简略版", as
 test("线程累计与合并用记录并集计时，重复触达不会增加时长", () => {
   thread(); thread("other");
   const a = frame("a", [[0,20], [40,60]]), b = frame("b", [[5,15]], "other");
-  touchThread(store, "t", a); touchThread(store, "t", a); touchThread(store, "other", b);
+  ctx.db.db.transaction(() => {
+    touchThread(store, "t", a); touchThread(store, "t", a); touchThread(store, "other", b);
+  })();
   expect(store.thread("t")!.active_minutes).toBe(40);
   store.mergeThreads("other", "t");
   expect(store.thread("t")!.active_minutes).toBe(40);
@@ -132,6 +134,30 @@ test("线程累计与合并用记录并集计时，重复触达不会增加时�
   expect(store.thread("t")!.active_minutes).toBe(30);
   store.detachRecord(b.record_ids[0]!);
   expect(store.thread("t")!.active_minutes).toBe(20);
+});
+
+test("帧时长缓存保留跨午夜空档、忽略正文修正时间并随批量删除回滚", () => {
+  thread();
+  const a = frame("across-midnight", [[-610,-590], [-570,-560]]);
+  const b = frame("overlap", [[-605,-585]]);
+  const sql = ctx.db.db;
+  const warm = () => sql.transaction(() => store.activeMinutes("t"))();
+  expect(warm()).toBe(35);
+  expect(sql.prepare("SELECT frame_id FROM frame_span_cache ORDER BY frame_id").all()).toEqual([
+    { frame_id: a.id }, { frame_id: b.id },
+  ]);
+  const correction = fixture({ kind: "span", source: "manual.correction", corrects: a.record_ids[0],
+    t_start: iso(base), t_end: iso(base + 90 * MIN) });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  expect(store.activeMinutes("t")).toBe(35);
+  sql.exec("CREATE TRIGGER fail_duration_delete BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT,'合成回滚'); END;");
+  expect(() => ctx.db.deleteMany([a.record_ids[0]!, b.record_ids[0]!])).toThrow("合成回滚");
+  expect(store.activeMinutes("t")).toBe(35);
+  sql.exec("DROP TRIGGER fail_duration_delete");
+  expect(ctx.db.deleteMany([a.record_ids[0]!, b.record_ids[0]!])).toBe(3);
+  expect(store.activeMinutes("t")).toBe(10);
+  expect(store.thread("t")?.active_minutes).toBe(10);
+  expect(sql.prepare("SELECT frame_id FROM frame_span_cache").all()).toEqual([{ frame_id: a.id }]);
 });
 
 test("旧派生结果只失效一次，修正此刻时间且保留原文和增量检查点", () => {
