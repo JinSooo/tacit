@@ -4,7 +4,7 @@ import { InputError } from "./input-error.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
 import { hasPendingEvents, writeEvents } from "./operation-outbox.ts";
 import { casePattern, localHost, makeEvent, newSpan, newTrace, outcomes, processInstance, retentionMs, safeDevice, tracePattern,
-  type Attrs, type Component, type Entity, type JournalEvent, type Outcome, type Phase, type Span } from "./operation-events.ts";
+  type Attrs, type CollectorOrigin, type Component, type Entity, type JournalEvent, type Outcome, type Phase, type Span } from "./operation-events.ts";
 
 const scope = new AsyncLocalStorage<OperationContext>();
 type Metadata = Record<string, unknown>;
@@ -98,6 +98,13 @@ function causalOrder(received: Event[]) {
   }
   const previous = new Map<string, Event>();
   const accepted = new Map(received.filter(e => e.phase === "accepted").map(e => [e.span_id, e]));
+  const producer = received.filter(e => e.component === "collector");
+  const deviceSequence = new Map(producer.map(e => [e.producer_seq,e]));
+  const deliveries = new Map<number,number>();
+  for (const e of accepted.values()) {
+    const seq = e.attrs.origin_seq;
+    if (typeof seq === "number") deliveries.set(seq,(deliveries.get(seq) ?? 0)+1);
+  }
   for (const event of [...received].sort((a, b) => a.producer_seq - b.producer_seq)) {
     precedes(previous.get(event.process_instance), event);
     previous.set(event.process_instance, event);
@@ -106,6 +113,18 @@ function causalOrder(received: Event[]) {
       if (acknowledgement) precedes(event, acknowledgement);
     } else if (event.phase !== "accepted") precedes(accepted.get(event.span_id), event);
     if (event.parent_span_id) precedes(accepted.get(event.parent_span_id), event);
+    if (event.phase === "accepted" && typeof event.attrs.origin_seq === "number") {
+      precedes(deviceSequence.get(event.attrs.origin_seq),event);
+    }
+    if (event.phase === "result" && event.parent_span_id) {
+      const attempt = accepted.get(event.span_id)?.attrs.origin_seq;
+      if (typeof attempt === "number" && deliveries.get(attempt) === 1) {
+        // A later device acknowledgement is evidence it saw this response only within the same attempt.
+        const following = producer.filter(e => e.producer_seq > attempt).sort((a,b) => a.producer_seq-b.producer_seq);
+        const next = following.find(e => e.phase === "attempt" || e.attrs.status === "acknowledged");
+        if (next?.attrs.status === "acknowledged" && event.outcome === "succeeded") precedes(event,next);
+      }
+    }
   }
   const events: Event[] = [];
   while (events.length < received.length) {
@@ -138,21 +157,38 @@ function failureEvidence(events: Event[], root: string) {
     const result = entries.find(e => e.phase === "result");
     if (result) terminals.set(id, result);
   }
-  const incomplete = [...spans].some(([id, entries]) => !terminals.has(id) || !entries.some(e => e.phase === "accepted") ||
+  const producer = (spans.get(root) ?? []).filter(e => e.component === "collector").sort((a,b) => a.producer_seq-b.producer_seq);
+  const lastAttempt = producer.filter(e => e.phase === "attempt").at(-1)?.producer_seq;
+  const delivered = new Set<string>();
+  for (const [id,e] of terminals) {
+    const seq = spans.get(id)?.find(a => a.phase === "accepted")?.attrs.origin_seq;
+    if (e.outcome === "succeeded" && typeof seq === "number") delivered.add(e.operation+"/"+seq);
+  }
+  const isCurrentAttempt = (id: string) => {
+    const start = spans.get(id)?.find(e => e.phase === "accepted");
+    if (typeof start?.attrs.origin_seq !== "number") return true;
+    if (lastAttempt !== start.attrs.origin_seq) return false;
+    // Another delivery of this same write can succeed after a lost reply.
+    return !delivered.has(start.operation+"/"+start.attrs.origin_seq);
+  };
+  const incomplete = producer.some((e,i) => e.producer_seq !== i+1) || [...spans].some(([id, entries]) => !terminals.has(id) || !entries.some(e => e.phase === "accepted") ||
+    entries.some(e => typeof e.attrs.origin_seq === "number" && !producer.some(p => p.producer_seq === e.attrs.origin_seq && p.phase === "attempt")) ||
     entries[0]!.parent_span_id !== null && !spans.has(entries[0]!.parent_span_id!));
   const failures = new Map<string, Event>();
   for (const [id, terminal] of terminals) {
     if (terminal.outcome !== "failed") continue;
     let ancestor = terminal.parent_span_id;
-    let compensated = false;
+    let compensated = !isCurrentAttempt(id);
     while (ancestor) {
-      if (terminals.get(ancestor)?.outcome === "succeeded") { compensated = true; break; }
+      if (terminals.get(ancestor)?.outcome === "succeeded" || !isCurrentAttempt(ancestor)) { compensated = true; break; }
       ancestor = spans.get(ancestor)?.[0]?.parent_span_id ?? null;
     }
     if (compensated) continue;
     const entries = spans.get(id)!;
-    const attempt = Math.max(0, ...entries.filter(e => e.phase === "attempt" && e.process_instance === terminal.process_instance).map(e => e.producer_seq));
-    const error = entries.find(e => e.phase === "error" && e.attrs.error_code && e.process_instance === terminal.process_instance && e.producer_seq >= attempt);
+    const attempt = Math.max(0, ...entries.filter(e => (e.phase === "attempt" || e.attrs.status === "recovered") &&
+      e.process_instance === terminal.process_instance).map(e => e.producer_seq));
+    const error = entries.findLast(e => e.phase === "error" && e.attrs.error_code && e.process_instance === terminal.process_instance &&
+      e.producer_seq >= attempt && (!terminal.attrs.error_code || terminal.attrs.error_code === e.attrs.error_code));
     failures.set(id, error ?? terminal);
   }
   for (const { parent_span_id } of [...failures.values()]) {
@@ -162,19 +198,26 @@ function failureEvidence(events: Event[], root: string) {
       parent = spans.get(parent)?.[0]?.parent_span_id ?? null;
     }
   }
-  return { failures: [...failures.values()], incomplete: incomplete || !spans.has(root) || terminals.get(root)?.outcome === "abandoned" };
+  return { failures: [...failures.values()], incomplete: incomplete || !spans.has(root) ||
+    terminals.get(root)?.outcome === "abandoned" || terminals.get(root)?.outcome === "unknown" };
 }
 
 export class OperationLog {
   constructor(readonly hub: HubDB) {}
 
-  start(operation: string, attrs: Metadata = {}, options: { device?: string | null; component?: Component; parent?: OperationContext; link?: Link; root?: boolean } = {}) {
+  start(operation: string, attrs: Metadata = {}, options: { device?: string | null; component?: Component; parent?: OperationContext; link?: Link; root?: boolean; origin?: CollectorOrigin & { seq:number } } = {}) {
     if (!namePattern.test(operation)) throw new Error("Invalid internal operation name");
     const parent = options.root ? undefined : options.parent?.hub === this.hub ? options.parent : currentOperation(this.hub.db);
-    const span: Span = { trace_id: parent?.span.trace_id ?? newTrace(), span_id: newSpan(), parent_span_id: parent?.span.span_id ?? null,
-      operation, component: options.component ?? "hub", device: safeDevice(options.device ?? parent?.span.device), started_ms: Date.now() };
+    const ancestor = options.origin?.span ?? parent?.span;
+    const span: Span = { trace_id: ancestor?.trace_id ?? newTrace(), span_id: newSpan(), parent_span_id: ancestor?.span_id ?? null,
+      operation, component: options.component ?? "hub", device: options.origin?.span.device ?? safeDevice(options.device) ?? ancestor?.device ?? null, started_ms: Date.now() };
     const link = options.link && validLink(options.link) ? options.link : undefined;
-    if (parent) writeEvents(this.hub, [makeEvent(span, "accepted", "running", attrs, link)]);
+    if (ancestor) {
+      const origin = options.origin;
+      const accepted = makeEvent(span,"accepted","running",origin ? {...attrs,origin_seq:origin.seq} : attrs,link);
+      if (origin) accepted.origin = origin;
+      writeEvents(this.hub,[accepted]);
+    }
     else {
       const intent = makeEvent(span, "intent", "running", attrs);
       writeEvents(this.hub, [intent, makeEvent(span, "accepted", "running", attrs, link)]);
@@ -243,7 +286,11 @@ export class OperationLog {
         {entity_type:Entity; entity_id:string; span_id:string}[];
       const end = events.find(e => e.span_id === run.span_id && e.phase === "result");
       const gap = this.hub.db.prepare("SELECT 1 FROM operation_gaps WHERE to_ms>=? AND from_ms<=? LIMIT 1").get(Math.max(run.started_ms,from), Math.min(to, run.ended_ms ?? Date.now()));
-      const incomplete = conflict || truncated || evidence.incomplete || !!gap || row.started_ms < from || hasPendingEvents(this.hub);
+      const times = [run.started_ms,run.ended_ms ?? Date.now(),...events.map(e => e.event_ms)];
+      const deviceGap = row.component === "collector" && this.hub.db.prepare(`SELECT 1 FROM operation_device_gaps g
+        JOIN operation_runs r USING(owner_host) WHERE r.trace_id=? AND g.to_ms>=? AND g.from_ms<=? LIMIT 1`)
+        .get(id,Math.max(from,Math.min(...times)),Math.min(to,Math.max(...times)));
+      const incomplete = conflict || truncated || evidence.incomplete || !!gap || !!deviceGap || row.started_ms < from || hasPendingEvents(this.hub);
       if (range && !end) { run.status = "unknown"; run.ended_at = null; run.ended_ms = null; }
       return { run, events, links, root_causes: incomplete ? [] : evidence.failures, incomplete, truncated };
     })();

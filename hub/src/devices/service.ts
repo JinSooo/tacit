@@ -27,6 +27,7 @@ import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type 
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
 import { currentOperation, inOperation, OperationLog, type OperationContext } from "../operation-log.ts";
+import { journalPublisher, publishOperations, takeOperationContext } from "./operation-publisher.ts";
 
 import { httpOrigin } from "./http-origin.ts";
 import { pairReceiptKey, pairRequestHash, prunePairReceipts, recoverPairReceipt, savePairReceipt } from "./pair-receipt.ts";
@@ -728,7 +729,8 @@ export class DeviceService {
           const name = auditOp(op);
           // Viewing diagnostics must not generate more entries in the report being viewed.
           if (device && !name.startsWith("operations.") && !name.startsWith("diagnostic.") && name !== "diagnostics.get") {
-            operation = new OperationLog(this.hub).start(name, {transport:context ? "relay" : "direct"}, {device,component:"device",root:true});
+            const origin = takeOperationContext(name,body,journalPublisher(device,false));
+            operation = new OperationLog(this.hub).start(name, {transport:context ? "relay" : "direct"}, {device,component:"device",root:true,origin});
           }
           const dispatched = device === null ? fail(400, "配对信封只允许 pair") :
             inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes));
@@ -972,6 +974,10 @@ export class DeviceService {
     const permission = operationAccess(role, op);
     if (permission === "deny") return this.denied(device, op);
     if (permission === "unknown") return fail(400, "设备操作无效");
+    if (op === "operations.publish") {
+      const publisher = journalPublisher(device,false);
+      return publisher ? ok(publishOperations(this.hub,publisher,body)) : this.denied(device,op);
+    }
     if (op === "projection.pull" || op === "projection.ack" || projectionReads.has(op)) {
       const projection = new Projection(this.hub, this.clock());
       const max = fromRelay ? relayProjectionBytes : directProjectionBytes;

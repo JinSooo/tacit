@@ -38,6 +38,21 @@ private func operationText(_ name: String) -> String {
   case "ingest": L10n.text(zh: "接收上传记录", en: "Receive uploaded records")
   case "audio.transcript.ingest": L10n.text(zh: "保存转写", en: "Save transcript")
   case "agent.read": L10n.text(zh: "AI 工具读取", en: "AI tool read")
+  case "sync.upload": L10n.text(zh: "上传记录", en: "Upload records")
+  case "audio.transcribe": L10n.text(zh: "转写录音", en: "Transcribe recording")
+  case "plugin.run": L10n.text(zh: "运行采集插件", en: "Run capture plugin")
+  case "captured": L10n.text(zh: "已采集", en: "Captured")
+  case "processing": L10n.text(zh: "正在处理", en: "Processing")
+  case "sending": L10n.text(zh: "正在发送", en: "Sending")
+  case "acknowledged": L10n.text(zh: "已收到回执", en: "Receipt received")
+  case "recovered": L10n.text(zh: "已恢复", en: "Recovered")
+  case "skipped": L10n.text(zh: "已跳过", en: "Skipped")
+  case "interrupted": L10n.text(zh: "已中断", en: "Interrupted")
+  case "network": L10n.text(zh: "网络不可用", en: "Network unavailable")
+  case "timeout": L10n.text(zh: "等待超时", en: "Timed out")
+  case "storage": L10n.text(zh: "存储失败", en: "Storage failed")
+  case "storage_busy": L10n.text(zh: "存储正忙", en: "Storage busy")
+  case "unknown": L10n.text(zh: "原因未知", en: "Unknown")
   case "hub.start": L10n.text(zh: "启动中枢", en: "Start hub")
   case "intent": L10n.text(zh: "发起", en: "Requested")
   case "accepted": L10n.text(zh: "已接收", en: "Accepted")
@@ -99,7 +114,7 @@ struct OperationReportSheet: View {
                       HStack(alignment: .firstTextBaseline) {
                         Text(Date(timeIntervalSince1970: event.eventMs / 1000), format: .dateTime.hour().minute().second()).monospacedDigit()
                         let label = operationText(phase) + (event.attrs.attempt.map { " \($0)" } ?? "")
-                        Text(verbatim: [operationText(event.operation), label, event.attrs.errorCode].compactMap { $0 }.joined(separator: " · "))
+                        Text(verbatim: [operationText(event.operation), label, event.attrs.errorCode.map(operationText)].compactMap { $0 }.joined(separator: " · "))
                       }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
                     }
                   } label: {
@@ -126,6 +141,7 @@ struct OperationReportSheet: View {
           Text(L10n.modelSummaries).tag("model")
           Text(L10n.text(zh: "设备同步", en: "Device sync")).tag("sync")
           Text(L10n.text(zh: "录音转写", en: "Transcription")).tag("audio")
+          Text(L10n.text(zh: "采集插件", en: "Capture plugins")).tag("plugin")
           Text(L10n.text(zh: "AI 工具", en: "AI tools")).tag("agent")
         }.disabled(busy)
         Text(L10n.text(zh: "诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",

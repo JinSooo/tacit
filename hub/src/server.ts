@@ -1,4 +1,4 @@
-import { WireError } from "./devices/envelope.ts";
+import { object, WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { BusyResponses, isDatabaseBusy } from "./db-busy.ts";
@@ -25,6 +25,7 @@ import { localOperationName, type ViewerActor } from "./devices/viewer-operation
 import { RuntimeLog, backgroundLog } from "./runtime-log.ts";
 import { currentOperation, inOperation, OperationLog } from "./operation-log.ts";
 import { DiagnosticCases } from "./diagnostic-cases.ts";
+import { acceptsOperationContext, journalPublisher, publishOperations, takeOperationContext } from "./devices/operation-publisher.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
 
 const defaultWebDir = fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -101,11 +102,16 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     if (!admin && !agent) return Response.json({ error: "需要有效的 Bearer token" }, { status: 401 });
     if (!admin && !(method === "GET" && /^\/v1\/agent\/(now|get|search|timeline|context)$/.test(url.pathname)
       || method === "POST" && url.pathname === "/v1/agent/append")) return Response.json({ error: "此令牌仅允许 AI 查询与追加" }, { status: 403 });
-    const readJSON = async (): Promise<unknown> => {
-      try { return await request.json(); } catch { throw new InputError("请求体必须是 JSON"); }
-    };
+    let payload: Promise<unknown> | undefined;
+    const readJSON = () => payload ??= request.json().catch(() => { throw new InputError("请求体必须是 JSON"); });
     const operationName = localOperationName(method, url.pathname);
-    const operation = operationName ? operations.start(operationName, {}, {component:"http",root:true}) : null;
+    let origin;
+    if (operationName && acceptsOperationContext(operationName) && request.body !== null) {
+      // Keep the normal route's validation and error response even if the optional context is unusable.
+      const body = object(await readJSON().catch(() => null));
+      if (body) origin = takeOperationContext(operationName,body,journalPublisher(body.device,true));
+    }
+    const operation = operationName ? operations.start(operationName, {}, {component:"http",root:true,origin}) : null;
     const response = await inOperation(operation, () => handleRoute(method, url, readJSON, request.body !== null,
       host === `127.0.0.1:${port}` ? `http://127.0.0.1:${port}/v1/device` : undefined, undefined, request.headers.get("accept-language")));
     if (operation) {
@@ -123,6 +129,13 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
       if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot());
+      if (method === "POST" && url.pathname === "/v1/operations/publish") {
+        const input = object(await readJSON());
+        const publisher = journalPublisher(input?.device,true);
+        if (!input || !publisher) throw new InputError("本机采集端编号无效");
+        const { device: _, ...batch } = input;
+        return Response.json(publishOperations(db,publisher,batch), {headers:{"Cache-Control":"no-store"}});
+      }
       if (method === "GET" && url.pathname === "/v1/operations") return Response.json(operations.list(url.searchParams), { headers: { "Cache-Control": "no-store" } });
       const trace = /^\/v1\/operations\/([0-9a-f]{32})$/.exec(url.pathname);
       if (method === "GET" && trace) {
