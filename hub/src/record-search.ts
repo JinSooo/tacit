@@ -130,13 +130,22 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const cursor = listCursor(params.get("cursor"), prioritizeContent);
   const source = params.get("source");
   const device = params.get("device");
-  const datePredicates: Predicate[] = [];
-  for (const [field, operator] of [["from", ">="], ["to", "<="]] as const) if (params.has(field)) {
+  const dates: { from?: number; to?: number } = {};
+  for (const field of ["from", "to"] as const) if (params.has(field)) {
     const time = Date.parse(params.get(field)!);
     if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
-    datePredicates.push((row, args) => { args.push(time); return `${row}.t_start_ms ${operator} ?`; });
+    dates[field] = time;
   }
-  const filters = [...datePredicates];
+  function timeFilter(row: string, args: unknown[], before?: Position, latest?: number) {
+    const parts: string[] = [];
+    if (dates.from !== undefined) { parts.push(`${row}.t_start_ms >= ?`); args.push(dates.from); }
+    const end = latest === undefined ? dates.to : Math.min(dates.to ?? latest, latest);
+    // A single upper bound lets SQLite seek straight to a deep page even when the request also has a date cap.
+    if (before && (end === undefined || before[0] <= end)) { parts.push(`${timeKey(row)} < (?,?)`); args.push(...before); }
+    else if (end !== undefined) { parts.push(`${row}.t_start_ms <= ?`); args.push(end); }
+    return condition(parts);
+  }
+  const filters: Predicate[] = [];
   if (source !== null) filters.push((row, args) => { args.push(source); return `${row}.source=?`; });
   const matchPredicates: Predicate[] = [];
   if (recordFilter) matchPredicates.push(row => row === "r" ? `(${recordFilter})` :
@@ -175,42 +184,33 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const family = recordDeviceFamily(device);
   let familyIds: string[] | undefined;
   const deviceIds = (id: string) => familyIds ??= family ? [id, ...familyDevices(hub, family)] : [id];
-  const dateArgs: unknown[] = [];
-  const dateScope = condition(datePredicates.map(predicate => predicate("r", dateArgs)));
-
-  function pageIndex(layer: number, remaining: number) {
+  function pageIndex(layer: number, remaining: number): { index: string; latest?: number } {
     const layerIndex = layer === 0 ? "records_content_time" : "records_skeleton_time";
     const scopeIndex = source !== null && indexes.has("records_source_time") ? "records_source_time"
       : source === null && prioritizeContent && indexes.has(layerIndex) ? layerIndex : null;
-    if (device === null || small || !indexes.has("records_device_time")) return scopeIndex ?? "records_time";
-    if (!scopeIndex) return "records_device_time";
+    if (device === null || small || !indexes.has("records_device_time")) return { index: scopeIndex ?? "records_time" };
+    if (!scopeIndex) return { index: "records_device_time" };
 
-    // Compare just one page of ordered index entries. The side with fewer
-    // entries in that same time span is the narrower starting point.
+    // Count at most one probe of covered device entries across the requested window.
+    // Other devices can own every recent record while this device has years of older screens.
     const before = layer === cursor.tier ? cursor.position : undefined;
-    const window = dateScope + (before ? ` AND ${timeKey("r")} < (?,?)` : "");
-    const windowArgs = [...dateArgs, ...before ?? []];
-    const sample = Math.max(32, remaining);
-    const scope = source !== null ? "r.source=?" : tier(layer, "r.");
-    const scopeArgs = source === null ? [] : [source];
-    const edge = hub.db.prepare<unknown[], Pick<RecordPageKey, "t_start_ms" | "id">>(`
-      SELECT r.t_start_ms,r.id FROM records r INDEXED BY ${scopeIndex}
-      WHERE ${scope} ${window} ${ordered} LIMIT 1 OFFSET ?
-    `).get(...scopeArgs, ...windowArgs, sample - 1);
-    if (!edge) return scopeIndex;
-    const count = hub.db.prepare<unknown[], number>(`SELECT count(*) FROM (
-      SELECT 1 FROM records r INDEXED BY records_device_time WHERE r.device=?
-        AND ${timeKey("r")} >= (?,?) ${window} LIMIT ?
-    )`).pluck();
-    let needed = sample;
+    const args: unknown[] = [];
+    const sample = hub.db.prepare<unknown[], { n: number; last: number | null }>(`
+      SELECT count(*) AS n,max(t_start_ms) AS last FROM (
+        SELECT r.t_start_ms FROM records r INDEXED BY records_device_time
+        WHERE r.device=? ${timeFilter("r", args, before)} ${ordered} LIMIT ?
+      )`);
+    let needed = Math.max(orderedProbeSize, remaining) + 1;
+    let latest: number | undefined;
     for (const id of deviceIds(device)) {
-      needed -= count.get(id, ...position(edge), ...windowArgs, needed)!;
-      if (!needed) return scopeIndex;
+      const { n, last } = sample.get(id, ...args, Math.max(1, needed))!;
+      needed = Math.max(0, needed - n);
+      if (last !== null && (latest === undefined || last > latest)) latest = last;
     }
-    return "records_device_time";
+    return needed ? { index: "records_device_time" } : { index: scopeIndex, latest };
   }
 
-  function selectLayer(layer: number, scopedDevice: string | null, remaining: number, index: string) {
+  function selectLayer(layer: number, scopedDevice: string | null, remaining: number, index: string, latest?: number) {
     const scoped = [...filters];
     if (scopedDevice !== null) scoped.push((row, args) => {
       args.push(scopedDevice);
@@ -230,17 +230,17 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     const groupTable = indexes.has("records_screen_group_time")
       ? "records newer INDEXED BY records_screen_group_time" : "records newer";
     const representativeArgs: unknown[] = [];
+    const representativeTime = collapse ? timeFilter("newer", representativeArgs) : "";
     const representativeFilters = collapse ? [...scoped, ...matchPredicates]
       .map(predicate => predicate("newer", representativeArgs)) : [];
     if (collapse && match) { representativeFilters.push(ftsMatch("newer")); representativeArgs.push(match); }
     const newerScreen = `SELECT 1 FROM ${groupTable} WHERE ${screenSource("newer.")}`;
     const representative = collapse ? `(NOT (${screenSource("r.")}) OR NOT EXISTS (
       ${newerScreen} AND ${screenKey("newer.")}=${screenKey("r.")}
-      AND ${timeKey("newer")} > ${timeKey("r")} ${condition(representativeFilters)}))` : "";
+      AND ${timeKey("newer")} > ${timeKey("r")} ${representativeTime} ${condition(representativeFilters)}))` : "";
 
-    const beforeFilter = before ? `AND ${timeKey("r")} < (?,?)` : "";
-    const seek = `WHERE 1 ${condition(scope)} ${beforeFilter}`;
-    const seekArgs = [...scopeArgs, ...before ?? []];
+    const seekArgs = [...scopeArgs];
+    const seek = `WHERE 1 ${condition(scope)} ${timeFilter("r", seekArgs, before, latest)}`;
     const fromSmallPostings = (rowids: number[]) => hub.db.prepare<unknown[], RecordPageKey>(
       `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
         ${seek} ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
@@ -264,10 +264,11 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
           if (!triedHanIndex) {
             // A complete Han candidate list is shared across tiers and
             // devices. Use the date window to decide when to build it.
+            const dateArgs: unknown[] = [];
             const largeWindow = hub.db.prepare<unknown[], number>(`
               SELECT 1 FROM records r INDEXED BY records_time
-              WHERE 1 ${dateScope} ${beforeFilter} ${ordered} LIMIT 1 OFFSET ?
-            `).pluck().get(...dateArgs, ...before ?? [], hanScanLimit - 1);
+              WHERE 1 ${timeFilter("r", dateArgs, before)} ${ordered} LIMIT 1 OFFSET ?
+            `).pluck().get(...dateArgs, hanScanLimit - 1);
             if (largeWindow) {
               hanPostings = singleHanPostings(hub, han);
               triedHanIndex = true;
@@ -286,15 +287,15 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     const seen = new Set<string>();
     const priorMatch = collapse && before ? hub.db.prepare<unknown[], unknown>(
       `${newerScreen} AND ${screenKey("newer.")}=? AND ${timeKey("newer")} >= (?,?)
-        ${condition(representativeFilters)} LIMIT 1`,
+        ${representativeTime} ${condition(representativeFilters)} LIMIT 1`,
     ) : null;
     const matchedColumns = `${columns},${collapse ? `CASE WHEN ${screenSource("r.")} THEN ${screenKey("r.")} END` : "NULL"} AS screen_group`;
     let probeSize = Math.max(orderedProbeSize, remaining * 4);
     let upper = before;
 
     while (matches.length < remaining) {
-      const window = `WHERE 1 ${condition(scope)} ${upper ? `AND ${timeKey("r")} < (?,?)` : ""}`;
-      const windowArgs = [...scopeArgs, ...upper ?? []];
+      const windowArgs = [...scopeArgs];
+      const window = `WHERE 1 ${condition(scope)} ${timeFilter("r", windowArgs, upper, latest)}`;
       const boundary = hub.db.prepare<unknown[], RecordPageKey>(
         `SELECT r.t_start_ms,r.id FROM ${table} ${window} ${ordered} LIMIT 1 OFFSET ?`,
       ).get(...windowArgs, probeSize - 1);
@@ -342,17 +343,17 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   for (const layer of tiers) {
     if (layer < cursor.tier || keys.length > limit) continue;
     const remaining = limit + 1 - keys.length;
-    const index = pageIndex(layer, remaining);
+    const { index, latest } = pageIndex(layer, remaining);
     const devices = device !== null && index === "records_device_time" ? deviceIds(device) : [device];
     if (devices.length === 1) {
-      keys.push(...selectLayer(layer, devices[0]!, remaining, index));
+      keys.push(...selectLayer(layer, devices[0]!, remaining, index, latest));
       continue;
     }
     // Each ID contributes at most one page. Screen groups include device, so
     // selecting a representative within one ID has no effect on another.
     const top: RecordPageKey[] = [];
     for (const id of devices) {
-      top.push(...selectLayer(layer, id, remaining, index));
+      top.push(...selectLayer(layer, id, remaining, index, latest));
       top.sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id === b.id ? 0 : a.id > b.id ? -1 : 1));
       if (top.length > remaining) top.length = remaining;
     }
