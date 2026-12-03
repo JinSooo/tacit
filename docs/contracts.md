@@ -300,9 +300,11 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 `now.updated_at` 记录当前展示摘要的生成时间。摘要缺少可信时间时返回 `null`。空缓存读取时直接查近 24 小时内已有简略版的进行中或暂停事项。近期有非私密活动等待切片、归类或生成摘要时，显示“有新活动待整理”，`updated_at` 为 `null`。无活跃事项的提示以本轮计算时间为准。
 
-时间线按后台的本地自然日整理。`detail.summary` 是 2–4 句、合计至多 160 字的当天概述，跨天收尾时必要时用活动段标题兜底。`detail.cutoff` 对今天是已处理段的最晚段尾，对已收尾日期是全天取材截至时间。`detail.items` 包含有可读内容的段；用户都有发言的几件事同时进行时各成一段、时间可以交叠，其余按主活动互不重叠，跨天收尾后最多 30 段，按开始时间保存，Mac 列表按时间倒序。每项包含 `id`、`title`、`description`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`record_ids`、`devices`、`project_id` 和 `evidence`。`devices` 是段内 `record_ids` 对应原始记录的去重设备 ID，按字典序排列；旧投影可以没有这个字段。只有具备对应应用时 `app` 才有值；无项目时 `project_id` 为 `null`。时长取主活动实际覆盖的并集，排除空档。AI 会话按含真实用户输入的批次实际起止计在场时间，每条输入最多支持 30 分钟；批次跨度在输入数乘 30 分钟以内时保留实际区间，超限从可定位的输入时刻（无逐条时刻时用批次起点）分配上限。没有任何用户发言的后续批次是上一轮的回复，在发起段剩余的输入上限内接着计时。当前采集格式只有批次首末时间，不据此虚构逐消息时间；若有逐消息时刻，按用户输入到下一输入或该轮回复结束计，单轮同样上限 30 分钟。评测与发布检查会话按专用来源标记排除，不计时、不参与摘要，原文保留可搜索；与 Agent 指标共用默认排除工具集合。Codex `goal` / `user_goal`、Automation 调度、Claude Code 手动上下文交接和已有过滤器识别的机器续跑不算用户输入。续跑结果优先并入当天已有同会话或同事项的用户发起段；没有发起段时可保留为零时长段（`t_start=t_end`、`active_seconds=0`），时间轴不画条，不参与当天概述。屏幕/应用骨架可作为原文成员，不扩张 AI 用户在场区间。`sources`、`apps` 只表示摘要实际引用的来源，交叠的背景应用不作为文字来源展示；原文成员不受此筛选影响。`detail.omitted_record_ids` 包括超限、无文字依据或模型省略的段中未被其他可见段包含的记录。旧 `detail.timeline` 继续提供 `{ start, end, text }`，Mac 时间轴使用 `items`。
+时间线按后台自身配置或系统时区的本地自然日整理；未固定时区（未设 `TZ` 且 `hub.json` 未设 `timezone`）的 macOS 本机模式下，运行中的本机服务和整理进程跟随系统时区切换。`detail.summary` 是 2–4 句、合计至多 160 字的当天概述，跨天收尾时必要时用活动段标题兜底。`detail.cutoff` 对今天是已处理段的最晚段尾，对已收尾日期是全天取材截至时间。`detail.items` 包含有可读内容的段；用户都有发言的几件事同时进行时各成一段、时间可以交叠，其余按主活动互不重叠，跨天收尾后最多 30 段，按开始时间保存，Mac 列表按时间倒序。每项包含 `id`、`title`、`description`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`record_ids`、`devices`、`project_id` 和 `evidence`。`devices` 是段内 `record_ids` 对应原始记录的去重设备 ID，按字典序排列；旧投影可以没有这个字段。只有具备对应应用时 `app` 才有值；无项目时 `project_id` 为 `null`。时长取主活动实际覆盖的并集，排除空档。AI 会话按含真实用户输入的批次实际起止计在场时间，每条输入最多支持 30 分钟；批次跨度在输入数乘 30 分钟以内时保留实际区间，超限从可定位的输入时刻（无逐条时刻时用批次起点）分配上限。没有任何用户发言的后续批次是上一轮的回复，在发起段剩余的输入上限内接着计时。当前采集格式只有批次首末时间，不据此虚构逐消息时间；若有逐消息时刻，按用户输入到下一输入或该轮回复结束计，单轮同样上限 30 分钟。评测与发布检查会话按专用来源标记排除，不计时、不参与摘要，原文保留可搜索；与 Agent 指标共用默认排除工具集合。Codex `goal` / `user_goal`、Automation 调度、Claude Code 手动上下文交接和已有过滤器识别的机器续跑不算用户输入。续跑结果优先并入当天已有同会话或同事项的用户发起段；没有发起段时可保留为零时长段（`t_start=t_end`、`active_seconds=0`），时间轴不画条，不参与当天概述。屏幕/应用骨架可作为原文成员，不扩张 AI 用户在场区间。`sources`、`apps` 只表示摘要实际引用的来源，交叠的背景应用不作为文字来源展示；原文成员不受此筛选影响。`detail.omitted_record_ids` 包括超限、无文字依据或模型省略的段中未被其他可见段包含的记录。旧 `detail.timeline` 继续提供 `{ start, end, text }`，Mac 时间轴使用 `items`。
 
-本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
+本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, day_start?, day_end?, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
+
+`GET /v1/days/:date` 可在顶层附带 `day_start` 与 `day_end` 两个带时区的 RFC 3339 时刻，表示该中枢自然日对应的半开区间 `[day_start, day_end)`；缺少可靠边界信息的旧历史数据可缺省，Agent 视图省略。新客户端按正在查看设备的本地自然日，用段的绝对开始时刻并结合必要的邻日投影组合展示活动与草稿，保留原时刻、时长以及段修正、段删除等写入操作对应的中枢 `date` 与段 `id`；跨时区当天概述复用该本地自然日内已整理的可见活动段，草稿不写进概述、不额外调用模型，确认中枢已生成的概述覆盖同一完整本地日区间且内容归属一致时可直接复用。
 
 草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`devices`、`project_id`，有明确事项时附 `thread_id`。`devices` 与整理段相同，按草稿成员原始记录的设备去重并排序。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。历史日期和 Agent 视图省略 `drafts`。
 
@@ -765,7 +767,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 | 实体 `kind` | 标识 `id` | 下推字段 | 用途 |
 |---|---|---|---|
-| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`、`needs_regen`、`failed`、`updated_at`；`items` 和当天 `drafts` 的每项带可选 `devices`；仅中枢本地今天另带 `drafts` | 时间线简约档、当天概述、桌面小组件 |
+| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、可选 `day_start` / `day_end`（带时区的 RFC 3339 半开区间 `[day_start, day_end)`，无可靠边界信息的旧历史数据可缺省）、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`、`needs_regen`、`failed`、`updated_at`；`items` 和当天 `drafts` 的每项带可选 `devices`；仅中枢本地今天另带 `drafts` | 时间线简约档、当天概述、桌面小组件 |
 | `project` | 项目 ID | `id`、`name`、`confirmed`、`keys: { repos, hosts, chats, remotes? }`、`brief`、`detail`、`salience`、`last_ms`、`thread_count`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 侧栏项目列表、项目页一句话概况 |
 | `thread` | 事项 ID | `id`、`project_id`、`status`、`domain`、`title`、`brief`、`detail`、`first_ms`、`last_ms`、`active_minutes`、`sessions`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 项目页与“这件事的经过”、事实纠错入口 |
 | `project_context` | 项目 ID | `project_id`、`name`、`keys`、`ignored_repos`、`text`、`tokens_est`、`thread_ids`、`threads`（含最新 2 条有效未决，同 4.5 `GET /v1/projects/:id/context`）、`computed_at`、`needs_regen` | 项目页“正在推进的事” |
@@ -780,6 +782,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 桌面项目页的“有更新的原话”使用实时 `project.evidence`，列表与按需原文都不进离线投影和原文 LRU。中枢无法确认时收起入口，已同步的项目与事项摘要照常可读。实时读取不调用模型，也不使用或改变 Agent 的预算。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
 - `day.drafts`：仅对中枢本地今天生成；为避免采集高频入库触发刷屏，入库引发的草稿下推合并节流（默认每 30 秒最多发出一次），润色完成、删除和修正立即发出。
+- `day` 跨时区展示：下推实体仍以中枢自然日 `YYYY-MM-DD` 为键，可附 `day_start` / `day_end`；新客户端结合绝对时刻与必要的邻日 `day` 投影按查看设备本地自然日归日并保留中枢 `date` 与段 `id` 用于写入操作，当天概述与 4.5 规则一致。
 
 #### 6.9.2 增量游标与存储结构
 
