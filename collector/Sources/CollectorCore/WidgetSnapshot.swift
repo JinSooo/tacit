@@ -2,14 +2,21 @@ import Foundation
 
 public enum TimelineDay {
   public static func key(_ day: Date, calendar: Calendar = .current) -> String {
-    let c = calendar.dateComponents([.year, .month, .day], from: day)
+    let c = gregorian(calendar).dateComponents([.year, .month, .day], from: day)
     return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
   }
 
   public static func date(_ key: String, calendar: Calendar = .current) -> Date? {
     let values = key.split(separator: "-").compactMap { Int($0) }
     guard values.count == 3 else { return nil }
-    return calendar.date(from: DateComponents(year: values[0], month: values[1], day: values[2]))
+    return gregorian(calendar).date(from: DateComponents(year: values[0], month: values[1], day: values[2]))
+  }
+
+  private static func gregorian(_ calendar: Calendar) -> Calendar {
+    guard calendar.identifier != .gregorian else { return calendar }
+    var value = Calendar(identifier: .gregorian)
+    value.timeZone = calendar.timeZone
+    return value
   }
 }
 
@@ -22,14 +29,17 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public let description: String
     public let source: String?
     public let icon: String?
+    public let expiresAt: Date?
 
-    public init(start: Date, end: Date, title: String, description: String, source: String? = nil, icon: String? = nil) {
+    public init(start: Date, end: Date, title: String, description: String, source: String? = nil, icon: String? = nil,
+                expiresAt: Date? = nil) {
       self.start = start
       self.end = end
       self.title = title
       self.description = description
       self.source = source
       self.icon = icon
+      self.expiresAt = expiresAt
     }
   }
 
@@ -83,7 +93,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     guard let data = try? Data(contentsOf: file),
           let snapshot = try? JSONDecoder().decode(Self.self, from: data),
           snapshot.day == TimelineDay.key(now, calendar: calendar) else { return nil }
-    return snapshot
+    return snapshot.removingExpiredDrafts(at: now)
+  }
+
+  public func removingExpiredDrafts(at now: Date) -> Self {
+    let visible = segments.filter { $0.expiresAt.map { now < $0 } ?? true }
+    return Self(day: day, summary: summary, segments: visible, language: language)
   }
 
   public var timelineURL: URL? { URL(string: "tacit://timeline?date=\(day)") }

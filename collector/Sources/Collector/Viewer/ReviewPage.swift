@@ -82,15 +82,18 @@ private struct ReviewDayContent: View {
   private var review: DayDiary? { diary.value ?? nil }
   private var failed: Bool { review?.failed?.value == true }
   private var isToday: Bool { day == today }
-  private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday) }
+  private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday, now: now) }
   private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
   private var compactDevice: String? { timelineDevice.flatMap { compactDevices.contains($0) ? $0 : nil } }
-  private var compactRows: [(item: DayDiary.Item, isDraft: Bool)] {
-    (selection.drafts.map { (item: $0, isDraft: true) } + compactItems.map { (item: $0, isDraft: false) })
+  private var compactRows: [(key: String, item: DayDiary.Item, isDraft: Bool)] {
+    let drafts = selection.drafts.map { (key: segmentKey($0), item: $0, isDraft: true) }
+    let polished = compactItems.map { (key: segmentKey($0), item: $0, isDraft: false) }
+    return (drafts + polished)
       .filter { TimelineDeviceFilter.matches($0.item, selection: compactDevice) }
-      .sorted { ($0.item.tStart, $0.item.id) > ($1.item.tStart, $1.item.id) }
+      .sorted { ($0.item.start ?? day, $0.key) > ($1.item.start ?? day, $1.key) }
   }
   private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
+  private func segmentKey(_ item: DayDiary.Item) -> String { item.key(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
 
@@ -118,7 +121,7 @@ private struct ReviewDayContent: View {
         await load()
         if selectedDay != today || day != today {
           // 往日也会被补整理或每小时整理改写；没有刷新按钮，隔几分钟自己重读。
-          await WindowVisibility.pause(.seconds(180)); continue
+          await WindowVisibility.pause(.seconds(selection.drafts.isEmpty ? 180 : 30)); continue
         }
         if await catchUp() { continue }
         await WindowVisibility.pause(.seconds(TimelineCatchUp.isRunning(store.catchUpRequest) ? 10 : 30))
@@ -152,14 +155,14 @@ private struct ReviewDayContent: View {
           let rows = compactRows
           let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
           // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-          ForEach(rows, id: \.item.id) { row in
+          ForEach(rows, id: \.key) { row in
             let item = row.item
             TimelineSegmentRow(day: day, item: item, records: records.value,
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: row.isDraft && item.id == self.selection.drafts.last?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
-                               expanded: reading.expanded == item.id) {
-              reading.expanded = reading.expanded == item.id ? nil : item.id
+                               isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && TimelineCatchUp.isRunning(store.catchUpRequest),
+                               expanded: reading.expanded == row.key) {
+              reading.expanded = reading.expanded == row.key ? nil : row.key
             }
             .transition(.opacity)
           }
@@ -361,7 +364,7 @@ private struct ReviewDayContent: View {
   }
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
-    if filteredDevice == nil, hasSegments, let summary = review?.summary {
+    if filteredDevice == nil, let summary = review?.summary {
       ReviewHeadline(text: summary, size: TextSize.title)
         .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
@@ -447,10 +450,10 @@ private struct ReviewDayContent: View {
       return true
     }
     let now = Date()
-    guard TimelineCatchUp.shouldRequest(selection: selection, cutoff: cutoff,
+    guard let date = review?.catchUpDate,
+          TimelineCatchUp.shouldRequest(selection: selection, cutoff: review?.catchUpCutoff.flatMap(ViewerTime.parse),
                                         lastRequest: store.catchUpRequestedAt, now: now) else { return false }
     store.catchUpRequestedAt = now
-    let date = TimelineDay.key(day)
     if let info = try? await store.api.requestDistill(kind: "regen_days", range: DistillDateRange(from: date, to: date)),
        TimelineCatchUp.isRunning(info) {
       store.catchUpRequest = info
@@ -478,7 +481,7 @@ private struct ReviewDayContent: View {
     } catch {
       diaryError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
-    let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today)
+    let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today, now: now)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
     let needsRecords = density == .detailed || !selection.hasContent
     var nextRecords: [HistoryRecord]?
@@ -630,7 +633,16 @@ struct ReviewItemPage: View {
   let store: ViewerStore
   let day: Date
   let id: String
+  let canonicalDate: String?
   let location: ReadingSession.Location
+
+  init(store: ViewerStore, day: Date, id: String, canonicalDate: String? = nil, location: ReadingSession.Location) {
+    self.store = store
+    self.day = day
+    self.id = id
+    self.canonicalDate = canonicalDate
+    self.location = location
+  }
 
   private var reading: ReviewItemReading { store.session(in: location.stack).state(location) { ReviewItemReading() } }
   private var item: Loader<DayDiary.Item?> { reading.item }
@@ -691,7 +703,10 @@ struct ReviewItemPage: View {
     let revision = store.revision
     let reading = self.reading
     await reading.item.run {
-      let value = try await store.dataSource.diary(day)?.detail?.items?.first { $0.id == id }
+      let matches = try await store.dataSource.diary(day)?.detail?.items?.filter {
+        $0.id == id && (canonicalDate == nil || canonicalDate == $0.canonicalDate)
+      } ?? []
+      let value = matches.count == 1 ? matches.first : nil
       try Task.checkCancellation()
       guard revision == store.revision else { throw CancellationError() }
       reading.loadedRevision = revision

@@ -23,7 +23,7 @@ import CollectorCore
     dataSource: any ViewerDataSource,
     file: URL,
     clock: @escaping @Sendable () -> Date = { Date() },
-    calendar: Calendar = .current,
+    calendar: Calendar = .autoupdatingCurrent,
     reloadTimelines: @escaping @Sendable () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
     stopStaleExtension: Bool = true,
     hubRoute: @escaping @Sendable () throws -> HubBinding.Route = { .local }

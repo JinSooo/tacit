@@ -1321,3 +1321,119 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
     #expect(manualRetryStarted)
   }
 }
+
+@Test func pairedViewerUsesLocalDatesFromOfflineCanonicalProjection() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let remote = try identity(hub)
+  _ = try writeRemote(dir, remote)
+  _ = try commit(dir, remote)
+  let state = TestState()
+  try state.keys.create(RemoteDeviceLink.Keys.account(.mac, hubID: remote.hub_id), mac.rawRepresentation)
+  let access = RemoteDeviceAccess(dataDirectory: dir, keys: state.keys)
+  let now = try #require(ViewerTime.parse("2026-12-01T00:30:00+14:00"))
+  var east = Calendar(identifier: .gregorian)
+  east.timeZone = try #require(TimeZone(secondsFromGMT: 14 * 3600))
+  let calendar = east
+  let transport = FakeTransport { sealed in
+    let payload = try request(sealed, hub: hub, client: mac.publicKey)
+    let op = try #require(payload["op"]?.stringValue)
+    let body = payload["body"]?.objectValue
+    state.note(op)
+    if op == "timeline.locate" {
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: ["date": .string("2026-11-29"), "segment_id": .string("repeat")])
+    }
+    if op == "segment.correct" {
+      #expect(body?["date"] == .string("2026-11-29"))
+      #expect(body?["id"] == .string("repeat"))
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: [:])
+    }
+    throw DeviceClientError.transportError("Synthetic offline projection.", code: .notConnectedToInternet)
+  }
+  let widgetFile = dir.appendingPathComponent("today.json")
+  let http = HubAPI(base: { localAddress }, token: { state.note("unexpected HTTP"); return "fixture" })
+  let source = AdaptiveViewerDataSource(
+    http: HTTPViewerDataSource(api: http), dataDir: dir, originProvider: { localAddress },
+    widgetSnapshotURL: widgetFile, cacheKeyProvider: InMemoryProjectionCacheKeyProvider(),
+    calendar: calendar, clock: { now },
+    remoteAccess: access, remoteTransport: { _ in transport }
+  )
+  defer { source.stop() }
+  #expect(await source.activateIfLinked())
+  let sync = try #require(source.activeSync)
+  let decoder = JSONDecoder()
+  func change(_ seq: Int64, key: String, data: String) throws -> ProjectionChange {
+    .init(seq: seq, op: .upsert, kind: .day, id: key, rev: 1, data: try decoder.decode(DeviceJSON.self, from: Data(data.utf8)))
+  }
+  let stale = try change(1, key: "2026-11-28", data: """
+    {"date":"2026-11-28","day_start":"2026-11-28T00:00:00-12:00","day_end":"2026-11-29T00:00:00-12:00",
+     "drafts":[{"id":"expired","title":"Old note","excerpt":"Cached but expired.",
+      "t_start":"2026-11-28T23:30:00-12:00","t_end":"2026-11-28T23:35:00-12:00","active_seconds":300,
+      "sources":["manual.note"],"apps":[],"record_ids":["expired-original"]}]}
+    """)
+  let sourceDay = try change(2, key: "2026-11-29", data: """
+    {"date":"2026-11-29","day_start":"2026-11-29T00:00:00-12:00","day_end":"2026-11-30T00:00:00-12:00",
+     "detail":{"summary":"Hub overview November 29","items":[{"id":"repeat","title":"Harbor report","description":"Sent the harbor report.",
+      "t_start":"2026-11-29T22:05:00-12:00","t_end":"2026-11-30T03:00:00-12:00","active_seconds":900,
+      "sources":["manual.note"],"record_ids":["harbor-report"],"evidence":[]}]},
+     "drafts":[{"id":"same-day-draft","title":"Harbor log","excerpt":"Draft never becomes the overview.",
+      "t_start":"2026-11-29T22:20:00-12:00","t_end":"2026-11-29T22:25:00-12:00","active_seconds":300,
+      "sources":["manual.note"],"apps":[],"record_ids":["draft-original"]},
+      {"id":"previous-local-day","title":"Harbor log","excerpt":"An earlier draft still valid on the Hub.",
+       "t_start":"2026-11-29T21:20:00-12:00","t_end":"2026-11-29T21:25:00-12:00","active_seconds":300,
+       "sources":["manual.note"],"apps":[],"record_ids":["prior-original"]}]}
+    """)
+  let nextSourceDay = try change(3, key: "2026-11-30", data: """
+    {"date":"2026-11-30","day_start":"2026-11-30T00:00:00-12:00","day_end":"2026-12-01T00:00:00-12:00",
+     "detail":{"summary":"Hub overview November 30","items":[{"id":"repeat","title":"Harbor meeting","description":"",
+      "t_start":"2026-11-30T00:20:00-12:00","t_end":"2026-11-30T00:40:00-12:00","active_seconds":900,
+      "sources":["manual.note"],"record_ids":["harbor-meeting"],"evidence":[]}]}}
+    """)
+  let retained = try change(4, key: "2026-09-01", data: """
+    {"date":"2026-09-01","detail":{"summary":"Summary at the canonical 90-day boundary."}}
+    """)
+  _ = try sync.cache.applyPage(.init(epoch: 1, reset: false, changes: [stale, sourceDay, nextSourceDay, retained],
+                                    cursor: 4, more: false, serverTime: "2026-11-30T10:30:00Z"), hubID: remote.hub_id)
+  #expect(try sync.cache.canonicalToday(at: now) == "2026-11-29")
+  _ = try sync.cache.prune(now: now)
+  #expect(try sync.cache.get(kind: .day, id: "2026-09-01") != nil)
+  let today = try #require(try await source.diary(now))
+  let todayItems = try #require(today.detail?.items)
+  #expect(today.date == "2026-12-01")
+  #expect(todayItems.map(\.canonicalDate) == ["2026-11-29", "2026-11-30"])
+  #expect(today.summary == "Sent the harbor report. Harbor meeting")
+  #expect(today.catchUpDate == "2026-11-29")
+  #expect(today.drafts?.map(\.id) == ["same-day-draft"])
+  let previousDay = try #require(calendar.date(byAdding: .day, value: -1, to: now))
+  let yesterday = try #require(try await source.diary(previousDay))
+  let prior = TimelineDaySelection(diary: yesterday, isToday: false, now: now)
+  #expect(prior.drafts.map(\.id) == ["previous-local-day"])
+  #expect(yesterday.summary == nil)
+  let expired = try #require(ViewerTime.parse("2026-12-01T02:00:00+14:00"))
+  #expect(TimelineDaySelection(diary: yesterday, isToday: false, now: expired).drafts.isEmpty)
+  let widget = WidgetSnapshot(diary: today, now: now, calendar: calendar)
+  #expect(widget.segments.count == 3)
+  try PrivateFile.write(JSONEncoder().encode(widget), to: widgetFile)
+  #expect(WidgetSnapshot.readToday(from: widgetFile, now: expired, calendar: calendar)?.segments.map(\.title) ==
+          ["Harbor meeting", "Harbor report"])
+  #expect(try await source.activeDays(inMonth: "2026-11") == ActiveDaysResult(dates: ["2026-11-30"], authoritative: false))
+  #expect(try await source.activeDays(inMonth: "2026-12") == ActiveDaysResult(dates: ["2026-12-01"], authoritative: false))
+
+  let original = try HubJSON.decoder().decode(HistoryRecord.self, from: Data("""
+    {"id":"harbor-report","source":"manual.note","t_start":"2026-11-29T21:00:00-12:00"}
+    """.utf8))
+  #expect(try await source.timelineDay(for: original) == calendar.startOfDay(for: now))
+  let actions = HubAPI(base: { localAddress }, token: { state.note("unexpected HTTP"); return "fixture" },
+                       deviceAction: { op, params, timeout, route in
+                         try await source.sendAction(op: op, body: params, timeout: timeout, on: route)
+                       }, hubRoute: { try access.route() })
+  try await actions.correctSegment(todayItems[0], on: now, description: "Updated harbor report.")
+  #expect(!state.trace.contains("unexpected HTTP"))
+
+  let withdrawn = try sync.cache.applyInvalidate(epoch: 1, items: [.init(kind: .day, id: "2026-11-29")], now: now)
+  #expect(withdrawn.invalidatedWidget)
+  #expect(!FileManager.default.fileExists(atPath: widgetFile.path))
+  #expect(try sync.cache.get(kind: .day, id: "2026-11-29") == nil)
+  #expect(try await source.diary(now)?.detail?.items?.map(\.canonicalDate) == ["2026-11-30"])
+}
