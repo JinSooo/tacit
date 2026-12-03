@@ -44,6 +44,7 @@ export interface GeneralSettings extends TimelineSettings {
   ranges: { daily_token_limit: [number, number] };
 }
 export interface ServiceStatus extends BackendStatus {
+  timezone?: { current: string };
   listen?: { host: string; port: number | null };
   records?: { total: number; by_source?: { source: string; count: number; last_received: string | null }[] };
   database?: { bytes: number | null };

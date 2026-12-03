@@ -3,16 +3,17 @@ import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/re
 import { api } from "./api";
 import { formatReadingDate, localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
 import type { Lang } from "./i18n";
+import { readLocalActiveDays } from "./localTimeline";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
 interface Props {
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
-  lang: Lang; ready: boolean;
+  lang: Lang; ready: boolean; offline?: boolean; aligned?: boolean;
 }
 
-export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready }: Props) {
+export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready, offline, aligned }: Props) {
   const t = words(lang);
   const [dateDirection, setDateDirection] = useState(1);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -69,7 +70,7 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
           <CaretDownIcon size={12} className="date-caret" aria-hidden />
         </button>
       </h1>
-      {calendarOpen && <Calendar day={day} today={today} lang={lang} ready={ready} pick={key => {
+      {calendarOpen && <Calendar day={day} today={today} lang={lang} ready={ready} offline={offline} aligned={aligned} pick={key => {
         selectDay(key);
         setCalendarOpen(false);
         trigger.current?.focus();
@@ -90,8 +91,8 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
   </div>;
 }
 
-function Calendar({ day, today, lang, ready, pick }: {
-  day: string; today: string; lang: Lang; ready: boolean; pick: (day: string) => void;
+function Calendar({ day, today, lang, ready, offline, aligned, pick }: {
+  day: string; today: string; lang: Lang; ready: boolean; offline?: boolean; aligned?: boolean; pick: (day: string) => void;
 }) {
   const [month, setMonth] = useState(day.slice(0, 7));
   const selected = useRef<HTMLButtonElement>(null);
@@ -101,7 +102,10 @@ function Calendar({ day, today, lang, ready, pick }: {
   const monthText = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(first);
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "short" });
   const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
-  const load = useCallback(() => api.activeDays(month), [month]);
+  const load = useCallback((signal: AbortSignal) => readLocalActiveDays(month, {
+    readDay: api.day, readTimeZone: api.hubTimeZone, activeDays: api.activeDays, latestRecordDay: api.latestRecordDay,
+    signal, aligned, offline,
+  }), [month, aligned, offline]);
   const activity = new Set(useResource(month, load, 20_000, ready).data ?? []);
   const firstWeekDay = first.getDay();
   const lastDay = Number(shiftDay(shiftMonth(month, 1) + "-01", -1).slice(-2));

@@ -116,14 +116,14 @@ export interface TimelineItem {
   thread_id?: string | null;
 }
 
-export interface DayChapter {
-  start: string;
-  end: string;
-  text: string;
-}
+export type DayChapter = { text: string } & (
+  { start: string; end: string } | { t_start: string; t_end: string }
+);
 
 export interface DayView {
   date: string;
+  day_start?: string;
+  day_end?: string;
   detail: {
     summary?: string | null;
     cutoff?: string | null;
@@ -208,6 +208,7 @@ export interface RecordSearchFocus {
 
 export interface TimelineFocus {
   day: string;
+  canonicalDay?: string;
   record?: string;
   segment?: string;
   search?: RecordSearchFocus;

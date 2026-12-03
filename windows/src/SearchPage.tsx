@@ -4,9 +4,10 @@ import { ActivityRow, DayHeading } from "./ActivityList";
 import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
 import { api } from "./api";
 import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backendTypes";
-import { localDay, shiftDay, toDayKey } from "./dates";
+import { localDayBounds, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
+import { groupTimelineDays, readLocalTimeline, recordTimelineFocus, segmentKey, type LocatedItem } from "./localTimeline";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
 import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
@@ -16,8 +17,9 @@ import { words } from "./words";
 type SearchFilter = { firstDay: string; lastDay: string; source: string };
 
 function dayBounds(firstDay: string, lastDay: string) {
-  const nextDay = localDay(shiftDay(lastDay, 1));
-  return { from: localDay(firstDay).toISOString(), to: new Date(nextDay.getTime() - 1).toISOString() };
+  const [start] = localDayBounds(firstDay);
+  const [, end] = localDayBounds(lastDay);
+  return { from: new Date(start).toISOString(), to: new Date(end - 1).toISOString() };
 }
 
 async function search(q: string, filter: SearchFilter | undefined, signal: AbortSignal, previous?: SearchResults) {
@@ -29,10 +31,10 @@ async function search(q: string, filter: SearchFilter | undefined, signal: Abort
   signal.throwIfAborted();
   const projectsByDay = { ...previous?.projectsByDay };
   // 项目名根据当天全部活动决定，包含这次搜索没命中的活动。
-  await Promise.all((activity?.days ?? []).map(async ({ date }) => {
+  await Promise.all(groupTimelineDays(activity?.days ?? []).map(async ({ date }) => {
     try {
-      const day = await api.day(date);
-      const ids = new Set([...(day?.detail?.items ?? []), ...(day?.drafts ?? [])].flatMap(item => item.project_id ? [item.project_id] : []));
+      const day = await readLocalTimeline(date, { readDay: api.day, readTimeZone: api.hubTimeZone, signal });
+      const ids = new Set(day?.rows.flatMap(({ item }) => item.project_id ? [item.project_id] : []));
       projectsByDay[date] = ids.size > 1;
     } catch {
       projectsByDay[date] = false;
@@ -142,7 +144,7 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
   const activeReads = useRef<AbortController>(undefined);
   const morePages = useRef(0);
   const [additional, setAdditional] = useState<{ visit: string; result: SearchResults }>();
-  const [expanded, setExpanded] = useState<{ day: string; id: string }>();
+  const [expanded, setExpanded] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -188,9 +190,9 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
     setOpening(record.id);
     setFailed(false);
     try {
-      const location = await api.timelineLocation(record.id);
+      const location = await recordTimelineFocus(record.id, api, record);
       if (!signal.aborted && results.current && !results.current.closest("[inert]")) {
-        open({ day: location.date, record: record.corrects || record.id, search: query ? { version: record.id, query } : undefined });
+        open({ ...location, search: query ? { version: record.id, query } : undefined });
       }
     } catch {
       if (!signal.aborted) setFailed(true);
@@ -199,9 +201,9 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
     }
   }
 
-  const byDay = new Map<string, { items: TimelineDay["items"]; records: SearchRecord[] }>();
-  for (const { date, items } of result?.days ?? []) {
-    if (!byDay.has(date) && items.length) byDay.set(date, { items, records: [] });
+  const byDay = new Map<string, { items: LocatedItem[]; records: SearchRecord[] }>();
+  for (const { date, items } of groupTimelineDays(result?.days ?? [])) {
+    byDay.set(date, { items, records: [] });
   }
   for (const record of result?.records ?? []) {
     const date = toDayKey(new Date(record.t_start));
@@ -219,15 +221,16 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
         <div className="search-day-results">
           {items.length > 0 && <ol className="activities">
             {items.map(item => {
-              const selected = expanded?.day === date && expanded.id === item.id;
+              const key = segmentKey(item.canonicalDate, item.id);
+              const selected = expanded === key;
               const project = result?.projectsByDay[date] ? projects.find(project => project.id === item.project_id)?.name : undefined;
-              return <ActivityRow key={item.id} item={item} lang={lang} project={project} open={selected}
-                toggle={() => setExpanded(selected ? undefined : { day: date, id: item.id })}>
+              return <ActivityRow key={key} item={item} lang={lang} project={project} open={selected}
+                toggle={() => setExpanded(selected ? undefined : key)}>
                 {selected && <>
-                  <ActivityRecords day={date} item={item} draft={false} lang={lang} changed={refresh} openRecord={openRecord}
+                  <ActivityRecords day={item.canonicalDate} item={item} draft={false} lang={lang} changed={refresh} openRecord={openRecord}
                     taskHistory={item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined} />
                   <div className="activity-jump">
-                    <button className="text-button" onClick={() => open({ day: date, segment: item.id })}>{t.openTimeline}</button>
+                    <button className="text-button" onClick={() => open({ day: date, canonicalDay: item.canonicalDate, segment: item.id })}>{t.openTimeline}</button>
                   </div>
                 </>}
               </ActivityRow>;
