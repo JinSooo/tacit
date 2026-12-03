@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, constants, copyFileSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  closeSync, constants, copyFileSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, readSync, realpathSync, writeFileSync, writeSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -10,7 +10,7 @@ import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile
 import { loadConfig } from "./config.ts";
 import { HubDB, openExistingHistory, openHistoryReadOnly, rekeyHistory } from "./db.ts";
 import { removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
-import { acquireHistoryAccess, finishHistoryRestore, restoreDirectory } from "./history-access.ts";
+import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBackupWork, reapBackupWork, restoreDirectory } from "./history-access.ts";
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
 import { parseHistoryBackupKey, sealHistoryBackupDbKey } from "./keys.ts";
@@ -18,6 +18,7 @@ import { SECRETS_FILE } from "./secrets/index.ts";
 
 const format = "tacit-incremental";
 const blockSize = 256 * 1024;
+const sqliteLockStart = 1024 ** 3;
 const storeName = "Tacit Backups";
 const day = 86_400_000;
 const hashPattern = /^[a-f0-9]{64}$/;
@@ -200,6 +201,37 @@ function readMetadata(point: StoredPoint, key: string): Metadata {
   } catch (error) { throw backupError("backup_file_changed", error); }
 }
 
+function writeAll(fd: number, bytes: Buffer, position?: number): void {
+  for (let offset = 0; offset < bytes.length;) {
+    const written = writeSync(fd, bytes, offset, bytes.length - offset, position === undefined ? null : position + offset);
+    if (!written) throw backupError("backup_file_changed");
+    offset += written;
+  }
+}
+
+// Windows enforces SQLite's byte-range locks even on raw reads. SQLite reserves
+// the 512 lock bytes at 1 GiB outside its usable pages, so leave those bytes zero.
+function copyWindowsSnapshot(source: string, target: string, size: number): void {
+  const lockEnd = sqliteLockStart + 512;
+  const input = openSync(source, "r");
+  try {
+    const output = openSync(target, "wx", 0o600);
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      for (let offset = 0; offset < size;) {
+        if (offset === sqliteLockStart) offset = lockEnd;
+        if (offset >= size) break;
+        const end = offset < sqliteLockStart ? sqliteLockStart : size;
+        const count = readSync(input, buffer, 0, Math.min(buffer.length, end - offset), offset);
+        if (!count) throw backupError("backup_file_changed");
+        writeAll(output, buffer.subarray(0, count), offset);
+        offset += count;
+      }
+      ftruncateSync(output, size);
+    } finally { closeSync(output); }
+  } finally { closeSync(input); }
+}
+
 function stableSnapshot(dataDir: string, target: string, key: string): void {
   const release = acquireHistoryAccess(dataDir);
   try {
@@ -214,7 +246,9 @@ function stableSnapshot(dataDir: string, target: string, key: string): void {
       db.transaction(() => {
         db.pragma("user_version");
         if (sidecars(path)) throw backupError("backup_source_sidecar");
-        copyFileSync(path, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        const size = process.platform === "win32" ? lstatSync(path).size : 0;
+        if (size > sqliteLockStart) copyWindowsSnapshot(path, target, size);
+        else copyFileSync(path, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       }).immediate();
     } finally { db.close(); }
   } finally { release(); }
@@ -232,7 +266,7 @@ function removeVoiceClips(file: string, key: string) {
 }
 
 function publishPoint(dataDir: string, path: string, store: Store, key: string, now: Date): SavedPoint {
-  const scratch = mkdtempSync(join(dataDir, ".incremental-backup-"));
+  const { path: scratch, close } = makeBackupWork(dataDir, "backup");
   try {
     const file = join(scratch, "history.db");
     stableSnapshot(dataDir, file, key);
@@ -281,14 +315,15 @@ function publishPoint(dataDir: string, path: string, store: Store, key: string, 
     atomicWrite(join(path, "points", id + ".json"), asJson(committed));
     syncDirectory(join(path, "points"));
     return { path, created_at, records: database.records, written_bytes };
-  } finally { removeFile(scratch, { recursive: true, force: true }); }
+  } finally { close(); }
 }
 
 export function saveIncrementalBackup(dataDir: string, parent?: string, scheduled = false, now = new Date()): BackupState | null {
   requireLocal(dataDir);
-  // An idle scheduler should avoid touching the key store and lock file.
+  reapBackupWork(dataDir);
+  // An unconfigured scheduler only needs to reclaim interrupted copies.
   if (scheduled && !exists(join(dataDir, stateFile))) return null;
-  const release = acquireHistoryAccess(dataDir, true, ".incremental-backup-access");
+  const release = acquireBackupWork(dataDir, "backup");
   try {
     const key = parent === undefined ? undefined : readSecretFile(dataDir);
     const state = parent === undefined ? readState(dataDir) : configureBackup(dataDir, parent, key!);
@@ -359,11 +394,7 @@ function reconstruct(path: string, point: StoredPoint, file: string): void {
       if (!directory(parent)) throw backupError("backup_file_missing");
       const bytes = readRegular(join(parent, hash), blockSize);
       if (bytes.length !== Math.min(remaining, blockSize) || digest(bytes) !== hash) throw backupError("backup_file_changed");
-      for (let offset = 0; offset < bytes.length;) {
-        const written = writeSync(fd, bytes, offset, bytes.length - offset);
-        if (!written) throw backupError("backup_file_changed");
-        offset += written;
-      }
+      writeAll(fd, bytes);
       remaining -= bytes.length;
     }
     fsyncSync(fd);
@@ -442,9 +473,16 @@ function prepareDesktopHistory(file: string, key: string, destination: string, d
 
 export function restoreDesktopBackup(selection: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat): DatabaseSummary {
   requireLocal(dataDir);
+  reapBackupWork(dataDir);
   const path = backupSource(selection);
   detached(realpathSync(path), realpathSync(dataDir));
-  const scratch = mkdtempSync(join(dataDir, ".restore-work-"));
+  const releaseWork = acquireBackupWork(dataDir, "restore");
+  try { return installDesktopBackup(path, dataDir, id, secret, keyFormat); }
+  finally { releaseWork(); }
+}
+
+function installDesktopBackup(path: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat): DatabaseSummary {
+  const { path: scratch, close } = makeBackupWork(dataDir, "restore");
   try {
     const { key, metadata } = materializePoint(path, id, scratch, secret, keyFormat);
     const release = acquireHistoryAccess(dataDir, true);
@@ -489,7 +527,7 @@ export function restoreDesktopBackup(selection: string, dataDir: string, id: str
       }
       return metadata.database;
     } finally { release(); }
-  } finally { removeFile(scratch, { recursive: true, force: true }); }
+  } finally { close(); }
 }
 
 export async function runIncrementalBackupCLI(args: string[]): Promise<void> {
