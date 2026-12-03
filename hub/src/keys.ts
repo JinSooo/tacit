@@ -39,6 +39,21 @@ export function readHistoryBackupDbKey(directory: string, key: string): string |
   } finally { root.fill(0); }
 }
 
+/** Wrap just the database key for portable backups made by a root-key backend. */
+export function sealHistoryBackupDbKey(dataDir: string, staging: string, key: string): boolean {
+  const backend = secretBackendOf();
+  if (backend === "keychain") return false;
+  if (backend === "sealed-file") {
+    openSecretStore({ dataDir: staging }).write("db-key", key);
+    return true;
+  }
+  const root = readDpapiRoot(dataDir);
+  if (!root) throw new SecretError("dpapi_backup_required");
+  try { sealedFileStore({ dataDir: staging }, root).write("db-key", key); }
+  finally { root.fill(0); }
+  return true;
+}
+
 export type ReadKey = (account: string) => { status: number | null; value: string };
 
 export const readKeychain: ReadKey = account => {

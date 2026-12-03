@@ -64,6 +64,7 @@ pub struct StatusSnapshot {
     pub lang: String,
     pub paused: bool,
     pub paused_until: Option<DateTime<Utc>>,
+    pub initial_history_choice: bool,
     pub hub: HubState,
     pub remote: RemoteBackendSnapshot,
     pub settings: SourceSettings,
@@ -79,6 +80,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub lang: Lang,
     pub paused: Arc<AtomicBool>,
+    initial_history_choice: AtomicBool,
     recording_pause: RecordingPause,
     pub settings: Arc<RwLock<CollectorSettings>>,
     pub settings_write_lock: Arc<AsyncMutex<()>>,
@@ -152,8 +154,9 @@ impl AppState {
         let paused_until = self.recording_pause.deadline();
         StatusSnapshot {
             lang: lang.code().to_string(),
-            paused: paused_until.is_some(),
+            paused: self.paused.load(Ordering::SeqCst),
             paused_until,
+            initial_history_choice: self.initial_history_choice.load(Ordering::SeqCst),
             hub,
             remote,
             settings,
@@ -211,18 +214,23 @@ fn update_tray_appearance(state: &AppState, snap: &StatusSnapshot) {
     }
 }
 
+fn set_capture_paused(state: &AppState, paused: bool) {
+    state.paused.store(paused, Ordering::SeqCst);
+    if paused {
+        state.plugins.cancel_all();
+    }
+    state.audio.wake();
+    #[cfg(windows)]
+    if let Some(thread) = state.capture_shared.wechat_thread.get() {
+        thread.unpark();
+    }
+}
+
 fn apply_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction) {
-    let changed = state.recording_pause.apply(action, Utc::now(), |paused| {
-        state.paused.store(paused, Ordering::SeqCst);
-        if paused {
-            state.plugins.cancel_all();
-        }
-        state.audio.wake();
-        #[cfg(windows)]
-        if let Some(thread) = state.capture_shared.wechat_thread.get() {
-            thread.unpark();
-        }
-    });
+    if state.initial_history_choice.load(Ordering::SeqCst) {
+        return;
+    }
+    let changed = state.recording_pause.apply(action, Utc::now(), |paused| set_capture_paused(state, paused));
     if changed {
         emit_status_changed(app);
     }
@@ -496,6 +504,11 @@ pub fn run() {
             history_verification::settings_pick_history_backup,
             history_verification::settings_pick_backup_destination,
             history_verification::settings_create_backup,
+            history_verification::settings_finish_initial_history_choice,
+            history_verification::settings_incremental_backup_status,
+            history_verification::settings_save_incremental_backup,
+            history_verification::settings_list_backup_points,
+            history_verification::settings_restore_local_backup,
             extension_sources::extension_pick_path,
             extension_sources::extension_manage,
             extension_sources::extension_run,
@@ -562,6 +575,8 @@ pub fn run() {
             );
 
             let paused = Arc::clone(&capture_shared.paused);
+            let initial_history_choice = history_verification::await_initial_history_choice(&paths.data_dir);
+            paused.store(initial_history_choice, Ordering::SeqCst);
             let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
             let settings_write_lock = Arc::new(AsyncMutex::new(()));
@@ -670,6 +685,7 @@ pub fn run() {
                 paths,
                 lang,
                 paused,
+                initial_history_choice: AtomicBool::new(initial_history_choice),
                 recording_pause: RecordingPause::default(),
                 settings: settings_lock,
                 settings_write_lock,

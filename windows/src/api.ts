@@ -28,6 +28,10 @@ export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boo
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
   | { status: "live_database" | "incomplete" | "not_history" | "missing_secrets" | "invalid_key" | "wrong_key" | "root_or_secrets" | "unreadable" | "unavailable" };
+export type IncrementalBackupState = {
+  path: string; last?: { created_at: string; records: number }; error?: string;
+};
+export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
@@ -118,6 +122,13 @@ export const api = {
   exportKeys: () => command<string>("settings_export_keys"),
   pickBackupDestination: () => command<string | null>("settings_pick_backup_destination"),
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
+  finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
+  incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
+  saveIncrementalBackup: (parent?: string) =>
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null }),
+  listBackupPoints: (folder: string) => command<BackupPoint[]>("settings_list_backup_points", { folder }),
+  restoreLocalBackup: (request: { folder: string; point: string | null; format: HistoryBackupKeyFormat; secret: string }) =>
+    command<{ database: { records: number } }>("settings_restore_local_backup", { request }),
   pickHistoryBackup: () => command<string | null>("settings_pick_history_backup"),
   verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
     command<HistoryBackupVerification>("settings_verify_history_backup", { request }),

@@ -91,7 +91,7 @@ function fileHash(path: string): { size: number; sha256: string } {
   return { size, sha256: hash.digest("hex") };
 }
 
-function copyPrivate(source: string, target: string, created?: string[]): void {
+export function copyPrivate(source: string, target: string, created?: string[]): void {
   copyFileSync(source, target, constants.COPYFILE_EXCL);
   created?.push(target);
   if (process.platform !== "win32") chmodSync(target, 0o600);
@@ -114,7 +114,7 @@ function safeBundlePath(bundle: string, name: BackupFileName): string {
   return path;
 }
 
-function readManifest(bundle: string): BackupManifest {
+export function readManifest(bundle: string): BackupManifest {
   if (!isAbsolute(bundle) || !lstatSync(bundle, { throwIfNoEntry: false })?.isDirectory()) throw backupError("backup_bundle_invalid");
   const manifestPath = join(bundle, "manifest.json");
   if (!regularFile(manifestPath)) throw backupError("backup_file_missing");
@@ -140,7 +140,7 @@ function readManifest(bundle: string): BackupManifest {
   return manifest as BackupManifest;
 }
 
-function inspectDatabase(file: string, key: string): BackupManifest["database"] {
+export function inspectDatabase(file: string, key: string): BackupManifest["database"] {
   let db;
   try { db = openHistoryReadOnly(file, key); }
   catch (error) { throw backupError("backup_key_invalid", error); }
@@ -189,7 +189,7 @@ function expectedChecksums(files: Array<{ path: BackupFileName; sha256: string }
   return files.map(file => `${file.sha256}  ${file.path}`).join("\n") + "\n";
 }
 
-function readSecretFile(dataDir: string): string {
+export function readSecretFile(dataDir: string): string {
   const key = openSecretStore({ dataDir }).read("db-key");
   if (!key) throw backupError("backup_key_required");
   return key;
@@ -269,17 +269,23 @@ function verifyBackupInternal(
   const extras = readdirSync(root).filter(name => name !== "manifest.json" && name !== "checksums.sha256" && !listed.has(name as BackupFileName));
   if (extras.length) throw backupError("backup_bundle_invalid");
   if (!key) return { manifest, key_verified: false };
-  let dbKey = rawDatabaseKey && format === "database" ? key : parseHistoryBackupKey(key, format);
-  if (!dbKey) throw backupError("backup_key_invalid");
-  if (format === "sealed") {
-    if (!manifest.included.sealed_secrets) throw backupError("backup_bundle_invalid");
-    try { dbKey = readHistoryBackupDbKey(root, dbKey) ?? ""; }
-    catch (error) { throw backupError("backup_key_invalid", error); }
-  }
-  if (!dbKey) throw backupError("backup_key_invalid");
+  if (format === "sealed" && !manifest.included.sealed_secrets) throw backupError("backup_bundle_invalid");
+  const dbKey = rawDatabaseKey && format === "database" ? key : resolveBackupDbKey(root, key, format);
   const database = inspectDatabase(join(root, "history.db"), dbKey);
   if (JSON.stringify(database) !== JSON.stringify(manifest.database)) throw backupError("backup_database_invalid");
   return { manifest, key_verified: true };
+}
+
+export function resolveBackupDbKey(root: string, key: string, format: "database" | "sealed"): string {
+  const parsed = parseHistoryBackupKey(key, format);
+  if (!parsed) throw backupError("backup_key_invalid");
+  if (format === "database") return parsed;
+  if (!regularFile(join(root, SECRETS_FILE))) throw backupError("backup_bundle_invalid");
+  try {
+    const dbKey = readHistoryBackupDbKey(root, parsed);
+    if (dbKey) return dbKey;
+  } catch (error) { throw backupError("backup_key_invalid", error); }
+  throw backupError("backup_key_invalid");
 }
 
 export function restoreBackup(bundle: string, target: string, key: string, format: "database" | "sealed" = "database"): BackupManifest {
@@ -328,22 +334,29 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
   }
 }
 
-async function readStdinSecret(): Promise<string> {
+export async function readStdinSecret(): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of process.stdin) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > 4096) throw backupError("backup_key_invalid");
-    chunks.push(buffer);
+  try {
+    for await (const chunk of process.stdin) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(buffer);
+      size += buffer.length;
+      if (size > 4096) throw backupError("backup_key_invalid");
+    }
+    const secret = Buffer.concat(chunks);
+    try { return secret.toString("utf8").trim(); }
+    finally { secret.fill(0); }
+  } finally {
+    for (const chunk of chunks) chunk.fill(0);
   }
-  const value = Buffer.concat(chunks).toString("utf8").trim();
-  for (const chunk of chunks) chunk.fill(0);
-  return value;
 }
 
 function usage(): string {
-  return "用法：backup create --data-dir <目录> --output <备份目录> | backup verify --bundle <备份目录> [--data-dir <目录>] [--format database|sealed] [--key-stdin] | backup restore --bundle <备份目录> --data-dir <新目录> [--format database|sealed] --key-stdin";
+  return "用法：backup create --data-dir <目录> --output <备份目录> | backup verify --bundle <备份目录> [--data-dir <目录>] [--format database|sealed] [--key-stdin] | backup restore --bundle <备份目录> --data-dir <新目录> [--format database|sealed] --key-stdin"
+    + "\nbackup save --data-dir <数据目录> [--output <已有文件夹>] | backup status --data-dir <数据目录>"
+    + "\nbackup points --bundle <备份目录> | backup verify --bundle <备份目录> --point <恢复点> [--format database|sealed] --key-stdin"
+    + "\nbackup restore-local --bundle <备份目录> --data-dir <本机数据目录> [--point <恢复点>] [--format database|sealed] --key-stdin";
 }
 
 export async function runBackupCLI(argv: string[]): Promise<void> {

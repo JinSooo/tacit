@@ -390,6 +390,7 @@ export interface ExtensionSource extends SourceRun {
 }
 
 export interface StatusSnapshot {
+  initialHistoryChoice?: boolean;
   lang: string;
   paused: boolean;
   pausedUntil?: string | null;
