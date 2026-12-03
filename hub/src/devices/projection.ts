@@ -1,3 +1,4 @@
+import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
@@ -46,21 +47,6 @@ function parameters(body: Record<string, unknown>, fields: string[]) {
   }
   return params;
 }
-
-// Fail closed on missing ancestry, cycles and any private original or latest correction.
-const publicRecord = `NOT EXISTS (
-  WITH RECURSIVE lineage(id,sensitivity,source,corrects) AS (
-    SELECT r.id,r.sensitivity,r.source,r.corrects
-    UNION
-    SELECT p.id,p.sensitivity,p.source,p.corrects FROM lineage l JOIN records p ON p.id=l.corrects
-    WHERE l.source='manual.correction'
-  )
-  SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM lineage WHERE source<>'manual.correction')
-  UNION ALL
-  SELECT 1 FROM lineage l WHERE l.sensitivity='private' OR
-    (SELECT c.sensitivity FROM records c WHERE c.corrects=l.id AND c.source='manual.correction'
-      ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1)='private'
-)`;
 
 export interface Change {
   seq: number; op: "upsert" | "delete"; kind: ProjectionKind; id: string; rev: number;
@@ -283,9 +269,15 @@ export class Projection {
             OR EXISTS(SELECT 1 FROM distill_state WHERE k='thread_redirect:' || r.id)
           FROM versions v JOIN records r ON r.id=v.id WHERE ${publicRecord}
         )
-        SELECT a.id, a.at, a.tool, a.kind
-        FROM agent_reads a
-        WHERE a.ok=1 AND a.kind IN ('search', 'get')
+        SELECT a.id AS id,a.at AS at,a.tool AS tool,a.kind AS kind
+        FROM (SELECT DISTINCT v.audit_id FROM visible
+          JOIN agent_read_versions v ON v.version_id=visible.id WHERE v.result_id IN (SELECT id FROM visible)) matched
+        JOIN agent_reads a ON a.id=matched.audit_id WHERE a.ok=1 AND
+          (a.kind='search' OR (a.kind='get' AND json_extract(a.args,'$.level') IN ('detail','evidence')))
+          ${before ? "AND (a.at,a.id)<(?,?)" : ""}
+        UNION ALL
+        SELECT a.id,a.at,a.tool,a.kind FROM agent_reads a
+        WHERE a.ok=1 AND a.kind IN ('search','get') AND json_type(a.args,'$.versioned_results') IS NULL
           ${before ? "AND (a.at,a.id)<(?,?)" : ""}
           AND ((a.kind='search' AND EXISTS(
             SELECT 1 FROM json_each(a.result_ids) result JOIN visible v ON v.id=result.value
@@ -298,7 +290,7 @@ export class Projection {
                 AND COALESCE(json_extract(a.args, '$.target_kind')='record', NOT v.shadowed))
             AND NOT EXISTS(SELECT 1 FROM json_each(a.result_ids) result WHERE result.value NOT IN (SELECT id FROM visible))
           ))
-        ORDER BY a.at DESC,a.id DESC LIMIT ?`).all(root.id, ...(before ?? []), limit + 1);
+        ORDER BY at DESC,id DESC LIMIT ?`).all(root.id, ...(before ?? []), ...(before ?? []), limit + 1);
       const page = rows.slice(0, limit), last = page.at(-1);
       return { reads: page.map(({ at, tool, kind }) => ({ at, tool, kind })),
         next_cursor: rows.length > limit && last ? encode([root.id, last.at, last.id]) : null };

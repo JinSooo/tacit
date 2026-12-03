@@ -5,14 +5,19 @@ import { isDatabaseBusy } from "./db-busy.ts";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
-import type { HubDB } from "./db.ts";
+import { recordListCursor, type HubDB } from "./db.ts";
+import { publicRecord, versionReferences, type VersionReference } from "./record-catalog.ts";
+import { localDayStart, localDayStartAt } from "./local-date.ts";
+import { summaryMatches } from "./summary-search.ts";
+import { estimateTokens, fitItem, fitsResponse } from "./agent-response.ts";
+export { estimateTokens, AGENT_TEXT_LIMIT } from "./agent-response.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
 import { DistillStore, type Project, type Thread } from "./distill/store.ts";
 import { projectForPath, projectForRemote, resolveRepoRoot } from "./distill/repos.ts";
 import { ignoredRepo } from "./distill/rules.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
-import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow } from "./agent-audit.ts";
+import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { framing } from "../../packages/record/context-framing.ts";
@@ -25,8 +30,6 @@ const PROJECT_EVIDENCE_LIMIT = 3;
 /** Agent 按用户要求代写的记录。修正沿用 manual.correction，网页、客户端、删除联动和提炼都不用另做分支。 */
 export const AGENT_SOURCE = "manual.agent";
 const projectEvidenceSources = sourceList([...AGENT_SESSION_SOURCES, ...AUDIO_SOURCES, "mac.wechat", "manual.note", AGENT_SOURCE]);
-const publicProjectRecord = `r.sensitivity<>'private' AND COALESCE((SELECT c.sensitivity FROM records c
-  WHERE c.corrects=r.id AND c.source='manual.correction' ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1),'normal')<>'private'`;
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
 type Item = Record<string, any>;
@@ -44,10 +47,6 @@ function decode(value: string, strict = false): unknown {
 function position(value: unknown): value is Position {
   return value === null || Array.isArray(value) && value.length === 2 && Number.isSafeInteger(value[0]) && typeof value[1] === "string" && value[1].length <= 128;
 }
-/** MCP 交给 Agent 的单次结果上限（mcp.ts 超出会截断）；留出游标和外层字段的余量。 */
-export const AGENT_TEXT_LIMIT = 40000;
-function fullPage(value: Item) { return JSON.stringify({ ...value,next_cursor: "x".repeat(160) }).length > AGENT_TEXT_LIMIT; }
-
 function limitOf(params: URLSearchParams) {
   const limit = Number(params.get("limit") ?? 20);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new InputError("limit 必须是 1–100 的整数");
@@ -58,16 +57,36 @@ function required(params: URLSearchParams, key: string, max = 4096) {
   if (!value?.trim() || value.length > max || /[\x00-\x1f\x7f]/.test(value)) throw new InputError(`${key} 无效`);
   return value;
 }
+function optionalFilter(params: URLSearchParams, key: string, max = 256) {
+  const value = params.get(key);
+  if (value === null) return null;
+  if (!value.trim() || value.length > max || /[\x00-\x1f\x7f]/.test(value)) throw new InputError(`${key} 无效`);
+  return value.trim();
+}
 function range(params: URLSearchParams) {
-  const from = params.has("from") ? Date.parse(params.get("from")!) : null;
-  const to = params.has("to") ? Date.parse(params.get("to")!) : null;
-  if (from !== null && !Number.isFinite(from) || to !== null && !Number.isFinite(to) || from !== null && to !== null && from > to) throw new InputError("时间范围无效");
+  function bound(key: "from" | "to") {
+    const value = params.get(key);
+    if (value === null) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const day = localDayStart(value);
+      if (day === null) throw new InputError("时间范围无效");
+      return key === "to" ? localDayStartAt(day, 1) - 1 : day;
+    }
+    const instant = Date.parse(value);
+    if (!Number.isFinite(instant)) throw new InputError("时间范围无效");
+    return instant;
+  }
+  const from = bound("from"), to = bound("to");
+  if (from !== null && to !== null && from > to) throw new InputError("时间范围无效");
   return { from, to };
 }
-export function estimateTokens(text: string) {
-  let ascii = 0, other = 0;
-  for (const ch of text) ch.codePointAt(0)! < 128 ? ascii++ : other++;
-  return other + Math.ceil(ascii / 4);
+function recordFilters(times: { from: number | null; to: number | null }, source: string | null, device: string | null) {
+  const query = new URLSearchParams();
+  if (times.from !== null) query.set("from", new Date(times.from).toISOString());
+  if (times.to !== null) query.set("to", new Date(times.to).toISOString());
+  if (source) query.set("source", source);
+  if (device) query.set("device", device);
+  return query;
 }
 const line = (text: string) => text.replace(/\s+/g, " ").trim();
 function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang) {
@@ -92,6 +111,29 @@ function truncateOpen(text: string, lang: Lang) {
 }
 
 const recordTier = (source: string) => SKELETON_SOURCES.has(source) ? 1 : 0;
+
+function compactContext(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const input = value as Record<string, unknown>, output: Record<string, unknown> = {};
+  for (const key of ["app", "window", "url", "chat", "repo", "cwd", "from_me"]) {
+    const item = input[key];
+    if (typeof item === "string" && item.length <= 512 || typeof item === "boolean") output[key] = item;
+  }
+  return Object.keys(output).length ? output : undefined;
+}
+
+function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): Item {
+  const value: Item = {
+    id: record.id, record_id: ref.record_id, version_id: ref.version_id, content_hash: ref.content_hash,
+    title: record.title, source: record.source, device: record.device, source_ref: record.source_ref,
+    t_start: record.t_start, t_end: record.t_end, sensitivity: ref.private ? "private" : record.sensitivity,
+    ...(ref.private ? { private: true } : {}), ...extra,
+  };
+  const context = compactContext(record.context);
+  if (context) value.context = context;
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
+}
+
 function snippet(body: string, terms: string[]): string | undefined {
   const lower = body.toLowerCase();
   const matches = terms.map(term => lower.indexOf(term.toLowerCase())).filter(index => index >= 0);
@@ -108,7 +150,8 @@ export class AgentReads {
   private get notice() { return framing[readGeneral(this.hub).language].notice; }
 
   private projectAt(cwd: string, remote: string | null = null) {
-    const projects = this.store.projects();
+    const projects = this.hub.db.prepare<[], { id: string; name: string; keys: string }>(
+      "SELECT id,name,keys FROM projects ORDER BY last_ms DESC,id DESC").all().map(p => ({ ...p, keys: JSON.parse(p.keys) as Project["keys"] }));
     const absolute = resolve(cwd);
     let project = projectForPath(absolute, projects);
     if (!project) {
@@ -152,7 +195,7 @@ export class AgentReads {
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
       WHERE t.project_id=? AND t.domain='work'
         AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-        AND ${publicProjectRecord}
+        AND ${publicRecord}
         AND (r.source IN (${projectEvidenceSources})
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
             AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
@@ -183,7 +226,7 @@ export class AgentReads {
     return result;
   }
 
-  projectContext(project: Project, options?: {
+  projectContext(project: Pick<Project, "id" | "name">, options?: {
     thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean;
   }) {
     const { language: lang, inject_tokens } = readGeneral(this.hub);
@@ -197,9 +240,10 @@ export class AgentReads {
       AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?)) AND COALESCE(trim(t.brief),'')<>''
       AND (NOT EXISTS(SELECT 1 FROM assignments a WHERE a.thread_id=t.id)
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
-          WHERE a.thread_id=t.id AND ${publicProjectRecord}))
-      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).all(project.id, pausedAfter) as Thread[];
-    const entries = threads.filter(t => options?.thread?.(t) ?? true).map(t => {
+          WHERE a.thread_id=t.id AND ${publicRecord}))
+      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).iterate(project.id, pausedAfter) as Iterable<Thread>;
+    const entries: { thread: Thread & { open: string[] }; text: string }[] = [];
+    const entry = (t: Thread) => {
       const open = (options?.openFacts?.(t.id) ?? this.openFacts(t.id, 2)).map(text => truncateOpen(text, lang));
       const brief = line(t.brief!);
       const title = line(t.title);
@@ -207,7 +251,7 @@ export class AgentReads {
         ? `事项 ${title} [${t.id}]（${t.status === "active" ? "进行中" : "已暂停"}，${freshness(t, lang)}）：${brief}${open.length ? (/[。！？.!?]$/u.test(brief) ? "" : "。") + "未决：" + open.join("；") : ""}`
         : `Task ${title} [${t.id}] (${t.status === "active" ? "in progress" : "paused"}, ${freshness(t, lang)}): ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
       return { thread: { ...t, open }, text };
-    });
+    };
     const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
@@ -219,7 +263,11 @@ export class AgentReads {
       }
     }
     // 先留原文入口，再按原有顺序保留放得下的最新摘要。
-    while (entries.length && estimateTokens(render()) > limit) entries.pop();
+    for (const thread of threads) {
+      if (options?.thread && !options.thread(thread)) continue;
+      entries.push(entry(thread));
+      if (estimateTokens(render()) > limit) { entries.pop(); break; }
+    }
     if (!entries.length && !refs.length) return empty;
     const text = render();
     return { value: { text, project_id: project.id, tokens_est: estimateTokens(text) },
@@ -229,11 +277,20 @@ export class AgentReads {
   private now() {
     const { language } = readGeneral(this.hub);
     const now = currentNow(this.hub, Date.now(), language) as { detail?: { threads?: { thread_id: string }[] } } | null;
-    return { value: { notice: framing[language].notice, now }, ids: (now?.detail?.threads ?? []).map(t => t.thread_id) };
+    const value: Item = { notice: framing[language].notice, now };
+    if (now && !fitsResponse(value)) {
+      value.truncated = true;
+      fitItem(now, () => fitsResponse(value));
+    }
+    return { value, ids: (now?.detail?.threads ?? []).map(t => t.thread_id) };
   }
 
   private get(params: URLSearchParams) {
     const asked = required(params,"id",128), level = params.get("level") ?? "brief";
+    if (params.has("version_id")) {
+      if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
+      return this.record(asked, level, params);
+    }
     const id = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : this.store.threadId(asked);
     if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
     const kind = /^\d{4}-\d{2}-\d{2}$/.test(id) ? "day" : this.store.thread(id) ? "thread" : "project";
@@ -244,27 +301,9 @@ export class AgentReads {
     if (kind === "thread" && level !== "brief" && !DEFAULT_EXCLUDED_TOOLS.has(params.get("tool") ?? "")) this.store.wantDigest(id);
     if (kind === "day" && level === "brief") { item = { ...item }; delete item.detail; }
     const value: Item = { notice: this.notice, kind, item };
-    if (level !== "brief" && JSON.stringify(value).length > 40000) {
+    if (!fitsResponse(value)) {
       value.truncated = true;
-      // 先去掉证据尾部，再收缩异常大的详细文本，确保整个响应也有上限。
-      for (const field of ["records","facts"]) {
-        while (item[field]?.length && JSON.stringify(value).length > 40000) item[field].pop();
-      }
-      while (JSON.stringify(value).length > 40000) {
-        const candidates: { parent: Item; key: string; size: number }[] = [];
-        const visit = (obj: Item) => {
-          for (const [key,v] of Object.entries(obj)) {
-            if (typeof v === "string" && v.length > 128) candidates.push({ parent: obj,key,size: JSON.stringify(v).length });
-            else if (Array.isArray(v) && v.length) candidates.push({ parent: obj,key,size: JSON.stringify(v).length });
-            else if (v && typeof v === "object") visit(v);
-          }
-        };
-        visit(item);
-        const largest = candidates.sort((a,b) => b.size-a.size)[0];
-        if (!largest) { value.item = { id, truncated: true }; break; }
-        const v = largest.parent[largest.key];
-        largest.parent[largest.key] = typeof v === "string" ? v.slice(0,Math.floor(v.length/2)) + "…" : v.slice(0,Math.floor(v.length/2));
-      }
+      fitItem(item, () => fitsResponse(value));
     }
     const ids = new Set<string>([id]);
     for (const r of value.item.records ?? []) ids.add(r.id);
@@ -273,11 +312,20 @@ export class AgentReads {
   }
 
   private record(id: string, level: string, params: URLSearchParams) {
-    const r = this.hub.effective(id);
+    const requested = params.has("version_id") ? required(params, "version_id", 128) : null;
+    const r = requested ? this.hub.stored(requested) : this.hub.effective(id);
     if (!r) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
-    const item: Item = { id, version_id: r.id, title: r.title, source: r.source, t_start: r.t_start, t_end: r.t_end,
-      sensitivity: r.sensitivity, ...(r.sensitivity === "private" ? { private: true } : {}), ...(r.corrects ? { corrects: r.corrects } : {}) };
+    const refs = versionReferences(this.hub.db, [...new Set([id, r.id])]);
+    const ref = refs.get(r.id);
+    if (!ref || refs.get(id)?.record_id !== ref.record_id) {
+      return { value: { error: "指定的记录版本不属于这条记录" }, ids: [], status: 404 };
+    }
+    const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
+    // Reserve room for a cursor and at least one Unicode code point of source text.
+    fitItem(item, () => fitsResponse({ ...value, next_cursor: encode([id, r.id, 200000]), item: {
+      ...item, body: "𠀀", body_range: { start: 200000, end: 200001, total: 200001 },
+    } }));
     if (level === "brief") {
       if (params.has("cursor")) throw new InputError("cursor 需要 detail 或 evidence");
     } else {
@@ -299,7 +347,7 @@ export class AgentReads {
       let low = offset, high = Math.min(points.length, offset + 16000);
       while (low < high) {
         const middle = Math.ceil((low + high) / 2); render(middle);
-        if (JSON.stringify(value).length <= 38000) low = middle; else high = middle - 1;
+        if (fitsResponse(value)) low = middle; else high = middle - 1;
       }
       render(low);
     }
@@ -308,7 +356,10 @@ export class AgentReads {
 
   private search(params: URLSearchParams) {
     const notice = this.notice;
-    const q = required(params,"q").trim(), limit = limitOf(params), times = range(params);
+    const q = params.get("q")?.trim() ?? "", limit = limitOf(params), times = range(params);
+    if (q.length > 4096 || /[\x00-\x1f\x7f]/.test(q)) throw new InputError("q 无效");
+    const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
+    if (!q && times.from === null && times.to === null && source === null && device === null) throw new InputError("q 或时间、来源、设备过滤条件至少提供一项");
     let cursor: SearchCursor = { records: null, threads: null, projects: null };
     if (params.has("cursor")) {
       const parsed = decode(params.get("cursor")!, true) as SearchCursor | null;
@@ -318,18 +369,23 @@ export class AgentReads {
       cursor = parsed;
     }
     const candidates: { kind: keyof SearchCursor; ms: number; id: string; item: Item }[] = [];
-    const terms = q.split(/\s+/);
-    const rp = new URLSearchParams({ q,limit: String(limit), body: "1" });
-    for (const key of ["from","to"]) if (params.has(key)) rp.set(key,params.get(key)!);
+    const terms = q ? q.split(/\s+/) : [];
+    const rp = recordFilters(times, source, device);
+    rp.set("limit", String(limit)); rp.set("body", "1");
+    if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
-    const records = this.hub.list(rp, { collapseScreenMatches: true, prioritizeContent: true });
+    const records = this.hub.list(rp, { collapseScreenMatches: !!q, prioritizeContent: true });
+    const refs = versionReferences(this.hub.db, records.records.map(row => row.id!));
     for (const record of records.records) {
       const { body, ...r } = record, excerpt = snippet(body ?? "", terms);
-      candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: { ...r,...(excerpt === undefined ? {} : { snippet: excerpt }),...(r.sensitivity === "private" ? { private: true } : {}) } });
+      candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: compactRecord(r, refs.get(r.id!)!, {
+        ...(excerpt === undefined ? {} : { snippet: excerpt }),
+      }) });
     }
     let more = records.next_cursor !== null;
-    for (const kind of ["threads","projects"] as const) {
-      const where = terms.map(() => `(instr(lower(${kind === "threads" ? "title" : "name"}),lower(?))>0 OR instr(lower(COALESCE(brief,'')),lower(?))>0${kind === "threads" ? " OR EXISTS(SELECT 1 FROM facts f WHERE f.thread_id=threads.id AND f.kind='open' AND f.invalid_at IS NULL AND instr(lower(f.text),lower(?))>0)" : ""})`), args: unknown[] = terms.flatMap(term => kind === "threads" ? [term, term, term] : [term, term]);
+    const includeSummaries = !!q && source === null && device === null;
+    for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
+      const { where, args } = summaryMatches(kind, terms);
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
       const pos = cursor[kind];
@@ -350,32 +406,43 @@ export class AgentReads {
     const page = candidates.slice(0,limit), result: Record<keyof SearchCursor, Item[]> = { threads: [],projects: [],records: [] };
     let taken = 0;
     for (const entry of page) {
+      const next = { ...cursor };
+      if (entry.kind === "records") next.records = [recordTier(entry.item.source), entry.ms, entry.id];
+      else next[entry.kind] = [entry.ms,entry.id];
       result[entry.kind].push(entry.item);
-      // MCP 一次最多交给 Agent 40000 字符；装不下的条目留到下一页，不让结果被从中间截断、丢掉游标。
-      if (taken > 0 && fullPage({ notice,...result })) { result[entry.kind].pop(); break; }
+      const nextCursor = more || taken + 1 < candidates.length ? encode(next) : null;
+      const fits = () => fitsResponse({ notice, ...result, next_cursor: nextCursor });
+      if (!fits()) {
+        if (taken) { result[entry.kind].pop(); break; }
+        fitItem(entry.item, fits);
+      }
       taken++;
-      if (entry.kind === "records") cursor.records = [recordTier(entry.item.source),entry.ms,entry.id];
-      else cursor[entry.kind] = [entry.ms,entry.id];
+      cursor = next;
     }
-    const cut = taken < page.length;
-    return { value: { notice,...result,next_cursor: more || cut || candidates.length > limit ? encode(cursor) : null }, ids: page.slice(0,taken).map(e => e.id) };
+    return { value: { notice,...result,next_cursor: more || taken < candidates.length ? encode(cursor) : null }, ids: page.slice(0,taken).map(e => e.id) };
   }
 
   private timeline(params: URLSearchParams) {
-    const notice = this.notice;
-    const limit = limitOf(params); range(params);
-    const query = new URLSearchParams({ limit: String(limit) });
-    for (const key of ["from","to","device","cursor"]) if (params.has(key)) query.set(key,params.get(key)!);
+    const notice = this.notice, query = recordFilters(range(params), optionalFilter(params, "source"), optionalFilter(params, "device"));
+    query.set("limit", String(limitOf(params)));
+    if (params.has("cursor")) query.set("cursor", params.get("cursor")!);
     const page = this.hub.list(query);
-    const records = page.records.map(r => ({ ...r,...(r.sensitivity === "private" ? { private: true } : {}) }));
-    let next = page.next_cursor;
-    // 同搜索：超过一次能交给 Agent 的长度时少给几条，游标指向最后一条已给出的记录。
-    while (records.length > 1 && fullPage({ notice,records })) {
-      records.pop();
-      const last = records.at(-1)!;
-      next = Buffer.from(JSON.stringify([Date.parse(last.t_start!), last.id])).toString("base64url");
+    const refs = versionReferences(this.hub.db, page.records.map(r => r.id!));
+    const records: Item[] = [];
+    let next: string | null = null;
+    for (const r of page.records) {
+      const item = compactRecord(r, refs.get(r.id!)!);
+      records.push(item);
+      const position = recordListCursor(Date.parse(r.t_start!), r.id!);
+      const nextCursor = records.length < page.records.length ? position : page.next_cursor;
+      const fits = () => fitsResponse({ notice, records, next_cursor: nextCursor });
+      if (!fits()) {
+        if (records.length > 1) { records.pop(); break; }
+        fitItem(item, fits);
+      }
+      next = nextCursor;
     }
-    return { value: { notice,records,next_cursor: next }, ids: records.map(r => r.id!) };
+    return { value: { notice,records,next_cursor: next }, ids: records.map(r => r.id) };
   }
 
   async handle(kind: string, params: URLSearchParams): Promise<Response> {
@@ -388,7 +455,7 @@ export class AgentReads {
     if (/\s/.test(tool)) throw new InputError("tool 无效");
     // 审计不复制响应内容。检索词脱敏后截断保存，删除任一原始记录时清空、7 天后过期（见 runtime-log）。
     const args: Item = device ? { agent_device: device } : {};
-    for (const key of ["cwd","session","event","id","level","from","to","device","limit","cursor"]) if (params.has(key)) {
+    for (const key of ["cwd","session","event","id","version_id","level","from","to","source","device","limit","cursor"]) if (params.has(key)) {
       if (params.get(key)!.length > (key === "cwd" || key === "cursor" ? 4096 : 128)) throw new InputError(`${key} 过长`);
       args[key] = params.get(key);
     }
@@ -403,8 +470,8 @@ export class AgentReads {
     let value: unknown, ids: string[] = [], status = 200;
     const auditId = ulid(), revision = contentRevision(this.hub);
     try {
-      const result = kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params) : kind === "timeline" ? this.timeline(params) : { value: { error: "接口不存在" },ids: [],status: 404 };
-      value = result.value; ids = result.ids; status = "status" in result ? result.status! : 200;
+      const result = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params) : kind === "timeline" ? this.timeline(params) : { value: { error: "接口不存在" },ids: [],status: 404 })();
+      value = result.value; ids = result.ids; status = "status" in result && typeof result.status === "number" ? result.status : 200;
     } catch (error) {
       if (error instanceof InputError) throw error;
       if (!isDatabaseBusy(error)) logFailure("agent.storage", error);
@@ -414,7 +481,10 @@ export class AgentReads {
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
     // Search returns raw records last. Keep their count alongside the existing IDs so a
     // summary sharing a record's ID cannot be mistaken for a result containing that record.
-    if (status === 200 && kind === "search" && ids.length) args.record_result_count = (value as Item).records.length;
+    if (status === 200 && kind === "search") {
+      args.record_result_count = (value as Item).records.length;
+      if ((value as Item).next_cursor) args.has_more = true;
+    }
     if (kind === "context" && status === 200) {
       const { project_id } = value as { project_id: string | null };
       if (project_id) args.project = project_id;
@@ -425,6 +495,13 @@ export class AgentReads {
         args.snapshot_state = "available";
       } catch { args.snapshot_state = "unavailable"; }
       finally { this.hub.db.pragma(`busy_timeout=${timeout}`); }
+    }
+    if (status === 200) {
+      const output = value as Item;
+      if (kind === "get" || kind === "search") args.versioned_results = true;
+      const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
+        : kind === "search" || kind === "timeline" ? output.records : [];
+      if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.id, version_id: r.version_id, content_hash: r.content_hash }));
     }
     const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,kind,JSON.stringify(args),JSON.stringify(ids),Buffer.byteLength(json),Number(status < 400)];
     // 设备请求已持有写事务，审计随 nonce 一起提交。
@@ -539,10 +616,19 @@ export class AgentReads {
     const rows = this.hub.db.prepare(`SELECT * FROM agent_reads ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at DESC,id DESC LIMIT ?`).all(...args,limit+1) as Item[];
     const page = rows.slice(0,limit), last = page.at(-1);
     const expiredBefore = auditQueryExpiry();
+    const versionRows = page.length ? this.hub.db.prepare(`SELECT audit_id,result_id,version_id,content_hash FROM agent_read_versions
+      WHERE audit_id IN (${page.map(() => "?").join(",")}) ORDER BY audit_id,result_id`).all(...page.map(row => row.id)) as (AgentAuditVersion & { audit_id: string })[] : [];
+    const versionsByAudit = new Map<string, AgentAuditVersion[]>();
+    for (const row of versionRows) {
+      const list = versionsByAudit.get(row.audit_id) ?? [];
+      list.push({ result_id: row.result_id, version_id: row.version_id, content_hash: row.content_hash });
+      versionsByAudit.set(row.audit_id, list);
+    }
     const reads = page.map(r => {
       const args = JSON.parse(r.args);
       if (r.kind === "search" && r.at <= expiredBefore) delete args.q;
-      return { ...r, args, result_ids: JSON.parse(r.result_ids) };
+      const versions = versionsByAudit.get(r.id);
+      return { ...r, args, result_ids: JSON.parse(r.result_ids), ...(versions?.length ? { result_versions: versions } : {}) };
     });
     return { reads, next_cursor: rows.length > limit && last ? encode([last.at, last.id]) : null };
   }
