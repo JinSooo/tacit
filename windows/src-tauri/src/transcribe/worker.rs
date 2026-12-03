@@ -133,6 +133,9 @@ impl HttpHub {
         }
         let client = reqwest::Client::builder()
             .no_proxy()
+            // Inference blocks this worker's single-threaded runtime. The local Hub can
+            // close an idle connection before the worker gets to observe that closure.
+            .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(120))
             .build()
@@ -756,6 +759,37 @@ pub fn peak_memory_bytes() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn local_worker_reconnects_between_policy_checks() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let hub = HttpHub::new(&format!("http://{}", listener.local_addr().unwrap()), "fixture".into()).unwrap();
+        let (closed, observed) = tokio::sync::oneshot::channel();
+        let server = std::thread::spawn(move || {
+            let respond = || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let reader = BufReader::new(&socket);
+                for line in reader.lines() {
+                    if line.unwrap().is_empty() { break; }
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+                socket
+            };
+            let mut first = respond();
+            let released = matches!(first.read(&mut [0u8]), Ok(0));
+            closed.send(released).unwrap();
+            if released { respond(); }
+        });
+        hub.get("/before-inference").await.unwrap();
+        assert!(observed.await.unwrap(), "a connection must not stay pooled across blocking inference");
+        hub.get("/before-delivery").await.unwrap();
+        server.join().unwrap();
+    }
+
     use super::*;
     use crate::audio::codec;
     use crate::audio::logic::iso;
