@@ -11,7 +11,8 @@ import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
 import { conversationSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { WireError } from "./devices/envelope.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
@@ -115,6 +116,7 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 
 export class HubDB {
   readonly db: DatabaseTypes.Database;
+  private readonly deletionPreviewKey = randomBytes(32);
   private readonly frozen: boolean;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
@@ -475,20 +477,46 @@ export class HubDB {
 
   delete(id: string): boolean { return this.deleteMany([id]) > 0; }
 
+  private recentDeletion(minutes: unknown, end: number) {
+    if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      throw new InputError("minutes 必须是 1–1440 的整数");
+    }
+    const start = end - minutes * 60_000;
+    const from = new Date(start).toISOString(), to = new Date(end).toISOString();
+    const roots = this.db.prepare<[number, number, string], { id: string }>(`
+      SELECT id FROM records WHERE source != 'manual.correction' AND t_start_ms <= ?
+        AND (t_start_ms >= ? OR julianday(t_end) > julianday(?))`).all(end, start, from).map(row => row.id);
+    const affected = this.db.prepare<[string, null, null], { id: string }>(
+      `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null);
+    const signature = createHmac("sha256", this.deletionPreviewKey).update(from).update(to);
+    for (const { id } of affected) signature.update(id);
+    return { roots, preview: { minutes, from, to, count: affected.length, selection: signature.digest("hex") } };
+  }
+
+  previewRecentDeletion(minutes: unknown, now = Date.now()) {
+    return this.db.transaction(() => this.recentDeletion(minutes, now).preview)();
+  }
+
+  forgetRecent(request: { minutes?: unknown; to?: unknown; selection?: unknown }, now = Date.now(),
+               remove: (ids: string[]) => number = ids => this.deleteMany(ids)) {
+    const { minutes, to, selection } = request;
+    const end = typeof to === "string" ? Date.parse(to) : NaN;
+    if (!Number.isFinite(end) || end < 0 || end > now || typeof selection !== "string" || !/^[0-9a-f]{64}$/.test(selection)) {
+      throw new InputError("需要先预览删除范围");
+    }
+    return this.db.transaction(() => {
+      const { roots, preview } = this.recentDeletion(minutes, end);
+      if (selection !== preview.selection) throw new WireError(409, "预览已失效，请重新核对删除范围");
+      return { deleted: roots.length ? remove(roots) : 0 };
+    }).immediate();
+  }
+
   /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
   deleteMany(ids: string[], device?: string, authorize?: (rows: { device: string; corrects: string | null; id: string }[]) => void): number {
     return projectionWithdrawal(this.db, () => {
       const input = JSON.stringify([...new Set(ids)]);
       const rows = this.db.prepare<[string, string | null, string | null], Row & { device: string; corrects: string | null; id: string }>(`
-        WITH RECURSIVE targets(id) AS (
-          SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
-          UNION
-          SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
-          UNION
-          SELECT r.id FROM records r JOIN targets t
-            ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'
-            WHERE r.source='manual.correction'
-        )
+        ${deletionTargets}
         SELECT rowid,* FROM records WHERE id IN targets
       `).all(input, device ?? null, device ?? null);
       authorize?.(rows);
@@ -538,3 +566,14 @@ export class HubDB {
     });
   }
 }
+
+// Keep the preview and the write in agreement about every dependent correction.
+const deletionTargets = `WITH RECURSIVE targets(id) AS (
+  SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
+  UNION
+  SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
+  UNION
+  SELECT r.id FROM records r JOIN targets t
+    ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'
+    WHERE r.source='manual.correction'
+)`;

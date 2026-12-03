@@ -998,6 +998,8 @@ export class DeviceService {
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");
         return ok({ deleted: remove(body.ids) });
+      case "privacy.forget.preview": return ok(this.hub.previewRecentDeletion(body.minutes, this.clock()));
+      case "privacy.forget": return ok(this.hub.forgetRecent(body, this.clock(), remove));
       case "segment.delete": {
         if (typeof body.date !== "string" || typeof body.id !== "string") throw new InputError("缺少日期或段编号");
         const deleted = deleteTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, remove);

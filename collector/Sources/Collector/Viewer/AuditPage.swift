@@ -231,6 +231,9 @@ struct AuditRow: View {
       if let t = targets[id], let title = t?.title { parts.append(title) } else { parts.append(id) }
     }
     if let n = read.args["q_length"]?.text { parts.append(L10n.searchCharacters(n)) }
+    if read.kind == "search", let n = read.args["record_result_count"]?.text {
+      parts.append(L10n.text(zh: "本页命中 \(n) 条原文", en: "\(n) original \(n == "1" ? "record" : "records") on this page"))
+    }
     if let r = read.args["result"]?.text { parts.append(["created": L10n.addedARecord, "unchanged": L10n.alreadySaved, "corrected": L10n.appendedCorrection, "deleted": L10n.previouslyDeleted][r] ?? r) }
     if let n = read.args["redactions"]?.text { parts.append(L10n.hiddenSecrets(n)) }
     if let from = read.args["from"]?.text ?? read.args["to"]?.text { parts.append(from) }

@@ -111,6 +111,8 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 | POST | `/v1/records` | 手动补写或修正（body 是一条 RecordV1，`source` 必须是 `manual.*`） |
 | DELETE | `/v1/records` | 管理令牌；`{ ids: [ULID] }`，每批 1–100 个；同一事务清理引用并连带删修正，返回 `{ deleted }`（含修正数量），不存在的 id 忽略 |
 | DELETE | `/v1/records/:id` | 真删：记录、全文索引一起删，留墓碑（只存 id、source、source_ref、内容哈希、删除时间） |
+| POST | `/v1/privacy/forget/preview` | 管理员提交 `{ minutes }`（1–1440 的整数），返回 `{ minutes, from, to, count, selection }`。以中枢当前时间为终点，按发生时间查所有设备已入库的原始记录，跨界整条计入，数量包含关联修正。恰在起点结束的早期时段排除。 |
+| POST | `/v1/privacy/forget` | 提交预览的 `{ minutes, to, selection }`。事务内再次核对完整记录集合，成功返回 `{ deleted }`。预览失效返回 409，客户端重新预览并请用户确认。 |
 | GET | `/v1/health` | 不需要 token |
 
 ### 网页
@@ -972,6 +974,8 @@ CREATE TABLE project_context_cache (
 | `delete` | DELETE `/v1/records` | `{ ids }`（1–100 个 ULID），兼容 6.5 的 `device?`，忽略其值 | `{ deleted }`，非管理设备只删自身记录 |
 | `segment.correct` | PATCH `/v1/days/:date/segments/:id` | `{ date, id, description }` | `{ item }` |
 | `segment.delete` | DELETE `/v1/days/:date/segments/:id` | `{ date, id, record_ids }`，完整段成员 | `{ deleted }` |
+| `privacy.forget.preview` | POST `/v1/privacy/forget/preview` | `{ minutes }`，仅管理员 | `{ minutes, from, to, count, selection }` |
+| `privacy.forget` | POST `/v1/privacy/forget` | `{ minutes, to, selection }`，仅管理员，沿用跨设备删除限额 | `{ deleted }` |
 | `project.remove` | DELETE `/v1/projects/:id` | `{ id }` | `{ removed: true }` |
 | `pending.list` | GET `/v1/pending` | — | `{ pending }` |
 | `pending.resolve` | POST `/v1/pending/:id` | `{ id, action, name?, target? }` | `{ resolved: true }` |

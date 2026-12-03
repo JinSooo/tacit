@@ -26,6 +26,8 @@ const pagination = { limit: "number", cursor: "string" } as const;
 const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["records.create", { method: "POST", path: "/v1/records", record: true }],
   ["delete", { method: "DELETE", path: "/v1/records", body: ["ids", "device"], native: true }],
+  ["privacy.forget.preview", { method: "POST", path: "/v1/privacy/forget/preview", body: ["minutes"], native: true }],
+  ["privacy.forget", { method: "POST", path: "/v1/privacy/forget", body: ["minutes", "to", "selection"], native: true }],
   ["segment.correct", { method: "PATCH", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["description"] }],
   ["segment.delete", { method: "DELETE", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["record_ids"], native: true }],
   ["project.remove", { method: "DELETE", path: "/v1/projects/:id", params: { id: safeID } }],

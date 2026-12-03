@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { formatReadingDate, localDay, shiftDay, shiftMonth, toDayKey } from "./dates";
@@ -10,10 +10,10 @@ import { words } from "./words";
 interface Props {
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
-  lang: Lang; ready: boolean; offline?: boolean; remote?: boolean;
+  lang: Lang; ready: boolean; offline?: boolean; remote?: boolean; children?: ReactNode;
 }
 
-export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready, offline, remote }: Props) {
+export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready, offline, remote, children }: Props) {
   const t = words(lang);
   const [dateDirection, setDateDirection] = useState(1);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -77,6 +77,7 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
       }} />}
     </div>
     <div className="day-controls">
+      {children}
       <div className="day-arrows">
         <button className="icon-button" aria-label={t.previousDay} title={t.previousDay} onClick={() => selectDay(shiftDay(day, -1))}><CaretLeftIcon size={14} /></button>
         <button className="text-button neutral today-button" disabled={day === today} onClick={() => selectDay(today)}>{t.today}</button>

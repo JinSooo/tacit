@@ -8,7 +8,8 @@ type AuditRead = {
   at: string;
   tool: string;
   kind: string;
-  args: { session?: string; cwd?: string; project?: string; q?: string };
+  args: { session?: string; cwd?: string; project?: string; q?: string; q_length?: number; record_result_count?: number;
+    has_more?: boolean; cursor?: string; source?: string; device?: string; from?: string; to?: string; limit?: string };
   result_ids: string[];
   ok: 0 | 1;
 };
@@ -57,6 +58,10 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
     search: { calls: 0, hits: 0, empty: 0, errors: 0 },
     get: { calls: 0, hits: 0, empty: 0, errors: 0 },
   };
+  const keywordPages = { total: 0, with_records: 0, summaries_only: 0, no_results: 0, unclassified: 0 };
+  type Candidate = Pick<AuditRead, "id" | "at" | "tool"> & Pick<AuditRead["args"], "source" | "device" | "from" | "to" | "limit" | "q" | "has_more">
+    & { reason: "no_results" | "summaries_only" };
+  const candidates: Candidate[] = [];
   const emptyTerms = new Map<string, number>();
   let emptyWithoutTerm = 0;
   const excludedRows = new Map([...excludedTools].map(tool => [tool, 0]));
@@ -82,6 +87,17 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
       if (kind === "search" && read.ok && empty) {
         if (args.q) emptyTerms.set(args.q, (emptyTerms.get(args.q) ?? 0) + 1);
         else emptyWithoutTerm++;
+      }
+    }
+    if (kind === "search" && read.ok && args.cursor === undefined && (args.q?.trim().length ?? args.q_length ?? 0) > 0) {
+      keywordPages.total++;
+      const outcome = empty ? "no_results" : args.record_result_count === 0 ? "summaries_only"
+        : args.record_result_count === undefined ? "unclassified" : "with_records";
+      keywordPages[outcome]++;
+      if (outcome === "no_results" || outcome === "summaries_only") {
+        const { q, source, device, from, to, limit, has_more } = args;
+        candidates.push({ id: read.id, at: read.at, tool: read.tool, reason: outcome, q, source, device, from, to, limit, has_more });
+        if (candidates.length > 10) candidates.shift();
       }
     }
     if (kind === "context") {
@@ -129,6 +145,8 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
     retrieval: {
       search: hitRates(hits.search),
       get: hitRates(hits.get),
+      keyword_first_pages: keywordPages,
+      review_candidates: candidates.reverse(),
       empty_searches: [...emptyTerms].sort((a, b) => b[1] - a[1]).map(([query, count]) => ({ query, count })),
       empty_searches_without_term: emptyWithoutTerm,
     },
@@ -155,7 +173,7 @@ async function main(args: string[]) {
     to: new Date(to).toISOString(),
     excluded_projects: [...excludedProjects],
     association: `近似统计。MCP 进程的首次主动查询匹配同一工具、同一工作目录在前 ${MATCH_WINDOW_MINUTES} 分钟内最近的带入，按钩子会话去重。同目录并行会话可能误配。旧审计缺少会话或目录时无法配对，项目未识别的行也无法按项目排除。`,
-    retrieval_definition: "空结果指 result_ids 为空，包含失败调用。现有审计无法区分 get 的 404 和其他失败。搜索词列表仅展示成功但无结果的查询，按审计中尚未清除的脱敏词汇总。",
+    retrieval_definition: "空结果指 result_ids 为空，包含失败调用。现有审计无法区分 get 的 404 和其他失败。搜索词列表仅展示成功但无结果的查询，按审计中尚未清除的脱敏词汇总。keyword_first_pages 仅统计成功的关键词搜索首页。旧审计无法区分结果类型时计入 unclassified。review_candidates 列出最近十次没有返回原文的首页；先检查续页，再用同时间、来源和设备条件查原文，确认目标原文在查询当时已入库后才记为漏找。",
     ...summarize(reads, excludedProjects, excludedTools),
   }, null, 2));
 }
