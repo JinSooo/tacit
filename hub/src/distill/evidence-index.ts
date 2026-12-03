@@ -20,14 +20,15 @@ const sources = [
 export type EvidenceOwner = typeof sources[number]["kind"];
 
 /** The JSON remains authoritative. SQLite also maintains this index for older hub binaries. */
-export function ensureEvidenceIndex(sql: HubDB["db"]) {
-  const exists = sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='derived_record_refs'").get();
-  sql.exec(`CREATE TABLE IF NOT EXISTS derived_record_refs (
+export function ensureEvidenceIndex(sql: HubDB["db"], temporary = false) {
+  const schema = temporary ? "temp" : "main", temp = temporary ? "TEMP" : "";
+  const exists = sql.prepare(`SELECT 1 FROM ${schema}.sqlite_master WHERE type='table' AND name='derived_record_refs'`).get();
+  sql.exec(`CREATE ${temp} TABLE IF NOT EXISTS derived_record_refs (
     record_id TEXT NOT NULL, kind TEXT NOT NULL, owner_id TEXT NOT NULL,
     PRIMARY KEY(record_id, kind, owner_id)
   ) WITHOUT ROWID;
-  CREATE INDEX IF NOT EXISTS derived_record_refs_owner ON derived_record_refs(kind, owner_id);
-  CREATE INDEX IF NOT EXISTS facts_superseded_by ON facts(superseded_by) WHERE superseded_by IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS ${schema}.derived_record_refs_owner ON derived_record_refs(kind, owner_id);`);
+  if (!temporary) sql.exec(`CREATE INDEX IF NOT EXISTS facts_superseded_by ON facts(superseded_by) WHERE superseded_by IS NOT NULL;
   CREATE INDEX IF NOT EXISTS days_legacy_evidence ON days(date) WHERE ${legacyDayFilter};`);
 
   for (const { kind, table, key, column, match } of sources) {
@@ -41,18 +42,18 @@ export function ensureEvidenceIndex(sql: HubDB["db"]) {
     };
     const removeRefs = (alias: string) => `DELETE FROM derived_record_refs WHERE kind='${kind}' AND owner_id=${alias}.${key};`;
     sql.exec(`
-      CREATE TRIGGER IF NOT EXISTS derived_refs_${kind}_insert AFTER INSERT ON ${table}
+      CREATE ${temp} TRIGGER IF NOT EXISTS derived_refs_${kind}_insert AFTER INSERT ON ${table}
       WHEN ${eligible("NEW")} BEGIN
         ${removeRefs("NEW")}
         ${insertRefs("NEW", "")}
       END;
-      CREATE TRIGGER IF NOT EXISTS derived_refs_${kind}_update AFTER UPDATE OF ${key},${column} ON ${table}
+      CREATE ${temp} TRIGGER IF NOT EXISTS derived_refs_${kind}_update AFTER UPDATE OF ${key},${column} ON ${table}
       WHEN (${eligible("OLD")} OR ${eligible("NEW")}) AND (OLD.${key} IS NOT NEW.${key} OR OLD.${column} IS NOT NEW.${column}) BEGIN
         ${removeRefs("OLD")}
         DELETE FROM derived_record_refs WHERE kind='${kind}' AND owner_id=NEW.${key} AND NEW.${key} IS NOT OLD.${key};
         ${insertRefs("NEW", "")}
       END;
-      CREATE TRIGGER IF NOT EXISTS derived_refs_${kind}_delete AFTER DELETE ON ${table}
+      CREATE ${temp} TRIGGER IF NOT EXISTS derived_refs_${kind}_delete AFTER DELETE ON ${table}
       WHEN ${eligible("OLD")} BEGIN
         ${removeRefs("OLD")}
       END;`);

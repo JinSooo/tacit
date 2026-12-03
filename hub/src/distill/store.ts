@@ -48,21 +48,21 @@ export function applyTimelineCorrections(items: StoredReviewItem[], corrections:
 type Row = Record<string, any>;
 type Span = [number, number];
 type FrameSpans = { frame_id: string; spans: string | null };
-const frameSpanCacheSchema = `
-  CREATE TABLE IF NOT EXISTS frame_span_cache(frame_id TEXT PRIMARY KEY, spans TEXT NOT NULL);
-  CREATE TRIGGER IF NOT EXISTS frame_spans_insert BEFORE INSERT ON frame_records BEGIN
+const frameSpanCacheSchema = (temporary = false) => `
+  CREATE ${temporary ? "TEMP" : ""} TABLE IF NOT EXISTS frame_span_cache(frame_id TEXT PRIMARY KEY, spans TEXT NOT NULL);
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_insert BEFORE INSERT ON frame_records BEGIN
     DELETE FROM frame_span_cache WHERE frame_id IN (NEW.frame_id,(SELECT frame_id FROM frame_records WHERE record_id=NEW.record_id));
   END;
-  CREATE TRIGGER IF NOT EXISTS frame_spans_update AFTER UPDATE ON frame_records BEGIN
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_update AFTER UPDATE ON frame_records BEGIN
     DELETE FROM frame_span_cache WHERE frame_id IN (OLD.frame_id,NEW.frame_id);
   END;
-  CREATE TRIGGER IF NOT EXISTS frame_spans_delete AFTER DELETE ON frame_records BEGIN
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_delete AFTER DELETE ON frame_records BEGIN
     DELETE FROM frame_span_cache WHERE frame_id=OLD.frame_id;
   END;
-  CREATE TRIGGER IF NOT EXISTS frame_spans_record_update AFTER UPDATE OF id,t_start_ms,t_end ON records BEGIN
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_record_update AFTER UPDATE OF id,t_start_ms,t_end ON records BEGIN
     DELETE FROM frame_span_cache WHERE frame_id IN (SELECT frame_id FROM frame_records WHERE record_id IN (OLD.id,NEW.id));
   END;
-  CREATE TRIGGER IF NOT EXISTS frame_spans_record_delete AFTER DELETE ON records BEGIN
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_record_delete AFTER DELETE ON records BEGIN
     DELETE FROM frame_span_cache WHERE frame_id=(SELECT frame_id FROM frame_records WHERE record_id=OLD.id);
   END;`;
 const jsonColumns = new Set(["record_ids", "keys", "detail", "evidence", "payload"]);
@@ -84,7 +84,7 @@ export class DistillStore {
       const exists = this.sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='frame_records'").get();
       this.sql.exec(frameRecordsSchema);
       this.sql.exec(frameRejectionsSchema);
-      this.sql.exec(frameSpanCacheSchema);
+      this.sql.exec(frameSpanCacheSchema());
       if (!exists) {
         this.sql.exec("DELETE FROM frame_span_cache");
         const insert = this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) VALUES(?,?)");
@@ -92,6 +92,12 @@ export class DistillStore {
       }
       ensureEvidenceIndex(this.sql);
     })();
+  }
+  /** Frozen v19 snapshots may predate the additive indexes. Reconcile against a connection-local copy. */
+  prepareFrozenWithdrawal() {
+    const exists = this.sql.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?");
+    if (!exists.get("derived_record_refs")) ensureEvidenceIndex(this.sql, true);
+    if (!exists.get("frame_span_cache")) this.sql.exec(frameSpanCacheSchema(true));
   }
   frames(): Frame[] { return this.sql.prepare("SELECT * FROM frames ORDER BY t_start_ms,id").all().map(r => decode<Frame>(r as Row)); }
   persistFrames(cursor: number, now = Date.now(), before?: number) {
