@@ -902,6 +902,7 @@ public actor ProjectionSync {
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
   private var correctionRevision: UInt64 = 0
+  private var projectionReadGeneration: UInt64 = 0
 
   public init(
     client: DeviceClient,
@@ -1013,6 +1014,7 @@ public actor ProjectionSync {
     var conflictRetries = 0
 
     while pagesFetched < maxPages {
+      let generation = projectionReadGeneration
       let current = try cache.cursor()
       var body: [String: DeviceJSON] = [
         "cursor": .int(current.seq),
@@ -1035,6 +1037,7 @@ public actor ProjectionSync {
         throw error
       }
       try validateCacheWrite()
+      guard generation == projectionReadGeneration else { continue }
       conflictRetries = 0
 
       if page.reset {
@@ -1236,14 +1239,18 @@ public actor ProjectionSync {
       return .appliedDelta(applied, followedUpPull: followUp)
 
     case .invalidate(let inv):
-      let applied = try cache.applyInvalidate(epoch: inv.epoch, items: inv.items, now: clock())
+      projectionReadGeneration &+= 1
+      let cursor = try cache.cursor()
+      let caughtUp = cursor.epoch == inv.epoch && cursor.seq >= inv.toSeq
+      let items = caughtUp ? inv.items.filter { $0.kind == .recordGone } : inv.items
+      let applied = try cache.applyInvalidate(epoch: inv.epoch, items: items, now: clock())
+      if applied.wasReset { rawCache.clear() }
+      else if !applied.goneRecordIDs.isEmpty { rawCache.evict(recordIDs: applied.goneRecordIDs) }
+      await onUpdate?(ProjectionSyncResult(pagesFetched: 0, upsertedCount: 0, deletedCount: applied.deletedCount,
+        goneRecordIDs: applied.goneRecordIDs, cursor: applied.cursor, didReset: applied.wasReset))
       if applied.wasReset {
-        rawCache.clear()
         let pulled = try await pullToLatest()
         return .resetAndPulled(pulled)
-      }
-      if !applied.goneRecordIDs.isEmpty {
-        rawCache.evict(recordIDs: applied.goneRecordIDs)
       }
       // 6.9.4：按列表清除缓存后，以原拉取游标续拉。
       let followUp = try await pullToLatest()
@@ -1263,6 +1270,7 @@ public actor ProjectionSync {
       return .pulledFromHint(nil)
 
     case .reset(let epoch):
+      projectionReadGeneration &+= 1
       try await wipeForReset(newEpoch: epoch)
       let pulled = try await pullToLatest()
       return .resetAndPulled(pulled)
@@ -1661,9 +1669,11 @@ public actor ProjectionSync {
 
     var payload: DeviceResponsePayload
     var revision: UInt64
+    var generation: UInt64
     repeat {
       try Task.checkCancellation()
       revision = correctionRevision
+      generation = projectionReadGeneration
       do {
         payload = try await client.send(op: op, body: body)
       } catch let error as DeviceClientError {
@@ -1675,8 +1685,9 @@ public actor ProjectionSync {
         throw error
       }
       try validateCacheWrite()
-    } while (op == "conversations.detail" || op == "project.evidence" || op == "decision.history" ||
-             op == "decision.history.get") && revision != correctionRevision
+    } while generation != projectionReadGeneration ||
+      ((op == "conversations.detail" || op == "project.evidence" || op == "decision.history" ||
+        op == "decision.history.get") && revision != correctionRevision)
     if useCache {
       var recordIDs = extraRecordIDs
       if let ids = payload.body["record_ids"]?.arrayValue {

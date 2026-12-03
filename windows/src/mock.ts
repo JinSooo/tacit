@@ -337,6 +337,10 @@ function request(args: Record<string, unknown>): HubResponse {
   if (method === "POST" && (path === "/v1/privacy/forget/preview" || path === "/v1/privacy/forget")) {
     return recentDeletion(body, path.endsWith("/preview"));
   }
+  if (method === "POST" && parts[2] === "days" && parts[4] === "segments" && parts[6] === "exclude") {
+    return response({ error: "background_unavailable" }, 503);
+  }
+
   const settingsResponse = settingsMock.request(path, method, body);
   if (settingsResponse !== undefined) return response(settingsResponse, path === "/v1/distill/requests" && method === "POST" ? 202 : 200);
   if (path === "/v1/projects") return response({ projects });

@@ -1026,6 +1026,10 @@ private func decodeClientRequest(
   // 确认 4 条 down 消息均已删除。
   #expect(await mailbox.deletedDownIDs == [msg1, msg2, msg3, msg4])
 
+  // An invalidation receipt can arrive after another pull has already installed the replacement.
+  _ = try await sync.handleRelayPush(.invalidate(.init(epoch: 2, toSeq: 1, items: [.init(kind: .now, id: "current")])))
+  #expect(try cache.get(kind: .now, id: "current") != nil)
+
   // 前后台轮询间隔切换检查（前台 30s、后台 5 分钟）。
   #expect(await sync.currentPollInterval == 30)
   await sync.setAppState(.background)

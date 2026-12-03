@@ -8,6 +8,7 @@ import { excerpt } from "./prompts.ts";
 import { sessionDialogue } from "./quotes.ts";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
 import type { DistillStore, Fact } from "./store.ts";
+import { excludedDistillRecord } from "./segment-exclusion.ts";
 
 export interface DecisionExcerpt { text: string; start: number; end: number; confirmed_proposal?: string }
 
@@ -73,6 +74,7 @@ function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExce
 }
 
 export function publicEvidenceRecord(hub: HubDB, id: string) {
+  if (excludedDistillRecord(hub, id)) return null;
   const record = hub.effective(id);
   return record?.id === id && record.sensitivity !== "private" ? record : null;
 }

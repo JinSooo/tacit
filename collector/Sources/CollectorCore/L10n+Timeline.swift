@@ -56,6 +56,15 @@ public extension L10n {
   static var thisActivityIsWrong: String { text(zh: "这段写得不对", en: "This activity is wrong") }
   static var delete: String { text(zh: "删除", en: "Delete") }
   static var deleteThisActivitysRecords: String { text(zh: "删除这段记录？", en: "Delete this activity's records?") }
+  static var excludeFromSummaries: String { text(zh: "退出整理", en: "Exclude from summaries") }
+  static var excludeActivityFromSummaries: String { text(zh: "让这段退出整理？", en: "Exclude this activity from summaries?") }
+  static var excludingActivityFromSummaries: String {
+    text(zh: "这段的原文和读取权限会保留。原文以后不再参与整理，引用它们的摘要会撤下，包括其他段共用原文的摘要。",
+         en: "Original records and access permissions are kept. Tacit will stop using these records for summaries and remove summaries that used them, including summaries of other activities that share the records.")
+  }
+  static var exclusionSegmentChanged: String {
+    text(zh: "这段记录已更新，请刷新后再确认退出整理。", en: "This activity changed. Refresh it before confirming again.")
+  }
   static var activityDescription: String { text(zh: "这段活动的描述", en: "Activity description") }
   static var saving: String { text(zh: "正在保存…", en: "Saving…") }
   static var save: String { text(zh: "保存", en: "Save") }

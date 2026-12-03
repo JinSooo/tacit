@@ -6,6 +6,7 @@ import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
 import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
+import { anyExcludedRoots } from "./distill/segment-exclusion.ts";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；
@@ -248,14 +249,16 @@ interface SummaryRow { id: string; record_ids: string; title: string; summary: s
 
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
 export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
-  if (g.private) return null;
+  if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
   const row = db.db.prepare("SELECT * FROM conversation_summaries WHERE id=?").get(g.id) as SummaryRow | undefined;
   if (!row || row.record_ids !== JSON.stringify(g.record_ids)) return null;
   return { title: row.title, summary: row.summary, points: JSON.parse(row.points) as string[] };
 }
 export function saveSummary(db: HubDB, g: ConversationGroup, s: Summary, at = new Date().toISOString()) {
+  if (anyExcludedRoots(db, g.record_ids)) return false;
   db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,points=excluded.points,created_at=excluded.created_at")
     .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at);
+  return true;
 }
 const SELF_SUMMARIZING = "self_summarizing_devices";
 /** 自己写对话总结的设备（手机开了“AI 总结”）：中枢不再给它们的对话写，只采用它们传上来的。已移除的设备不算。 */
@@ -276,10 +279,11 @@ export function setSelfSummarizing(db: HubDB, device: string, on: boolean) {
 /** 真删记录时连带删掉引用它的总结，下一轮按剩下的记录重写。 */
 export function removeSummariesOf(db: HubDB, recordId: string | string[]) {
   const ids = JSON.stringify(Array.isArray(recordId) ? recordId : [recordId]);
-  db.db.prepare("DELETE FROM conversation_summaries WHERE EXISTS(SELECT 1 FROM json_each(record_ids) WHERE value IN (SELECT value FROM json_each(?)))").run(ids);
+  return db.db.prepare<[string], { record_ids: string }>(`DELETE FROM conversation_summaries
+    WHERE EXISTS(SELECT 1 FROM json_each(record_ids) WHERE value IN (SELECT value FROM json_each(?))) RETURNING record_ids`).all(ids);
 }
 
-export type SummaryState = "ready" | "waiting" | "short" | "private";
+export type SummaryState = "ready" | "waiting" | "short" | "private" | "excluded";
 export function summaryState(g: ConversationGroup, turns: Turn[], summary: Summary | null, now = Date.now()): SummaryState {
   if (summary) return "ready";
   if (g.private) return "private";
@@ -300,8 +304,9 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
     const row = db.db.prepare("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?").get(id) as RecordRow | undefined;
     return row ? [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: bodyOf(db, row) }] : [];
   });
+  const state: SummaryState = !g.private && anyExcludedRoots(db, g.record_ids) ? "excluded" : summaryState(g, turns, summary, now);
   return { id: g.id, record_ids: g.record_ids, start: new Date(g.start_ms).toISOString(), end: new Date(g.end_ms).toISOString(), app: g.app,
-    state: summaryState(g, turns, summary, now), title: summary?.title ?? null, summary: summary?.summary ?? null, points: summary?.points ?? [],
+    state, title: summary?.title ?? null, summary: summary?.summary ?? null, points: summary?.points ?? [],
     turns: lang === "zh" ? turns : turns.map(turn => ({ ...turn, speaker: speakerDisplayName(turn.speaker, lang) })), records };
 }
 

@@ -193,6 +193,13 @@ export function words(lang: Lang) {
     correct: text("这段不对", "This activity is wrong"),
     delete: text("删除", "Delete"),
     deleteActivity: text("删除这段的原始记录？", "Delete this activity’s original records?"),
+    excludeFromSummaries: text("退出整理", "Exclude from summaries"),
+    excludeActivityFromSummaries: text("让这段退出整理？", "Exclude this activity from summaries?"),
+    excludeSummaryExplanation: text(
+      "这段的原文和读取权限会保留。原文以后不再参与整理，引用它们的摘要会撤下，包括其他段共用原文的摘要。",
+      "Original records and access permissions are kept. Tacit will stop using these records for summaries and remove summaries that used them, including summaries of other activities that share the records.",
+    ),
+    exclusionSegmentChanged: text("这段记录已更新，请刷新后再确认退出整理。", "This activity changed. Refresh it before confirming again."),
     deleteCount: (count: number) => text(
       `将永久删除 ${number(count)} 条原始记录。`,
       `This permanently deletes ${number(count)} original ${count === 1 ? "record" : "records"}.`,
