@@ -107,7 +107,8 @@ function startScheduledBackup(dataDir: string, configuredTZ: string | undefined)
   const timer = setInterval(tick, 15 * 60_000);
   first.unref();
   timer.unref();
-  // A backup only writes new blocks and publishes a complete index last, so it can safely finish.
+  // A worker may finish independently or be interrupted by the service manager.
+  // The next startup reclaims its working copy; only fully published points are listed.
   return () => { clearTimeout(first); clearInterval(timer); worker?.unref(); };
 }
 
