@@ -245,6 +245,8 @@ export class HubDB {
         if (version < 19) this.db.exec(historyImportSchema);
         ensureTimelineCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
+        this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
+          WHERE t_end IS NOT NULL AND source != 'manual.correction'`);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
         this.db.exec(operationSchema);
@@ -518,9 +520,11 @@ export class HubDB {
     }
     const start = end - minutes * 60_000;
     const from = new Date(start).toISOString(), to = new Date(end).toISOString();
-    const roots = this.db.prepare<[number, number, string], { id: string }>(`
-      SELECT id FROM records WHERE source != 'manual.correction' AND t_start_ms <= ?
-        AND (t_start_ms >= ? OR julianday(t_end) > julianday(?))`).all(end, start, from).map(row => row.id);
+    const roots = this.db.prepare<[number, number, string, number], { id: string }>(`
+      SELECT id FROM records WHERE source != 'manual.correction' AND t_start_ms BETWEEN ? AND ?
+      UNION ALL
+      SELECT id FROM records WHERE source != 'manual.correction' AND t_end IS NOT NULL
+        AND julianday(t_end) > julianday(?) AND t_start_ms < ?`).all(start, end, from, start).map(row => row.id);
     const affected = this.db.prepare<[string, null, null], { id: string }>(
       `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null);
     const signature = createHmac("sha256", this.deletionPreviewKey).update(from).update(to);
