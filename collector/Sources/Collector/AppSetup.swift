@@ -27,6 +27,29 @@ enum AppSetup {
     return FileManager.default.fileExists(atPath: stamp.path) ? .distantPast : nil
   }
 
+  private static func initialHistoryMarker(in dataDir: URL) -> URL {
+    dataDir.appendingPathComponent(".initial-history-choice")
+  }
+
+  static func awaitInitialHistoryChoice(in dataDir: URL) throws -> Bool {
+    guard try HubBinding.read(from: dataDir).phase == .local else { return false }
+    let files = FileManager.default
+    let marker = initialHistoryMarker(in: dataDir)
+    if files.fileExists(atPath: marker.path) { return true }
+    let prepared = ["app-setup.json", "history.db"].contains {
+      files.fileExists(atPath: dataDir.appendingPathComponent($0).path)
+    }
+    guard !prepared else { return false }
+    try files.createDirectory(at: dataDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try PrivateFile.write(Data("pending\n".utf8), to: marker)
+    return true
+  }
+
+  static func finishInitialHistoryChoice(in dataDir: URL) throws {
+    do { try FileManager.default.removeItem(at: initialHistoryMarker(in: dataDir)) }
+    catch CocoaError.fileNoSuchFile {}
+  }
+
   @MainActor static func checkPlacement() -> Bool {
     let placement = AppPlacement.of(bundlePath: Bundle.main.bundlePath,
                                     home: FileManager.default.homeDirectoryForCurrentUser.path,

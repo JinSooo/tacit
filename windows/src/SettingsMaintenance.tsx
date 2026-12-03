@@ -9,6 +9,7 @@ import { maintenanceErrorText } from "./maintenanceErrors";
 import { canonicalRange } from "./localTimeline";
 import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsFreeSpace } from "./SettingsFreeSpace";
+import { SettingsIncrementalBackup } from "./SettingsIncrementalBackup";
 import { SettingsHistoryBackup } from "./SettingsHistoryBackup";
 import { SettingsRunLog } from "./SettingsRunLog";
 import type { OpenAuditTarget } from "./settingsTypes";
@@ -130,6 +131,7 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
       "请把密钥存进密码管理器，和数据备份分开保存。",
       "Save the key in a password manager, separate from your data backup.",
     )}>
+      {snapshot?.remote?.mode !== "remote" && <SettingsIncrementalBackup lang={lang} completed={onViewerCacheCleared} />}
       {snapshot?.remote?.mode !== "remote" && <Row title={l("整库备份", "Full data backup")} detail={<>{l(
         "生成一个新的版本化备份目录，包含加密文字记录和整理配置。服务端模式下会包含加密密钥文件。原始录音需要另外备份。",
         "Create a new versioned folder with encrypted text records and summarization settings. Server mode also includes its encrypted key file. Back up original audio separately.",

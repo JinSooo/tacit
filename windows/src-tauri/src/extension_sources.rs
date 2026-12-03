@@ -259,7 +259,7 @@ pub(crate) async fn extension_manage(
             ..
         }
     ) {
-        delete_guard = Some(state.remote.local_extension_delete_guard().await?);
+        delete_guard = Some(state.remote.local_maintenance_guard().await?);
         Some(state.hub.ready_port().ok_or("background_unavailable")?)
     } else {
         None
