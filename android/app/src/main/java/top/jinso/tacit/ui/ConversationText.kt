@@ -96,7 +96,8 @@ internal fun ConversationDetail(
                 // Like the Mac: what the conversation was about first, then the cleaned-up transcript.
                 val summary = remember(current, changes) {
                     val ids = current.map { it.record.id }.toSet()
-                    vault.summaries().firstOrNull { m -> m.recordIds.any(ids::contains) }
+                    if (private || vault.summaryExclusions(ids).isNotEmpty()) null
+                    else vault.summaries().firstOrNull { m -> m.recordIds.any(ids::contains) }
                 }
                 DetailTitle(summary?.title ?: format.conversationTitle(private))
                 if (summary != null) {

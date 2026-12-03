@@ -6,18 +6,18 @@ import { recordRoot } from "../record-catalog.ts";
 import type { ReviewItem } from "./day-review.ts";
 import type { DistillStore } from "./store.ts";
 
-const prefix = "distill_excluded:";
-const eligibleRoot = (root: string) => `NOT EXISTS (SELECT 1 FROM distill_state excluded WHERE excluded.k='${prefix}' || (${root}))`;
+export const excludedDistillPrefix = "distill_excluded:";
+const eligibleRoot = (root: string) => `NOT EXISTS (SELECT 1 FROM distill_state excluded WHERE excluded.k='${excludedDistillPrefix}' || (${root}))`;
 export const eligibleDistillRoot = eligibleRoot("r.id");
 export const eligibleDistillVersion = eligibleRoot(recordRoot("r"));
 
 export function excludedDistillRoot(hub: HubDB, root: string) {
-  return !!hub.db.prepare("SELECT 1 FROM distill_state WHERE k=?").get(prefix + root);
+  return !!hub.db.prepare("SELECT 1 FROM distill_state WHERE k=?").get(excludedDistillPrefix + root);
 }
 
 export function anyExcludedRoots(hub: HubDB, roots: readonly string[]) {
   return roots.length > 0 && !!hub.db.prepare(`SELECT 1 FROM json_each(?) ids
-    CROSS JOIN distill_state s ON s.k='${prefix}' || ids.value LIMIT 1`).get(JSON.stringify(roots));
+    CROSS JOIN distill_state s ON s.k='${excludedDistillPrefix}' || ids.value LIMIT 1`).get(JSON.stringify(roots));
 }
 
 export function excludedDistillRecord(hub: HubDB, id: string) {
@@ -63,7 +63,7 @@ export function excludeTimelineSegment(store: DistillStore, date: string, id: st
       roots.add(root);
     }
     const mark = sql.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES (?, 'true')");
-    for (const root of roots) mark.run(prefix + root);
+    for (const root of roots) mark.run(excludedDistillPrefix + root);
     store.withdrawExcludedEvidence(roots, date, now);
     return { excluded: roots.size, invalidation: projectionInvalidationSince(sql, before) };
   });
