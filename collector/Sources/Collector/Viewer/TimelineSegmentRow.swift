@@ -81,7 +81,7 @@ struct TimelineSegmentRow: View {
       .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
       if expanded {
-        let recordLocation = location.child("records/\(location.subpage ?? "")/\(TimelineDay.key(day))/\(item.id)")
+        let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
         let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
         TimelineSegmentRecords(day: day, item: item, dayRecords: records, alignsTimeLeading: showsTitle,
                                offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
@@ -281,7 +281,7 @@ struct TimelineSegmentRecords: View {
     deleting = true
     defer { deleting = false }
     do {
-      try await store.api.deleteSegment(day: day, id: item.id, recordIds: recordIds)
+      try await store.api.deleteSegment(item, on: day, recordIds: recordIds)
       store.revision += 1
     } catch {
       let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
@@ -351,7 +351,7 @@ private struct SegmentCorrectionSheet: View {
     busy = true
     defer { busy = false }
     do {
-      try await store.api.correctSegment(day: day, id: item.id, description: trimmed)
+      try await store.api.correctSegment(item, on: day, description: trimmed)
       store.revision += 1
       dismiss()
     } catch {

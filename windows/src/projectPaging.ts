@@ -1,4 +1,5 @@
 import type { TimelineDay, TimelinePage } from "./backendTypes";
+import { activityKey } from "./localTimeline";
 
 /** Pages read with "load earlier", kept next to the revision they were read at. */
 export interface ExtraPages { revision: number; days: TimelineDay[]; next_cursor: string | null }
@@ -14,14 +15,11 @@ export function mergePages(first: TimelinePage | undefined, extra: ExtraPages | 
   return { days: [...first.days, ...extra.days.filter(day => !dates.has(day.date))], next_cursor: extra.next_cursor };
 }
 
-/** Segments are identified per day, so the same id on two days is two segments. */
-export const segmentKey = (date: string, id: string) => date + "/" + id;
-
 /** Drops the segments (and then-empty days) that another part of the page already shows. */
 export function withoutShown(days: TimelineDay[], shown: ReadonlySet<string>): TimelineDay[] {
   if (!shown.size) return days;
   return days.flatMap(day => {
-    const items = day.items.filter(item => !shown.has(segmentKey(day.date, item.id)));
+    const items = day.items.filter(item => !shown.has(activityKey(item, day.date)));
     return items.length ? [{ ...day, items }] : [];
   });
 }

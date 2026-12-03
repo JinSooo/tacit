@@ -88,13 +88,13 @@ struct StoryUpdates: View {
   private func updates(_ days: [HubAPI.TimelineResult.Day]) -> some View {
     // 一件事可能跨几百天，按天惰性排版。
     LazyVStack(alignment: .leading, spacing: 12) {
-      ForEach(days.reversed()) { group in
+      ForEach(localTimelineGroups(days).reversed()) { group in
         if let day = TimelineDay.date(group.date) {
           VStack(alignment: .leading, spacing: 6) {
             TimelineDayHeading(day: day)
             VStack(spacing: 0) {
-              ForEach(group.items.reversed()) { item in
-                let key = "\(group.date)/\(item.id)"
+              ForEach(group.items.reversed(), id: \.timelineRowKey) { item in
+                let key = item.timelineRowKey
                 TimelineSegmentRow(day: day, item: item,
                                    location: location.child("story/\(threadId)"),
                                    expanded: reading.expandedRecord == key) {

@@ -18,12 +18,15 @@ import java.util.Locale
 
 internal fun countLabel(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
 
-internal class UiFormat(private val strings: UiStrings, val lang: AppLang, private val use24Hour: Boolean) {
+internal class UiFormat(
+    private val strings: UiStrings, val lang: AppLang, private val use24Hour: Boolean,
+    private val zone: ZoneId = ZoneId.systemDefault(),
+) {
     private val locale = if (lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val timeColumnWidth get() = if (lang == AppLang.EN && !use24Hour) 76 else 56
 
     private fun date(time: Long, pattern: String): String = Instant.ofEpochMilli(time)
-        .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern(pattern, locale))
+        .atZone(zone).format(DateTimeFormatter.ofPattern(pattern, locale))
 
     fun clock(time: Long, seconds: Boolean = false): String = date(time, when {
         lang == AppLang.ZH || use24Hour -> if (seconds) "HH:mm:ss" else "HH:mm"
@@ -81,7 +84,6 @@ internal class UiFormat(private val strings: UiStrings, val lang: AppLang, priva
     })
 
     fun lastHeardLabel(time: Long, now: Long = System.currentTimeMillis()): String {
-        val zone = ZoneId.systemDefault()
         val day = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         return when (day) {

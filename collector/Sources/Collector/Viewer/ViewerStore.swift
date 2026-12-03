@@ -74,7 +74,7 @@ enum Route: Hashable {
   case thread(String)
   case project(String)
   case threadStory(String)
-  case reviewItem(Date, String)
+  case reviewItem(Date, String, canonicalDate: String? = nil)
   case reviewRecord(String)
   case projectEvidenceRecord(project: String, record: String)
   case runtime
@@ -263,7 +263,10 @@ struct HistoryRecordFocus: Equatable {
 
   /// 远程下推同步到达后刷新侧栏项目；有删除或重置时递增 revision 触发界面重读（不反触发本地写回调）。
   func applyRemoteSync(reloadViews: Bool) {
-    if reloadViews { invalidateAfterExternalChange() }
+    if reloadViews {
+      activeDaysCache.clear()
+      invalidateAfterExternalChange()
+    }
     let binding = bindingRevision
     Task {
       if let latestProjects = try? await dataSource.projects(), binding == bindingRevision {

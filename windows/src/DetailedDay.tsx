@@ -4,7 +4,7 @@ import { api } from "./api";
 import { durationText } from "./ActivityRecords";
 import type { DayChapter, HistoryGroups, HistorySegment, RecordSearchFocus, RecordSummary } from "./backendTypes";
 import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane, type TimeRange } from "./DayLanes";
-import { localDay, shiftDay } from "./dates";
+import { localDayBounds } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel, sourcePresentation } from "./SourceIcons";
@@ -136,12 +136,17 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
   }, [data, wanted]);
   const extras = useResource(day + wanted.join(","), loadMissing, 0, !!data && wanted.length > 0).data;
   const records = useMemo(() => {
-    const items = [...(data?.records ?? []), ...(extras ?? []).filter(record => record !== null)];
+    const [start, end] = localDayBounds(day);
+    const items = [...(data?.records ?? []), ...(extras ?? []).flatMap(record => {
+      if (!record) return [];
+      const [first, last] = recordRange(record);
+      return record.id === focusRecord || first < end && (first >= start || last > start) ? [record] : [];
+    })];
     return [...new Map(items.filter(record => !deleted.has(record.id)).map(record => [record.id, record])).values()];
-  }, [data, extras, deleted]);
+  }, [day, data, extras, deleted, focusRecord]);
   const blocks = useMemo(() => data ? makeBlocks(records, data.groups, lang) : [], [records, data, lang]);
   const omittedSet = new Set(omitted);
-  const domain: TimeRange = [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()];
+  const domain: TimeRange = localDayBounds(day);
   const devices = useMemo(() => [...new Set(records.flatMap(record => record.device ? [record.device] : []))].sort(), [records]);
   const visibleDevice = devices.length > 1 && device && devices.includes(device) ? device : undefined;
   const deviceRecords = useMemo(() => visibleDevice ? records.filter(record => visibleDevice === record.device) : records, [records, visibleDevice]);
@@ -158,7 +163,7 @@ export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchF
     : visible.find(block => block.records.some(record => record.id === selected));
   const showRecord = selection?.kind === "record" && (!filtered || !!selectedBlock);
   const earliest = useMemo(() => records.reduce((first, record) => Math.min(first, Date.parse(record.t_start)), Infinity), [records]);
-  const duration = useMemo(() => unionDuration(records, [localDay(day).getTime(), localDay(shiftDay(day, 1)).getTime()]), [day, records]);
+  const duration = useMemo(() => unionDuration(records, localDayBounds(day)), [day, records]);
 
   function reveal(id: string) {
     setSource(undefined);

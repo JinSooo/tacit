@@ -161,13 +161,13 @@ struct ProjectPage: View {
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         LazyVStack(alignment: .leading, spacing: 16) {
-          ForEach(page.days) { group in
+          ForEach(localTimelineGroups(page.days)) { group in
             if let day = TimelineDay.date(group.date) {
               VStack(alignment: .leading, spacing: 6) {
                 TimelineDayHeading(day: day).padding(.horizontal, TimelineReadingLayout.edge)
                 VStack(spacing: 0) {
-                  ForEach(group.items) { item in
-                    let key = "\(group.date)/\(item.id)"
+                  ForEach(group.items, id: \.timelineRowKey) { item in
+                    let key = item.timelineRowKey
                     TimelineSegmentRow(day: day, item: item, offersThreadStory: true, location: location,
                                        expanded: reading.expandedSegment == key) {
                       reading.expandedSegment = reading.expandedSegment == key ? nil : key

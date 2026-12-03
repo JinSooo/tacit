@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { setTimeZone } from "bun:jsc";
 import { toLocalIso } from "../../packages/record/index.ts";
 import type { ReviewItem } from "../src/distill/day-review.ts";
 import appIcons from "../../schema/fixtures/timeline-app-icons.json";
 import { DistillStore } from "../src/distill/store.ts";
+import { Projection } from "../src/devices/projection.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -27,6 +29,96 @@ function timelineFixture() {
   });
   return { ...ctx, store, send, async cleanup() { await server.stop(true); ctx.cleanup(); } };
 }
+
+test("locate a saved segment by its evidence after the hub moves across a midnight boundary", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: at(30) });
+    expect(ctx.db.ingest([raw]).accepted).toBe(1);
+    const saved = segment("garden-work", [raw.id], null, 30);
+    ctx.store.upsertDay({ date: previousDay, detail: { items: [saved] } });
+    expect(await (await ctx.send(`/v1/timeline/record/${raw.id}`)).json())
+      .toEqual({ date: previousDay, segment_id: saved.id });
+  } finally { await ctx.cleanup(); }
+});
+
+test("a manual edit on a historical duplicate follows the same occurrence through both dates and search", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: at(30) });
+    ctx.db.ingest([raw]);
+    const saved = { ...segment("garden-work", [raw.id], null, 30),
+      evidence: [{ id: raw.id, at: raw.t_start, source: raw.source, title: raw.title }] };
+    const other = { ...saved, t_start: at(40), id: "later" };
+    ctx.store.upsertDay({ date: previousDay, detail: { items: [saved, other] } });
+    ctx.store.upsertDay({ date: day, detail: { items: [{ ...saved, t_start: new Date(saved.t_start).toISOString() }] } });
+    // Older versions could save a user's only edit on either copy.
+    ctx.store.setState("timeline_corrections:" + day, { [saved.id]: { record_ids: [raw.id], description: "Checked the northern gate." } });
+    const read = async (date: string) => (await (await ctx.send(`/v1/days/${date}`)).json()).detail.items;
+    for (const date of [previousDay, day]) expect((await read(date))[0].description).toBe("Checked the northern gate.");
+    expect((await read(previousDay))[1].description).toBe(other.description);
+    expect((await (await ctx.send("/v1/timeline?q=northern")).json()).days.map((row: { date: string }) => row.date))
+      .toEqual([day, previousDay]);
+    expect(await (await ctx.send(`/v1/timeline/record/${raw.id}`)).json()).toEqual({ date: previousDay, segment_id: saved.id });
+    for (const date of [previousDay, day]) {
+      const description = "Verified the gate on " + date;
+      expect((await ctx.send(`/v1/days/${date}/segments/${saved.id}`, "PATCH", { description })).status).toBe(200);
+      for (const owner of [previousDay, day]) expect((await read(owner))[0].description).toBe(description);
+    }
+    const privateContext = fixture({ source: "manual.note", t_start: at(32), sensitivity: "private" });
+    ctx.db.ingest([privateContext]);
+    ctx.store.upsertDay({ date: day, detail: { record_ids: [raw.id, privateContext.id], items: [saved] } });
+    // A later change in the source page's visibility withdraws only its inherited edit.
+    expect((await read(previousDay))[0].description).toBe("Verified the gate on " + previousDay);
+    expect((await read(day))[0].description).toBe("Verified the gate on " + day);
+  } finally { await ctx.cleanup(); }
+});
+
+test("one calendar response places saved segments, trusted headings and raw records in the viewer month", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: "2026-12-03T23:30:00+08:00" });
+    ctx.db.ingest([raw]);
+    const moved = { ...segment("docks", []), t_start: "2026-11-30T23:40:00+08:00" };
+    ctx.store.upsertDay({ date: "2026-11-30", detail: { items: [moved] } });
+    ctx.store.upsertDay({ date: "2026-12-09", detail: { summary: "Dock closed.", items: [],
+      day_start: "2026-12-09T00:00:00+09:00", day_end: "2026-12-10T00:00:00+09:00" } });
+    ctx.store.upsertDay({ date: "2026-12-10", detail: { summary: "Unknown day bounds.", items: [] } });
+    const calendar = (zone: string) => ctx.send("/v1/days/active?month=2026-12&time_zone=" + encodeURIComponent(zone));
+    expect(await (await calendar("Asia/Tokyo")).json()).toEqual({ month: "2026-12", time_zone: "Asia/Tokyo",
+      dates: ["2026-12-01", "2026-12-04", "2026-12-09"] });
+    expect((await (await calendar("Asia/Taipei")).json()).dates).toEqual(["2026-12-03"]);
+    expect((await calendar("Unknown/Place")).status).toBe(400);
+    // Samoa and American Samoa have the same midnight but label it one date apart.
+    ctx.store.upsertDay({ date: "2026-11-30", detail: { summary: "Reopened the greenhouse.", items: [],
+      day_start: "2026-11-30T00:00:00-11:00", day_end: "2026-12-01T00:00:00-11:00" } });
+    expect((await (await calendar("Pacific/Apia")).json()).dates).toContain("2026-12-01");
+  } finally { await ctx.cleanup(); }
+});
+
+test("the paired calendar includes the middle viewer date of a 25-hour hub day", () => {
+  const previous = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  setTimeZone("America/St_Johns");
+  const ctx = setup();
+  try {
+    // From 23:30 on October 31 through 00:30 on November 2 in Buenos Aires.
+    const now = Date.parse("2026-11-02T03:25:00Z");
+    const audio = fixture({ source: "mac.audio", kind: "span", t_start: "2026-11-01T02:15:00Z", t_end: "2026-11-01T15:15:00Z",
+      body: "[15:10:00] 我：温室的卷帘已经收好。" });
+    expect(ctx.db.ingest([audio, fixture({ t_start: "2026-11-02T03:10:00Z" })]).accepted).toBe(2);
+    const store = new DistillStore(ctx.db);
+    store.upsertDay({ date: "2026-11-01", detail: { items: [], cutoff: "2026-11-01T15:00:00Z" } });
+    expect(store.dayView("2026-11-01", { now })?.drafts).toMatchObject([{ record_ids: [audio.id] }]);
+    const params = { month: "2026-11", time_zone: "America/Argentina/Buenos_Aires" };
+    for (const admin of [false, true]) {
+      expect(new Projection(ctx.db, now).read("days.active", params, 1_000_000, admin))
+        .toMatchObject({ dates: ["2026-11-01", "2026-11-02"] });
+    }
+  } finally {
+    ctx.cleanup();
+    setTimeZone(previous);
+  }
+});
 
 test("day and project reads recover app names from records cited in an old review", async () => {
   const ctx = timelineFixture();

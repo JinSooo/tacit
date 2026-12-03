@@ -1,5 +1,5 @@
 // 中枢连接配置。Agent 侧薄进程（MCP、钩子）也会引用，只能依赖 node 内置模块。
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readlinkSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -94,9 +94,13 @@ export function isUtcTimezone(tz: string): boolean {
   return UTC_ZONES.has(tz);
 }
 
+// Bun caches the default IANA zone. Keep an OS-following override distinguishable
+// from an explicit TZ supplied by launchd or the server administrator.
+let systemZoneOverride: string | undefined;
+
 export function resolveTimezone(env: NodeJS.ProcessEnv = process.env, dataDir = dataDirOf(env)): { timezone: string | null; source: TimezoneSource } {
   const fromEnv = env.TZ?.trim();
-  if (fromEnv) return { timezone: fromEnv, source: "env" };
+  if (fromEnv && !(env === process.env && fromEnv === systemZoneOverride)) return { timezone: fromEnv, source: "env" };
   const file = readHubFile(dataDir);
   if (file?.timezone !== undefined) {
     if (!isValidTimeZone(file.timezone)) throw new Error("hub.json 的 timezone 必须是合法的 IANA 时区名");
@@ -110,6 +114,25 @@ export function applyTimezone(env: NodeJS.ProcessEnv = process.env, dataDir = da
   const resolved = resolveTimezone(env, dataDir);
   if (resolved.source === "file" && resolved.timezone) env.TZ = resolved.timezone;
   return resolved;
+}
+
+/** Both long-lived Mac workers see a replaced /etc/localtime without interrupting in-flight uploads or model calls. */
+export function followMacSystemTimezone(dataDir: string, link = "/etc/localtime", interval = 5000): () => void {
+  if (process.platform !== "darwin" || hubModeOf() !== "mac" || resolveTimezone(process.env, dataDir).source !== "unset") return () => {};
+  const refresh = () => {
+    let target: string;
+    try { target = readlinkSync(link); } catch { return; }
+    const zone = /(?:^|\/)zoneinfo\/(.+)$/.exec(target)?.[1];
+    if (!isValidTimeZone(zone) || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return;
+    process.env.TZ = systemZoneOverride = zone;
+  };
+  watchFile(link, { interval, persistent: false }, refresh);
+  refresh();
+  return () => {
+    unwatchFile(link, refresh);
+    if (systemZoneOverride && process.env.TZ === systemZoneOverride) delete process.env.TZ;
+    systemZoneOverride = undefined;
+  };
 }
 
 export interface TimezoneStatus {

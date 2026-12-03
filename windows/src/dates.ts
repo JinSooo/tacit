@@ -20,9 +20,27 @@ export function formatReadingDate(date: Date, lang: Lang): string {
 }
 
 export function shiftDay(key: string, delta: number): string {
-  const date = localDay(key);
-  date.setDate(date.getDate() + delta);
-  return toDayKey(date);
+  const date = new Date(`${key}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return date.toISOString().slice(0, 10);
+}
+
+export function localDayBounds(key: string): [number, number] {
+  return [localDay(key).getTime(), localDay(shiftDay(key, 1)).getTime()];
+}
+
+export function dayKeyFormatter(timeZone: string | undefined): ((instant: number) => string) | undefined {
+  if (!timeZone) return;
+  try {
+    const format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    return instant => {
+      const parts = format.formatToParts(instant);
+      return ["year", "month", "day"].map(part => parts.find(value => value.type === part)?.value).join("-");
+    };
+  } catch {
+    // Older Hub versions and WebView time zone databases can report an unknown zone.
+    return undefined;
+  }
 }
 
 export function shiftMonth(key: string, delta: number): string {
