@@ -35,37 +35,63 @@ public struct LocalTimelineDay: Sendable {
     return TimelineDay.key(shifted, calendar: utc)
   }
 
-  public static func canonicalBounds(of diary: DayDiary) -> DateInterval? {
+  private struct BoundaryEvidence {
+    let possibleDays: Set<DateInterval>
+
+    var exact: DateInterval? { possibleDays.count == 1 ? possibleDays.first : nil }
+
+    func draftExpiry(at now: Date) -> Date? {
+      guard let latestStart = possibleDays.map(\.start).max(),
+            let earliestEnd = possibleDays.map(\.end).min(),
+            now >= latestStart, now < earliestEnd else { return nil }
+      return earliestEnd
+    }
+  }
+
+  private static let knownZones = TimeZone.knownTimeZoneIdentifiers.compactMap(TimeZone.init(identifier:))
+
+  private static func boundaries(of diary: DayDiary) -> BoundaryEvidence {
     let explicitStart = diary.dayStart.flatMap(ViewerTime.parse)
     let explicitEnd = diary.dayEnd.flatMap(ViewerTime.parse)
-    if let start = explicitStart, let end = explicitEnd, end > start {
-      return DateInterval(start: start, end: end)
+    if let start = explicitStart, let end = explicitEnd, start < end {
+      return BoundaryEvidence(possibleDays: [DateInterval(start: start, end: end)])
     }
-    // Legacy starts and ends use the Hub's clock. Offsets on either side of
-    // a DST transition can establish different offsets for the two midnights.
+
+    // An offset in a legacy row only tells us the clock at that instant.
+    // Check every matching zone, including a fixed offset, because DST can
+    // change after the last sample or before the first one.
     let starts = (diary.detail?.items ?? []).map(\.tStart) + (diary.drafts ?? []).map(\.tStart)
     let ends = (diary.detail?.items ?? []).map(\.tEnd) + (diary.drafts ?? []).map(\.tEnd)
-    let samples = (starts + ends).compactMap { stamp -> (instant: Date, offset: TimeInterval)? in
+    let samples = Set(starts + ends).compactMap { stamp -> (instant: Date, offset: Int)? in
       guard String(stamp.prefix(10)) == diary.date, stamp.count >= 20,
             let instant = ViewerTime.parse(stamp),
             let wallClock = ViewerTime.parse(String(stamp.prefix(19)) + "Z") else { return nil }
-      return (instant, wallClock.timeIntervalSince(instant).rounded())
+      let offset = Int(wallClock.timeIntervalSince1970 - floor(instant.timeIntervalSince1970))
+      return (instant, offset)
     }
-    guard let first = samples.min(by: { $0.instant < $1.instant }),
-          let last = samples.max(by: { $0.instant < $1.instant }),
-          let midnight = TimelineDay.date(diary.date, calendar: utc),
-          let nextMidnight = utc.date(byAdding: .day, value: 1, to: midnight) else { return nil }
-    let start = explicitStart ?? midnight.addingTimeInterval(-first.offset)
-    let end = explicitEnd ?? nextMidnight.addingTimeInterval(-last.offset)
-    return end > start ? DateInterval(start: start, end: end) : nil
+    guard let first = samples.first else { return BoundaryEvidence(possibleDays: []) }
+    let zones = knownZones + (TimeZone(secondsFromGMT: first.offset).map { [$0] } ?? [])
+    let possibleDays = zones.compactMap { zone -> DateInterval? in
+      guard samples.allSatisfy({ zone.secondsFromGMT(for: $0.instant) == $0.offset }) else { return nil }
+      var calendar = utc
+      calendar.timeZone = zone
+      guard let date = TimelineDay.date(diary.date, calendar: calendar),
+            TimelineDay.key(date, calendar: calendar) == diary.date else { return nil }
+      let day = ViewerTime.dayBounds(date, calendar: calendar)
+      guard explicitStart.map({ $0 == day.start }) ?? true,
+            explicitEnd.map({ $0 == day.end }) ?? true else { return nil }
+      return DateInterval(start: day.start, end: day.end)
+    }
+    return BoundaryEvidence(possibleDays: Set(possibleDays))
   }
 
-  public static func liveDraftExpiry(in diary: DayDiary, at now: Date, calendar: Calendar) -> Date? {
-    if let bounds = canonicalBounds(of: diary) {
-      return now >= bounds.start && now < bounds.end ? bounds.end : nil
-    }
-    guard diary.date == TimelineDay.key(now, calendar: calendar) else { return nil }
-    return ViewerTime.dayBounds(now, calendar: calendar).end
+  public static func canonicalBounds(of diary: DayDiary) -> DateInterval? {
+    boundaries(of: diary).exact
+  }
+
+  public static func liveDraftExpiry(in diary: DayDiary, at now: Date) -> Date? {
+    guard diary.drafts?.isEmpty == false else { return nil }
+    return boundaries(of: diary).draftExpiry(at: now)
   }
 
   public static func displayKey(start: Date?, canonicalDate: String, calendar: Calendar = .current) -> String {
@@ -74,41 +100,44 @@ public struct LocalTimelineDay: Sendable {
 
   public func project(_ diaries: [DayDiary], now: Date) -> DayDiary? {
     let sameDate = diaries.first { $0.date == key }
-    let matching = diaries.filter { Self.canonicalBounds(of: $0) == interval }
-    let overviewSource = matching.count == 1 ? matching.first
-      : matching.isEmpty ? sameDate.flatMap { Self.canonicalBounds(of: $0) == nil ? $0 : nil } : nil
+    let sources = diaries.sorted { $0.date > $1.date }.map { ($0, Self.boundaries(of: $0)) }
+    let matching = sources.filter { $0.1.exact == interval }.map(\.0)
     var items: [DayDiary.Item] = []
     var drafts: [DayDiary.Draft] = []
-    var contributingDates = Set<String>()
     var seenItems = Set<String>()
     var seenDrafts = Set<String>()
     var omitted = Set<String>()
     var live: DayDiary?
-    for diary in diaries {
+    for (diary, evidence) in sources {
       let polished = (diary.detail?.reviewedItems ?? []).filter { belongs($0.start, canonicalDate: diary.date) }
-      let expiry = Self.liveDraftExpiry(in: diary, at: now, calendar: calendar)
-      let fresh = (diary.drafts ?? []).compactMap { draft -> DayDiary.Draft? in
-        guard let expiry, belongs(draft.item.start, canonicalDate: diary.date) else { return nil }
-        return draft.inCanonicalDay(diary.date, expiresAt: expiry)
-      }
-      if !fresh.isEmpty { live = diary }
-      let overlaps = Self.canonicalBounds(of: diary).map { $0.start < interval.end && $0.end > interval.start } ?? false
-      if overlaps || diary.date == key || !polished.isEmpty || !fresh.isEmpty {
+      let overlaps = evidence.possibleDays.contains { $0.start < interval.end && $0.end > interval.start }
+      if overlaps || diary.date == key || !polished.isEmpty {
         omitted.formUnion(diary.detail?.omittedRecordIds ?? [])
       }
-      if !polished.isEmpty || !fresh.isEmpty { contributingDates.insert(diary.date) }
-      items += polished.map { $0.inCanonicalDay(diary.date) }.filter { seenItems.insert($0.key(on: key)).inserted }
-      drafts += fresh.filter { seenDrafts.insert($0.item.key(on: key)).inserted }
+      items += polished.map { $0.inCanonicalDay(diary.date) }.filter { seenItems.insert($0.occurrenceKey(on: key)).inserted }
     }
-    drafts.removeAll { seenItems.contains($0.item.key(on: key)) }
-    items.sort { ($0.start ?? interval.start, $0.key(on: key)) < ($1.start ?? interval.start, $1.key(on: key)) }
-    drafts.sort { ($0.item.start ?? interval.start, $0.item.key(on: key)) < ($1.item.start ?? interval.start, $1.item.key(on: key)) }
+    // Complete all polished rows first so a copy stored as a draft in a
+    // different canonical day cannot survive the transition to polished.
+    for (diary, evidence) in sources {
+      guard let expiry = evidence.draftExpiry(at: now) else { continue }
+      let fresh = (diary.drafts ?? []).compactMap { draft -> DayDiary.Draft? in
+        guard let start = draft.item.start, belongs(start, canonicalDate: diary.date) else { return nil }
+        let occurrence = draft.item.occurrenceKey(on: diary.date)
+        guard !seenItems.contains(occurrence), seenDrafts.insert(occurrence).inserted else { return nil }
+        return draft.inCanonicalDay(diary.date, expiresAt: expiry)
+      }
+      if !fresh.isEmpty && live == nil { live = diary }
+      drafts += fresh
+    }
+    items.sort { ($0.start ?? interval.start, $0.occurrenceKey(on: key)) < ($1.start ?? interval.start, $1.occurrenceKey(on: key)) }
+    drafts.sort { ($0.item.start ?? interval.start, $0.id) < ($1.item.start ?? interval.start, $1.id) }
 
-    let preserved = overviewSource.flatMap { source -> DayDiary? in
+    let contributingDates = Set(items.compactMap(\.canonicalDate) + drafts.compactMap(\.canonicalDate))
+    let preserved = matching.count == 1 ? matching.first.flatMap { source -> DayDiary? in
       guard contributingDates.subtracting([source.date]).isEmpty,
             source.detail?.items?.allSatisfy({ belongs($0.start, canonicalDate: source.date) }) ?? true else { return nil }
       return source
-    }
+    } : nil
     let reviewed = !items.isEmpty || preserved?.detail?.reviewedItems != nil
     let summary = preserved == nil ? Self.summary(from: items) : preserved?.detail?.summary
     let cutoff = preserved?.detail?.cutoff

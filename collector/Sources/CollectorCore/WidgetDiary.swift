@@ -13,15 +13,15 @@ extension WidgetSnapshot {
     let selection = TimelineDaySelection(diary: diary, isToday: true, now: now)
     let items = (selection.reviewedItems ?? []) + selection.drafts
     let draftExpiry = Dictionary((diary.drafts ?? []).compactMap { draft in
-      draft.expiresAt.map { (draft.item.key(on: day), $0) }
+      draft.expiresAt.map { (draft.item.occurrenceKey(on: day), $0) }
     }, uniquingKeysWith: min)
-    let draftKeys = Set(selection.drafts.map { $0.key(on: day) })
+    let draftKeys = Set(selection.drafts.map { $0.occurrenceKey(on: day) })
     let segments = items.compactMap { item -> (id: String, segment: Segment)? in
       let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
       guard let start = item.start, TimelineDay.key(start, calendar: calendar) == day, !title.isEmpty else { return nil }
       let end = min(item.end ?? start, midnight)
       let first = item.apps?.first ?? item.sources.first.map { DayDiary.Item.App(source: $0, app: nil) }
-      let key = item.key(on: day)
+      let key = item.occurrenceKey(on: day)
       return (key, Segment(
         start: start, end: TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: start, end: end) ? end : start,
         title: title, description: item.description, source: first?.source, icon: first.flatMap(iconFor),
