@@ -212,6 +212,11 @@ private final class FixtureKeys: @unchecked Sendable {
     let rejected = try await fixtureAction("ingest", items, committed.route)
     #expect(rejected?.body["rejected"]?.arrayValue?.count == 1)
     trace.record(.result,.failed,.init(rejected: 1, code: .invalid_input))
+    let start = Date().addingTimeInterval(-1800)
+    recorder.recordCaptureState([.pause(true)], at: start.addingTimeInterval(-300))
+    // Check the test process's own authorization without requesting microphone access.
+    let microphone = SystemPermissions.microphoneAccess()
+    recorder.recordCaptureState([.pause(false), .permission(.audio, microphone)], at: start.addingTimeInterval(300))
     let batch = try #require(await recorder.batch())
     let receipt = try await connection.client.send(op: OperationRecorder.publishOp, body: batch)
     try #require(batch.matches(receipt.bodyData))
@@ -229,6 +234,12 @@ private final class FixtureKeys: @unchecked Sendable {
     #expect(!preview.json.contains(attempt.trace_key))
     #expect(!preview.json.contains("fictional private upload"))
     #expect(!preview.json.contains("Synthetic e2e"))
+    let capture = try await reports.operationReport(category: "capture", minutes: 0, range: start...start.addingTimeInterval(600))
+    let history = try #require(capture.report.captureHistory)
+    #expect(history.before.map(\.value) == ["paused"])
+    #expect(Set(history.during.map(\.value)) == ["resumed", microphone.rawValue])
+    #expect(history.before.allSatisfy { $0.device == pairing.deviceID && !$0.uncertain })
+    #expect(capture.summary.captureCount == 3)
     return
   }
   if rePair {

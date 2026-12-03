@@ -104,6 +104,12 @@ internal class OperationJournal(
         now = at
         val cutoff = now - RETENTION_MS
         removeEvents { it.getLong("at_ms") <= cutoff }
+        for (control in captureStates.keys().asSequence().toList()) {
+            if (captureStates.getJSONObject(control).getLong("at") <= now - CAPTURE_RESAMPLE_MS) {
+                captureStates.remove(control)
+                metadataChanged = true
+            }
+        }
         for (key in traces.keys().asSequence().toList()) {
             if (traces.getJSONObject(key).getLong("at") <= cutoff) {
                 traces.remove(key)
@@ -199,7 +205,7 @@ internal class OperationJournal(
     fun captureState(state: CaptureState, at: Long): Boolean {
         if (at <= now - RETENTION_MS) return false
         val previous = captureStates.optJSONObject(state.control)
-        if (previous?.optString("value") == state.wire && at - previous.getLong("at") < CAPTURE_RESAMPLE_MS) return false
+        if (previous?.optString("value") == state.wire && at - previous.getLong("at") in 0L until CAPTURE_RESAMPLE_MS) return false
         val attrs = JSONObject().put("control", state.control).put("target", "audio").put("value", state.wire)
         if (!enqueue(Operation.CAPTURE_STATE, token(), 1, at, "result", "succeeded", attrs)) return false
         captureStates.put(state.control, JSONObject().put("value", state.wire).put("at", at))

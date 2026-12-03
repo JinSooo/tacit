@@ -147,9 +147,9 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[]) {
     const origin = e.origin ?? (e.component === "collector" && !e.parent_span_id ? {span:e, process_instance:e.process_instance, owner_host:e.owner_host} : undefined);
     if (origin) {
       const {span, process_instance, owner_host} = origin;
-      const intent = e.component === "collector" && (e.phase === "intent" || e.operation === "capture.state");
+      const startsRun = e.component === "collector" && (e.phase === "intent" || e.operation === "capture.state");
       ensureOrigin.run(span.trace_id,span.span_id,span.operation,span.component,span.device,span.started_ms,
-        intent ? attrs : "{}",process_instance,owner_host,Number(intent));
+        startsRun ? attrs : "{}",process_instance,owner_host,Number(startsRun));
     } else if (!e.parent_span_id && e.phase === "intent") {
       db.prepare(`INSERT OR IGNORE INTO operation_runs(trace_id,span_id,operation,component,device,started_ms,status,attrs_json,process_instance,owner_host,owner_pid)
         VALUES(?,?,?,?,?,?,'running',?,?,?,?)`).run(e.trace_id,e.span_id,e.operation,e.component,e.device,e.started_ms,attrs,e.process_instance,e.owner_host,e.owner_pid);

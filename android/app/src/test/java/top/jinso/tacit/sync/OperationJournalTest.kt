@@ -141,7 +141,13 @@ class OperationJournalTest {
         restarted.acknowledge(batch, accepted = 6, gaps = 0)
         assertNull(restarted.batch())
         assertFalse(restarted.captureState(CaptureState.DISABLED, now + 86_400_000))
-        assertTrue(restarted.captureState(CaptureState.DISABLED, now + 86_400_005))
+        val lastObservation = now + 86_400_005
+        assertTrue(restarted.captureState(CaptureState.DISABLED, lastObservation))
         assertEquals(1, restarted.batch()!!.events.size)
+        restarted.advance(lastObservation + 86_400_000)
+        assertEquals(0, restarted.metadata().getJSONObject("captureStates").length())
+        assertEquals(1, restarted.batch()!!.events.size)
+        restarted.advance(lastObservation + 30 * 86_400_000L)
+        assertNull(restarted.batch())
     }
 }

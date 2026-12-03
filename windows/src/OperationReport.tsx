@@ -15,7 +15,7 @@ interface Report {
   from: string;
   to: string;
   capture_history?: CaptureReadings;
-  summary: { trace_count: number; event_count: number; capture_count?: number; incomplete: boolean;
+  summary: { trace_count: number; event_count: number; capture_count?: number; incomplete: boolean; truncated?: boolean;
     failures: { event_id: string; operation: string; step: string; error_code: string }[] };
   traces: { run: { trace_id: string; operation: string; started_ms: number };
     events: { event_id: string; event_ms: number; operation: string; phase: string; outcome: string;
@@ -107,7 +107,10 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
           <option value="sync">{l("设备同步","Device sync")}</option><option value="audio">{l("录音转写","Transcription")}</option>
           <option value="plugin">{l("采集插件","Capture plugins")}</option><option value="agent">{l("AI 工具","AI tools")}</option>
         </select></Row>
-      <p>{l("诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
+      <p>{category === "all" || category === "capture" ? l(
+        "诊断包包含设备采集状态，以及所选时段开始前的最后一次观测。生成后可预览并选择是否分享。",
+        "The report includes capture settings and permissions, including the last observation before the range. Preview it before sharing.") :
+        l("诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
         "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing.")}</p>
     </> : <>
       <code aria-label={l("诊断编号","Report ID")}>{report.id}</code>
@@ -115,6 +118,7 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
       {(report.summary.trace_count > 0 || !report.summary.capture_count) && <p>{l(`${report.summary.trace_count} 次操作，共 ${report.summary.event_count} 条事件`,
         `${report.summary.trace_count} operations, ${report.summary.event_count} events`)}</p>}
       {!report.summary.trace_count && !report.summary.capture_count ? <p className="attention">{l("这段时间内，中枢没有收到符合条件的操作，无法确认原因。","The hub received no matching operations in this time range. The cause is unknown.")}</p> :
+        report.summary.truncated ? <p className="attention">{l("报告已达条数上限，部分记录未列出。","The report reached its limit. Some records were omitted.")}</p> :
         report.summary.incomplete && <p className="attention">{l("部分操作的证据不完整，无法确认这些操作的根因。","Some operations have incomplete evidence. Their cause is unconfirmed.")}</p>}
       {!!report.summary.capture_count && report.capture_history &&
         <CaptureHistory history={report.capture_history} lang={lang} expanded={category === "capture" || !report.traces.length} />}

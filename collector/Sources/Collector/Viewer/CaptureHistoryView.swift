@@ -23,6 +23,7 @@ struct CaptureHistoryView: View {
       case "denied": return L10n.text(zh: "未获授权", en: "Permission denied")
       case "undetermined": return L10n.text(zh: "尚未决定授权", en: "Permission undecided")
       case "not_required": return L10n.text(zh: "无需授权", en: "No permission required")
+      case "unknown" where control == "permission": return L10n.text(zh: "权限未知", en: "Permission unknown")
       default: return L10n.text(zh: "状态未知", en: "Unknown state")
       }
     }
@@ -44,7 +45,7 @@ struct CaptureHistoryView: View {
           if history.before.isEmpty { Text(L10n.text(zh: "没有更早的状态记录。", en: "No earlier state was observed.")) }
           rows(history.before)
           Text(L10n.text(zh: "时段内观测", en: "Observed in the range")).bold()
-          if history.during.isEmpty { Text(L10n.text(zh: "这个时段没有新的状态观测。", en: "The hub has no new observations for this range.")) }
+          if history.during.isEmpty { Text(L10n.text(zh: "这个时段没有新的观测，期间是否发生变化仍然未知。", en: "There are no new observations in this range. Changes during it are unknown.")) }
           rows(history.during)
         }.font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       }.frame(maxHeight: 180)

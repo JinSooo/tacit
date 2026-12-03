@@ -14,14 +14,14 @@ import top.jinso.tacit.audio.CaptureStateObserver
 class TacitApp : Application() {
     lateinit var prefs: Preferences; private set
     @Volatile private var opened: Vault? = null
-    internal val captureState by lazy { CaptureStateObserver(this) { opened } }
+    internal val captureState by lazy { CaptureStateObserver(this, { opened }, ::onSendableChange) }
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = synchronized(this) {
-        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript) {
-            SyncWorker.enqueue(this, newRecord = true)
-        }.also { opened = it }
+        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript, ::onSendableChange).also { opened = it }
     }
+
+    private fun onSendableChange() { SyncWorker.enqueue(this, newRecord = true) }
 
     internal fun resumeSummaryWorker() {
         Thread({

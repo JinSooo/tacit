@@ -337,3 +337,15 @@ test("capture reports keep extension identity scoped, reject invalid readings at
   expect(mac!.source_ref).not.toBe(win!.source_ref);
   expect(JSON.stringify(report)).not.toContain(ref);
 });
+
+test("a busy capture period preserves its opening observation within the report's event budget", async () => {
+  const request = api(), start = Date.now()-90_000;
+  const events = Array.from({length:245}, (_,i) => reading(i+1,start+i-1,"pause","collector",i%2 ? "paused" : "resumed"));
+  for (let i=0; i<events.length; i+=64) {
+    expect((await request("/v1/operations/publish","POST",{device:"mac",events:events.slice(i,i+64)})).status).toBe(200);
+  }
+  const cases = new DiagnosticCases(ctx.db);
+  const report = cases.get(cases.create({category:"capture",from:new Date(start).toISOString(),to:new Date().toISOString()}).id);
+  expect(report).toMatchObject({summary:{capture_count:240,incomplete:true,truncated:true},capture_history:{before:[{at_ms:start-1}]}});
+  expect((report as {capture_history:{during:unknown[]}}).capture_history.during).toHaveLength(239);
+});
