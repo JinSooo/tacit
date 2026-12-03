@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBackup } from "../src/backup.ts";
 import { HubDB, verifyDbKey } from "../src/db.ts";
 import { acquireHistoryAccess, restoreDirectory } from "../src/history-access.ts";
 import { fixture, networkDenied } from "./helpers.ts";
@@ -204,7 +203,7 @@ test("desktop restoration supports v1 and preserves a target with tombstones onl
       target.deleteMany([note.id], "android-fixture");
     } finally { live.close(); target.close(); }
     const path = join(temp.base, "legacy-package");
-    createBackup(source.directory, path, sourceKey);
+    source.run("create", ["--output", path]);
     const hub = join(destination.directory, "hub.json");
     writeFileSync(hub, '{"timezone":"America/Chicago","port":47899}\n');
     const before = readFileSync(protectedTarget.file);
