@@ -53,6 +53,7 @@ type Invitation = { code: Buffer; expires: number; relay: RelayConfig | null; ro
 type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revision?: number; authenticating?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Result = { status: number; body: object };
 const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
+const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify"]);
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -630,7 +631,9 @@ export class DeviceService {
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"));
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
-    const reading = device !== null && (input?.op === "projection.pull" || typeof input?.op === "string" && (uncachedReads.has(input.op) || input.op === "diagnostic.case.create" || projectionReads.has(input.op)));
+    const reading = device !== null && typeof input?.op === "string" &&
+      (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
+        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op));
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
@@ -701,7 +704,7 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
-      if (context && typeof input?.op === "string" && freshRecordReads.has(input.op)) {
+      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op))) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;

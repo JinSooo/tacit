@@ -928,7 +928,7 @@ test("历史导入经真实信箱在同一事务留下上行收据，换 nonce �
       identities: [{ device: "mac", kind: "mac", sources: ["mac.screen"] }] });
     expect(started.status).toBe(200);
     const record = fixture({ body: "虚构的信箱导入正文" });
-    const batch = { session_id: started.body.session_id, batch_number: 1, records: [record] };
+    const batch = { session_id: started.body.session_id, batch_number: 1, records: [{ ...record, distill_excluded: false }] };
     await hub.stop();
     const nonce = await submit(box, admin, "history.import.batch", batch, hub.time());
     const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);

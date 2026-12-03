@@ -106,6 +106,8 @@ export class DistillStore {
     const exists = this.sql.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?");
     if (!exists.get("derived_record_refs")) ensureEvidenceIndex(this.sql, true);
     if (!exists.get("frame_span_cache")) this.sql.exec(frameSpanCacheSchema(true));
+    if (!exists.get("chat_alias_state")) this.sql.exec("CREATE TEMP TABLE chat_alias_state(k INTEGER PRIMARY KEY, reset TEXT)");
+    if (!exists.get("pending_frame_records")) this.sql.exec("CREATE TEMP TABLE pending_frame_records(record_id TEXT PRIMARY KEY)");
   }
   frames(): Frame[] { return this.sql.prepare("SELECT * FROM frames ORDER BY t_start_ms,id").all().map(r => decode<Frame>(r as Row)); }
   persistFrames(cursor: number, now = Date.now(), before?: number) {

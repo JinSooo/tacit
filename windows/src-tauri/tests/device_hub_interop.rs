@@ -364,6 +364,7 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
                     "id": hist_id,
                     "source": "windows.browser",
                     "source_ref": "win-hist-browser-1",
+                    "distill_excluded": true,
                     "device": "win-old22222",
                     "kind": "span",
                     "t_start": "2026-11-28T09:00:00Z",
@@ -384,12 +385,29 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
     let finish_reply = session
         .send(
             "history.import.finish",
-            json!({ "session_id": session_id }),
+            json!({ "session_id": session_id, "distill_exclusions": true }),
             Duration::from_secs(10),
         )
         .await
         .expect("history.import.finish");
     assert_eq!(finish_reply.status, 200, "finish body: {}", finish_reply.body);
+    assert_eq!(finish_reply.body["queued_days"], 0);
+    let changes = session
+        .send(
+            "history.import.changes",
+            json!({ "session_id": session_id, "after": 0, "distill_exclusions": true }),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("history.import.changes");
+    assert_eq!(changes.status, 200, "changes body: {}", changes.body);
+    assert_eq!(changes.body["changes"], json!([{ "id": hist_id, "kind": "excluded" }]));
+    let original = session
+        .send("records.get", json!({ "ids": [hist_id] }), Duration::from_secs(10))
+        .await
+        .expect("public original after exclusion");
+    assert_eq!(original.status, 200);
+    assert!(original.body.to_string().contains("Visited the community seed catalog"));
 }
 
 #[cfg(windows)]
