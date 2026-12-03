@@ -1,7 +1,7 @@
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { chatAliases } from "./chat-aliases.ts";
-import { recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { recordDeviceFamily, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 
 /** 与存储实验一致：中文重叠两字，非中文原样交给 unicode61。 */
 export function bigram(text: string): string {
@@ -24,7 +24,7 @@ const screenKey = (prefix = "") => `json_array(${prefix}device,${prefix}title,
   json_extract(${prefix}context,'$.url'),${prefix}sensitivity='private')`;
 const timeKey = (row: string) => `(${row}.t_start_ms,${row}.id)`;
 
-// Structural indexes only. Existing v19 snapshots may omit them and use the same SQL.
+// Structural indexes only. Frozen v19 snapshots may omit them.
 export const recordSearchIndexes = `
   CREATE INDEX IF NOT EXISTS records_content_time ON records(t_start_ms DESC,id DESC) WHERE ${tier(0)};
   CREATE INDEX IF NOT EXISTS records_skeleton_time ON records(t_start_ms DESC,id DESC) WHERE ${tier(1)};
@@ -38,6 +38,26 @@ type Position = [number, string];
 export type RecordPageKey = { rowid: number; t_start_ms: number; id: string; tier: number };
 export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string };
 type Predicate = (row: string, args: unknown[]) => string;
+type MatchedKey = RecordPageKey & { screen_group: string | null };
+
+const position = (key: { t_start_ms: number; id: string }): Position => [key.t_start_ms, key.id];
+const condition = (parts: string[]) => parts.filter(Boolean).map(part => `AND ${part}`).join(" ");
+const ordered = "ORDER BY r.t_start_ms DESC,r.id DESC";
+
+function familyDevices(hub: HubDB, family: NonNullable<ReturnType<typeof recordDeviceFamily>>) {
+  // Seek once per distinct stored ID, including imported or unpaired devices.
+  // DISTINCT over the same range would step over every record for those IDs.
+  return hub.db.prepare<[string, string, string, string], string>(`
+    WITH RECURSIVE devices(id) AS (
+      SELECT (SELECT device FROM records INDEXED BY records_device_time
+        WHERE device >= ? AND device < ? ORDER BY device LIMIT 1)
+      UNION ALL
+      SELECT (SELECT device FROM records INDEXED BY records_device_time
+        WHERE device > devices.id AND device < ? ORDER BY device LIMIT 1)
+      FROM devices WHERE id IS NOT NULL
+    ) SELECT id FROM devices WHERE id GLOB ?
+  `).pluck().all(family.start, family.end, family.end, family.glob);
+}
 
 function listCursor(cursor: string | null, prioritized: boolean): { tier: number; position?: Position } {
   if (!cursor) return { tier: 0 };
@@ -58,7 +78,7 @@ const ftsPhrase = (word: string) => ftsQuote(bigram(word).trim().replace(/\s+/g,
 const ftsMatch = (row: string) => `EXISTS (SELECT 1 FROM records_fts WHERE records_fts MATCH ? AND rowid=${row}.rowid)`;
 const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
-const sparseProbeLimit = 8192;
+const orderedProbeLimit = 8192;
 const hanScanLimit = 32_768;
 const hanBigramRanges = [[0x3400, 0xa000], [0xf900, 0xfb00]] as const;
 
@@ -110,19 +130,14 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const cursor = listCursor(params.get("cursor"), prioritizeContent);
   const source = params.get("source");
   const device = params.get("device");
-  const scopePredicates: Predicate[] = [];
   const datePredicates: Predicate[] = [];
-  if (device !== null) scopePredicates.push((row, args) => {
-    args.push(device);
-    return recordDeviceFilter(device).replaceAll("r.device", `${row}.device`);
-  });
-  if (source !== null) scopePredicates.push((row, args) => { args.push(source); return `${row}.source=?`; });
   for (const [field, operator] of [["from", ">="], ["to", "<="]] as const) if (params.has(field)) {
     const time = Date.parse(params.get(field)!);
     if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
     datePredicates.push((row, args) => { args.push(time); return `${row}.t_start_ms ${operator} ?`; });
   }
-  scopePredicates.push(...datePredicates);
+  const filters = [...datePredicates];
+  if (source !== null) filters.push((row, args) => { args.push(source); return `${row}.source=?`; });
   const matchPredicates: Predicate[] = [];
   if (recordFilter) matchPredicates.push(row => row === "r" ? `(${recordFilter})` :
     `EXISTS (SELECT 1 FROM records r WHERE r.rowid=${row}.rowid AND (${recordFilter}))`);
@@ -143,8 +158,8 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const tiers = !prioritizeContent ? [0] : sourceTier === null ? [0, 1] : [sourceTier];
   if (tiers.at(-1)! < cursor.tier) return { keys, hasMore: false };
 
-  // A small complete posting list can drive the query directly. Large lists usually
-  // fill a page faster from the time index, with a postings fallback for sparse filters.
+  // The initial posting probe is global and bounded. Small complete lists
+  // can drive the query directly, even when the time order differs from rowid.
   const postings = match ? ftsPostings(hub).all(match, ftsProbeSize + 1) : [];
   if (match && postings.length === 0) return { keys, hasMore: false };
   const small = postings.length > 0 && postings.length <= ftsProbeSize;
@@ -154,115 +169,168 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   let hanPostings: number[] | undefined;
   let triedHanIndex = false;
 
-  function collapse(args: unknown[]) {
-    if (!collapseScreenMatches || (source !== null && !SCREEN_SOURCES.has(source))) return "";
-    const representative = [...scopePredicates, ...matchPredicates].map(predicate => predicate("newer", args));
-    if (match) { representative.push(ftsMatch("newer")); args.push(match); }
-    // The representative must match every filter except the cursor, including access filtering.
-    return `(NOT (${screenSource("r.")}) OR NOT EXISTS (
-      SELECT 1 FROM records newer WHERE ${screenSource("newer.")} AND ${screenKey("newer.")}=${screenKey("r.")}
-      AND ${timeKey("newer")} > ${timeKey("r")} ${representative.map(filter => `AND ${filter}`).join(" ")}))`;
+  const indexes = new Set(hub.db.prepare<[], string>(`
+    SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='records'
+  `).pluck().all());
+  const family = recordDeviceFamily(device);
+  const partitionFamily = !!family && indexes.has("records_device_time") && !small;
+  const devices = partitionFamily ? [device, ...familyDevices(hub, family)] : [device];
+
+  function selectLayer(layer: number, scopedDevice: string | null, remaining: number) {
+    const scoped = [...filters];
+    const exactDevice = scopedDevice !== null && (partitionFamily || !family);
+    if (scopedDevice !== null) scoped.push((row, args) => {
+      args.push(scopedDevice);
+      return exactDevice ? `${row}.device=?` : recordDeviceFilter(scopedDevice).replaceAll("r.device", `${row}.device`);
+    });
+    const scopeArgs: unknown[] = [];
+    const scope = scoped.map(predicate => predicate("r", scopeArgs));
+    const layerIndex = layer === 0 ? "records_content_time" : "records_skeleton_time";
+    if (prioritizeContent && source === null) scope.push(tier(layer, "r."));
+    // Equality-constrained device and source indexes preserve time order.
+    // For a tier, SQLite otherwise treats its source list as separate seeks
+    // and sorts every candidate. The original time index also works in v19.
+    const index = exactDevice && indexes.has("records_device_time") ? "records_device_time"
+      : source !== null && indexes.has("records_source_time") ? "records_source_time"
+      : prioritizeContent && source === null && indexes.has(layerIndex) ? layerIndex : "records_time";
+    const table = `records r INDEXED BY ${index}`;
+    const before = layer === cursor.tier ? cursor.position : undefined;
+    const columns = `r.rowid,r.t_start_ms,r.id,${layer} AS tier`;
+    const matchArgs: unknown[] = [];
+    const predicates = matchPredicates.map(predicate => predicate("r", matchArgs));
+
+    const collapse = collapseScreenMatches && (!prioritizeContent || layer === 1) &&
+      (source === null || SCREEN_SOURCES.has(source));
+    const groupTable = indexes.has("records_screen_group_time")
+      ? "records newer INDEXED BY records_screen_group_time" : "records newer";
+    const representativeArgs: unknown[] = [];
+    const representativeFilters = collapse ? [...scoped, ...matchPredicates]
+      .map(predicate => predicate("newer", representativeArgs)) : [];
+    if (collapse && match) { representativeFilters.push(ftsMatch("newer")); representativeArgs.push(match); }
+    const newerScreen = `SELECT 1 FROM ${groupTable} WHERE ${screenSource("newer.")}`;
+    const representative = collapse ? `(NOT (${screenSource("r.")}) OR NOT EXISTS (
+      ${newerScreen} AND ${screenKey("newer.")}=${screenKey("r.")}
+      AND ${timeKey("newer")} > ${timeKey("r")} ${condition(representativeFilters)}))` : "";
+
+    const beforeFilter = before ? `AND ${timeKey("r")} < (?,?)` : "";
+    const seek = `WHERE 1 ${condition(scope)} ${beforeFilter}`;
+    const seekArgs = [...scopeArgs, ...before ?? []];
+    const fromSmallPostings = (rowids: number[]) => hub.db.prepare<unknown[], RecordPageKey>(
+      `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
+        ${seek} ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
+    ).all(JSON.stringify(rowids), ...seekArgs, ...matchArgs, ...representativeArgs, remaining);
+
+    if (small) return fromSmallPostings(postings);
+    if (!match) {
+      const fromTime = (boundary?: Position) => hub.db.prepare<unknown[], RecordPageKey>(
+        `SELECT ${columns} FROM ${table} ${seek}
+        ${boundary ? `AND ${timeKey("r")} >= (?,?)` : ""}
+        ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
+      ).all(...seekArgs, ...boundary ?? [], ...matchArgs, ...representativeArgs, remaining);
+      if (han) {
+        if (hanPostings === undefined) {
+          const timeBoundary = hub.db.prepare<unknown[], RecordPageKey>(
+            `SELECT r.t_start_ms,r.id FROM ${table} ${seek} ${ordered} LIMIT 1 OFFSET ?`,
+          );
+          const boundary = timeBoundary.get(...seekArgs, orderedProbeSize - 1);
+          const probe = fromTime(boundary && position(boundary));
+          if (!boundary || probe.length === remaining) return probe;
+          if (!triedHanIndex) {
+            // A complete Han candidate list is shared across tiers and
+            // devices. Use the date window to decide when to build it.
+            const dateArgs: unknown[] = [];
+            const dates = datePredicates.map(predicate => predicate("r", dateArgs));
+            const largeWindow = hub.db.prepare<unknown[], number>(`
+              SELECT 1 FROM records r INDEXED BY records_time
+              WHERE 1 ${condition(dates)} ${beforeFilter} ${ordered} LIMIT 1 OFFSET ?
+            `).pluck().get(...dateArgs, ...before ?? [], hanScanLimit - 1);
+            if (largeWindow) {
+              hanPostings = singleHanPostings(hub, han);
+              triedHanIndex = true;
+            }
+          }
+        }
+        if (hanPostings) return hanPostings.length ? fromSmallPostings(hanPostings) : [];
+      }
+      return fromTime();
+    }
+
+    // Walk disjoint slices in event order. A sparse intersection (time,
+    // source, access, Han or screen groups) must never restart at the
+    // beginning of the global keyword posting list.
+    const matches: RecordPageKey[] = [];
+    const seen = new Set<string>();
+    const priorMatch = collapse && before ? hub.db.prepare<unknown[], unknown>(
+      `${newerScreen} AND ${screenKey("newer.")}=? AND ${timeKey("newer")} >= (?,?)
+        ${condition(representativeFilters)} LIMIT 1`,
+    ) : null;
+    const matchedColumns = `${columns},${collapse ? `CASE WHEN ${screenSource("r.")} THEN ${screenKey("r.")} END` : "NULL"} AS screen_group`;
+    let probeSize = Math.max(orderedProbeSize, remaining * 4);
+    let upper = before;
+
+    while (matches.length < remaining) {
+      const window = `WHERE 1 ${condition(scope)} ${upper ? `AND ${timeKey("r")} < (?,?)` : ""}`;
+      const windowArgs = [...scopeArgs, ...upper ?? []];
+      const boundary = hub.db.prepare<unknown[], RecordPageKey>(
+        `SELECT r.t_start_ms,r.id FROM ${table} ${window} ${ordered} LIMIT 1 OFFSET ?`,
+      ).get(...windowArgs, probeSize - 1);
+      const bounds = boundary ? `${window} AND ${timeKey("r")} >= (?,?)` : window;
+      const boundArgs = [...windowArgs, ...(boundary ? position(boundary) : [])];
+      const span = hub.db.prepare<unknown[], { lo: number | null; hi: number | null }>(
+        `SELECT min(r.rowid) AS lo,max(r.rowid) AS hi FROM ${table} ${bounds}`,
+      ).get(...boundArgs)!;
+      if (span.lo === null || span.hi === null) break;
+
+      // Use the rowid range as a membership check while walking the time
+      // index. Late imports may widen the range, so fall back to FTS checks
+      // for the individual records in that time slice.
+      const boundedPostings = span.hi - span.lo <= probeSize * 32;
+      const keyword = boundedPostings
+        ? "r.rowid IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ? AND rowid BETWEEN ? AND ?)"
+        : ftsMatch("r");
+      const candidates = hub.db.prepare<unknown[], MatchedKey>(`SELECT ${matchedColumns} FROM ${table}
+        ${bounds} AND ${keyword} ${condition(predicates)} ${ordered} LIMIT ?`,
+      ).all(...boundArgs, match, ...boundedPostings ? [span.lo, span.hi] : [],
+        ...matchArgs, collapse ? probeSize : remaining - matches.length);
+      for (const candidate of candidates) {
+        const group = candidate.screen_group;
+        if (group !== null) {
+          if (seen.has(group)) continue;
+          // The scan already visited all newer matches below the page cursor.
+          // Only a match on or above the original cursor can suppress the first
+          // matching screen in this group.
+          if (priorMatch?.get(group, ...before!, ...representativeArgs)) {
+            if (seen.size < orderedProbeLimit) seen.add(group);
+            continue;
+          }
+          seen.add(group);
+        }
+        matches.push(candidate);
+        if (matches.length === remaining) break;
+      }
+      if (!boundary) break;
+      upper = position(boundary);
+      probeSize = Math.min(orderedProbeLimit, probeSize * 2);
+    }
+    return matches;
   }
 
   for (const layer of tiers) {
     if (layer < cursor.tier || keys.length > limit) continue;
     const remaining = limit + 1 - keys.length;
-    const scopeArgs: unknown[] = [];
-    const scope = scopePredicates.map(predicate => predicate("r", scopeArgs));
-    if (prioritizeContent && source === null) scope.push(tier(layer, "r."));
-    if (layer === cursor.tier && cursor.position) {
-      scope.push(`${timeKey("r")} < (?,?)`);
-      scopeArgs.push(...cursor.position);
+    if (devices.length === 1) {
+      keys.push(...selectLayer(layer, devices[0]!, remaining));
+      continue;
     }
-    const args = [...scopeArgs];
-    const where = [...scope, ...matchPredicates.map(predicate => predicate("r", args))];
-    const condition = (parts: string[]) => parts.length ? `WHERE ${parts.join(" AND ")}` : "";
-    const ordered = "ORDER BY r.t_start_ms DESC,r.id DESC";
-    const columns = `r.rowid,r.t_start_ms,r.id,${layer} AS tier`;
-    const canContainScreen = !prioritizeContent || layer === 1;
-    const representativeArgs: unknown[] = [];
-    const representative = canContainScreen ? collapse(representativeArgs) : "";
-    const query = (sql: string, bindings: unknown[]) => hub.db.prepare<unknown[], RecordPageKey>(sql).all(...bindings);
-    const fromSmallPostings = (rowids: number[]) => query(
-      `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
-        ${condition([...where, representative].filter(Boolean))} ${ordered} LIMIT ?`,
-      [JSON.stringify(rowids), ...args, ...representativeArgs, remaining]);
-    if (!match) {
-      if (han) {
-        if (hanPostings === undefined) {
-          // Probe the recent time slice before looking up possible pairs for a
-          // common character. Match and collapse against the full query scope.
-          const timeArgs: unknown[] = [];
-          const recent = datePredicates.map(predicate => predicate("r", timeArgs));
-          if (layer === cursor.tier && cursor.position) {
-            recent.push(`${timeKey("r")} < (?,?)`);
-            timeArgs.push(...cursor.position);
-          }
-          const timeBoundary = hub.db.prepare<unknown[], { t_start_ms: number; id: string }>(
-            `SELECT r.t_start_ms,r.id FROM records r INDEXED BY records_time
-              ${condition(recent)} ${ordered} LIMIT 1 OFFSET ?`,
-          );
-          const boundary = timeBoundary.get(...timeArgs, orderedProbeSize - 1);
-          const withinProbe = boundary ? [`${timeKey("r")} >= (?,?)`] : [];
-          const probe = query(`SELECT ${columns} FROM records r
-            ${condition([...where, ...withinProbe, representative].filter(Boolean))} ${ordered} LIMIT ?`,
-          [...args, ...(boundary ? [boundary.t_start_ms, boundary.id] : []), ...representativeArgs, remaining]);
-          if (!boundary || probe.length === remaining) {
-            keys.push(...probe);
-            continue;
-          }
-          if (!triedHanIndex && timeBoundary.get(...timeArgs, hanScanLimit - 1)) {
-            hanPostings = singleHanPostings(hub, han);
-            triedHanIndex = true;
-          }
-        }
-        if (hanPostings) {
-          if (hanPostings.length) keys.push(...fromSmallPostings(hanPostings));
-          continue;
-        }
-      }
-      keys.push(...query(`SELECT ${columns} FROM records r ${condition([...where, representative].filter(Boolean))}
-        ${ordered} LIMIT ?`, [...args, ...representativeArgs, remaining]));
-    } else if (small) {
-      keys.push(...fromSmallPostings(postings));
-    } else {
-      // Bound the part of the time index examined by the FTS probe. The time
-      // ordering allows LIMIT to stop at the last match even within this bound.
-      const estimatedRows = (postings.at(-1)! - postings[0]! + 1) / postings.length * remaining;
-      const sparse = estimatedRows > orderedProbeSize;
-      const probeSize = sparse ? Math.min(sparseProbeLimit, Math.ceil(estimatedRows * 2)) : Math.max(orderedProbeSize, remaining * 4);
-      const boundary = hub.db.prepare<unknown[], { t_start_ms: number; id: string }>(
-        `SELECT r.t_start_ms,r.id FROM records r ${condition(scope)} ${ordered} LIMIT 1 OFFSET ?`,
-      ).get(...scopeArgs, probeSize - 1);
-      const withinProbe = boundary ? [`${timeKey("r")} >= (?,?)`] : [];
-      const boundaryArgs = boundary ? [boundary.t_start_ms, boundary.id] : [];
-      const fromPostings = (rowidRange?: [number, number]) => {
-        const fts = rowidRange ? "records_fts MATCH ? AND f.rowid BETWEEN ? AND ?" : "records_fts MATCH ?";
-        const parts = [fts, ...where, ...(rowidRange ? withinProbe : []), representative].filter(Boolean);
-        return query(`SELECT ${columns} FROM records_fts f CROSS JOIN records r ON r.rowid=f.rowid
-          ${condition(parts)} ${ordered} LIMIT ?`,
-        [match, ...rowidRange ?? [], ...args, ...(rowidRange ? boundaryArgs : []), ...representativeArgs, remaining]);
-      };
-      let matches: RecordPageKey[];
-      if (sparse) {
-        // The density estimate only picks a plan. The rowid bounds come from
-        // actual records in the time slice, so late imports still match.
-        const span = hub.db.prepare<unknown[], { lo: number | null; hi: number | null }>(
-          `SELECT min(r.rowid) lo,max(r.rowid) hi FROM records r ${condition([...scope, ...withinProbe])}`,
-        ).get(...scopeArgs, ...boundaryArgs)!;
-        if (span.lo === null || span.hi === null) continue;
-        if (span.hi - span.lo > probeSize * 32) {
-          keys.push(...fromPostings());
-          continue;
-        }
-        matches = fromPostings([span.lo, span.hi]);
-      } else {
-        matches = query(`SELECT ${columns} FROM records r
-          ${condition([...where, ...withinProbe, ftsMatch("r"), representative].filter(Boolean))}
-          ${ordered} LIMIT ?`, [...args, ...boundaryArgs, match, ...representativeArgs, remaining]);
-      }
-      keys.push(...(!boundary || matches.length === remaining ? matches : fromPostings()));
+    // Each ID contributes at most one page. Screen groups include device, so
+    // selecting a representative within one ID has no effect on another.
+    const top: RecordPageKey[] = [];
+    for (const id of devices) {
+      top.push(...selectLayer(layer, id, remaining));
+      top.sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id === b.id ? 0 : a.id > b.id ? -1 : 1));
+      if (top.length > remaining) top.length = remaining;
     }
+    keys.push(...top);
   }
   return { keys: keys.slice(0, limit), hasMore: keys.length > limit };
 }
