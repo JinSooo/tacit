@@ -476,7 +476,7 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
     }
     assert!(remote_ready, "remote hub did not come up");
 
-    // 2) Seed a real local Windows Hub (with real Windows DPAPI!) containing 1 public + 1 private record.
+    // 2) Seed public and private records in a local Windows Hub secured by DPAPI.
     let local_dir = tempfile::tempdir().unwrap();
     std::fs::write(
         local_dir.path().join("windows-device.json"),
@@ -520,6 +520,13 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
         .to_string();
     let pub_id = "01J00000000000000000002001";
     let priv_id = "01J00000000000000000002002";
+    let kept_id = "01J00000000000000000002003";
+    let mut kept_note = json!({
+        "schema": 1, "id": kept_id, "device": "win-loc22222", "source": "manual.note",
+        "source_ref": "win-local-kept", "kind": "event", "t_start": "2026-11-28T12:00:00Z",
+        "title": "Fictional workshop", "body": "Keep the copper sample for the next workshop.",
+        "capture": { "method": "manual" }, "sensitivity": "normal"
+    });
     let t_now = chrono::Utc::now().to_rfc3339();
     let ing_resp = http
         .post(format!("http://127.0.0.1:{local_port}/v1/ingest"))
@@ -555,7 +562,8 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
                     "body": "Private note that must stay local",
                     "capture": { "method": "ocr" },
                     "sensitivity": "private"
-                }
+                },
+                kept_note
             ]
         }))
         .send()
@@ -585,7 +593,7 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
     assert!(checked.device_id.starts_with("win-"));
 
     let preview = coord.switch_preview(None).await.expect("switch preview");
-    assert_eq!(preview.total, 1, "only public record should be queued for import");
+    assert_eq!(preview.total, 2, "only public records should be queued for import");
     assert_eq!(preview.private_count, 1, "private record stays local");
 
     let snap = coord
@@ -601,8 +609,8 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
         let cur = coord.snapshot().await;
         if let Some(imp) = cur.import {
             if imp.finished {
-                assert_eq!(imp.confirmed, 1, "import snapshot: {imp:?}");
-                assert_eq!(imp.counts.added, 1);
+                assert_eq!(imp.confirmed, 2, "import snapshot: {imp:?}");
+                assert_eq!(imp.counts.added, 2);
                 finished = true;
                 break;
             }
@@ -638,7 +646,27 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
         "remote agent-link.json should be written after enroll"
     );
 
-    // 4) Delete the imported record on remote, then switch back to local and verify reconciliation!
+    // 4) A later import of the same note carries a withdrawal to the remote Hub.
+    let timeout = Duration::from_secs(10);
+    let begin = session
+        .send("history.import.begin", json!({
+            "hub_id": checked.hub_id, "snapshot_id": "b".repeat(64),
+            "identities": [{ "device": "win-loc22222", "kind": "windows", "sources": ["manual.note"] }]
+        }), timeout)
+        .await
+        .expect("begin later import");
+    assert_eq!(begin.status, 200, "{}", begin.body);
+    kept_note["distill_excluded"] = json!(true);
+    let batch = session
+        .send("history.import.batch", json!({
+            "session_id": begin.body["session_id"], "batch_number": 1, "records": [kept_note]
+        }), timeout)
+        .await
+        .expect("apply withdrawal to the remote note");
+    assert_eq!(batch.status, 200, "{}", batch.body);
+    assert_eq!(batch.body["counts"]["exists"], 1, "{}", batch.body);
+
+    // Delete the other public record. Switch-back must apply both changes to the frozen local DB.
     let del_reply = session
         .send("delete", json!({ "ids": [pub_id] }), Duration::from_secs(10))
         .await
@@ -653,10 +681,23 @@ async fn remote_coordinator_full_switch_import_reconcile_and_switch_back() {
     assert_eq!(back_snap.retained.len(), 1);
     assert_eq!(back_snap.retained[0].hub_id, checked.hub_id);
 
-    // Verify frozen local DB had pub_id deleted by history-reconcile, while priv_id remains intact!
     let post_preview = coord.switch_preview(None).await.expect("post-reconcile preview");
-    assert_eq!(post_preview.total, 0, "deleted remote record must be reconciled out of local DB");
+    assert_eq!(post_preview.total, 1, "only the withdrawn public original remains");
     assert_eq!(post_preview.private_count, 1, "local private record must stay intact");
+    let exported = Command::new(&bun)
+        .arg(&cli)
+        .args(["history-export", "--data-dir"])
+        .arg(local_dir.path())
+        .output()
+        .expect("read the switched-back local database");
+    assert!(exported.status.success(), "{}", String::from_utf8_lossy(&exported.stderr));
+    let page: serde_json::Value = serde_json::from_slice(&exported.stdout).unwrap();
+    let originals = page["records"].as_array().unwrap();
+    assert_eq!(originals.len(), 1);
+    assert_eq!(originals[0]["id"], kept_id);
+    assert_eq!(originals[0]["body"], kept_note["body"]);
+    assert_eq!(originals[0]["sensitivity"], "normal");
+    assert_eq!(originals[0]["distill_excluded"], true);
 
     // 5) One-click reconnect to retained remote!
     let reconn = coord
