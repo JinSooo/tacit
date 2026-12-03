@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import type { DayView, TimelineItem } from "./backendTypes";
 import { localDayBounds, toDayKey } from "./dates";
-import { canonicalRange, groupTimelineDays, readLocalActiveDays, readLocalTimeline, recordTimelineFocus } from "./localTimeline";
+import { activityKey, canonicalRange, groupTimelineDays, readLocalActiveDays, readLocalTimeline, recordTimelineFocus } from "./localTimeline";
+import { withoutShown } from "./projectPaging";
 
 const previousZone = process.env.TZ;
 afterEach(() => {
@@ -39,14 +40,14 @@ test("the same segment starts on the third in Taipei and the fourth in Tokyo", a
   process.env.TZ = "Asia/Taipei";
   const same = backend(pages);
   const original = await readLocalTimeline("2026-12-03", same);
-  expect(same.reads).toEqual(["2026-12-03"]);
+  expect(same.reads).toEqual(["2026-12-03", "2026-12-02", "2026-12-04"]);
   expect(original?.overview).toBe("Hub overview for 2026-12-03");
   expect(original?.rows.map(row => row.item.id)).toEqual(["seed-swap", "earlier"]);
 
   process.env.TZ = "Asia/Tokyo";
   const shifted = backend(pages);
   const local = await readLocalTimeline("2026-12-04", shifted);
-  expect(shifted.reads).toEqual(["2026-12-04", "2026-12-03"]);
+  expect(shifted.reads).toEqual(["2026-12-04", "2026-12-03", "2026-12-05"]);
   expect(local?.overview).toBeUndefined();
   expect(local?.overviewLines).toEqual(["Confirmed the seed swap", "Printed the labels."]);
   expect(local?.rows.map(row => row.item)).toContainEqual({ ...crossing, canonicalDate: "2026-12-03" });
@@ -73,15 +74,65 @@ test("the Hub's current draft can be on the viewer's yesterday and expires in th
   expect(legacy?.rows).toEqual([]);
 });
 
-test("a legacy same-day overview and chapter are still readable", async () => {
+test("a legacy overview without verified day bounds never supplies the local overview", async () => {
   process.env.TZ = "Asia/Taipei";
   const date = "2026-12-03";
   const detail = { summary: "Stored before the upgrade.", timeline: [{ start: "09:00", end: "09:20", text: "Garden inventory" }] };
-  const legacy = backend([{ date, detail }]);
-  const value = await readLocalTimeline(date, legacy);
-  expect(value?.overview).toBe(detail.summary);
-  expect(value?.chapters).toEqual(detail.timeline);
-  expect(legacy.reads).toEqual([date]);
+  const legacy = backend([{ date, detail }], "Asia/Taipei");
+  const value = await readLocalTimeline(date, { ...legacy, remote: true });
+  expect(value?.overview).toBeUndefined();
+  expect(value?.overviewLines).toEqual([]);
+  const result = await readLocalTimeline(date, backend([{ date, detail: {
+    ...detail, items: [item("inventory", date + "T09:00:00+08:00", "Counted the seed packets.")],
+  } }]));
+  expect(result?.overview).toBeUndefined();
+  expect(result?.overviewLines).toEqual(["Counted the seed packets."]);
+});
+
+test("an older Taipei row still reaches its Tokyo date when the primary page is Tokyo-aligned or absent", async () => {
+  process.env.TZ = "Asia/Tokyo";
+  const oldItem = item("seed-swap", "2026-12-03T23:30:00+08:00", "Confirmed the seed swap.");
+  const currentItem = item("printing", "2026-12-04T10:00:00+09:00", "Printed the labels.");
+  const current = page("2026-12-04", "2026-12-05", "+09:00", [currentItem]);
+  // Old reviews may even have their day bounds serialized in the Hub's current time zone.
+  const historical = page("2026-12-03", "2026-12-04", "+09:00", [oldItem]);
+  const cases = [
+    { pages: [{ ...historical, day_start: undefined, day_end: undefined }, current], expected: [currentItem.id, oldItem.id] },
+    { pages: [historical, current], expected: [currentItem.id, oldItem.id] },
+    { pages: [historical], expected: [oldItem.id] },
+  ];
+  for (const { pages, expected } of cases) {
+    const result = await readLocalTimeline(current.date, { ...backend(pages, "Asia/Tokyo"), remote: true });
+    expect(result?.rows.map(row => row.item.id)).toEqual(expected);
+    expect(result?.rows.at(-1)?.item.canonicalDate).toBe(historical.date);
+    expect(result?.canonicalDays).toContain(historical.date);
+    expect(result?.overview).toBeUndefined();
+    expect(result?.overviewLines[0]).toBe(oldItem.description!);
+  }
+});
+
+test("copies with the same ID and instant prefer a polished segment and keep the correct mutation key", async () => {
+  process.env.TZ = "Asia/Tokyo";
+  const old = item("shared", "2026-12-03T23:30:00+08:00", "Old seed inventory.");
+  const duplicate = item("shared", "2026-12-04T00:30:00+09:00", "New seed inventory.");
+  const separate = item("shared", "2026-12-04T00:35:00+09:00");
+  const oldDraft = item("notes", "2026-12-03T23:40:00+08:00");
+  const duplicateDraft = item("notes", "2026-12-04T00:40:00+09:00");
+  const historical = page("2026-12-03", "2026-12-04", "+08:00", [old], [oldDraft]);
+  const current = page("2026-12-04", "2026-12-05", "+09:00", [separate], [duplicate, duplicateDraft]);
+  const now = Date.parse("2026-12-04T00:45:00+09:00");
+  const result = await readLocalTimeline(current.date, { ...backend([historical, current]), now });
+  expect(result?.rows).toEqual([
+    { item: { ...duplicateDraft, canonicalDate: current.date }, draft: true },
+    { item: { ...separate, canonicalDate: current.date }, draft: false },
+    { item: { ...old, canonicalDate: historical.date }, draft: false },
+  ]);
+  const recomputed = await readLocalTimeline(current.date, {
+    ...backend([historical, { ...current, detail: { items: [duplicate] }, drafts: [] }]), now,
+  });
+  expect(recomputed?.rows.filter(row => row.item.id === duplicate.id)).toEqual([
+    { item: { ...duplicate, canonicalDate: current.date }, draft: false },
+  ]);
 });
 
 test("the shifted overview uses up to four distinct polished sentences in start order", async () => {
@@ -144,24 +195,29 @@ test("calendar markers and historical coverage span canonical month boundaries",
     signal: new AbortController().signal,
   };
   expect(await readLocalActiveDays("2026-12", calendar)).toEqual(["2026-12-01"]);
-  expect(months).toEqual(["2026-11", "2026-12"]);
+  expect(months).toEqual(["2026-11", "2026-12", "2027-01"]);
   expect(await readLocalActiveDays("2026-12", { ...calendar, offline: true })).toEqual(["2026-12-01"]);
   expect(canonicalRange("2026-12-01", "2026-12-01", "Asia/Taipei")).toEqual({ from: "2026-11-30", to: "2026-12-01" });
 
   months.length = 0;
-  expect(await readLocalActiveDays("2026-12", { ...calendar, readTimeZone: async () => "Asia/Tokyo" })).toEqual([]);
-  expect(months).toEqual(["2026-12"]);
+  expect(await readLocalActiveDays("2026-12", {
+    ...calendar, readTimeZone: async () => "Asia/Tokyo", latestRecordDay: async () => null,
+  })).toEqual(["2026-12-01"]);
+  expect(months).toEqual(["2026-11", "2026-12", "2027-01"]);
 });
 
 test("activity grouping and original-record jumps keep the canonical mutation key", async () => {
   process.env.TZ = "Asia/Tokyo";
   const crossing = item("crossing", "2026-12-03T23:30:00+08:00");
+  const duplicate = item("crossing", "2026-12-04T00:30:00+09:00");
+  const later = item("crossing", "2026-12-04T10:00:00+08:00");
   const days = [{ date: "2026-12-03", items: [crossing] }, { date: "2026-12-04", items: [
-    item("crossing", "2026-12-04T10:00:00+08:00"),
+    duplicate, later,
   ] }];
-  expect(groupTimelineDays(days).map(day => [day.date, day.items.map(row => row.canonicalDate)])).toEqual([
-    ["2026-12-04", ["2026-12-04", "2026-12-03"]],
+  expect(groupTimelineDays(days)).toEqual([
+    { date: "2026-12-04", items: [{ ...later, canonicalDate: "2026-12-04" }, { ...duplicate, canonicalDate: "2026-12-04" }] },
   ]);
+  expect(withoutShown(days, new Set([activityKey(crossing, days[0].date)]))).toEqual([{ ...days[1], items: [later] }]);
   const fixture = backend([page(days[0].date, days[1].date, "+08:00", [crossing])]);
   expect(await recordTimelineFocus("r", {
     day: fixture.readDay, timelineLocation: async () => ({ date: days[0].date, segment_id: crossing.id }),

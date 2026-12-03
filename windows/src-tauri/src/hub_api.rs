@@ -410,8 +410,12 @@ async fn remote_request(
                     body: day,
                 });
             }
-            // One fresh pull attempt in case the day was just generated.
-            if online {
+            // The first read can catch a newly generated day. A missing neighbor
+            // in the same viewport read should not start another projection pull.
+            let skip_missing_sync = query
+                .and_then(|q| q.get("skip_missing_sync"))
+                .is_some_and(|value| value == "1");
+            if online && !skip_missing_sync {
                 let _ = proj.sync_once(&session).await;
                 if let Some(day) = proj.get_day(date).await {
                     return Ok(HubResponse {

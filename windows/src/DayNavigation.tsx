@@ -10,10 +10,10 @@ import { words } from "./words";
 interface Props {
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
-  lang: Lang; ready: boolean; offline?: boolean; aligned?: boolean;
+  lang: Lang; ready: boolean; offline?: boolean; remote?: boolean;
 }
 
-export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready, offline, aligned }: Props) {
+export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang, ready, offline, remote }: Props) {
   const t = words(lang);
   const [dateDirection, setDateDirection] = useState(1);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -70,7 +70,7 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
           <CaretDownIcon size={12} className="date-caret" aria-hidden />
         </button>
       </h1>
-      {calendarOpen && <Calendar day={day} today={today} lang={lang} ready={ready} offline={offline} aligned={aligned} pick={key => {
+      {calendarOpen && <Calendar day={day} today={today} lang={lang} ready={ready} offline={offline} remote={remote} pick={key => {
         selectDay(key);
         setCalendarOpen(false);
         trigger.current?.focus();
@@ -91,8 +91,8 @@ export function DayNavigation({ day, today, setDay, detailed, setDetailed, lang,
   </div>;
 }
 
-function Calendar({ day, today, lang, ready, offline, aligned, pick }: {
-  day: string; today: string; lang: Lang; ready: boolean; offline?: boolean; aligned?: boolean; pick: (day: string) => void;
+function Calendar({ day, today, lang, ready, offline, remote, pick }: {
+  day: string; today: string; lang: Lang; ready: boolean; offline?: boolean; remote?: boolean; pick: (day: string) => void;
 }) {
   const [month, setMonth] = useState(day.slice(0, 7));
   const selected = useRef<HTMLButtonElement>(null);
@@ -104,8 +104,8 @@ function Calendar({ day, today, lang, ready, offline, aligned, pick }: {
   const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
   const load = useCallback((signal: AbortSignal) => readLocalActiveDays(month, {
     readDay: api.day, readTimeZone: api.hubTimeZone, activeDays: api.activeDays, latestRecordDay: api.latestRecordDay,
-    signal, aligned, offline,
-  }), [month, aligned, offline]);
+    signal, remote, offline,
+  }), [month, remote, offline]);
   const activity = new Set(useResource(month, load, 20_000, ready).data ?? []);
   const firstWeekDay = first.getDay();
   const lastDay = Number(shiftDay(shiftMonth(month, 1) + "-01", -1).slice(-2));

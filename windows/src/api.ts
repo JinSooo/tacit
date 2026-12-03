@@ -191,7 +191,9 @@ export const api = {
     query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),
   timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
-  day: (date: string) => hubRequest<DayView | null>(entry("/v1/days", date), { missing: null }),
+  day: (date: string, skipMissingSync = false) => hubRequest<DayView | null>(entry("/v1/days", date), {
+    missing: null, ...(skipMissingSync && { query: { skip_missing_sync: "1" } }),
+  }),
   activeDays: async (month: string) => (await hubRequest<{ month: string; dates: string[] }>("/v1/days/active", { query: { month } })).dates,
   latestRecordDay: async (from?: string, to?: string) => {
     const query: Query = { limit: "1" };

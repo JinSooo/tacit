@@ -7,7 +7,7 @@ import type { Project, RecordSummary, TimelineDay, TimelineFocus } from "./backe
 import { localDayBounds, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
-import { groupTimelineDays, readLocalTimeline, recordTimelineFocus, segmentKey, type LocatedItem } from "./localTimeline";
+import { activityKey, groupTimelineDays, readLocalTimeline, recordTimelineFocus, type LocatedItem } from "./localTimeline";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
 import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
@@ -221,7 +221,7 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
         <div className="search-day-results">
           {items.length > 0 && <ol className="activities">
             {items.map(item => {
-              const key = segmentKey(item.canonicalDate, item.id);
+              const key = activityKey(item, item.canonicalDate);
               const selected = expanded === key;
               const project = result?.projectsByDay[date] ? projects.find(project => project.id === item.project_id)?.name : undefined;
               return <ActivityRow key={key} item={item} lang={lang} project={project} open={selected}
@@ -230,7 +230,9 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
                   <ActivityRecords day={item.canonicalDate} item={item} draft={false} lang={lang} changed={refresh} openRecord={openRecord}
                     taskHistory={item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined} />
                   <div className="activity-jump">
-                    <button className="text-button" onClick={() => open({ day: date, canonicalDay: item.canonicalDate, segment: item.id })}>{t.openTimeline}</button>
+                    <button className="text-button" onClick={() => open({
+                      day: date, canonicalDay: item.canonicalDate, segment: item.id, segmentStart: item.t_start,
+                    })}>{t.openTimeline}</button>
                   </div>
                 </>}
               </ActivityRow>;
