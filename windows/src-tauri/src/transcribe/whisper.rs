@@ -19,9 +19,26 @@ type Transcribe = unsafe extern "C" fn(
 ) -> i32;
 type Close = unsafe extern "C" fn(*mut c_void);
 
+fn library_name() -> &'static str {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2")
+        && std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("f16c")
+        && std::is_x86_feature_detected!("sse4.2")
+    {
+        return "tacit_whisper_avx2.dll";
+    }
+    DLL_NAME
+}
+
 pub(crate) fn library_path() -> Option<PathBuf> {
+    let name = library_name();
     let executable = std::env::current_exe().ok()?;
-    Some(executable.parent()?.join(DLL_NAME))
+    let bundled = executable.parent()?.join(name);
+    #[cfg(all(debug_assertions, windows))]
+    if !bundled.is_file() {
+        return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/whisper").join(name));
+    }
+    Some(bundled)
 }
 
 pub(crate) fn model_path(data_dir: &Path) -> PathBuf {

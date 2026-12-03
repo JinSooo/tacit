@@ -431,6 +431,7 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 | `audio-tagging/class_labels_indices.csv` | `cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429` |
 
 - SenseVoice 用 int8、4 线程（实验 2-A）。声纹向量 512 维，余弦相似度，向量先 L2 归一化。
+- Mac、Windows 的手动补转使用 Whisper large-v3-turbo Q5_0。确认所选片段后，`cli.ts recovery-models` 从 ModelScope 或 Hugging Face 的固定版本取得权重，逐次校验 `models/whisper/ggml-large-v3-turbo-q5_0.bin`（574,041,195 字节，SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`）。随应用提供的 whisper.cpp v1.8.3 推理库在补转进程中复用模型，逐个读取所选片段的单声道 16 kHz 内存样本。下载或推理失败可在原录音保留期内重试。第 5.6 节的自动转写使用 SenseVoice。
 - app 需要：Info.plist 的 `NSMicrophoneUsageDescription`、`NSAudioCaptureUsageDescription`；hardened runtime 的 `com.apple.security.device.audio-input` entitlement；加载自带 dylib 需要的库校验设置（同证书签名，不行再加 `disable-library-validation`）。
 
 ### 5.3 本机音频存储（采集端和转写进程共用）
