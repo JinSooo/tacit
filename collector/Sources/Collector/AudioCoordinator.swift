@@ -75,14 +75,17 @@ final class AudioCoordinator: @unchecked Sendable {
   private let startGuard: RecordingStartGuard
   private let deviceSession: HostDeviceSession?
   private let writeGate: RemoteSwitchWriteGate?
+  private let diagnostics: Bool
+  private var audioRecorder: OperationRecorder?
   private let openStore: (URL) throws -> AudioStore
   let initiallyBlocked: Bool
   init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
-       openStore: @escaping (URL) throws -> AudioStore = { try AudioStore(dataDirectory: $0) },
+       diagnostics: Bool = false, openStore: @escaping (URL) throws -> AudioStore = { try AudioStore(dataDirectory: $0) },
        initialStorage: (HubBinding.Route, AudioStore)? = nil) {
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
+    self.diagnostics = diagnostics
     self.openStore = openStore
     startGuard = RecordingStartGuard(dataDirectory: config.dataDir)
     initiallyBlocked = startGuard.blocked
@@ -187,6 +190,7 @@ final class AudioCoordinator: @unchecked Sendable {
   private func adopt(_ route: HubBinding.Route, storage: AudioStore) {
     store = storage
     audioRoute = route
+    audioRecorder = nil
     lastSync = .distantPast
     lastMaintenance = .distantPast
     lastCleanup = .distantPast
@@ -467,6 +471,7 @@ final class AudioCoordinator: @unchecked Sendable {
   private func close() throws {
     guard let current, let store else { return }
     let meta = try Self.closeConversation(current, in: store)
+    audioRecorder?.trace(.transcription, subject: meta.id).queued()
     self.current = nil
     boundary.reset()
     inventory.removeAll { $0.id == meta.id }; inventory.append(meta)
@@ -580,6 +585,9 @@ final class AudioCoordinator: @unchecked Sendable {
       guard (try? self.config.hubRoute()) == route, self.audioRoute == route, let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let days = reply["retention_days"] as? Int, (0...365).contains(days),
             let deleting = reply["delete_conversations"] as? [String] else { return }
+      if self.diagnostics, let store = self.store {
+        self.audioRecorder = OperationPublishing.audioRecorder(config: self.config, route: route, deviceID: deviceID, store: store)
+      }
       do {
         self.retentionDays = days
         self.recoveryPurge = AudioPolicy.date(reply["purge_before"] as? String)
@@ -651,9 +659,24 @@ final class AudioCoordinator: @unchecked Sendable {
       process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.standardError  // worker 只写固定标签和计数，跟随主进程进 collector.log
     }
     if let recovery { process.arguments? += ["--retry", recovery.locator] }
+    let recorder = diagnostics ? OperationPublishing.audioRecorder(config: config, route: route, deviceID: deviceID, store: store) : nil
+    let subject = OperationRecorder.id()
+    let launch = recorder?.trace(.transcription, subject: subject)
+    if let recorder {
+      env["RA_OPERATION_SCOPE"] = recorder.scope
+      env["RA_OPERATION_WORKER"] = subject
+      process.environment = env
+    }
+    launch?.queued()
+    launch?.record(.state, .running, .init(status: .claimed))
+    let started = Date()
     process.terminationHandler = { [weak self, writeGate] p in
       defer { writeGate?.end() }
       let crashed = p.terminationReason == .uncaughtSignal
+      let ok = p.terminationStatus == 0 && !crashed
+      launch?.record(.result, ok ? .succeeded : (crashed ? .abandoned : .failed),
+                     .init(status: crashed ? .interrupted : nil, duration: Date().timeIntervalSince(started),
+                           code: crashed ? .interrupted : (ok ? nil : .unknown)))
       if p.terminationStatus != 0, recovery == nil || crashed {
         DiagnosticLog.shared.record(.audioWorkerExit(status: p.terminationStatus, reason: crashed ? .signal : .exit))
       }
@@ -671,6 +694,7 @@ final class AudioCoordinator: @unchecked Sendable {
       do { try store.saveRecoveryRequest(recovery) }
       catch {
         store.discardRecoveryRequest(recovery.locator)
+        launch?.record(.result, .failed, .init(code: .storage))
         writeGate?.end()
         completion?(.failure(RecordingRecoveryError.expired))
         return
@@ -678,6 +702,7 @@ final class AudioCoordinator: @unchecked Sendable {
     }
     do {
       try process.run(); worker = process
+      launch?.record(.state, .running, .init(status: .processing))
       snapshotLock.withLock { trackedWorker = process }
       if recovery == nil { lastWorker = Date(); voiceChanged = false }
       if let proxy = proxyPipes {
@@ -694,7 +719,7 @@ final class AudioCoordinator: @unchecked Sendable {
           await AudioProxy.serve(channel: channel, deviceID: proxy.deviceID) { op, body in
             try writeGate?.begin()
             defer { writeGate?.end() }
-            guard let reply = try await proxy.session.send(op: op, body: body, on: route) else {
+            guard let reply = try await proxy.session.send(op: op, body: body, on: route, diagnosticScope: recorder?.scope) else {
               throw DeviceClientError.deviceRemoved(message: nil)
             }
             return reply
@@ -706,6 +731,7 @@ final class AudioCoordinator: @unchecked Sendable {
       writeGate?.end()
       if let recovery { store.discardRecoveryRequest(recovery.locator) }
       completion?(.failure(error))
+      launch?.record(.result, .failed, .init(code: .unknown))
       DiagnosticLog.shared.record(.audioWorkerLaunchFailed)
       failure = "\(Self.workerLaunchFailure)，请重新安装 Tacit。"
       workerFailureAt = Date()
