@@ -47,7 +47,7 @@ function readBindingFile(file: string): string | null {
  * 合法组合与 Mac 端 HubBinding.validate 一致：local+local（无 remote）、remote+preparing、
  * remote+committed/switching_back（generation > 0）。preparing 仍走本机。
  */
-export function readHubBinding(dataDir: string): { generation: number; remote: RemoteHubBinding | null } {
+export function readHubBinding(dataDir: string, requireLocal = false): { generation: number; remote: RemoteHubBinding | null } {
   const text = readBindingFile(join(dataDir, "hub-binding.json"));
   if (text === null) return { generation: 0, remote: null };
   const invalid = () => new Error("后台绑定格式无效");
@@ -59,6 +59,7 @@ export function readHubBinding(dataDir: string): { generation: number; remote: R
     if (row.phase !== "local" || (row.remote !== null && row.remote !== undefined)) throw invalid();
     return { generation, remote: null };
   }
+  if (requireLocal) throw invalid();
   if (row.target !== "remote" || !["preparing", "committed", "switching_back"].includes(row.phase as string)) throw invalid();
   const remote = object(row.remote);
   const key = base64url(remote?.hub_pk, 32);

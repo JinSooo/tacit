@@ -2,7 +2,7 @@ import { InputError } from "./input-error.ts";
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { applyTimezone, dataDirOf, followMacSystemTimezone, hubModeOf, timezoneStatus } from "./hub-json.ts";
 import { httpOrigin } from "./devices/http-origin.ts";
 import { SUPERVISED_STDIN_ENV, killWindowsTree, watchStdin } from "./supervisor.ts";
+import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
 import { windowsEnvValue } from "./windows-env.ts";
 import type { HubDB as Database } from "./db.ts";
 
@@ -82,29 +83,61 @@ function parseLocalStatusPort(args: string[]): number | undefined {
   throw new Error(cliText("用法：serve [--local-status-port <port>] | run [--local-status-port <port>] [--watch-stdin]", "Usage: serve [--local-status-port <port>] | run [--local-status-port <port>] [--watch-stdin]"));
 }
 
+function withHistoryStartup<T>(dataDir: string, initialize: () => T): T {
+  recoverHistoryRestore(dataDir);
+  const release = acquireHistoryAccess(dataDir);
+  try {
+    applyTimezone(process.env, dataDir);
+    return initialize();
+  } finally { release(); }
+}
+
+function startScheduledBackup(dataDir: string, configuredTZ: string | undefined): () => void {
+  let worker: ChildProcess | undefined;
+  const tick = () => {
+    if (worker || !existsSync(join(dataDir, "incremental-backup.json"))) return;
+    const environment = { ...process.env, TZ: configuredTZ };
+    worker = spawn(process.execPath, [fileURLToPath(import.meta.url), "backup", "scheduled", "--data-dir", dataDir], {
+      stdio: "ignore", windowsHide: true, env: environment,
+    });
+    worker.once("error", () => { worker = undefined; });
+    worker.once("close", () => { worker = undefined; });
+  };
+  const first = setTimeout(tick, 60_000);
+  const timer = setInterval(tick, 15 * 60_000);
+  first.unref();
+  timer.unref();
+  // A backup only writes new blocks and publishes a complete index last, so it can safely finish.
+  return () => { clearTimeout(first); clearInterval(timer); worker?.unref(); };
+}
+
 async function serve(args: string[] = []): Promise<void> {
   const dataDir = dataDirOf();
+  const configuredTZ = process.env.TZ;
   let db: Database | undefined;
   let stopLogs: (() => void) | undefined;
   let stopTimezone: (() => void) | undefined;
   let failure: StartupCode = "unknown";
   try {
     const localStatusPort = parseLocalStatusPort(args);
-    applyTimezone(process.env, dataDir);
     (await import("./log-stamp.ts")).stampConsole();
     const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }] = await Promise.all([
       import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"),
     ]);
-    const config = loadConfig();
-    stopTimezone = followMacSystemTimezone(config.dataDir);
-    const tz = timezoneStatus({ mode: config.mode, dataDir: config.dataDir });
-    if (tz.warning) process.stderr.write(`[warn] ${tz.warning}\n`);
-    failure = "db_open_failed";
-    const database = db = new HubDB(join(config.dataDir, "history.db"), config.dbKey);
+    const { config, database } = withHistoryStartup(dataDir, () => {
+      const config = loadConfig();
+      stopTimezone = followMacSystemTimezone(config.dataDir);
+      const tz = timezoneStatus({ mode: config.mode, dataDir: config.dataDir });
+      if (tz.warning) process.stderr.write(`[warn] ${tz.warning}\n`);
+      failure = "db_open_failed";
+      return { config, database: db = new HubDB(join(config.dataDir, "history.db"), config.dbKey) };
+    });
     // 中枢单线程，同步等锁会阻塞所有请求，因此迁移完成后只短暂等锁。
     database.db.pragma("busy_timeout=300");
     failure = "unknown";
-    stopLogs = startLogRetention(config.dataDir);
+    const stopScheduledBackup = startScheduledBackup(config.dataDir, configuredTZ);
+    const stopRetention = startLogRetention(config.dataDir);
+    stopLogs = () => { stopScheduledBackup(); stopRetention(); };
     const cleanup = () => { stopTimezone?.(); stopLogs?.(); database.close(); };
     let stopping = false;
     const stop = async () => {
@@ -181,7 +214,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
-  if (command === "backup") return (await import("./backup.ts")).runBackupCLI(argv.slice(1));
+  if (command === "backup") {
+    if (["save", "scheduled", "status", "points", "restore-local"].includes(name ?? "") ||
+        (name === "verify" && argv.slice(2).some(arg => arg === "--point" || arg.startsWith("--point=")))) {
+      return (await import("./incremental-backup.ts")).runIncrementalBackupCLI(argv.slice(1));
+    }
+    return (await import("./backup.ts")).runBackupCLI(argv.slice(1));
+  }
   if (command === "serve") return serve(argv.slice(1));
   if (command === "run") {
     const args = argv.slice(1);
@@ -189,13 +228,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     if (watchIndex >= 0) args.splice(watchIndex, 1);
     const localStatusPort = parseLocalStatusPort(args);
     const dataDir = dataDirOf();
-    applyTimezone(process.env, dataDir);
     const [{ loadConfig }, { HubDB }, { runSupervisor }] = await Promise.all([
       import("./config.ts"), import("./db.ts"), import("./supervisor.ts"),
     ]);
     // 启动前先做硬校验（根密钥、db-key、库完整性与迁移），避免根密钥缺失时进入崩溃重启死循环。
-    const config = loadConfig();
-    new HubDB(join(config.dataDir, "history.db"), config.dbKey).close();
+    withHistoryStartup(dataDir, () => {
+      const config = loadConfig();
+      new HubDB(join(config.dataDir, "history.db"), config.dbKey).close();
+    });
     const entry = fileURLToPath(import.meta.url);
     const serveCmd = [process.execPath, entry, "serve", ...(localStatusPort !== undefined ? ["--local-status-port", String(localStatusPort)] : [])];
     const distillCmd = [process.execPath, entry, "distill"];
@@ -510,7 +550,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if (command === "distill") {
-    applyTimezone(process.env, dataDirOf());
     const { localDayStart, localDayStartAt } = await import("./local-date.ts");
     const flags: string[] = [];
     let range: { from: string; to: string } | undefined;
@@ -518,7 +557,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const a = argv[i]!;
       if (a === "--from" || a === "--to") {
         const v = argv[++i];
-        if (!v || localDayStart(v) === null) throw new Error(cliText("--from/--to 必须是 YYYY-MM-DD", "--from and --to must use YYYY-MM-DD"));
+        if (!v) throw new Error(cliText("--from/--to 必须是 YYYY-MM-DD", "--from and --to must use YYYY-MM-DD"));
         range ??= { from: "", to: "" };
         range[a === "--from" ? "from" : "to"] = v;
       } else if (["--once", "--backfill", "--slice-only"].includes(a)) flags.push(a);
@@ -527,8 +566,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     // --from/--to 只配合 --backfill：按范围重复整理，不看 backfill_done。
     if (range && (!range.from || !range.to || range.from > range.to || !flags.includes("--backfill"))) throw new Error(cliText("--from/--to 需要同时给出、from 不晚于 to，并配合 --backfill", "Use --from and --to together with --backfill, with --from on or before --to"));
     const { runDistill, sliceStep, backfillRange } = await import("./distill/run.ts");
-    const config = loadConfig();
-    const db = new HubDB(join(config.dataDir, "history.db"), config.dbKey);
+    const { config, db } = withHistoryStartup(dataDirOf(), () => {
+      if (range && (localDayStart(range.from) === null || localDayStart(range.to) === null)) {
+        throw new Error(cliText("--from/--to 必须是 YYYY-MM-DD", "--from and --to must use YYYY-MM-DD"));
+      }
+      const config = loadConfig();
+      return { config, db: new HubDB(join(config.dataDir, "history.db"), config.dbKey) };
+    });
     // 回滚日志模式下 hub 连续写入时，等锁 5 秒常常轮不上；提炼是后台进程，等久一点无妨。
     db.db.pragma("busy_timeout=30000");
     // --slice-only：只做切片和规则归属，不调用模型（排查和测试用）。

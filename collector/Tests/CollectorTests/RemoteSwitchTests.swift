@@ -110,7 +110,11 @@ private final class SwitchFixture: RemoteSwitchPersistence, RemoteSwitchServices
   }
 
   func verifyLocalHub() async throws {
-    #expect(loaded == [.hub])
+    if events.last == "restore-rollback" {
+      #expect(loaded == [.hub, .distill])
+    } else {
+      #expect(loaded == [.hub])
+    }
     try event("probe-verify")
     if failProbe { throw RemoteSwitch.Failure.localHubUnverified }
   }
@@ -147,6 +151,31 @@ private final class SwitchFixture: RemoteSwitchPersistence, RemoteSwitchServices
       try self.event("queue-retire")
     }), drainTimeout: timeout)
   }
+}
+
+@Test(arguments: [false, true]) @MainActor
+private func remoteSwitchRestartsLocalServicesAfterBackupRestore(fail: Bool) async throws {
+  let fixture = try SwitchFixture()
+  fixture.current = HubBinding(generation: 0, target: .local, phase: .local)
+  let gate = RemoteSwitchWriteGate()
+  let coordinator = fixture.coordinator(gate: gate)
+  do {
+    let result = try await coordinator.withClosedLocalHistory {
+      #expect(fixture.loaded.isEmpty)
+      #expect(gate.isPaused)
+      try fixture.event("restore-history")
+      if fail { throw SwitchFault.interrupted }
+      return 4
+    }
+    #expect(!fail && result == 4)
+  } catch SwitchFault.interrupted {
+    #expect(fail)
+  }
+  #expect(!gate.isPaused)
+  #expect(fixture.loaded == [.hub, .distill])
+  #expect(fixture.current.phase == .local)
+  #expect(fixture.events == ["settled", "snapshot", "stop-distill", "stop-hub", "database",
+                             "restore-history", "restore-rollback", "probe-verify"])
 }
 
 @Test @MainActor private func remoteSwitchCommitsAfterClosingDatabaseBonjourAndAudio() async throws {
@@ -1080,4 +1109,19 @@ private final class FakeSwitchLaunchd {
     #expect(target.count == 2)
     #expect(try target.switchableCount(onlyUnsubmitted: true) == 1)
   }
+}
+
+@Test private func firstInitialHistoryChoiceSurvivesPreparationAndSkipsAnUpgrade() throws {
+  let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: base) }
+  let fresh = base.appendingPathComponent("fresh", isDirectory: true)
+  #expect(try AppSetup.awaitInitialHistoryChoice(in: fresh))
+  try Data().write(to: fresh.appendingPathComponent("history.db"))
+  #expect(try AppSetup.awaitInitialHistoryChoice(in: fresh))
+  try AppSetup.finishInitialHistoryChoice(in: fresh)
+  #expect(try !AppSetup.awaitInitialHistoryChoice(in: fresh))
+  let upgraded = base.appendingPathComponent("upgraded", isDirectory: true)
+  try FileManager.default.createDirectory(at: upgraded, withIntermediateDirectories: true)
+  try Data().write(to: upgraded.appendingPathComponent("app-setup.json"))
+  #expect(try !AppSetup.awaitInitialHistoryChoice(in: upgraded))
 }

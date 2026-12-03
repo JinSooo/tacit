@@ -8,6 +8,7 @@ import { ProjectMissing, ProjectPage } from "./ProjectPage";
 import { SearchPage } from "./SearchPage";
 import { rememberSettingsPanel, settingsPanel, type Panel } from "./SettingsLayout";
 import { ReaderState } from "./ReaderState";
+import { RestoreBackupDialog } from "./SettingsIncrementalBackup";
 import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { TaskDetailPage, TaskStory } from "./TaskPage";
@@ -38,6 +39,7 @@ type DetailEntry = {
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<StatusSnapshot>();
+  const [initialHistoryChosen, setInitialHistoryChosen] = useState(false);
   const status = useResource("status", api.status, 5_000);
   const [route, setRoute] = useState<Route>({ page: "timeline" });
   const [settings, setSettings] = useState<{ panel: Panel; readerDepth: number } | undefined>(
@@ -391,6 +393,13 @@ export default function App() {
         {settingsEntries.map(entry => detailLayer(entry, entry !== currentDetail))}
       </>}
     </main>
+    {native && snapshot?.initialHistoryChoice && !initialHistoryChosen && <RestoreBackupDialog lang={lang} close={restored => {
+      if (restored) resetReader();
+    }} initial={{ ready: hubReady, finish: async () => {
+      const next = await api.finishInitialHistoryChoice();
+      setInitialHistoryChosen(true);
+      applySnapshot(next);
+    } }} />}
     {projectToRemove && <ConfirmDialog title={t.removeProject} close={() => { if (!isRemoving) setProjectToRemove(undefined); }}>
       <p><strong>{projectToRemove.name}</strong></p>
       <p>{t.removeExplanation}</p>

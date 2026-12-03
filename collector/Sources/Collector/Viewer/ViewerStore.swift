@@ -103,6 +103,7 @@ struct HistoryRecordFocus: Equatable {
   weak var controls: CaptureControlling?
 
   var focusDeviceList = false
+  var awaitingHistoryChoice = false
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []

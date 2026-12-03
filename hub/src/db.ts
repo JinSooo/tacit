@@ -1,3 +1,4 @@
+import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
 import { InputError } from "./input-error.ts";
 // 依赖包的 exports 漏了 types 条目；仅类型走文件路径，运行时仍按包名加载。
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
@@ -43,11 +44,23 @@ function setCipher(db: DatabaseTypes.Database, key: string): void {
 }
 
 /** 打开已有加密库，不改动文件、不触发迁移。 */
-export function openHistoryReadOnly(file: string, key: string) {
+export function openExistingHistory(file: string, key: string, readonly: boolean) {
   if (!key) throw new Error("数据库密钥不能为空");
-  const db = new Database(file, { readonly: true, fileMustExist: true });
+  const db = new Database(file, { readonly, fileMustExist: true });
   try { setCipher(db, key); return db; }
   catch (error) { db.close(); throw error; }
+}
+
+export const openHistoryReadOnly = (file: string, key: string) => openExistingHistory(file, key, true);
+
+/** A restored file retains its encryption while adopting the destination's key. */
+export function rekeyHistory(file: string, source: string, target: string): void {
+  if (source === target) return;
+  const db = new Database(file, { fileMustExist: true });
+  try {
+    setCipher(db, source);
+    db.pragma(`rekey='${target.replaceAll("'", "''")}'`);
+  } finally { db.close(); }
 }
 
 export function verifyDbKey(file: string, key: string): boolean {
@@ -116,6 +129,7 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 export class HubDB {
   readonly db: DatabaseTypes.Database;
   private readonly frozen: boolean;
+  private releaseHistoryAccess?: () => void;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
   private recordRootStmt?: DatabaseTypes.Statement<[string], { id: string | null }>;
@@ -127,7 +141,13 @@ export class HubDB {
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   constructor(file: string, key: string, { frozen = false, ...options }: { fileMustExist?: boolean; frozen?: boolean } = {}) {
     if (!key) throw new Error("数据库密钥不能为空");
-    this.db = new Database(file, options);
+    if (!frozen && basename(file).toLowerCase() === "history.db") {
+      const dir = dirname(file);
+      recoverHistoryRestore(dir);
+      this.releaseHistoryAccess = acquireHistoryAccess(dir);
+    }
+    try { this.db = new Database(file, options); }
+    catch (error) { this.releaseHistoryAccess?.(); throw error; }
     this.frozen = frozen;
     let migrating = false;
     try {
@@ -269,6 +289,7 @@ export class HubDB {
       this.recordFtsMaintenance = startRecordFtsMaintenance(this);
     } catch (e) {
       this.db.close();
+      this.releaseHistoryAccess?.();
       if (migrating) throw Object.assign(new Error("数据库迁移失败，已保留可用的备份", { cause: e }), { code: "db_migration_failed" });
       throw e;
     }
@@ -276,7 +297,12 @@ export class HubDB {
   close(): void {
     clearInterval(this.snapshotTimer);
     this.recordFtsMaintenance?.close();
-    if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
+    try {
+      if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
+    } finally {
+      this.releaseHistoryAccess?.();
+      this.releaseHistoryAccess = undefined;
+    }
   }
 
   /** Older v19 writers withdrew only the immediate target's derived text. */
