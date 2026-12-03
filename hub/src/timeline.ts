@@ -1,5 +1,5 @@
 /// <reference lib="esnext.temporal" />
-import { projectionWithdrawal, touchProjectionDay } from "./devices/projection-store.ts";
+import { projectionWithdrawal } from "./devices/projection-store.ts";
 import type { HubDB } from "./db.ts";
 import { isValidTimeZone } from "./hub-json.ts";
 import { InputError } from "./input-error.ts";
@@ -20,7 +20,7 @@ export interface ActiveDaysOptions {
   recordFilter?: string;
 }
 
-export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDaysOptions = {}, timeZone?: unknown) {
+export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDaysOptions = {}, timeZone?: unknown, now = Date.now()) {
   const bounds = localMonthBounds(month);
   if (!bounds) throw new InputError("month 必须是 YYYY-MM");
   if (timeZone !== undefined && !isValidTimeZone(timeZone)) throw new InputError("time_zone 必须是有效 IANA 时区");
@@ -74,16 +74,19 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
       }
       continue;
     }
+    let headingDate = row.date;
     if (zone) {
-      const interval = intervals.get(row.date);
-      if (!interval || !detail.day_start || !detail.day_end ||
-          interval[0] !== Date.parse(detail.day_start) || interval[1] !== Date.parse(detail.day_end)) continue;
+      const from = Date.parse(detail.day_start ?? "");
+      if (!Number.isFinite(from)) continue;
+      headingDate = dateInZone(from);
+      const interval = intervals.get(headingDate);
+      if (!interval || interval[0] !== from || interval[1] !== Date.parse(detail.day_end ?? "")) continue;
     }
     const rawSummary = typeof detail.summary === "string" ? detail.summary.trim() : "";
     const hiddenHeading = !!adjusted?.some(item => !isReadableReviewItem(item) && detail.summary === item.title);
     const heading = adjusted?.length && !readable.length ? "" : hiddenHeading ? "" : rawSummary;
     if (heading.length > 0 && (!options.daySummaryVisible || options.daySummaryVisible(row.date, detail, visibleItems, readable))) {
-      active.add(row.date);
+      active.add(headingDate);
     }
   }
 
@@ -96,9 +99,8 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
   }
 
   if (zone) {
-    const now = Date.now();
-    const possible = [dateInZone(localDayStartAt(now)), dateInZone(localDayStartAt(now, 1) - 1)];
-    if (possible.some(date => intervals.has(date) && !active.has(date))) {
+    const todayStart = localDayStartAt(now), todayEnd = localDayStartAt(now, 1);
+    if ([...intervals].some(([date, [start, end]]) => end > todayStart && start < todayEnd && !active.has(date))) {
       for (const draft of (store.dayView(localDateString(now), { now })?.drafts ?? []) as DraftItem[]) {
         if (options.dayDraft && !options.dayDraft(draft)) continue;
         const date = dateInZone(Date.parse(draft.t_start));
@@ -186,10 +188,8 @@ export function correctTimelineSegment(store: DistillStore, date: string, id: st
     const owners = store.correctionDates(date, item);
     const prior = owners.map(owner => store.getState<TimelineCorrections>(timelineCorrectionKey(owner)));
     const revision = 1 + Math.max(...prior.map(edits => edits?.[id]?.revision ?? 0));
-    // Keep the edit at its source. Refresh matching pages so paired devices read
-    // the newest applicable edit using its original evidence and visibility.
+    // Keep the single authoritative edit on the source page.
     store.setState(timelineCorrectionKey(date), { ...prior[0], [id]: { record_ids: item.record_ids, description: text, revision } });
-    for (const other of owners) if (other !== date) touchProjectionDay(store.hub.db, other);
     return { item: { ...item, description: text } };
   });
 }

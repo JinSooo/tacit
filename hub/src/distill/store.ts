@@ -38,6 +38,18 @@ function sameTimelineOccurrence(item: StoredReviewItem, other: StoredReviewItem)
   return other.record_ids.every(id => members.has(id));
 }
 
+/** A correction can travel with a duplicate only when the source item itself can be shared. */
+export function canShareTimelineItem(item: StoredReviewItem, detail: Partial<ReviewDetail> | null,
+  isPublic: (id: string) => boolean) {
+  if (!item.evidence?.length || !isReadableReviewItem(item)) return false;
+  const segment = detail?.polished_segments?.find(entry => entry.id === item.id);
+  if (segment?.pending) return false;
+  const deps = segment?.model_dependencies ?? (detail?.polished_segments
+    ? detail.polished_segments.flatMap(entry => entry.dependencies) : detail?.record_ids ?? []);
+  const inputs = new Set([...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id), ...deps]);
+  return [...inputs].every(isPublic);
+}
+
 type Row = Record<string, any>;
 type Span = [number, number];
 type FrameSpans = { frame_id: string; spans: string | null };
@@ -189,15 +201,6 @@ export class DistillStore {
   }
   // A legacy duplicate can hold the only user edit. Resolve it by absolute occurrence
   // and identical raw members. Additional private context stays with its original page.
-  private shareableCorrection(item: StoredReviewItem, detail: Partial<ReviewDetail>) {
-    const members = new Set(item.record_ids);
-    const segment = detail.polished_segments?.find(entry => entry.id === item.id);
-    const deps = segment?.model_dependencies ?? (detail.polished_segments
-      ? detail.polished_segments.flatMap(entry => entry.dependencies) : detail.record_ids ?? []);
-    const extra = [...new Set([...deps, ...(item.evidence ?? []).map(ref => ref.id)])].filter(id => !members.has(id));
-    return extra.every(id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id));
-  }
-
   timelineCorrections(date: string, items: StoredReviewItem[]): TimelineCorrections {
     const resolved: TimelineCorrections = Object.create(null);
     if (!items.length) return resolved;
@@ -216,7 +219,8 @@ export class DistillStore {
         if (previous && (previous.revision ?? 0) >= (correction.revision ?? 0)) continue;
         if (row.date !== date) {
           const copy = source?.items?.find(other => sameTimelineOccurrence(item, other));
-          if (!copy || !this.shareableCorrection(copy, source!)) continue;
+          if (!copy || !canShareTimelineItem({ ...copy, description: correction.description }, source!,
+            id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id))) continue;
         }
         resolved[item.id] = correction;
       }

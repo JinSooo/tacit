@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { setTimeZone } from "bun:jsc";
 import { toLocalIso } from "../../packages/record/index.ts";
 import type { ReviewItem } from "../src/distill/day-review.ts";
 import appIcons from "../../schema/fixtures/timeline-app-icons.json";
 import { DistillStore } from "../src/distill/store.ts";
+import { Projection } from "../src/devices/projection.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -45,7 +47,8 @@ test("a manual edit on a historical duplicate follows the same occurrence throug
   try {
     const raw = fixture({ source: "manual.note", t_start: at(30) });
     ctx.db.ingest([raw]);
-    const saved = segment("garden-work", [raw.id], null, 30);
+    const saved = { ...segment("garden-work", [raw.id], null, 30),
+      evidence: [{ id: raw.id, at: raw.t_start, source: raw.source, title: raw.title }] };
     const other = { ...saved, t_start: at(40), id: "later" };
     ctx.store.upsertDay({ date: previousDay, detail: { items: [saved, other] } });
     ctx.store.upsertDay({ date: day, detail: { items: [{ ...saved, t_start: new Date(saved.t_start).toISOString() }] } });
@@ -86,7 +89,35 @@ test("one calendar response places saved segments, trusted headings and raw reco
       dates: ["2026-12-01", "2026-12-04", "2026-12-09"] });
     expect((await (await calendar("Asia/Taipei")).json()).dates).toEqual(["2026-12-03"]);
     expect((await calendar("Unknown/Place")).status).toBe(400);
+    // Samoa and American Samoa have the same midnight but label it one date apart.
+    ctx.store.upsertDay({ date: "2026-11-30", detail: { summary: "Reopened the greenhouse.", items: [],
+      day_start: "2026-11-30T00:00:00-11:00", day_end: "2026-12-01T00:00:00-11:00" } });
+    expect((await (await calendar("Pacific/Apia")).json()).dates).toContain("2026-12-01");
   } finally { await ctx.cleanup(); }
+});
+
+test("the paired calendar includes the middle viewer date of a 25-hour hub day", () => {
+  const previous = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  setTimeZone("America/St_Johns");
+  const ctx = setup();
+  try {
+    // From 23:30 on October 31 through 00:30 on November 2 in Buenos Aires.
+    const now = Date.parse("2026-11-02T03:25:00Z");
+    const audio = fixture({ source: "mac.audio", kind: "span", t_start: "2026-11-01T02:15:00Z", t_end: "2026-11-01T15:15:00Z",
+      body: "[15:10:00] 我：温室的卷帘已经收好。" });
+    expect(ctx.db.ingest([audio, fixture({ t_start: "2026-11-02T03:10:00Z" })]).accepted).toBe(2);
+    const store = new DistillStore(ctx.db);
+    store.upsertDay({ date: "2026-11-01", detail: { items: [], cutoff: "2026-11-01T15:00:00Z" } });
+    expect(store.dayView("2026-11-01", { now })?.drafts).toMatchObject([{ record_ids: [audio.id] }]);
+    const params = { month: "2026-11", time_zone: "America/Argentina/Buenos_Aires" };
+    for (const admin of [false, true]) {
+      expect(new Projection(ctx.db, now).read("days.active", params, 1_000_000, admin))
+        .toMatchObject({ dates: ["2026-11-01", "2026-11-02"] });
+    }
+  } finally {
+    ctx.cleanup();
+    setTimeZone(previous);
+  }
 });
 
 test("day and project reads recover app names from records cited in an old review", async () => {

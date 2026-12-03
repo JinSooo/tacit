@@ -142,7 +142,6 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   const [start, end] = localDayBounds(day);
   const primary = await readDay(day);
   signal?.throwIfAborted();
-  const baseBounds = bounds(primary);
   const belongs = (item: TimelineItem) => {
     const at = Date.parse(item.t_start);
     return start <= at && at < end;
@@ -175,9 +174,14 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   }
   const ordered = [...rows.values()].sort((a, b) => Date.parse(a.item.t_start) - Date.parse(b.item.t_start) || a.item.id.localeCompare(b.item.id));
   const polished = ordered.filter(row => !row.draft).map(row => row.item);
-  const preserveOverview = !!primary && baseBounds?.[0] === start && baseBounds[1] === end
-    && baseItems.every(belongs) && ordered.every(row => row.item.canonicalDate === day);
   const selectedDates = new Set(ordered.map(row => row.item.canonicalDate));
+  const matching = pages.filter(page => {
+    const interval = bounds(page);
+    return interval?.[0] === start && interval[1] === end;
+  });
+  const owner = matching.length === 1 ? matching[0] : undefined;
+  const wholeDay = owner && publishedItems(owner).every(belongs) && ordered.every(row => row.item.canonicalDate === owner.date)
+    ? owner : undefined;
   const relevant = pages.filter(page => {
     const interval = bounds(page);
     return selectedDates.has(page.date) || (interval ? interval[0] < end && interval[1] > start : page.date === day);
@@ -190,10 +194,10 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
     .map(item => ({ t_start: item.t_start, t_end: item.t_end, text: item.title }));
   return {
     rows: ordered.reverse(),
-    overview: preserveOverview ? primary.detail?.summary : undefined,
-    overviewLines: preserveOverview ? [] : overviewLines(polished),
+    overview: wholeDay?.detail?.summary,
+    overviewLines: wholeDay ? [] : overviewLines(polished),
     cutoff: cutoffs.sort((a, b) => Date.parse(b) - Date.parse(a))[0],
-    chapters: absoluteChapters.length ? absoluteChapters : preserveOverview ? primary.detail?.timeline : undefined,
+    chapters: absoluteChapters.length ? absoluteChapters : wholeDay?.detail?.timeline,
     omitted: [...new Set(relevant.flatMap(page => page.detail?.omitted_record_ids ?? []))],
     failed: relevant.some(page => page.failed),
     canonicalDays: relevant.map(page => page.date),
@@ -250,10 +254,12 @@ export async function readLocalActiveDays(month: string, options: {
       const day = itemLocalDay(item, page.date);
       if (day.startsWith(month)) active.add(day);
     }
-    if (page.detail?.summary && page.date.startsWith(month) && interval) {
-      const [from, to] = localDayBounds(page.date);
-      if (interval[0] === from && interval[1] === to && publishedItems(page).every(item => itemLocalDay(item, page.date) === page.date)) {
-        active.add(page.date);
+    if (page.detail?.summary && interval) {
+      const localDate = toDayKey(new Date(interval[0]));
+      const [from, to] = localDayBounds(localDate);
+      if (localDate.startsWith(month) && interval[0] === from && interval[1] === to &&
+          publishedItems(page).every(item => itemLocalDay(item, page.date) === localDate)) {
+        active.add(localDate);
       }
     }
   }

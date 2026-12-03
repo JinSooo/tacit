@@ -10,7 +10,7 @@ import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
 import { localDateString, localDayStartAt } from "../local-date.ts";
-import { DistillStore, type Project, type Thread } from "../distill/store.ts";
+import { canShareTimelineItem, DistillStore, type Project, type Thread } from "../distill/store.ts";
 import { historySegments } from "../history.ts";
 import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-status.ts";
 import { activeDaysInMonth, timelineDays, timelineRecord } from "../timeline.ts";
@@ -315,12 +315,7 @@ export class Projection {
   }
 
   private dayItem(date: string, item: ReviewItem) {
-    const ids = [...(item.record_ids ?? []), ...(item.evidence ?? []).map(ref => ref.id)];
-    const day = this.inputs(date);
-    const segment = day?.polished_segments?.find(segment => segment.id === item.id);
-    const deps = segment?.model_dependencies ?? (day?.polished_segments
-      ? day.polished_segments.flatMap(segment => segment.dependencies) : day?.record_ids ?? []);
-    return !!item.evidence?.length && this.publicEvidence([...ids, ...deps]);
+    return canShareTimelineItem(item, this.inputs(date), id => this.public(id));
   }
 
   private cleanItem(item: ReviewItem | DraftItem) {
@@ -536,7 +531,7 @@ export class Projection {
               detail.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? detail.record_ids ?? [],
             ),
           recordFilter: publicRecord,
-        }, body.time_zone);
+        }, body.time_zone, this.clock);
         break;
       }
       default: throw new InputError("设备操作无效");

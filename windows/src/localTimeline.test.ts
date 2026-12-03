@@ -55,6 +55,18 @@ test("the same segment starts on the third in Taipei and the fourth in Tokyo", a
   expect((await readLocalTimeline("2026-12-03", shifted))?.rows.map(row => row.item.id)).toEqual(["earlier"]);
 });
 
+test("a whole-day overview follows the same midnight across the international date line", async () => {
+  process.env.TZ = "Pacific/Apia";
+  const saved = page("2026-11-30", "2026-12-01", "-11:00", []);
+  const reader = backend([saved], "Pacific/Pago_Pago");
+  const local = await readLocalTimeline("2026-12-01", reader);
+  expect(local?.overview).toBe(saved.detail?.summary);
+  expect(await readLocalActiveDays("2026-12", { ...reader, offline: true,
+    activeDays: async month => ({ dates: month === "2026-11" ? [saved.date] : [] }),
+    latestRecordDay: async () => null, signal: new AbortController().signal,
+  })).toEqual(["2026-12-01"]);
+});
+
 test("the Hub's current draft can be on the viewer's yesterday and expires in the offline cache", async () => {
   process.env.TZ = "Asia/Taipei";
   const draft = item("draft-only", "2026-12-04T00:30:00+09:00", "Do not include this in the overview.");
