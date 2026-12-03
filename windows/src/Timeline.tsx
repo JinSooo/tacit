@@ -13,7 +13,7 @@ import { DayNavigation } from "./DayNavigation";
 import { useCatchUp } from "./useCatchUp";
 import { useResource } from "./useResource";
 import { localDayBounds } from "./dates";
-import { readLocalTimeline, segmentKey } from "./localTimeline";
+import { activityKey, readLocalTimeline } from "./localTimeline";
 import { isSkeleton } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
 import { RecordingRecoveryLine } from "./RecordingRecoveryLine";
@@ -52,16 +52,20 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const devices = [...new Set(rows.flatMap(({ item }) => item.devices ?? []))].sort();
   const visibleDevice = device && devices.includes(device) ? device : undefined;
   const visibleRows = visibleDevice ? rows.filter(({ item }) => item.devices?.includes(visibleDevice) ?? true) : rows;
-  const targetKey = focus?.day === day && focus.segment ? segmentKey(focus.canonicalDay ?? day, focus.segment) : undefined;
-  const targetExists = visibleRows.some(({ item }) => segmentKey(item.canonicalDate, item.id) === targetKey);
+  const targetItem = focus?.day === day && focus.segment ? visibleRows.find(({ item }) =>
+    item.id === focus.segment && (focus.segmentStart
+      ? Date.parse(item.t_start) === Date.parse(focus.segmentStart)
+      : item.canonicalDate === (focus.canonicalDay ?? day)),
+  )?.item : undefined;
+  const targetKey = targetItem && activityKey(targetItem, targetItem.canonicalDate);
   useEffect(() => {
-    if (!detailed && targetKey && targetExists && focused.current !== focus) {
+    if (!detailed && targetKey && focused.current !== focus) {
       focused.current = focus;
       setExpanded({ day, key: targetKey });
       target.current?.scrollIntoView({ block: "center" });
       target.current?.focus({ preventScroll: true });
     }
-  }, [day, detailed, focus, targetExists, targetKey]);
+  }, [day, detailed, focus, targetKey]);
   const newestDraft = visibleRows.find(row => row.draft)?.item;
   const showProjects = new Set(visibleRows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
@@ -86,7 +90,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   useCatchUp(!!ready && !offline && day === today && !error && !!catchUpDay, diary, () => api.catchUpToday(catchUpDay!));
 
   const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang}
-    ready={ready} offline={offline} aligned={diary?.aligned} />;
+    ready={ready} offline={offline} remote={remote} />;
   const header = <div className="timeline-header">
     {!detailed && devices.length > 1 && <label className="timeline-device-filter"><span>{t.device}</span><DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={setDevice} /></label>}
     {(detailed || !visibleDevice) && overview && <p className="overview">{overview}</p>}
@@ -115,7 +119,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       </div>}
       {visibleRows.length > 0 && <ol className="activities">
         {visibleRows.map(({ item, draft }) => {
-          const key = segmentKey(item.canonicalDate, item.id);
+          const key = activityKey(item, item.canonicalDate);
           const open = expanded?.day === day && expanded.key === key;
           return <ActivityRow key={key} item={item} draft={draft} lang={lang} rowRef={key === targetKey ? target : undefined}
             organizing={!!organizing && item === newestDraft} open={open}
