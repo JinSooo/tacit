@@ -587,7 +587,7 @@ Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以�
 | --- | --- | --- |
 | GET `/v1/operations` | 可选 `from`、`to`（带时区时间，含端点）、`operation`、`status`、`trace_id`、`cursor`、`limit`（1–200） | `{runs,next_cursor}`，按开始时刻倒序 |
 | GET `/v1/operations/:trace_id` | 操作编号 | `{run,events,links,root_causes,incomplete,truncated}`，最多 500 个事件；过期或不存在返回 404 |
-| POST `/v1/diagnostic-cases` | JSON 对象；默认最近 15 分钟，可给 `minutes` 或 `from/to`，最长 7 天。可选 `category` 为 all、model、sync、audio、agent；可用最多 50 个 `trace_ids` 限定操作 | 201，含 `id,created_at,expires_at,from,to,category,trace_ids,summary,schema` |
+| POST `/v1/diagnostic-cases` | JSON 对象；默认最近 15 分钟，可给 `minutes` 或 `from/to`，最长 7 天。可选 `category` 为 all、model、sync、audio、plugin、agent；可用最多 50 个 `trace_ids` 限定操作 | 201，含 `id,created_at,expires_at,from,to,category,trace_ids,summary,schema` |
 | GET `/v1/diagnostic-cases/:id` | 诊断编号 | 可复制的 `tacit.diagnostic.v1` JSON，在生成时固定，包含上述信息及 `traces`；过期或不存在返回 404 |
 
 - 四个接口只接受本机管理令牌或配对管理设备。诊断编号用于定位，读取仍需鉴权。HTTP 回复标记 `no-store`；经信箱读诊断包时重新核验管理身份。全量内容只在用户选择分享时离开自己的设备和中枢。
@@ -595,6 +595,20 @@ Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以�
 - 事件记录固定动作、阶段、计数、错误类别和不透明编号。正文、错误原文、文件路径、搜索词、项目名和用户填写的模型名不进账本。已接入的边界包括 Hub 启动、Agent 读写、设备同步、转写状态上报和转写结果入库。转写引擎内部和外部 CLI 只以实际观测到的调用边界为据。
 - 每个包最多 50 条链、240 个事件。筛选窗口内有失败事件的链优先。达到上限会标明截断；尚在执行、缺少父步骤、队列丢弃或进程已中断时标明证据不完整。失败原因引用同一条链下最具体的失败事件，成功重试可消除同一步之前的失败。独立操作不会仅凭发生时间相近而串联。
 - Hub 写锁竞争时，事件由旁路加密 SQLite 队列暂存，最多 1024 批。取得写锁后按事件 ID 去重提交，确认后清除。队列满时记丢失时段与数量；若存储本身不可写，进程只能暂存在内存里。操作自开始时起最长保留 30 天，诊断包随其最早依据到期。模型正文和原文删除仍按上节执行。
+
+### 设备补传操作事件
+
+配对设备通过加密协议调用 `operations.publish`。中枢采用信封验证过的设备身份。非配对的本机桌面采集端使用带管理令牌的 `POST /v1/operations/publish`，在同一请求体增加本机 `device`。两种身份各有独立的编号空间。采集、查看、管理设备均可提交自己的事件，查看报告需要管理权限。
+
+| 字段 | 约定 |
+| --- | --- |
+| `events` | 每批至多 64 项，每项含 `trace_key,operation,seq,at_ms,phase,outcome`，可带 `attrs`。操作限于 `sync.upload`、`audio.transcribe`、`plugin.run`。同一次操作使用随机 32 位小写十六进制编号，重试沿用。 |
+| `seq` | 设备在同一次操作内持久递增的序号。1 为 intent，2 为 accepted，后续为 attempt、state、error 或最终 result。事件发生时保存毫秒时间戳，重发使用原值。 |
+| `attrs` | 固定状态、错误类别、是否可重试及非负计数。设备不能提交自行填写的名称、文字或父子关系。 |
+| `gaps` | 可选，每批至多 16 项。只含随机 `id`、丢失区间 `from_ms,to_ms` 和计数 `dropped`。同一缺口重复提交时取最大累计数。 |
+| 回执 | 成功后返回 `{accepted,gaps}`，含已接收的重放项及已超过 30 天保留期的项。单批原子提交，确认后设备才可移走该批。格式错误和相同序号内容冲突返回 400。 |
+
+业务请求 `ingest` 及转写结果的 `audio.*` 写入可带 `operation_context: {trace_key,operation,seq}`，其中 seq 指向发送时的 attempt。中枢按认证身份生成报告里的 trace_id，回溯时把这次收到的业务请求挂在对应尝试下面。旧采集端照常上传。业务请求先到时，报告会显示中枢实际收到的步骤并注明证据缺失。补传打乱顺序、重复到达、两台设备选用同一编号都不会合并无关操作。恢复后的尝试和缺序号的操作不会被报告为已证实的根因。独立丢失区间只影响相应设备的证据。
 
 ## 6. 设备配对与同步（v3，2026-11-19）
 
@@ -1003,6 +1017,7 @@ CREATE TABLE project_context_cache (
 | `audio.sample.get` | GET `/v1/audio/samples/:id` | `{ id }` | `{ mime, data_base64 }`，标准 Base64，保留原 MIME 类型 |
 | `status.get` | GET `/v1/status` | — | 中枢状态，查看角色的 `database.file` 为 `null` |
 | `diagnostics.get` | GET `/v1/runtime/background?source=hub` | — | `{ source, events, skipped, modified_at? }`，中枢的结构化日志摘要 |
+| `operations.publish` | POST `/v1/operations/publish`（本机采集端） | `{events,gaps?}`，本机另带 `device` | `{accepted,gaps}`，按已验证身份落库 |
 | `operations.list`、`operations.trace` | GET `/v1/operations` 或其 `:trace_id` 子路径 | 可选查询参数或 `{ trace_id }` | 操作列表或单条因果链，仅管理设备 |
 | `diagnostic.case.create`、`diagnostic.case.get` | POST `/v1/diagnostic-cases`、GET `/v1/diagnostic-cases/:id` | 时间范围和类型，或 `{ id }` | 诊断编号或该次预览的完整诊断包，仅管理设备 |
 | `runtime.models` | GET `/v1/runtime/models` | `{ limit?, cursor? }` | `{ calls, next_cursor }` |

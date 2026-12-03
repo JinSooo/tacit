@@ -11,6 +11,7 @@ const categories: Record<string, string[]> = {
   model:["model.*", "distill.*", "settings.models.*"],
   sync:["sync", "sync.*", "ingest", "collector.status", "projection.*", "relay", "settings.relay.*"],
   audio:["audio.*", "collector.status", "conversations", "conversations.put"],
+  plugin:["plugin.run"],
   agent:["agent.*"],
 };
 
@@ -49,13 +50,18 @@ export class DiagnosticCases {
         if (!remaining) { truncated = true; break; }
         const trace = log.trace(row.trace_id, { from,to,limit:remaining });
         if (!trace.run) continue;
-        oldest = Math.min(oldest, trace.run.started_ms);
+        oldest = Math.min(oldest, trace.run.started_ms, ...trace.events.map(e => e.event_ms));
         remaining -= trace.events.length;
         truncated ||= trace.truncated;
         traces.push(trace);
       }
-      const gaps = this.hub.db.prepare("SELECT min(from_ms) AS oldest, COALESCE(sum(dropped),0) AS dropped FROM operation_gaps WHERE from_ms>? AND to_ms>=? AND from_ms<=?")
-        .get(now-retentionMs,from,to) as { oldest: number | null; dropped: number };
+      const includeDeviceLoss = wanted.length || ["all","sync","audio","plugin"].includes(category);
+      const gaps = this.hub.db.prepare(`SELECT min(from_ms) AS oldest, COALESCE(sum(dropped),0) AS dropped FROM (
+        SELECT from_ms,to_ms,dropped FROM operation_gaps
+        ${includeDeviceLoss ? `UNION ALL SELECT from_ms,to_ms,dropped FROM operation_device_gaps
+          ${wanted.length ? "WHERE owner_host IN (SELECT owner_host FROM operation_runs WHERE trace_id IN (SELECT value FROM json_each(?)))" : ""}` : ""}
+        ) WHERE from_ms>? AND to_ms>=? AND from_ms<=?`)
+        .get(...(wanted.length ? [JSON.stringify(wanted)] : []), now-retentionMs,from,to) as { oldest: number | null; dropped: number };
       const pending = hasPendingEvents(this.hub);
       const summary = { trace_count: traces.length, event_count: maxEvents-remaining, truncated, dropped_events: gaps.dropped,
         failures: traces.flatMap(trace => trace.root_causes.map(e => ({

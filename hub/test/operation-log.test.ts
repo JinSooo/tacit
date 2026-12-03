@@ -223,3 +223,52 @@ test("an overflowing durable queue reports the lost result without inventing a f
     blocker.close();
   }
 }, 20_000);
+
+test("loopback receipt survives reopening the encrypted file and leaves a failed earlier attempt out of a new failure", async () => {
+  const trace_key = "cd".repeat(16), device = "mac", operation = "audio.transcribe", at = Date.now()-1000;
+  const request = api();
+  const context = (seq: number) => ({operation,trace_key,seq});
+  const publish = (events: object[]) => request("/v1/operations/publish","POST",{device,events});
+  const event = (seq: number,phase: string,outcome = "running",attrs = {}) => ({...context(seq),at_ms:at+seq,phase,outcome,attrs});
+  const reply = await request("/v1/ingest","POST",{device,records:[{}],operation_context:context(3)});
+  const id = reply.headers.get("x-tacit-trace-id")!;
+  expect(reply.status).toBe(200);
+  const events = [event(1,"intent"),event(2,"accepted"),event(3,"attempt"),event(4,"error","failed",{error_code:"invalid_input"}),
+    event(5,"attempt","running",{status:"processing"}),event(6,"error","failed",{error_code:"storage"}),event(7,"result","failed")];
+  expect(await (await publish(events)).json()).toEqual({accepted:7,gaps:0});
+  ctx.db.close();
+  ctx.db = new HubDB(ctx.file,ctx.config.dbKey);
+  const again = await api()("/v1/operations/publish","POST",{device,events:[...events].reverse()});
+  expect(again.headers.get("cache-control")).toBe("no-store");
+  expect(await again.json()).toEqual({accepted:7,gaps:0});
+  const trace = new OperationLog(ctx.db).trace(id);
+  expect(trace).toMatchObject({incomplete:false,run:{operation,device,status:"failed"},root_causes:[{operation,attrs:{error_code:"storage"}}]});
+  expect(trace.events).toHaveLength(9);
+});
+
+test("invalid or untrusted publications cannot store content, replace receipts or block a legacy ingest", async () => {
+  const request = api(), device = "windows", operation = "plugin.run", now = Date.now();
+  const e = {operation,trace_key:"d".repeat(32),seq:1,at_ms:now,phase:"intent",outcome:"running"};
+  const events = [e];
+  const publish = (body: object, token?: string) => request("/v1/operations/publish","POST",body,token);
+  expect((await publish({device,events},"synthetic-agent")).status).toBe(403);
+  expect((await publish({device,events},"bad-token")).status).toBe(401);
+  for (const data of [{device:"android-aaaaaaaa",events}, {device,events,owner_host:"arbitrary"},
+    {device,events:[e,{...e,trace_key:"e".repeat(32),attrs:{error_code:"private error message"}}]},
+    {device,events:[{...e,attrs:{status:"private source path"}}]}, {device,events:[{...e,trace_id:"f".repeat(32)}]},
+    {device,events:[{...e,attrs:{origin_seq:4}}]}, {device,events:Array(65).fill(e)}]) {
+    expect((await publish(data)).status).toBe(400);
+  }
+  const log = new OperationLog(ctx.db), list = () => log.list(new URLSearchParams({operation})).runs;
+  expect(list()).toEqual([]);
+  expect((await publish({device,events:[{...e,at_ms:now-retentionMs-1}]})).status).toBe(200);
+  expect(list()).toEqual([]);
+  expect(await (await publish({device,events})).json()).toEqual({accepted:1,gaps:0});
+  const duplicateConflict = {device,events:[{...e,seq:2,phase:"accepted"},{...e,at_ms:now-1}]};
+  expect((await publish(duplicateConflict)).status).toBe(400);
+  expect(log.trace(list()[0]!.trace_id).events).toHaveLength(1);
+  const legacy = await request("/v1/ingest","POST",{device,records:[fixture()],operation_context:{trace_key:"wrong",operation,seq:3}});
+  expect(await legacy.json()).toMatchObject({accepted:1});
+  expect(log.trace(legacy.headers.get("x-tacit-trace-id")!).run?.operation).toBe("ingest");
+  expect(log.list(new URLSearchParams({operation:"operations.publish"})).runs).toEqual([]);
+});

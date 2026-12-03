@@ -16,7 +16,7 @@ export const casePattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 export const outcomes = ["running", "succeeded", "failed", "cancelled", "abandoned", "unknown"] as const;
 export type Outcome = typeof outcomes[number];
 export type Phase = "intent" | "accepted" | "attempt" | "state" | "result" | "error";
-export type Component = "hub" | "http" | "device" | "agent" | "distill";
+export type Component = "hub" | "http" | "device" | "agent" | "distill" | "collector";
 export type Entity = "runtime_call" | "agent_read" | "distill_request" | "security_event";
 export type Attrs = Record<string, string | number | boolean>;
 
@@ -55,10 +55,13 @@ export type Span = {
   trace_id: string; span_id: string; parent_span_id: string | null; operation: string;
   device: string | null; component: Component; started_ms: number;
 };
+export type CollectorOrigin = { span: Span; process_instance: string; owner_host: string };
 export type JournalEvent = Span & {
   event_id: string; event_ms: number; process_instance: string; producer_seq: number; build: string;
   phase: Phase; outcome: Outcome; attrs: Attrs; link?: { type: Entity; id: string };
   owner_pid: number; owner_host: string;
+  // Kept in the encrypted outbox until the Hub can index the partial trace.
+  origin?: CollectorOrigin;
 };
 // Process identity and local order survive a backwards wall-clock jump; the host hash is never exported.
 export const processInstance = randomBytes(16).toString("hex");
@@ -101,6 +104,10 @@ CREATE TABLE IF NOT EXISTS operation_links (
 );
 CREATE INDEX IF NOT EXISTS operation_links_trace ON operation_links(trace_id,span_id);
 CREATE TABLE IF NOT EXISTS operation_gaps (id TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dropped INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS operation_device_gaps (
+  owner_host TEXT NOT NULL, id TEXT NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dropped INTEGER NOT NULL,
+  PRIMARY KEY(owner_host,id)
+);
 CREATE TABLE IF NOT EXISTS diagnostic_cases (
   id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL, report_json TEXT NOT NULL
 );
@@ -116,6 +123,7 @@ export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
     db.prepare("DELETE FROM operation_runs WHERE started_ms<=?").run(cutoff);
     db.prepare("DELETE FROM diagnostic_cases WHERE expires_ms<=?").run(now);
     db.prepare("DELETE FROM operation_gaps WHERE from_ms<=?").run(cutoff);
+    db.prepare("DELETE FROM operation_device_gaps WHERE from_ms<=?").run(cutoff);
   }).immediate();
 }
 
@@ -125,12 +133,23 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[]) {
   const insert = db.prepare(`INSERT INTO operation_events(event_id,trace_id,span_id,parent_span_id,operation,component,device,
     event_ms,received_ms,process_instance,producer_seq,build,phase,outcome,attrs_json)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
+  const ensureOrigin = db.prepare(`INSERT INTO operation_runs(trace_id,span_id,operation,component,device,started_ms,status,attrs_json,process_instance,owner_host,owner_pid)
+    VALUES(?,?,?,?,?,?,'running',?,?,?,0)
+    ON CONFLICT(trace_id) DO UPDATE SET started_ms=excluded.started_ms,attrs_json=excluded.attrs_json
+    WHERE ? OR (excluded.started_ms<operation_runs.started_ms AND NOT EXISTS (
+      SELECT 1 FROM operation_events WHERE trace_id=excluded.trace_id AND span_id=excluded.span_id AND phase='intent'))`);
   for (const e of events) {
     if (e.started_ms <= now - retentionMs) continue;
     const attrs = JSON.stringify(e.attrs);
     if (!insert.run(e.event_id,e.trace_id,e.span_id,e.parent_span_id,e.operation,e.component,e.device,e.event_ms,now,
       e.process_instance,e.producer_seq,e.build,e.phase,e.outcome,attrs).changes) continue;
-    if (!e.parent_span_id && e.phase === "intent") {
+    const origin = e.origin ?? (e.component === "collector" && !e.parent_span_id ? {span:e, process_instance:e.process_instance, owner_host:e.owner_host} : undefined);
+    if (origin) {
+      const {span, process_instance, owner_host} = origin;
+      const intent = e.component === "collector" && e.phase === "intent";
+      ensureOrigin.run(span.trace_id,span.span_id,span.operation,span.component,span.device,span.started_ms,
+        intent ? attrs : "{}",process_instance,owner_host,Number(intent));
+    } else if (!e.parent_span_id && e.phase === "intent") {
       db.prepare(`INSERT OR IGNORE INTO operation_runs(trace_id,span_id,operation,component,device,started_ms,status,attrs_json,process_instance,owner_host,owner_pid)
         VALUES(?,?,?,?,?,?,'running',?,?,?,?)`).run(e.trace_id,e.span_id,e.operation,e.component,e.device,e.started_ms,attrs,e.process_instance,e.owner_host,e.owner_pid);
     }

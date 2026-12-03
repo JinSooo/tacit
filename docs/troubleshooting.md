@@ -10,6 +10,8 @@ Keep your data directory, key backup, and links with access tokens private.
 
 On Mac or Windows, open **Settings › Maintenance › Diagnostics › Report a problem**. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
 
+If a device was offline, reconnect it to the same Hub and generate a fresh report for the original time range. The report can show the device queue, each delivery attempt and the Hub receipt. A successful retry remains visible alongside the earlier failure. Previously generated reports keep the evidence available at the time.
+
 An administrator of the same Hub can retrieve a report by its ID. To share it with someone else, review the preview and use **Copy report** to send them the JSON yourself. When the Hub is unreachable, the local diagnostics preview remains available.
 
 ## Tacit won't open or your system blocks it

@@ -18,6 +18,21 @@ interface Report {
 }
 
 const operationLabels: Record<string,[string,string]> = {
+  "sync.upload":["上传记录","Upload records"],
+  "audio.transcribe":["转写录音","Transcribe recording"],
+  "plugin.run":["运行采集插件","Run capture plugin"],
+  "captured":["已采集","Captured"],
+  "processing":["正在处理","Processing"],
+  "sending":["正在发送","Sending"],
+  "acknowledged":["已收到回执","Receipt received"],
+  "recovered":["已恢复","Recovered"],
+  "skipped":["已跳过","Skipped"],
+  "interrupted":["已中断","Interrupted"],
+  "network":["网络不可用","Network unavailable"],
+  "timeout":["等待超时","Timed out"],
+  "storage":["存储失败","Storage failed"],
+  "storage_busy":["存储正忙","Storage busy"],
+  "unknown":["原因未知","Unknown"],
   "settings.models.test":["测试模型连接","Test model connection"], "model.call":["模型调用","Model call"],
   "distill.request":["手动整理","Manual summary"], ingest:["接收上传记录","Receive uploaded records"],
   "audio.transcript.ingest":["保存转写","Save transcript"], "agent.read":["AI 工具读取","AI tool read"], "hub.start":["启动中枢","Start hub"],
@@ -62,7 +77,7 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
         <select id="report-category" disabled={busy} value={category} onChange={e => setCategory(e.target.value)}>
           <option value="all">{l("全部操作","All operations")}</option><option value="model">{l("模型整理","Model summaries")}</option>
           <option value="sync">{l("设备同步","Device sync")}</option><option value="audio">{l("录音转写","Transcription")}</option>
-          <option value="agent">{l("AI 工具","AI tools")}</option>
+          <option value="plugin">{l("采集插件","Capture plugins")}</option><option value="agent">{l("AI 工具","AI tools")}</option>
         </select></Row>
       <p>{l("诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
         "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing.")}</p>
@@ -81,7 +96,7 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
           <ol>{trace.events.map(event => {
             const phase = event.phase === "result" ? event.outcome : event.attrs.status ?? event.phase;
             return <li key={event.event_id}>{clock(event.event_ms)} · {label(event.operation)} · {label(phase)}
-              {event.attrs.attempt !== undefined && ` ${event.attrs.attempt}`}{event.attrs.error_code && ` · ${event.attrs.error_code}`}</li>;
+              {event.attrs.attempt !== undefined && ` ${event.attrs.attempt}`}{event.attrs.error_code && ` · ${label(event.attrs.error_code)}`}</li>;
           })}</ol>
         </details>)}</div>
       </details>}

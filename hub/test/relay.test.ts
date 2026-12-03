@@ -1027,3 +1027,26 @@ test("record reads through the relay recheck repeated delivery without keeping a
     expect((await remote(box, box.down, "GET", withdrawn)).status).toBe(404);
   } finally { await hub.dispose(); await relay.stop(); }
 }, 15_000);
+
+test("an encrypted mailbox delivers offline capture events after the Hub restarts, with a durable receipt", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    await configure(hub,relay.url);
+    const phone = await hub.pair(true), box = await deviceConfig(phone);
+    const key = "ac".repeat(16), now = Date.now()-500;
+    const events = ["intent","accepted","result"].map((phase,i) => ({
+      trace_key:key, operation:"audio.transcribe",seq:i+1,at_ms:now+i,phase,
+      outcome:i === 2 ? "failed" : "running",attrs:i === 2 ? {error_code:"storage"} : {},
+    }));
+    await hub.stop();
+    const nonce = await submit(box,phone,"operations.publish",{events},hub.time());
+    const envelope = relay.store.get(box.space,box.up,nonce)!;
+    expect(Buffer.from(envelope).toString()).not.toContain(key);
+    expect(Buffer.from(envelope).toString()).not.toContain("audio.transcribe");
+    hub.start();
+    expect(await reply(phone,box,nonce)).toEqual({status:200,body:{accepted:3,gaps:0}});
+    expect((await phone.send("operations.publish",{events})).body).toEqual({accepted:3,gaps:0});
+    const report = await hub.admin("/v1/diagnostic-cases","POST",{minutes:15,category:"audio"});
+    expect(await report.json()).toMatchObject({summary:{trace_count:1,event_count:3,failures:[{step:"audio.transcribe",error_code:"storage"}]}});
+  } finally { await hub.dispose(); await relay.stop(); }
+}, 15_000);

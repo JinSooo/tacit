@@ -65,6 +65,21 @@ async function registerReportTest() {
         expect(byText(container,"p","Invalid input")).toBeDefined();
         expect(json).not.toContain("private synthetic memo");
       });
+      const at = Date.now()-50;
+      const events = ["intent","accepted","attempt","error","attempt","result"].map((phase,i) => ({
+        trace_key:"bc".repeat(16),operation:"sync.upload",seq:i+1,at_ms:at+i,phase,
+        outcome:i === 3 ? "failed" : i === 5 ? "succeeded" : "running",
+        attrs:i === 3 ? {error_code:"network",retryable:true} : {},
+      }));
+      const batch = await request("/v1/operations/publish","POST",{device:"windows",events});
+      expect(await batch.json()).toEqual({accepted:6,gaps:0});
+      await preview((container,json) => {
+        const summary = JSON.parse(json).summary;
+        expect(summary).toMatchObject({trace_count:2,incomplete:false,failures:[{operation:"ingest"}]});
+        expect(container.querySelector("ol")?.parentElement?.parentElement?.textContent).toContain("Upload records");
+        expect(container.textContent).toContain("Network unavailable");
+        expect(json).not.toContain(events[0]!.trace_key);
+      });
     } finally { await server.stop(true); ctx.cleanup(); }
   });
 }
