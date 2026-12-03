@@ -183,6 +183,18 @@ unsafe fn copy_string(value: *const c_char, max_bytes: usize) -> Result<String, 
 mod tests {
     use super::*;
 
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    #[ignore = "requires scripts/build-whisper.ts in this checkout"]
+    fn bundled_runtime_opens_a_model_in_a_unicode_directory() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tiny = root.join("node_modules/.cache/tacit-whisper/win32/_deps/whisper_cpp-src/models/for-tests-ggml-tiny.bin");
+        let temp = tempfile::tempdir().unwrap();
+        let model = temp.path().join("模型-🎤.bin");
+        std::fs::copy(tiny, &model).unwrap();
+        assert!(Context::open(&model).is_ok());
+    }
+
     #[test]
     fn handles_empty_and_invalid_audio_without_opening_a_model() {
         let data = tempfile::tempdir().unwrap();

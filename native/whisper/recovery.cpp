@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -22,9 +24,20 @@ void *tacit_whisper_open(const char *model_path_utf8) {
         std::call_once(logging, [] {
             whisper_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
         });
+        // Convert UTF-8 to the platform's native path, including Windows surrogate pairs.
+        std::ifstream file(std::filesystem::u8path(model_path_utf8), std::ios::binary);
+        if (!file.is_open()) return nullptr;
+        whisper_model_loader loader{};
+        loader.context = &file;
+        loader.read = [](void *ctx, void *out, size_t bytes) {
+            auto &stream = *static_cast<std::ifstream *>(ctx);
+            stream.read(static_cast<char *>(out), static_cast<std::streamsize>(bytes));
+            return static_cast<size_t>(stream.gcount());
+        };
+        loader.eof = [](void *ctx) { return !static_cast<std::ifstream *>(ctx)->good(); };
+        loader.close = [](void *ctx) { static_cast<std::ifstream *>(ctx)->close(); };
         auto recovery = std::make_unique<Recovery>();
-        auto params = whisper_context_default_params();
-        recovery->model.reset(whisper_init_from_file_with_params(model_path_utf8, params));
+        recovery->model.reset(whisper_init_with_params(&loader, whisper_context_default_params()));
         return recovery->model ? recovery.release() : nullptr;
     } catch (...) {
         return nullptr;
