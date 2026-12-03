@@ -27,7 +27,7 @@ import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, 
 import { relaySchema } from "./devices/relay-store.ts";
 import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
-import { historyImportSchema } from "./devices/history-import.ts";
+import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
@@ -242,7 +242,8 @@ export class HubDB {
             PRAGMA user_version=17;`);
         }
         if (version < 18) this.db.exec(securityEventsSchema);
-        if (version < 19) this.db.exec(historyImportSchema);
+        ensureHistoryExclusionChanges(this.db);
+        if (version < 19) this.db.pragma("user_version=19");
         ensureTimelineCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
         // JSON-only migration. Keep the schema version so older readers can still open the database.

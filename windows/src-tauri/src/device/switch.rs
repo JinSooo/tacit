@@ -16,6 +16,7 @@ use crate::device::session::{DeviceError, DeviceSession, SessionChannel, DIRECT_
 use crate::hub_supervisor::{configure_no_window, HubSupervisor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -50,6 +51,18 @@ pub struct HistoryImportState {
     pub finished: bool,
     pub change_cursor: u64,
     #[serde(default)]
+    exclusion_protocol: bool,
+    #[serde(default)]
+    page_offset: usize,
+    #[serde(default)]
+    pending_count: Option<usize>,
+    #[serde(default)]
+    reached_end: bool,
+    #[serde(default)]
+    request_snapshot: Option<String>,
+    #[serde(default)]
+    withdrawal_sessions: BTreeMap<String, u64>,
+    #[serde(default)]
     pub last_error: Option<String>,
 }
 
@@ -66,8 +79,29 @@ impl Default for HistoryImportState {
             counts: HistoryImportCounts::default(),
             finished: false,
             change_cursor: 0,
+            exclusion_protocol: true,
+            page_offset: 0,
+            pending_count: None,
+            reached_end: false,
+            request_snapshot: None,
+            withdrawal_sessions: BTreeMap::new(),
             last_error: None,
         }
+    }
+}
+
+impl HistoryImportState {
+    fn restart(&mut self, total: u64, private_count: u64) {
+        if let Some(session) = self.session_id.take() {
+            self.withdrawal_sessions.insert(session, self.change_cursor);
+        }
+        *self = Self {
+            withdrawal_sessions: std::mem::take(&mut self.withdrawal_sessions),
+            total,
+            private_count,
+            finished: total == 0,
+            ..Self::default()
+        };
     }
 }
 
@@ -162,6 +196,7 @@ pub struct RemoteCoordinator {
     foreground: Arc<AtomicBool>,
     on_change: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
     switch_lock: Mutex<()>,
+    import_step_lock: Mutex<()>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -191,6 +226,7 @@ impl RemoteCoordinator {
             foreground: Arc::new(AtomicBool::new(false)),
             on_change: RwLock::new(None),
             switch_lock: Mutex::new(()),
+            import_step_lock: Mutex::new(()),
         }
     }
 
@@ -370,7 +406,15 @@ impl RemoteCoordinator {
             }))
             .await;
 
-        let loaded_import = load_import_state(&self.paths.data_dir, hub_id);
+        let mut loaded_import = load_import_state(&self.paths.data_dir, hub_id);
+        if let Some(state) = loaded_import
+            .as_mut()
+            .filter(|state| !state.exclusion_protocol)
+        {
+            state.restart(state.total, state.private_count);
+            save_import_state(&self.paths.data_dir, hub_id, state)
+                .map_err(|_| "save_import_state_failed".to_string())?;
+        }
         *self.import_state.write().await = loaded_import;
         *self.session.write().await = Some(Arc::clone(&session));
         *self.projection.write().await = Some(Arc::clone(&projection));
@@ -650,6 +694,12 @@ impl RemoteCoordinator {
         if !pending.repairing {
             hub.stop_for_remote().await;
         }
+        if let Err(error) = self.prepare_history_import(&target.hub_id).await {
+            if !pending.repairing {
+                hub.resume_local().await;
+            }
+            return Err(error);
+        }
 
         // 2. Persist remote device link and DPAPI-protected keys.
         let link = RemoteDeviceLink {
@@ -678,32 +728,7 @@ impl RemoteCoordinator {
         write_remote_link(&self.paths.data_dir, &link)
             .map_err(|_| "save_remote_link_failed".to_string())?;
 
-        // 3. Prepare initial history import state if a local DB exists.
-        let db_path = self.paths.data_dir.join("history.db");
-        if db_path.is_file() {
-            let existing = load_import_state(&self.paths.data_dir, &target.hub_id);
-            if existing.is_none() || pending.repairing {
-                let (total, private_count) =
-                    self.run_history_export_preview().await.unwrap_or((0, 0));
-                let mut state = existing.unwrap_or_default();
-                if pending.repairing {
-                    // Re-pairing opens a fresh import session under the new identity; Hub deduplicates.
-                    state.session_id = None;
-                    state.cursor = None;
-                    state.next_batch_number = 1;
-                    state.confirmed = 0;
-                    state.counts = HistoryImportCounts::default();
-                    state.finished = total == 0;
-                } else {
-                    state.total = total;
-                    state.private_count = private_count;
-                    state.finished = total == 0;
-                }
-                let _ = save_import_state(&self.paths.data_dir, &target.hub_id, &state);
-            }
-        }
-
-        // 4. Commit hub-binding.json atomically.
+        // 3. Commit hub-binding.json atomically.
         let next_gen = self.binding.read().await.generation.saturating_add(1);
         let new_binding =
             HubBinding::remote_committed(next_gen, target.hub_id.clone(), target.hub_pk.clone());
@@ -711,7 +736,7 @@ impl RemoteCoordinator {
             .map_err(|_| "write_binding_failed".to_string())?;
         *self.binding.write().await = new_binding;
 
-        // 5. Start remote session, projection sync, and import loop.
+        // 4. Start remote session, projection sync, and import loop.
         self.activate_remote_runtime(&target.hub_id, next_gen).await?;
 
         // 6. Best-effort remote AI agent enrollment (works over direct or relay).
@@ -764,6 +789,10 @@ impl RemoteCoordinator {
         }
 
         hub.stop_for_remote().await;
+        if let Err(error) = self.prepare_history_import(&link.hub_id).await {
+            hub.resume_local().await;
+            return Err(error);
+        }
 
         let next_gen = self.binding.read().await.generation.saturating_add(1);
         let new_binding =
@@ -809,7 +838,7 @@ impl RemoteCoordinator {
         self.snapshot().await
     }
 
-    /// Switch back to local Windows Hub after reconciling remote deletions/privacy withdrawals
+    /// Switch back to local Windows Hub after reconciling remote withdrawals
     /// against the frozen local backup (`docs/contracts.md` 6.12.3).
     pub async fn switch_back_to_local(
         self: &Arc<Self>,
@@ -824,13 +853,14 @@ impl RemoteCoordinator {
 
         // Pause import while reconciling.
         self.import_paused.store(true, Ordering::SeqCst);
+        let _import_step = self.import_step_lock.lock().await;
 
         // If we imported records from the local backup, reconcile remote deletions & privacy
         // withdrawals BEFORE reopening the local DB. Fail closed if remote is unreachable.
         let db_path = self.paths.data_dir.join("history.db");
         if db_path.is_file() {
             if let Some(mut imp) = load_import_state(&self.paths.data_dir, &remote_ref.hub_id) {
-                if let Some(ref session_id) = imp.session_id.clone() {
+                if imp.session_id.is_some() || !imp.withdrawal_sessions.is_empty() {
                     let session = self
                         .session()
                         .await
@@ -843,10 +873,13 @@ impl RemoteCoordinator {
                     let _ = write_hub_binding(&self.paths.data_dir, &switching);
                     *self.binding.write().await = switching;
 
-                    let reconcile_res = self
-                        .reconcile_imported_changes(&session, session_id, &mut imp)
-                        .await;
-                    let _ = save_import_state(&self.paths.data_dir, &remote_ref.hub_id, &imp);
+                    let reconcile_res = self.reconcile_before_return(&session, &mut imp).await;
+                    let saved = save_import_state(&self.paths.data_dir, &remote_ref.hub_id, &imp)
+                        .map_err(|_| "save_import_state_failed".to_string());
+                    if saved.is_ok() {
+                        *self.import_state.write().await = Some(imp);
+                    }
+                    let reconcile_res = reconcile_res.and(saved);
                     if let Err(err) = reconcile_res {
                         // Stay on remote; restore committed phase so user can retry when online.
                         let restored = HubBinding::remote_committed(
@@ -856,6 +889,8 @@ impl RemoteCoordinator {
                         );
                         let _ = write_hub_binding(&self.paths.data_dir, &restored);
                         *self.binding.write().await = restored;
+                        self.import_paused.store(false, Ordering::SeqCst);
+                        self.import_wake.notify_one();
                         return Err(err);
                     }
                 }
@@ -879,6 +914,7 @@ impl RemoteCoordinator {
         *self.binding_error.write().await = None;
 
         hub.resume_local().await;
+        self.import_paused.store(false, Ordering::SeqCst);
         self.notify_change().await;
         Ok(self.snapshot().await)
     }
@@ -1002,6 +1038,17 @@ impl RemoteCoordinator {
         Ok((total, private_count))
     }
 
+    async fn prepare_history_import(&self, hub_id: &str) -> Result<(), String> {
+        if !self.paths.data_dir.join("history.db").is_file() {
+            return Ok(());
+        }
+        let (total, private_count) = self.run_history_export_preview().await?;
+        let mut state = load_import_state(&self.paths.data_dir, hub_id).unwrap_or_default();
+        state.restart(total, private_count);
+        save_import_state(&self.paths.data_dir, hub_id, &state)
+            .map_err(|_| "save_import_state_failed".to_string())
+    }
+
     async fn run_history_export_page(
         &self,
         after: Option<&str>,
@@ -1021,12 +1068,15 @@ impl RemoteCoordinator {
         cmd.env("RA_DATA_DIR", &self.paths.data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let out = cmd
             .output()
             .await
             .map_err(|_| "history_export_failed".to_string())?;
         if !out.status.success() {
+            if String::from_utf8_lossy(&out.stderr).contains("snapshot_changed") {
+                return Err("snapshot_changed".to_string());
+            }
             return Err("history_export_failed".to_string());
         }
         serde_json::from_slice(&out.stdout).map_err(|_| "history_export_failed".to_string())
@@ -1036,40 +1086,52 @@ impl RemoteCoordinator {
         &self,
         session: &DeviceSession,
         session_id: &str,
-        imp: &mut HistoryImportState,
-    ) -> Result<(), String> {
+        cursor: &mut u64,
+    ) -> Result<u64, String> {
         loop {
             let reply = session
                 .send(
                     "history.import.changes",
                     json!({
                         "session_id": session_id,
-                        "after": imp.change_cursor,
+                        "after": *cursor,
                         "withdrawal_only": true,
+                        "distill_exclusions": true,
+                        "read_nonce": read_nonce(),
                     }),
                     Duration::from_secs(25),
                 )
                 .await
                 .map_err(|_| "reconcile_offline".to_string())?;
-            if reply.status != 200 {
+            if reply.status != 200 || reply.body["distill_exclusions"] != true {
                 return Err("reconcile_failed".to_string());
             }
             let changes = reply
                 .body
                 .get("changes")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| "reconcile_failed".to_string())?;
             let next_cursor = reply
                 .body
                 .get("cursor")
                 .and_then(Value::as_u64)
-                .unwrap_or(imp.change_cursor);
+                .ok_or_else(|| "reconcile_failed".to_string())?;
+            let head = reply.body["withdrawal_head"]
+                .as_u64()
+                .ok_or("reconcile_failed")?;
             let more = reply
                 .body
                 .get("more")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .ok_or_else(|| "reconcile_failed".to_string())?;
+            if next_cursor < *cursor
+                || head < next_cursor
+                || changes.len() > 200
+                || changes.is_empty() != (next_cursor == *cursor)
+                || (more && changes.is_empty())
+            {
+                return Err("reconcile_failed".to_string());
+            }
 
             if !changes.is_empty() {
                 let mut cmd = Command::new(&self.paths.bun_exe);
@@ -1101,12 +1163,69 @@ impl RemoteCoordinator {
                 }
             }
 
-            imp.change_cursor = next_cursor;
-            if !more {
-                break;
+            *cursor = next_cursor;
+            if changes.is_empty() {
+                return Ok(head);
             }
         }
-        Ok(())
+    }
+
+    async fn fence_import_batch(
+        &self,
+        session: &DeviceSession,
+        state: &HistoryImportState,
+    ) -> Result<(), String> {
+        let Some(session_id) = state
+            .session_id
+            .as_ref()
+            .filter(|_| state.pending_count.is_some())
+        else {
+            return Ok(());
+        };
+        let reply = session
+            .send(
+                "history.import.batch",
+                json!({
+                    "session_id": session_id, "batch_number": state.next_batch_number,
+                    "records": [], "seal_empty": true,
+                }),
+                Duration::from_secs(25),
+            )
+            .await
+            .map_err(|_| "reconcile_offline".to_string())?;
+        if reply.status == 200 || (reply.status == 409 && reply.body["error"] == "batch_changed") {
+            Ok(())
+        } else {
+            Err("reconcile_failed".to_string())
+        }
+    }
+
+    async fn reconcile_before_return(
+        &self,
+        session: &DeviceSession,
+        state: &mut HistoryImportState,
+    ) -> Result<(), String> {
+        // If the last upload timed out, either its receipt already committed or
+        // an empty batch now owns that number. No late batch can change the mapping.
+        self.fence_import_batch(session, state).await?;
+        if state.pending_count.is_some() {
+            state.restart(state.total, state.private_count);
+        }
+        loop {
+            let mut heads = BTreeSet::new();
+            if let Some(id) = state.session_id.as_deref() {
+                heads.insert(
+                    self.reconcile_imported_changes(session, id, &mut state.change_cursor)
+                        .await?,
+                );
+            }
+            for (id, cursor) in &mut state.withdrawal_sessions {
+                heads.insert(self.reconcile_imported_changes(session, id, cursor).await?);
+            }
+            if heads.len() <= 1 {
+                return Ok(());
+            }
+        }
     }
 
     async fn run_import_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
@@ -1123,14 +1242,6 @@ impl RemoteCoordinator {
                 }
             };
             let hub_id = session.hub_id().await;
-            let state = match self.import_state.read().await.clone() {
-                Some(s) if !s.finished && s.total > 0 => s,
-                _ => {
-                    self.import_running.store(false, Ordering::SeqCst);
-                    return;
-                }
-            };
-
             if self.import_paused.load(Ordering::SeqCst) || session.is_frozen().await {
                 self.import_running.store(false, Ordering::SeqCst);
                 tokio::select! {
@@ -1142,6 +1253,17 @@ impl RemoteCoordinator {
                 }
             }
 
+            let step_lock = self.import_step_lock.lock().await;
+            if *shutdown.borrow() || self.import_paused.load(Ordering::SeqCst) {
+                continue;
+            }
+            let state = match self.import_state.read().await.clone() {
+                Some(s) if !s.finished && s.total > 0 => s,
+                _ => {
+                    self.import_running.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
             self.import_running.store(true, Ordering::SeqCst);
             let mut next_state = state;
             let step = self.run_import_step(&session, &hub_id, &mut next_state).await;
@@ -1165,6 +1287,7 @@ impl RemoteCoordinator {
                     *self.import_state.write().await = Some(next_state);
                     self.import_running.store(false, Ordering::SeqCst);
                     self.notify_change().await;
+                    drop(step_lock);
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(30)) => {}
                         _ = self.import_wake.notified() => {}
@@ -1183,134 +1306,204 @@ impl RemoteCoordinator {
         hub_id: &str,
         state: &mut HistoryImportState,
     ) -> Result<bool, String> {
-        let limit = if session.is_direct().await { 100 } else { 25 };
+        // A cursor identifies a fixed-size source page. Transport changes only
+        // affect how much of that page can fit in the next unconfirmed batch.
         let page = self
-            .run_history_export_page(state.cursor.as_deref(), limit)
-            .await?;
-        let snapshot_id = page
-            .get("snapshot_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "history_export_failed".to_string())?
-            .to_string();
-        let identities = page
-            .get("identities")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        let total = page.get("total").and_then(Value::as_u64).unwrap_or(state.total);
-        let private_count = page
-            .get("private_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(state.private_count);
+            .run_history_export_page(state.cursor.as_deref(), 25)
+            .await;
+        let page = match page {
+            Ok(page) => page,
+            Err(error) if error == "snapshot_changed" => {
+                self.fence_import_batch(session, state).await?;
+                let first = self.run_history_export_page(None, 25).await?;
+                state.restart(
+                    first["total"].as_u64().ok_or("history_export_failed")?,
+                    first["private_count"]
+                        .as_u64()
+                        .ok_or("history_export_failed")?,
+                );
+                return Ok(state.finished);
+            }
+            Err(error) => return Err(error),
+        };
+        let snapshot_id = page["snapshot_id"]
+            .as_str()
+            .ok_or("history_export_failed")?;
+        let total = page["total"].as_u64().ok_or("history_export_failed")?;
+        let private_count = page["private_count"]
+            .as_u64()
+            .ok_or("history_export_failed")?;
+        if state
+            .snapshot_id
+            .as_deref()
+            .is_some_and(|previous| previous != snapshot_id)
+        {
+            self.fence_import_batch(session, state).await?;
+            state.restart(total, private_count);
+            return Ok(state.finished);
+        }
         state.total = total;
         state.private_count = private_count;
+        state.snapshot_id = Some(snapshot_id.to_string());
 
-        // Open or resume remote import session.
         if state.session_id.is_none() {
-            let reply = session
-                .send(
-                    "history.import.begin",
-                    json!({
-                        "hub_id": hub_id,
-                        "snapshot_id": snapshot_id,
-                        "identities": identities,
-                    }),
-                    Duration::from_secs(25),
-                )
-                .await
-                .map_err(|e: DeviceError| e.to_string())?;
-            if reply.status != 200 {
+            let request_snapshot = state
+                .request_snapshot
+                .get_or_insert_with(|| read_nonce() + &read_nonce())
+                .clone();
+            save_import_state(&self.paths.data_dir, hub_id, state)
+                .map_err(|_| "save_import_state_failed")?;
+            let reply = Self::begin_history_session(
+                session,
+                hub_id,
+                &request_snapshot,
+                &page["identities"],
+            )
+            .await?;
+            if reply["next_batch_number"] != 1 {
                 return Err("import_begin_failed".to_string());
             }
-            state.session_id = reply
-                .body
-                .get("session_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            state.snapshot_id = Some(snapshot_id);
-            if let Some(nb) = reply.body.get("next_batch_number").and_then(Value::as_u64) {
-                state.next_batch_number = nb;
-            }
+            state.session_id = Some(
+                reply["session_id"]
+                    .as_str()
+                    .ok_or("import_begin_failed")?
+                    .to_string(),
+            );
         }
-
-        let session_id = state
-            .session_id
-            .clone()
-            .ok_or_else(|| "import_begin_failed".to_string())?;
-        let records = page
-            .get("records")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let next_cursor = page
-            .get("next_cursor")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        // Respect direct (4 MiB) / relay (640 KiB) batch byte cap.
-        let max_bytes = if session.is_direct().await {
-            DIRECT_MAX_BYTES - 64 * 1024
-        } else {
-            RELAY_MAX_BYTES - 64 * 1024
-        };
-        let mut idx = 0usize;
-        while idx < records.len() {
-            let mut chunk = Vec::new();
-            let mut bytes = 128usize;
-            while idx < records.len() && chunk.len() < 200 {
-                let rec_len = serde_json::to_vec(&records[idx])
-                    .map(|v| v.len())
-                    .unwrap_or(0);
-                if !chunk.is_empty() && bytes + rec_len > max_bytes {
-                    break;
-                }
-                bytes += rec_len + 2;
-                chunk.push(records[idx].clone());
-                idx += 1;
+        let session_id = state.session_id.as_deref().ok_or("import_begin_failed")?;
+        let request_snapshot = state
+            .request_snapshot
+            .as_deref()
+            .ok_or("import_begin_failed")?;
+        let renew = || async {
+            let reply =
+                Self::begin_history_session(session, hub_id, request_snapshot, &page["identities"])
+                    .await?;
+            if reply["session_id"] != session_id {
+                return Err("import_begin_failed".to_string());
             }
+            Ok(false)
+        };
+
+        if state.reached_end {
             let reply = session
                 .send(
-                    "history.import.batch",
-                    json!({
-                        "session_id": session_id,
-                        "batch_number": state.next_batch_number,
-                        "records": chunk,
-                    }),
-                    Duration::from_secs(30),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            if reply.status != 200 {
-                return Err("import_batch_failed".to_string());
-            }
-            if let Some(c) = reply.body.get("counts") {
-                state.counts.added += c.get("added").and_then(Value::as_u64).unwrap_or(0);
-                state.counts.exists += c.get("exists").and_then(Value::as_u64).unwrap_or(0);
-                state.counts.deleted += c.get("deleted").and_then(Value::as_u64).unwrap_or(0);
-                state.counts.conflict += c.get("conflict").and_then(Value::as_u64).unwrap_or(0);
-                state.counts.rejected += c.get("rejected").and_then(Value::as_u64).unwrap_or(0);
-            }
-            state.confirmed += chunk.len() as u64;
-            state.next_batch_number += 1;
-        }
-
-        state.cursor = next_cursor;
-        if state.cursor.is_none() {
-            let finish = session
-                .send(
                     "history.import.finish",
-                    json!({ "session_id": session_id }),
+                    json!({
+                        "session_id": session_id, "distill_exclusions": true,
+                    }),
                     Duration::from_secs(25),
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            if finish.status != 200 {
+            if reply.status == 403 && reply.body["error"] == "authorization_expired" {
+                return renew().await;
+            }
+            if reply.status != 200 || reply.body["distill_exclusions"] != true {
                 return Err("import_finish_failed".to_string());
             }
             state.finished = true;
             return Ok(true);
         }
+
+        let records = page["records"].as_array().ok_or("history_export_failed")?;
+        let remaining = records
+            .get(state.page_offset..)
+            .ok_or("history_export_failed")?;
+        if remaining
+            .iter()
+            .any(|record| !record["distill_excluded"].is_boolean())
+        {
+            return Err("history_export_failed".to_string());
+        }
+        if !remaining.is_empty() {
+            let count = match state.pending_count {
+                Some(count) => count,
+                None => {
+                    let max_bytes = if session.is_direct().await {
+                        DIRECT_MAX_BYTES
+                    } else {
+                        RELAY_MAX_BYTES
+                    };
+                    let mut bytes = 128usize;
+                    remaining
+                        .iter()
+                        .take_while(|record| {
+                            bytes += record.to_string().len() + 2;
+                            bytes <= max_bytes - 64 * 1024
+                        })
+                        .count()
+                        .max(1)
+                }
+            };
+            let chunk = remaining.get(..count).ok_or("history_export_failed")?;
+            state.pending_count = Some(count);
+            save_import_state(&self.paths.data_dir, hub_id, state)
+                .map_err(|_| "save_import_state_failed")?;
+            let reply = session.send("history.import.batch", json!({
+                "session_id": session_id, "batch_number": state.next_batch_number, "records": chunk,
+            }), Duration::from_secs(30)).await.map_err(|e| e.to_string())?;
+            if reply.status == 403 && reply.body["error"] == "authorization_expired" {
+                return renew().await;
+            }
+            let counts = &reply.body["counts"];
+            let [added, exists, deleted, conflict, rejected] =
+                ["added", "exists", "deleted", "conflict", "rejected"]
+                    .map(|key| counts[key].as_u64().unwrap_or(0));
+            if reply.status != 200
+                || reply.body["session_id"] != session_id
+                || reply.body["batch_number"] != state.next_batch_number
+                || added + exists + deleted + conflict + rejected != count as u64
+            {
+                return Err("import_batch_failed".to_string());
+            }
+            state.counts.added += added;
+            state.counts.exists += exists;
+            state.counts.deleted += deleted;
+            state.counts.conflict += conflict;
+            state.counts.rejected += rejected;
+            state.confirmed += count as u64;
+            state.next_batch_number += 1;
+            state.page_offset += count;
+            state.pending_count = None;
+        }
+        if state.page_offset == records.len() {
+            state.cursor = page["next_cursor"].as_str().map(str::to_string);
+            state.page_offset = 0;
+            state.reached_end = state.cursor.is_none();
+        }
         Ok(false)
     }
+
+    async fn begin_history_session(
+        session: &DeviceSession,
+        hub_id: &str,
+        snapshot: &str,
+        identities: &Value,
+    ) -> Result<Value, String> {
+        let reply = session
+            .send(
+                "history.import.begin",
+                json!({
+                    "hub_id": hub_id, "snapshot_id": snapshot, "identities": identities,
+                }),
+                Duration::from_secs(25),
+            )
+            .await
+            .map_err(|e: DeviceError| e.to_string())?;
+        if reply.status != 200
+            || reply.body["distill_exclusions"] != true
+            || reply.body["snapshot_id"] != snapshot
+            || reply.body["hub_id"] != hub_id
+        {
+            return Err("import_begin_failed".to_string());
+        }
+        Ok(reply.body)
+    }
+}
+
+fn read_nonce() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 fn import_state_path(data_dir: &std::path::Path, hub_id: &str) -> PathBuf {
