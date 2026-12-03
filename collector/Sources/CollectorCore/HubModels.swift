@@ -376,6 +376,12 @@ public struct DayDiary: Decodable, Equatable, Sendable {
 
     public func key(on date: String) -> String { "\(canonicalDate ?? date)/\(id)" }
 
+    /// Display identity is independent of which canonical day stored the segment.
+    public func occurrenceKey(on date: String) -> String {
+      if let start { return "\(id)/\(start.timeIntervalSinceReferenceDate)" }
+      return "\(key(on: date))/\(tStart)"
+    }
+
     public var start: Date? { ViewerTime.parse(tStart) }
     public var end: Date? { ViewerTime.parse(tEnd) }
 

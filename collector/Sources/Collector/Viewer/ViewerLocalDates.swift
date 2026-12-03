@@ -1,30 +1,14 @@
 import Foundation
 import CollectorCore
 
-/// Load the canonical dates that can contribute to a local day. A normal
-/// same-zone request finishes after the first read.
+/// Every candidate is independent: older saved day boundaries may differ
+/// from the current Hub clock, even if the selected day matches it exactly.
 func readCanonicalDays(covering day: LocalTimelineDay, read: (String) async throws -> DayDiary?) async throws -> [DayDiary] {
-  let center = try await read(day.key)
-  let bounds = center.flatMap(LocalTimelineDay.canonicalBounds)
-  var result = center.map { [$0] } ?? []
-  let keys = day.candidateKeys
-  if bounds.map({ $0.start > day.interval.start }) ?? true {
-    for key in keys.filter({ $0 < day.key }).reversed() {
-      if let diary = try await read(key) {
-        result.insert(diary, at: 0)
-        if let bounds = LocalTimelineDay.canonicalBounds(of: diary), bounds.start <= day.interval.start { break }
-      }
-    }
+  var diaries: [DayDiary] = []
+  for key in [day.key] + day.candidateKeys.filter({ $0 != day.key }) {
+    if let diary = try await read(key) { diaries.append(diary) }
   }
-  if bounds.map({ $0.end < day.interval.end }) ?? true {
-    for key in keys where key > day.key {
-      if let diary = try await read(key) {
-        result.append(diary)
-        if let bounds = LocalTimelineDay.canonicalBounds(of: diary), bounds.end >= day.interval.end { break }
-      }
-    }
-  }
-  return result
+  return diaries
 }
 
 struct ViewerLocalMonth {
@@ -49,36 +33,36 @@ struct ViewerLocalMonth {
   }
 
   func hasShiftedDays(_ diaries: [DayDiary]) -> Bool? {
-    let inMonth = diaries.filter { $0.date.hasPrefix(key + "-") }
-    let sample = inMonth.compactMap { diary in
-      LocalTimelineDay.canonicalBounds(of: diary).map { (diary.date, $0) }
-    }
-    if !sample.isEmpty {
-      return sample.contains { date, bounds in
-        TimelineDay.date(date, calendar: calendar).map { LocalTimelineDay($0, calendar: calendar).interval != bounds } ?? true
+    var confirmed = false
+    for diary in diaries {
+      if (diary.detail?.reviewedItems ?? []).contains(where: {
+        LocalTimelineDay.displayKey(start: $0.start, canonicalDate: diary.date, calendar: calendar) != diary.date
+      }) { return true }
+      if let bounds = LocalTimelineDay.canonicalBounds(of: diary),
+         let date = TimelineDay.date(diary.date, calendar: calendar) {
+        if LocalTimelineDay(date, calendar: calendar).interval != bounds { return true }
+        confirmed = true
+      } else if diary.detail?.summary != nil && diary.detail?.reviewedItems?.isEmpty != false {
+        // days.active cannot distinguish an unplaced old overview from a
+        // raw record. Ask for record dates if we have one of those diaries.
+        return true
       }
     }
-    // When this month has no cached diary, a known foreign offset still
-    // requires an absolute-time record query for its calendar markers.
-    return diaries.compactMap { diary in
-      LocalTimelineDay.canonicalBounds(of: diary).flatMap { bounds in
-        TimelineDay.date(diary.date, calendar: calendar).map { LocalTimelineDay($0, calendar: calendar).interval != bounds }
-      }
-    }.first
+    return confirmed ? false : nil
   }
 
   func activeDates(in diaries: [DayDiary], now: Date) -> Set<String> {
     var keys = Set<String>()
     for diary in diaries {
       let items = diary.detail?.reviewedItems ?? []
-      let drafts = LocalTimelineDay.liveDraftExpiry(in: diary, at: now, calendar: calendar) != nil ? (diary.drafts ?? []).map(\.item) : []
+      let drafts = LocalTimelineDay.liveDraftExpiry(in: diary, at: now) != nil
+        ? (diary.drafts ?? []).map(\.item).filter { $0.start != nil } : []
       for item in items + drafts {
         let key = LocalTimelineDay.displayKey(start: item.start, canonicalDate: diary.date, calendar: calendar)
         if key.hasPrefix(self.key + "-") { keys.insert(key) }
       }
       if let summary = diary.detail?.summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        let date = LocalTimelineDay.canonicalBounds(of: diary)?.start ?? TimelineDay.date(diary.date, calendar: calendar)
-        if let date, interval.contains(date),
+        if let date = LocalTimelineDay.canonicalBounds(of: diary)?.start, interval.contains(date),
            let projected = LocalTimelineDay(date, calendar: calendar).project([diary], now: now),
            projected.summary != nil, projected.date.hasPrefix(key + "-") {
           keys.insert(projected.date)
@@ -88,23 +72,30 @@ struct ViewerLocalMonth {
     return keys
   }
 
-  func recordDates(using source: any ViewerDataSource) async throws -> Set<String> {
+  func recordDates(using source: any ViewerDataSource, alreadyActive: Set<String>) async throws -> Set<String> {
     let format = ISO8601DateFormatter()
     format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     var query = HubAPI.RecordQuery()
     query.from = format.string(from: interval.start)
-    query.to = format.string(from: interval.end.addingTimeInterval(-0.001))
-    query.limit = 500
-    var dates = Set<String>()
-    var cursor: String?
-    repeat {
+    query.limit = 64
+    var dates = alreadyActive
+    var end = interval.end
+    while end > interval.start {
       try Task.checkCancellation()
-      let page = try await source.records(query, cursor: cursor)
-      for record in page.records where record.start >= interval.start && record.start < interval.end {
-        dates.insert(TimelineDay.key(record.start, calendar: calendar))
+      let lastMillis = end.addingTimeInterval(-0.001)
+      if dates.contains(TimelineDay.key(lastMillis, calendar: calendar)) {
+        end = calendar.startOfDay(for: lastMillis)
+        continue
       }
-      cursor = page.nextCursor
-    } while cursor != nil
+      query.to = format.string(from: lastMillis)
+      let page = try await source.records(query, cursor: nil)
+      let starts = page.records.map(\.start).filter { $0 >= interval.start && $0 < end }
+      dates.formUnion(starts.map { TimelineDay.key($0, calendar: calendar) })
+      guard page.nextCursor != nil, let oldest = starts.min() else { break }
+      // The Hub returns newest-first. Once the oldest day in the page has
+      // one record, the rest of that day cannot add a marker.
+      end = calendar.startOfDay(for: oldest)
+    }
     return dates
   }
 }
@@ -135,22 +126,22 @@ func timelineDayForRecord(
 func localTimelineGroups(_ groups: [HubAPI.TimelineResult.Day], calendar: Calendar = .current) -> [HubAPI.TimelineResult.Day] {
   var byDate: [String: [DayDiary.Item]] = [:]
   var seen = Set<String>()
-  for group in groups {
+  for group in groups.sorted(by: { $0.date > $1.date }) {
     for raw in group.items {
       let item = raw.inCanonicalDay(group.date)
-      guard seen.insert(item.canonicalKey).inserted else { continue }
+      guard seen.insert(item.timelineRowKey).inserted else { continue }
       let date = LocalTimelineDay.displayKey(start: item.start, canonicalDate: group.date, calendar: calendar)
       byDate[date, default: []].append(item)
     }
   }
   return byDate.keys.sorted(by: >).map { date in
     let items = byDate[date, default: []].sorted {
-      ($0.start ?? .distantPast, $0.canonicalKey) > ($1.start ?? .distantPast, $1.canonicalKey)
+      ($0.start ?? .distantPast, $0.timelineRowKey) > ($1.start ?? .distantPast, $1.timelineRowKey)
     }
     return .init(date: date, items: items)
   }
 }
 
 extension DayDiary.Item {
-  var canonicalKey: String { key(on: "") }
+  var timelineRowKey: String { occurrenceKey(on: "") }
 }
