@@ -98,14 +98,14 @@ class VaultTest {
             ledger.confirmConversation(ledger.listConversations().single().id, setOf(clipId))
             process()
             val record = vault.uploadBatch(target).single().first
-            val sending = vault.withOperationJournal(target) { uploadAttempt(listOf(record)) }!!
+            val sending = vault.withOperationJournal(target) { uploadAttempts(listOf(record)).getValue(record) }!!
             val key = sending.getString("trace_key")
             vault.close()
             vault = Vault(context, prefs)
             store = EncryptedAudioStore(context)
             process()
             assertEquals(record, vault.uploadBatch(target).single().first)
-            val retry = vault.withOperationJournal(target) { uploadAttempt(listOf(record)) }!!
+            val retry = vault.withOperationJournal(target) { uploadAttempts(listOf(record)).getValue(record) }!!
             assertEquals(key, retry.getString("trace_key"))
             assertEquals(sending.getInt("seq") + 1, retry.getInt("seq"))
             val receipt = JSONObject().put("accepted", 0).put("duplicates", 1).put("rejected", JSONArray())

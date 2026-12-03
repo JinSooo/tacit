@@ -198,20 +198,35 @@ private final class FixtureKeys: @unchecked Sendable {
   try await waitFor("one row after retry") { (try? String(contentsOf: countFile, encoding: .utf8)) == "1" }
   if diagnosticOnly {
     await session.setForeground(true)
-    let items: [String: DeviceJSON] = ["records":.array([.object(["id":.string(ULID.make()), "body":.string("fictional private upload")])])]
+    let recorder = try #require(OperationRecorder(directory: data, scope: connection.diagnosticScope) { queueKey })
+    let trace = recorder.trace(.upload)
+    trace.queued()
+    await recorder.drain()
+    let attempt = try #require(await trace.attempt(.init(status: .sending, recordCount: 1)))
+    let items: [String: DeviceJSON] = ["records":.array([.object(["id":.string(ULID.make()), "body":.string("fictional private upload")])]),
+      "operation_context":attempt.json]
     func fixtureAction(_ op: String, _ body: [String: DeviceJSON], _ route: HubBinding.Route?) async throws -> DeviceResponsePayload? {
-      do { return try await host.send(op: op, body: body, on: route) }
+      do { return try await host.send(op: op, body: body, on: route, diagnosticScope: recorder.scope) }
       catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
     }
     let rejected = try await fixtureAction("ingest", items, committed.route)
     #expect(rejected?.body["rejected"]?.arrayValue?.count == 1)
+    trace.record(.result,.failed,.init(rejected: 1, code: .invalid_input))
+    let batch = try #require(await recorder.batch())
+    let receipt = try await connection.client.send(op: OperationRecorder.publishOp, body: batch)
+    try #require(batch.matches(receipt.bodyData))
+    await recorder.acknowledge(batch)
+    #expect(await recorder.batch()?.isEmpty != false)
     let reports = HubAPI(base: { admin }, token: { nil }, deviceAction: { op, body, timeout, binding in
       let target = try #require(try await host.connection(for: binding))
       do { return try await target.client.send(op: op, body: body, timeout: timeout) }
       catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
     }, hubRoute: { committed.route })
     let preview = try await reports.operationReport(category: "sync", minutes: 15)
-    #expect(preview.summary.failures.contains { $0.operation == "ingest" && $0.errorCode == "invalid_input" })
+    #expect(preview.summary.failures.contains { $0.operation == "sync.upload" && $0.step == "ingest" && $0.errorCode == "invalid_input" })
+    let joined = try #require(preview.report.traces.first { $0.run.operation == "sync.upload" })
+    #expect(joined.events.map(\.operation).contains("ingest"))
+    #expect(!preview.json.contains(attempt.trace_key))
     #expect(!preview.json.contains("fictional private upload"))
     #expect(!preview.json.contains("Synthetic e2e"))
     return

@@ -21,6 +21,7 @@ const MAX_PENDING: usize = 1024;
 const MAX_ACTIVE: usize = 128;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const BATCH_SIZE: usize = 64;
+const RETENTION_MS: i64 = 30 * 86_400_000;
 const STORAGE_FILE: &str = "windows-operation-traces.dpapi";
 pub(crate) const CONTEXT_BYTES: usize = 128;
 
@@ -220,6 +221,21 @@ fn now() -> i64 {
 }
 
 impl Ledger {
+    fn expire(&mut self, at: i64) -> bool {
+        let cutoff = at - RETENTION_MS;
+        let counts = (self.events.len(), self.active.len());
+        self.events.retain(|e| e.at_ms > cutoff);
+        self.active.retain(|_, trace| trace.at_ms > cutoff);
+        let mut changed = counts != (self.events.len(), self.active.len());
+        for slot in [&mut self.pending_gap, &mut self.sent_gap] {
+            if slot.as_ref().is_some_and(|g| g.from_ms <= cutoff) {
+                *slot = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn new(scope: Scope) -> Self {
         Self {
             scope,
@@ -333,6 +349,7 @@ impl Journal {
         let cipher = default_cipher();
         let bytes = cipher.decrypt(&std::fs::read(path).ok()?).ok()?;
         let mut ledger: Ledger = serde_json::from_slice(&bytes).ok()?;
+        let expired = ledger.expire(now());
         // The old process lost these worker results. Upload traces can resume from their saved batch.
         let open: Vec<_> = ledger
             .active
@@ -340,7 +357,7 @@ impl Journal {
             .filter(|(_, trace)| trace.operation != Operation::Upload)
             .map(|(key, _)| key.clone())
             .collect();
-        let recovered = !open.is_empty();
+        let recovered = expired || !open.is_empty();
         for key in open {
             ledger.event(
                 &key,
@@ -392,12 +409,14 @@ impl Journal {
             .filter(|ledger| &ledger.scope == scope)
             .cloned()
             .unwrap_or_else(|| Ledger::new(scope.clone()));
-        let (value, dirty) = mutate(&mut candidate)?;
-        if dirty {
+        let expired = candidate.expire(now());
+        let mutation = mutate(&mut candidate);
+        if expired || mutation.as_ref().is_some_and(|(_, dirty)| *dirty) ||
+            existing.as_ref().is_some_and(|stored| stored.scope != *scope) {
             self.save(&candidate)?;
             *existing = Some(candidate);
         }
-        Some(value)
+        mutation.map(|(value, _)| value)
     }
 
     pub(crate) fn start(
@@ -977,6 +996,25 @@ mod tests {
             &std::fs::read(dir.path().join(STORAGE_FILE)).unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn expiry_removes_pending_events_and_gap_receipts_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
+        let scope = Scope::current(dir.path()).unwrap();
+        let trace = journal.start(Some(scope.clone()), Operation::Plugin).unwrap();
+        let expired = now() - RETENTION_MS - 1;
+        journal.update(&scope, |ledger| {
+            for e in &mut ledger.events { e.at_ms = expired; }
+            for t in ledger.active.values_mut() { t.at_ms = expired; }
+            ledger.note_gap(expired);
+            Some(((), true))
+        }).unwrap();
+        drop(trace);
+        let reopened = Journal::new(dir.path().into());
+        assert!(reopened.batch(&scope).is_none());
     }
 
     #[tokio::test]

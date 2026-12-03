@@ -16,7 +16,7 @@ internal const val PUBLISH_OPERATIONS = "operations.publish"
 internal fun OperationBatch.acknowledgedBy(reply: JSONObject): Boolean =
     matchesReceipt(reply.integer("accepted"), reply.integer("gaps"))
 
-internal fun operationFailure(error: Exception, local: Boolean = false): OperationFailure {
+internal fun operationFailure(error: Exception): OperationFailure {
     val status = when (error) {
         is DeviceStatus -> error.status
         is RelayStatus -> error.status
@@ -29,7 +29,7 @@ internal fun operationFailure(error: Exception, local: Boolean = false): Operati
         status in setOf(400, 413, 422) || error is EnvelopeTooLarge || error is IllegalArgumentException -> OperationError.INVALID_INPUT
         status in setOf(429, 503, 507) -> OperationError.STORAGE_BUSY
         status == 408 || status == 504 || error is RelayWaiting || error is SocketTimeoutException -> OperationError.TIMEOUT
-        error is FileNotFoundException || local && error is IOException -> OperationError.STORAGE
+        error is FileNotFoundException -> OperationError.STORAGE
         error is IOException -> OperationError.NETWORK
         else -> OperationError.UNKNOWN
     }

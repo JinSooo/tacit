@@ -17,6 +17,15 @@ internal enum class OperationError(val wire: String) {
     INVALID_INPUT("invalid_input"), PERMISSION("permission"), INTERRUPTED("interrupted"), UNKNOWN("unknown"),
 }
 
+internal fun localOperationFailure(error: Exception): OperationFailure = OperationFailure(when (error) {
+    is InterruptedException, is java.util.concurrent.CancellationException -> OperationError.INTERRUPTED
+    is SecurityException -> OperationError.PERMISSION
+    is IllegalArgumentException -> OperationError.INVALID_INPUT
+    is java.net.SocketTimeoutException -> OperationError.TIMEOUT
+    is java.io.IOException -> OperationError.STORAGE
+    else -> OperationError.UNKNOWN
+})
+
 internal data class OperationFailure(val code: OperationError, val status: Int? = null) {
     fun attrs() = JSONObject().put("error_code", code.wire).put("retryable", true).put("status_code", status)
 }
@@ -192,14 +201,18 @@ internal class OperationJournal(
         begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1))
     }
 
-    fun uploadAttempt(ids: List<String>): JSONObject? {
-        var context: JSONObject? = null
+    fun uploadAttempts(ids: List<String>): Map<String, JSONObject> = buildMap {
         for (id in ids) {
             val trace = begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1)) ?: continue
-            context = attempt(Operation.UPLOAD, trace, "sending")
+            put(id, attempt(Operation.UPLOAD, trace, "sending"))
         }
-        // A multi-record request may contain independent traces at different retry stages.
-        return context.takeIf { ids.size == 1 }
+    }
+
+    fun uploadResubmitted(ids: List<String>) {
+        for (id in ids) active(Operation.UPLOAD, id)?.let {
+            // Retrying the saved envelope reuses its original attempt and nonce.
+            append(Operation.UPLOAD, it, "state", "running", JSONObject().put("status", "requeued"))
+        }
     }
 
     fun uploadFailure(ids: List<String>, failure: OperationFailure) {

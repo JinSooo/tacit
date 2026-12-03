@@ -133,7 +133,11 @@ internal class DeviceClient(
     private val protocol = DeviceMessages(hub, keys, device)
     fun send(op: String, body: JSONObject = JSONObject()): JSONObject {
         if (removed) throw DeviceRemoved()
-        val request = protocol.request(op, body)
+        var request = protocol.request(op, body)
+        if (request.json.size > MAX_ENVELOPE && op == "ingest" && (body.has("operation_context") || body.has("operation_contexts"))) {
+            val records = JSONObject(body.toString()).apply { remove("operation_context"); remove("operation_contexts") }
+            request = protocol.request(op, records)
+        }
         if (request.json.size > MAX_ENVELOPE) throw EnvelopeTooLarge()
         val reply = post(request.json)
         if (reply.status == 401 && device != null) {
@@ -273,4 +277,11 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
         syncLanguage(page)?.let(onLanguage)
         cursor = next
     } while (more)
+}
+
+
+internal fun attachRecordContexts(body: JSONObject, ids: List<String>, contexts: Map<String, JSONObject>) {
+    if (contexts.isEmpty()) return
+    if (ids.size == 1) body.put("operation_context", contexts[ids.single()])
+    else body.put("operation_contexts", JSONArray(ids.map { contexts[it] ?: JSONObject.NULL }))
 }

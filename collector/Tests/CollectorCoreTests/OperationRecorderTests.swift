@@ -4,6 +4,35 @@ import Testing
 @testable import CollectorCore
 
 @Suite struct OperationRecorderTests {
+  @Test func storageUnavailableIsReportedAfterTheNextSuccessfulOpen() async throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let healthy = try recorder(root, key: SymmetricKey(size: .bits256))
+    let unavailable = try #require(OperationRecorder(directory: root, scope: healthy.scope) { nil })
+    unavailable.trace(.upload).queued()
+    await unavailable.drain()
+    let batch = try #require(await healthy.batch())
+    let gaps = try #require(try encoded(batch)["gaps"]?.arrayValue)
+    #expect(gaps.count == 1)
+    #expect(gaps.first?.objectValue?["dropped"] == .int(1))
+    await healthy.acknowledge(batch)
+    #expect(await healthy.batch()?.isEmpty == true)
+  }
+
+  @Test func anExpiredFrozenPageAndAnInactiveBindingAreRemoved() async throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recorder = try recorder(root, key: SymmetricKey(size: .bits256))
+    recorder.trace(.plugin).queued()
+    let page = try #require(await recorder.batch())
+    #expect(!page.isEmpty)
+    let later = Date().addingTimeInterval(31 * 86_400)
+    #expect(await recorder.batch(at: later)?.isEmpty == true)
+    let file = root.appendingPathComponent("operation-outbox-\(recorder.scope).enc")
+    OperationRecorder.removeExpiredFiles(in: root, at: later)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+  }
+
   @Test func restartKeepsAttemptSequenceAndRetriesTheSameFrozenBatch() async throws {
     let root = try directory()
     defer { try? FileManager.default.removeItem(at: root) }

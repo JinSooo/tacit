@@ -326,13 +326,18 @@ internal data class RelayUpload(val request: DeviceEnvelope.Request, val count: 
 
 internal fun relayUpload(
     protocol: DeviceMessages, batch: List<Pair<String, JSONObject>>, limit: Int,
+    attach: ((List<Pair<String, JSONObject>>, JSONObject) -> Unit)? = null,
 ): RelayUpload? {
     require(batch.isNotEmpty())
     var count = batch.size
     while (true) {
         val body = JSONObject().put("records", JSONArray(batch.take(count).map { it.second }))
         val request = protocol.request("ingest", body)
-        if (request.json.size <= limit) return RelayUpload(request, count)
+        if (request.json.size <= limit) {
+            attach?.invoke(batch.take(count),body)
+            val traced = if (body.has("operation_context") || body.has("operation_contexts")) protocol.request("ingest",body) else request
+            return RelayUpload(if (traced.json.size <= limit) traced else request, count)
+        }
         if (count == 1) return null
         count = (count + 1) / 2
     }

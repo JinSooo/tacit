@@ -5,7 +5,7 @@ import org.json.JSONObject
 import top.jinso.tacit.core.Secrets
 import top.jinso.tacit.data.AudioOperationResult
 import top.jinso.tacit.data.OperationJournal
-import top.jinso.tacit.sync.operationFailure
+import top.jinso.tacit.data.localOperationFailure
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -132,7 +132,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     }
                 } finally { spans.forEach { it.samples.fill(0f) } }
             } catch (error: Exception) {
-                journal { audioFailure(id, operationFailure(error, local = true)) }
+                journal { audioFailure(id, localOperationFailure(error)) }
                 throw error
             }
         }
@@ -169,7 +169,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             val stillPendingManual = try {
                 publishClip(clip, utterances, ledger, convId, isManual, allowed, skipConversation, ::eligible, publish) ?: return
             } catch (error: Exception) {
-                journal { audioFailure(id, operationFailure(error, local = true)) }
+                journal { audioFailure(id, localOperationFailure(error)) }
                 throw error
             }
             if (isManual && convId.isNotEmpty() && !stillPendingManual) {

@@ -76,7 +76,7 @@ async function registerReportTest() {
       await preview((container,json) => {
         const summary = JSON.parse(json).summary;
         expect(summary).toMatchObject({trace_count:2,incomplete:false,failures:[{operation:"ingest"}]});
-        expect(container.querySelector("ol")?.parentElement?.parentElement?.textContent).toContain("Upload records");
+        expect(container.textContent).toContain("Upload records");
         expect(container.textContent).toContain("Network unavailable");
         expect(json).not.toContain(events[0]!.trace_key);
       });

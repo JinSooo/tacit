@@ -20,10 +20,10 @@ class OperationJournalTest {
         val journal = OperationJournal(null, scope, now)
         val raw = "raw upload id"
         journal.uploadQueued(raw)
-        val first = journal.uploadAttempt(listOf(raw))!!
+        val first = journal.uploadAttempts(listOf(raw)).getValue(raw)
         journal.uploadFailure(listOf(raw), OperationFailure(OperationError.NETWORK))
         val restarted = reopen(journal, now + 1)
-        assertNull(restarted.uploadAttempt(listOf("different item", raw)))
+        assertEquals(first.getString("trace_key"), restarted.uploadAttempts(listOf("different item", raw)).getValue(raw).getString("trace_key"))
         restarted.uploadReceipt(listOf("different item", raw), setOf(0), accepted = 0, duplicates = 1)
         restarted.uploadReceipt(listOf(raw), emptySet(), accepted = 0, duplicates = 1)
 
@@ -43,7 +43,7 @@ class OperationJournalTest {
     @Test fun receiptCountsAreNeverGuessedForMixedAcceptedAndDuplicateRecords() {
         val journal = OperationJournal(null, scope, now)
         val ids = listOf("record-a", "record-b", "record-c")
-        journal.uploadAttempt(ids)
+        journal.uploadAttempts(ids)
         journal.uploadReceipt(ids, setOf(2), accepted = 1, duplicates = 1)
         val results = journal.batch()!!.events.filter { it.getString("phase") == "result" }
         assertEquals(listOf("succeeded", "succeeded", "failed"), results.map { it.getString("outcome") })
@@ -81,14 +81,14 @@ class OperationJournalTest {
         val journal = OperationJournal(null, scope, now)
         journal.audioCaptured("old clip", 1000, scope, now)
         journal.audioFinished("old clip", AudioOperationResult.PUBLISHED)
-        journal.uploadAttempt(listOf("record-a"))
+        journal.uploadAttempts(listOf("record-a"))
         val newScope = operationScope(SyncDestination("different hub", "paired device"))
         val rePaired = OperationJournal(JSONObject(journal.snapshot().toString()), newScope, now)
         rePaired.audioCaptured("old clip", 1000, scope, now)
         rePaired.audioAttempt("old clip")
         assertNull(rePaired.batch())
         val oldTrace = journal.batch()!!.events.last().getString("trace_key")
-        val newTrace = rePaired.uploadAttempt(listOf("record-a"))!!.getString("trace_key")
+        val newTrace = rePaired.uploadAttempts(listOf("record-a")).getValue("record-a").getString("trace_key")
         assertNotEquals(oldTrace, newTrace)
 
         val expired = reopen(journal, now + 30 * 86_400_000L)
@@ -99,7 +99,7 @@ class OperationJournalTest {
 
     @Test fun publishesAtMost64EventsPerBatch() {
         val journal = OperationJournal(null, scope, now)
-        repeat(30) { journal.uploadAttempt(listOf("fixture-$it")) }
+        repeat(30) { journal.uploadAttempts(listOf("fixture-$it")) }
         assertEquals(64, journal.batch()!!.events.size)
     }
 }
