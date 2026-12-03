@@ -62,4 +62,4 @@ If you want a 24/7 background service on a Linux server or Windows PC with Docke
 2. On Mac, open **Settings › Devices & connections › Connect to a remote service** and paste the invite link.
 3. Tacit imports your Mac's non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
 
-You can switch back to local mode or reconnect to the saved remote service from the same page. Deletions and Private changes made on the remote server stay synchronized with your local backup while online.
+You can switch back to local mode or reconnect to the saved remote service from the same page. Before reopening local history, Tacit checks the remote service for imported records you deleted, made Private, or excluded from summaries. If the remote service is too old to confirm exclusions, update it first, then retry the import or switch back.

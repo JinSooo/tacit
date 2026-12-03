@@ -22,6 +22,8 @@ Windows uses its own Background service by default. You can connect this PC to a
 2. On the Windows PC you want to connect, open **Settings › Devices & connections › Connect to a remote service**. Paste the link and select **Check connection**. If the check cannot reach the host and both devices use the same Tailscale network, enter the host’s Tailscale IP and device port under **Direct address** (for example, `http://100.101.102.103:47824`) and select **Retry**.
 3. Check the backend name and select **Continue**. Review how many records will be uploaded and which devices will need to pair again, then select **Switch backend**. Existing Private records stay on this PC.
 
+If the remote service is too old to confirm which records you excluded from summaries, history import pauses. The same check runs when you switch back to a PC whose history you imported. Update the remote service first, then retry.
+
 To use **this PC’s timeline on Android**, go to **Settings › Devices & connections › Devices › Add device** on Windows and choose **Phone**. On Android, open **Settings › Connect to a computer** and scan the QR code shown on the PC. [Android pairing and sync](android-and-sync.md)
 
 ## Choose what Tacit records
