@@ -64,6 +64,25 @@ test("filter-only search includes the entire local day, scopes every hit and kee
   expect(ctx.db.db.prepare("SELECT 1 FROM agent_read_versions WHERE result_id=? OR version_id=?").get(original.id, revised.id)).toBeUndefined();
 });
 
+test("a fragment of a misrecognized quote finds the original with the same date, device and source", async () => {
+  const time = new Date(2026, 3, 16, 12);
+  const day = localDateString(time.getTime());
+  const body = "校准风向传感噐并拧紧底座";
+  const record = fixture({ source: "mac.wechat", t_start: time.toISOString(), body });
+  const otherDevice = fixture({ source: record.source, t_start: record.t_start, body, device: "other" });
+  const otherSource = fixture({ source: "manual.note", t_start: record.t_start, body });
+  const nextDay = fixture({ source: record.source, t_start: new Date(2026, 3, 17, 12).toISOString(), body });
+  expect(ctx.db.ingest([record, otherDevice, otherSource, nextDay]).accepted).toBe(4);
+
+  const filters = { from: day, to: day, device: record.device, source: record.source };
+  expect((await read("search", { ...filters, q: "校准风向传感器并拧紧底座" })).page.records).toEqual([]);
+  const { page } = await read("search", { ...filters, q: "拧紧底座" });
+  expect(page.records.map((r: { id: string }) => r.id)).toEqual([record.id]);
+  const hit = page.records[0];
+  const original = await read("get", { id: hit.record_id, version_id: hit.version_id, level: "detail" });
+  expect(original.page.item).toMatchObject({ body, content_hash: hit.content_hash });
+});
+
 test("filter-only discovery includes repeated screen activity that keyword search groups", async () => {
   const rows = [fixture({ title: "展板" }), fixture({ title: "展板", t_start: "2026-11-08T11:10:00+08:00" })];
   expect(ctx.db.ingest(rows).accepted).toBe(2);
