@@ -16,7 +16,8 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { dayDrafts, incrementalReview, isReadableReviewItem, overviewFromDayItems, reviewWindowChanged, type ReviewDetail, type ReviewItem } from "./day-review.ts";
+import { applyTimelineCorrections, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
+  reviewWindowChanged, timelineCorrectionKey, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 import { readGeneral } from "../general-settings.ts";
 import { localDateString, localDayBounds, localDayStart } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
@@ -28,15 +29,7 @@ export interface Project { id: string; name: string; confirmed?: number; keys: P
 export interface Thread { id: string; domain?: "work" | "life" | null; project_hint?: string | null; project_id?: string | null; status: "active" | "paused" | "done" | "abandoned" | "archived"; title: string; brief?: string | null; detail?: unknown; first_ms?: number; last_ms?: number; active_minutes?: number; sessions?: number; needs_regen?: number; updated_at?: string }
 export interface Fact { id: string; thread_id?: string | null; project_id?: string | null; kind: "decision" | "rejected" | "open" | "next" | "inference"; text: string; reason?: string; evidence: string[]; confidence?: number; origin: "llm" | "user"; valid_at: string; invalid_at?: string | null; superseded_by?: string | null; created_at: string }
 export interface Pending { id: string; kind: "project" | "merge" | "thread_done" | "voice"; payload: Record<string, unknown>; created_at: string; resolved_at?: string | null; resolution?: string | null }
-type TimelineFields = "apps" | "record_ids" | "project_id";
-export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
-type TimelineCorrection = { record_ids: string[]; description: string };
-export type TimelineCorrections = Record<string, TimelineCorrection>;
-export const timelineCorrectionKey = (date: string) => `timeline_corrections:${date}`;
-
-export function isTimelineItem(item: StoredReviewItem): item is ReviewItem {
-  return Array.isArray(item.record_ids);
-}
+export { applyTimelineCorrections, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 
 function sameTimelineOccurrence(item: StoredReviewItem, other: StoredReviewItem) {
   if (item.id !== other.id || Date.parse(item.t_start) !== Date.parse(other.t_start) ||

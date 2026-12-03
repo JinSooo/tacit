@@ -1,4 +1,4 @@
-import { newestCorrection, privateLineage } from "../record-catalog.ts";
+import { newestCorrection, privateLineage, publicRecord } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatKey, recordChat } from "../chat.ts";
@@ -8,7 +8,7 @@ import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { speechUnits, summaryLength } from "../i18n/units.ts";
 import type { HubDB } from "../db.ts";
-import { localDayStartAt, type DayBounds } from "../local-date.ts";
+import { localDateString, localDayStartAt, type DayBounds } from "../local-date.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
@@ -24,6 +24,12 @@ const MISC_SECONDS = 5 * 60;
 const EVIDENCE_WINDOW = 2 * MINUTE;
 // 跨进窗口的记录最早从窗口前多久开始：录音、AI 会话批次都不超过 24 小时，留一倍余量；否则按结束时间找跨界记录要扫全部历史。
 const LONGEST_RECORD = 48 * 60 * MINUTE;
+export const reviewWindowFilter = `r.t_start_ms>=? AND r.t_start_ms<? AND (r.t_start_ms>=? OR julianday(r.t_end)>julianday(?))
+  AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
+    OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
+      AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))`;
+export const reviewWindowArgs = (start: number, end: number): [number, number, number, string] =>
+  [start - LONGEST_RECORD, end, start, new Date(start).toISOString()];
 const terse = (text: string, max: number) => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, max).join("");
 
 type ReviewRecord = DayReference & {
@@ -48,6 +54,27 @@ export interface ReviewItem {
   active_intervals?: { start: string; end: string }[];
   apps: TimelineApp[]; record_ids: string[]; devices?: string[]; project_id: string | null;
 }
+type TimelineFields = "apps" | "record_ids" | "project_id";
+export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
+type TimelineCorrection = { record_ids: string[]; description: string };
+export type TimelineCorrections = Record<string, TimelineCorrection>;
+export const timelineCorrectionKey = (date: string) => `timeline_corrections:${date}`;
+
+export function isTimelineItem(item: StoredReviewItem): item is ReviewItem {
+  return Array.isArray(item.record_ids);
+}
+
+export function applyTimelineCorrections(items: StoredReviewItem[], corrections: TimelineCorrections | null) {
+  if (!corrections) return items;
+  return items.map(item => {
+    const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
+    if (!correction || !isTimelineItem(item)) return item;
+    const members = new Set(item.record_ids);
+    // 新记录可并入原段。旧段被拆成别的活动时，不把原修正套到剩余的一部分。
+    return correction.record_ids.every(id => members.has(id)) ? { ...item, description: correction.description } : item;
+  });
+}
+
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
 export interface ReviewDetail extends Partial<DayBounds> {
   summary: string | null;
@@ -69,16 +96,9 @@ export function reviewWindowChanged(detail: Partial<ReviewDetail> | null, bounds
     Date.parse(detail.day_end) !== Date.parse(bounds.day_end);
 }
 
-/** Changing the hub zone can move a published segment across midnight. Its existing owner still serves its evidence and edits. */
-export function displacedReviewItems(detail: Partial<ReviewDetail> | null, start: number, end: number): ReviewItem[] {
-  return (detail?.items ?? []).filter(item => {
-    const at = Date.parse(item.t_start);
-    return at < start || at >= end;
-  });
-}
-
 /** A previous whole-day heading can no longer describe this window; reuse only its retained, polished rows. */
-export function overviewFromDayItems(items: ReviewItem[], bounds: DayBounds, lang: Lang): string | null {
+export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | "title" | "description">[],
+  bounds: DayBounds, lang: Lang): string | null {
   const start = Date.parse(bounds.day_start), end = Date.parse(bounds.day_end);
   const sorted = items.filter(item => {
     const at = Date.parse(item.t_start);
@@ -115,9 +135,82 @@ export function isReadableReviewItem(item: { title?: unknown; description?: unkn
   return !!item.title.trim() && !!text && !CAPTURE_ONLY.has(text);
 }
 
+const reviewMembership = (item: ReviewItem) => [...new Set([...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)])];
+const published = (detail: Partial<ReviewDetail> | null, corrections: TimelineCorrections | null) => {
+  const pending = new Set(detail?.polished_segments?.filter(segment => segment.pending).map(segment => segment.id));
+  const items = detail?.items ?? [], adjusted = applyTimelineCorrections(items, corrections);
+  return items.filter((item, i) => isReadableReviewItem(adjusted[i]!) && Array.isArray(item.evidence) && !pending.has(item.id));
+};
+const publicMembership = (hub: HubDB, items: ReviewItem[]) => {
+  const ids = [...new Set(items.flatMap(reviewMembership))];
+  if (!ids.length) return new Set<string>();
+  return new Set(hub.db.prepare<[string], { id: string }>(`
+    SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}
+  `).all(JSON.stringify(ids)).map(row => row.id));
+};
+
+/** A window move can put either end of a published segment across midnight. Keep its evidence and edits on the original day. */
+export function retainedReviewItems(hub: HubDB, detail: Partial<ReviewDetail> | null, start: number, end: number): ReviewItem[] {
+  const items = (detail?.items ?? []).filter(item => {
+    const at = Date.parse(item.t_start);
+    return at < start || at >= end || Date.parse(item.t_end) > end;
+  });
+  if (!items.length) return [];
+  const state = hub.db.prepare<[string], { v: string }>("SELECT v FROM distill_state WHERE k=?").get(timelineCorrectionKey(localDateString(start)));
+  const readable = published({ ...detail, items }, state ? JSON.parse(state.v) : null);
+  const visible = publicMembership(hub, readable);
+  return readable.filter(item => reviewMembership(item).every(id => visible.has(id)));
+}
+
+type ReviewOwnership = ReadonlyMap<string, Span[]>;
+
+/** Look up candidate owners via the time and evidence indexes. The index also contains
+ * omissions and prompt dependencies, so only the public, displayed item can claim a span. */
+export function reviewOwnership(hub: HubDB, date: string, start: number, end: number,
+  retained: ReviewItem[] = []): ReviewOwnership {
+  const owners = hub.db.prepare<[number, number, number, string, string], { detail: string; corrections: string | null }>(`
+    SELECT d.detail, state.v AS corrections FROM (
+      SELECT DISTINCT refs.owner_id FROM records r
+      CROSS JOIN derived_record_refs refs ON refs.record_id=r.id AND refs.kind='day'
+      WHERE ${reviewWindowFilter} AND refs.owner_id<>?
+    ) owners CROSS JOIN days d ON d.date=owners.owner_id
+    LEFT JOIN distill_state state ON state.k='${timelineCorrectionKey("")}'||d.date
+    ORDER BY d.date
+  `).all(...reviewWindowArgs(start, end), date);
+  const foreign = owners.flatMap(({ detail, corrections }) => published(JSON.parse(detail), corrections ? JSON.parse(corrections) : null).filter(item =>
+    Date.parse(item.t_start) < end && Date.parse(item.t_end) >= start));
+  const visible = publicMembership(hub, foreign);
+  const claims = new Map<string, Span[]>();
+  for (const item of [...retained, ...foreign.filter(item => reviewMembership(item).every(id => visible.has(id)))]) {
+    const from = Date.parse(item.t_start), to = Date.parse(item.t_end);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) continue;
+    for (const id of reviewMembership(item)) {
+      const spans = claims.get(id) ?? [];
+      spans.push([from, to]);
+      claims.set(id, spans);
+    }
+  }
+  return claims;
+}
+
+const claimedPoint = (at: number, [from, to]: Span) => from === to ? at === from : from <= at && at < to;
+
+function unclaimedSpans(start: number, end: number, claims: Span[]): Span[] {
+  if (start === end) return claims.some(([from, to]) => from <= start && start <= to) ? [] : [[start, end]];
+  let spans: Span[] = [[start, end]];
+  for (const [from, to] of claims) {
+    if (from === to) continue;
+    spans = spans.flatMap(([a, b]): Span[] => {
+      if (to <= a || from >= b) return [[a, b]];
+      return [...(from > a ? [[a, from] as Span] : []), ...(to < b ? [[to, b] as Span] : [])];
+    });
+  }
+  return spans;
+}
+
 type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean };
 
-function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?: DraftWindow): ReviewRecord[] {
+function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow): ReviewRecord[] {
   type RawRow = {
     id: string; source: string; source_ref: string | null; title: string; effective_title: string; t_start: string; t_start_ms: number; t_end: string | null;
     context: string | null; key: string | null; thread_id: string | null; project_id: string | null; project_name: string | null; device: string;
@@ -133,12 +226,9 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
     LEFT JOIN assignments a ON a.frame_id=f.id LEFT JOIN threads t ON t.id=a.thread_id
     LEFT JOIN projects p ON p.id=t.project_id
     LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
-    WHERE r.t_start_ms<? AND r.t_start_ms>=? AND (r.t_start_ms>=? OR (r.t_end IS NOT NULL AND julianday(r.t_end)>julianday(?)))
+    WHERE ${reviewWindowFilter}
       AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')}
-      AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
-        OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
-          AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
-    ORDER BY r.t_start_ms,r.id`).iterate(end, queryStart - LONGEST_RECORD, queryStart, new Date(queryStart).toISOString());
+    ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end));
   const records: ReviewRecord[] = [];
   const excluded = new Set<string>();
   const aliases = chatAliases(hub);
@@ -163,6 +253,11 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
     const finish = Math.max(row.t_start_ms, Date.parse(row.t_end ?? "") || row.t_start_ms);
     if (cutoff !== undefined && (finish <= cutoff ||
       (row.t_start_ms >= cutoff && draft?.covered.has(row.id)))) continue;
+    const from = Math.max(windowStart, row.t_start_ms), to = Math.min(end, finish);
+    const claims = ownership.get(row.id);
+    const spans = claims ? unclaimedSpans(from, to, claims) : [[from, to] as Span];
+    if (!spans.length) continue;
+    const clipped = spans.length > 1 || spans[0]![0] !== from || spans[0]![1] !== to;
     const key = row.key ?? frameKey({
       id: row.id, source: row.source, source_ref: row.source_ref ?? undefined, title: row.title, context,
     } as Parameters<typeof frameKey>[0], aliases);
@@ -171,22 +266,29 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
     const evidence = readDayEvidence(reference, original,
       row.body, !!row.corrected, evidenceStart, end);
     if (!evidence) continue;
-    if (draft && !SKELETON_SOURCES.has(row.source) &&
-      (!evidence.length || (isSession && !draft.includeRelated && !evidence.some(entry => entry.role === "user")))) continue;
-    const record: ReviewRecord = {
-      ...reference,
-      start: Math.max(windowStart, row.t_start_ms), end: Math.min(end, finish),
-      key, lastActivity: Math.min(end, finish), thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, evidence,
-      replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
-      app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
-      name: recordedAppName(row.source, context?.app, title),
-      chatApp: row.source, device: row.device,
-    };
-    // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
-    const first = copyKey === undefined ? undefined : firstCopy.get(copyKey);
-    if (first && first.read !== readChat) { (first.record.related ??= []).push({ ...record, evidence: [] }); continue; }
-    if (copyKey !== undefined && !first) firstCopy.set(copyKey, { record, read: readChat! });
-    records.push(record);
+    for (const [pieceStart, pieceEnd] of spans) {
+      const entries = claims ? evidence.filter(entry => {
+        const at = Date.parse(entry.at);
+        return !claims.some(span => claimedPoint(at, span)) &&
+          (!clipped || at >= pieceStart && (at < pieceEnd || at === pieceEnd && pieceEnd === to));
+      }) : evidence;
+      if (draft && !SKELETON_SOURCES.has(row.source) &&
+        (!entries.length || (isSession && !draft.includeRelated && !entries.some(entry => entry.role === "user")))) continue;
+      const record: ReviewRecord = {
+        ...reference,
+        start: pieceStart, end: pieceEnd,
+        key, lastActivity: to, thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, evidence: entries,
+        replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
+        app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
+        name: recordedAppName(row.source, context?.app, title),
+        chatApp: row.source, device: row.device,
+      };
+      // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
+      const first = copyKey === undefined ? undefined : firstCopy.get(copyKey);
+      if (first && first.read !== readChat) { (first.record.related ??= []).push({ ...record, evidence: [] }); continue; }
+      if (copyKey !== undefined && !first) firstCopy.set(copyKey, { record, read: readChat! });
+      records.push(record);
+    }
   }
   // 草稿只读截止之后的记录；评测或发布检查的标记可能只在截止前的批次里，只为截止后出现的会话补查。
   if (queryStart > start) {
@@ -201,7 +303,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
       }
     }
   }
-  const present = presenceRecords(records.filter(r => !excluded.has(r.session ?? r.id)), windowStart, end);
+  const present = presenceRecords(records.filter(r => !excluded.has(r.session ?? r.id)).sort((a, b) => a.start - b.start), windowStart, end);
   return draft?.includeRelated ? present.filter(record => !record.key.startsWith("autonomous:")) : present;
 }
 
@@ -622,8 +724,9 @@ function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLim
   });
 }
 
-export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 30, lang = readGeneral(hub).language) {
-  const rows = loadRecords(hub, start, end, lang);
+export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 30, lang = readGeneral(hub).language,
+  ownership = reviewOwnership(hub, localDateString(start), start, end)) {
+  const rows = loadRecords(hub, start, end, lang, ownership);
   const gap = gapMinutes * MINUTE;
   const allCandidates = cutCandidates(rows, gap, eligible, audioDeviceGroup(hub));
   const candidates = allCandidates.filter(a => a.primary.some(r =>
@@ -713,7 +816,8 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
 
 export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftWindow): DraftItem[] {
   if (window.cutoff !== undefined && window.cutoff >= end - 1) return [];
-  const rows = loadRecords(hub, start, end, readGeneral(hub).language, { ...window, includeRelated: window.cutoff === undefined });
+  const ownership = reviewOwnership(hub, localDateString(start), start, end);
+  const rows = loadRecords(hub, start, end, readGeneral(hub).language, ownership, { ...window, includeRelated: window.cutoff === undefined });
   return draftCandidates(rows, audioDeviceGroup(hub)).map(a => {
     const overlapping = recordsInPiece(rows, a);
     return draftItem(a, segmentId(a), [...new Set(recordMembership(a, overlapping).map(r => r.id))]);
@@ -723,12 +827,16 @@ export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftW
 const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every(id => b.includes(id));
 
 /** Cut the full day locally. Only pending, quiet candidates get evidence numbered for the model. */
-export function incrementalReview(hub: HubDB, start: number, now: number, detail: ReviewDetail | null) {
-  const rows = loadRecords(hub, start, now + 1, readGeneral(hub).language, { covered: new Set(), includeRelated: true });
-  const previous: PolishedSegment[] = detail?.polished_segments ?? (detail?.items ?? []).filter(item => Array.isArray(item.record_ids))
+export function incrementalReview(hub: HubDB, start: number, now: number, detail: ReviewDetail | null,
+  retained = retainedReviewItems(hub, detail, start, localDayStartAt(start, 1)),
+  ownership = reviewOwnership(hub, localDateString(start), start, now + 1, retained)) {
+  const rows = loadRecords(hub, start, now + 1, readGeneral(hub).language, ownership, { covered: new Set(), includeRelated: true });
+  const retainedById = new Map(retained.map(item => [item.id, item]));
+  const previous: PolishedSegment[] = detail?.polished_segments ?? (detail?.items ?? [])
+    .filter(item => Array.isArray(item.record_ids) || retainedById.has(item.id))
     .map(item => ({
       id: item.id, anchor: item.id, start: Date.parse(item.t_start), end: Date.parse(item.t_end),
-      record_ids: item.record_ids, dependencies: item.record_ids,
+      record_ids: item.record_ids ?? reviewMembership(item), dependencies: item.record_ids ?? reviewMembership(item),
     } satisfies PolishedSegment));
   const candidates = draftCandidates(rows, audioDeviceGroup(hub)).map(candidate => {
     const overlapping = overlappingRecords(rows, candidate);
@@ -742,9 +850,10 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
   });
   // Exact anchors win even when a late record splits a segment. Otherwise preserve the
   // old ID on the first overlapping piece with surviving members (including a deleted anchor).
-  const matched = new Map<PolishedSegment, PolishedSegment>(), unused = new Set(previous);
-  const byId = new Map(previous.map(entry => [entry.id, entry]));
-  const byAnchor = new Map(previous.map(entry => [entry.anchor, entry]));
+  const matched = new Map<PolishedSegment, PolishedSegment>();
+  const unused = new Set(previous.filter(entry => !retainedById.has(entry.id)));
+  const byId = new Map([...unused].map(entry => [entry.id, entry]));
+  const byAnchor = new Map([...unused].map(entry => [entry.anchor, entry]));
   for (const index of [byId, byAnchor]) {
     for (const { snapshot } of candidates) {
       const old = index.get(snapshot.anchor);
@@ -778,9 +887,8 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
       pending.push(entry);
     }
   }
-  const displaced = new Map(displacedReviewItems(detail, start, localDayStartAt(start, 1)).map(item => [item.id, item]));
-  for (const old of unused) {
-    const item = displaced.get(old.id);
+  for (const old of previous) {
+    const item = retainedById.get(old.id);
     if (!item || old.pending) continue;
     // Finalized legacy diaries tracked model inputs for the entire day.
     preserved.push(!detail?.polished_segments && detail?.record_ids
@@ -793,9 +901,14 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
     return project_id === item.project_id ? item : { ...item, project_id };
   });
   const covered = new Set(candidates.flatMap(({ snapshot }) => snapshot.record_ids));
-  const otherIds = hub.db.prepare<[number, number], { id: string }>(
-    "SELECT id FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms,id"
-  ).all(start, now + 1).map(row => row.id).filter(id => !covered.has(id));
+  const otherIds = hub.db.prepare<[number, number], { id: string; t_start_ms: number; t_end: string | null }>(
+    "SELECT id,t_start_ms,t_end FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms,id"
+  ).all(start, now + 1).filter(row => {
+    if (covered.has(row.id)) return false;
+    const spans = ownership.get(row.id);
+    const end = Math.min(now + 1, Math.max(row.t_start_ms, Date.parse(row.t_end ?? "") || row.t_start_ms));
+    return !spans || unclaimedSpans(row.t_start_ms, end, spans).length > 0;
+  }).map(row => row.id);
   const omittedIds = (items: ReviewItem[], snapshots: PolishedSegment[]) => {
     const visible = new Set([...items.flatMap(item => item.record_ids), ...pending
       .filter(({ snapshot }) => !snapshots.includes(snapshot)).flatMap(({ snapshot }) => snapshot.record_ids)]);
