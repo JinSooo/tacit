@@ -197,7 +197,11 @@ internal fun Vault.uploadBatch(destination: SyncDestination, excluded: Set<Strin
 }
 
 internal fun Vault.applyUploadReceipt(destination: SyncDestination, ids: List<String>, body: JSONObject) {
-    applyReceipt(destination, ids, uploadReceipt(body, ids.size))
+    val rejected = uploadReceipt(body, ids.size)
+    applyReceipt(destination, ids, rejected)
+    withOperationJournal(destination) {
+        uploadReceipt(ids, rejected.keys, body.getInt("accepted"), body.getInt("duplicates"))
+    }
 }
 
 internal fun uploadReceipt(json: JSONObject, count: Int): Map<Int, String> {

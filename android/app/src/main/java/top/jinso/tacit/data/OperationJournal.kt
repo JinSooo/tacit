@@ -1,0 +1,303 @@
+package top.jinso.tacit.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import top.jinso.tacit.core.optionalString
+import java.security.MessageDigest
+import java.util.UUID
+
+private const val RETENTION_MS = 30 * 86_400_000L
+
+internal enum class Operation(val wire: String) {
+    UPLOAD("sync.upload"), TRANSCRIBE("audio.transcribe"),
+}
+
+internal enum class OperationError(val wire: String) {
+    NETWORK("network"), TIMEOUT("timeout"), STORAGE("storage"), STORAGE_BUSY("storage_busy"),
+    INVALID_INPUT("invalid_input"), PERMISSION("permission"), INTERRUPTED("interrupted"), UNKNOWN("unknown"),
+}
+
+internal data class OperationFailure(val code: OperationError, val status: Int? = null) {
+    fun attrs() = JSONObject().put("error_code", code.wire).put("retryable", true).put("status_code", status)
+}
+
+internal data class OperationBatch(val events: List<JSONObject>, val gaps: List<JSONObject>) {
+    fun body() = JSONObject().put("events", JSONArray(events)).apply {
+        if (gaps.isNotEmpty()) put("gaps", JSONArray(gaps))
+    }
+
+    fun matchesReceipt(accepted: Long, gaps: Long): Boolean =
+        accepted == events.size.toLong() && gaps == this.gaps.size.toLong()
+
+    companion object {
+        fun read(body: JSONObject) = OperationBatch(body.getJSONArray("events").entries(), body.optJSONArray("gaps").entries())
+    }
+}
+
+internal data class OperationMail(
+    val box: String, val batch: OperationBatch, val nonce: String, val wire: String, val at: Long,
+    val posted: Boolean = false,
+)
+
+internal data class OperationEventKey(val trace: String, val seq: Int)
+private fun JSONObject.eventKey() = OperationEventKey(getString("trace_key"), getInt("seq"))
+
+/** Identifiers used for local lookup are hashed with the pairing scope and never put on the wire. */
+internal fun operationScope(destination: SyncDestination) = digest(destination.hub + ":" + destination.device)
+
+private fun digest(value: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    return buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            append(Character.forDigit((byte.toInt() and 0xff) shr 4, 16))
+            append(Character.forDigit(byte.toInt() and 0xf, 16))
+        }
+    }
+}
+
+private fun token() = UUID.randomUUID().toString().replace("-", "")
+private fun JSONArray?.entries(): List<JSONObject> = if (this == null) emptyList()
+    else List(length()) { getJSONObject(it) }
+
+/** Bounded in-memory index of the encrypted Vault rows. A Vault lock covers each update. */
+internal class OperationJournal(
+    state: JSONObject?, val scope: String, private var now: Long,
+    private val queueLimit: Int = 2_048, private val traceLimit: Int = 4_096,
+) {
+    private val prior = state?.takeIf { it.optString("scope") == scope }
+    private val traces = prior?.optJSONObject("traces") ?: JSONObject()
+    private val events = prior?.optJSONArray("events").entries().toMutableList()
+    private var frozenGap = prior?.optJSONObject("frozenGap")
+    private var pendingGap = prior?.optJSONObject("pendingGap")
+    private var unavailableUntil = prior?.optLong("unavailableUntil") ?: 0L
+    var mail: OperationMail? = prior?.optJSONObject("mail")?.let {
+        OperationMail(it.getString("box"), OperationBatch.read(it.getJSONObject("body")),
+            it.getString("nonce"), it.getString("wire"), it.getLong("at"), it.getBoolean("posted"))
+    }
+        private set
+    var metadataChanged = prior !== state || state == null
+        private set
+    val traceUpdates = mutableMapOf<String, JSONObject?>()
+    val eventUpdates = mutableMapOf<OperationEventKey, JSONObject?>()
+    val changed get() = metadataChanged || traceUpdates.isNotEmpty() || eventUpdates.isNotEmpty()
+
+    init { advance(now) }
+
+    fun advance(at: Long) {
+        now = at
+        val cutoff = now - RETENTION_MS
+        removeEvents { it.getLong("at_ms") <= cutoff }
+        for (key in traces.keys().asSequence().toList()) {
+            if (traces.getJSONObject(key).getLong("at") <= cutoff) {
+                traces.remove(key)
+                traceUpdates[key] = null
+            }
+        }
+        if (frozenGap?.getLong("from_ms")?.let { it <= cutoff } == true) {
+            frozenGap = null
+            metadataChanged = true
+        }
+        if (pendingGap?.getLong("from_ms")?.let { it <= cutoff } == true) {
+            pendingGap = null
+            metadataChanged = true
+        }
+        if (mail?.batch?.events?.any { it.getLong("at_ms") <= cutoff } == true ||
+            mail?.batch?.gaps?.any { it.getLong("from_ms") <= cutoff } == true) {
+            saveMail(null)
+        }
+    }
+
+    fun markStored() {
+        traceUpdates.clear()
+        eventUpdates.clear()
+        metadataChanged = false
+    }
+
+    fun snapshot() = metadata().put("traces", traces).put("events", JSONArray(events))
+
+    fun metadata() = JSONObject().put("scope", scope)
+        .put("frozenGap", frozenGap).put("pendingGap", pendingGap).put("mail", mail?.let {
+            JSONObject().put("box", it.box).put("body", it.batch.body()).put("wire", it.wire)
+                .put("nonce", it.nonce).put("at", it.at).put("posted", it.posted)
+        }).put("unavailableUntil", unavailableUntil)
+
+    private fun key(op: Operation, item: String) = digest(scope + ":" + op.wire + ":" + item)
+
+    private data class Trace(val key: String, val payload: JSONObject)
+
+    private fun begin(
+        op: Operation, item: String, attrs: JSONObject, at: Long = now, reportOverflow: Boolean = true,
+    ): Trace? {
+        val entry = key(op, item)
+        traces.optJSONObject(entry)?.let { return Trace(entry, it).takeUnless { it.payload.optBoolean("done") } }
+        if (traces.length() >= traceLimit) {
+            // Completed items are no longer selected by the business queues. Keep active retry identities.
+            val completed = traces.keys().asSequence().filter { traces.getJSONObject(it).optBoolean("done") }
+                .minByOrNull { traces.getJSONObject(it).getLong("at") }
+            if (completed == null) {
+                if (reportOverflow) dropped(2)
+                return null
+            }
+            traces.remove(completed)
+            traceUpdates[completed] = null
+        }
+        val trace = Trace(entry, JSONObject().put("key", token()).put("seq", 0).put("attempt", 0))
+        traces.put(entry, trace.payload)
+        append(op, trace, "intent", "running", at = at)
+        append(op, trace, "accepted", "running", attrs.put("status", "queued"), at)
+        return trace
+    }
+
+    private fun active(op: Operation, item: String): Trace? {
+        val entry = key(op, item)
+        return traces.optJSONObject(entry)?.takeUnless { it.optBoolean("done") }?.let { Trace(entry, it) }
+    }
+
+    private fun append(
+        op: Operation, trace: Trace, phase: String, outcome: String, attrs: JSONObject? = null, at: Long = now,
+    ): Int {
+        val seq = trace.payload.getInt("seq") + 1
+        trace.payload.put("seq", seq).put("at", now)
+        if (phase == "result") trace.payload.put("done", true)
+        traceUpdates[trace.key] = trace.payload
+        if (events.size >= queueLimit) dropped(1)
+        else {
+            val event = JSONObject().put("trace_key", trace.payload.getString("key")).put("operation", op.wire)
+                .put("seq", seq).put("at_ms", at).put("phase", phase).put("outcome", outcome).put("attrs", attrs)
+            events += event
+            eventUpdates[event.eventKey()] = event
+        }
+        return seq
+    }
+
+    private fun dropped(count: Int) {
+        val gap = pendingGap ?: JSONObject().put("id", token()).put("from_ms", now)
+        gap.put("to_ms", maxOf(gap.optLong("to_ms"), now))
+            .put("from_ms", minOf(gap.getLong("from_ms"), now))
+            .put("dropped", (gap.optLong("dropped") + count).coerceAtMost(Int.MAX_VALUE.toLong()))
+        pendingGap = gap
+        metadataChanged = true
+    }
+
+    private fun attempt(op: Operation, trace: Trace, status: String): JSONObject {
+        val count = trace.payload.getInt("attempt") + 1
+        trace.payload.put("attempt", count)
+        val attrs = JSONObject().put("status", status).put("attempt", count)
+        if (op == Operation.UPLOAD) attrs.put("record_count", 1)
+        val seq = append(op, trace, "attempt", "running", attrs)
+        return JSONObject().put("trace_key", trace.payload.getString("key")).put("operation", op.wire).put("seq", seq)
+    }
+
+    fun uploadQueued(id: String) {
+        begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1))
+    }
+
+    fun uploadAttempt(ids: List<String>): JSONObject? {
+        var context: JSONObject? = null
+        for (id in ids) {
+            val trace = begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1)) ?: continue
+            context = attempt(Operation.UPLOAD, trace, "sending")
+        }
+        // A multi-record request may contain independent traces at different retry stages.
+        return context.takeIf { ids.size == 1 }
+    }
+
+    fun uploadFailure(ids: List<String>, failure: OperationFailure) {
+        for (id in ids) active(Operation.UPLOAD, id)?.let {
+            append(Operation.UPLOAD, it, "error", "failed", failure.attrs())
+        }
+    }
+
+    fun uploadReceipt(ids: List<String>, rejected: Set<Int>, accepted: Int, duplicates: Int) {
+        val acknowledged = ids.size - rejected.size
+        ids.forEachIndexed { index, id ->
+            val trace = active(Operation.UPLOAD, id) ?: return@forEachIndexed
+            val refused = index in rejected
+            val attrs = JSONObject().put("record_count", 1).put("rejected", if (refused) 1 else 0)
+            if (refused) attrs.put("accepted", 0).put("duplicates", 0)
+            else {
+                attrs.put("status", "acknowledged")
+                // The hub returns aggregate accepted/duplicate counts. Mixed receipts cannot attribute these per record.
+                if (accepted == acknowledged) attrs.put("accepted", 1).put("duplicates", 0)
+                if (duplicates == acknowledged) attrs.put("accepted", 0).put("duplicates", 1)
+            }
+            append(Operation.UPLOAD, trace, "result", if (refused) "failed" else "succeeded", attrs)
+        }
+    }
+
+    fun audioCaptured(id: String, durationMs: Long, captureScope: String, capturedAt: Long, recovering: Boolean = false) {
+        if (captureScope != scope || capturedAt <= now - RETENTION_MS || traces.has(key(Operation.TRANSCRIBE, id))) return
+        val at = minOf(now, capturedAt)
+        val trace = begin(Operation.TRANSCRIBE, id, JSONObject(), at, reportOverflow = !recovering) ?: return
+        append(Operation.TRANSCRIBE, trace, "state", "running",
+            JSONObject().put("status", "captured").put("duration_ms", durationMs), at)
+    }
+
+    fun audioAttempt(id: String) {
+        active(Operation.TRANSCRIBE, id)?.let { attempt(Operation.TRANSCRIBE, it, "processing") }
+    }
+
+    fun audioFailure(id: String, failure: OperationFailure) {
+        active(Operation.TRANSCRIBE, id)?.let { append(Operation.TRANSCRIBE, it, "error", "failed", failure.attrs()) }
+    }
+
+    fun audioInterrupted(id: String) {
+        active(Operation.TRANSCRIBE, id)?.let {
+            append(Operation.TRANSCRIBE, it, "state", "running", JSONObject().put("status", "interrupted"))
+        }
+    }
+
+    fun audioFinished(id: String, result: AudioOperationResult) {
+        active(Operation.TRANSCRIBE, id)?.let {
+            val attrs = JSONObject().put("status", result.status)
+            if (result == AudioOperationResult.PUBLISHED || result == AudioOperationResult.RECOVERED) attrs.put("record_count", 1)
+            append(Operation.TRANSCRIBE, it, "result", result.outcome, attrs)
+        }
+    }
+
+    fun batch(eventLimit: Int = 64): OperationBatch? {
+        require(eventLimit in 1..64)
+        if (now < unavailableUntil) return null
+        if (frozenGap == null && pendingGap != null) {
+            frozenGap = pendingGap
+            pendingGap = null
+            metadataChanged = true
+        }
+        if (events.isEmpty() && frozenGap == null) return null
+        return OperationBatch(events.take(eventLimit), listOfNotNull(frozenGap))
+    }
+
+    fun acknowledge(batch: OperationBatch, accepted: Long, gaps: Long) {
+        if (!batch.matchesReceipt(accepted, gaps)) return
+        val keys = batch.events.map { it.eventKey() }.toSet()
+        removeEvents { it.eventKey() in keys }
+        if (batch.gaps.any { it.getString("id") == frozenGap?.optionalString("id") }) {
+            frozenGap = null
+            metadataChanged = true
+        }
+    }
+
+    private fun removeEvents(remove: (JSONObject) -> Boolean) {
+        events.removeAll {
+            val discard = remove(it)
+            if (discard) eventUpdates[it.eventKey()] = null
+            discard
+        }
+    }
+
+    fun saveMail(value: OperationMail?) {
+        mail = value
+        metadataChanged = true
+    }
+
+    fun unsupported() {
+        unavailableUntil = now + 6 * 3_600_000L
+        metadataChanged = true
+    }
+}
+
+internal enum class AudioOperationResult(val outcome: String, val status: String?) {
+    PUBLISHED("succeeded", null), RECOVERED("succeeded", "recovered"),
+    SKIPPED("succeeded", "skipped"), WITHDRAWN("cancelled", "skipped"),
+    UNKNOWN("unknown", "recovered"),
+}
