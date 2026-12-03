@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.OperationJournal
 import top.jinso.tacit.data.ReclaimedSpace
 import java.io.IOException
 import java.time.Instant
@@ -25,6 +26,93 @@ class RelaySyncTest {
     private var now = 1_000_000L
     private var saved = state.toString()
     private fun journal(data: JSONObject = JSONObject(saved)) = RelayJournal(data, { saved = data.toString() }, { now })
+
+    private inner class OperationDisk {
+        private var data: String? = null
+        fun update(block: OperationJournal.() -> Unit): Boolean {
+            val journal = OperationJournal(data?.let(::JSONObject), "test-pairing", now)
+            journal.block()
+            data = journal.snapshot().toString()
+            return true
+        }
+
+        fun publisher() = OperationPublisher(::update) { now }
+    }
+
+    @Test fun directOperationPublishIsSealedAndRetriesTheSameEventsAfterLostReply() {
+        val disk = OperationDisk()
+        disk.update { uploadAttempt(listOf("fixture raw record id")) }
+        val acceptedByHub = mutableListOf<String>()
+        val client = DeviceClient(hubKey, phone, { wire ->
+            val request = openRequest(wire)
+            assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
+            val body = request.getJSONObject("body")
+            assertFalse(body.toString().contains("fixture raw record id"))
+            assertFalse(wire.toString(Charsets.UTF_8).contains("trace_key"))
+            acceptedByHub += body.toString()
+            if (acceptedByHub.size == 1) throw IOException("synthetic lost reply")
+            DeviceHttpReply(200, seal(request.getString("nonce"), operationReply(body)))
+        }, "android-aebagbaf")
+        disk.publisher().direct(client::send)
+        disk.publisher().direct(client::send)
+        assertEquals(2, acceptedByHub.size)
+        assertEquals(acceptedByHub.first(), acceptedByHub.last())
+        disk.update { assertNull(batch()) }
+    }
+
+    @Test fun publishingOnAnOldHubKeepsEvidenceAndDoesNotDisableThePairedClient() {
+        val disk = OperationDisk()
+        disk.update { uploadAttempt(listOf("fixture")) }
+        val ops = mutableListOf<String>()
+        val client = DeviceClient(hubKey, phone, { wire ->
+            val request = openRequest(wire)
+            val op = request.getString("op").also(ops::add)
+            val reply = if (op == PUBLISH_OPERATIONS) JSONObject().put("status", 400) else receipt()
+            DeviceHttpReply(200, seal(request.getString("nonce"), reply))
+        }, "android-aebagbaf")
+        disk.publisher().direct(client::send)
+        disk.publisher().direct(client::send)
+        assertEquals(1, client.send("ingest").getInt("accepted"))
+        assertEquals(listOf(PUBLISH_OPERATIONS, "ingest"), ops)
+        now += 6 * 3_600_000L
+        disk.update { assertEquals(3, batch()!!.events.size) }
+    }
+
+    @Test fun relayDepositAndRestartWaitForAnAuthenticatedOperationReceipt() {
+        val disk = OperationDisk()
+        disk.update { uploadAttempt(listOf("fixture raw record id")) }
+        lateinit var body: JSONObject
+        fake.onPut = { _, wire ->
+            val request = openRequest(wire)
+            assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
+            body = request.getJSONObject("body")
+            assertFalse(body.toString().contains("fixture raw record id"))
+            assertFalse(wire.toString(Charsets.UTF_8).contains("trace_key"))
+        }
+        disk.publisher().relay(protocol, fake.client())
+        val nonce = fake.puts.single()
+        disk.update { assertEquals(3, batch()!!.events.size) }
+        disk.publisher().relay(protocol, fake.client())
+        assertEquals(listOf(nonce), fake.puts)
+        fake.down[nonce] = "{}".toByteArray()
+        disk.publisher().relay(protocol, fake.client())
+        disk.update { assertEquals(3, batch()!!.events.size) }
+        assertTrue(fake.deleted.isEmpty())
+
+        fake.down[nonce] = seal(nonce, operationReply(body))
+        val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail("Diagnostic reply is not an ingest receipt") })
+        exchange.drain(operationReplyId = nonce)
+        assertTrue(fake.deleted.isEmpty())
+        disk.publisher().relay(protocol, fake.client())
+        disk.update { assertNull(batch()); assertNull(mail) }
+        assertEquals(listOf(nonce), fake.deleted)
+    }
+
+    private fun openRequest(wire: ByteArray) = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
+        DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
+
+    private fun operationReply(body: JSONObject) = JSONObject().put("status", 200).put("body",
+        JSONObject().put("accepted", body.getJSONArray("events").length()).put("gaps", body.optJSONArray("gaps")?.length() ?: 0))
 
     @Test fun depositsReadsAndDeletesAuthenticatedReply() = runBlocking {
         val journal = journal()

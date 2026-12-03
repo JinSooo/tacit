@@ -6,7 +6,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.json.JSONObject
+import org.json.JSONArray
+import top.jinso.tacit.audio.AudioLedger
+import top.jinso.tacit.audio.AudioProcessor
+import top.jinso.tacit.audio.EncryptedAudioStore
+import top.jinso.tacit.audio.SAMPLE_RATE
+import top.jinso.tacit.audio.SpeechEngine
+import top.jinso.tacit.audio.VoiceSegment
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.sync.applyUploadReceipt
 import top.jinso.tacit.sync.uploadBatch
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,6 +67,70 @@ class VaultTest {
             assertNull(vault.ingest(draft))
             vault.close();vault=Vault(context,prefs);assertEquals(0L,vault.count());assertNull(vault.ingest(draft))
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
+    }
+
+    @Test fun offlineAudioAndUploadEvidenceSurviveEncryptedVaultRestartAndStayWithTheirPairing() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        prefs.setEnabled(Sources.AUDIO, true)
+        var vault = Vault(context, prefs)
+        val target = SyncDestination("synthetic first hub", "first paired device")
+        val next = SyncDestination("synthetic next hub", "next paired device")
+        fun pair(destination: SyncDestination) =
+            vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", destination.device))
+        fun observe(block: OperationJournal.() -> Unit) {
+            assertNotNull(vault.withOperationJournal(target, block))
+        }
+        try {
+            pair(target)
+            var store = EncryptedAudioStore(context)
+            val clipId = store.add(ShortArray(SAMPLE_RATE) { 2 }, System.currentTimeMillis() - 2000, operationScope(target))
+            val speech = object : SpeechEngine {
+                override fun segments(pcm: FloatArray) = listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
+                override fun transcribe(samples: FloatArray) = "synthetic recording transcript"
+            }
+            fun process() = AudioProcessor(store, Any(), speech, journal = ::observe).drain({ true }) {
+                vault.ingest(Draft(Sources.AUDIO, "synthetic title", it.body, it.start, it.end,
+                    sourceRef = "audio:${it.clipId}", method = "asr"), it.offset)
+            }
+            process()
+            val ledger = AudioLedger(store)
+            ledger.confirmConversation(ledger.listConversations().single().id, setOf(clipId))
+            process()
+            val record = vault.uploadBatch(target).single().first
+            val sending = vault.withOperationJournal(target) { uploadAttempt(listOf(record)) }!!
+            val key = sending.getString("trace_key")
+            vault.close()
+            vault = Vault(context, prefs)
+            store = EncryptedAudioStore(context)
+            process()
+            assertEquals(record, vault.uploadBatch(target).single().first)
+            val retry = vault.withOperationJournal(target) { uploadAttempt(listOf(record)) }!!
+            assertEquals(key, retry.getString("trace_key"))
+            assertEquals(sending.getInt("seq") + 1, retry.getInt("seq"))
+            val receipt = JSONObject().put("accepted", 0).put("duplicates", 1).put("rejected", JSONArray())
+            vault.applyUploadReceipt(target, listOf(record), receipt)
+            vault.applyUploadReceipt(target, listOf(record), receipt)
+            assertTrue(vault.uploadBatch(target).isEmpty())
+
+            observe {
+                val batch = batch()!!
+                assertEquals(setOf("audio.transcribe", "sync.upload"), batch.events
+                    .filter { it.getString("phase") == "result" }.map { it.getString("operation") }.toSet())
+                assertEquals(2, batch.events.count { it.getString("phase") == "result" })
+                for (value in listOf(clipId, record, "synthetic recording transcript", "synthetic title", target.hub)) {
+                    assertFalse(batch.body().toString().contains(value))
+                }
+            }
+            val database = File(context.noBackupFilesDir, "history.db").readBytes().toString(Charsets.ISO_8859_1)
+            assertFalse(database.contains(key))
+            vault.saveSyncConnection(null)
+            pair(next)
+            assertNull(vault.withOperationJournal(target) { batch() })
+            assertEquals(true, vault.withOperationJournal(next) { batch() == null })
+        } finally {
+            vault.close()
+        }
     }
     // 手机只录音（0.4.2）：旧版本的聊天通知、应用使用即使开关还开着，也不能再写进新记录。
     @Test fun onlyEnabledRecordingAndManualRecordsPersist() {

@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.OperationJournal
+import java.io.IOException
 import java.util.UUID
 
 class UntranscribedConversationTest {
@@ -124,6 +126,59 @@ class UntranscribedConversationTest {
         override fun transcribe(samples: FloatArray): String {
             transcribeCalls++
             return reply()
+        }
+    }
+
+    @Test fun offlineAudioProcessingRecoversCaptureAndKeepsItsTraceAcrossRestartAndAsrRetry() {
+        val now = System.currentTimeMillis()
+        val scope = "fixture pairing scope"
+        val store = FakeAudioStore()
+        val rawClipId = store.addClip(now - 5000, FloatArray(SAMPLE_RATE) { .8f })
+        val clip = store.clips().single().put("operationScope", scope).put("capturedAt", now - 4000)
+        store.saveClip(clip)
+        var disk: String? = null
+        var failure = true
+        val speech = FakeSpeech {
+            if (failure) throw IOException("synthetic private path /fixture/sample.pcm")
+            "synthetic transcript"
+        }
+        fun observe(block: OperationJournal.() -> Unit) {
+            val journal = OperationJournal(disk?.let(::JSONObject), scope, now)
+            journal.block()
+            disk = journal.snapshot().toString()
+        }
+        fun process(publish: (AudioPublication) -> String?) =
+            AudioProcessor(store, Any(), speech, journal = ::observe).drain({ true }, publish = publish)
+        process { error("No voice match or confirmation yet") }
+        val ledger = AudioLedger(store)
+        ledger.confirmConversation(ledger.listConversations().single().id, setOf(rawClipId))
+        try {
+            process { error("A failed transcription cannot publish a record") }
+            fail("Expected synthetic ASR failure")
+        } catch (_: IOException) { }
+        observe {
+            val events = batch()!!.events
+            assertEquals(listOf("intent", "accepted", "state", "attempt", "attempt", "error"),
+                events.map { it.getString("phase") })
+            assertFalse(events.any { it.getString("phase") == "result" })
+        }
+
+        store.reload()
+        failure = false
+        process {
+            assertTrue(it.body.contains("synthetic transcript"))
+            "fixture raw record id"
+        }
+        store.reload()
+        process { error("Completed audio must not publish twice") }
+        observe {
+            val batch = batch()!!
+            assertEquals(1, batch.events.map { it.getString("trace_key") }.distinct().size)
+            assertEquals((1..8).toList(), batch.events.map { it.getInt("seq") })
+            assertEquals("succeeded", batch.events.single { it.getString("phase") == "result" }.getString("outcome"))
+            for (privateValue in listOf(rawClipId, "synthetic transcript", "/fixture/sample.pcm", "fixture raw record id", scope)) {
+                assertFalse(batch.body().toString().contains(privateValue))
+            }
         }
     }
 

@@ -161,11 +161,14 @@ internal class RelayExchange(
     private val waitMillis: Long = REPLY_WAIT,
     private val now: () -> Long = System::currentTimeMillis,
     private val canResubmit: (RelayJournal.Delivery) -> Boolean = { true },
+    private val onResubmit: (RelayJournal.Delivery) -> Unit = {},
+    private val onResubmitFailure: (RelayJournal.Delivery, Exception) -> Unit = { _, _ -> },
 ) {
     fun drain(
         allowMove: Boolean = true,
         timelineRequestIds: Set<String> = emptySet(),
         originalRequests: Set<String> = emptySet(),
+        operationReplyId: String? = null,
         onTimelineReply: (String, JSONObject) -> Unit = { _, _ -> },
         projection: ((JSONObject) -> Boolean)? = null,
     ) {
@@ -174,7 +177,7 @@ internal class RelayExchange(
         val timelineReplies = mutableListOf<Pair<String, JSONObject>>()
         val retiredReceipts = mutableListOf<Pair<String, JSONObject?>>()
         mailbox.scan { nonce ->
-            if (nonce in originalRequests) return@scan
+            if (nonce == operationReplyId || nonce in originalRequests) return@scan
             val wire = mailbox.get(nonce)
             if (wire != null) {
                 val message = open(wire, nonce)
@@ -274,8 +277,14 @@ internal class RelayExchange(
                 journal.markPosted(delivery.nonce)
                 continue
             }
-            post(request, fresh = false)
-            protocol.response(delivery.op, receive(delivery.nonce))
+            onResubmit(delivery)
+            try {
+                post(request, fresh = false)
+                protocol.response(delivery.op, receive(delivery.nonce))
+            } catch (error: Exception) {
+                onResubmitFailure(delivery, error)
+                throw error
+            }
         }
     }
 

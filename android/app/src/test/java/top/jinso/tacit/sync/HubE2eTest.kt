@@ -1,6 +1,7 @@
 package top.jinso.tacit.sync
 
 import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.OperationJournal
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,7 +53,9 @@ class HubE2eTest {
         val badSource = note("mac.screen")
         val originals = listOf(original, deleted, phoneDeleted, badSource)
         val records = JSONArray(originals.map { sendingCopy(it.toString(), device) })
-        val body = JSONObject().put("records", records)
+        val operations = OperationJournal(null, "fixture-pairing", System.currentTimeMillis())
+        val context = operations.uploadAttempt(listOf(original.getString("id")))
+        val body = JSONObject().put("records", records).put("operation_context", context)
         val first = phone.send("ingest", body)
         assertEquals(3, first.getInt("accepted"))
         assertEquals(setOf(3), uploadReceipt(first, records.length()).keys)
@@ -60,6 +63,13 @@ class HubE2eTest {
         assertEquals(3, duplicate.getInt("duplicates"))
         assertEquals(setOf(3), uploadReceipt(duplicate, records.length()).keys)
         assertEquals("local-device", original.getString("device"))
+        val operationsBatch = operations.batch()!!
+        try {
+            val operationReceipt = phone.send(PUBLISH_OPERATIONS, operationsBatch.body())
+            assertTrue(operationsBatch.acknowledgedBy(operationReceipt))
+        } catch (olderHub: DeviceStatus) {
+            assertTrue(olderHub.status in setOf(400, 404))
+        }
 
         val correction = note("manual.correction", original.getString("id")).put("device", "mac")
         assertEquals(1, request("/v1/records", "POST", correction)
