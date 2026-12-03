@@ -1,0 +1,97 @@
+import { useState } from "react";
+import { hubRequest } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { CopyButton, Row } from "./SettingsControls";
+import { maintenanceErrorText } from "./maintenanceErrors";
+import { modelErrorText } from "./modelStatus";
+import { settingsWords } from "./words";
+import type { Lang } from "./i18n";
+
+interface Report {
+  schema: string;
+  id: string;
+  summary: { trace_count: number; event_count: number; incomplete: boolean;
+    failures: { event_id: string; operation: string; step: string; error_code: string }[] };
+  traces: { run: { trace_id: string; operation: string; started_ms: number };
+    events: { event_id: string; event_ms: number; operation: string; phase: string; outcome: string;
+      attrs: { status?: string; attempt?: number; error_code?: string } }[] }[];
+}
+
+const operationLabels: Record<string,[string,string]> = {
+  "settings.models.test":["测试模型连接","Test model connection"], "model.call":["模型调用","Model call"],
+  "distill.request":["手动整理","Manual summary"], ingest:["接收上传记录","Receive uploaded records"],
+  "audio.transcript.ingest":["保存转写","Save transcript"], "agent.read":["AI 工具读取","AI tool read"], "hub.start":["启动中枢","Start hub"],
+  intent:["发起","Requested"], accepted:["已接收","Accepted"], attempt:["尝试执行","Attempt"],
+  error:["失败","Failed"], failed:["失败","Failed"], succeeded:["成功","Succeeded"], abandoned:["已中断","Interrupted"],
+  cancelled:["已取消","Cancelled"], queued:["已排队","Queued"], claimed:["已领取","Picked up"], requeued:["重新排队","Requeued"],
+  state:["状态更新","Status updated"], invalid_input:["数据格式无效","Invalid input"], permission:["权限不足","Permission denied"],
+};
+
+export function OperationReport({ lang, generation, close }: { lang: Lang; generation: number; close: () => void }) {
+  const { l, working } = settingsWords(lang);
+  const label = (name: string) => operationLabels[name]?.[lang === "zh" ? 0 : 1] ?? name;
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang, {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  const [minutes,setMinutes] = useState(15);
+  const [category,setCategory] = useState("all");
+  const [report,setReport] = useState<Report>();
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState("");
+  async function generate() {
+    setBusy(true);
+    setError("");
+    try {
+      const query = {backend_generation:String(generation)};
+      const ticket = await hubRequest<{ id: string }>("/v1/diagnostic-cases", { method:"POST", query, body:{minutes,category} });
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ticket.id)) throw new Error("bad_response");
+      const data = await hubRequest<Report>(`/v1/diagnostic-cases/${ticket.id}`,{query});
+      if (data.schema !== "tacit.diagnostic.v1" || data.id !== ticket.id || !Array.isArray(data.summary?.failures) || !Array.isArray(data.traces)) throw new Error("bad_response");
+      setReport(data);
+    } catch (cause) { setError(maintenanceErrorText(cause,lang)); }
+    finally { setBusy(false); }
+  }
+  const json = report && JSON.stringify(report, null, 2);
+  return <ConfirmDialog title={l("报告问题","Report a problem")} close={close}>
+    {!report ? <>
+      <Row title={<label htmlFor="report-range">{l("时间范围","Time range")}</label>}>
+        <select id="report-range" disabled={busy} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+          <option value={15}>{l("最近 15 分钟","Last 15 minutes")}</option>
+          <option value={60}>{l("最近 1 小时","Last hour")}</option>
+          <option value={1440}>{l("最近 24 小时","Last 24 hours")}</option>
+        </select></Row>
+      <Row title={<label htmlFor="report-category">{l("操作类型","Operation type")}</label>}>
+        <select id="report-category" disabled={busy} value={category} onChange={e => setCategory(e.target.value)}>
+          <option value="all">{l("全部操作","All operations")}</option><option value="model">{l("模型整理","Model summaries")}</option>
+          <option value="sync">{l("设备同步","Device sync")}</option><option value="audio">{l("录音转写","Transcription")}</option>
+          <option value="agent">{l("AI 工具","AI tools")}</option>
+        </select></Row>
+      <p>{l("诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
+        "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing.")}</p>
+    </> : <>
+      <code aria-label={l("诊断编号","Report ID")}>{report.id}</code>
+      <p>{l(`${report.summary.trace_count} 次操作，共 ${report.summary.event_count} 条事件`,
+        `${report.summary.trace_count} operations, ${report.summary.event_count} events`)}</p>
+      {report.summary.trace_count === 0 ? <p className="attention">{l("这段时间内，中枢没有收到符合条件的操作，无法确认原因。","The hub received no matching operations in this time range. The cause is unknown.")}</p> :
+        report.summary.incomplete && <p className="attention">{l("部分操作的证据不完整，无法确认这些操作的根因。","Some operations have incomplete evidence. Their cause is unconfirmed.")}</p>}
+      {report.summary.failures.slice(0,5).map(f => <p key={f.event_id}>
+        {f.operation === f.step ? label(f.step) : `${label(f.operation)} → ${label(f.step)}`}<br/>
+        {f.step === "model.call" ? modelErrorText(f.error_code,lang) : label(f.error_code)}</p>)}
+      {report.traces.length > 0 && <details><summary>{l("操作经过","Operation history")}</summary>
+        <div className="settings-preview">{report.traces.map(trace => <details key={trace.run.trace_id}>
+          <summary>{clock(trace.run.started_ms)} · {label(trace.run.operation)}</summary>
+          <ol>{trace.events.map(event => {
+            const phase = event.phase === "result" ? event.outcome : event.attrs.status ?? event.phase;
+            return <li key={event.event_id}>{clock(event.event_ms)} · {label(event.operation)} · {label(phase)}
+              {event.attrs.attempt !== undefined && ` ${event.attrs.attempt}`}{event.attrs.error_code && ` · ${event.attrs.error_code}`}</li>;
+          })}</ol>
+        </details>)}</div>
+      </details>}
+      <details><summary>{l("查看诊断包","View report")}</summary><pre className="settings-code settings-preview">{json}</pre></details>
+    </>}
+    {error && <p role="alert" className="attention">{error}</p>}
+    <div className="dialog-actions">
+      <button type="button" className="text-button neutral" onClick={close}>{l("关闭","Close")}</button>
+      {json ? <CopyButton lang={lang} value={json} label={l("复制诊断包","Copy report")} /> :
+        <button type="button" className="text-button" disabled={busy} onClick={() => void generate()}>{busy ? working : l("生成诊断包","Generate report")}</button>}
+    </div>
+  </ConfirmDialog>;
+}

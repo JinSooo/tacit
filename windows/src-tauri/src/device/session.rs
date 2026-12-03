@@ -820,7 +820,8 @@ impl DeviceSession {
 }
 
 fn is_live_record_read(op: &str) -> bool {
-    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get")
+    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get"
+        | "diagnostic.case.get" | "operations.list" | "operations.trace")
 }
 
 // Keep mailbox reads public and give a live read its own nonce after a direct attempt.
@@ -859,7 +860,10 @@ mod relay_read_tests {
 
     #[test]
     fn live_reads_start_a_fresh_request_when_switching_channels() {
-        for op in ["decision.history", "decision.history.get", "records.quote", "records.agent-reads"] {
+        for op in [
+            "decision.history", "decision.history.get", "records.quote", "records.agent-reads",
+            "diagnostic.case.get", "operations.list", "operations.trace",
+        ] {
             let body = json!({ "thread_id": "garden" });
             let mut request = RequestPlaintext {
                 op: op.into(),
