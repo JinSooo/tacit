@@ -67,6 +67,9 @@ test("excludes the confirmed roots across days and derived owners while HTTP and
       t_end_ms: start + 90 * minute, chars: 50, private: 0, status: "new" as const };
     store.createFrame(frame);
     store.assign(frame.id, "tasks", "user", 1);
+    store.upsertThread({ id: "drawer", title: second.title, brief: second.body, status: "active", project_id: "seed", last_ms: start });
+    store.createFrame({ ...frame, id: "drawer-frame", record_ids: [second.id] });
+    store.assign("drawer-frame", "drawer", "user", 1);
     store.setState("now", { brief: root.body, detail: { threads: [] } });
     store.writeFact({ id: "embargo", kind: "decision", text: root.body, thread_id: "tasks", project_id: "seed",
       origin: "user", valid_at: root.t_start, created_at: root.t_start, evidence: [latest.id] });
@@ -88,7 +91,9 @@ test("excludes the confirmed roots across days and derived owners while HTTP and
     expect((await send(path, "POST", selection(saved))).status).toBe(409);
     expect(store.day(canonical)?.detail).toMatchObject({ summary: null, items: [{ id: "kept" }] });
     for (const date of [day, "2026-06-19"]) expect(store.day(date)?.detail).toMatchObject({ summary: null, items: [] });
-    expect(store.thread("tasks")).toMatchObject({ brief: null, detail: null, needs_regen: 1 });
+    expect(store.thread("tasks")).toMatchObject({ status: "active", brief: null, detail: null, needs_regen: 1,
+      first_ms: Date.parse(keep.t_start), last_ms: Date.parse(keep.t_start) });
+    expect(store.thread("drawer")).toMatchObject({ status: "archived", brief: null, detail: null, sessions: 0 });
     expect(store.project("seed")).toMatchObject({ brief: null, needs_regen: 1 });
     expect(store.facts("thread_id", "tasks")).toEqual([]);
     expect(store.getState("now")).toBeNull();

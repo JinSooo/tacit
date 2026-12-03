@@ -897,13 +897,14 @@ export function lifecycleStep(store: DistillStore, now: number) {
   const sql = store.hub.db;
   return sql.transaction(() => {
     const cutoff = usageDayCutoff(store, now, readGeneral(store.hub).archive_days);
-    const archived = cutoff === null ? 0 : sql.prepare(`UPDATE threads SET status='archived'
+    const empty = store.archiveEmptyWithdrawnThreads();
+    const inactive = cutoff === null ? 0 : sql.prepare(`UPDATE threads SET status='archived'
       WHERE status IN ('active','paused') AND last_ms<?`).run(cutoff).changes;
     const expired = sql.prepare(`UPDATE pending SET resolved_at=?,resolution='expired'
       WHERE kind='thread_done' AND resolved_at IS NULL`).run(new Date(now).toISOString()).changes;
     const paused = sql.prepare("UPDATE threads SET status='paused' WHERE status='active' AND last_ms<?")
       .run(now - LIMITS.pauseAfter).changes;
-    return { paused, asked: 0, archived, expired };
+    return { paused, asked: 0, archived: empty + inactive, expired };
   })();
 }
 
