@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBackup } from "../src/backup.ts";
-import { HubDB, verifyDbKey } from "../src/db.ts";
-import { acquireHistoryAccess, restoreDirectory } from "../src/history-access.ts";
+import { HubDB, openHistoryReadOnly, verifyDbKey } from "../src/db.ts";
+import { acquireHistoryAccess, recoverHistoryRestore, restoreDirectory } from "../src/history-access.ts";
 import { fixture, networkDenied } from "./helpers.ts";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -20,7 +19,7 @@ function temporary() {
   return { base, close: () => rmSync(base, { recursive: true, force: true }) };
 }
 
-function machine(base: string, name: string, key: string) {
+function machine(base: string, name: string, key: string, timeout = 35_000) {
   const directory = join(base, name);
   const file = join(directory, "history.db");
   const root = randomBytes(32).toString("hex");
@@ -38,7 +37,7 @@ function machine(base: string, name: string, key: string) {
   const init = spawnSync(process.execPath, [cli, "init"], { env, encoding: "utf8" });
   expect(init.status).toBe(0);
   const command = (action: string, args: string[] = [], input?: string) => spawnSync(
-    process.execPath, [cli, "backup", action, "--data-dir", directory, ...args], { env, input, encoding: "utf8", timeout: 35_000 },
+    process.execPath, [cli, "backup", action, "--data-dir", directory, ...args], { env, input, encoding: "utf8", timeout },
   );
   const run = (action: string, args: string[] = [], input?: string) => {
     const result = command(action, args, input);
@@ -47,6 +46,77 @@ function machine(base: string, name: string, key: string) {
   };
   const restore = (path: string, id?: string, format = "sealed") => ["--bundle", path, "--format", format, "--key-stdin", ...(id ? ["--point", id] : [])];
   return { root, directory, file, key, run, command, restore, env };
+}
+
+function crashPreload(base: string) {
+  const file = join(base, "crash-preload.ts");
+  writeFileSync(file, `
+    import * as fs from "node:fs";
+    import { mock } from "bun:test";
+    import { basename, dirname, join } from "node:path";
+    const { copyFileSync, fsyncSync, openSync, rmSync, renameSync, writeFileSync, existsSync } = fs;
+    const { CRASH_PHASE: phase, CRASH_READY: ready } = process.env;
+    const staged = new Map();
+    function pause(path) {
+      writeFileSync(ready + ".tmp", path);
+      renameSync(ready + ".tmp", ready);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    }
+    mock.module("node:fs", () => ({
+      ...fs,
+      copyFileSync(source, target, flags) {
+        copyFileSync(source, target, flags);
+        if (phase === "snapshot" && basename(dirname(target)).startsWith(".incremental-backup-")) pause(target);
+      },
+      openSync(path, ...args) {
+        const fd = openSync(path, ...args);
+        if (phase === "reconstruct" && typeof path === "string" && basename(path) === "history.db" && basename(dirname(path)).startsWith(".restore-work-")) {
+          staged.set(fd, path);
+        }
+        return fd;
+      },
+      fsyncSync(fd) {
+        fsyncSync(fd);
+        if (staged.has(fd)) pause(staged.get(fd));
+      },
+      rmSync(path, options) {
+        if (typeof path !== "string") return rmSync(path, options);
+        if (phase === "unavailable" && basename(path) === "history.db" && basename(dirname(path)).startsWith(".incremental-backup-")) {
+          throw Object.assign(new Error("synthetic sharing violation"), { code: "EBUSY" });
+        }
+        const history = join(path, "history.db");
+        if (phase === "discard" && basename(path).startsWith(".history-restore") && existsSync(history)) {
+          rmSync(history);
+          pause(path);
+        }
+        return rmSync(path, options);
+      },
+    }));
+  `);
+  return file;
+}
+
+async function whileInterrupted(
+  preload: string, phase: string, target: ReturnType<typeof machine>,
+  args: string[], inspect: (path: string) => void, input = "",
+) {
+  const ready = join(target.directory, "ready-" + phase);
+  const child = Bun.spawn([process.execPath, "--preload", preload, cli, ...args], {
+    env: { ...target.env, CRASH_PHASE: phase, CRASH_READY: ready },
+    stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
+  });
+  try {
+    for (let i = 0; i < 500 && child.exitCode === null && !existsSync(ready); i++) await Bun.sleep(20);
+    if (!existsSync(ready)) {
+      throw new Error(phase + " did not reach interruption point: " +
+        (child.exitCode === null ? "still running" : await new Response(child.stderr).text()));
+    }
+    inspect(readFileSync(ready, "utf8"));
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+  expect(child.exitCode).not.toBe(0);
 }
 
 async function readThroughService(target: ReturnType<typeof machine>, expected: string, timezone: string) {
@@ -204,7 +274,7 @@ test("desktop restoration supports v1 and preserves a target with tombstones onl
       target.deleteMany([note.id], "android-fixture");
     } finally { live.close(); target.close(); }
     const path = join(temp.base, "legacy-package");
-    createBackup(source.directory, path, sourceKey);
+    source.run("create", ["--output", path]);
     const hub = join(destination.directory, "hub.json");
     writeFileSync(hub, '{"timezone":"America/Chicago","port":47899}\n');
     const before = readFileSync(protectedTarget.file);
@@ -242,3 +312,190 @@ test("startup recovery discards a pre-commit stage and finishes a committed rest
     }
   } finally { temp.close(); }
 });
+
+test("crash cleanup preserves active copies and chosen points, and leaves no local copy after deletion", async () => {
+  const temp = temporary();
+  let snapshot: string | undefined;
+  let reconstruction: string | undefined;
+  try {
+    const preload = crashPreload(temp.base);
+    const source = machine(temp.base, "crash-source", sourceKey);
+    const destination = machine(temp.base, "crash-target", targetKey);
+    const external = join(temp.base, "points");
+    mkdirSync(external);
+    const deleted = fixture({ source: "manual.note", source_ref: "crash-erase", body: "This invented sentence will be erased." });
+    const retained = fixture({ source: "manual.note", source_ref: "crash-keep", body: "This invented sentence will remain." });
+    const db = new HubDB(source.file, sourceKey);
+    try { expect(db.ingest([deleted, retained]).accepted).toBe(2); }
+    finally { db.close(); }
+
+    expect(source.run("save", ["--output", external]).last.records).toBe(2);
+    const list = () => source.run("points", ["--bundle", external]);
+    const old = list()[0].id;
+    await whileInterrupted(preload, "snapshot", source, ["backup", "save", "--data-dir", source.directory], file => {
+      snapshot = file;
+      recoverHistoryRestore(source.directory);
+      const copy = openHistoryReadOnly(file, sourceKey);
+      try { expect(copy.prepare("SELECT body FROM records WHERE id=?").pluck().get(deleted.id)).toBe(deleted.body); }
+      finally { copy.close(); }
+    });
+    expect(existsSync(snapshot!)).toBe(true);
+
+    const busy = spawnSync(process.execPath, ["--preload", preload, cli, "init"], {
+      env: { ...source.env, CRASH_PHASE: "unavailable" }, encoding: "utf8",
+    });
+    expect(busy.status).toBe(0);
+    expect(existsSync(snapshot!)).toBe(true);
+    const restarted = new HubDB(source.file, sourceKey);
+    try {
+      expect(existsSync(dirname(snapshot!))).toBe(false);
+      expect(restarted.delete(deleted.id)).toBe(true);
+      expect(restarted.get(deleted.id)).toBeNull();
+    } finally { restarted.close(); }
+    expect(source.run("save").last.records).toBe(1);
+    const [current, original] = list();
+    expect(original.id).toBe(old);
+
+    const oldArgs = destination.restore(external, old, "database");
+    await whileInterrupted(preload, "reconstruct", destination,
+      ["backup", "restore-local", "--data-dir", destination.directory, ...oldArgs], file => {
+        reconstruction = file;
+        expect(destination.run("restore-local", destination.restore(external, current.id, "database"), sourceKey).database.records).toBe(1);
+        const copy = openHistoryReadOnly(file, sourceKey);
+        try { expect(copy.prepare("SELECT body FROM records WHERE id=?").pluck().get(deleted.id)).toBe(deleted.body); }
+        finally { copy.close(); }
+      }, sourceKey);
+    expect(existsSync(reconstruction!)).toBe(true);
+    const unavailable = destination.restore(external + "-offline", old, "database");
+    expect(destination.command("restore-local", unavailable, sourceKey).stderr).toContain("backup_destination_unavailable");
+    expect(existsSync(dirname(reconstruction!))).toBe(false);
+
+    const restored = new HubDB(destination.file, targetKey);
+    try {
+      expect(restored.get(deleted.id)).toBeNull();
+      expect(restored.get(retained.id)?.body).toBe(retained.body);
+      expect(restored.db.prepare("SELECT id FROM tombstones").pluck().all()).toContain(deleted.id);
+    } finally { restored.close(); }
+    expect(list().map((point: { id: string }) => point.id)).toEqual([current.id, old]);
+  } finally { temp.close(); }
+}, 45_000);
+
+test("startup cleanup distinguishes legacy work, recent unowned restores, and user paths", () => {
+  const temp = temporary();
+  try {
+    const target = machine(temp.base, "legacy-artifacts", targetKey);
+    const legacyBackup = join(target.directory, ".incremental-backup-BaC123");
+    const legacyRestore = join(target.directory, ".restore-work-ReS123");
+    const recentRestore = join(target.directory, ".restore-work-New123");
+    const user = join(target.directory, ".incremental-backup-AbC123");
+    const external = join(temp.base, "user-files");
+    for (const directory of [legacyBackup, legacyRestore, recentRestore, user, external]) mkdirSync(directory, { mode: 0o700 });
+    for (const directory of [legacyBackup, legacyRestore, recentRestore, external]) {
+      writeFileSync(join(directory, "history.db"), "fictional artifact");
+    }
+    writeFileSync(join(user, "notes.txt"), "user file");
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    utimesSync(join(legacyRestore, "history.db"), old, old);
+    utimesSync(legacyRestore, old, old);
+    const link = join(target.directory, ".restore-work-LiN123");
+    symlinkSync(external, link, process.platform === "win32" ? "junction" : "dir");
+    const nestedLink = join(target.directory, ".incremental-backup-LiN123");
+    mkdirSync(nestedLink, { mode: 0o700 });
+    symlinkSync(external, join(nestedLink, "history.db"), process.platform === "win32" ? "junction" : "dir");
+    const owned = join(target.directory, ".restore-work-owned-LiN123");
+    mkdirSync(owned, { mode: 0o700 });
+    writeFileSync(join(owned, ".tacit-work"), "");
+    symlinkSync(external, join(owned, "bundle"), process.platform === "win32" ? "junction" : "dir");
+    const installing = acquireHistoryAccess(target.directory, true);
+    try {
+      recoverHistoryRestore(target.directory);
+      expect(existsSync(legacyRestore)).toBe(true);
+    } finally { installing(); }
+    new HubDB(target.file, targetKey).close();
+    expect(existsSync(legacyBackup)).toBe(false);
+    expect(existsSync(legacyRestore)).toBe(false);
+    expect(existsSync(recentRestore)).toBe(true);
+    expect(existsSync(owned)).toBe(false);
+    expect(readFileSync(join(user, "notes.txt"), "utf8")).toBe("user file");
+    for (const path of [link, join(nestedLink, "history.db")]) {
+      expect(readFileSync(join(path, "history.db"), "utf8")).toBe("fictional artifact");
+    }
+  } finally { temp.close(); }
+});
+
+test("a second crash while discarding an uncommitted restore never applies its settings", async () => {
+  const temp = temporary();
+  try {
+    const target = machine(temp.base, "discard-crash", targetKey);
+    const preload = crashPreload(temp.base);
+    const pending = join(target.directory, restoreDirectory);
+    const hub = join(target.directory, "hub.json");
+    const models = join(target.directory, "models.json");
+    const firstChoice = join(target.directory, ".initial-history-choice");
+    const originalHub = '{"timezone":"Asia/Seoul"}\n';
+    const originalModels = '{"synthetic":"original"}\n';
+    writeFileSync(firstChoice, "pending\n");
+    writeFileSync(hub, originalHub);
+    writeFileSync(models, originalModels);
+    mkdirSync(pending, { mode: 0o700 });
+    writeFileSync(join(pending, "history.db"), "uncommitted test copy");
+    writeFileSync(join(pending, "hub.json"), '{"timezone":"Asia/Tokyo"}\n');
+    writeFileSync(join(pending, "models.json"), '{"synthetic":"staged"}\n');
+    let discard: string | undefined;
+    await whileInterrupted(preload, "discard", target, ["init"], path => {
+      discard = path;
+      expect(existsSync(join(path, "history.db"))).toBe(false);
+      expect(existsSync(join(path, "models.json"))).toBe(true);
+      expect(existsSync(pending)).toBe(false);
+    });
+    new HubDB(target.file, targetKey).close();
+    expect(existsSync(discard!)).toBe(false);
+    expect(readFileSync(hub, "utf8")).toBe(originalHub);
+    expect(readFileSync(models, "utf8")).toBe(originalModels);
+    expect(readFileSync(firstChoice, "utf8")).toBe("pending\n");
+  } finally { temp.close(); }
+}, 20_000);
+
+// Set TACIT_TEST_LARGE_BACKUP=1 on Windows for the real disk-heavy SQLCipher regression.
+test.skipIf(process.platform !== "win32" || process.env.TACIT_TEST_LARGE_BACKUP !== "1")(
+  "Windows backs up and restores encrypted pages on both sides of SQLite's 1 GiB lock",
+  () => {
+    const temp = temporary();
+    try {
+      const source = machine(temp.base, "large-source", sourceKey, 240_000);
+      const target = machine(temp.base, "large-target", targetKey, 240_000);
+      const external = join(temp.base, "large-points");
+      mkdirSync(external);
+      const note = fixture({ source: "manual.note", source_ref: "large-fixture", body: "A fictional archive for the Windows large-file test." });
+      const tail = "Last synthetic page";
+      const db = new HubDB(source.file, sourceKey);
+      try {
+        expect(db.ingest([note]).accepted).toBe(1);
+        db.db.exec("CREATE TABLE synthetic_payload(id INTEGER PRIMARY KEY, payload BLOB)");
+        const add = db.db.prepare("INSERT INTO synthetic_payload VALUES (?, zeroblob(?))");
+        db.db.transaction(() => {
+          for (let i = 1; i <= 260; i++) add.run(i, 4 * 1024 * 1024);
+          db.db.prepare("INSERT INTO synthetic_payload VALUES (261, ?)").run(Buffer.from(tail));
+        }).immediate();
+      } finally { db.close(); }
+      const size = statSync(source.file).size;
+      expect(size).toBeGreaterThan(1024 ** 3);
+      const state = source.run("save", ["--output", external]);
+      expect(state.error).toBeUndefined();
+      expect(state.last.written_bytes).toBe(size);
+      const [point] = source.run("points", ["--bundle", external]);
+      expect(target.run("restore-local", target.restore(external, point.id, "database"), sourceKey).database.records).toBe(1);
+      expect(statSync(target.file).size).toBe(size);
+      expect(verifyDbKey(target.file, sourceKey)).toBe(false);
+      const restored = new HubDB(target.file, targetKey);
+      try {
+        expect(restored.get(note.id)?.body).toBe(note.body);
+        expect(restored.db.prepare("SELECT count(*), sum(length(payload)) FROM synthetic_payload").raw().get())
+          .toEqual([261, 260 * 4 * 1024 * 1024 + tail.length]);
+        expect(restored.db.prepare("SELECT CAST(payload AS TEXT) FROM synthetic_payload WHERE id=261").pluck().get()).toBe(tail);
+      } finally { restored.close(); }
+      console.log(`Windows SQLCipher readback: ${size} bytes, original record and final payload verified with the destination key`);
+    } finally { temp.close(); }
+  },
+  540_000,
+);
