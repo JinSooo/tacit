@@ -532,7 +532,11 @@ struct MaintenanceSettingsView: View {
           }.disabled(keys == .running)
         }
         if case .failed(let message) = keys { SettingsMessage(text: message) }
-        if !remote { DataBackupSettingsRow(config: (store.controls as? AppDelegate)?.config ?? Config.load()) }
+        if !remote, let app = store.controls as? AppDelegate {
+          IncrementalBackupSettingsRows(config: app.config, restore: app.restoreHistory,
+                                        completed: { store.clearViewerCacheState() })
+          DataBackupSettingsRow(config: app.config)
+        }
         HistoryVerificationSettingsRow(config: (store.controls as? AppDelegate)?.config ?? Config.load())
         SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }

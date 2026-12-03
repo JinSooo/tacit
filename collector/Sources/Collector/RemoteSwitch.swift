@@ -77,7 +77,7 @@ protocol RemoteSwitchServices {
 @MainActor final class RemoteSwitch {
   enum Failure: LocalizedError, Equatable {
     case busy, invalidCheckpoint, drainTimedOut, outboxNotPersisted, reconciliationIncomplete
-    case servicesUnavailable, databaseInUse, localHubUnverified, recoveryFailed, commandTimedOut(String)
+    case servicesUnavailable, databaseInUse, localHubUnverified, recoveryFailed, restoreRestartFailed, commandTimedOut(String)
 
     var errorDescription: String? {
       switch self {
@@ -91,6 +91,9 @@ protocol RemoteSwitchServices {
       case .localHubUnverified: return L10n.Settings.localBackendUnverified
       case .commandTimedOut(let command): return L10n.Settings.commandTimedOut(command)
       case .recoveryFailed: return L10n.Settings.backendSwitchNeedsRecovery
+      case .restoreRestartFailed:
+        return L10n.text(zh: "历史已恢复，但后台没能启动。请重新打开 Tacit。",
+                         en: "History was restored, but the background service didn’t start. Reopen Tacit.")
       }
     }
   }
@@ -314,6 +317,34 @@ protocol RemoteSwitchServices {
       lastFailure = error.localizedDescription
       throw error
     }
+  }
+
+  /// Use the same local service and write gate as switching backends, with no binding change.
+  func withClosedLocalHistory<T>(_ work: () async throws -> T) async throws -> T {
+    try begin()
+    defer { running = false }
+    guard !runtime.gate.isPaused, try persistence.binding().phase == .local,
+          try persistence.checkpoint() == nil else { throw HubBinding.Failure.changed }
+    runtime.gate.setPaused(true)
+    defer { runtime.gate.setPaused(false) }
+    try await drain()
+    let local = try await services.snapshot()
+    let outcome: Result<T, Error>
+    do {
+      try await stopLocalServices()
+      try await services.verifyClosedDatabase()
+      outcome = .success(try await work())
+    } catch {
+      outcome = .failure(error)
+    }
+    do {
+      try await services.restore(local, afterSwitchBack: false)
+      if local.hub.loaded { try await services.verifyLocalHub() }
+    } catch {
+      if case .success = outcome { throw Failure.restoreRestartFailed }
+      throw error
+    }
+    return try outcome.get()
   }
 
   private func begin() throws {
