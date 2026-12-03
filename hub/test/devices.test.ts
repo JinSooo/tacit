@@ -767,15 +767,19 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
 test("desktop admin exclusion withdraws the viewer's older projection and rejects an uploaded conversation summary replay", async () => {
   const hub = await runningHub();
   try {
-    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view"), phone = await hub.pair();
+    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view"), phone = await hub.pair(), other = await hub.pair();
     const { agent } = await localClients(hub);
     const begin = hub.time() - 10 * 24 * 60 * minute;
     const date = localDateString(begin);
     const original = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:seed-notes", kind: "span",
       t_start: new Date(begin).toISOString(), t_end: new Date(begin + minute).toISOString(), body: "我：核对种子入库标签。", capture: { method: "asr" } });
-    expect((await phone.send("ingest", { records: [original] })).body).toMatchObject({ accepted: 1 });
+    const neighbor = fixture({ ...original, id: ulid(), source_ref: "audio:seed-notes-part-two",
+      t_start: new Date(begin + 2 * minute).toISOString(), t_end: new Date(begin + 3 * minute).toISOString() });
+    const control = fixture({ ...original, id: ulid(), source_ref: "audio:unrelated-topic",
+      t_start: new Date(begin + 60 * minute).toISOString(), t_end: new Date(begin + 61 * minute).toISOString() });
+    expect((await phone.send("ingest", { records: [original, neighbor, control] })).body).toMatchObject({ accepted: 3 });
     const id = "inventory:seed";
-    const saved = { title: "Seed inventory summary", summary: "Checked the seed inventory labels.", points: [], id: original.id, record_ids: [original.id] };
+    const saved = { title: "Seed inventory summary", summary: "Checked the seed inventory labels.", points: [], id: original.id, record_ids: [original.id, neighbor.id] };
     const upload = () => phone.send("conversations.put", { summarizing: true, summaries: [saved] });
     expect((await upload()).body).toEqual({ saved: [original.id], stale: [] });
     new DistillStore(hub.db).upsertDay({ date, detail: { summary: saved.summary, record_ids: [original.id], items: [{
@@ -800,8 +804,67 @@ test("desktop admin exclusion withdraws the viewer's older projection and reject
       expect.objectContaining({ kind: "record_gone", id: original.id, op: "delete" }),
     ]));
     expect(JSON.stringify(reconnect.body)).not.toContain(saved.summary);
-    expect((await upload()).body).toEqual({ saved: [], stale: [original.id] });
-    expect((await detail()).body).toMatchObject({ state: "excluded", summary: null, records: [{ body: original.body, id: original.id }] });
+    expect((await upload()).body).toEqual({ saved: [], stale: [original.id], excluded_record_ids: [original.id] });
+    const partial = { ...saved, id: neighbor.id, record_ids: [neighbor.id] };
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
+      .toEqual({ saved: [], stale: [neighbor.id] });
+    expect((await detail()).body).toMatchObject({ state: "excluded", summary: null,
+      records: [{ body: original.body, id: original.id }, { id: neighbor.id }] });
+    const pull = (receiver = phone, supports = true) =>
+      receiver.send<ReturnType<HubDB["deviceChanges"]>>(
+        "sync", { cursor: 0, summary_exclusions: supports, device: phone.device });
+    const pending = await pull();
+    expect(pending.body).toMatchObject({ changes: [{ id: original.id, seq: pending.body.cursor, kind: "summary_exclusion" }], more: false });
+    for (const receiver of [other, viewer, admin]) expect((await pull(receiver)).body.changes).toEqual([]);
+    expect((await pull(phone, false)).body.changes).toEqual([]);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor })).status).toBe(200);
+    await hub.restart(); // Committed on the Hub while the phone was away, then replayed after a lost acknowledgment.
+    expect((await pull()).body).toEqual(pending.body);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor, summary_exclusions: true })).status).toBe(200);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor, summary_exclusions: true })).status).toBe(200);
+    expect((await pull()).body.changes).toEqual([]);
+    const controlSummary = { ...saved, id: control.id, record_ids: [control.id] };
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
+      .toEqual({ saved: [control.id], stale: [] });
+    const privateCorrection = fixture({ device: admin.device!, source: "manual.correction", corrects: control.id,
+      t_start: new Date(hub.time()).toISOString(), body: "Private fixture text", sensitivity: "private", capture: { method: "manual" } });
+    expect(hub.db.ingest([privateCorrection]).accepted).toBe(1);
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
+      .toEqual({ saved: [], stale: [control.id] });
+    expect((await pull()).body.changes).toEqual([]);
+    expect(await hub.admin("/v1/records/" + original.id, "DELETE")).toMatchObject({ status: 200 });
+    expect((await pull()).body.changes).toEqual([{ seq: expect.any(Number), id: original.id, kind: "delete",
+      source: original.source, source_ref: original.source_ref ?? null }]);
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
+      .toEqual({ saved: [neighbor.id], stale: [] });
+  } finally { await hub.dispose(); }
+});
+
+test("capable Android sync pages preexisting exclusion marks and finds new marks after acknowledgment", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair(), other = await hub.pair();
+    const recording = (device: string, i: number) => fixture({ device, source: "android.audio", source_ref: `audio:archive:${i}`,
+      body: "我：夹具原话。", capture: { method: "asr" } });
+    const archived = Array.from({ length: 202 }, (_, i) => recording(phone.device!, i));
+    const later = recording(phone.device!, 202), unrelated = recording(other.device!, 203);
+    expect(hub.db.ingest([...archived, later, unrelated]).accepted).toBe(204);
+    const store = new DistillStore(hub.db);
+    for (const r of [...archived, unrelated]) store.setState("distill_excluded:" + r.id, true);
+    const pull = (cursor: number) => phone.send<{ changes: { kind: string; id: string }[]; cursor: number; more: boolean }>(
+      "sync", { cursor, summary_exclusions: true });
+    const ack = (cursor: number) => phone.send("sync.ack", { cursor, summary_exclusions: true });
+    const first = (await pull(0)).body;
+    expect(first.more).toBe(true);
+    expect(first.changes).toHaveLength(200);
+    expect((await ack(first.cursor)).status).toBe(200);
+    const second = (await pull(first.cursor)).body;
+    expect(second.more).toBe(false);
+    expect([...first.changes, ...second.changes].every(change => change.kind === "summary_exclusion")).toBe(true);
+    expect([...first.changes, ...second.changes].map(change => change.id).sort()).toEqual(archived.map(r => r.id).sort());
+    expect((await ack(second.cursor)).status).toBe(200);
+    store.setState("distill_excluded:" + later.id, true);
+    expect((await pull(0)).body.changes).toMatchObject([{ kind: "summary_exclusion", id: later.id }]);
   } finally { await hub.dispose(); }
 });
 

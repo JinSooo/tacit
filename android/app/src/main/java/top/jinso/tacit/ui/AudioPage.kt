@@ -137,8 +137,14 @@ import java.util.concurrent.CompletableFuture
                     val mac = audio.macVoiceKnown().get()
                     val scenes = audio.listConversations().get().sortedByDescending { it.start }
                     val text = scenes.flatMap { it.recordIds }.distinct().mapNotNull { app.vault.get(it) }.associateBy { it.id }
+                    val rows = audioConversationRows(scenes, text)
                     val written = app.vault.summaries().flatMap { m -> m.recordIds.map { it to m } }.toMap()
-                    Triple(voices to mac, audioConversationRows(scenes, text), written)
+                    val excluded = app.vault.summaryExclusions(text.keys)
+                    val byScene = rows.mapNotNull { scene ->
+                        if (scene.private || scene.records.any { it.id in excluded }) null
+                        else scene.records.firstNotNullOfOrNull { written[it.id] }?.let { scene.key to it }
+                    }.toMap()
+                    Triple(voices to mac, rows, byScene)
                 }
             }
             speakers = voices.first
@@ -312,7 +318,7 @@ import java.util.concurrent.CompletableFuture
         }
         entries.forEachIndexed { index, entry ->
             item(key = entry.key) {
-                val summary = (entry as? TimelineEntry.Local)?.scene?.records?.firstNotNullOfOrNull { summaries[it.id] }
+                val summary = (entry as? TimelineEntry.Local)?.scene?.key?.let(summaries::get)
                 // 还没整理的段（草稿、手机上还没写总结的对话）用空心点。
                 val draft = when (entry) {
                     is TimelineEntry.Local -> summary == null

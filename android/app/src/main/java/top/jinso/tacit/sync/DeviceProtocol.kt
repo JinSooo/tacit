@@ -249,11 +249,18 @@ internal fun rejectedRecordCategories(reasons: Map<String, Int>): Map<Int, Int> 
 internal fun syncLanguage(page: JSONObject): String? =
     top.jinso.tacit.i18n.AppLang.fromHub(page.optionalString("language"))?.code
 
+private val summaryRecordId = Regex("[0-9A-HJKMNP-TV-Z]{26}")
+
+internal fun summaryExclusion(id: String): RecordChange.SummaryExclusion {
+    require(id.matches(summaryRecordId))
+    return RecordChange.SummaryExclusion(id)
+}
+
 internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
     onLanguage: (String) -> Unit = {}, apply: (List<RecordChange>) -> Unit) {
     var cursor = 0L
     do {
-        val page = send("sync", JSONObject().put("cursor", cursor))
+        val page = send("sync", JSONObject().put("cursor", cursor).put("summary_exclusions", true))
         val next = page.integer("cursor")
         val more = page.get("more") as Boolean
         val rows = page.getJSONArray("changes")
@@ -267,12 +274,13 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
             when (row.getString("kind")) {
                 "delete" -> RecordChange.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
                 "correction" -> RecordChange.Correction(row.getJSONObject("record"))
+                "summary_exclusion" -> summaryExclusion(row.getString("id"))
                 else -> error("Unknown sync change")
             }
         }
         if (next > cursor) {
             apply(changes)
-            check(send("sync.ack", JSONObject().put("cursor", next)).get("ok") == true)
+            check(send("sync.ack", JSONObject().put("cursor", next).put("summary_exclusions", true)).get("ok") == true)
         }
         syncLanguage(page)?.let(onLanguage)
         cursor = next

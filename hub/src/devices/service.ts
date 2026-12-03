@@ -14,6 +14,7 @@ import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStor
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
 import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
+import { acknowledgeDeviceChanges, enqueueSummaryExclusions, ownedSummaryExclusions } from "./summary-exclusions.ts";
 import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
 import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
@@ -896,7 +897,8 @@ export class DeviceService {
         if (!g || !same || g.private || !saveSummary(this.hub, g, item)) { stale.push(item.id); continue; }
         saved.push(item.id);
       }
-      return { saved, stale };
+      const excluded = ownedSummaryExclusions(this.sql, device, items.flatMap(item => item.record_ids));
+      return { saved, stale, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
     }).immediate();
   }
 
@@ -1053,9 +1055,14 @@ export class DeviceService {
         }
       case "devices.remove": return ok(removeDevice(this.sql, body.id, { actor: device, now: this.clock() }));
       case "relay": return ok({ relay: this.relay.config(device), role });
-      case "sync": return ok({ ...this.hub.deviceChanges(device, cursorOf(body.cursor)), language: readGeneral(this.hub).language });
+      case "sync": {
+        const cursor = cursorOf(body.cursor);
+        const includeExclusions = access.platform === "android" && body.summary_exclusions === true;
+        if (includeExclusions && !this.hub.frozen) enqueueSummaryExclusions(this.hub, device, this.clock());
+        return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions), language: readGeneral(this.hub).language });
+      }
       case "sync.ack":
-        this.sql.prepare("DELETE FROM device_changes WHERE device=? AND seq<=?").run(device, cursorOf(body.cursor));
+        acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor), access.platform === "android" && body.summary_exclusions === true);
         return ok({ ok: true });
       case "audio.sync": return ok(this.audio.sync(device));
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));
