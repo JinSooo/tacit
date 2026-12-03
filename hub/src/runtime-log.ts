@@ -8,6 +8,7 @@ import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
 import { classifyModelError, ModelError } from "./llm/error-category.ts";
 import type { LLMRequest, UsageRow, CallObserver } from "./llm/types.ts";
+import { OperationLog } from "./operation-log.ts";
 
 export const SNAPSHOT_DAYS = 7;
 const RETENTION = SNAPSHOT_DAYS * 86400_000;
@@ -84,17 +85,21 @@ export function eraseSnapshots(hub: HubDB) {
 }
 
 export class RuntimeLog {
-  constructor(readonly hub: HubDB) {}
+  readonly operations: OperationLog;
+  constructor(readonly hub: HubDB) { this.operations = new OperationLog(hub); }
 
   begin(id: string, req: LLMRequest, config: ModelConfig): CallObserver {
     const revision = req.contentRevision ?? contentRevision(this.hub), now = Date.now();
     const safe = redactString(JSON.stringify({ system: req.system, prompt: req.prompt, schema: req.schema, refs: req.refs ?? {} }));
-    this.hub.db.transaction(() => {
+    const operation = this.hub.db.transaction(() => {
       expireSnapshots(this.hub, now);
       if (revision !== contentRevision(this.hub)) throw new ModelError("unknown");
       this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,task,tier,provider,model,revision,request_json,redactions)
         VALUES(?,?,?,'model',?,?,?,?,?,?,?)`).run(id,new Date(now).toISOString(),now,req.task ?? null,req.tier,config.provider,config.model,revision,safe.text,safe.count);
+      return this.operations.start("model.call", { task:req.task, tier:req.tier, provider:config.provider },
+        { component:"distill", parent:req.operation, link:{type:"runtime_call", id} });
     }).immediate();
+    let attempt = 0;
     const request = (transport: "api" | "cli", payload: unknown) => {
       const encoded = redactString(JSON.stringify({ transport, request: payload, refs: req.refs ?? {} }));
       this.hub.db.transaction(() => {
@@ -104,6 +109,7 @@ export class RuntimeLog {
         this.hub.db.prepare("UPDATE runtime_calls SET transport=?,request_json=?,redactions=?,provider_state='sending' WHERE id=?")
           .run(transport,encoded.text,encoded.count,id);
       }).immediate();
+      operation.event("attempt", "running", { transport, attempt: ++attempt });
     };
     const response = (text: string, apiKey?: string) => {
       let keyRedactions = 0;
@@ -124,6 +130,7 @@ export class RuntimeLog {
           response_truncated=?,redactions=redactions+? WHERE id=?`)
           .run(contentRevision(this.hub),body.slice(0,OUTPUT_LIMIT),Number(body.length > OUTPUT_LIMIT),safe.count + keyRedactions,id);
       }).immediate();
+      operation.event("state", "running", { status: "returned", bytes: Buffer.byteLength(body), redactions: safe.count + keyRedactions });
     };
     const failure = (text: string) => {
       const safe = redactString(text);
@@ -137,13 +144,16 @@ export class RuntimeLog {
         this.hub.db.prepare("UPDATE runtime_calls SET response_text=?,redactions=redactions+? WHERE id=?")
           .run((snapshotResponse(row.response_text) ?? "") + FAILURE_MARKER + detail, safe.count, id);
       }).immediate();
+      operation.event("error", "failed");
     };
     return { request, response, failure };
   }
 
   finish(row: UsageRow, validated: boolean) {
     this.hub.db.transaction(() => {
-      const current = this.hub.db.prepare("SELECT revision,content_state FROM runtime_calls WHERE id=?").get(row.id) as Row | undefined;
+      const current = this.hub.db.prepare<[string], { revision: number; content_state: string }>(
+        "SELECT revision,content_state FROM runtime_calls WHERE id=?",
+      ).get(row.id);
       if (!current) return;
       const stale = current.revision !== contentRevision(this.hub);
       this.hub.db.prepare(`UPDATE runtime_calls SET
@@ -151,6 +161,11 @@ export class RuntimeLog {
         validation_state=?,application_state=?,ms=?,input_tokens=?,output_tokens=?,error=? WHERE id=?`)
         .run(validated ? "passed" : "failed",stale ? "discarded" : row.ok ? "pending" : "not_applied",row.ms,row.input_tokens,row.output_tokens,
           current.content_state === "available" && !stale && row.error !== null ? classifyModelError(row.error) : null,row.id);
+      const outcome = !row.ok ? "failed" : stale ? "cancelled" : "succeeded";
+      this.operations.linked("runtime_call",row.id)?.finish(outcome, {
+        error_code: row.error === null ? undefined : classifyModelError(row.error),
+        duration_ms: row.ms, status: stale ? "discarded" : validated ? "validated" : "invalid",
+      });
     }).immediate();
   }
 
@@ -206,7 +221,7 @@ export class RuntimeLog {
     const row = this.hub.db.prepare("SELECT * FROM runtime_calls WHERE id=?").get(id) as Row | undefined;
     if (!row) return null;
     const { request_json, response_text, ...meta } = row;
-    return { ...meta, request: request_json ? JSON.parse(request_json) : null, response: snapshotResponse(response_text) };
+    return { ...meta, trace_id: this.operations.linked("runtime_call", id)?.span.trace_id ?? null, request: request_json ? JSON.parse(request_json) : null, response: snapshotResponse(response_text) };
   }
 }
 
@@ -215,11 +230,14 @@ export function appliedCall(hub: HubDB, id?: string) {
   if (!id) return;
   const row = hub.db.prepare("SELECT revision FROM runtime_calls WHERE id=?").get(id) as Row | undefined;
   if (row && row.revision !== contentRevision(hub)) throw new Error("记录已变化，结果未采用");
-  hub.db.prepare("UPDATE runtime_calls SET application_state='applied' WHERE id=? AND application_state='pending' AND revision=?")
+  const applied = hub.db.prepare("UPDATE runtime_calls SET application_state='applied' WHERE id=? AND application_state='pending' AND revision=?")
     .run(id,contentRevision(hub));
+  if (applied.changes) new OperationLog(hub).linked("runtime_call",id)?.event("state", "succeeded", {status:"applied"});
 }
 export function discardedCall(hub: HubDB, id?: string) {
-  if (id) hub.db.prepare("UPDATE runtime_calls SET application_state='discarded' WHERE id=? AND application_state='pending'").run(id);
+  if (id && hub.db.prepare("UPDATE runtime_calls SET application_state='discarded' WHERE id=? AND application_state='pending'").run(id).changes) {
+    new OperationLog(hub).linked("runtime_call",id)?.event("state", "cancelled", {status:"discarded"});
+  }
 }
 
 /** 只展示结构化状态字段；不返回 stderr 原文、路径、标题或任意文件。 */

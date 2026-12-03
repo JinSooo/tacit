@@ -1,7 +1,10 @@
 import type { ModelConfig, Provider, Tier } from "../../../packages/model-settings/index.ts";
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from "node:child_process";
+import type { OperationContext } from "../operation-log.ts";
 
 export interface LLMRequest { tier: Tier; task?: string; system: string; prompt: string; schema: object; timeoutMs?: number; contentRevision?: number; refs?: Record<string, string>; normalizeOutput?: (value: unknown) => unknown;
+  /** Parent operation used to connect a model call to the user action that caused it. */
+  operation?: OperationContext;
   /** 把纯文本模型回复放进指定字段，再按 schema 校验。 */
   plainTextField?: string;
   /**

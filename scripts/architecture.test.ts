@@ -18,6 +18,8 @@ function boundaryViolations(imports: Map<string, string[]>) {
   for (const [file, dependencies] of imports) {
     for (const dependency of dependencies) {
       if (isBuiltin(dependency)) continue;
+      // Both stageRuntime and the Hub image ship the root package manifest beside hub/src.
+      if (file.startsWith("hub/src/") && dependency === "package.json") continue;
       const target = runtimeRoot(dependency);
       if (!target || (target !== "packages" && owner(file) !== owner(dependency))) {
         violations.add(file + " -> " + dependency);
@@ -50,6 +52,9 @@ test("a CommonJS entry cannot load test fixtures or transitively load server cod
   try {
     for (const dir of ["hub/src", "relay/src", "plugins", "site/src/scripts"]) mkdirSync(join(root, dir), { recursive: true });
     const fixture = {
+      "package.json": "{}",
+      "hub/src/version.ts": 'import "../../package.json";',
+      "relay/src/version.ts": 'import "../../package.json";',
       "web/src/main.cts": '#!/usr/bin/env bun\nrequire("../../packages/shared/client.ts"); require("../test/mock.ts");',
       "web/test/mock.ts": "",
       "packages/shared/client.ts": 'import "./cli.ts"; import "./internal.test.ts"; import type { T } from "./types.ts";',
@@ -63,6 +68,7 @@ test("a CommonJS entry cannot load test fixtures or transitively load server cod
     expect(boundaryViolations(runtimeImports(root))).toEqual([
       "packages/shared/cli.ts -> node:fs (browser)",
       "packages/shared/client.ts -> packages/shared/internal.test.ts",
+      "relay/src/version.ts -> package.json",
       "web/src/main.cts -> web/test/mock.ts",
     ]);
   } finally {

@@ -41,6 +41,7 @@ test("快照存真实请求/schema/短编号，脱敏加密；返回、校验、
   log.finish(usage(id),true);
   const detail = log.detail(id)!;
   expect(detail).toMatchObject({ provider_state: "returned", validation_state: "passed", application_state: "pending", content_state: "available" });
+  expect(ctx.db.db.prepare("SELECT status FROM operation_runs WHERE trace_id=?").get(detail.trace_id)).toEqual({ status: "succeeded" });
   expect(detail.request.refs).toEqual({ r1: "record-id" });
   expect(JSON.stringify(detail)).toContain(req.prompt);
   expect(JSON.stringify(detail)).not.toContain(secret);
@@ -85,6 +86,40 @@ test("删除与快照清空原子提交，清空失败不能假装已删除", ()
   expect(log.detail(id)!.request).not.toBeNull();
   ctx.db.deleteMany([record.id]);
   expect(log.detail(id)!.request).toBeNull();
+});
+
+test("收尾取得写锁前另一连接已删除记录，快照和操作日志均放弃该结果", () => {
+  const record = fixture();
+  ctx.db.ingest([record]);
+  const id = ulid();
+  log.begin(id, req, config).response('{"ok":true}');
+  const other = new HubDB(ctx.file, ctx.config.dbKey);
+  const transaction = ctx.db.db.transaction.bind(ctx.db.db);
+  // 固定两次提交的先后，避免依赖超时或机器速度。
+  const beforeWrite = spyOn(ctx.db.db, "transaction").mockImplementationOnce(fn => {
+    other.delete(record.id);
+    return transaction(fn);
+  });
+  try {
+    log.finish(usage(id), true);
+  } finally { beforeWrite.mockRestore(); other.close(); }
+  const detail = log.detail(id)!;
+  expect(detail).toMatchObject({ content_state: "deleted", application_state: "discarded", response: null });
+  expect(ctx.db.db.prepare("SELECT status FROM operation_runs WHERE trace_id=?").get(detail.trace_id)).toEqual({ status: "cancelled" });
+});
+
+test("缺失操作事件表时模型仍返回已校验的结果，调用快照仍能收尾", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }] });
+  } });
+  const local = { ...config, base_url: `http://127.0.0.1:${server.port}/v1` };
+  const llm = createLLM({ dataDir: ctx.dir, journal: log, configs: async () => ({ minute: local, hour: local, day: local }),
+    recordUsage: () => { ctx.db.db.exec("DROP TABLE operation_events"); } });
+  try {
+    const result = await llm.complete(req);
+    expect(result).toMatchObject({ ok: true, data: { ok: true } });
+    expect(log.detail(result.call_id!)).toMatchObject({ provider_state: "returned", validation_state: "passed", error: null });
+  } finally { server.stop(true); }
 });
 
 test("7 天保留边界、读取时过期和正文大小限制；列表无正文", () => {
