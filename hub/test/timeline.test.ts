@@ -28,6 +28,18 @@ function timelineFixture() {
   return { ...ctx, store, send, async cleanup() { await server.stop(true); ctx.cleanup(); } };
 }
 
+test("locate a saved segment by its evidence after the hub moves across a midnight boundary", async () => {
+  const ctx = timelineFixture();
+  try {
+    const raw = fixture({ source: "manual.note", t_start: at(30) });
+    expect(ctx.db.ingest([raw]).accepted).toBe(1);
+    const saved = segment("garden-work", [raw.id], null, 30);
+    ctx.store.upsertDay({ date: previousDay, detail: { items: [saved] } });
+    expect(await (await ctx.send(`/v1/timeline/record/${raw.id}`)).json())
+      .toEqual({ date: previousDay, segment_id: saved.id });
+  } finally { await ctx.cleanup(); }
+});
+
 test("day and project reads recover app names from records cited in an old review", async () => {
   const ctx = timelineFixture();
   try {

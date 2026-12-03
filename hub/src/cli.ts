@@ -7,7 +7,7 @@ import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { applyTimezone, dataDirOf, hubModeOf, timezoneStatus } from "./hub-json.ts";
+import { applyTimezone, dataDirOf, followMacSystemTimezone, hubModeOf, timezoneStatus } from "./hub-json.ts";
 import { httpOrigin } from "./devices/http-origin.ts";
 import { SUPERVISED_STDIN_ENV, killWindowsTree, watchStdin } from "./supervisor.ts";
 import { windowsEnvValue } from "./windows-env.ts";
@@ -86,6 +86,7 @@ async function serve(args: string[] = []): Promise<void> {
   const dataDir = dataDirOf();
   let db: Database | undefined;
   let stopLogs: (() => void) | undefined;
+  let stopTimezone: (() => void) | undefined;
   let failure: StartupCode = "unknown";
   try {
     const localStatusPort = parseLocalStatusPort(args);
@@ -95,6 +96,7 @@ async function serve(args: string[] = []): Promise<void> {
       import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"),
     ]);
     const config = loadConfig();
+    stopTimezone = followMacSystemTimezone(config.dataDir);
     const tz = timezoneStatus({ mode: config.mode, dataDir: config.dataDir });
     if (tz.warning) process.stderr.write(`[warn] ${tz.warning}\n`);
     failure = "db_open_failed";
@@ -103,7 +105,7 @@ async function serve(args: string[] = []): Promise<void> {
     database.db.pragma("busy_timeout=300");
     failure = "unknown";
     stopLogs = startLogRetention(config.dataDir);
-    const cleanup = () => { stopLogs?.(); database.close(); };
+    const cleanup = () => { stopTimezone?.(); stopLogs?.(); database.close(); };
     let stopping = false;
     const stop = async () => {
       if (stopping) return;
@@ -141,6 +143,7 @@ async function serve(args: string[] = []): Promise<void> {
     else if (code === "master_key_unreadable") failure = "db_key_unreadable";
     else if (code === "EADDRINUSE") failure = "port_in_use";
     reportStartupFailure(dataDir, failure);
+    stopTimezone?.();
     stopLogs?.();
     db?.close();
     process.exitCode = 1;
@@ -557,8 +560,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       exitAfterClosing(() => db.close());
     }) : undefined;
+    const stopTimezone = followMacSystemTimezone(config.dataDir);
     try { await runDistill({ db, llm, once: flags.includes("--once"), backfill: flags.includes("--backfill"), range, dataDir: config.dataDir, mode: config.mode }); }
-    finally { unwatch?.(); db.close(); }
+    finally { stopTimezone(); unwatch?.(); db.close(); }
     return;
   }
   if (command !== "run-plugin") throw new Error(usage());

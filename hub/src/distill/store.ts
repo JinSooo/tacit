@@ -14,8 +14,9 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
-import { localDateString, localDayStart } from "../local-date.ts";
+import { dayDrafts, incrementalReview, isReadableReviewItem, overviewFromDayItems, reviewWindowChanged, type ReviewDetail, type ReviewItem } from "./day-review.ts";
+import { readGeneral } from "../general-settings.ts";
+import { localDateString, localDayBounds, localDayStart } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
@@ -198,6 +199,9 @@ export class DistillStore {
     const isToday = !agent && date === localDateString(now);
     const row = this.day(date) ?? (isToday ? { date, detail: null } : null);
     if (!row) return null;
+    // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
+    const bounds = isToday ? localDayBounds(localDayStart(date)!) : !agent && row.detail?.day_start && row.detail?.day_end
+      ? { day_start: row.detail.day_start, day_end: row.detail.day_end } : undefined;
     // 旧库仍可读取日期和时间条，接口只返回当前契约里的字段。
     const plan = isToday && Array.isArray(row.detail?.record_ids)
       ? incrementalReview(this.hub, localDayStart(date)!, now, row.detail) : undefined;
@@ -217,7 +221,9 @@ export class DistillStore {
     const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds])].filter(id => !visibleIds.has(id));
     const hiddenHeading = !agent && adjusted?.some(item => !isReadableReviewItem(item) && summary === item.title);
     const leading = reading && [...reading].sort((a, b) => b.active_seconds - a.active_seconds)[0];
-    const heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
+    const changedWindow = isToday && bounds && reviewWindowChanged(row.detail, bounds);
+    let heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
+    if (changedWindow) heading = overviewFromDayItems(reading ?? [], bounds!, readGeneral(this.hub).language);
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
@@ -231,7 +237,7 @@ export class DistillStore {
         covered: visibleIds,
       })).map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
     }
-    return { ...row, ...(!agent && Array.isArray(items) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
+    return { ...row, ...bounds, ...(!agent && (Array.isArray(items) || changedWindow) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(!agent && (Array.isArray(omitted_record_ids) || hiddenIds.length) ? { omitted_record_ids: omitted } : {}) } : null,
       ...(drafts ? { drafts } : {}),
       ...(this.getState<boolean>(`day_failed:${date}`) ? { failed: true } : {}) };

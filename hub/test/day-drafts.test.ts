@@ -2,7 +2,7 @@ import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
 import { reviewPlan, type DraftItem } from "../src/distill/day-review.ts";
-import { localDateString } from "../src/local-date.ts";
+import { localDateString, localDayBounds, localDayStart } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -161,7 +161,9 @@ test("HTTP 当天无存储行也返回草稿字段，历史日期和 MCP 不返�
   });
   try {
     const today = localDateString(Date.now());
-    expect(await (await get(`/v1/days/${today}`)).json()).toEqual({ date: today, detail: null, drafts: [] });
+    expect(await (await get(`/v1/days/${today}`)).json()).toEqual({
+      date: today, ...localDayBounds(localDayStart(today)!), detail: null, drafts: [],
+    });
     const current = fixture({ source: "codex.session", source_ref: "greenhouse#1", t_start: new Date(Date.now() - 2_000).toISOString(),
       title: "Codex · Greenhouse · Check the labels", body: "[我] Please check that the greenhouse labels match the trays.", context: { app: "codex" } });
     expect(ctx.db.ingest([current]).accepted).toBe(1);
