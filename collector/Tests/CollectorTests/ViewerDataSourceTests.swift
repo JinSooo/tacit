@@ -1817,7 +1817,11 @@ private func locateBun() -> String? {
     let sent = LockedList<String>()
     let rawRecord = #"{"id":"original","source":"manual.note","t_start":"2026-12-03T22:45:00+08:00"}"#
     let beforeMonth = """
-      {"date":"2026-11-30","day_start":"2026-11-30T00:00:00+08:00","day_end":"2026-12-01T00:00:00+08:00","detail":{"summary":"Hub November overview","items":[]}}
+      {"date":"2026-11-30","day_start":"2026-11-30T00:00:00+08:00","day_end":"2026-12-01T00:00:00+08:00",
+       "detail":{"summary":"Hub November overview","items":[{
+        "id":"month-edge","title":"Visited the east pier","description":"Found the mooring in use.",
+        "t_start":"2026-11-30T23:30:00+08:00","t_end":"2026-11-30T23:50:00+08:00","active_seconds":1200,
+        "sources":["manual.note"],"record_ids":["prior-day-log"],"evidence":[]}]}}
       """
     let third = """
       {"date":"2026-12-03","day_start":"2026-12-03T00:00:00+08:00","day_end":"2026-12-04T00:00:00+08:00",
@@ -1833,7 +1837,7 @@ private func locateBun() -> String? {
          "sources":["mac.wechat"],"apps":[],"record_ids":["draft-original"]}]}
       """
     let fourth = """
-      {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
+      {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+09:00","day_end":"2026-12-05T00:00:00+09:00",
        "detail":{"summary":"Hub December 4 overview","items":[{
         "id":"shared","title":"Dock paperwork","description":"Filed the permit.",
         "t_start":"2026-12-04T09:00:00+08:00","t_end":"2026-12-04T09:30:00+08:00","active_seconds":1800,
@@ -1856,9 +1860,13 @@ private func locateBun() -> String? {
       case ("GET", "/v1/records"):
         let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let from = fields.first { $0.name == "from" }?.value
-        let page = from == "2026-11-30T15:00:00.000Z"
-          ? #"{"records":[{"id":"month-edge","source":"manual.note","t_start":"2026-11-30T23:30:00+08:00"}]}"#
+        let to = fields.first { $0.name == "to" }?.value
+        #expect(!fields.contains { $0.name == "body" })
+        let page = from == "2026-11-30T15:00:00.000Z" && to == "2026-12-31T14:59:59.999Z"
+          ? #"{"records":[{"id":"dense-day","source":"manual.note","t_start":"2026-12-02T10:00:00+09:00"}],"next_cursor":"more"}"#
           : #"{"records":[]}"#
+        // The marker for December 1 comes only from the old November diary,
+        // so after reading December 2 there is nothing left to probe.
         return (200, Data(page.utf8))
       case ("GET", "/v1/timeline/record/original"):
         return (200, Data(#"{"date":"2026-12-03","segment_id":"shared"}"#.utf8))
@@ -1877,7 +1885,7 @@ private func locateBun() -> String? {
     let source = HTTPViewerDataSource(api: api, calendar: calendar, clock: { now })
     let dec4 = calendar.startOfDay(for: now)
     let diary = try #require(try await source.diary(dec4))
-    #expect(sent.snapshot == ["GET /v1/days/2026-12-04", "GET /v1/days/2026-12-03"])
+    #expect(sent.snapshot == ["GET /v1/days/2026-12-04", "GET /v1/days/2026-12-03", "GET /v1/days/2026-12-05"])
     #expect(diary.date == "2026-12-04")
     #expect(diary.summary == "Checked the first pier. Filed the permit.")
     let items = try #require(diary.detail?.items)
@@ -1906,7 +1914,7 @@ private func locateBun() -> String? {
     #expect(sent.snapshot.contains("DELETE /v1/days/2026-12-04/segments/shared"))
 
     #expect(try await source.activeDays(inMonth: "2026-11").dates == [])
-    #expect(try await source.activeDays(inMonth: "2026-12").dates == ["2026-12-01", "2026-12-04"])
+    #expect(try await source.activeDays(inMonth: "2026-12").dates == ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"])
     #expect(sent.snapshot.filter { $0 == "GET /v1/records" }.count == 2)
 
     var shanghai = calendar
@@ -1914,7 +1922,19 @@ private func locateBun() -> String? {
     let sameZone = HTTPViewerDataSource(api: api, calendar: shanghai, clock: { now })
     let before = sent.snapshot.count
     #expect(try await sameZone.diary(now)?.summary == "Hub December 3 overview")
-    #expect(Array(sent.snapshot.dropFirst(before)) == ["GET /v1/days/2026-12-03"])
+    #expect(Array(sent.snapshot.dropFirst(before)) == ["GET /v1/days/2026-12-03", "GET /v1/days/2026-12-02", "GET /v1/days/2026-12-04"])
+
+    // Search, projects and thread history all group these canonical pages.
+    let old = try #require(try HubAPI.decodeDiary(Data(third.utf8)).detail?.items?.first)
+    let center = try #require(try HubAPI.decodeDiary(Data(fourth.utf8)).detail?.items?.first)
+    let groups = localTimelineGroups([
+      .init(date: "2026-12-03", items: [old]),
+      .init(date: "2026-12-04", items: [old, center]),
+    ], calendar: calendar)
+    #expect(groups.map(\.date) == ["2026-12-04"])
+    #expect(groups.first?.items.map(\.title) == ["Dock paperwork", "Dock survey"])
+    #expect(groups.first?.items.map(\.canonicalDate) == ["2026-12-04", "2026-12-04"])
+    #expect(Set(groups.first?.items.map(\.timelineRowKey) ?? []).count == 2)
   }
 
   @Test func activeDaysUsesProjectionCacheAndFallsBackWhenOffline() async throws {

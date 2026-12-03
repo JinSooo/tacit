@@ -93,8 +93,8 @@ struct StoryUpdates: View {
           VStack(alignment: .leading, spacing: 6) {
             TimelineDayHeading(day: day)
             VStack(spacing: 0) {
-              ForEach(group.items.reversed(), id: \.canonicalKey) { item in
-                let key = item.key(on: group.date)
+              ForEach(group.items.reversed(), id: \.timelineRowKey) { item in
+                let key = item.timelineRowKey
                 TimelineSegmentRow(day: day, item: item,
                                    location: location.child("story/\(threadId)"),
                                    expanded: reading.expandedRecord == key) {

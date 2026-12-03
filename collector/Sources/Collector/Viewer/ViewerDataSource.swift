@@ -123,22 +123,38 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     try await api.segments(day, device: device, calendar: calendar)
   }
   func conversation(_ recordID: String) async throws -> ConversationDetail { try await api.conversation(recordID) }
+  /// The active-date index identifies candidate snapshots, including saved
+  /// days near a month boundary. No raw text is needed for calendar markers.
+  func activeCanonicalDiaries(in range: ClosedRange<String>) async throws -> [DayDiary] {
+    let firstMonth = String(range.lowerBound.prefix(7))
+    let lastMonth = String(range.upperBound.prefix(7))
+    var months = [firstMonth]
+    if firstMonth != lastMonth {
+      let firstDate = TimelineDay.date(range.lowerBound, calendar: calendar)!
+      let nextMonth = TimelineCalendar.Month(containing: firstDate, calendar: calendar)
+        .shifted(byMonths: 1, calendar: calendar).key
+      if nextMonth < lastMonth { months.append(nextMonth) }
+      months.append(lastMonth)
+    }
+    var keys = Set<String>()
+    for month in months {
+      keys.formUnion(try await api.activeDays(inMonth: month).dates.filter { range.contains($0) })
+    }
+    var diaries: [DayDiary] = []
+    for key in keys.sorted() {
+      if let diary = try await api.canonicalDiary(key) { diaries.append(diary) }
+    }
+    return diaries
+  }
+
   func activeDays(inMonth month: String, bypassCache: Bool) async throws -> ActiveDaysResult {
-    let response = try await api.activeDays(inMonth: month)
     guard let local = ViewerLocalMonth(month, calendar: calendar) else {
-      return ActiveDaysResult(dates: Set(response.dates), authoritative: true)
+      throw HubError(status: 400, kind: .badResponse)
     }
-    let now = clock()
-    var references: [DayDiary] = []
-    if let sample = response.dates.last, let diary = try await api.canonicalDiary(sample) { references.append(diary) }
-    if local.hasShiftedDays(references) == nil {
-      references += try await readCanonicalDays(covering: LocalTimelineDay(now, calendar: calendar), read: api.canonicalDiary)
-    }
-    let projected = local.activeDates(in: references, now: now)
-    if local.hasShiftedDays(references) == true {
-      return ActiveDaysResult(dates: try await local.recordDates(using: self).union(projected), authoritative: true)
-    }
-    return ActiveDaysResult(dates: Set(response.dates).union(projected), authoritative: true)
+    let diaries = try await activeCanonicalDiaries(in: local.canonicalRange)
+    let markers = local.activeDates(in: diaries, now: clock())
+    let dates = try await local.recordDates(using: self, alreadyActive: markers)
+    return ActiveDaysResult(dates: dates, authoritative: true)
   }
 }
 
@@ -205,7 +221,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       if let diary = byDate[key] { return diary }
       return key < cutoff ? try await httpFallback.api.canonicalDiary(key) : nil
     }
-    return local.project(cached + loaded.filter { byDate[$0.date] == nil }, now: clock())
+    return local.project(loaded, now: clock())
   }
 
   func now() async throws -> NowState? {
@@ -480,18 +496,25 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     guard let local = ViewerLocalMonth(month, calendar: calendar) else {
       throw HubError(status: 400, kind: .badResponse)
     }
-    let diaries = try cachedDiaries(in: local.canonicalRange)
-    let projected = local.activeDates(in: diaries, now: now)
-    let shifts: Bool?
-    if let known = local.hasShiftedDays(diaries) {
-      shifts = known
-    } else {
-      let keys = LocalTimelineDay(now, calendar: calendar).candidateKeys
-      shifts = local.hasShiftedDays(try cachedDiaries(in: keys.first!...keys.last!))
-    }
+    let range = local.canonicalRange
+    var diaries = try cachedDiaries(in: range)
+    var projected = local.activeDates(in: diaries, now: now)
     do {
-      if shifts == true {
-        return ActiveDaysResult(dates: try await local.recordDates(using: self).union(projected), authoritative: true)
+      if let httpFallback {
+        let cutoff = retentionCutoffDayKey()
+        if range.lowerBound < cutoff, let priorDay = LocalTimelineDay.shift(canonicalKey: cutoff, byDays: -1) {
+          let cachedKeys = Set(diaries.map(\.date))
+          let historical = try await httpFallback.activeCanonicalDiaries(in: range.lowerBound...min(range.upperBound, priorDay))
+          diaries += historical.filter { !cachedKeys.contains($0.date) }
+          projected = local.activeDates(in: diaries, now: now)
+        }
+      }
+      // The index groups raw records in the Hub's current zone. A saved
+      // historical month may use different boundaries from that index.
+      let todayKeys = LocalTimelineDay(now, calendar: calendar).candidateKeys
+      let recent = try cachedDiaries(in: todayKeys.first!...todayKeys.last!)
+      if local.hasShiftedDays(diaries) == true || local.hasShiftedDays(recent) != false {
+        return ActiveDaysResult(dates: try await local.recordDates(using: self, alreadyActive: projected), authoritative: true)
       }
       let payload = try await sync.activeDays(month: month, includePrivate: await privateReadAllowed(), useCache: useCache)
       let decoded = try HubJSON.decoder().decode(ActiveDaysResponse.self, from: payload.bodyData)
@@ -499,6 +522,8 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     } catch let error as DeviceClientError {
       if isRemovalOrForbidden(error) { throw error }
       return ActiveDaysResult(dates: projected, authoritative: false)
+    } catch let error as HubError where error.status == 401 || error.status == 403 {
+      throw error
     } catch is CancellationError {
       throw CancellationError()
     } catch {

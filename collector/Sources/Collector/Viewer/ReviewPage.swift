@@ -93,7 +93,7 @@ private struct ReviewDayContent: View {
       .sorted { ($0.item.start ?? day, $0.key) > ($1.item.start ?? day, $1.key) }
   }
   private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
-  private func segmentKey(_ item: DayDiary.Item) -> String { item.key(on: TimelineDay.key(day)) }
+  private func segmentKey(_ item: DayDiary.Item) -> String { item.occurrenceKey(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
 
