@@ -5,7 +5,7 @@ import { api } from "./api";
 import type { TimelineDay, TimelinePage } from "./backendTypes";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
-import { segmentKey } from "./projectPaging";
+import { groupTimelineDays, segmentKey } from "./localTimeline";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
@@ -18,7 +18,7 @@ async function history(id: string, signal: AbortSignal) {
     days.push(...page.days);
     cursor = page.next_cursor;
   } while (cursor);
-  return days.reverse().map(day => ({ ...day, items: [...day.items].reverse() }));
+  return groupTimelineDays(days, true);
 }
 
 export function StoryUpdates({ id, lang, version = 0, changed, openRecord, shown }: {
@@ -32,7 +32,7 @@ export function StoryUpdates({ id, lang, version = 0, changed, openRecord, shown
   const { data, error } = useResource(id + ":" + (revision + version), load);
   useEffect(() => {
     if (!shown) return;
-    shown(new Set((data ?? []).flatMap(day => day.items.map(item => segmentKey(day.date, item.id)))));
+    shown(new Set((data ?? []).flatMap(day => day.items.map(item => segmentKey(item.canonicalDate, item.id)))));
     return () => shown(new Set());
   }, [data, shown]);
   if (error) return <p role="alert" className="attention">{t.couldNotFinish}</p>;

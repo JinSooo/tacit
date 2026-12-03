@@ -174,6 +174,23 @@ impl ProjectionCache {
         self.state.read().await.days.get(date).cloned()
     }
 
+    pub async fn cached_active_days(&self, month: &str) -> Vec<String> {
+        let prefix = format!("{month}-");
+        self.state
+            .read()
+            .await
+            .days
+            .range(prefix.clone()..)
+            .take_while(|(date, _)| date.starts_with(&prefix))
+            .filter(|(_, day)| {
+                day["detail"]["summary"].as_str().is_some_and(|text| !text.trim().is_empty())
+                    || day["detail"]["items"].as_array().is_some_and(|items| !items.is_empty())
+                    || day["drafts"].as_array().is_some_and(|items| !items.is_empty())
+            })
+            .map(|(date, _)| date.clone())
+            .collect()
+    }
+
     pub async fn list_projects(&self) -> Value {
         let state = self.state.read().await;
         let mut projects: Vec<Value> = state.projects.values().cloned().collect();
@@ -588,6 +605,7 @@ mod tests {
         let cache = ProjectionCache::open(dir.path(), "hub123");
         cache.sync_with(|_, _, _| async { reply(json!({ "epoch": 1, "cursor": 0 })) }).await.unwrap();
         let day_key = Local::now().format("%Y-%m-%d").to_string();
+        let day_start = format!("{day_key}T00:00:00+09:00");
         cache
             .handle_push(ProjectionPush::Delta(json!({
                 "kind": "projection.delta",
@@ -596,7 +614,7 @@ mod tests {
                 "to_seq": 2,
                 "more": false,
                 "changes": [
-                    { "seq": 1, "op": "upsert", "kind": "day", "id": day_key, "data": { "date": day_key, "detail": { "summary": "测试日" } } },
+                    { "seq": 1, "op": "upsert", "kind": "day", "id": day_key, "data": { "date": day_key, "day_start": day_start, "detail": { "summary": "测试日" } } },
                     { "seq": 2, "op": "upsert", "kind": "project", "id": "p1", "data": { "id": "p1", "name": "示例项目", "last_ms": 100 } }
                 ]
             })))
@@ -607,7 +625,8 @@ mod tests {
 
         // Reload from encrypted file on disk.
         let reloaded = ProjectionCache::open(dir.path(), "hub123");
-        assert!(reloaded.get_day(&day_key).await.is_some());
+        assert_eq!(reloaded.get_day(&day_key).await.unwrap()["day_start"], day_start);
+        assert_eq!(reloaded.cached_active_days(&day_key[..7]).await, vec![day_key.clone()]);
         assert_eq!(reloaded.get_project("p1").await.unwrap()["name"], "示例项目");
 
         // Invalidate removes immediately.

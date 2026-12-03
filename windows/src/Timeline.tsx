@@ -12,7 +12,8 @@ import { DayActivityStrip } from "./DayActivityStrip";
 import { DayNavigation } from "./DayNavigation";
 import { useCatchUp } from "./useCatchUp";
 import { useResource } from "./useResource";
-import { localDay, shiftDay } from "./dates";
+import { localDayBounds } from "./dates";
+import { readLocalTimeline, segmentKey } from "./localTimeline";
 import { isSkeleton } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
 import { RecordingRecoveryLine } from "./RecordingRecoveryLine";
@@ -31,58 +32,64 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const t = words(lang);
   const target = useRef<HTMLButtonElement>(null);
   const focused = useRef<TimelineFocus>(undefined);
-  const [expanded, setExpanded] = useState<{ day: string; id: string }>();
+  const [expanded, setExpanded] = useState<{ day: string; key: string }>();
   const [device, setDevice] = useState<string>();
   const [revision, setRevision] = useState(0);
   const changed = () => setRevision(n => n + 1);
   const ready = snapshot?.hub.state === "running";
-  const load = useCallback(() => api.day(day), [day]);
+  const remote = snapshot?.remote?.mode === "remote";
+  const offline = remote && (!snapshot?.remote?.channel || snapshot.remote.channel.kind === "offline");
+  const canonicalDay = focus?.day === day ? focus.canonicalDay : undefined;
+  const load = useCallback((signal: AbortSignal) => readLocalTimeline(day, {
+    readDay: api.day, readTimeZone: api.hubTimeZone, signal, remote, offline, canonicalDay,
+  }), [day, remote, offline, canonicalDay]);
   const { data: diary, error } = useResource(day + ":" + revision, load, 10_000, ready);
-  const cutoff = diary?.detail?.cutoff;
-  const polished = (diary?.detail?.items ?? []).filter(item => Array.isArray(item.record_ids));
-  const ids = new Set(polished.map(item => item.id));
-  const drafts = day === today ? (diary?.drafts ?? []).filter(item => !ids.has(item.id)) : [];
-  const rows = [
-    ...polished.map(item => ({ item, draft: false })),
-    ...drafts.map(item => ({ item, draft: true })),
-  ].sort((a, b) => Date.parse(b.item.t_start) - Date.parse(a.item.t_start) || b.item.id.localeCompare(a.item.id));
+  const cutoff = diary?.cutoff;
+  const rows = diary?.rows ?? [];
+  const overview = diary?.overview ?? diary?.overviewLines.map(line =>
+    /[。！？.!?…]$/u.test(line) ? line : line + (lang === "zh" ? "。" : "."),
+  ).join(lang === "zh" ? "" : " ");
   const devices = [...new Set(rows.flatMap(({ item }) => item.devices ?? []))].sort();
   const visibleDevice = device && devices.includes(device) ? device : undefined;
   const visibleRows = visibleDevice ? rows.filter(({ item }) => item.devices?.includes(visibleDevice) ?? true) : rows;
-  const targetId = focus?.day === day ? focus.segment : undefined;
-  const targetExists = visibleRows.some(({ item }) => item.id === targetId);
+  const targetKey = focus?.day === day && focus.segment ? segmentKey(focus.canonicalDay ?? day, focus.segment) : undefined;
+  const targetExists = visibleRows.some(({ item }) => segmentKey(item.canonicalDate, item.id) === targetKey);
   useEffect(() => {
-    if (!detailed && targetId && targetExists && focused.current !== focus) {
+    if (!detailed && targetKey && targetExists && focused.current !== focus) {
       focused.current = focus;
-      setExpanded({ day, id: targetId });
+      setExpanded({ day, key: targetKey });
       target.current?.scrollIntoView({ block: "center" });
       target.current?.focus({ preventScroll: true });
     }
-  }, [day, detailed, focus, targetExists, targetId]);
-  const newestDraft = visibleRows.find(row => row.draft)?.item.id;
+  }, [day, detailed, focus, targetExists, targetKey]);
+  const newestDraft = visibleRows.find(row => row.draft)?.item;
   const showProjects = new Set(visibleRows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
-  const requests = useResource("requests", api.requests, 10_000, ready && day === today).data;
+  const requests = useResource("requests", api.requests, 10_000, ready && !offline && (day === today || !!diary?.catchUpDay)).data;
   const organizing = requests?.some(request => request.kind === "regen_days"
-    && request.from && request.from <= day && request.to && request.to >= day && ["queued", "running"].includes(request.status));
-  const needsRecordCheck = !detailed && !!ready && diary !== undefined && !rows.length && !diary?.detail?.summary;
-  const readPresence = useCallback(() => api.latestRecordDay(
-    localDay(day).toISOString(), new Date(localDay(shiftDay(day, 1)).getTime() - 1).toISOString(),
-  ), [day]);
+    && ["queued", "running"].includes(request.status)
+    && diary?.canonicalDays.some(date => request.from && request.from <= date && request.to && request.to >= date));
+  const needsRecordCheck = !detailed && !!ready && !offline && diary !== undefined && !rows.length && !overview;
+  const readPresence = useCallback(() => {
+    const [start, end] = localDayBounds(day);
+    return api.latestRecordDay(new Date(start).toISOString(), new Date(end - 1).toISOString());
+  }, [day]);
   const presence = useResource(day, readPresence, 20_000, needsRecordCheck);
   // The current backend supplies drafts. Older responses can still expose the pending-record fold.
-  const legacyFold = !!cutoff && diary?.drafts === undefined && ready && day === today && !detailed;
+  const legacyFold = !!cutoff && !!diary?.legacyFold && ready && day === today && !detailed && !offline;
   const readRecent = useCallback(() => cutoff ? api.recentRecords(day, cutoff) : Promise.resolve([]), [day, cutoff]);
   const recent = useResource(day + cutoff, readRecent, 20_000, legacyFold).data
     ?.filter(record => !isSkeleton(record.source) && record.sensitivity !== "private") ?? [];
   const [showRecent, setShowRecent] = useState(false);
 
-  useCatchUp(!!ready && day === today && !error, diary, api.catchUpToday);
+  const catchUpDay = diary?.catchUpDay;
+  useCatchUp(!!ready && !offline && day === today && !error && !!catchUpDay, diary, () => api.catchUpToday(catchUpDay!));
 
-  const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />;
+  const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang}
+    ready={ready} offline={offline} aligned={diary?.aligned} />;
   const header = <div className="timeline-header">
     {!detailed && devices.length > 1 && <label className="timeline-device-filter"><span>{t.device}</span><DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={setDevice} /></label>}
-    {(detailed || !visibleDevice) && diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
+    {(detailed || !visibleDevice) && overview && <p className="overview">{overview}</p>}
     {!detailed && <DayActivityStrip day={day} items={visibleRows.map(row => row.item)} lang={lang} />}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
       openSettings={panel => go({ page: "settings", panel })} onProjectChange={onProjectChange} />
@@ -94,9 +101,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   </div>;
   return <section lang={lang} className={detailed ? "reading-column timeline is-detailed" : "reading-column timeline"}>
     <div className="timeline-day-heading">{navigation}</div>
-    {detailed && ready ? <DetailedDay key={day} day={day} lang={lang} chapters={diary?.detail?.timeline} header={header}
+    {detailed && ready ? <DetailedDay key={day} day={day} lang={lang} chapters={diary?.chapters} header={header}
       focusRecord={focus?.day === day ? focus.record : undefined} searchFocus={focus?.day === day ? focus.search : undefined}
-      omitted={diary?.detail?.omitted_record_ids ?? noOmissions} changed={changed} />
+      omitted={diary?.omitted ?? noOmissions} changed={changed} />
       : header}
     {!detailed && <div key={day} className="timeline-content">
       {recent.length > 0 && cutoff && <div className="recent-fold">
@@ -107,14 +114,18 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
         {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} openRecord={openRecord} changed={changed} />}
       </div>}
       {visibleRows.length > 0 && <ol className="activities">
-        {visibleRows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang} rowRef={item.id === targetId ? target : undefined}
-          organizing={!!organizing && item.id === newestDraft} open={expanded?.day === day && expanded.id === item.id}
-          project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
-          toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
-          {expanded?.day === day && expanded.id === item.id && <ActivityRecords day={day} item={item} draft={draft} lang={lang}
-            changed={changed} openRecord={openRecord}
-            taskHistory={item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />}
-        </ActivityRow>)}
+        {visibleRows.map(({ item, draft }) => {
+          const key = segmentKey(item.canonicalDate, item.id);
+          const open = expanded?.day === day && expanded.key === key;
+          return <ActivityRow key={key} item={item} draft={draft} lang={lang} rowRef={key === targetKey ? target : undefined}
+            organizing={!!organizing && item === newestDraft} open={open}
+            project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
+            toggle={() => setExpanded(open ? undefined : { day, key })}>
+            {open && <ActivityRecords day={item.canonicalDate} item={item} draft={draft} lang={lang}
+              changed={changed} openRecord={openRecord}
+              taskHistory={item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />}
+          </ActivityRow>;
+        })}
       </ol>}
       {ready && diary !== undefined && <footer className="timeline-footer">
         <span className={diary?.failed ? "attention" : ""}>

@@ -9,7 +9,7 @@ use crate::device::session::{DeviceError, DeviceSession, SessionChannel};
 use crate::device::switch::{CheckedTarget, RemoteBackendSnapshot, SwitchPreview};
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use reqwest::{Client, Method};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -384,13 +384,26 @@ async fn remote_request(
         // --- Projection-backed views (`day`, `projects`, `project_context`, `threads`, `now`) ---
         (Method::GET, ["days", "active"]) => {
             let mut m = query_map(query, &["month"], &[], &[]);
+            if session.channel().await == SessionChannel::Offline {
+                let month = m.get("month").and_then(Value::as_str).unwrap_or_default();
+                if month.len() != 7 || NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").is_err() {
+                    return Ok(HubResponse { status: 400, body: json!({ "error": "invalid_month" }) });
+                }
+                return Ok(HubResponse {
+                    status: 200,
+                    body: json!({ "month": month, "dates": proj.cached_active_days(month).await }),
+                });
+            }
             if allow_private {
                 m.insert("include_private".into(), Value::Bool(true));
             }
             send_op(&session, "days.active", Value::Object(m), timeout).await
         }
         (Method::GET, ["days", date]) => {
-            ensure_projection_synced(&proj, &session).await;
+            let online = session.channel().await != SessionChannel::Offline;
+            if online {
+                ensure_projection_synced(&proj, &session).await;
+            }
             if let Some(day) = proj.get_day(date).await {
                 return Ok(HubResponse {
                     status: 200,
@@ -398,12 +411,14 @@ async fn remote_request(
                 });
             }
             // One fresh pull attempt in case the day was just generated.
-            let _ = proj.sync_once(&session).await;
-            if let Some(day) = proj.get_day(date).await {
-                return Ok(HubResponse {
-                    status: 200,
-                    body: day,
-                });
+            if online {
+                let _ = proj.sync_once(&session).await;
+                if let Some(day) = proj.get_day(date).await {
+                    return Ok(HubResponse {
+                        status: 200,
+                        body: day,
+                    });
+                }
             }
             Ok(HubResponse {
                 status: 404,
@@ -952,6 +967,7 @@ pub(crate) async fn hub_request(
 #[tauri::command]
 pub(crate) async fn catch_up_today(
     state: State<'_, Arc<AppState>>,
+    canonical_day: String,
 ) -> Result<Option<Value>, String> {
     const INTERVAL: Duration = Duration::from_secs(30 * 60);
     static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
@@ -962,18 +978,22 @@ pub(crate) async fn catch_up_today(
     if last_request.is_some_and(|at| at.elapsed() < INTERVAL) {
         return Ok(None);
     }
-    let day = Local::now().format("%Y-%m-%d").to_string();
+    let day = &canonical_day;
+    if day.len() != 10 || NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+        return Err("invalid_api_path".into());
+    }
     let response = request(&state, Method::GET, &format!("/v1/days/{day}"), None, None).await?;
+    let now = Utc::now();
     let cutoff = response.body["detail"]["cutoff"]
         .as_str()
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
     let recent = cutoff.is_some_and(|at| {
-        Utc::now().signed_duration_since(at).num_seconds() < INTERVAL.as_secs() as i64
+        now.signed_duration_since(at).num_seconds() < INTERVAL.as_secs() as i64
     });
     let has_drafts = response.body["drafts"]
         .as_array()
         .is_some_and(|items| !items.is_empty());
-    if response.status != 200 || recent || !has_drafts {
+    if response.status != 200 || recent || !has_drafts || !current_day(&response.body, day, now) {
         return Ok(None);
     }
 
@@ -987,6 +1007,17 @@ pub(crate) async fn catch_up_today(
     )
     .await?;
     Ok(matches!(queued.status, 200 | 202).then_some(queued.body))
+}
+
+fn current_day(page: &Value, date: &str, now: DateTime<Utc>) -> bool {
+    let parse = |key| page.get(key).and_then(Value::as_str).and_then(|value| {
+        DateTime::parse_from_rfc3339(value).ok().map(|at| at.with_timezone(&Utc))
+    });
+    match (parse("day_start"), parse("day_end")) {
+        (Some(start), Some(end)) => start <= now && now < end,
+        _ => page.get("day_start").is_none() && page.get("day_end").is_none()
+            && now.with_timezone(&Local).format("%Y-%m-%d").to_string() == date,
+    }
 }
 
 #[tauri::command]
@@ -1124,7 +1155,7 @@ pub(crate) async fn remote_delete_backup(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_record_page, ready_target, valid_path};
+    use super::{append_record_page, current_day, ready_target, valid_path};
     use serde_json::json;
 
     #[test]
@@ -1152,6 +1183,16 @@ mod tests {
     fn bridge_refuses_to_send_until_backend_is_identified() {
         assert_eq!(ready_target(None), Err("background_unavailable"));
         assert_eq!(ready_target(Some(47823)), Ok(47823));
+    }
+
+    #[test]
+    fn catch_up_uses_the_backend_day_even_when_the_viewer_has_passed_midnight() {
+        let page = json!({
+            "day_start": "2026-12-03T00:00:00+08:00",
+            "day_end": "2026-12-04T00:00:00+08:00"
+        });
+        assert!(current_day(&page, "2026-12-03", "2026-12-04T00:30:00+09:00".parse().unwrap()));
+        assert!(!current_day(&page, "2026-12-03", "2026-12-04T01:00:00+09:00".parse().unwrap()));
     }
 
     #[test]
