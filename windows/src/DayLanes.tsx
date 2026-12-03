@@ -35,12 +35,17 @@ export function availableLanes(records: RecordSummary[]) {
   return laneOrder.filter(lane => present.has(lane));
 }
 
-function chapterRanges(chapters: DayChapter[] | undefined, day: string, endOfDay: number) {
+function chapterRanges(chapters: DayChapter[] | undefined, day: string, [dayStart, dayEnd]: TimeRange) {
   return (chapters ?? []).flatMap((chapter, id) => {
+    if ("t_start" in chapter) {
+      const start = Math.max(dayStart, Date.parse(chapter.t_start));
+      const end = Math.min(dayEnd, Date.parse(chapter.t_end));
+      return start < end ? [{ id, title: chapter.text, start, end }] : [];
+    }
     const start = Date.parse(day + "T" + chapter.start.slice(0, 5) + ":00");
     const end = Date.parse(day + "T" + chapter.end.slice(0, 5) + ":00");
     return Number.isFinite(start) && Number.isFinite(end)
-      ? [{ id, title: chapter.text, start, end: end <= start ? endOfDay : end }] : [];
+      ? [{ id, title: chapter.text, start, end: end <= start ? dayEnd : end }] : [];
   });
 }
 
@@ -82,7 +87,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   const [plotWidth, setPlotWidth] = useState(0);
   const origin = useRef<number | undefined>(undefined);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const parsedChapters = chapterRanges(chapters, day, domain[1]);
+  const parsedChapters = chapterRanges(chapters, day, domain);
   const lanes = useMemo(() => {
     const result = new Map<Lane, { record: RecordSummary; range: TimeRange }[]>();
     for (const record of records) {

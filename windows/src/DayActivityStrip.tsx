@@ -1,5 +1,5 @@
 import type { TimelineItem } from "./backendTypes";
-import { localDay, shiftDay } from "./dates";
+import { localDayBounds } from "./dates";
 import { formatTime, type Lang } from "./i18n";
 import { unionRanges, type TimeRange } from "./timeRanges";
 
@@ -14,8 +14,7 @@ function parseIntervalInstant(value: unknown): number {
 }
 
 export function DayActivityStrip({ day, items, lang }: { day: string; items: TimelineItem[]; lang: Lang }) {
-  const startOfDay = localDay(day).getTime();
-  const endOfDay = localDay(shiftDay(day, 1)).getTime();
+  const [startOfDay, endOfDay] = localDayBounds(day);
   const verified = items.flatMap((item): TimeRange[] => {
     if (!(item.active_seconds > 0)) return [];
     if (item.active_intervals != null) {

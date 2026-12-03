@@ -6,6 +6,7 @@ import type { Project } from "./backendTypes";
 import { formatReadingDate } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
+import { groupTimelineDays } from "./localTimeline";
 import type { OpenRecord } from "./ActivityRecords";
 import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
 import { useReaderVersion } from "./ReaderState";
@@ -70,7 +71,7 @@ export function ProjectPage({ project, lang, collapsed, ready = true, openTask, 
   const context = useResource(key, loadContext, 30_000, ready);
   const { data, error } = useResource(key, loadProgress, 180_000, ready);
   const page = mergePages(data, more?.visit === visit ? more : undefined, revision);
-  const days = useMemo(() => withoutShown(page?.days ?? [], shownInStory), [page?.days, shownInStory]);
+  const days = useMemo(() => groupTimelineDays(withoutShown(page?.days ?? [], shownInStory)), [page?.days, shownInStory]);
   useEffect(() => {
     const controller = new AbortController();
     activeReads.current = controller;
