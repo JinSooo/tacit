@@ -120,6 +120,30 @@ function capturePlans(hub: HubDB, run: () => void) {
   return plans;
 }
 
+test("combined device filters seek sparse sources, content tiers and sparse devices in time order", () => {
+  const ctx = setup(), hub = ctx.db;
+  try {
+    hub.db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<8000)
+      INSERT INTO records(id,schema,device,source,kind,t_start,context,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
+      SELECT printf('%026d',n),1,CASE WHEN n=7 THEN 'mac-zzzzzzzz' WHEN n%3=0 THEN 'mac' ELSE 'mac-abcdefgh' END,
+        CASE WHEN n<11 THEN 'manual.note' ELSE 'mac.screen' END,'event','2025-02-04T12:00:00Z',
+        json_object('app','synthetic','window',n%41),'Fixture','inventory','{}','normal',0,'2025-02-04T12:00:00Z',n FROM seq;
+      INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records`);
+    const opts = { prioritizeContent: true };
+    const rare = { device: "mac", source: "manual.note" }, common = { device: "mac", q: "inventory" };
+    const tiny = { device: "mac-zzzzzzzz", source: "mac.screen" };
+    checkPages(hub, rare, opts, 3);
+    checkPages(hub, common, opts, 3);
+    checkPages(hub, tiny, opts, 1);
+    const pagePlans = (filters: Record<string, string>) => capturePlans(hub, () => {
+      hub.list(new URLSearchParams({ ...filters, limit: "20" }), opts);
+    }).filter(p => p.sql.includes("SELECT r.rowid,r.t_start_ms,r.id,")).flatMap(p => p.detail);
+    expect(pagePlans(rare).some(line => line.includes("records_source_time"))).toBe(true);
+    expect(pagePlans(common).some(line => line.includes("records_content_time"))).toBe(true);
+    expect(pagePlans(tiny).some(line => line.includes("records_device_time"))).toBe(true);
+  } finally { ctx.cleanup(); }
+});
+
 test("ordered search pages over skewed screen history match the exact result and cursor", () => {
   const ctx = setup();
   try {
