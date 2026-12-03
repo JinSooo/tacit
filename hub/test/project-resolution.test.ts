@@ -42,6 +42,21 @@ function model(ctx: ReturnType<typeof seed>, tamper?: (resolution: any) => void)
   return { calls, llm };
 }
 
+test("a resolution that withdraws a dependent thread still completes the project brief in the same round", async () => {
+  const ctx = seed();
+  try {
+    ctx.store.upsertThread({ id: "dependent", title: "合成旧计划", project_id: "p", domain: "work", status: "paused", brief: "等待固定目录安装" });
+    ctx.store.writeFact({ id: "earlier", thread_id: "dependent", project_id: "p", kind: "open", text: "等待安装", origin: "llm",
+      evidence: [ctx.old.id], valid_at: ctx.old.t_start, created_at: ctx.old.t_start });
+    ctx.store.invalidateFact("earlier", "open", "llm", ctx.old.t_start);
+    const m = model(ctx);
+    expect(await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 1)).toEqual({ calls: 2, updated: 1, failed: 0 });
+    expect(ctx.store.thread("dependent")).toMatchObject({ brief: null, needs_regen: 1 });
+    expect(ctx.store.project("p")!.brief).toBeTruthy();
+    expect(ctx.store.getState("project_brief:p")).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
 test("跨事项后续证据替代自动未决事实，无新片段仍先更新详细版再写摘要，归属不变", async () => {
   const ctx = seed();
   try {

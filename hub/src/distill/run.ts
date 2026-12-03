@@ -762,8 +762,8 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
       return { p, pending, revision: contentRevision(d.db), lang: readGeneral(d.db).language, input: projectSummaryInput(store, id) };
     })();
     if (!snapshot) continue;
-    const { p, pending, revision, lang } = snapshot;
-    let { input } = snapshot;
+    const { p, pending, lang } = snapshot;
+    let { input, revision } = snapshot;
     const stillCurrent = () => revision === contentRevision(d.db) && input === projectSummaryInput(store, id);
     const decisions = p.needs_regen || !pending ? projectDecisions(store, id) : null;
     if (!p.needs_regen && !pending && !decisions?.canCompare) {
@@ -809,6 +809,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
         store.setState(pendingKey, true);
         input = projectSummaryInput(store, id);
+        revision = contentRevision(d.db);
         appliedCall(d.db,r.call_id);
         return true;
       }).immediate();

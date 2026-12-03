@@ -13,11 +13,18 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
       CREATE TABLE record_ingest_seq(seq INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE, text_hash BLOB);
       INSERT INTO record_ingest_seq(seq,record_id) SELECT rowid,id FROM records;
       INSERT OR IGNORE INTO distill_state(k,v)
-        SELECT 'correction_ingest_seq',json(min(CAST(v AS INTEGER),(SELECT coalesce(max(seq),0) FROM record_ingest_seq)))
-        FROM distill_state WHERE k='correction_rowid';
+        SELECT CASE k WHEN 'correction_rowid' THEN 'correction_ingest_seq' ELSE 'last_ingest_seq' END,
+          json(min(max(0,CAST(v AS INTEGER)),(SELECT coalesce(max(seq),0) FROM record_ingest_seq)))
+        FROM distill_state WHERE k IN ('last_rowid','correction_rowid');
     `);
   }
   db.exec(`
+    -- An earlier build copied only the correction checkpoint. Its saved sequence
+    -- is a proven migration boundary even if new rows have since reused old rowids.
+    INSERT OR IGNORE INTO distill_state(k,v)
+      SELECT 'last_ingest_seq',json(max(0,min(CAST(s.v AS INTEGER),CAST(c.v AS INTEGER))))
+      FROM distill_state s JOIN distill_state c ON c.k='correction_ingest_seq'
+      WHERE s.k='last_rowid' AND NOT EXISTS(SELECT 1 FROM distill_state WHERE k='last_ingest_seq');
     CREATE TABLE IF NOT EXISTS pending_frame_records(record_id TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TRIGGER IF NOT EXISTS pending_frame_record_delete AFTER DELETE ON records BEGIN
       DELETE FROM pending_frame_records WHERE record_id=old.id;

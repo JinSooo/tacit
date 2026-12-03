@@ -330,12 +330,9 @@ export class AgentReads {
     }
     const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
-    // Reserve room for a cursor and at least one Unicode code point of source text.
-    fitItem(item, () => fitsResponse({ ...value, next_cursor: encode([id, r.id, 200000]), item: {
-      ...item, body: "𠀀", body_range: { start: 200000, end: 200001, total: 200001 },
-    } }));
     if (level === "brief") {
       if (params.has("cursor")) throw new InputError("cursor 需要 detail 或 evidence");
+      fitItem(item, () => fitsResponse(value));
     } else {
       let offset = 0;
       if (params.has("cursor")) {
@@ -352,7 +349,10 @@ export class AgentReads {
         value.next_cursor = end < points.length ? encode([id, r.id, end]) : null;
       };
       // 限制完整 JSON 而非仅正文；按 Unicode 码点续读，不截断中文或代理对。
-      let low = offset, high = Math.min(points.length, offset + 16000);
+      let low = Math.min(offset + 1, points.length), high = Math.min(points.length, offset + 16000);
+      // Size the metadata against a real advancing page, including JSON escapes and the actual cursor.
+      render(low);
+      fitItem(item, () => fitsResponse(value));
       while (low < high) {
         const middle = Math.ceil((low + high) / 2); render(middle);
         if (fitsResponse(value)) low = middle; else high = middle - 1;
