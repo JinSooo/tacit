@@ -74,17 +74,17 @@ export class DistillStore {
   persistFrames(cursor: number, now = Date.now(), before?: number) {
     return this.sql.transaction(() => {
       const enabled = this.getState<number>("enabled_ms") ?? now;
-      const lastRowid = this.getState<number>("last_rowid") ?? 0;
-      // rowid 捕获迟到记录；时间窗口重新捞取上轮尚未结束的活动。
+      const lastIngest = this.getState<number>("last_ingest_seq") ?? 0;
+      // The ingest sequence survives deletion of the highest rowid. Recheck recent unfinished activities by event time.
       const rows = (before !== undefined
         ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
-        : this.sql.prepare(`SELECT id FROM records r WHERE (r.rowid>? OR t_start_ms>?) AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastRowid,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR t_start_ms>?) AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
       const result = sliceFrames(rows.map(r => this.hub.get(r.id)!),cursor,now,chatAliases(this.hub));
       const frames = result.frames.map(f => ({ ...f,id: ulid() }));
       for (const frame of frames) this.createFrame(frame);
       if (before === undefined) {
-        const row = this.sql.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number | null };
-        this.setState("last_rowid",Math.max(lastRowid,row.n ?? 0));
+        const row = this.sql.prepare("SELECT MAX(seq) AS n FROM record_ingest_seq").get() as { n: number | null };
+        this.setState("last_ingest_seq",Math.max(lastIngest,row.n ?? 0));
       }
       return { frames, cursor_ms: result.cursor_ms };
     })();

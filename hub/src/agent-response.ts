@@ -1,0 +1,46 @@
+/** Budget for the text inside an MCP content item, including JSON escapes and continuation cursors. */
+export const AGENT_TEXT_LIMIT = 40_000;
+const AGENT_TOKEN_BUDGET = 12_000;
+
+export function estimateTokens(text: string) {
+  let ascii = 0, other = 0;
+  for (const ch of text) ch.codePointAt(0)! < 128 ? ascii++ : other++;
+  return other + Math.ceil(ascii / 4);
+}
+
+export function fitsAgentText(text: string) {
+  return Buffer.byteLength(text) <= AGENT_TEXT_LIMIT && estimateTokens(text) <= AGENT_TOKEN_BUDGET;
+}
+
+export function fitsResponse(value: unknown) {
+  return fitsAgentText(JSON.stringify(value));
+}
+
+type Fields = Record<string, any>;
+
+/** Only oversized objects lose fields. Keep record identity intact for a subsequent pinned get. */
+export function fitItem(item: Fields, fits: () => boolean) {
+  if (fits()) return;
+  item.truncated = true;
+  const preserved = new Set(["id", "version_id", "record_id", "content_hash"]);
+  while (!fits()) {
+    let largest: { parent: Fields; key: string; size: number } | undefined;
+    function visit(parent: Fields) {
+      for (const [key, value] of Object.entries(parent)) {
+        if (preserved.has(key)) continue;
+        if (typeof value === "string" && value.length > 80 || Array.isArray(value) && value.length) {
+          const size = Buffer.byteLength(JSON.stringify(value));
+          if (!largest || size > largest.size) largest = { parent, key, size };
+        } else if (value && typeof value === "object" && !Array.isArray(value)) visit(value);
+      }
+    }
+    visit(item);
+    if (!largest) return;
+    const { parent, key } = largest;
+    const value = parent[key];
+    if (typeof value === "string") {
+      const points = Array.from(value);
+      parent[key] = points.slice(0, Math.floor(points.length / 2)).join("") + "…";
+    } else parent[key] = value.slice(0, Math.floor(value.length / 2));
+  }
+}

@@ -15,7 +15,9 @@ import { createHash } from "node:crypto";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
-import { registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
+import { ensureSummarySearch } from "./summary-search.ts";
+import { ensureRecordCatalog, recordTextHash } from "./record-catalog.ts";
+import { ensureAgentAuditSchema, registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
 import { chatAliases } from "./chat-aliases.ts";
 import { relaySchema } from "./devices/relay-store.ts";
 import { projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
@@ -122,6 +124,8 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 export class HubDB {
   readonly db: DatabaseTypes.Database;
   private snapshotTimer?: ReturnType<typeof setInterval>;
+  private recordHashStmt?: DatabaseTypes.Statement;
+  private latestCorrectionStmt?: DatabaseTypes.Statement<[string], Row>;
   private insertStoredStmt?: DatabaseTypes.Statement;
   private indexStoredStmt?: DatabaseTypes.Statement;
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
@@ -222,7 +226,11 @@ export class HubDB {
         if (version < 19) this.db.exec(historyImportSchema);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
+        ensureRecordCatalog(this.db);
+        ensureSummarySearch(this.db);
+        ensureAgentAuditSchema(this);
       }).immediate();
+      this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
       const backups = file === ":memory:" ? [] : readdirSync(dirname(file)).filter(name =>
         name.startsWith(`${basename(file)}.migration-v`) && /^(?:[1-9]|1[0-8])\.bak$/.test(name.slice(`${basename(file)}.migration-v`.length)));
@@ -336,6 +344,7 @@ export class HubDB {
       return value === undefined ? null : jsonFields.has(field) ? JSON.stringify(value) : value;
     });
     const { lastInsertRowid } = insert.run(...values, Date.parse(record.t_start));
+    this.recordHashStmt?.run(recordTextHash(record.title, record.body), record.id);
     (this.indexStoredStmt ??= this.db.prepare("INSERT INTO records_fts(rowid,title,body) VALUES(?,?,?)"))
       .run(lastInsertRowid, bigram(record.title), bigram(record.body));
   }
@@ -440,19 +449,26 @@ export class HubDB {
     };
   }
 
-  get(id: string): (StoredRecord & { corrections: StoredRecord[] }) | null {
+  stored(id: string): StoredRecord | null {
     const row = (this.recordByIdStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE id=?")).get(id);
-    if (!row) return null;
+    return row ? decode(row) : null;
+  }
+
+  get(id: string): (StoredRecord & { corrections: StoredRecord[] }) | null {
+    const record = this.stored(id);
+    if (!record) return null;
     const corrections = (this.correctionsByTargetStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms,id")).all(id).map(r => decode(r));
-    return { ...decode(row), corrections };
+    return { ...record, corrections };
   }
 
   /** 整理只读最新修正；保留原活动上下文，证据指向实际提供正文的修正记录。 */
   effective(id: string): StoredRecord | null {
-    const original = this.get(id);
+    const original = this.stored(id);
     if (!original) return null;
-    const latest = original.corrections.at(-1);
-    if (!latest) return original;
+    const row = (this.latestCorrectionStmt ??= this.db.prepare<[string], Row>(
+      "SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms DESC,id DESC LIMIT 1")).get(id);
+    if (!row) return original;
+    const latest = decode(row);
     return { ...original, ...latest, context: original.context,
       sensitivity: original.sensitivity === "private" || latest.sensitivity === "private" ? "private" : latest.sensitivity };
   }
