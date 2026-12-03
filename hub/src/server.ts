@@ -243,6 +243,11 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         const request = body as { records: unknown[]; verify_audio_duplicate?: boolean };
         return Response.json(db.ingest(request.records, undefined, undefined, { verifyAudioDuplicate: request.verify_audio_duplicate === true }));
       }
+      if (method === "POST" && (url.pathname === "/v1/privacy/forget/preview" || url.pathname === "/v1/privacy/forget")) {
+        const body = await readJSON() as { minutes?: unknown; to?: unknown; selection?: unknown } | null;
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("需要删除范围");
+        return Response.json(url.pathname.endsWith("/preview") ? db.previewRecentDeletion(body.minutes) : db.forgetRecent(body));
+      }
       if (method === "DELETE" && url.pathname === "/v1/records") {
         const body = await readJSON() as { ids?: unknown };
         if (!body || !Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100

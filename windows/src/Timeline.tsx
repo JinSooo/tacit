@@ -17,6 +17,7 @@ import { activityKey, readLocalTimeline } from "./localTimeline";
 import { isSkeleton } from "./SourceIcons";
 import { TimelineNotice } from "./TimelineNotice";
 import { RecordingRecoveryLine } from "./RecordingRecoveryLine";
+import { RecentDeletionButton } from "./RecentDeletionButton";
 import { words } from "./words";
 
 const noOmissions: string[] = [];
@@ -25,10 +26,10 @@ interface Props {
   focus?: TimelineFocus; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
-  lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
+  lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void; onRecordsDeleted: () => void;
 }
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, focus, openTask, openRecord }: Props) {
+export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, onRecordsDeleted, focus, openTask, openRecord }: Props) {
   const t = words(lang);
   const target = useRef<HTMLButtonElement>(null);
   const focused = useRef<TimelineFocus>(undefined);
@@ -89,8 +90,12 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const catchUpDay = diary?.catchUpDay;
   useCatchUp(!!ready && !offline && day === today && !error && !!catchUpDay, diary, () => api.catchUpToday(catchUpDay!));
 
+  const connection = snapshot?.remote;
+  const canDelete = ready && day === today && !connection?.binding_error && !connection?.frozen && (connection?.mode !== "remote" || connection.role === "admin");
   const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang}
-    ready={ready} offline={offline} remote={remote} />;
+    ready={ready} offline={offline} remote={remote}>
+    {canDelete && <RecentDeletionButton key={connection?.generation ?? 0} generation={connection?.generation ?? 0} lang={lang} changed={onRecordsDeleted} />}
+  </DayNavigation>;
   const header = <div className="timeline-header">
     {!detailed && devices.length > 1 && <label className="timeline-device-filter"><span>{t.device}</span><DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={setDevice} /></label>}
     {(detailed || !visibleDevice) && overview && <p className="overview">{overview}</p>}

@@ -605,6 +605,10 @@ test("事项搜索每词 AND 可跨标题、brief 和不同有效 open 事实，
     expect((await read(`/v1/agent/search?tool=codex&q=${encodeURIComponent(q)}`)).threads).toEqual([]);
   }
   expect((await read("/v1/agent/search?tool=codex&q=合成线程empty")).threads[0].open).toEqual([]);
+  const audits = (await read("/v1/audit?limit=100")).reads;
+  const searchAudit = (query: string) => audits.find((row: { kind: string; args: { q?: string } }) => row.kind === "search" && row.args.q === query);
+  expect(searchAudit("ALPHA beta GAMMA delta")).toMatchObject({ args: { record_result_count: 0 }, result_ids: ["t"] });
+  expect(searchAudit("gamma missingneedle")).toMatchObject({ args: { record_result_count: 0 }, result_ids: [] });
 });
 
 test("自动带入附加最新两条有效未决，按 60 码点截断，失效事实不出现", async () => {

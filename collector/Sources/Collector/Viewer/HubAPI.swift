@@ -396,6 +396,23 @@ final class HubAPI: @unchecked Sendable {
 
   var currentBinding: HubBinding.Route? { try? hubRoute() }
 
+  struct RecentDeletionPreview: Decodable {
+    let minutes: Int, from: String, to: String, count: Int, selection: String
+  }
+
+  func previewRecentDeletion(minutes: Int, binding: HubBinding.Route) async throws -> RecentDeletionPreview {
+    let body = try JSONEncoder().encode(["minutes": minutes])
+    return try decode(RecentDeletionPreview.self, from: await request("/v1/privacy/forget/preview", method: "POST",
+      body: body, device: .init("privacy.forget.preview"), expectedBinding: binding))
+  }
+
+  func forgetRecent(_ preview: RecentDeletionPreview, binding: HubBinding.Route) async throws -> Int {
+    struct Result: Decodable { let deleted: Int }
+    let body = try JSONSerialization.data(withJSONObject: ["minutes": preview.minutes, "to": preview.to, "selection": preview.selection])
+    return try decode(Result.self, from: await request("/v1/privacy/forget", method: "POST",
+      body: body, device: .init("privacy.forget"), expectedBinding: binding)).deleted
+  }
+
   func recordQuote(_ id: String, version: String, range: NSRange, project: String?,
                    binding: HubBinding.Route) async throws -> RecordQuote {
     let query = ["version_id": version, "start": String(range.location), "end": String(NSMaxRange(range)), "project_id": project]

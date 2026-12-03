@@ -17,7 +17,7 @@ type Call = {
   application_state: string;
 };
 type Read = {
-  id: string; at: string; tool: string; kind: string; args: { q?: string; snapshot_state?: string };
+  id: string; at: string; tool: string; kind: string; args: { q?: string; snapshot_state?: string; record_result_count?: number };
   result_ids: string[];
 };
 type Page<T> = { entries: T[]; next_cursor: string | null };
@@ -130,7 +130,10 @@ function ReadLog({ lang, read, open, openAuditTarget }: {
   const ids = [...new Set(read.result_ids)];
   return <>
     {read.args.q && <p>{t.l("搜索词", "Search terms")} <strong>{read.args.q}</strong></p>}
-    <p className="row-sub">{t.l(`返回 ${ids.length} 条结果`, `${ids.length} ${ids.length === 1 ? "result" : "results"} returned`)}</p>
+    <p className="row-sub">{read.kind === "search" && read.args.record_result_count !== undefined
+      ? t.l(`本页返回 ${read.result_ids.length} 条结果，其中 ${read.args.record_result_count} 条原文`,
+        `${read.result_ids.length} results on this page, including ${read.args.record_result_count} original records`)
+      : t.l(`返回 ${ids.length} 条结果`, `${ids.length} ${ids.length === 1 ? "result" : "results"} returned`)}</p>
     {ids.map(id => <AuditTargetLink key={id} id={id} lang={lang} open={openAuditTarget} />)}
     {read.kind === "context" && <details>
       <summary>{t.l("保存的项目进展", "Saved project progress")}</summary><RunSnapshot id={read.id} lang={lang} />

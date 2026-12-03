@@ -11,7 +11,7 @@ import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { conversationStep } from "../src/distill/run.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite } from "../src/devices/envelope.ts";
 import { startServer } from "../src/server.ts";
-import { ulid, validateRecord } from "../../packages/record/index.ts";
+import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
@@ -795,7 +795,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
     [["agent.now", "agent.get", "agent.search", "agent.append", "agent.audit_sync"], ["admin", "agent"]],
     [["status.get", "diagnostics.get"], ["view", "admin"]],
     [["records.create", "segment.correct", "facts.update", "pending.resolve", "distill.request"], ["admin"]],
-    [["segment.delete", "project.remove"], ["admin"]],
+    [["segment.delete", "project.remove", "privacy.forget.preview", "privacy.forget"], ["admin"]],
     [["history.import.begin", "history.import.batch", "history.import.status", "history.import.finish", "history.import.changes", "history.import.verify"], ["admin"]],
     [["agent.enroll", "devices.role.update", "settings.models", "runtime.calls", "audit.list", "audio.settings.put"], ["admin"]],
   ];
@@ -1067,6 +1067,33 @@ test("Agent 项目投影和查看端缓存按原文读取权限隔离", async ()
     expect(refreshed.changes).toContainEqual(expect.objectContaining({ kind: "project_context" }));
     expect(JSON.stringify(refreshed.changes)).not.toContain(evidence.id);
     expect(JSON.stringify(refreshed.changes)).not.toContain(correction.id);
+  } finally { await hub.dispose(); }
+});
+
+test("最近范围删除经设备协议核对时间边界、权限和跨设备额度", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), admin = await hub.pair("admin");
+    hub.advance((1000 - hub.time() % 1000) % 1000);
+    const start = hub.time() - 15 * minute;
+    const rows = Array.from({ length: 200 }, () => fixture({ device: viewer.device!, t_start: toLocalIso(start) }));
+    const endsAtStart = fixture({ kind: "span", t_start: toLocalIso(start - minute), t_end: toLocalIso(start) });
+    const correction = fixture({ source: "manual.correction", corrects: rows[0]!.id });
+    expect(hub.db.ingest([...rows, endsAtStart, correction]).accepted).toBe(202);
+    expect((await viewer.send("privacy.forget.preview", { minutes: 15 })).status).toBe(403);
+    const first = await admin.send("privacy.forget.preview", { minutes: 15 });
+    expect(first.status).toBe(200);
+    expect(first.body.count).toBe(201);
+    const { to, selection } = first.body;
+    const body = { minutes: 15, to, selection };
+    expect((await viewer.send("privacy.forget", body)).status).toBe(403);
+    expect((await admin.send("privacy.forget", body)).status).toBe(429);
+    expect(hub.db.get(rows[0]!.id)).not.toBeNull();
+    const { admin: local } = await localClients(hub);
+    expect(await local.send("privacy.forget", body)).toEqual({ status: 200, body: { deleted: 201 } });
+    expect(hub.db.get(endsAtStart.id)).not.toBeNull();
+    const sync = await viewer.send("sync", { cursor: 0 });
+    expect(sync.body.changes).toContainEqual(expect.objectContaining({ kind: "delete", id: rows[0]!.id }));
   } finally { await hub.dispose(); }
 });
 

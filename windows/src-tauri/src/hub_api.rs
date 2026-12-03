@@ -84,9 +84,11 @@ async fn request(
     if !valid_path(path) {
         return Err("invalid_api_path".into());
     }
-    if method == Method::GET && path.starts_with("/v1/records/")
-        && matches!(path.rsplit('/').next(), Some("quote" | "agent-reads"))
-    {
+    let bound_read = method == Method::GET && path.starts_with("/v1/records/")
+        && matches!(path.rsplit('/').next(), Some("quote" | "agent-reads"));
+    let recent_deletion = method == Method::POST
+        && matches!(path, "/v1/privacy/forget/preview" | "/v1/privacy/forget");
+    if bound_read || recent_deletion {
         let mut query = query.unwrap_or_default();
         let generation = query.remove("backend_generation")
             .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
@@ -605,6 +607,16 @@ async fn remote_request(
         }
 
         // --- Timeline edits, pending, facts, distill ---
+        (Method::POST, ["privacy", "forget", "preview"]) =>
+            send_op(&session, "privacy.forget.preview", Value::Object(obj_body()), timeout).await,
+        (Method::POST, ["privacy", "forget"]) => {
+            let res = send_op(&session, "privacy.forget", Value::Object(obj_body()), timeout).await?;
+            if res.status == 200 {
+                proj.clear_memory().await;
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
         (Method::PATCH, ["days", date, "segments", id]) => {
             let mut m = obj_body();
             m.insert("date".into(), Value::String((*date).to_string()));

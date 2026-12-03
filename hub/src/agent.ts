@@ -492,8 +492,9 @@ export class AgentReads {
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
     // Search returns raw records last. Keep their count alongside the existing IDs so a
     // summary sharing a record's ID cannot be mistaken for a result containing that record.
-    if (status === 200 && kind === "search" && ids.length) {
+    if (status === 200 && kind === "search") {
       args.record_result_count = (value as Item).records.length;
+      if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
       const { project_id } = value as { project_id: string | null };

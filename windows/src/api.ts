@@ -13,6 +13,7 @@ import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, Rec
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
+export interface RecentDeletionPreview { minutes: number; from: string; to: string; count: number; selection: string }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
 export interface AudioSelection { scope: string; files: string[] }
 export interface RecoveryClip {
@@ -137,6 +138,10 @@ export const api = {
     hubRequest<DistillRequest>("/v1/distill/requests", { method: "POST", body }),
   icon: (exe: string) => command<string | null>("app_icon", { exe }),
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
+  previewRecentDeletion: (minutes: number, generation: number) => hubRequest<RecentDeletionPreview>("/v1/privacy/forget/preview",
+    { method: "POST", query: { backend_generation: String(generation) }, body: { minutes } }),
+  forgetRecent: ({ minutes, to, selection }: RecentDeletionPreview, generation: number) => hubRequest<{ deleted: number }>("/v1/privacy/forget",
+    { method: "POST", query: { backend_generation: String(generation) }, body: { minutes, to, selection } }),
   projectContext: async (id: string) => (
     await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
   ).threads,

@@ -290,6 +290,31 @@ const settingsMock = createMockSettings(scenario, at(today, "10:48"));
 
 const response = (body: unknown, status = 200): HubResponse => ({ status, body });
 
+let deletionPreview: { minutes: number; end: number; members: string; token: string } | undefined;
+
+function recentDeletion(body: Record<string, unknown>, preview: boolean) {
+  const minutes = body.minutes;
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return response(null, 400);
+  const end = preview ? Date.now() : Date.parse(String(body.to));
+  if (!Number.isFinite(end)) return response(null, 400);
+  const start = end - minutes * 60_000;
+  const roots = [...records.values()].filter(row => {
+    const time = Date.parse(row.t_start);
+    return row.source !== "manual.correction" && time <= end && (time >= start || (row.t_end && Date.parse(row.t_end) > start));
+  });
+  const ids = roots.flatMap(row => [row.id, ...(row.corrections ?? []).map(c => c.id)]).sort();
+  const members = JSON.stringify(ids);
+  if (preview) {
+    deletionPreview = { minutes, end, members, token: crypto.randomUUID() };
+    return response({ minutes, from: new Date(start).toISOString(), to: new Date(end).toISOString(), count: ids.length, selection: deletionPreview.token });
+  }
+  if (!deletionPreview || body.selection !== deletionPreview.token || deletionPreview.minutes !== minutes ||
+      deletionPreview.end !== end || deletionPreview.members !== members) return response(null, 409);
+  deletionPreview = undefined;
+  roots.forEach(row => removeRecord(row.id));
+  return response({ deleted: ids.length });
+}
+
 function removeProject(id: string) {
   const index = projects.findIndex(project => project.id === id);
   if (index >= 0) projects.splice(index, 1);
@@ -309,6 +334,9 @@ function request(args: Record<string, unknown>): HubResponse {
   const parts = path.split("/").map(decodeURIComponent);
   const id = parts[3];
 
+  if (method === "POST" && (path === "/v1/privacy/forget/preview" || path === "/v1/privacy/forget")) {
+    return recentDeletion(body, path.endsWith("/preview"));
+  }
   const settingsResponse = settingsMock.request(path, method, body);
   if (settingsResponse !== undefined) return response(settingsResponse, path === "/v1/distill/requests" && method === "POST" ? 202 : 200);
   if (path === "/v1/projects") return response({ projects });
