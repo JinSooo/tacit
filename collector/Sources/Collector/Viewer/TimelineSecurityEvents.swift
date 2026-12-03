@@ -53,11 +53,11 @@ struct TimelineSecurityEvent: Decodable, Identifiable {
       adminBinding = binding
     } catch {
       guard !Task.isCancelled, requestRevision == revision, api.currentBinding == binding else { return }
+      // A missed poll says nothing about this binding's last confirmed role.
+      guard let problem = error as? HubError, [401, 403, 404].contains(problem.status) else { return }
       adminBinding = nil
-      if let problem = error as? HubError, problem.status == 403 || problem.status == 404 {
-        events = []
-        self.error = nil
-      }
+      events = []
+      self.error = nil
     }
   }
 

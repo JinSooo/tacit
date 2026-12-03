@@ -50,3 +50,26 @@ import CollectorCore
   #expect(try await api.forgetRecent(selected, binding: .local) == 2)
   #expect(operations == ["privacy.forget.preview", "privacy.forget"])
 }
+
+@MainActor @Test func recentDeletionKeepsItsConfirmedHubDuringTemporaryOutages() async throws {
+  var failure: HubError? = HubError(networkCode: .timedOut)
+  let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil }, deviceAction: { _, _, _, _ in
+    if let failure { throw failure }
+    let body: [String: DeviceJSON] = ["events": .array([])]
+    return try .init(status: 200, body: body, bodyData: JSONEncoder().encode(body))
+  }, hubRoute: { .local })
+  let access = TimelineSecurityEventState()
+  await access.refresh(using: api)
+  #expect(access.adminBinding == nil)
+  for status in [401, 403, 404] {
+    failure = nil
+    await access.refresh(using: api)
+    #expect(access.adminBinding == .local)
+    failure = HubError(networkCode: .timedOut)
+    await access.refresh(using: api)
+    #expect(access.adminBinding == .local)
+    failure = HubError(status: status)
+    await access.refresh(using: api)
+    #expect(access.adminBinding == nil)
+  }
+}
