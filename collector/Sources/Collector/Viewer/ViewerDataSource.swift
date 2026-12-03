@@ -27,6 +27,7 @@ protocol ViewerDataSource: Sendable {
   func thread(_ id: String, level: String) async throws -> EntityDetail
   func timeline(projectId: String?, threadId: String?, query: String?, before: String?) async throws -> HubAPI.TimelineResult
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation
+  func timelineDay(for record: HistoryRecord) async throws -> Date
   func recordSources(from: String, to: String) async throws -> [String]
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage
   func day(_ day: Date) async throws -> [HistoryRecord]
@@ -64,18 +65,30 @@ extension ViewerDataSource {
   }
 
   func cachedActiveDays(inMonth month: String) -> Set<String> { [] }
+
+  func timelineDay(for record: HistoryRecord) async throws -> Date {
+    Calendar.current.startOfDay(for: record.start)
+  }
 }
 
 // MARK: - HTTP 读路径实现
 
 final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
   let api: HubAPI
+  private let calendar: Calendar
+  private let clock: @Sendable () -> Date
 
-  init(api: HubAPI) {
+  init(api: HubAPI, calendar: Calendar = .autoupdatingCurrent, clock: @escaping @Sendable () -> Date = { Date() }) {
     self.api = api
+    self.calendar = calendar
+    self.clock = clock
   }
 
-  func diary(_ day: Date) async throws -> DayDiary? { try await api.diary(day) }
+  func diary(_ day: Date) async throws -> DayDiary? {
+    let local = LocalTimelineDay(day, calendar: calendar)
+    let diaries = try await readCanonicalDays(covering: local, read: api.canonicalDiary)
+    return local.project(diaries, now: clock())
+  }
   func now() async throws -> NowState? { try await api.now() }
   func projects() async throws -> [Project] { try await api.projects() }
   func project(_ id: String, level: String) async throws -> EntityDetail { try await api.project(id, level: level) }
@@ -92,22 +105,40 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     try await api.timeline(projectId: projectId, threadId: threadId, query: query, before: before)
   }
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation { try await api.timelineLocation(record: id) }
+  func timelineDay(for record: HistoryRecord) async throws -> Date {
+    try await timelineDayForRecord(record, calendar: calendar, locate: { try await self.timelineLocation(record: record.id) },
+                                   canonicalDiary: api.canonicalDiary, original: api.record)
+  }
   func recordSources(from: String, to: String) async throws -> [String] {
     try await api.get(RecordSources.self, "/v1/records/sources", ["from": from, "to": to]).sources
   }
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage { try await api.records(query, cursor: cursor) }
-  func day(_ day: Date) async throws -> [HistoryRecord] { try await api.day(day) }
+  func day(_ day: Date) async throws -> [HistoryRecord] { try await api.day(day, calendar: calendar) }
   func record(_ id: String) async throws -> RecordDetail { try await api.record(id) }
   func recordsByIDs(_ ids: [String]) async throws -> [HistoryRecord] { try await api.missingRecords(ids, from: []) }
   func missingRecords(_ ids: [String], from available: [HistoryRecord]) async throws -> [HistoryRecord] {
     try await api.missingRecords(ids, from: available)
   }
   func segments(_ day: Date, device: String?) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
-    try await api.segments(day, device: device)
+    try await api.segments(day, device: device, calendar: calendar)
   }
   func conversation(_ recordID: String) async throws -> ConversationDetail { try await api.conversation(recordID) }
   func activeDays(inMonth month: String, bypassCache: Bool) async throws -> ActiveDaysResult {
-    ActiveDaysResult(dates: Set(try await api.activeDays(inMonth: month).dates), authoritative: true)
+    let response = try await api.activeDays(inMonth: month)
+    guard let local = ViewerLocalMonth(month, calendar: calendar) else {
+      return ActiveDaysResult(dates: Set(response.dates), authoritative: true)
+    }
+    let now = clock()
+    var references: [DayDiary] = []
+    if let sample = response.dates.last, let diary = try await api.canonicalDiary(sample) { references.append(diary) }
+    if local.hasShiftedDays(references) == nil {
+      references += try await readCanonicalDays(covering: LocalTimelineDay(now, calendar: calendar), read: api.canonicalDiary)
+    }
+    let projected = local.activeDates(in: references, now: now)
+    if local.hasShiftedDays(references) == true {
+      return ActiveDaysResult(dates: try await local.recordDates(using: self).union(projected), authoritative: true)
+    }
+    return ActiveDaysResult(dates: Set(response.dates).union(projected), authoritative: true)
   }
 }
 
@@ -129,7 +160,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     sync: ProjectionSync,
     httpFallback: HTTPViewerDataSource? = nil,
     includePrivate: Bool = true,
-    calendar: Calendar = .current,
+    calendar: Calendar = .autoupdatingCurrent,
     clock: @escaping @Sendable () -> Date = { Date() }
   ) {
     self.sync = sync
@@ -145,21 +176,36 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   private func retentionCutoffDayKey() -> String {
     let today = clock()
-    let cutoffDate = calendar.date(byAdding: .day, value: -(sync.cache.policy.dayRetentionDays - 1), to: today) ?? today
-    return TimelineDay.key(cutoffDate, calendar: calendar)
+    let key = (try? sync.cache.canonicalToday(at: today)) ?? TimelineDay.key(today, calendar: calendar)
+    return LocalTimelineDay.shift(canonicalKey: key, byDays: -(sync.cache.policy.dayRetentionDays - 1)) ?? key
+  }
+
+  private func canonicalDiary(_ key: String) async throws -> DayDiary? {
+    if let entity = try sync.cache.get(kind: .day, id: key) {
+      let diary = try HubAPI.decodeDiary(entity.payloadData)
+      guard diary.date == key else { throw HubError(status: 0, kind: .badResponse) }
+      return diary
+    }
+    if key < retentionCutoffDayKey(), let httpFallback {
+      return try await httpFallback.api.canonicalDiary(key)
+    }
+    return nil
   }
 
   func diary(_ day: Date) async throws -> DayDiary? {
     try await ensureReady()
-    let key = TimelineDay.key(day, calendar: calendar)
-    if let entity = try sync.cache.get(kind: .day, id: key) {
-      let decoded = try HubAPI.decodeDiary(entity.payloadData)
-      return normalizeDayDiary(decoded)
+    let local = LocalTimelineDay(day, calendar: calendar)
+    let keys = local.candidateKeys
+    let cached = try cachedDiaries(in: keys.first!...keys.last!)
+    guard let httpFallback else { return local.project(cached, now: clock()) }
+
+    let cutoff = retentionCutoffDayKey()
+    let byDate = Dictionary(cached.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+    let loaded = try await readCanonicalDays(covering: local) { key in
+      if let diary = byDate[key] { return diary }
+      return key < cutoff ? try await httpFallback.api.canonicalDiary(key) : nil
     }
-    if key < retentionCutoffDayKey(), let httpFallback {
-      return try await httpFallback.diary(day)
-    }
-    return nil
+    return local.project(cached + loaded.filter { byDate[$0.date] == nil }, now: clock())
   }
 
   func now() async throws -> NowState? {
@@ -306,6 +352,12 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     return try HubJSON.decoder().decode(HubAPI.TimelineLocation.self, from: payload.bodyData)
   }
 
+  func timelineDay(for record: HistoryRecord) async throws -> Date {
+    try await ensureReady()
+    return try await timelineDayForRecord(record, calendar: calendar, locate: { try await self.timelineLocation(record: record.id) },
+                                          canonicalDiary: canonicalDiary, original: self.record)
+  }
+
   func recordSources(from: String, to: String) async throws -> [String] {
     let payload = try await sync.recordSources(from: from, to: to, includePrivate: await privateReadAllowed())
     return try HubJSON.decoder().decode(RecordSources.self, from: payload.bodyData).sources
@@ -328,7 +380,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   func day(_ day: Date) async throws -> [HistoryRecord] {
-    let bounds = ViewerTime.dayQuery(day)
+    let bounds = ViewerTime.dayQuery(day, calendar: calendar)
     var query = HubAPI.RecordQuery()
     query.from = bounds.from
     query.to = bounds.to
@@ -396,7 +448,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func segments(_ day: Date, device: String?) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
     struct Wire: Decodable { let segments: [HistorySegment]; let conversations: [ConversationRef]? }
-    let bounds = ViewerTime.dayQuery(day)
+    let bounds = ViewerTime.dayQuery(day, calendar: calendar)
     let payload = try await sync.historySegments(from: bounds.from, to: bounds.to, device: device, includePrivate: await privateReadAllowed())
     let decoded = try HubJSON.decoder().decode(Wire.self, from: payload.bodyData)
     return (decoded.segments, decoded.conversations ?? [])
@@ -407,45 +459,51 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     return try HubJSON.decoder().decode(ConversationDetail.self, from: payload.bodyData)
   }
 
-  func cachedActiveDays(inMonth month: String) -> Set<String> {
-    let prefix = "\(month)-"
-    guard let entities = try? sync.cache.list(kind: .day) else { return [] }
-    let decoder = HubJSON.decoder()
-    let protoCalendar = TimelineCalendar.protocolCalendar(from: calendar)
-    let todayKey = TimelineDay.key(clock(), calendar: protoCalendar)
-    var dates: Set<String> = []
-    for entity in entities where entity.id.hasPrefix(prefix) {
-      guard let diary = try? decoder.decode(DayDiary.self, from: entity.payloadData) else { continue }
-      if Self.diaryHasContent(diary, todayKey: todayKey) {
-        dates.insert(entity.id)
-      }
+  private func cachedDiaries(in range: ClosedRange<String>) throws -> [DayDiary] {
+    try sync.cache.list(kind: .day, in: range).reversed().compactMap { entity in
+      guard let diary = try? HubAPI.decodeDiary(entity.payloadData), diary.date == entity.id else { return nil }
+      return diary
     }
-    return dates
+  }
+
+  func cachedActiveDays(inMonth month: String) -> Set<String> {
+    guard let local = ViewerLocalMonth(month, calendar: calendar),
+          let diaries = try? cachedDiaries(in: local.canonicalRange) else { return [] }
+    return local.activeDates(in: diaries, now: clock())
   }
 
   func activeDays(inMonth month: String, bypassCache: Bool) async throws -> ActiveDaysResult {
     try await ensureReady()
-    let currentMonth = TimelineCalendar.Month(containing: clock(), calendar: calendar).key
+    let now = clock()
+    let currentMonth = TimelineCalendar.Month(containing: now, calendar: calendar).key
     let useCache = !bypassCache && month < currentMonth
+    guard let local = ViewerLocalMonth(month, calendar: calendar) else {
+      throw HubError(status: 400, kind: .badResponse)
+    }
+    let diaries = try cachedDiaries(in: local.canonicalRange)
+    let projected = local.activeDates(in: diaries, now: now)
+    let shifts: Bool?
+    if let known = local.hasShiftedDays(diaries) {
+      shifts = known
+    } else {
+      let keys = LocalTimelineDay(now, calendar: calendar).candidateKeys
+      shifts = local.hasShiftedDays(try cachedDiaries(in: keys.first!...keys.last!))
+    }
     do {
+      if shifts == true {
+        return ActiveDaysResult(dates: try await local.recordDates(using: self).union(projected), authoritative: true)
+      }
       let payload = try await sync.activeDays(month: month, includePrivate: await privateReadAllowed(), useCache: useCache)
       let decoded = try HubJSON.decoder().decode(ActiveDaysResponse.self, from: payload.bodyData)
-      return ActiveDaysResult(dates: Set(decoded.dates), authoritative: true)
+      return ActiveDaysResult(dates: Set(decoded.dates).union(projected), authoritative: true)
     } catch let error as DeviceClientError {
       if isRemovalOrForbidden(error) { throw error }
-      return ActiveDaysResult(dates: cachedActiveDays(inMonth: month), authoritative: false)
+      return ActiveDaysResult(dates: projected, authoritative: false)
     } catch is CancellationError {
       throw CancellationError()
     } catch {
-      return ActiveDaysResult(dates: cachedActiveDays(inMonth: month), authoritative: false)
+      return ActiveDaysResult(dates: projected, authoritative: false)
     }
-  }
-
-  static func diaryHasContent(_ diary: DayDiary, todayKey: String) -> Bool {
-    if let items = diary.detail?.items, !items.isEmpty { return true }
-    if let summary = diary.detail?.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty { return true }
-    if let drafts = diary.timelineDrafts(isToday: diary.date == todayKey), !drafts.isEmpty { return true }
-    return false
   }
 
   // MARK: - 内部辅助
@@ -465,48 +523,6 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     if let limit { params["limit"] = .int(Int64(limit)) }
     let payload = try await sync.timelineQuery(params)
     return try HubJSON.decoder().decode(HubAPI.TimelineResult.self, from: payload.bodyData)
-  }
-
-  private func normalizeDayDiary(_ raw: DayDiary) -> DayDiary {
-    let todayKey = TimelineDay.key(clock(), calendar: calendar)
-    let normalizedDrafts = raw.timelineDrafts(isToday: raw.date == todayKey)
-    let normalizedFailed: FlexBool? = raw.failed?.value == true ? FlexBool(true) : nil
-    guard let body = raw.detail else {
-      return DayDiary(date: raw.date, detail: nil, drafts: normalizedDrafts, needsRegen: raw.needsRegen, failed: normalizedFailed)
-    }
-    let chapters: [DayDiary.Chapter]?
-    if let existing = body.timeline {
-      chapters = existing
-    } else if let items = body.reviewedItems {
-      chapters = Self.synthesizeChapters(items: items, date: raw.date)
-    } else {
-      chapters = nil
-    }
-    let normalizedBody = DayDiary.Body(
-      summary: body.summary,
-      timeline: chapters,
-      items: body.items,
-      omittedRecordIds: body.omittedRecordIds,
-      cutoff: body.cutoff
-    )
-    return DayDiary(
-      date: raw.date,
-      detail: normalizedBody,
-      drafts: normalizedDrafts,
-      needsRegen: raw.needsRegen,
-      failed: normalizedFailed
-    )
-  }
-
-  static func synthesizeChapters(items: [DayDiary.Item], date: String) -> [DayDiary.Chapter] {
-    items.compactMap { item in
-      guard item.tStart.count >= 16, item.tEnd.count >= 16 else { return nil }
-      let start = String(item.tStart.dropFirst(11).prefix(5))
-      let endDate = String(item.tEnd.prefix(10))
-      let end = endDate > date ? "24:00" : String(item.tEnd.dropFirst(11).prefix(5))
-      guard start != end else { return nil }
-      return DayDiary.Chapter(start: start, end: end, text: item.title)
-    }
   }
 
   private func isRemovalOrForbidden(_ error: DeviceClientError) -> Bool {
@@ -599,7 +615,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     urlSession: URLSession? = nil,
     foregroundPollInterval: TimeInterval = ProjectionSync.defaultForegroundPollInterval,
     backgroundPollInterval: TimeInterval = ProjectionSync.defaultBackgroundPollInterval,
-    calendar: Calendar = .current,
+    calendar: Calendar = .autoupdatingCurrent,
     clock: @escaping @Sendable () -> Date = { Date() },
     onUpdate: (@Sendable (ProjectionSyncResult) async -> Void)? = nil,
     onWipe: (@Sendable (ProjectionWipeReason) async -> Void)? = nil,
@@ -1129,6 +1145,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func timelineLocation(record id: String) async throws -> HubAPI.TimelineLocation {
     try await route({ try await $0.timelineLocation(record: id) }, fallback: { try await $0.timelineLocation(record: id) }, requiresDirect: true)
+  }
+
+  func timelineDay(for record: HistoryRecord) async throws -> Date {
+    try await route({ try await $0.timelineDay(for: record) }, fallback: { try await $0.timelineDay(for: record) }, requiresDirect: true)
   }
 
   func recordSources(from: String, to: String) async throws -> [String] {

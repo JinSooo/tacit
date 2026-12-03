@@ -148,7 +148,7 @@ struct TimelineSearchPage: View {
 
   private func results(_ result: Results) -> some View {
     VStack(alignment: .leading, spacing: 20) {
-      let segments = Dictionary(uniqueKeysWithValues: result.segments.map { ($0.date, $0.items) })
+      let segments = Dictionary(uniqueKeysWithValues: localTimelineGroups(result.segments).map { ($0.date, $0.items) })
       let records = Dictionary(grouping: result.records) { TimelineDay.key($0.start) }
       let dates = Set(segments.keys).union(records.keys).sorted(by: >)
       if dates.isEmpty {
@@ -163,8 +163,8 @@ struct TimelineSearchPage: View {
               Text("\(Fmt.date(day)) \(ViewerFormat.weekday(day))")
                 .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
                 .padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
-              ForEach(segments[date] ?? []) { item in
-                let key = "\(date)/\(item.id)"
+              ForEach(segments[date] ?? [], id: \.canonicalKey) { item in
+                let key = item.key(on: date)
                 TimelineSegmentRow(day: day, item: item,
                                    projectName: result.labeledProjectDays.contains(date) ? store.project(item.projectId)?.name : nil,
                                    expanded: reading.expanded == key) {
@@ -225,7 +225,7 @@ struct TimelineSearchPage: View {
       async let records = recordPage(text, filter: filter, more: previous != nil, cursor: previous?.recordCursor)
       let (foundSegments, foundRecords) = try await (segments, records)
       var labeledDays = previous?.labeledProjectDays ?? []
-      for day in foundSegments?.days ?? [] {
+      for day in localTimelineGroups(foundSegments?.days ?? []) {
         try Task.checkCancellation()
         guard id == request, store.section == .search else { return }
         guard let date = TimelineDay.date(day.date) else { continue }
@@ -275,10 +275,9 @@ struct TimelineSearchPage: View {
     openError = nil
     defer { if id == request { openingRecord = nil } }
     do {
-      let location = try await store.dataSource.timelineLocation(record: record.id)
+      let day = try await store.dataSource.timelineDay(for: record)
       try Task.checkCancellation()
       guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
-      let day = TimelineDay.date(location.date) ?? record.start
       store.showDayRecords(day, record: record.corrects ?? record.id, search: search)
     } catch is CancellationError {
     } catch {
