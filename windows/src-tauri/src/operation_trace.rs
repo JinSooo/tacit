@@ -1,6 +1,7 @@
 //! Best-effort diagnostics owned by the Windows collector process. Business data and receipts do
 //! not depend on this file or on publishing a diagnostic batch.
 
+use crate::capture_state::{CaptureAttrs, Observation};
 use crate::config::{atomic_write, read_device_id, read_token};
 use crate::device::{
     binding::{read_hub_binding, read_remote_link, BindingPhase},
@@ -22,6 +23,7 @@ const MAX_ACTIVE: usize = 128;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const BATCH_SIZE: usize = 64;
 const RETENTION_MS: i64 = 30 * 86_400_000;
+const CAPTURE_SAMPLE_INTERVAL_MS: u64 = 86_400_000;
 const STORAGE_FILE: &str = "windows-operation-traces.dpapi";
 pub(crate) const CONTEXT_BYTES: usize = 128;
 
@@ -75,6 +77,8 @@ impl Scope {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) enum Operation {
+    #[serde(rename = "capture.state")]
+    CaptureState,
     #[serde(rename = "sync.upload")]
     Upload,
     #[serde(rename = "audio.transcribe")]
@@ -175,7 +179,14 @@ struct Event {
     at_ms: i64,
     phase: Phase,
     outcome: Outcome,
-    attrs: Attrs,
+    attrs: EventAttrs,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum EventAttrs {
+    Capture(CaptureAttrs),
+    Trace(Attrs),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -203,6 +214,12 @@ struct Batch {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+struct CaptureSample {
+    at_ms: i64,
+    attrs: CaptureAttrs,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 struct Ledger {
     scope: Scope,
     events: VecDeque<Event>,
@@ -210,6 +227,11 @@ struct Ledger {
     pending_gap: Option<Gap>,
     /// Once exposed to the network this ID and its counts must stay immutable until acknowledged.
     sent_gap: Option<Gap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_ref_salt: Option<[u8; 32]>,
+    // Keep recent samples after receipts and restarts so unchanged values remain deduplicated.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    capture_states: VecDeque<CaptureSample>,
 }
 
 fn key() -> String {
@@ -223,10 +245,11 @@ fn now() -> i64 {
 impl Ledger {
     fn expire(&mut self, at: i64) -> bool {
         let cutoff = at - RETENTION_MS;
-        let counts = (self.events.len(), self.active.len());
+        let counts = (self.events.len(), self.active.len(), self.capture_states.len());
         self.events.retain(|e| e.at_ms > cutoff);
         self.active.retain(|_, trace| trace.at_ms > cutoff);
-        let mut changed = counts != (self.events.len(), self.active.len());
+        self.capture_states.retain(|sample| at.abs_diff(sample.at_ms) < CAPTURE_SAMPLE_INTERVAL_MS);
+        let mut changed = counts != (self.events.len(), self.active.len(), self.capture_states.len());
         for slot in [&mut self.pending_gap, &mut self.sent_gap] {
             if slot.as_ref().is_some_and(|g| g.from_ms <= cutoff) {
                 *slot = None;
@@ -243,6 +266,8 @@ impl Ledger {
             active: BTreeMap::new(),
             pending_gap: None,
             sent_gap: None,
+            source_ref_salt: None,
+            capture_states: VecDeque::new(),
         }
     }
 
@@ -270,12 +295,43 @@ impl Ledger {
             at_ms: trace.at_ms,
             phase,
             outcome,
-            attrs,
+            attrs: EventAttrs::Trace(attrs),
         });
         if phase == Phase::Result {
             self.active.remove(key);
         }
         Some(context)
+    }
+
+    fn observe_capture(&mut self, at_ms: i64, observation: Observation<'_>) -> bool {
+        let attrs = observation.attrs(&mut self.source_ref_salt);
+        if self.capture_states.iter().any(|sample| {
+            sample.attrs.same_control(&attrs)
+                && sample.attrs.value == attrs.value
+                && at_ms.abs_diff(sample.at_ms) < CAPTURE_SAMPLE_INTERVAL_MS
+        }) {
+            return false;
+        }
+        self.capture_states
+            .retain(|sample| !sample.attrs.same_control(&attrs));
+        if self.capture_states.len() >= MAX_PENDING {
+            self.capture_states.pop_front();
+        }
+        self.capture_states.push_back(CaptureSample { at_ms, attrs: attrs.clone() });
+        let trace_key = key();
+        self.events.push_back(Event {
+            context: Context {
+                trace_key: trace_key.clone(),
+                operation: Operation::CaptureState,
+                seq: 1,
+            },
+            at_ms,
+            phase: Phase::Result,
+            outcome: Outcome::Succeeded,
+            attrs: EventAttrs::Capture(attrs),
+        });
+        self.bound(&trace_key);
+        true
     }
 
     fn bound(&mut self, keep: &str) {
@@ -425,6 +481,27 @@ impl Journal {
         operation: Operation,
     ) -> Option<Trace> {
         self.start_inner(scope?, operation, None, None)
+    }
+
+    pub(crate) fn observe_capture<'a>(
+        &self,
+        scope: &Scope,
+        observations: impl IntoIterator<Item = (i64, Observation<'a>)>,
+    ) {
+        self.update(scope, |ledger| {
+            let mut dirty = false;
+            for (at_ms, observation) in observations {
+                dirty |= ledger.observe_capture(at_ms, observation);
+            }
+            Some(((), dirty))
+        });
+    }
+
+    pub(crate) fn observe_current_capture(&self, observation: Observation<'_>) {
+        let at_ms = now();
+        if let Some(scope) = Scope::current(&self.dir) {
+            self.observe_capture(&scope, [(at_ms, observation)]);
+        }
     }
 
     pub(crate) fn upload(
@@ -903,7 +980,88 @@ mod tests {
     use crate::device::envelope::{
         open_request_bytes, seal_response_bytes, DeviceKeyPair, RequestEnvelope, RequestPlaintext,
     };
+    use crate::capture_state::{StateValue, Target};
     use serde_json::json;
+
+    #[test]
+    fn capture_state_is_one_result_per_change_or_daily_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
+        let scope = Scope::current(dir.path()).unwrap();
+        let at = now() - 2 * 86_400_000;
+        let denied = Observation::Permission(Target::Audio, StateValue::Denied);
+        let unknown = Observation::Permission(Target::Audio, StateValue::Unknown);
+        journal.observe_capture(&scope, [
+            (at, denied),
+            (at + 10, denied),
+            (at + 20, unknown),
+            (at + 86_400_020, unknown),
+        ]);
+
+        let records = events(&journal, dir.path());
+        let records = records.as_array().unwrap();
+        assert_eq!(records.len(), 3);
+        let mut keys = std::collections::BTreeSet::new();
+        for (event, (at_ms, value)) in records.iter().zip([
+            (at, "denied"),
+            (at + 20, "unknown"),
+            (at + 86_400_020, "unknown"),
+        ]) {
+            let key = event["trace_key"].as_str().unwrap();
+            assert_eq!(key.len(), 32);
+            assert!(keys.insert(key));
+            assert_eq!(*event, json!({
+                "operation": "capture.state",
+                "trace_key": key,
+                "seq": 1,
+                "at_ms": at_ms,
+                "phase": "result",
+                "outcome": "succeeded",
+                "attrs": {"control":"permission","target":"audio","value":value},
+            }));
+        }
+    }
+
+    #[test]
+    fn extension_reference_survives_restart_but_changes_with_binding_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
+        let scope = Scope::current(dir.path()).unwrap();
+        let id = "ext-paper-kite";
+        journal.observe_capture(&scope, [
+            (now(), Observation::ExtensionSource(id, false)),
+            (now(), Observation::ExtensionPermission(id)),
+            (now(), Observation::ExtensionSource("ext-moon-cake", false)),
+        ]);
+        let first = events(&journal, dir.path());
+        let old_ref = first[0]["attrs"]["source_ref"].as_str().unwrap();
+        assert_eq!(old_ref.len(), 32);
+        assert!(old_ref.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_eq!(first[1]["attrs"], json!({
+            "control": "permission", "target": "extension", "value": "unknown", "source_ref": old_ref,
+        }));
+        assert_ne!(first[2]["attrs"]["source_ref"], old_ref);
+        assert!(!first.to_string().contains(id));
+
+        let reopened = Journal::new(dir.path().into());
+        reopened.observe_capture(&scope, [(now(), Observation::ExtensionSource(id, false))]);
+        assert_eq!(events(&reopened, dir.path()), first);
+        reopened.observe_capture(&scope, [(now(), Observation::ExtensionSource(id, true))]);
+        let after_restart = events(&reopened, dir.path());
+        assert_eq!(after_restart[3]["attrs"]["source_ref"], old_ref);
+
+        write_hub_binding(dir.path(), &HubBinding::local(scope.generation + 1)).unwrap();
+        assert!(reopened.batch(&scope).is_none());
+        // A late observation from the previous binding cannot write to the new one.
+        reopened.observe_capture(&scope, [(now(), Observation::ExtensionSource(id, false))]);
+        reopened.observe_current_capture(Observation::ExtensionSource(id, true));
+        let rebound = events(&reopened, dir.path());
+        assert_eq!(rebound.as_array().unwrap().len(), 1);
+        assert_eq!(rebound[0]["attrs"]["value"], "enabled");
+        assert_ne!(rebound[0]["attrs"]["source_ref"], old_ref);
+    }
 
     #[tokio::test]
     async fn local_publish_retries_identical_events_after_lost_receipt_and_restart() {
@@ -915,15 +1073,17 @@ mod tests {
             .unwrap();
         trace.processing();
         trace.finish(Outcome::Succeeded, Attrs::default());
+        journal.observe_current_capture(Observation::Source(Target::Screen, false));
         let mut saved = None;
         let (port, server) = serve(2, move |headers, body| {
             assert_local(headers, "POST /v1/operations/publish ");
             assert_eq!(body["device"], "win-fixture2");
             if let Some(previous) = &saved {
                 assert_eq!(previous, &body);
-                (200, json!({"accepted": 4, "gaps": 0}))
+                (200, json!({"accepted": 5, "gaps": 0}))
             } else {
-                assert_eq!(body["events"].as_array().unwrap().len(), 4);
+                assert_eq!(body["events"].as_array().unwrap().len(), 5);
+                assert_eq!(body["events"][4]["operation"], "capture.state");
                 saved = Some(body);
                 (200, json!({"accepted": 0, "gaps": 0}))
             }
@@ -1038,11 +1198,15 @@ mod tests {
             // DeviceSession also refreshes relay info after the first successful direct connection.
             let body = if request.op == "operations.publish" {
                 assert!(request.body.get("device").is_none());
-                assert_eq!(request.body["events"].as_array().unwrap().len(), 2);
+                assert_eq!(request.body["events"].as_array().unwrap().len(), 3);
+                assert_eq!(request.body["events"][2]["operation"], "capture.state");
+                assert_eq!(request.body["events"][2]["attrs"], json!({
+                    "control": "pause", "target": "collector", "value": "paused",
+                }));
                 *trace_seen.lock().unwrap() = request.body["events"][0]["trace_key"]
                     .as_str()
                     .map(str::to_owned);
-                json!({"accepted":2, "gaps":0})
+                json!({"accepted":3, "gaps":0})
             } else {
                 assert_eq!(request.op, "relay");
                 json!({})
@@ -1090,6 +1254,7 @@ mod tests {
         let old_trace = journal
             .start(Scope::current(dir.path()), Operation::Transcribe)
             .unwrap();
+        journal.observe_current_capture(Observation::Pause(true));
         let old = Destination::Remote(session);
         assert!(publish_once(&journal, &old).await);
         assert!(first_trace.lock().unwrap().is_some());

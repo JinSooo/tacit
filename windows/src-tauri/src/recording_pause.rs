@@ -1,5 +1,7 @@
+use crate::{capture_state::Observation, operation_trace::Journal};
 use chrono::{DateTime, Local, NaiveTime, TimeDelta, TimeZone, Utc};
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -25,6 +27,12 @@ impl RecordingPause {
         *self.deadline.borrow()
     }
 
+    pub(crate) fn observe(&self, record: impl FnOnce(bool)) {
+        // Serialize baselines with transitions reported from apply().
+        let deadline = self.deadline.borrow();
+        record(deadline.is_some());
+    }
+
     pub(crate) async fn run_timer(&self, mut shutdown: watch::Receiver<bool>, expire: impl Fn()) {
         let mut deadlines = self.deadline.subscribe();
         while !*shutdown.borrow() {
@@ -44,6 +52,23 @@ impl RecordingPause {
                 _ = wait => expire(),
             }
         }
+    }
+
+    pub(crate) fn apply_to_collector(
+        &self,
+        action: PauseAction,
+        now: DateTime<Utc>,
+        flag: &AtomicBool,
+        journal: &Journal,
+        on_applied: impl FnOnce(bool),
+    ) -> bool {
+        self.apply(action, now, |paused| {
+            let changed = flag.swap(paused, Ordering::SeqCst) != paused;
+            on_applied(paused);
+            if changed {
+                journal.observe_current_capture(Observation::Pause(paused));
+            }
+        })
     }
 
     pub(crate) fn apply(
@@ -98,23 +123,34 @@ mod tests {
 
     #[tokio::test]
     async fn background_timer_resumes_capture_and_publishes_the_cleared_deadline() {
+        use crate::operation_trace::test_support::{events, local_files};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
         let pause = RecordingPause::default();
         let (stop, shutdown) = watch::channel(false);
         let mut changed = pause.deadline.subscribe();
-        let capturing = Cell::new(true);
+        let paused = AtomicBool::new(false);
         let timer = pause.run_timer(shutdown, || {
-            pause.apply(PauseAction::Expire, Utc::now(), |paused| {
-                capturing.set(!paused)
-            });
+            pause.apply_to_collector(PauseAction::Expire, Utc::now(), &paused, &journal, |_| {});
         });
         let commands = async {
             let past = Utc::now() - TimeDelta::hours(2);
-            pause.apply(PauseAction::Hour, past, |paused| capturing.set(!paused));
-            assert!(!capturing.get());
+            pause.apply_to_collector(PauseAction::Hour, past, &paused, &journal, |_| {});
+            pause.apply_to_collector(
+                PauseAction::Hour,
+                past + TimeDelta::minutes(5),
+                &paused,
+                &journal,
+                |_| {},
+            );
+            assert!(paused.load(Ordering::SeqCst));
             changed.borrow_and_update();
             changed.changed().await.unwrap();
             assert_eq!(pause.deadline(), None);
-            assert!(capturing.get());
+            assert!(!paused.load(Ordering::SeqCst));
             stop.send(true).unwrap();
         };
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -122,6 +158,21 @@ mod tests {
         })
         .await
         .expect("an expired pause is cleared without an open app window");
+        let recorded = events(&journal, dir.path());
+        let recorded = recorded.as_array().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(
+            recorded[0]["attrs"],
+            json!({"control":"pause","target":"collector","value":"paused"})
+        );
+        assert_eq!(
+            recorded[1]["attrs"],
+            json!({"control":"pause","target":"collector","value":"resumed"})
+        );
+        assert!(
+            recorded[0]["at_ms"].as_i64().unwrap()
+                > (Utc::now() - TimeDelta::hours(1)).timestamp_millis()
+        );
     }
 
     #[test]
