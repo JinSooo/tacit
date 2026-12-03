@@ -29,6 +29,21 @@ function allPages(hub: HubDB, filters: Record<string, string>, options: RecordLi
   }
 }
 
+// A broad scope must reach the index path even when the 512 newest rows miss.
+function seedRecent(hub: HubDB) {
+  const time = at(10);
+  hub.db.transaction(() => {
+    hub.db.prepare(`WITH RECURSIVE sequence(n) AS (
+      SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n<33000
+    )
+    INSERT INTO records(id,schema,device,source,kind,t_start,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
+    SELECT printf('%026d',n),1,'mac','mac.screen','event',?,'Workshop monitor','inventory nursery',
+      '{"method":"manual"}','normal',0,?,? FROM sequence`).run(time, time, Date.parse(time));
+    hub.db.prepare(`INSERT INTO records_fts(rowid,title,body)
+      SELECT rowid,title,body FROM records WHERE t_start_ms=?`).run(Date.parse(time));
+  })();
+}
+
 test("tier cursors cross into the screen tier once and preserve the latest matching screen per group", () => {
   const ids = ["1", "2", "3", "4"].map(value => value.padStart(26, "0"));
   const old = screen(6);
@@ -88,6 +103,53 @@ test("a common posting list still finds the sparse matches beyond the ordered pr
   expect(allPages(ctx.db, { q: "garden", cursor })).toEqual([records[2]!.id, records[1]!.id, records[0]!.id]);
 });
 
+test("sparse single Han searches preserve exact title, body, scope, and screen matches", () => {
+  const titleOnly = screen(0, { source: "manual.note", title: "观察鸮", body: "inventory" });
+  const standalone = screen(1, { source: "manual.note", body: "hidden 鸮", sensitivity: "private" });
+  const priorScreen = screen(2, { body: "鸮巢" });
+  const latestMatch = screen(3, { body: "㐀鸮" });
+  const newerNonMatch = screen(4, { body: "warehouse" });
+  const compatibilityNeighbor = screen(5, { source: "manual.note", body: "﨎鸮" });
+  const symbolNeighbor = screen(6, { source: "manual.note", body: "䷀鸮" });
+  const unassigned = screen(7, { source: "manual.note", body: "观察\u9fff" });
+  const records = [titleOnly, standalone, priorScreen, latestMatch, newerNonMatch, compatibilityNeighbor,
+    symbolNeighbor, unassigned];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  seedRecent(ctx.db);
+
+  expect(allPages(ctx.db, { q: "龘" })).toEqual([]);
+  expect(allPages(ctx.db, { q: "鸮" })).toEqual([
+    symbolNeighbor.id, compatibilityNeighbor.id, standalone.id, titleOnly.id, latestMatch.id,
+  ]);
+  expect(allPages(ctx.db, { q: "鸮" }, { ...agent, recordFilter: "r.sensitivity<>'private'" })).toEqual([
+    symbolNeighbor.id, compatibilityNeighbor.id, titleOnly.id, latestMatch.id,
+  ]);
+  expect(allPages(ctx.db, { q: "鸮", source: "mac.screen", to: at(2) })).toEqual([priorScreen.id]);
+  expect(allPages(ctx.db, { q: "䷀" })).toEqual([symbolNeighbor.id]);
+  expect(allPages(ctx.db, { q: "\u9fff" })).toEqual([unassigned.id]);
+});
+
+test("single Han candidate seeks see sync, true deletion and rowid reuse from a second connection", () => {
+  seedRecent(ctx.db);
+  const peer = new HubDB(ctx.file, ctx.config.dbKey, { fileMustExist: true });
+  try {
+    const synced = screen(1, { source: "manual.note", body: "龘巢" });
+    const rowid = (id: string) => peer.db.prepare<[string], number>("SELECT rowid FROM records WHERE id=?").pluck().get(id);
+    expect(allPages(ctx.db, { q: "龘" })).toEqual([]);
+    expect(peer.ingest([synced], synced.device).accepted).toBe(1);
+    expect(allPages(ctx.db, { q: "龘" })).toEqual([synced.id]);
+    const deletedRowid = rowid(synced.id!);
+    expect(peer.delete(synced.id!)).toBe(true);
+    const reused = screen(2, { source: "manual.note", body: "新鸮" });
+    expect(peer.ingest([reused], reused.device).accepted).toBe(1);
+    expect(rowid(reused.id!)).toBe(deletedRowid);
+    expect(allPages(ctx.db, { q: "龘" })).toEqual([]);
+    expect(allPages(ctx.db, { q: "鸮" })).toEqual([reused.id]);
+  } finally {
+    peer.close();
+  }
+});
+
 test("bounded FTS matches stay ordered by event time when records arrive out of order", () => {
   const records = Array.from({ length: 2200 }, (_, i) => fixture({
     source: "manual.note", t_start: at(i === 0 ? 5000 : i === 2198 ? -50 : i),
@@ -127,12 +189,17 @@ test("FTS health checks canonical rows and rebuild repairs a missing row and an 
 test("old encrypted v19 snapshots page without installing the indexes and normal reopening adds them", () => {
   const old = screen(3), newer = screen(4);
   expect(ctx.db.ingest([old, newer]).accepted).toBe(2);
+  seedRecent(ctx.db);
   const indexes = Array.from(recordSearchIndexes.matchAll(/CREATE INDEX IF NOT EXISTS (\w+)/g), match => match[1]!);
   for (const name of indexes) ctx.db.db.exec(`DROP INDEX ${name}`);
   ctx.db.close();
   const oldBytes = readFileSync(ctx.file);
   const frozen = new HubDB(ctx.file, ctx.config.dbKey, { frozen: true, fileMustExist: true });
-  try { expect(allPages(frozen, { q: "育苗" })).toEqual([newer.id]); }
+  try {
+    expect(allPages(frozen, { q: "育苗" })).toEqual([newer.id]);
+    expect(allPages(frozen, { q: "苗" })).toEqual([newer.id]);
+    expect(allPages(frozen, { q: "龘" })).toEqual([]);
+  }
   finally { frozen.close(); }
   expect(readFileSync(ctx.file)).toEqual(oldBytes);
 
