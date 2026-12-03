@@ -277,7 +277,7 @@ export class Projection {
           ${before ? "AND (a.at,a.id)<(?,?)" : ""}
         UNION ALL
         SELECT a.id,a.at,a.tool,a.kind FROM agent_reads a
-        WHERE a.ok=1 AND a.kind IN ('search','get') AND json_type(a.args,'$.versioned_results') IS NULL
+        WHERE a.ok=1 AND a.kind IN ('search','get') AND json_type(a.args,'$.versioned_results') IS NULL AND json_array_length(a.result_ids)>0
           ${before ? "AND (a.at,a.id)<(?,?)" : ""}
           AND ((a.kind='search' AND EXISTS(
             SELECT 1 FROM json_each(a.result_ids) result JOIN visible v ON v.id=result.value

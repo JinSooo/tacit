@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
@@ -143,4 +145,24 @@ test("source audit history uses immutable returned versions across a correction 
   expect(history()).toHaveLength(0);
   await read("get", { id: root.id, level: "detail", version_id: root.id });
   expect(history()).toHaveLength(1);
+});
+
+test("search-index CLI checks and rebuilds both projections on an encrypted database", async () => {
+  const record = fixture({ source: "manual.note", body: "测试舱门" });
+  ctx.db.ingest([record]);
+  new DistillStore(ctx.db).upsertThread({ id: "t", title: "复核预算", status: "active" });
+  ctx.db.db.exec("DELETE FROM records_fts; DELETE FROM summary_documents");
+  ctx.db.close();
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const run = (action: string) => spawnSync(process.execPath, [cli, "search-index", action], {
+    env: { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey }, encoding: "utf8", timeout: 15_000,
+  });
+  expect(run("check").status).toBe(1);
+  const repaired = run("rebuild");
+  expect(repaired.status, repaired.stderr).toBe(0);
+  expect(JSON.parse(repaired.stdout).status).toBe("ok");
+  expect(run("check").status).toBe(0);
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect((await read("search", { q: "舱门" })).page.records[0].id).toBe(record.id);
+  expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("t");
 });

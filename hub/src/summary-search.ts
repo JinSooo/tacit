@@ -7,6 +7,12 @@ const sources = [
     watched: ["id", "thread_id", "kind", "invalid_at", "text"] },
 ] as const;
 
+function documentSelect({ table, owner, fields }: typeof sources[number]) {
+  // The padding gives the last one or two Han characters of each field a full trigram.
+  const text = fields.map(f => `coalesce(${f},'')`).join(" || char(10) || ") + " || '  '";
+  return `SELECT '${table}',id,${owner},${text} FROM ${table}`;
+}
+
 /** Stable integer document IDs survive a VACUUM of the source tables. Only searchable text enters the projection. */
 export function ensureSummarySearch(db: HubDB["db"]) {
   const exists = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summary_documents'").get();
@@ -27,10 +33,9 @@ export function ensureSummarySearch(db: HubDB["db"]) {
       INSERT INTO summary_fts(rowid,text) VALUES(new.seq,new.text);
     END;
   `);
-  for (const { table, owner, fields, predicate, watched } of sources) {
-    // Control characters cannot occur in a search term. Two trailing spaces also index a final two-Han-character word.
-    const text = fields.map(f => `coalesce(${f},'')`).join(" || char(10) || ") + " || '  '";
-    const select = `SELECT '${table}',id,${owner},${text} FROM ${table}`;
+  for (const source of sources) {
+    const { table, predicate, watched } = source;
+    const select = documentSelect(source);
     const insert = "INSERT INTO summary_documents(origin,source_id,owner_id,text) ";
     if (!exists) db.exec(insert + select + (predicate ? " WHERE " + predicate : ""));
     const eligible = predicate ? " AND " + predicate : "";
@@ -73,4 +78,25 @@ export function summaryMatches(kind: "threads" | "projects", terms: string[]) {
     args.push(term);
   }
   return { where, args: args as (string | number)[] };
+}
+
+
+export function checkSummarySearch(db: HubDB["db"]) {
+  db.exec("INSERT INTO summary_fts(summary_fts,rank) VALUES('integrity-check',1)");
+  for (const source of sources) {
+    const expected = documentSelect(source) + (source.predicate ? " WHERE " + source.predicate : "");
+    const actual = `SELECT origin,source_id,owner_id,text FROM summary_documents WHERE origin='${source.table}'`;
+    if (db.prepare(`SELECT 1 FROM (${expected} EXCEPT ${actual}) LIMIT 1`).get() ||
+        db.prepare(`SELECT 1 FROM (${actual} EXCEPT ${expected}) LIMIT 1`).get()) {
+      throw new Error("Summary search index differs from stored summaries");
+    }
+  }
+}
+
+export function rebuildSummarySearch(db: HubDB["db"]) {
+  for (const { table } of sources) for (const event of ["insert","update","delete"]) {
+    db.exec(`DROP TRIGGER IF EXISTS summary_${table}_${event}`);
+  }
+  db.exec("DROP TABLE IF EXISTS summary_terms; DROP TABLE IF EXISTS summary_fts; DROP TABLE IF EXISTS summary_documents");
+  ensureSummarySearch(db);
 }

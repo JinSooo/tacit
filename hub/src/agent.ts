@@ -481,9 +481,8 @@ export class AgentReads {
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
     // Search returns raw records last. Keep their count alongside the existing IDs so a
     // summary sharing a record's ID cannot be mistaken for a result containing that record.
-    if (status === 200 && kind === "search") {
+    if (status === 200 && kind === "search" && ids.length) {
       args.record_result_count = (value as Item).records.length;
-      if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
       const { project_id } = value as { project_id: string | null };
@@ -498,7 +497,7 @@ export class AgentReads {
     }
     if (status === 200) {
       const output = value as Item;
-      if (kind === "get" || kind === "search") args.versioned_results = true;
+      if (ids.length && (kind === "get" || kind === "search")) args.versioned_results = true;
       const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
         : kind === "search" || kind === "timeline" ? output.records : [];
       if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.id, version_id: r.version_id, content_hash: r.content_hash }));
@@ -626,6 +625,7 @@ export class AgentReads {
     }
     const reads = page.map(r => {
       const args = JSON.parse(r.args);
+      delete args.versioned_results;
       if (r.kind === "search" && r.at <= expiredBefore) delete args.q;
       const versions = versionsByAudit.get(r.id);
       return { ...r, args, result_ids: JSON.parse(r.result_ids), ...(versions?.length ? { result_versions: versions } : {}) };
