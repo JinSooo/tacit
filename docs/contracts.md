@@ -364,6 +364,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 项目进展只读当前项目的事项简略版。给进行中的事项，以及近 3 天内有活动的暂停事项；排除生活事项和全私密事项，优先保留最近活动，逐项标注摘要截至时间及待整理状态。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适事项时留空，AI 仍可用 search / get 查询。审计的 `result_ids` 对应给出的事项 id。
 - 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，Agent 可照常主动查询。
 - Agent 搜索在命中的屏幕记录里按设备、应用、窗口、页面和标题选最新一条，私密记录单独选。按搜索时间范围筛选后选代表，选完再分页。完整的活动仍可从 `timeline`、History 或原始记录 ID 查到。
+- `bun hub/src/cli.ts search-index check` 核对原文、摘要与全文索引。维护时可运行 `search-index rebuild` 从权威表重建两个索引，校验通过后一起提交。两项操作会占用写锁，耗时随库大小增长。
 - **追加（`append`）**：写一条 `source=manual.agent`、`kind=event` 的记录，旧令牌接口的 `device=mac`，设备操作的 `device` 为调用方的设备 ID，`source_ref` 取 Agent 给的外部标识（如 Notion 页面 URL / ID），没给就用脱敏后标题和正文的 `sha256:<hex>`；`t_start` 取 `occurred_at`（须带时区），默认现在；`context.app` = `tool`，`context.url` 取 `url`（没给且 `source_ref` 是 http(s) 链接时用它），`project`、`tags` 进 `context.extra`；`sensitivity` 只能是 `normal` / `private`。同一事务里按 `(manual.agent, source_ref)` 判断：
   - 有墓碑 → `result: "deleted"`，不写；
   - 不存在 → 走 ingest（校验、拦密钥）写入，`result: "created"`；

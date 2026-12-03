@@ -147,7 +147,7 @@ async function serve(args: string[] = []): Promise<void> {
   }
 }
 
-const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | audio consolidate | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | audio consolidate | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
+const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, name] = argv;
@@ -156,6 +156,26 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (command === "history-verify") {
     try { return await (await import("./history-verify.ts")).runHistoryVerify(argv.slice(1)); }
     catch { console.log('{"status":"unavailable"}'); return; }
+  }
+  if (command === "search-index") {
+    const action = argv[1];
+    if (argv.length !== 2 || (action !== "check" && action !== "rebuild")) throw new InputError("search-index check|rebuild");
+    const [{ loadConfig }, { HubDB }, { checkSummarySearch, rebuildSummarySearch }] = await Promise.all([
+      import("./config.ts"), import("./db.ts"), import("./summary-search.ts"),
+    ]);
+    const config = loadConfig(), hub = new HubDB(join(config.dataDir, "history.db"), config.dbKey, { fileMustExist: true });
+    try {
+      hub.db.transaction(() => {
+        if (action === "rebuild") {
+          hub.rebuildRecordSearchIndex();
+          rebuildSummarySearch(hub.db);
+        }
+        hub.checkRecordSearchIndex();
+        checkSummarySearch(hub.db);
+      }).immediate();
+      console.log(JSON.stringify({ action, status: "ok" }));
+    } finally { hub.close(); }
+    return;
   }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "serve") return serve(argv.slice(1));

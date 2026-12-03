@@ -29,7 +29,7 @@ export function ensureAgentAuditSchema(hub: HubDB): void {
     CREATE INDEX IF NOT EXISTS agent_read_versions_result ON agent_read_versions(result_id);
     CREATE INDEX IF NOT EXISTS agent_read_versions_version ON agent_read_versions(version_id);
     CREATE INDEX IF NOT EXISTS agent_legacy_source_reads ON agent_reads(at DESC,id DESC)
-      WHERE ok=1 AND kind IN ('search','get') AND json_type(args,'$.versioned_results') IS NULL;
+      WHERE ok=1 AND kind IN ('search','get') AND json_type(args,'$.versioned_results') IS NULL AND json_array_length(result_ids)>0;
     CREATE INDEX IF NOT EXISTS agent_search_query_expiry ON agent_reads(at)
       WHERE kind='search' AND json_type(args,'$.q') IS NOT NULL;
     CREATE TRIGGER IF NOT EXISTS agent_read_version_insert AFTER INSERT ON agent_reads
