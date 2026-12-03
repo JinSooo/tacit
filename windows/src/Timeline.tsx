@@ -6,7 +6,7 @@ import { api } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
 import type { Route } from "./Sidebar";
-import { DetailedDay } from "./DetailedDay";
+import { DetailedDay, DeviceFilter } from "./DetailedDay";
 import { DelayedMessage } from "./DelayedMessage";
 import { DayActivityStrip } from "./DayActivityStrip";
 import { DayNavigation } from "./DayNavigation";
@@ -32,6 +32,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const target = useRef<HTMLButtonElement>(null);
   const focused = useRef<TimelineFocus>(undefined);
   const [expanded, setExpanded] = useState<{ day: string; id: string }>();
+  const [device, setDevice] = useState<string>();
   const [revision, setRevision] = useState(0);
   const changed = () => setRevision(n => n + 1);
   const ready = snapshot?.hub.state === "running";
@@ -45,8 +46,11 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     ...polished.map(item => ({ item, draft: false })),
     ...drafts.map(item => ({ item, draft: true })),
   ].sort((a, b) => Date.parse(b.item.t_start) - Date.parse(a.item.t_start) || b.item.id.localeCompare(a.item.id));
+  const devices = [...new Set(rows.flatMap(({ item }) => item.devices ?? []))].sort();
+  const visibleDevice = device && devices.includes(device) ? device : undefined;
+  const visibleRows = visibleDevice ? rows.filter(({ item }) => item.devices?.includes(visibleDevice) ?? true) : rows;
   const targetId = focus?.day === day ? focus.segment : undefined;
-  const targetExists = rows.some(({ item }) => item.id === targetId);
+  const targetExists = visibleRows.some(({ item }) => item.id === targetId);
   useEffect(() => {
     if (!detailed && targetId && targetExists && focused.current !== focus) {
       focused.current = focus;
@@ -55,8 +59,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       target.current?.focus({ preventScroll: true });
     }
   }, [day, detailed, focus, targetExists, targetId]);
-  const newestDraft = rows.find(row => row.draft)?.item.id;
-  const showProjects = new Set(rows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
+  const newestDraft = visibleRows.find(row => row.draft)?.item.id;
+  const showProjects = new Set(visibleRows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
 
   const requests = useResource("requests", api.requests, 10_000, ready && day === today).data;
   const organizing = requests?.some(request => request.kind === "regen_days"
@@ -77,8 +81,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
 
   const navigation = <DayNavigation day={day} today={today} setDay={setDay} detailed={detailed} setDetailed={setDetailed} lang={lang} ready={ready} />;
   const header = <div className="timeline-header">
-    {diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
-    {!detailed && <DayActivityStrip day={day} items={rows.map(row => row.item)} lang={lang} />}
+    {!detailed && devices.length > 1 && <label className="timeline-device-filter"><span>{t.device}</span><DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={setDevice} /></label>}
+    {(detailed || !visibleDevice) && diary?.detail?.summary && <p className="overview">{diary.detail.summary}</p>}
+    {!detailed && <DayActivityStrip day={day} items={visibleRows.map(row => row.item)} lang={lang} />}
     <TimelineNotice snapshot={snapshot} statusError={statusError} projects={projects} lang={lang}
       openSettings={panel => go({ page: "settings", panel })} onProjectChange={onProjectChange} />
     <RecordingRecoveryLine key={day} day={day} lang={lang} changed={changed} />
@@ -101,8 +106,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
         </button>
         {showRecent && <RecentRecords ids={recent.map(record => record.id).join(",")} lang={lang} openRecord={openRecord} changed={changed} />}
       </div>}
-      {rows.length > 0 && <ol className="activities">
-        {rows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang} rowRef={item.id === targetId ? target : undefined}
+      {visibleRows.length > 0 && <ol className="activities">
+        {visibleRows.map(({ item, draft }) => <ActivityRow key={item.id} item={item} draft={draft} lang={lang} rowRef={item.id === targetId ? target : undefined}
           organizing={!!organizing && item.id === newestDraft} open={expanded?.day === day && expanded.id === item.id}
           project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
           toggle={() => setExpanded(previous => previous?.id === item.id && previous.day === day ? undefined : { day, id: item.id })}>
@@ -113,8 +118,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       </ol>}
       {ready && diary !== undefined && <footer className="timeline-footer">
         <span className={diary?.failed ? "attention" : ""}>
-          {cutoff && rows.length ? t.cutoff(formatTime(cutoff, lang), drafts.length > 0) : ""}
-          {diary?.failed && rows.length > 0 && <span>{t.summaryFailed}</span>}
+          {cutoff && visibleRows.length ? t.cutoff(formatTime(cutoff, lang), visibleRows.some(row => row.draft)) : ""}
+          {diary?.failed && visibleRows.length > 0 && <span>{t.summaryFailed}</span>}
         </span>
         <button className="text-button" onClick={() => setDetailed(true)}>{t.allRecords}</button>
       </footer>}

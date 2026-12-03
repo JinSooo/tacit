@@ -27,10 +27,13 @@ import top.jinso.tacit.data.storedBytes
 
 internal data class TimelineItem(
     val id: String, val start: Instant, val title: String, val description: String,
-    val sources: List<String>, val recordIds: Set<String>,
+    val sources: List<String>, val devices: Set<String>, val recordIds: Set<String>,
     /** 还没被模型整理的草稿段，列表上用空心点，和 Mac 一致。 */
     val draft: Boolean = false,
 )
+
+internal fun TimelineItem.matchesDevice(selection: String?): Boolean =
+    selection == null || devices.isEmpty() || selection in devices
 
 internal data class TimelineDay(
     val overview: String?, val items: List<TimelineItem>, val drafts: List<TimelineItem>,
@@ -67,7 +70,8 @@ private fun JSONObject.items(key: String, draft: Boolean = false): List<Timeline
     TimelineItem(
         item.getString("id"), OffsetDateTime.parse(item.getString("t_start")).toInstant(),
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
-        item.optJSONArray("sources")?.strings().orEmpty(), item.optJSONArray("record_ids")?.strings().orEmpty().toSet(), draft,
+        item.optJSONArray("sources")?.strings().orEmpty(), item.optJSONArray("devices")?.strings().orEmpty().toSet(),
+        item.optJSONArray("record_ids")?.strings().orEmpty().toSet(), draft,
     )
 }
 

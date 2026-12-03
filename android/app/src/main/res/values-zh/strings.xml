@@ -25,6 +25,8 @@
     <string name="free_up_space">清理空间</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次与中枢同步时会重新下载。</string>
+    <string name="device_filter">按设备筛选</string>
+    <string name="all_devices">全部设备</string>
     <string name="clear_cache">清除</string>
     <string name="transcribed_recordings">已转写的录音</string>
     <string name="audio_cleanup_hint">删除这台设备上的原声，保留转写文字。</string>

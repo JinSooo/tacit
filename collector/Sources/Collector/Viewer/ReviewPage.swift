@@ -56,6 +56,7 @@ private struct ReviewDayContent: View {
   @State private var dateEdge: HorizontalEdge = .trailing
   @State private var stale = false
   @State private var staleTimer: Task<Void, Never>?
+  @State private var timelineDevice: String?
   let today: Date
   let now: Date
   let refresh: Int
@@ -82,6 +83,14 @@ private struct ReviewDayContent: View {
   private var failed: Bool { review?.failed?.value == true }
   private var isToday: Bool { day == today }
   private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday) }
+  private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
+  private var compactDevice: String? { timelineDevice.flatMap { compactDevices.contains($0) ? $0 : nil } }
+  private var compactRows: [(item: DayDiary.Item, isDraft: Bool)] {
+    (selection.drafts.map { (item: $0, isDraft: true) } + compactItems.map { (item: $0, isDraft: false) })
+      .filter { TimelineDeviceFilter.matches($0.item, selection: compactDevice) }
+      .sorted { ($0.item.tStart, $0.item.id) > ($1.item.tStart, $1.item.id) }
+  }
+  private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
 
@@ -92,7 +101,7 @@ private struct ReviewDayContent: View {
       } else {
         HistoryPage(reading: reading.detailed, day: day, diary: current ? review : nil, dayRecords: current ? records.value : nil,
                     dayError: current ? records.error : nil, refresh: refresh) { stats in
-          dayHeader(stats: stats)
+          dayHeader(stats: stats, filteredDevice: reading.detailed.device)
         }
         .id(day)
       }
@@ -140,19 +149,15 @@ private struct ReviewDayContent: View {
         dayHeader().padding(.horizontal, TimelineReadingLayout.edge)
         // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
         LazyVStack(spacing: 0) {
-          let selection = self.selection
-          let drafts = selection.drafts
-          let items = selection.reviewedItems ?? []
-          let showsProjects = TimelineProjectLabels.showsNames(in: drafts + items)
+          let rows = compactRows
+          let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
           // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-          let rows = (drafts.map { (item: $0, isDraft: true) } + items.map { (item: $0, isDraft: false) })
-            .sorted { ($0.item.tStart, $0.item.id) > ($1.item.tStart, $1.item.id) }
           ForEach(rows, id: \.item.id) { row in
             let item = row.item
             TimelineSegmentRow(day: day, item: item, records: records.value,
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: row.isDraft && item.id == drafts.last?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
+                               isOrganizing: row.isDraft && item.id == self.selection.drafts.last?.id && TimelineCatchUp.isRunning(store.catchUpRequest),
                                expanded: reading.expanded == item.id) {
               reading.expanded = reading.expanded == item.id ? nil : item.id
             }
@@ -171,22 +176,29 @@ private struct ReviewDayContent: View {
     }
   }
 
-  private func dayHeader(stats: HistoryDayStats? = nil) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
+  private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
+    let activeDevice = density == .compact ? compactDevice : filteredDevice
+    return VStack(alignment: .leading, spacing: 12) {
       dateLine
+      if density == .compact, compactDevices.count > 1 {
+        devicePicker
+      }
       if let stats {
         stats.frame(maxWidth: .infinity, alignment: .trailing)
       }
       if localSetup == nil || hasSegments {
-        headline
+        headline(filteredDevice: activeDevice)
           .id(day)
           .transition(.dayChange)
           .opacity(stale ? 0.45 : 1)
-        if density == .compact, !reading.activityIntervals.isEmpty {
-          DayActivityStrip(intervals: reading.activityIntervals, day: day)
-            .id(day)
-            .transition(.dayChange)
-            .opacity(stale ? 0.45 : 1)
+        if density == .compact {
+          let intervals = TimelineActivity.confirmedIntervals(for: compactRows.map(\.item), on: day)
+          if !intervals.isEmpty {
+            DayActivityStrip(intervals: intervals, day: day)
+              .id(day)
+              .transition(.dayChange)
+              .opacity(stale ? 0.45 : 1)
+          }
         }
       }
       if localSetup == nil {
@@ -214,6 +226,22 @@ private struct ReviewDayContent: View {
                      minuteModel: reading.setup?.minuteModel)
         .transition(.notice)
     }
+  }
+
+  private var devicePicker: some View {
+    HStack(spacing: 8) {
+      PhIcon("funnel-simple", fill: compactDevice != nil, size: 14)
+      Picker(L10n.device, selection: $timelineDevice) {
+        Text(L10n.allDevices).tag(String?.none)
+        ForEach(compactDevices, id: \.self) { device in
+          Text(device).tag(String?.some(device))
+        }
+      }
+      .pickerStyle(.menu)
+      .labelsHidden()
+    }
+    .font(.system(size: TextSize.caption))
+    .foregroundStyle(Palette.muted)
   }
 
   private var dateLine: some View {
@@ -332,8 +360,8 @@ private struct ReviewDayContent: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
-  @ViewBuilder private var headline: some View {
-    if hasSegments, let summary = review?.summary {
+  @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
+    if filteredDevice == nil, hasSegments, let summary = review?.summary {
       ReviewHeadline(text: summary, size: TextSize.title)
         .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)

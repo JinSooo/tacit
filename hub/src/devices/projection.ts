@@ -340,7 +340,7 @@ export class Projection {
     const thread = (item as DraftItem).thread_id;
     const fields = { id, title, t_start, t_end, active_seconds, sources,
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
-      record_ids, project_id: project_id && this.projectData(project_id) ? project_id : null,
+      record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectData(project_id) ? project_id : null,
       ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),

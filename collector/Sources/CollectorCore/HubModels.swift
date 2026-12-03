@@ -360,6 +360,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let evidence: [Reference]
     public let apps: [App]?
     public let recordIds: [String]?
+    public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
 
@@ -382,13 +383,14 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let sources: [String]
     public let apps: [Item.App]
     public let recordIds: [String]
+    public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
 
     public var item: Item {
       Item(id: id, title: title, description: excerpt, tStart: tStart, tEnd: tEnd,
            activeSeconds: activeSeconds, activeIntervals: activeIntervals, sources: sources, evidence: [], apps: apps,
-           recordIds: recordIds, projectId: projectId, threadId: threadId)
+           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId)
     }
   }
   public struct Body: Decodable, Equatable, Sendable {

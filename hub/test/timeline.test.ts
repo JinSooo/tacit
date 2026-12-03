@@ -12,7 +12,7 @@ const at = (minutes: number) => toLocalIso(midnight + minutes * 60_000);
 function segment(id: string, recordIds: string[], project: string | null = "trail", start = 0): ReviewItem {
   return {
     id, title: "校对步道地图", description: "核对石桥到林场的路线。", t_start: at(start), t_end: at(start + 4),
-    active_seconds: 240, sources: ["manual.note"], apps: [{ source: "manual.note", app: null }], record_ids: recordIds,
+    active_seconds: 240, sources: ["manual.note"], apps: [{ source: "manual.note", app: null }], record_ids: recordIds, devices: ["mac"],
     project_id: project, evidence: [],
   };
 }

@@ -60,6 +60,7 @@ import top.jinso.tacit.ui.onboarding.SystemPage
 import top.jinso.tacit.ui.onboarding.openSystemPage
 import top.jinso.tacit.sync.TimelineSnapshot
 import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
@@ -187,6 +188,7 @@ import java.util.concurrent.CompletableFuture
     val reduceMotion = LocalReduceMotion.current
     val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes, so the arrows never move under a finger.
@@ -222,8 +224,20 @@ import java.util.concurrent.CompletableFuture
             dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
         }, label = "day") { day ->
             val dayTimeline = timeline.days[day]
+            val scenes = local[day].orEmpty()
+            val projected = dayTimeline?.entries(day == today).orEmpty()
+            val devices = (projected.flatMap { it.devices } +
+                scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(app.prefs.device) }.orEmpty())
+                .distinct().sorted()
+            val visibleDevice = selectedDevice?.takeIf { it in devices }
+            val entries = (projected.filter { it.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
+                scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == app.prefs.device) }
+                    .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
-        dayTimeline?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+        if (devices.size > 1) item(key = "device-filter") {
+            TimelineDeviceFilterMenu(devices, visibleDevice, { selectedDevice = it }, Modifier.padding(top = 4.dp, bottom = 4.dp, end = 12.dp))
+        }
+        if (visibleDevice == null) dayTimeline?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             item(key = "overview") {
                         Text(overview, Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp, bottom = 12.dp),
                     style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
@@ -300,9 +314,6 @@ import java.util.concurrent.CompletableFuture
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Normal, color = tacitColors.muted)
         }
-        val scenes = local[day].orEmpty()
-        val entries = (dayTimeline?.entries(day == today).orEmpty().map { TimelineEntry.Projected(it) } +
-            scenes.filter { it.records.isNotEmpty() }.map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
         entries.forEachIndexed { index, entry ->
             item(key = entry.key) {
                 val summary = (entry as? TimelineEntry.Local)?.scene?.records?.firstNotNullOfOrNull { summaries[it.id] }
@@ -464,6 +475,33 @@ import java.util.concurrent.CompletableFuture
             },
             onDismiss = { showDatePicker = false },
         )
+    }
+}
+
+@Composable
+private fun TimelineDeviceFilterMenu(
+    devices: List<String>, value: String?, onChange: (String?) -> Unit, modifier: Modifier = Modifier,
+) {
+    val strings = uiStrings()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box(modifier) {
+        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Icon(Icons.Outlined.FilterList, strings.text(R.string.device_filter), Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(value ?: strings.text(R.string.all_devices), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(strings.text(R.string.all_devices)) },
+                onClick = { onChange(null); expanded = false },
+            )
+            devices.forEach { device ->
+                DropdownMenuItem(
+                    text = { Text(device, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = { onChange(device); expanded = false },
+                )
+            }
+        }
     }
 }
 

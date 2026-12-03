@@ -1491,9 +1491,11 @@ test("设备日记和项目时间线下推精确区间，响应放不下时仍�
     const live = todayChange.data as DayPayload;
     expect(previous.detail?.items.map(row => row.id)).toEqual([precise.id, legacy.id]);
     expect(previous.detail?.items[0]?.active_intervals).toEqual(intervals);
+    expect(previous.detail?.items[0]?.devices).toEqual([precise.device]);
     expect(previous.detail?.items[0]?.apps).toEqual([{ source: "mac.screen", app: "org.example.planner", name: "Lighthouse Planner" }]);
     expect(previous.detail?.items[1]).not.toHaveProperty("active_intervals");
     expect(live.drafts).toMatchObject([{ id: current.id, active_intervals: [{ start: current.t_start, end: current.t_end }] }]);
+    expect(live.drafts?.[0]?.devices).toEqual([current.device]);
     expect(live.drafts?.[0]?.apps).toEqual([{ source: "codex.session", app: "codex", name: "Codex" }]);
     expect(JSON.stringify(synced.body)).not.toContain(nestedMarker);
 
