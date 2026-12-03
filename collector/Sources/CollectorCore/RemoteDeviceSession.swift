@@ -80,6 +80,16 @@ public actor RemoteDeviceSession {
   private var testingModelConnection = false
   private var checkingConnection = false
   private var oversizedReplies: Set<String> = []
+  private var captureRecorder: OperationRecorder?
+
+  public func setCaptureRecorder(_ recorder: OperationRecorder?) {
+    let scope = OperationRecorder.scope(route: route, device: link.device_id, identity: link.hub_pk)
+    captureRecorder = recorder?.scope == scope ? recorder : nil
+  }
+
+  private func captureTrace(_ ids: [String]) -> OperationTrace? {
+    ids.first.flatMap { captureRecorder?.trace(.upload, subject: $0) }
+  }
 
   init(access: RemoteDeviceAccess, route: HubBinding.Route, link: RemoteDeviceLink, revision: UUID,
        transport: @escaping RemoteDeviceAccess.TransportFactory,
@@ -326,10 +336,13 @@ public actor RemoteDeviceSession {
       let prepared = try await makeBatch(records, wireLimit: DeviceProtocol.maxEnvelopeBytes, plainLimit: 4 * 1024 * 1024)
       do {
         try markCaptureSubmitted(prepared.ids, requireDurable: false)
-        let reply = try await sendDirect(prepared.request, to: url, timeout: 15)
-        let payload = try await verified(reply, request: prepared.request)
+        let request = await tracedCapture(prepared, wireLimit: DeviceProtocol.maxEnvelopeBytes, plainLimit: 4 * 1024 * 1024)
+        let reply = try await sendDirect(request, to: url, timeout: 15)
+        let payload = try await verified(reply, request: request)
         return CaptureDelivery(ids: prepared.ids, body: payload.bodyData, nonce: nil)
-      } catch where Self.canRetryIngest(error) {
+      } catch {
+        captureTrace(prepared.ids)?.record(.error, .running, .failure(error))
+        guard Self.canRetryIngest(error) else { throw error }
         await selectDirect(excluding: url)
         guard direct == nil else { throw error }
         // Use a fresh nonce on the other channel. Record IDs remain unchanged.
@@ -344,8 +357,24 @@ public actor RemoteDeviceSession {
     let wireLimit = try await messageLimit(mailbox)
     let prepared = try await makeBatch(durable, wireLimit: wireLimit, plainLimit: Self.relayPlaintextLimit,
                                        countLimit: journal?.captureBatchLimit ?? 200)
-    _ = try await enqueue(prepared.request, mailbox: mailbox, capture: true)
+    let request = await tracedCapture(prepared, wireLimit: wireLimit, plainLimit: Self.relayPlaintextLimit)
+    do {
+      _ = try await enqueue(request, mailbox: mailbox, capture: true)
+    } catch {
+      captureTrace(prepared.ids)?.record(.error, .running, .failure(error))
+      throw error
+    }
     throw Failure.awaitingReceipt
+  }
+
+  private func tracedCapture(_ prepared: (ids: [String], request: SealedDeviceRequest), wireLimit: Int,
+                             plainLimit: Int) async -> SealedDeviceRequest {
+    guard let context = await captureTrace(prepared.ids)?.attempt(.init(status: .sending, recordCount: prepared.ids.count)),
+          var body = prepared.request.body else { return prepared.request }
+    body["operation_context"] = context.json
+    guard let request = try? await codec().makeSealedRequest(op: "ingest", body: body),
+          request.wireData.count < wireLimit, request.plaintextBytes <= plainLimit else { return prepared.request }
+    return request
   }
 
   private func makeBatch(
@@ -466,7 +495,7 @@ public actor RemoteDeviceSession {
         if self.direct != nil { throw error }
         relayRequest = try await codec().makeSealedRequest(op: op, body: body)
       } catch {
-        if Self.canRetryIngest(error) { checkedAt = .distantPast }
+        if op != OperationRecorder.publishOp, Self.canRetryIngest(error) { checkedAt = .distantPast }
         throw error
       }
     }
@@ -534,7 +563,7 @@ public actor RemoteDeviceSession {
     try validate()
     // Authenticated success is the only event that can reset the retry
     // delay or re-enable/refresh the mailbox configuration.
-    if let op = request.operation, op != "relay" {
+    if let op = request.operation, op != "relay", op != OperationRecorder.publishOp {
       let shouldRefresh = clock().timeIntervalSince(relayRefreshAt) >= 30
       if shouldRefresh || journal?.retryDelays?[op] != nil,
          let payload = try? await verified(reply, request: request), (200..<300).contains(payload.status) {
@@ -756,6 +785,7 @@ public actor RemoteDeviceSession {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     var stableBody = body
+    if operation == "ingest" || operation.hasPrefix("audio.") { stableBody.removeValue(forKey: "operation_context") }
     if operation == "ingest", body["verify_audio_duplicate"] != .bool(true), let records = body["records"]?.arrayValue {
       stableBody["records"] = .array(records.map {
         guard var record = $0.objectValue, record["source_ref"]?.stringValue?.isEmpty == false else { return $0 }
@@ -782,14 +812,14 @@ public actor RemoteDeviceSession {
   }
 
   private static func relayAllowed(_ op: String) -> Bool {
-    ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
+    ["ingest", OperationRecorder.publishOp, "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
      "conversations.detail", "timeline.query", "timeline.locate"].contains(op)
       || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 
   private static func canReseal(_ op: String) -> Bool {
-    op.hasPrefix("history.import.") || ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "collector.status",
+    op.hasPrefix("history.import.") || ["ingest", OperationRecorder.publishOp, "sync", "sync.ack", "audio.sync", "audio.sync.ack", "collector.status",
      "records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate",
      "projection.pull", "projection.ack", "projection.status", "status.get"].contains(op)
   }
@@ -810,7 +840,7 @@ public actor RemoteDeviceSession {
   }
 
   private func enqueue(_ request: SealedDeviceRequest, mailbox: RemoteRelayMailbox, capture: Bool, freshRead: Bool = false) async throws -> String {
-    guard let op = request.operation, let body = request.body else { throw Failure.invalidJournal }
+    guard let op = request.operation, var body = request.body else { throw Failure.invalidJournal }
     guard mailboxOperationAllowed(op) else { throw RemoteSwitchWriteGate.Paused() }
     if mailboxPaused(mailbox) { throw Failure.awaitingReceipt }
     if retryIsDelayed(op) {
@@ -820,6 +850,11 @@ public actor RemoteDeviceSession {
       throw Failure.awaitingReceipt
     }
     let limit = try await messageLimit(mailbox)
+    var request = request
+    if (request.plaintextBytes > Self.relayPlaintextLimit || request.wireData.count >= limit),
+       body.removeValue(forKey: "operation_context") != nil {
+      request = try await codec().makeSealedRequest(op: op, body: body)
+    }
     guard request.plaintextBytes <= Self.relayPlaintextLimit, request.wireData.count < limit else {
       throw DeviceClientError.envelopeTooLarge(message: "信箱请求太大，需直连")
     }
@@ -853,7 +888,13 @@ public actor RemoteDeviceSession {
         throw Failure.journalFull
       }
     } else {
-      guard pending.count < (capture ? 8 : 5) else { throw Failure.journalFull }
+      if op == OperationRecorder.publishOp {
+        guard !pending.contains(where: { $0.operation == op }) else { throw Failure.journalFull }
+      } else {
+        guard pending.filter({ $0.operation != OperationRecorder.publishOp }).count < (capture ? 8 : 5) else {
+          throw Failure.journalFull
+        }
+      }
     }
     let entry = RemoteRelayJournal.Delivery(nonce: request.nonce, operation: op, recordIDs: ids,
       mailbox: mailbox, createdAt: clock(), capture: capture, fingerprint: fingerprint,
@@ -1100,6 +1141,10 @@ public actor RemoteDeviceSession {
         if discard { Self.tombstone(state.deliveries.remove(at: i), in: &state) }
         else { state.deliveries[i].countedMissingIDs = unknown }
       }
+      if discard, entry.recordIDs.count == missing.count {
+        captureTrace(entry.recordIDs)?.record(.result, unknown.isEmpty ? .abandoned : .unknown,
+                                               .init(status: .interrupted, code: .interrupted))
+      }
     }
   }
 
@@ -1153,7 +1198,8 @@ public actor RemoteDeviceSession {
       !$0.abandoned && !$0.queueConfirmed && $0.mailbox == box && !$0.putConfirmed && $0.reply == nil && !$0.retry
         && !retryIsDelayed($0.operation)
     } ?? []
-    for entry in entries.filter(\.capture) + entries.filter({ !$0.capture }) {
+    for entry in entries.filter(\.capture) + entries.filter({ !$0.capture && $0.operation != OperationRecorder.publishOp })
+      + entries.filter({ $0.operation == OperationRecorder.publishOp }) {
       guard mailboxOperationAllowed(entry.operation), let wire = entry.wire else { continue }
       try validate()
       let limit = try await messageLimit(box)
@@ -1175,11 +1221,18 @@ public actor RemoteDeviceSession {
           state.deliveries[i].attemptedPut = true
         }
       }
+      let trace = entry.capture ? captureTrace(entry.recordIDs) : nil
+      trace?.record(.state, .running, .init(status: entry.attemptedPut ? .requeued : .sending))
       do {
         try await client.putUpMessage(id: entry.nonce, data: wire)
         submittedThisCycle = true
       }
       catch RelayMailboxError.httpError(413) {
+        if entry.operation == OperationRecorder.publishOp {
+          try? discardOversized(entry)
+          continue
+        }
+        trace?.record(.error, .running, .init(statusCode: 413, retryable: true, code: .invalid_input))
         limits[box] = entry.capture ? min(limit, wire.count) : nil
         if entry.capture {
           try update { state in
@@ -1195,6 +1248,15 @@ public actor RemoteDeviceSession {
         try discardOversized(entry)
         submittedThisCycle = true  // Recheck the advertised limit before the next batch.
         return
+      } catch {
+        if entry.operation == OperationRecorder.publishOp {
+          try? update { state in
+            advanceRetry(entry.operation, in: &state)
+          }
+          continue
+        }
+        trace?.record(.error, .running, .init(retryable: true, code: .network))
+        throw error
       }
       try update { state in
         guard let i = state.deliveries.firstIndex(where: { $0.nonce == entry.nonce }) else { return }
@@ -1252,7 +1314,7 @@ public actor RemoteDeviceSession {
   private func consumeReply(_ entry: RemoteRelayJournal.Delivery, wire: Data,
                             client: any RelayMailboxClient) async throws {
     guard let payload = try? await codec().openResponseEnvelope(wireData: wire, requestNonce: entry.nonce) else { return }
-    if payload.status == 401 {
+    if payload.status == 401, entry.operation != OperationRecorder.publishOp {
       access?.freeze(route)
       throw DeviceClientError.deviceRemoved(message: payload.errorMessage)
     }
