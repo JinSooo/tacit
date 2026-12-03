@@ -85,3 +85,16 @@ test("选中行核对过的群名优先于旧记录中占多数的错字", () =>
     expect(plan.segments[0]!.evidence.map(e => e.chat)).toEqual(["合成海岛", "合成海岛"]);
   } finally { ctx.cleanup(); }
 });
+
+test("replacing the newest chat record between searches cannot keep a withdrawn alias at the same rowid", () => {
+  const ctx = setup();
+  try {
+    const main = message(1, "C合成文科", "会场展板明天送到");
+    const alias = message(2, "C合戊文科", "会场展板明天送到");
+    ctx.db.ingest([main, message(3, "C合成文科", "图例什么时候确认"), alias]);
+    expect(chatAliases(ctx.db).name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合成文科");
+    ctx.db.delete(alias.id);
+    ctx.db.ingest([message(4, "另一聊天", "今天几点散会")]);
+    expect(chatAliases(ctx.db).name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合戊文科");
+  } finally { ctx.cleanup(); }
+});

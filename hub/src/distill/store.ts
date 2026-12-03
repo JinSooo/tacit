@@ -12,12 +12,13 @@ import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
-import { recordSpans, unionSeconds } from "../durations.ts";
+import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDrafts, incrementalReview, isReadableReviewItem, type ReviewDetail, type ReviewItem } from "./day-review.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
-import { publicEvidenceRecord, type DecisionCitation } from "./decision-evidence.ts";
+import type { DecisionCitation } from "./decision-evidence.ts";
 import { timelineApps } from "./timeline-apps.ts";
+import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
 
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
@@ -45,6 +46,25 @@ export function applyTimelineCorrections(items: StoredReviewItem[], corrections:
   });
 }
 type Row = Record<string, any>;
+type Span = [number, number];
+type FrameSpans = { frame_id: string; spans: string | null };
+const frameSpanCacheSchema = (temporary = false) => `
+  CREATE ${temporary ? "TEMP" : ""} TABLE IF NOT EXISTS frame_span_cache(frame_id TEXT PRIMARY KEY, spans TEXT NOT NULL);
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_insert BEFORE INSERT ON frame_records BEGIN
+    DELETE FROM frame_span_cache WHERE frame_id IN (NEW.frame_id,(SELECT frame_id FROM frame_records WHERE record_id=NEW.record_id));
+  END;
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_update AFTER UPDATE ON frame_records BEGIN
+    DELETE FROM frame_span_cache WHERE frame_id IN (OLD.frame_id,NEW.frame_id);
+  END;
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_delete AFTER DELETE ON frame_records BEGIN
+    DELETE FROM frame_span_cache WHERE frame_id=OLD.frame_id;
+  END;
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_record_update AFTER UPDATE OF id,t_start_ms,t_end ON records BEGIN
+    DELETE FROM frame_span_cache WHERE frame_id IN (SELECT frame_id FROM frame_records WHERE record_id IN (OLD.id,NEW.id));
+  END;
+  CREATE ${temporary ? "TEMP" : ""} TRIGGER IF NOT EXISTS frame_spans_record_delete AFTER DELETE ON records BEGIN
+    DELETE FROM frame_span_cache WHERE frame_id=(SELECT frame_id FROM frame_records WHERE record_id=OLD.id);
+  END;`;
 const jsonColumns = new Set(["record_ids", "keys", "detail", "evidence", "payload"]);
 function decode<T>(row: Row): T {
   return Object.fromEntries(Object.entries(row).map(([k,v]) => [k, jsonColumns.has(k) && v !== null ? JSON.parse(v) : v])) as T;
@@ -64,27 +84,41 @@ export class DistillStore {
       const exists = this.sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='frame_records'").get();
       this.sql.exec(frameRecordsSchema);
       this.sql.exec(frameRejectionsSchema);
+      this.sql.exec(frameSpanCacheSchema());
       if (!exists) {
+        this.sql.exec("DELETE FROM frame_span_cache");
         const insert = this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) VALUES(?,?)");
         for (const frame of this.frames()) for (const id of frame.record_ids) insert.run(id,frame.id);
       }
+      ensureEvidenceIndex(this.sql);
     })();
+  }
+  /** Frozen v19 snapshots may predate the additive indexes. Reconcile against a connection-local copy. */
+  prepareFrozenWithdrawal() {
+    const exists = this.sql.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?");
+    if (!exists.get("derived_record_refs")) ensureEvidenceIndex(this.sql, true);
+    if (!exists.get("frame_span_cache")) this.sql.exec(frameSpanCacheSchema(true));
   }
   frames(): Frame[] { return this.sql.prepare("SELECT * FROM frames ORDER BY t_start_ms,id").all().map(r => decode<Frame>(r as Row)); }
   persistFrames(cursor: number, now = Date.now(), before?: number) {
     return this.sql.transaction(() => {
       const enabled = this.getState<number>("enabled_ms") ?? now;
-      const lastRowid = this.getState<number>("last_rowid") ?? 0;
-      // rowid 捕获迟到记录；时间窗口重新捞取上轮尚未结束的活动。
+      const lastIngest = this.getState<number>("last_ingest_seq") ?? 0;
+      // The ingest sequence survives deletion of the highest rowid. Recheck recent unfinished activities by event time.
       const rows = (before !== undefined
         ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
-        : this.sql.prepare(`SELECT id FROM records r WHERE (r.rowid>? OR t_start_ms>?) AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastRowid,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
-      const result = sliceFrames(rows.map(r => this.hub.get(r.id)!),cursor,now,chatAliases(this.hub));
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source<>'manual.correction' AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+      const result = sliceFrames(rows.map(r => this.hub.stored(r.id)!),cursor,now,chatAliases(this.hub));
       const frames = result.frames.map(f => ({ ...f,id: ulid() }));
       for (const frame of frames) this.createFrame(frame);
       if (before === undefined) {
-        const row = this.sql.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number | null };
-        this.setState("last_rowid",Math.max(lastRowid,row.n ?? 0));
+        // A machine can sleep longer than the recent-time window while a frame is still open.
+        // Keep these IDs across restarts and retire them in the same transaction as the completed frame.
+        this.sql.exec("DELETE FROM pending_frame_records");
+        this.sql.prepare(`INSERT INTO pending_frame_records(record_id) SELECT value FROM json_each(?)
+          WHERE NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=value)`).run(JSON.stringify(rows.map(r => r.id)));
+        const row = this.sql.prepare("SELECT MAX(seq) AS n FROM record_ingest_seq").get() as { n: number | null };
+        this.setState("last_ingest_seq",Math.max(lastIngest,row.n ?? 0));
       }
       return { frames, cursor_ms: result.cursor_ms };
     })();
@@ -92,14 +126,16 @@ export class DistillStore {
   createFrame(frame: Frame) {
     if (!frame.record_ids.length || new Set(frame.record_ids).size !== frame.record_ids.length) throw new InputError("片段记录不能为空或重复");
     this.sql.transaction(() => {
-      for (const id of frame.record_ids) {
-        if (!this.hub.get(id)) throw new InputError("片段引用的记录不存在");
-        if (this.sql.prepare("SELECT 1 FROM frame_records WHERE record_id=?").get(id)) throw new InputError("记录已有片段");
+      const ids = JSON.stringify(frame.record_ids);
+      if (this.sql.prepare("SELECT 1 FROM json_each(?) x WHERE NOT EXISTS(SELECT 1 FROM records r WHERE r.id=x.value) LIMIT 1").get(ids)) {
+        throw new InputError("片段引用的记录不存在");
+      }
+      if (this.sql.prepare("SELECT 1 FROM frame_records WHERE record_id IN (SELECT value FROM json_each(?)) LIMIT 1").get(ids)) {
+        throw new InputError("记录已有片段");
       }
       if (this.sql.prepare("SELECT 1 FROM frames WHERE id=?").get(frame.id)) throw new InputError("片段已存在");
       this.put("frames", "id", frame);
-      const insert = this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) VALUES(?,?)");
-      for (const id of frame.record_ids) insert.run(id,frame.id);
+      this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) SELECT value,? FROM json_each(?)").run(frame.id, ids);
     })();
   }
   assign(frameId: string, threadId: string, method: "rule" | "llm" | "user", confidence: number) {
@@ -283,12 +319,39 @@ export class DistillStore {
     })();
   }
   activeMinutes(threadId: string): number {
-    const frames = (this.sql.prepare("SELECT frame_id FROM assignments WHERE thread_id=?").all(threadId) as { frame_id: string }[]).map(r => r.frame_id);
-    return this.frameMinutes(frames);
+    const frames = this.sql.prepare<[string], FrameSpans>(`SELECT a.frame_id,c.spans FROM assignments a
+      LEFT JOIN frame_span_cache c ON c.frame_id=a.frame_id WHERE a.thread_id=?`).all(threadId);
+    return this.minutesFromFrames(frames);
   }
   frameMinutes(frames: string[]): number {
-    const ids = (this.sql.prepare("SELECT record_id FROM frame_records WHERE frame_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(frames)) as { record_id: string }[]).map(r => r.record_id);
-    return Math.round(unionSeconds(recordSpans(this.hub, ids)) / 60);
+    const rows = this.sql.prepare<[string], FrameSpans>(`SELECT f.id AS frame_id,c.spans FROM frames f
+      LEFT JOIN frame_span_cache c ON c.frame_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(frames));
+    return this.minutesFromFrames(rows);
+  }
+  private minutesFromFrames(frames: FrameSpans[]): number {
+    const missing = new Map<string, Span[]>(), spans: Span[] = [];
+    for (const frame of frames) {
+      if (frame.spans === null) missing.set(frame.frame_id, []);
+      else for (const span of JSON.parse(frame.spans) as Span[]) spans.push(span);
+    }
+    if (missing.size) {
+      // Corrections change the effective text. Timing continues to use the records in the frame.
+      const records = this.sql.prepare<[string], { frame_id: string; t_start_ms: number; t_end: string | null }>(`
+        SELECT f.frame_id,r.t_start_ms,r.t_end FROM json_each(?) ids
+        CROSS JOIN frame_records f ON f.frame_id=ids.value JOIN records r ON r.id=f.record_id
+      `).all(JSON.stringify([...missing.keys()]));
+      for (const { frame_id, t_start_ms, t_end } of records) {
+        missing.get(frame_id)!.push([t_start_ms, Date.parse(t_end ?? "") || t_start_ms]);
+      }
+      // Distillation and withdrawal already write. Standalone reads compute misses without writing.
+      const save = this.sql.inTransaction && this.sql.prepare("INSERT INTO frame_span_cache VALUES(?,?)");
+      for (const [frame, records] of missing) {
+        const merged = unionSpans(records);
+        if (save) save.run(frame, JSON.stringify(merged));
+        for (const span of merged) spans.push(span);
+      }
+    }
+    return Math.round(unionSeconds(spans) / 60);
   }
   /** 用户说过不属于的线程，整理时不能再把这个片段归进去。 */
   rejectedThreads(frameId: string): string[] {
@@ -310,6 +373,7 @@ export class DistillStore {
         WHERE a.thread_id=? AND r.record_id IN (${evidence.map(() => "?").join(",")})`).all(threadId, ...evidence).map(r => decode<Frame>(r as Row));
       const moved = new Set(frames.flatMap(f => f.record_ids));
       for (const f of frames) this.unassign(f, threadId, at);
+      if (frames.length) this.refreshActiveMinutes(threadId);
       const invalidate = this.sql.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL");
       invalidate.run(at, id);
       const invalidated = [id];
@@ -324,10 +388,12 @@ export class DistillStore {
   /** 片段退回未分配，记下不能再分回这条线程，下一轮由模型重新归属。调用方负责事务和线程重新整理。 */
   private unassign(f: Frame, threadId: string, at: string) {
     this.sql.prepare("DELETE FROM assignments WHERE frame_id=?").run(f.id);
-    this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(threadId), threadId);
     this.sql.prepare("UPDATE frames SET status='new' WHERE id=?").run(f.id);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) VALUES(?,?,?)").run(f.id, threadId, at);
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(localDateString(f.t_start_ms));
+  }
+  private refreshActiveMinutes(threadId: string) {
+    this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(threadId), threadId);
   }
   /**
    * 一条记录所在的片段不属于它现在的线程（没有事实可以挂"不属于这里"时用）：同 detachFact 的移出规则，
@@ -339,6 +405,7 @@ export class DistillStore {
       if (!row) return { frames: 0, facts: 0, thread: null };
       const threadId = row.thread_id as string, f = decode<Frame>(row);
       this.unassign(f, threadId, at);
+      this.refreshActiveMinutes(threadId);
       const moved = new Set(f.record_ids);
       const invalidated: string[] = [];
       for (const other of this.facts("thread_id", threadId)) {
@@ -437,16 +504,31 @@ export class DistillStore {
     result.facts = this.facts(kind === "threads" ? "thread_id" : "project_id",id);
     if (level === "evidence") {
       const field = kind === "threads" ? "thread_id" : "project_id";
-      const history = this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL
-        ORDER BY invalid_at DESC,id DESC LIMIT 20`).all(id) as Row[];
-      result.facts.push(...history.map(row => decode<Fact>(row)).filter(fact => fact.evidence.every(id => !!publicEvidenceRecord(this.hub, id))));
+      const history = (this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL
+        ORDER BY invalid_at DESC,id DESC LIMIT 20`).all(id) as Row[]).map(row => decode<Fact>(row));
+      const historicalIds = [...new Set(history.flatMap(fact => fact.evidence))];
+      const publicHistory = new Set(historicalIds.length ? this.sql.prepare<[string], { id: string }>(`
+        SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
+        JOIN records root ON root.id=COALESCE(NULLIF(r.corrects,''),r.id)
+        WHERE root.sensitivity<>'private' AND r.sensitivity<>'private' AND r.id=COALESCE((
+          SELECT c.id FROM records c WHERE c.corrects=root.id AND c.source='manual.correction'
+          ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1
+        ),r.id)`).all(JSON.stringify(historicalIds)).map(row => row.id) : []);
+      result.facts.push(...history.filter(fact => fact.evidence.every(id => publicHistory.has(id))));
       const supports = new Set<string>(result.facts.flatMap((f: Fact) => f.evidence));
       const ids = new Set(supports);
       const threads = kind === "threads" ? [id] : (this.sql.prepare("SELECT id FROM threads WHERE project_id=?").all(id) as Row[]).map(t => t.id);
-      for (const tid of threads) for (const row of this.sql.prepare("SELECT f.record_ids FROM frames f JOIN assignments a ON a.frame_id=f.id WHERE a.thread_id=?").all(tid) as Row[]) for (const rid of JSON.parse(row.record_ids)) ids.add(rid);
+      const frames = this.sql.prepare<[string], { record_ids: string }>(`
+        SELECT f.record_ids FROM json_each(?) owners
+        CROSS JOIN assignments a ON a.thread_id=owners.value JOIN frames f ON a.frame_id=f.id
+        ORDER BY owners.key,a.rowid`).all(JSON.stringify(threads));
+      for (const { record_ids } of frames) for (const rid of JSON.parse(record_ids) as string[]) ids.add(rid);
       const visit = (value: unknown): void => { if (!value || typeof value !== "object") return; for (const [k,v] of Object.entries(value)) { if (k === "record_id" && typeof v === "string") { ids.add(v); supports.add(v); } else visit(v); } };
       visit(result.detail);
-      result.records = [...ids].flatMap(rid => { const r = this.sql.prepare("SELECT id,title,t_start,source FROM records WHERE id=?").get(rid); return r ? [{ ...r, relation: supports.has(rid) ? "support" : "activity" }] : []; });
+      result.records = (this.sql.prepare<[string], { id: string; title: string; t_start: string; source: string }>(`
+        SELECT r.id,r.title,r.t_start,r.source FROM json_each(?) ids
+        CROSS JOIN records r ON r.id=ids.value ORDER BY ids.key`).all(JSON.stringify([...ids])))
+        .map(r => ({ ...r, relation: supports.has(r.id) ? "support" : "activity" }));
     }
     return result;
   }
@@ -563,7 +645,7 @@ export class DistillStore {
   clearDerived(threads: Set<string>, projects: Set<string>, times: string[],
     { preserveResolvedPending = false, pendingResolution, clearThreadDays = true, preserveIncrementalDays = false }:
       { preserveResolvedPending?: boolean; pendingResolution?: string; clearThreadDays?: boolean; preserveIncrementalDays?: boolean } = {}) {
-    const keepIncremental = preserveIncrementalDays ? " AND json_type(detail,'$.polished_segments') IS NULL" : "";
+    const keepIncremental = preserveIncrementalDays ? ` AND ${legacyDayFilter}` : "";
     const pendingProjects = pendingResolution ? new Set(projects) : projects;
     this.setState("content_revision", (this.getState<number>("content_revision") ?? 0) + 1);
     for (const id of threads) {
@@ -584,6 +666,7 @@ export class DistillStore {
     }
     this.setState("now", null);
     const affected = new Set([...threads, ...pendingProjects]);
+    if (!affected.size) return;
     const references = (v: unknown): boolean => typeof v === "string" ? affected.has(v)
       : Array.isArray(v) ? v.some(references) : !!v && typeof v === "object" && Object.values(v).some(references);
     const close = pendingResolution && this.sql.prepare("UPDATE pending SET resolved_at=?,resolution=? WHERE id=? AND resolved_at IS NULL");
@@ -596,32 +679,26 @@ export class DistillStore {
   }
 
   /** 引用可来自同一录音的另一自然日，直接按依据 ID 撤下涉及的回顾。 */
-  private clearReviewEvidence(recordIds: string[], deleting = false) {
-    const input = JSON.stringify(recordIds);
-    const affected = this.sql.prepare(`WITH removed(id) AS (SELECT value FROM json_each(?))
-      SELECT date,detail FROM days WHERE
-        EXISTS (SELECT 1 FROM json_tree(days.detail) ref JOIN removed ON removed.id=ref.value WHERE ref.key='id')
-        OR EXISTS (SELECT 1 FROM json_each(days.detail,'$.record_ids') ref JOIN removed ON removed.id=ref.value)
-        OR EXISTS (SELECT 1 FROM json_each(days.detail,'$.polished_segments') segment
-          JOIN json_each(segment.value,'$.model_dependencies') ref JOIN removed ON removed.id=ref.value)
-        OR EXISTS (SELECT 1 FROM json_each(days.detail,'$.items') item
-          JOIN json_each(item.value,'$.record_ids') ref JOIN removed ON removed.id=ref.value)`)
-      .all(input) as { date: string; detail: string }[];
-    const removed = new Set(recordIds);
+  private clearReviewEvidence(removed: Set<string>, deleting = false) {
+    const affected = this.sql.prepare<[string, string], { date: string; detail: string }>(`
+      SELECT date,detail FROM days WHERE date IN (${referencedOwners})`).all(JSON.stringify([...removed]), "day");
     for (const { date, detail: raw } of affected) {
       const detail = JSON.parse(raw) as ReviewDetail;
       if (!detail.polished_segments) {
         this.upsertDay({ date, detail: null, brief: null, updated_at: null, needs_regen: 1 });
         continue;
       }
-      const withdrawn = new Set<string>();
+      const touched = (ids?: string[]) => ids?.some(id => removed.has(id));
+      const withdrawn = new Set(detail.items.filter(item =>
+        touched(item.record_ids) || item.evidence?.some(ref => removed.has(ref.id))).map(item => item.id));
       for (const segment of detail.polished_segments) {
-        if (!segment.dependencies.some(id => removed.has(id))) continue;
+        if (!withdrawn.has(segment.id) && !touched(segment.dependencies) && !touched(segment.record_ids) && !touched(segment.model_dependencies)) continue;
         withdrawn.add(segment.id);
         segment.pending = true;
         if (deleting) {
           segment.dependencies = segment.dependencies.filter(id => !removed.has(id));
           segment.record_ids = segment.record_ids.filter(id => !removed.has(id));
+          if (segment.model_dependencies) segment.model_dependencies = segment.model_dependencies.filter(id => !removed.has(id));
         }
       }
       const items = detail.items.filter(item => !withdrawn.has(item.id));
@@ -642,11 +719,9 @@ export class DistillStore {
     }
   }
 
-  private clearTimelineCorrections(recordIds: string[]) {
-    const rows = this.sql.prepare(`SELECT k,v FROM distill_state WHERE k LIKE 'timeline_corrections:%' AND EXISTS (
-      SELECT 1 FROM json_each(distill_state.v) correction JOIN json_each(correction.value,'$.record_ids') record
-        WHERE record.value IN (SELECT value FROM json_each(?)))`).all(JSON.stringify(recordIds)) as { k: string; v: string }[];
-    const affected = new Set(recordIds);
+  private clearTimelineCorrections(affected: Set<string>) {
+    const rows = this.sql.prepare<[string, string], { k: string; v: string }>(`
+      SELECT k,v FROM distill_state WHERE k IN (${referencedOwners})`).all(JSON.stringify([...affected]), "timeline_correction");
     for (const { k, v } of rows) {
       const remaining = Object.entries(JSON.parse(v) as TimelineCorrections)
         .filter(([, correction]) => !correction.record_ids.some(id => affected.has(id)));
@@ -655,32 +730,32 @@ export class DistillStore {
     }
   }
 
+  private evidenceOwners(input: string) {
+    const threads = new Set(this.sql.prepare<[string], { thread_id: string }>(`
+      SELECT DISTINCT a.thread_id FROM json_each(?) changed CROSS JOIN frame_records f ON f.record_id=changed.value
+      JOIN assignments a ON a.frame_id=f.frame_id`).all(input).map(row => row.thread_id));
+    const refs = this.sql.prepare<[string, EvidenceOwner], { owner_id: string }>(referencedOwners);
+    for (const row of refs.all(input, "thread")) threads.add(row.owner_id);
+    const projects = new Set(refs.all(input, "project").map(row => row.owner_id));
+    const factIds = [...new Set(refs.all(input, "fact").map(row => row.owner_id))];
+    if (factIds.length) for (const owner of this.supersessionDependents(factIds)) {
+      if (owner.thread_id) threads.add(owner.thread_id);
+      if (owner.project_id) projects.add(owner.project_id);
+    }
+    return { threads, projects, factIds };
+  }
+
   /** 修正不另起一段活动；已有整理必须回到原活动，用新正文重建。 */
   correctRecord(id: string) {
     const original = this.hub.get(id);
     if (!original) return;
-    const ids = [id, ...original.corrections.map(r => r.id)];
-    const input = JSON.stringify(ids);
-    const affected = this.sql.prepare(`WITH changed(id) AS (SELECT value FROM json_each(?))
-      SELECT DISTINCT a.thread_id FROM assignments a JOIN frame_records r ON r.frame_id=a.frame_id WHERE r.record_id IN changed
-      UNION SELECT thread_id FROM facts WHERE thread_id IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN changed)
-      UNION SELECT id FROM threads WHERE EXISTS(SELECT 1 FROM json_each(threads.detail,'$.quotes') WHERE json_extract(value,'$.record_id') IN changed)`)
-      .all(input) as { thread_id: string }[];
-    const projects = this.sql.prepare<[string], { id: string }>(`WITH changed(id) AS (SELECT value FROM json_each(?))
-      SELECT project_id AS id FROM facts WHERE project_id IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN changed)
-      UNION SELECT id FROM projects WHERE EXISTS(SELECT 1 FROM json_each(projects.detail,'$.quotes') WHERE json_extract(value,'$.record_id') IN changed)`)
-      .all(input);
-    const factIds = this.sql.prepare(`SELECT id FROM facts WHERE EXISTS(SELECT 1 FROM json_each(facts.evidence)
-      WHERE value IN (SELECT value FROM json_each(?)))`).all(input) as { id: string }[];
-    const dependents = this.supersessionDependents(factIds.map(f => f.id));
-    for (const dependent of dependents) {
-      if (dependent.thread_id) affected.push({ thread_id: dependent.thread_id });
-      if (dependent.project_id) projects.push({ id: dependent.project_id });
-    }
-    this.sql.prepare(`UPDATE facts SET invalid_at=? WHERE origin='llm' AND invalid_at IS NULL AND EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN (SELECT value FROM json_each(?)))`).run(new Date().toISOString(), input);
+    const ids = new Set([id, ...original.corrections.map(r => r.id)]);
+    const { threads, projects, factIds } = this.evidenceOwners(JSON.stringify([...ids]));
+    if (factIds.length) this.sql.prepare(`UPDATE facts SET invalid_at=? WHERE origin='llm' AND invalid_at IS NULL
+      AND id IN (SELECT value FROM json_each(?))`).run(new Date().toISOString(), JSON.stringify(factIds));
     this.clearReviewEvidence(ids);
     if (original.sensitivity === "private" || original.corrections.at(-1)?.sensitivity === "private") this.clearTimelineCorrections(ids);
-    this.clearDerived(new Set(affected.map(r => r.thread_id)), new Set(projects.map(r => r.id)), [original.t_start], { preserveIncrementalDays: true });
+    this.clearDerived(threads, projects, [original.t_start], { preserveIncrementalDays: true });
     removeSummariesOf(this.hub, id);
     const date = localDateString(Date.parse(original.t_start));
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
@@ -697,11 +772,11 @@ export class DistillStore {
       if (record && AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device);
     }
     removeSummariesOf(this.hub, [...removed]);
-    const affected = new Set<string>(), projects = new Set<string>(), changedFrames = new Set<string>();
-    for (const row of this.sql.prepare(`SELECT DISTINCT f.*,a.thread_id FROM frame_records r JOIN frames f ON f.id=r.frame_id
-      LEFT JOIN assignments a ON a.frame_id=f.id WHERE r.record_id IN (SELECT value FROM json_each(?))`).all(input) as Row[]) {
+    const { threads, projects, factIds } = this.evidenceOwners(input);
+    const changedFrames = new Set<string>();
+    for (const row of this.sql.prepare(`SELECT DISTINCT f.* FROM frame_records r JOIN frames f ON f.id=r.frame_id
+      WHERE r.record_id IN (SELECT value FROM json_each(?))`).all(input) as Row[]) {
       changedFrames.add(row.id);
-      if (row.thread_id) affected.add(row.thread_id);
       const ids = (JSON.parse(row.record_ids) as string[]).filter(r => !removed.has(r));
       if (!ids.length) {
         this.sql.prepare("DELETE FROM assignments WHERE frame_id=?").run(row.id);
@@ -713,35 +788,17 @@ export class DistillStore {
       }
     }
     this.sql.prepare("DELETE FROM frame_records WHERE record_id IN (SELECT value FROM json_each(?))").run(input);
-    // 每个批次只扫描一次全部原话和事实，关联文字在同一事务内立即撤下。
-    for (const table of ["threads","projects"]) {
-      for (const row of this.sql.prepare(`SELECT id,detail FROM ${table} WHERE detail IS NOT NULL`).all() as Row[]) {
-        const detail = decode<Row>(row).detail;
-        if (Array.isArray(detail?.quotes) && detail.quotes.some((q: Row) => removed.has(q?.record_id))) {
-          if (table === "threads") affected.add(row.id); else projects.add(row.id);
-        }
-      }
-    }
-    const facts = this.sql.prepare("SELECT * FROM facts WHERE EXISTS(SELECT 1 FROM json_each(facts.evidence) WHERE value IN (SELECT value FROM json_each(?)))").all(input) as Row[];
-    for (const dependent of this.supersessionDependents(facts.map(f => f.id))) {
-      if (dependent.thread_id) affected.add(dependent.thread_id);
-      if (dependent.project_id) projects.add(dependent.project_id);
-    }
-    for (const f of facts) {
-      if (f.thread_id) affected.add(f.thread_id);
-      if (f.project_id) projects.add(f.project_id);
-      this.sql.prepare("DELETE FROM facts WHERE id=?").run(f.id);
-    }
-    if (facts.length) {
-      const ids = JSON.stringify(facts.map(f => f.id));
+    if (factIds.length) {
+      const ids = JSON.stringify(factIds);
+      this.sql.prepare("DELETE FROM facts WHERE id IN (SELECT value FROM json_each(?))").run(ids);
       this.sql.prepare(`DELETE FROM distill_state WHERE k GLOB 'decision_cites:*' AND EXISTS (
         SELECT 1 FROM json_each(?) WHERE instr(k, 'decision_cites:' || value || ':')=1
           OR substr(k, -length(':' || value))=':' || value)`).run(ids);
     }
-    for (const tid of affected) this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(tid),tid);
-    this.clearReviewEvidence([...removed], true);
-    this.clearTimelineCorrections([...removed]);
-    this.clearDerived(affected, projects, records.map(r=>r.time), { preserveIncrementalDays: true });
+    for (const tid of threads) this.refreshActiveMinutes(tid);
+    this.clearReviewEvidence(removed, true);
+    this.clearTimelineCorrections(removed);
+    this.clearDerived(threads, projects, records.map(r=>r.time), { preserveIncrementalDays: true });
     for (const { time } of records) touchProjectionDay(this.sql, localDateString(Date.parse(time)));
     const candidates = this.getState<{ frame_ids: string[] }[]>("candidates");
     if (candidates) this.setState("candidates", candidates.filter(c => !c.frame_ids.some(id => changedFrames.has(id))));

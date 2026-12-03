@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { AgentReads } from "../src/agent.ts";
+import { HubDB } from "../src/db.ts";
+import { localDateString } from "../src/local-date.ts";
+import { sliceStep } from "../src/distill/run.ts";
+import { sliceFrames } from "../src/distill/frames.ts";
+import { DistillStore } from "../src/distill/store.ts";
+import { Projection } from "../src/devices/projection.ts";
+import { fixture, setup } from "./helpers.ts";
+
+let ctx: ReturnType<typeof setup>;
+beforeEach(() => { ctx = setup(); });
+afterEach(() => ctx.cleanup());
+async function read(kind: string, args: Record<string,string>) {
+  const response = await new AgentReads(ctx.db).handle(kind, new URLSearchParams({ tool: "codex", ...args }));
+  const text = await response.text();
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40000);
+  return { status: response.status, page: JSON.parse(text) };
+}
+
+test("filter-only search includes the entire local day, scopes every hit and keeps the matched correction version", async () => {
+  const date = new Date(2026, 1, 5, 23, 59, 59, 999), day = localDateString(date.getTime());
+  const original = fixture({ source: "manual.note", title: "试航纪要", body: "预算初稿 " + "🌕旧".repeat(18000), t_start: date.toISOString() });
+  const other = fixture({ source: "manual.note", device: "other", title: original.title, t_start: date.toISOString() });
+  const tomorrow = fixture({ source: "manual.note", t_start: new Date(+date + 1).toISOString() });
+  const revised = fixture({ source: "manual.correction", corrects: original.id, t_start: date.toISOString(), body: "预算终稿" });
+  expect(ctx.db.ingest([original, other, tomorrow, revised]).accepted).toBe(4);
+  const filter = { from: day, to: day, source: "manual.note", device: "mac" };
+  const { page } = await read("search", filter);
+  expect(page.threads).toEqual([]); expect(page.projects).toEqual([]);
+  expect(page.records.map((r: any) => r.id)).toEqual([original.id]);
+  const expected = createHash("sha256").update(JSON.stringify([original.title, original.body])).digest("hex");
+  const ref = { record_id: original.id, version_id: original.id, content_hash: expected };
+  expect(page.records[0]).toMatchObject(ref);
+  expect(page.records[0].snippet).toStartWith("预算初稿");
+  expect((await read("timeline", filter)).page.records[0]).toMatchObject(ref);
+  expect((await read("search", { q: "终稿" })).page.records[0]).toMatchObject({ id: revised.id, record_id: original.id, version_id: revised.id });
+  const store = new DistillStore(ctx.db);
+  store.upsertThread({ id: original.id, title: "试航纪要", status: "active" });
+  expect((await read("search", { ...filter, q: "试航" })).page.threads).toEqual([]);
+  expect((await read("get", { id: original.id })).page.kind).toBe("thread");
+
+  const pinned = { id: original.id, version_id: original.id, level: "detail" };
+  const first = (await read("get", pinned)).page;
+  expect(first.item).toMatchObject(ref); expect(first.next_cursor).toBeTruthy();
+  const later = fixture({ source: "manual.correction", corrects: original.id, t_start: new Date(+date + 2).toISOString(), body: "再次确认" });
+  expect(ctx.db.ingest([later]).accepted).toBe(1);
+  let cursor = first.next_cursor, body = first.item.body;
+  while (cursor) {
+    const next = (await read("get", { ...pinned, cursor })).page;
+    expect(next.item.content_hash).toBe(expected); expect(next.item.body.length).toBeGreaterThan(0);
+    body += next.item.body; cursor = next.next_cursor;
+  }
+  expect(body).toBe(original.body);
+  expect((await read("get", { ...pinned, version_id: other.id })).status).toBe(404);
+  const audit = new AgentReads(ctx.db).audit(new URLSearchParams({ limit: "100" }));
+  expect(audit.reads.filter((r: any) => r.args.version_id === original.id && r.ok).every((r: any) =>
+    r.result_versions.length === 1 && r.result_versions[0].content_hash === expected)).toBe(true);
+  ctx.db.deleteMany([original.id]);
+  expect((await read("get", pinned)).status).toBe(404);
+  expect(ctx.db.db.prepare("SELECT 1 FROM agent_read_versions WHERE result_id=? OR version_id=?").get(original.id, revised.id)).toBeUndefined();
+});
+
+test("filter-only discovery includes repeated screen activity that keyword search groups", async () => {
+  const rows = [fixture({ title: "展板" }), fixture({ title: "展板", t_start: "2026-11-08T11:10:00+08:00" })];
+  expect(ctx.db.ingest(rows).accepted).toBe(2);
+  expect((await read("search", { q: "展板" })).page.records).toHaveLength(1);
+  expect((await read("search", { source: "mac.screen" })).page.records.map((r: any) => r.id)).toEqual([rows[1]!.id, rows[0]!.id]);
+});
+
+test("a later private correction labels the matched public text and all pinned reads as private", async () => {
+  const original = fixture({ source: "manual.note", body: "预算初稿" });
+  const correction = fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private", body: "最终私密" });
+  expect(ctx.db.ingest([original, correction]).accepted).toBe(2);
+  expect((await read("search", { q: "初稿" })).page.records[0].private).toBe(true);
+  expect((await read("get", { id: original.id, version_id: original.id, level: "detail" })).page.item.private).toBe(true);
+});
+
+test("opaque oversized metadata cannot strand the first record on a search, timeline or source-text page", async () => {
+  const record = fixture({ source: "custom." + "r".repeat(65000), title: "试航", body: "清单".repeat(22000),
+    context: { extra: { transcript: "synthetic hidden context".repeat(4000) } } });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  for (const tool of ["search", "timeline"]) {
+    const { page } = await read(tool, { ...(tool === "search" ? { q: "试航" } : {}) });
+    expect(page.records[0]).toMatchObject({ id: record.id, version_id: record.id, truncated: true });
+    expect(page.records[0]).not.toHaveProperty("body"); expect(page.next_cursor).toBeNull();
+  }
+  const { page } = await read("get", { id: record.id, version_id: record.id, level: "detail" });
+  expect(page.item.truncated).toBe(true); expect(page.item.body_range.end).toBeGreaterThan(0);
+  expect(page.next_cursor).toBeTruthy();
+});
+
+test("indexed summary search keeps two-Han endings, literal substrings, cross-field AND and live open facts", async () => {
+  const store = new DistillStore(ctx.db);
+  store.upsertThread({ id: "t", title: "代号kilo", brief: "复核预算", status: "active" });
+  store.upsertProject({ id: "p", name: "基线预算", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
+  const evidence = fixture({ source: "manual.note" });
+  expect(ctx.db.ingest([evidence]).accepted).toBe(1);
+  store.writeFact({ id: "f", thread_id: "t", kind: "open", text: "试航审批", evidence: [evidence.id], origin: "user",
+    valid_at: new Date().toISOString(), created_at: new Date().toISOString() });
+  for (const q of ["预算", "算", "复核预", "ILO 审批", "试航 kilo 预算"]) expect((await read("search", { q })).page.threads.map((t: any) => t.id)).toEqual(["t"]);
+  expect((await read("search", { q: "算" })).page.projects.map((p: any) => p.id)).toEqual(["p"]);
+  ctx.db.db.prepare("UPDATE facts SET invalid_at=? WHERE id='f'").run(new Date().toISOString());
+  expect((await read("search", { q: "审批" })).page.threads).toEqual([]);
+  store.upsertThread({ id: "t", title: "替代安排", brief: "撰写说明", status: "active" });
+  expect((await read("search", { q: "预算" })).page.threads).toEqual([]);
+  ctx.db.db.exec("DELETE FROM projects WHERE id='p'");
+  expect((await read("search", { q: "预算" })).page.projects).toEqual([]);
+});
+
+test("opening an existing encrypted v19 catalog backfills once and keeps late records after the highest rowid is deleted", async () => {
+  const old = fixture({ source: "manual.note", body: "试航旧档" }), high = fixture({ source: "manual.note" });
+  expect(ctx.db.ingest([old, high]).accepted).toBe(2);
+  const s = new DistillStore(ctx.db);
+  s.upsertThread({ id: "legacy", title: "历史预算", status: "active" });
+  s.setState("enabled_ms", Date.parse(old.t_start) - 1);
+  // Undo only these additive projections to exercise their actual upgrade and replay on a real encrypted file.
+  const triggers = ctx.db.db.prepare<[], {name:string}>("SELECT name FROM sqlite_master WHERE type='trigger' AND (name GLOB 'summary_*' OR name GLOB 'record_ingest_*')").all();
+  for (const { name } of triggers) ctx.db.db.exec(`DROP TRIGGER "${name}"`);
+  ctx.db.db.exec("DROP TABLE summary_terms; DROP TABLE summary_fts; DROP TABLE summary_documents; DROP TABLE record_ingest_seq");
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("legacy");
+  expect((await read("get", { id: old.id, version_id: old.id })).page.item.content_hash).toHaveLength(64);
+  const store = new DistillStore(ctx.db), now = Date.parse(old.t_start) + 10 * 86400000;
+  let batch = store.persistFrames(0, now);
+  expect(batch.frames.flatMap(f => f.record_ids)).toContain(high.id);
+  const water = store.getState<number>("last_ingest_seq")!;
+  ctx.db.deleteMany([high.id]);
+  const late = fixture({ source: "manual.note", t_start: old.t_start });
+  ctx.db.ingest([late]);
+  expect(ctx.db.db.prepare<[string],{seq:number}>("SELECT seq FROM record_ingest_seq WHERE record_id=?").get(late.id)!.seq).toBeGreaterThan(water);
+  batch = store.persistFrames(batch.cursor_ms, now);
+  expect(batch.frames.flatMap(f => f.record_ids)).toEqual([late.id]);
+  expect(ctx.db.db.pragma("integrity_check", { simple: true })).toBe("ok");
+});
+
+test("source audit history uses immutable returned versions across a correction deletion without guessing", async () => {
+  const root = fixture({ source: "manual.note", body: "船舱旧版" });
+  const correct = fixture({ source: "manual.correction", corrects: root.id, body: "船舱新版" });
+  ctx.db.ingest([root, correct]);
+  await read("get", { id: root.id, level: "detail", version_id: correct.id });
+  const history = () => new Projection(ctx.db, Date.now()).recordAgentReads(root.id, {}).reads;
+  expect(history()).toHaveLength(1);
+  ctx.db.deleteMany([correct.id]);
+  expect(history()).toHaveLength(0);
+  await read("get", { id: root.id, level: "detail", version_id: root.id });
+  expect(history()).toHaveLength(1);
+});
+
+test("search-index CLI checks and rebuilds both projections on an encrypted database", async () => {
+  const record = fixture({ source: "manual.note", body: "测试舱门" });
+  ctx.db.ingest([record]);
+  new DistillStore(ctx.db).upsertThread({ id: "t", title: "复核预算", status: "active" });
+  ctx.db.db.exec("DELETE FROM records_fts; DELETE FROM summary_documents");
+  ctx.db.close();
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const run = (action: string) => spawnSync(process.execPath, [cli, "search-index", action], {
+    env: { ...process.env, RA_DATA_DIR: ctx.dir, RA_DB_KEY: ctx.config.dbKey }, encoding: "utf8", timeout: 15_000,
+  });
+  expect(run("check").status).toBe(1);
+  const repaired = run("rebuild");
+  expect(repaired.status, repaired.stderr).toBe(0);
+  expect(JSON.parse(repaired.stdout).status).toBe("ok");
+  expect(run("check").status).toBe(0);
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect((await read("search", { q: "舱门" })).page.records[0].id).toBe(record.id);
+  expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("t");
+});
+
+test("an unsettled activity survives a restart and three days of sleep after its ingest cursor advanced", () => {
+  const store = new DistillStore(ctx.db);
+  const at = Date.parse("2026-03-12T12:00:00Z");
+  const old = fixture({ source: "manual.note", t_start: new Date(at).toISOString() });
+  store.setState("enabled_ms", at - 86400000);
+  ctx.db.ingest([old]);
+  store.setState("cursor_ms", at - 1000);
+  expect(sliceStep(ctx.db, false, at + 1000).frames).toBe(0);
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect(sliceStep(ctx.db, false, at + 3 * 86400000).frames).toBe(1);
+  expect(new DistillStore(ctx.db).frames().flatMap(frame => frame.record_ids)).toEqual([old.id]);
+});
+
+test("a large closed import advances its cursor without spreading every timestamp onto the stack", () => {
+  const example = fixture({ source: "manual.note" }), total = 140_000;
+  const rows = Array.from({ length: total }, (_, i) => ({ ...example, id: String(i).padStart(26, "0") }));
+  const sliced = sliceFrames(rows, 0, Date.parse(example.t_start) + 86400000);
+  expect(sliced.cursor_ms).toBe(Date.parse(example.t_start));
+  expect(sliced.frames[0]!.record_ids).toHaveLength(total);
+});
+
+test("many short fields in a legacy detail object cannot overflow one MCP response", async () => {
+  const detail = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`field_${i}`, "synthetic"]));
+  new DistillStore(ctx.db).upsertThread({ id: "synthetic", status: "active", title: "旧格式事项", detail });
+  const { page } = await read("get", { id: "synthetic", level: "detail" });
+  expect(page).toMatchObject({ truncated: true, item: { id: "synthetic", title: "旧格式事项" } });
+});

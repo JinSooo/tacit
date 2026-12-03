@@ -20,6 +20,7 @@ import { DistillRequests } from "./requests.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
 import { digestPieces, digestFrameSize } from "./digest-input.ts";
+import { daySummaryInput, projectSummaryInput, threadSummaryInput } from "./summary-input.ts";
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
@@ -114,13 +115,19 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
   const store = new DistillStore(db), rules = new DistillRules(store);
   return db.db.transaction(() => {
     // 补处理先前版本已入库但未影响整理的修正，也去掉旧的独立修正片段。
-    const correctionCursor = store.getState<number>("correction_rowid") ?? 0;
-    const corrections = db.db.prepare("SELECT rowid,id,corrects,t_start FROM records WHERE source='manual.correction' AND rowid>? ORDER BY rowid").all(correctionCursor) as { rowid: number; id: string; corrects: string; t_start: string }[];
-    for (const r of corrections) {
-      store.removeRecord(r.id, r.t_start);
-      store.correctRecord(r.corrects);
+    const high = db.db.prepare<[], { seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
+    const previous = store.getState<number>("correction_ingest_seq");
+    const correctionCursor = previous ?? Math.min(high, store.getState<number>("correction_rowid") ?? 0);
+    if (high > correctionCursor) {
+      const corrections = db.db.prepare<[number,number], { id: string; corrects: string; t_start: string }>(`
+        SELECT r.id,r.corrects,r.t_start FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+        WHERE s.seq>? AND s.seq<=? AND r.source='manual.correction' ORDER BY s.seq`).all(correctionCursor, high);
+      for (const r of corrections) {
+        store.removeRecord(r.id, r.t_start);
+        store.correctRecord(r.corrects);
+      }
     }
-    if (corrections.length) store.setState("correction_rowid", corrections.at(-1)!.rowid);
+    if (previous === null || high > correctionCursor) store.setState("correction_ingest_seq", Math.max(high, correctionCursor));
     let cursor = store.getState<number>("cursor_ms");
     if (cursor === null) { cursor = now; store.setState("cursor_ms", cursor); }
     const enabled = store.getState<number>("enabled_ms") ?? enabledDefault;
@@ -162,7 +169,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
     created += result.frames.length; touched.push(...result.frames);
     store.setState("cursor_ms", result.cursor_ms);
     markFrameReviewDays(store, touched, now + 1);
-    const pending = store.frames().filter(f => f.status === "new");
+    const pending = loadFrames(store, "WHERE status='new' ORDER BY t_start_ms,id");
     for (const frame of pending) {
       rules.projectForFrame(frame);
       const r = rules.assign(frame);
@@ -567,7 +574,6 @@ export async function classifyStep(d: Deps, store: DistillStore) {
  */
 export type DigestSelect = "all" | "wanted";
 export async function digestStep(d: Deps, store: DistillStore, now: number, select: DigestSelect = "all") {
-  const lang = readGeneral(d.db).language;
   const log = d.log ?? (() => {});
   let updated = 0, failed = 0, facts = 0, calls = 0, dropped = 0, invalidInference = 0;
   const wanted = store.wantedDigests();
@@ -581,14 +587,16 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     .slice(0, LIMITS.threadsPerRound);
   for (const { id } of threads) {
     let revision = contentRevision(d.db);
-    const thread = store.thread(id)!;
+    let input = threadSummaryInput(store, id);
+    const thread = store.thread(id);
+    if (!thread?.needs_regen || thread.status === "abandoned") continue;
+    const lang = readGeneral(d.db).language;
+    const stillCurrent = () => revision === contentRevision(d.db) && input === threadSummaryInput(store, id);
     const frames = threadFrames(store, id);
-    const recordVersions = frames.flatMap(f => f.record_ids).map(id => [id, store.hub.effective(id)?.id]);
-    const unchanged = () => recordVersions.every(([id, version]) => store.hub.effective(id!)?.id === version);
     const countOf = (ids: Set<string>) => frames.filter(f => ids.has(f.id)).reduce((n, f) => n + f.record_ids.length, 0);
     if (!frames.length) {
       store.hub.db.transaction(() => {
-        if (revision !== contentRevision(d.db)) return;
+        if (!stillCurrent()) return;
         store.upsertThread({ ...thread, detail: null, brief: null, needs_regen: 0, updated_at: toLocalIso(now) });
         store.setState(`digest:${id}`, null);
       }).immediate();
@@ -620,8 +628,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     let title = thread.title, ok = true;
     const presentParts = new Set(pieces.map(p => p.key));
     const doneParts = new Set((rebuild ? [] : mark!.parts ?? []).filter(key => presentParts.has(key)));
-    const userFacts = () => store.facts("thread_id", id).filter(f => f.origin === "user").map(f => f.id).sort();
-    const factIds = userFacts();
+    const factIds = store.facts("thread_id", id).filter(f => f.origin === "user").map(f => f.id).sort();
     const supersessions = links.filter(({ was, current }) =>
       readDecisionEvidence(was).length && readDecisionEvidence(current).length);
     const currentFacts = () => [...store.facts("thread_id", id).map(f => f.id),
@@ -637,13 +644,12 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       const request = threadRequest({ title, detail: asOf }, factViews(store, "thread_id", id), chunk.map(x => x.v), projectHint(store, store.thread(id)!), recordId => store.hub.get(recordId), lang);
       const r = await complete<ThreadModelOutput>(d, { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
       if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
-      if (!unchanged()) { discardedCall(d.db,r.call_id); ok = false; break; }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
       const latest = Math.max(...chunk.flatMap(x => x.v.records.filter(rec => rec.id)
         .map(rec => Date.parse(rec.recorded_until ?? rec.recorded_at ?? ""))));
       const out = request.decode(r.data);
       ok = store.hub.db.transaction(() => {
-        if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
+        if (!stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         applyClassification(store, id, out);
         // 改归属可能在本事务内撤下其他事项。下一次模型调用仍要检查之后发生的写入。
         revision = contentRevision(d.db);
@@ -686,18 +692,19 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         const partial = pieces.filter(p => !done.has(p.frameId) && doneParts.has(p.key)).map(p => p.key);
         store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), user_facts: factIds, fact_ids: currentFacts(),
           ...(partial.length ? { parts: partial } : {}), brief_frames: mark?.brief_frames ?? (thread.brief ? mark?.frames ?? [] : []) } satisfies DigestMark);
+        input = threadSummaryInput(store, id);
         appliedCall(d.db,r.call_id);
         return true;
       }).immediate();
       if (!ok) break;
     }
-    if (!ok || revision !== contentRevision(d.db)) { failed++; log(JSON.stringify({ step: "digest", ok: false })); continue; }
+    if (!ok || !stillCurrent()) { failed++; log(JSON.stringify({ step: "digest", ok: false })); continue; }
     calls++;
     const brief = await makeBrief(d, "thread_brief", title, detail);
     if (brief === null) { failed++; continue; }
     const applied = store.hub.db.transaction(() => {
-      if (revision !== contentRevision(d.db)) { discardedCall(d.db, brief.call_id); return false; }
-      store.upsertThread({ ...store.thread(id)!, brief: brief.text, needs_regen: Number(JSON.stringify(userFacts()) !== JSON.stringify(factIds)), updated_at: toLocalIso(now) });
+      if (!stillCurrent()) { discardedCall(d.db, brief.call_id); return false; }
+      store.upsertThread({ ...store.thread(id)!, brief: brief.text, needs_regen: 0, updated_at: toLocalIso(now) });
       // Model chunks can update the detailed version before a brief succeeds.
       const digest = store.getState<DigestMark>(`digest:${id}`);
       if (digest) store.setState(`digest:${id}`, { ...digest, brief_frames: [...done] } satisfies DigestMark);
@@ -746,20 +753,28 @@ export async function dedupStep(d: Deps, store: DistillStore, now: number) {
 // ---------------- 4. 项目 ----------------
 
 export async function projectStep(d: Deps, store: DistillStore, now: number) {
-  const lang = readGeneral(d.db).language;
   let updated = 0, failed = 0, calls = 0, legacy = 2;
   for (const { id } of store.projects()) {
-    const revision = contentRevision(d.db), p = store.project(id);
     // needs_regen 只标记详细版输入失效；简略版失败由独立检查点重试。
     const pendingKey = `project_brief:${id}`;
-    const pending = store.getState<boolean>(pendingKey);
-    if (!p) continue;
-    if (!p.needs_regen && !pending) {
-      if (!legacy || reviewedDecisions(store, id)) continue;
-      legacy--;
-    }
+    const snapshot = d.db.db.transaction(() => {
+      const p = store.project(id), pending = store.getState<boolean>(pendingKey);
+      if (!p) return null;
+      if (!p.needs_regen && !pending) {
+        if (!legacy || reviewedDecisions(store, id)) return null;
+        legacy--;
+      }
+      return { p, pending, revision: contentRevision(d.db), lang: readGeneral(d.db).language, input: projectSummaryInput(store, id) };
+    })();
+    if (!snapshot) continue;
+    const { p, pending, revision, lang } = snapshot;
+    let { input } = snapshot;
+    const stillCurrent = () => revision === contentRevision(d.db) && input === projectSummaryInput(store, id);
     const decisions = p.needs_regen || !pending ? projectDecisions(store, id) : null;
-    if (!p.needs_regen && !pending && !decisions?.canCompare) { decisions?.save(); continue; }
+    if (!p.needs_regen && !pending && !decisions?.canCompare) {
+      if (decisions?.changed) d.db.db.transaction(() => { if (stillCurrent()) decisions.save(); }).immediate();
+      continue;
+    }
     let detail = p.detail;
     if (p.needs_regen || detail == null || decisions?.canCompare) {
       const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
@@ -769,7 +784,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
       // 没有可用线程时清掉旧摘要，避免已移出的生活内容继续从项目摘要注入。
       if (!described.length && !decisions?.canCompare) {
         store.hub.db.transaction(() => {
-          if (revision !== contentRevision(d.db) || !store.project(id)) return;
+          if (!stillCurrent() || !store.project(id)) return;
           store.setState(pendingKey, null);
           decisions?.save();
           store.upsertProject({ ...store.project(id)!, brief: null, detail: null, last_ms: last || p.last_ms, salience, needs_regen: 0, updated_at: toLocalIso(now) });
@@ -785,7 +800,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
       detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
       const applied = store.hub.db.transaction(() => {
         const current = store.project(id);
-        if (!current || revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
+        if (!current || !stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         const replaced = decisions?.apply(r.data.decision_replacements ?? []) ?? 0;
         decisions?.save();
         request.apply(r.data, now);
@@ -798,6 +813,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         }
         store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
         store.setState(pendingKey, true);
+        input = projectSummaryInput(store, id);
         appliedCall(d.db,r.call_id);
         return true;
       }).immediate();
@@ -807,10 +823,17 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     if (revision !== contentRevision(d.db)) { failed++; continue; }
     calls++;
     const brief = await makeBrief(d, "project_brief", p.name, detail);
-    if (brief === null) { failed++; continue; }
     const applied = store.hub.db.transaction(() => {
       const current = store.project(id);
-      if (!current || revision !== contentRevision(d.db)) { discardedCall(d.db, brief.call_id); return false; }
+      if (!current || !stillCurrent()) {
+        discardedCall(d.db, brief?.call_id);
+        // If this detail is still awaiting its brief, retry from the changed inputs.
+        if (current && revision === contentRevision(d.db) && store.getState<boolean>(pendingKey)) {
+          store.hub.db.prepare("UPDATE projects SET needs_regen=1 WHERE id=? AND needs_regen=0").run(id);
+        }
+        return false;
+      }
+      if (!brief) return false;
       store.upsertProject({ ...current, brief: brief.text, updated_at: toLocalIso(now) });
       store.setState(pendingKey, null);
       appliedCall(d.db,brief.call_id);
@@ -869,6 +892,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const next = localDayStartAt(start, 1);
   const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
   const revision = contentRevision(d.db);
+  const input = daySummaryInput(store, date, start, end);
   const lang = readGeneral(d.db).language;
   const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(d.db, start, end, undefined, lang), material = reviewMaterial(segments);
   const failed = (calls: number, discarded = false, error?: ModelErrorCode) => {
@@ -897,7 +921,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     return failed(calls, false, "schema_mismatch");
   }
   return store.hub.db.transaction(() => {
-    if (revision !== contentRevision(d.db)) {
+    if (revision !== contentRevision(d.db) || input !== daySummaryInput(store, date, start, end)) {
       discardedCall(d.db, result?.call_id);
       return failed(calls, true);
     }
@@ -918,15 +942,15 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
 async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress): Promise<DayStepResult> {
   progress.step = "today";
   const date = localDateString(now), start = localDayStartAt(now);
+  const revision = contentRevision(d.db), end = now + 1;
+  let input = daySummaryInput(store, date, start, end);
+  const stillCurrent = () => revision === contentRevision(d.db) && input === daySummaryInput(store, date, start, end);
   const { polish, overview } = readTimelineSettings(d.db);
   const lang = readGeneral(d.db).language;
   const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
   const plan = incrementalReview(d.db, start, now, previous);
   if (!previous && !plan.pending.length && !plan.omittedIds([], []).length) return { calls: 0, ok: true };
 
-  const revision = contentRevision(d.db);
-  const stillCurrent = (expected: ReviewDetail | null) => revision === contentRevision(d.db) &&
-    JSON.stringify(store.day(date)?.detail ?? null) === JSON.stringify(expected);
   let calls = 0, error: ModelErrorCode | undefined;
   const mayPolish = polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const segments = mayPolish ? plan.segments() : [];
@@ -968,10 +992,13 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     record_ids: [],
   };
   detail.record_ids = [...new Set([...detail.omitted_record_ids, ...snapshots.flatMap(segment => segment.dependencies)])];
+  const overviewDue = overview !== "nightly" && timing !== "fast" &&
+    (timing === "manual" || overview === "hourly" || now - (detail.overview_checked_ms ?? 0) >= 3 * HOUR);
 
   const saved = d.db.db.transaction(() => {
-    if (!stillCurrent(previous)) {
+    if (!stillCurrent()) {
       discardedCall(d.db, result?.call_id);
+      store.upsertDay({ date, needs_regen: 1 });
       return false;
     }
     if (JSON.stringify(previous) !== JSON.stringify(detail) || polished) {
@@ -988,15 +1015,14 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
         }
       } else discardedCall(d.db, result.call_id);
     }
+    if (overviewDue) input = daySummaryInput(store, date, start, end);
     return true;
   }).immediate();
   if (!saved) return { calls, ok: false, error: "unknown" };
 
-  const overviewDue = overview !== "nightly" && timing !== "fast" &&
-    (timing === "manual" || overview === "hourly" || now - (detail.overview_checked_ms ?? 0) >= 3 * HOUR);
   if (overviewDue) {
     progress.step = "today";
-    const headline = await overviewStep(d, store, date, now, detail, () => stillCurrent(detail), lang);
+    const headline = await overviewStep(d, store, date, now, detail, stillCurrent, lang);
     calls += headline.calls;
     error ??= headline.error;
   }

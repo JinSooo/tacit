@@ -211,7 +211,7 @@ test("迟到的 AI 续跑结果只归回发起段，孤立续跑不成段", asyn
   covers(570, [asked, result, unrelated]);
 });
 
-test("删除锚点立即撤下文案和概述，剩余成员保持段 ID，修正也只重写相关段", async () => {
+test("删除锚点和修正原文会撤下同批润色的段，剩余成员重写时保持段 ID", async () => {
   const anchor = chat(480, "东区苗床", "找到一张旧的苗床图。");
   const kept = chat(481, "东区苗床", "已经核对了东边的苗床。");
   const separate = chat(540, "西区苗床", "西边正在补发苗床标签。");
@@ -219,18 +219,18 @@ test("删除锚点立即撤下文案和概述，剩余成员保持段 ID，修�
   await round(580, true);
   expect(view(580).detail.summary).toBeTruthy();
   expect(ctx.db.delete(anchor.id)).toBe(true);
-  expect(store.day(date)!.detail.items.map((item: { id: string }) => item.id)).toEqual([separate.id]);
+  expect(store.day(date)!.detail.items).toEqual([]);
   expect(store.day(date)!.detail.summary).toBeNull();
   expect(view(580).drafts[0]).toMatchObject({ id: anchor.id, record_ids: [kept.id] });
   await round(595);
-  expect(materials(polishCalls()[1]!)).toHaveLength(1);
+  expect(materials(polishCalls()[1]!)).toHaveLength(2);
   expect(polishCalls()[1]!.prompt).not.toContain(anchor.body);
   expect(view(595).detail.items[0]).toMatchObject({ id: anchor.id, record_ids: [kept.id] });
 
   save(fixture({ source: "manual.correction", corrects: kept.id, t_start: toLocalIso(at(596)), body: "东边苗床是小禾核对的。" }));
-  expect(store.day(date)!.detail.items.map((item: { id: string }) => item.id)).toEqual([separate.id]);
+  expect(store.day(date)!.detail.items).toEqual([]);
   await round(610);
-  expect(materials(polishCalls()[2]!)).toHaveLength(1);
+  expect(materials(polishCalls()[2]!)).toHaveLength(2);
   expect(polishCalls()[2]!.prompt).toContain("东边苗床是小禾核对的");
   covers(610, [kept, separate]);
 });

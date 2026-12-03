@@ -14,9 +14,13 @@ import { DistillStore } from "./distill/store.ts";
 import { createHash } from "node:crypto";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
-import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
-import { registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
-import { chatAliases } from "./chat-aliases.ts";
+import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
+import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
+import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
+import { ensureChatAliasState } from "./chat-aliases.ts";
+import { ensureSummarySearch } from "./summary-search.ts";
+import { ensureRecordCatalog, recordTextHash } from "./record-catalog.ts";
+import { ensureAgentAuditSchema, registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
 import { projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
@@ -30,9 +34,7 @@ import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbo
 export type StoredRecord = RecordV1 & { t_received: string };
 export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; rejected: { index: number; errors: string[] }[] }
 
-export function recordListCursor(time: number, id: string, tier?: number) {
-  return Buffer.from(JSON.stringify(tier === undefined ? [time, id] : [tier, time, id])).toString("base64url");
-}
+export { bigram, recordListCursor };
 
 function setCipher(db: DatabaseTypes.Database, key: string): void {
   db.pragma("cipher='sqlcipher'");
@@ -95,16 +97,6 @@ function ensureMigrationBackup(file: string, key: string, version: number): void
   } finally { removeFile(temp, { force: true }); }
 }
 
-/** 与存储实验一致：中文重叠两字，非中文原样交给 unicode61。 */
-export function bigram(text: string): string {
-  return text.replace(/[\u3400-\u9fff\uf900-\ufaff]+/g, run => {
-    if (run.length === 1) return ` ${run} `;
-    const out = [];
-    for (let i = 0; i < run.length - 1; i++) out.push(run.slice(i, i + 2));
-    return ` ${out.join(" ")} `;
-  });
-}
-
 const fields = ["id", "schema", "device", "source", "source_ref", "kind", "t_start", "t_end", "context", "people", "title", "body", "media", "capture", "sensitivity", "redactions", "corrects", "t_received"] as const;
 const jsonFields = new Set(["context", "people", "media", "capture"]);
 type Row = { rowid: number; t_start_ms: number } & Record<string, unknown>;
@@ -124,6 +116,9 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 export class HubDB {
   readonly db: DatabaseTypes.Database;
   private snapshotTimer?: ReturnType<typeof setInterval>;
+  private recordHashStmt?: DatabaseTypes.Statement;
+  private latestCorrectionStmt?: DatabaseTypes.Statement<[string], Row>;
+  private recordFtsMaintenance?: ReturnType<typeof startRecordFtsMaintenance>;
   private insertStoredStmt?: DatabaseTypes.Statement;
   private indexStoredStmt?: DatabaseTypes.Statement;
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
@@ -172,8 +167,7 @@ export class HubDB {
               content_hash TEXT NOT NULL, deleted_at TEXT NOT NULL,
               UNIQUE(source, source_ref)
             );
-            CREATE VIRTUAL TABLE records_fts USING fts5(title, body, tokenize='unicode61');
-            INSERT INTO records_fts(records_fts, rank) VALUES('secure-delete', 1);
+            ${recordFtsSchema}
           `);
           this.db.exec(distillSchema);
         }
@@ -222,10 +216,16 @@ export class HubDB {
         }
         if (version < 18) this.db.exec(securityEventsSchema);
         if (version < 19) this.db.exec(historyImportSchema);
+        this.db.exec(recordSearchIndexes);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
+        ensureRecordCatalog(this.db);
+        ensureChatAliasState(this.db);
+        ensureSummarySearch(this.db);
+        ensureAgentAuditSchema(this);
         this.db.exec(operationSchema);
       }).immediate();
+      this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
       const backups = file === ":memory:" ? [] : readdirSync(dirname(file)).filter(name =>
         name.startsWith(`${basename(file)}.migration-v`) && /^(?:[1-9]|1[0-8])\.bak$/.test(name.slice(`${basename(file)}.migration-v`.length)));
@@ -261,6 +261,7 @@ export class HubDB {
         try { expireSnapshots(this); pruneOperationLog(this.db); pruneSecurityAudit(this.db); } catch { console.error(JSON.stringify({ location: "runtime.expire", category: "storage" })); }
       }, 30 * 60_000);
       this.snapshotTimer.unref();
+      this.recordFtsMaintenance = startRecordFtsMaintenance(this);
     } catch (e) {
       this.db.close();
       if (migrating) throw Object.assign(new Error("数据库迁移失败，已保留可用的备份", { cause: e }), { code: "db_migration_failed" });
@@ -269,8 +270,12 @@ export class HubDB {
   }
   close(): void {
     clearInterval(this.snapshotTimer);
+    this.recordFtsMaintenance?.close();
     if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
   }
+
+  checkRecordSearchIndex(): void { checkRecordFts(this); }
+  rebuildRecordSearchIndex(): void { rebuildRecordFts(this); this.recordFtsMaintenance?.markActivity(true); }
 
   ingest(records: unknown[], device?: string, platform = "android", options: { crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean } = {}): IngestResult {
     return this.db.transaction(() => {
@@ -353,8 +358,10 @@ export class HubDB {
       return value === undefined ? null : jsonFields.has(field) ? JSON.stringify(value) : value;
     });
     const { lastInsertRowid } = insert.run(...values, Date.parse(record.t_start));
-    (this.indexStoredStmt ??= this.db.prepare("INSERT INTO records_fts(rowid,title,body) VALUES(?,?,?)"))
+    this.recordHashStmt?.run(recordTextHash(record.title, record.body), record.id);
+    (this.indexStoredStmt ??= this.db.prepare(insertRecordFts))
       .run(lastInsertRowid, bigram(record.title), bigram(record.body));
+    this.recordFtsMaintenance?.markActivity(true);
   }
 
   /** The source text already passed ingest and redaction. Preserve every stored character. */
@@ -371,105 +378,43 @@ export class HubDB {
     projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(root));
   }
 
-  list(params: URLSearchParams, { collapseScreenMatches = false, prioritizeContent = false, recordFilter = "" } = {}): { records: Partial<StoredRecord>[]; next_cursor: string | null } {
-    const where: string[] = recordFilter ? [recordFilter] : [];
-    const args: unknown[] = [];
-    const device = params.get("device");
-    if (device !== null) { where.push(recordDeviceFilter(device)); args.push(device); }
-    if (params.has("source")) { where.push("r.source=?"); args.push(params.get("source")); }
-    for (const [field, op] of [["from", ">="], ["to", "<="]]) if (params.has(field!)) {
-      const time = Date.parse(params.get(field!)!);
-      if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
-      where.push(`r.t_start_ms ${op} ?`); args.push(time);
-    }
-    const q = params.get("q")?.trim();
-    const terms = q?.split(/\s+/).filter(Boolean) ?? [];
-    // 搜某个微信聊天名时，同时找这个聊天被识字读成的其他写法（见 chat-aliases）。
-    const aliases = terms.length ? chatAliases(this) : null;
-    for (const term of terms) {
-      if (/^[\u3400-\u9fff\uf900-\ufaff]$/.test(term)) {
-        where.push("(r.title LIKE ? ESCAPE '\\' OR r.body LIKE ? ESCAPE '\\')");
-        const escaped = term.replace(/[\\%_]/g, "\\$&"); args.push(`%${escaped}%`, `%${escaped}%`);
-      } else {
-        // 词内保持短语，词间 AND；引用输入避免 FTS 语法注入。
-        const phrase = (word: string) => `"${bigram(word).trim().replace(/\s+/g, " ").replaceAll('"', '""')}"`;
-        const variants = aliases!.variants(term).filter(v => Array.from(v).length > 1);
-        where.push("r.rowid IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?)");
-        args.push([term, ...variants].map(phrase).join(" OR "));
-      }
-    }
-    const limit = Number(params.get("limit") ?? 50);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new InputError("limit 必须是 1–500 的整数");
-    const cursor = params.get("cursor");
-    // Agent 独立使用 [来源层, 时间, id]；普通列表仍使用 [时间, id]。
-    const tierSql = `CASE WHEN r.source IN (${sourceList(SKELETON_SOURCES)}) THEN 1 ELSE 0 END`;
-    const tierOf = (row: Row) => SKELETON_SOURCES.has(String(row.source)) ? 1 : 0;
-    let position: [number, string] | undefined;
-    let cursorTier = 0;
-    if (cursor) {
-      try {
-        if (prioritizeContent && (!/^[A-Za-z0-9_-]+$/.test(cursor) || Buffer.from(cursor, "base64url").toString("base64url") !== cursor)) throw new Error();
-        let parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-        if (prioritizeContent) {
-          if (!Array.isArray(parsed) || parsed.length !== 3 || ![0, 1].includes(parsed[0])) throw new Error();
-          cursorTier = parsed[0];
-          parsed = parsed.slice(1);
-        }
-        if (!Array.isArray(parsed) || parsed.length !== 2 || !Number.isSafeInteger(parsed[0]) || typeof parsed[1] !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(parsed[1])) throw new Error();
-        position = [parsed[0], parsed[1]];
-      } catch { throw new InputError("cursor 无效"); }
-    }
-    if (position && !collapseScreenMatches) {
-      const after = "(r.t_start_ms < ? OR (r.t_start_ms = ? AND r.id < ?))";
-      where.push(prioritizeContent ? `(${tierSql}>? OR (${tierSql}=? AND ${after}))` : after);
-      if (prioritizeContent) args.push(cursorTier, cursorTier);
-      args.push(position[0], position[0], position[1]);
-    }
-    const sql = `SELECT r.rowid,r.* FROM records r ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${prioritizeContent ? tierSql + " ASC," : ""}r.t_start_ms DESC,r.id DESC`;
-    let rows: Row[];
-    if (collapseScreenMatches) {
-      rows = [];
-      const seen = new Set<string>();
-      // 只读到够填满本页。经过游标前的匹配时也记下代表，下一页不会补出已折叠的旧片段。
-      for (const row of this.db.prepare<unknown[], Row>(sql).iterate(...args)) {
-        if (typeof row.source === "string" && SCREEN_SOURCES.has(row.source)) {
-          const context = typeof row.context === "string" ? JSON.parse(row.context) as RecordV1["context"] : null;
-          const key = JSON.stringify([row.device, row.title, context?.app, context?.window, context?.url, row.sensitivity === "private"]);
-          if (seen.has(key)) continue;
-          seen.add(key);
-        }
-        if (position) {
-          const tier = prioritizeContent ? tierOf(row) : 0;
-          if (tier < cursorTier || tier === cursorTier && (row.t_start_ms > position[0] || (row.t_start_ms === position[0] && String(row.id) >= position[1]))) continue;
-        }
-        rows.push(row);
-        if (rows.length > limit) break;
-      }
-    } else {
-      rows = this.db.prepare<unknown[], Row>(`${sql} LIMIT ?`).all(...args, limit + 1);
-    }
-    const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit);
-    const last = page.at(-1);
-    return {
-      records: page.map(row => decode(row, params.get("body") === "1")),
-      next_cursor: hasMore && last ? recordListCursor(last.t_start_ms, String(last.id), prioritizeContent ? tierOf(last) : undefined) : null,
-    };
+  list(params: URLSearchParams, options: RecordListOptions = {}): { records: Partial<StoredRecord>[]; next_cursor: string | null } {
+    this.recordFtsMaintenance?.markActivity();
+    return this.db.transaction(() => {
+      const { keys, hasMore } = selectRecordPage(this, params, options);
+      const body = params.get("body") === "1";
+      const columns = body ? "r.*" : ["t_start_ms", ...fields.filter(field => field !== "body")].map(field => `r.${field}`).join(",");
+      const records = keys.length ? this.db.prepare<[string], Row>(`
+        SELECT r.rowid,${columns} FROM json_each(?) page CROSS JOIN records r ON r.rowid=page.value ORDER BY page.key
+      `).all(JSON.stringify(keys.map(key => key.rowid))).map(row => decode(row, body)) : [];
+      const last = keys.at(-1);
+      return {
+        records,
+        next_cursor: hasMore && last ? recordListCursor(last.t_start_ms, last.id, options.prioritizeContent ? last.tier : undefined) : null,
+      };
+    })();
+  }
+
+  stored(id: string): StoredRecord | null {
+    const row = (this.recordByIdStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE id=?")).get(id);
+    return row ? decode(row) : null;
   }
 
   get(id: string): (StoredRecord & { corrections: StoredRecord[] }) | null {
-    const row = (this.recordByIdStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE id=?")).get(id);
-    if (!row) return null;
+    const record = this.stored(id);
+    if (!record) return null;
     const corrections = (this.correctionsByTargetStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms,id")).all(id).map(r => decode(r));
-    return { ...decode(row), corrections };
+    return { ...record, corrections };
   }
 
   /** 整理只读最新修正；保留原活动上下文，证据指向实际提供正文的修正记录。 */
   effective(id: string): StoredRecord | null {
-    const original = this.get(id);
+    const original = this.stored(id);
     if (!original) return null;
-    const latest = original.corrections.at(-1);
-    if (!latest) return original;
+    const row = (this.latestCorrectionStmt ??= this.db.prepare<[string], Row>(
+      "SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms DESC,id DESC LIMIT 1")).get(id);
+    if (!row) return original;
+    const latest = decode(row);
     return { ...original, ...latest, context: original.context,
       sensitivity: original.sensitivity === "private" || latest.sensitivity === "private" ? "private" : latest.sensitivity };
   }
@@ -526,6 +471,7 @@ export class HubDB {
           .run(new Date().toISOString(), input);
       }
       if (!rows.length) return 0;
+      this.recordFtsMaintenance?.markActivity(true);
       eraseSnapshots(this);
       const store = new DistillStore(this);
       store.removeRecords(rows.map(r => ({ id: r.id as string, time: r.t_start as string })));

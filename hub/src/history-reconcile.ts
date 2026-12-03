@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { DistillStore } from "./distill/store.ts";
 import { HubDB } from "./db.ts";
 import { openSecretStore } from "./secrets/index.ts";
 
@@ -62,10 +63,15 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
         AND copy.context IS NULL AND copy.people IS NULL AND copy.media IS NULL
         AND copy.t_start_ms>old.t_start_ms
         AND copy.title=substr(old.title,1,200) AND copy.body=substr(old.body,1,200000)`);
+    let ready = false;
+    const prepareWithdrawal = () => {
+      if (!ready) { new DistillStore(hub).prepareFrozenWithdrawal(); ready = true; }
+    };
     return hub.db.transaction(() => ({
       items: changes.map(({ id, kind }): Item => {
         if (kind === "deleted") {
           if (present.get(id)) {
+            prepareWithdrawal();
             const legacy = legacyCopies.all(id);
             hub.deleteMany([id, ...legacy.map(copy => copy.id)]);
             for (const target of new Set(legacy.map(copy => copy.corrects))) {
@@ -80,6 +86,7 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
         const current = original ? hub.effective(original) : null;
         if (!current) return { id, status: "missing" };
         if (current.sensitivity === "private") return { id, status: "already" };
+        prepareWithdrawal();
         hub.withdrawHistoryPrivacy(original!, current);
         return { id, status: "applied" };
       }),

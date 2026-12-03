@@ -126,21 +126,55 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
   return index.aliases();
 }
 
-const WECHAT = `source IN (${sourceList(WECHAT_SOURCES)}) AND json_type(context,'$.chat')='text'`;
-const cache = new WeakMap<HubDB, { count: number; last: number; index: AliasIndex; aliases: ChatAliases }>();
+const chatRecord = (prefix = "") => `${prefix}source IN (${sourceList(WECHAT_SOURCES)}) AND json_type(${prefix}context,'$.chat')='text'`;
+type AliasStamp = { changed: string; reset: string };
+type IndexedChat = Row & { rowid: number; id: string };
+const cache = new WeakMap<HubDB, AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases }>();
 
-/** 按库里全部微信对话记录算。只有新增时只读新增的记录；有记录被删时整个重算。 */
-export function chatAliases(db: HubDB): ChatAliases {
-  const mark = db.db.prepare(`SELECT COUNT(*) n, COALESCE(MAX(rowid),0) m FROM records WHERE ${WECHAT}`).get() as { n: number; m: number };
-  const cached = cache.get(db);
-  if (cached && cached.count === mark.n && cached.last === mark.m) return cached.aliases;
-  const read = (after: number) => db.db.prepare<[number], Row>(`SELECT json_extract(context,'$.app') app, json_extract(context,'$.chat') chat,
-      json_extract(context,'$.extra.from_me') me, json_extract(context,'$.extra.shown_time') shown, json_extract(context,'$.extra.chat_name_source')='selected_row' selected, body
-    FROM records WHERE ${WECHAT} AND rowid>?`).all(after);
-  let index = cached?.index, added = cached ? read(cached.last) : [];
-  if (!index || cached!.count + added.length !== mark.n) { index = new AliasIndex(); added = read(0); }
-  for (const row of added) index.add(row);
+export function ensureChatAliasState(sql: HubDB["db"]) {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS chat_alias_state(k INTEGER PRIMARY KEY, changed TEXT NOT NULL, reset TEXT NOT NULL);
+    INSERT OR IGNORE INTO chat_alias_state VALUES(1,'','');
+    CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord()};
+    CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
+      UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS chat_alias_delete AFTER DELETE ON records WHEN ${chatRecord("old.")} BEGIN
+      UPDATE chat_alias_state SET reset=hex(randomblob(16)) WHERE k=1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS chat_alias_update AFTER UPDATE OF id,source,context,body ON records
+      WHEN (${chatRecord("old.")}) OR (${chatRecord("new.")}) BEGIN
+      UPDATE chat_alias_state SET reset=hex(randomblob(16)) WHERE k=1;
+    END;
+  `);
+}
+
+/** An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid. */
+export function chatAliases(hub: HubDB): ChatAliases {
+  const sql = hub.db;
+  const hasState = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
+  const marker = hasState && sql.prepare<[], AliasStamp>("SELECT changed,reset FROM chat_alias_state WHERE k=1");
+  const stamp = marker ? marker.get() : undefined;
+  const cached = cache.get(hub);
+  if (stamp && cached && cached.changed === stamp.changed && cached.reset === stamp.reset) return cached.aliases;
+  const incremental = stamp && cached && stamp.reset === cached.reset &&
+    (!cached.id || sql.prepare("SELECT 1 FROM records WHERE id=? AND rowid=?").get(cached.id, cached.last));
+  const index = incremental ? cached!.index : new AliasIndex();
+  let last = incremental ? cached!.last : 0, id = incremental ? cached!.id : "";
+  cache.delete(hub);
+  const rows = sql.prepare<[number], IndexedChat>(`SELECT rowid,id,json_extract(context,'$.app') app,
+    json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
+    json_extract(context,'$.extra.chat_name_source')='selected_row' selected,body
+    FROM records WHERE ${chatRecord()} AND rowid>?`).iterate(last);
+  for (const row of rows) {
+    index.add(row);
+    if (row.rowid > last) { last = row.rowid; id = row.id; }
+  }
   const aliases = index.aliases();
-  cache.set(db, { count: mark.n, last: mark.m, index, aliases });
+  // Can also run inside a live SQLite iterator, where beginning a nested transaction is disallowed.
+  const after = marker ? marker.get() : undefined;
+  if (stamp && after?.changed === stamp.changed && after.reset === stamp.reset) {
+    cache.set(hub, { ...stamp, last, id, index, aliases });
+  }
   return aliases;
 }
