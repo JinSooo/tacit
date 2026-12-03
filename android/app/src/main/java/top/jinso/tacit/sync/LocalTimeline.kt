@@ -57,6 +57,8 @@ internal fun TimelineSnapshot.localDays(now: Instant, zone: ZoneId): Map<LocalDa
 private val terminal = Regex("[。！？.!?…]+[”’\"'）)」』】]*$")
 private val whitespace = Regex("\\s+")
 private val abbreviation = Regex("\\b(?:(?i:mr|mrs|ms|dr|prof|rev)|(?:[A-Z]\\.)*[A-Z])\\.$")
+private val chineseSummaryUnits = Regex("""[A-Za-z0-9]+(?:[._/+:\-][A-Za-z0-9]+)*|[^\s]""")
+private val englishSummaryWords = Regex("""[\p{L}\p{N}]+(?:[._/+:\-][\p{L}\p{N}]+)*""")
 
 private fun usesCjk(text: String) = text.any { it in '\u2e80'..'\u9fff' || it in '\uac00'..'\ud7af' }
 
@@ -87,5 +89,15 @@ private fun timelineOverview(items: List<TimelineItem>): String? {
         .filter { it.any(Char::isLetterOrDigit) }
         .distinctBy { it.replace(terminal, "").lowercase(Locale.ROOT) }
         .take(4).toList()
-    return sentences.takeIf { it.isNotEmpty() }?.joinToString(if (sentences.all(::usesCjk)) "" else " ")
+    val cjk = sentences.any(::usesCjk)
+    val units = if (cjk) chineseSummaryUnits else englishSummaryWords
+    var remaining = if (cjk) 160 else 70
+    val fitting = sentences.filter { sentence ->
+        val cost = units.findAll(sentence).count()
+        if (cost > remaining) false else {
+            remaining -= cost
+            true
+        }
+    }
+    return fitting.takeIf { it.isNotEmpty() }?.joinToString(if (fitting.all(::usesCjk)) "" else " ")
 }

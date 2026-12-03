@@ -148,6 +148,10 @@ test("the shifted overview uses up to four distinct polished sentences in start 
     item("five", "2026-12-04T04:00:00+08:00"),
   ])];
   expect((await readLocalTimeline("2026-12-04", backend(pages)))?.overviewLines).toEqual(["Checked the stock.", "two", "three", "four"]);
+  const longRows = [..."甲乙丙丁"].map((name, i) =>
+    item(name, `2026-12-03T23:3${i}:00+08:00`, name + "温室标签".repeat(15) + "已对齐。"));
+  const composed = await readLocalTimeline("2026-12-04", backend([page("2026-12-03", "2026-12-04", "+08:00", longRows)]));
+  expect(composed?.overviewLines).toEqual(longRows.slice(0, 2).map(row => row.description!));
 });
 
 test("a missing same-key page can require the second neighboring canonical date on either side", async () => {

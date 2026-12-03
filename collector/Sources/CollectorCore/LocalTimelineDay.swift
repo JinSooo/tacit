@@ -177,7 +177,11 @@ public struct LocalTimelineDay: Sendable {
   private static func summary(from items: [DayDiary.Item]) -> String? {
     var parts: [String] = []
     var seen = Set<String>()
-    var remaining = 160
+    let hasCJK = items.contains { item in
+      let text = item.description.isEmpty ? item.title : item.description
+      return text.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]"#, options: .regularExpression) != nil
+    }
+    var remaining = hasCJK ? 160 : 70
     for item in items {
       let description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
       let text = (description.isEmpty ? item.title : description).split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -185,12 +189,15 @@ public struct LocalTimelineDay: Sendable {
         .map { String(text[..<$0.upperBound]) } ?? text
       let normalized = sentence.trimmingCharacters(in: .punctuationCharacters).lowercased()
       guard !normalized.isEmpty, seen.insert(normalized).inserted else { continue }
-      let words = sentence.matches(of: #/[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*|[^\s]/#)
-      let limited = words.count > remaining && remaining > 1
-        ? String(sentence[..<words[remaining - 2].range.upperBound]) + "…" : sentence
-      guard remaining > 1 else { break }
-      parts.append(limited)
-      remaining -= min(words.count, remaining)
+      let units = hasCJK ? sentence.ranges(of: #/[A-Za-z0-9]+(?:[._\/+:-][A-Za-z0-9]+)*|[^\s]/#)
+        : sentence.ranges(of: #/[\p{L}\p{N}]+(?:[._\/+:-][\p{L}\p{N}]+)*/#)
+      if units.count <= remaining {
+        parts.append(sentence)
+        remaining -= units.count
+      } else if parts.isEmpty, remaining > 1 {
+        parts.append(String(sentence[..<units[remaining - 2].upperBound]) + "…")
+        break
+      }
       if parts.count == 4 { break }
     }
     return parts.isEmpty ? nil : parts.joined(separator: " ")
