@@ -99,6 +99,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     .put("public", public)
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
                     .put("relay", paired.relay?.json()))
+                app.captureState.sample()
                 pendingPair = null
                 app.prefs.hubLanguage = null
                 SyncWorker.schedulePeriodic(app)
@@ -140,6 +141,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             if (fromForeground) timeline.clear()
             return@withLock
         }
+        if (periodic) app.captureState.sample()
         if (fromForeground && !timelineWorkerScheduled) {
             SyncWorker.schedulePeriodic(app)
             timelineWorkerScheduled = true

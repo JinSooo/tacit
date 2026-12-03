@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.OperationJournal
 import top.jinso.tacit.data.ReclaimedSpace
 import java.io.IOException
@@ -41,12 +42,16 @@ class RelaySyncTest {
 
     @Test fun directOperationPublishIsSealedAndRetriesTheSameEventsAfterLostReply() {
         val disk = OperationDisk()
-        disk.update { uploadAttempts(listOf("fixture raw record id")) }
+        disk.update {
+            uploadAttempts(listOf("fixture raw record id"))
+            captureState(CaptureState.GRANTED, now)
+        }
         val acceptedByHub = mutableListOf<String>()
         val client = DeviceClient(hubKey, phone, { wire ->
             val request = openRequest(wire)
             assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
             val body = request.getJSONObject("body")
+            assertEquals("capture.state", body.getJSONArray("events").getJSONObject(3).getString("operation"))
             assertFalse(body.toString().contains("fixture raw record id"))
             assertFalse(wire.toString(Charsets.UTF_8).contains("trace_key"))
             acceptedByHub += body.toString()
@@ -80,23 +85,27 @@ class RelaySyncTest {
 
     @Test fun relayDepositAndRestartWaitForAnAuthenticatedOperationReceipt() {
         val disk = OperationDisk()
-        disk.update { uploadAttempts(listOf("fixture raw record id")) }
+        disk.update {
+            uploadAttempts(listOf("fixture raw record id"))
+            captureState(CaptureState.DISABLED, now)
+        }
         lateinit var body: JSONObject
         fake.onPut = { _, wire ->
             val request = openRequest(wire)
             assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
             body = request.getJSONObject("body")
+            assertEquals("capture.state", body.getJSONArray("events").getJSONObject(3).getString("operation"))
             assertFalse(body.toString().contains("fixture raw record id"))
             assertFalse(wire.toString(Charsets.UTF_8).contains("trace_key"))
         }
         disk.publisher().relay(protocol, fake.client())
         val nonce = fake.puts.single()
-        disk.update { assertEquals(3, batch()!!.events.size) }
+        disk.update { assertEquals(4, batch()!!.events.size) }
         disk.publisher().relay(protocol, fake.client())
         assertEquals(listOf(nonce), fake.puts)
         fake.down[nonce] = "{}".toByteArray()
         disk.publisher().relay(protocol, fake.client())
-        disk.update { assertEquals(3, batch()!!.events.size) }
+        disk.update { assertEquals(4, batch()!!.events.size) }
         assertTrue(fake.deleted.isEmpty())
 
         fake.down[nonce] = seal(nonce, operationReply(body))

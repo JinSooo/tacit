@@ -43,6 +43,9 @@ class Preferences(context: Context) {
     var audioCaptureWanted: Boolean
         get() = prefs.getBoolean("audioCaptureWanted", false)
         set(value) { check(prefs.edit().putBoolean("audioCaptureWanted", value).commit()) { "无法保存录音意图" } }
+    internal var microphonePermissionKnown: Boolean
+        get() = prefs.getBoolean("microphonePermissionKnown", false)
+        set(value) { prefs.edit().putBoolean("microphonePermissionKnown", value).apply() }
     fun setEnabled(source: String, value: Boolean) { prefs.edit().putBoolean("enabled.$source", value).commit() }
     var retentionDays: Int get() = prefs.getInt("retention", DEFAULT_AUDIO_RETENTION_DAYS)
         set(value) { prefs.edit().putInt("retention", value.coerceIn(0, MAX_AUDIO_RETENTION_DAYS)).commit() }

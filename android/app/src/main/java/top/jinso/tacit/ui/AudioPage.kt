@@ -519,6 +519,7 @@ internal fun rememberRecordingStarter(app: TacitApp, audio: AudioController, not
     }
     val recoverPermission = rememberPermissionRecovery(notify)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        app.captureState.microphoneChanged(activity, decisionReturned = Manifest.permission.RECORD_AUDIO in result)
         if (result[Manifest.permission.RECORD_AUDIO] == true ||
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
