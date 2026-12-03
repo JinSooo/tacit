@@ -2,6 +2,7 @@ package top.jinso.tacit.sync
 
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.OperationJournal
+import top.jinso.tacit.data.CaptureState
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,6 +67,10 @@ class HubE2eTest {
         assertEquals(setOf(3), uploadReceipt(duplicate, records.length()).keys)
         assertEquals("local-device", original.getString("device"))
         operations.uploadReceipt(ids,setOf(3),accepted = 0,duplicates = 3)
+        val start = System.currentTimeMillis() - 60_000
+        assertTrue(operations.captureState(CaptureState.DISABLED, start - 5_000))
+        assertTrue(operations.captureState(CaptureState.ENABLED, start + 1_000))
+        assertTrue(operations.captureState(CaptureState.DENIED, start + 2_000))
         val operationsBatch = operations.batch()!!
         assertTrue(operationsBatch.acknowledgedBy(phone.send(PUBLISH_OPERATIONS, operationsBatch.body())))
         val report = request("/v1/diagnostic-cases","POST",JSONObject().put("category","sync"),status = 201)
@@ -73,6 +78,15 @@ class HubE2eTest {
         assertEquals(1, causes.length())
         assertEquals("sync.upload", causes.getJSONObject(0).getString("operation"))
         assertEquals("ingest", causes.getJSONObject(0).getString("step"))
+        val capture = request("/v1/diagnostic-cases", "POST", JSONObject().put("category", "capture")
+            .put("from", Instant.ofEpochMilli(start).toString()).put("to", Instant.ofEpochMilli(start + 3_000).toString()), status = 201)
+        val history = request("/v1/diagnostic-cases/" + capture.getString("id"), "GET").getJSONObject("capture_history")
+        assertEquals("disabled", history.getJSONArray("before").getJSONObject(0).getString("value"))
+        val during = history.getJSONArray("during")
+        assertEquals(2, during.length())
+        assertEquals("enabled", during.getJSONObject(0).getString("value"))
+        assertEquals(device, during.getJSONObject(1).getString("device"))
+        assertEquals("denied", during.getJSONObject(1).getString("value"))
 
         val correction = note("manual.correction", original.getString("id")).put("device", "mac")
         assertEquals(1, request("/v1/records", "POST", correction)

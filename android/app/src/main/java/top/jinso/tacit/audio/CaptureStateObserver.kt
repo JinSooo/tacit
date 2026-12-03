@@ -11,11 +11,14 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
-import top.jinso.tacit.sync.SyncWorker
 import java.util.concurrent.Executors
 
 /** Samples device settings without occupying the Vault lock on the microphone or UI thread. */
-internal class CaptureStateObserver(private val app: TacitApp, private val openVault: () -> Vault?) {
+internal class CaptureStateObserver(
+    private val app: TacitApp,
+    private val openVault: () -> Vault?,
+    private val onSendableChange: () -> Unit,
+) {
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "tacit-capture-state").apply { isDaemon = true } }
     private var lastMicrophone: Pair<SyncDestination, CaptureState>? = null
     private var lastMicrophoneAt = 0L
@@ -95,7 +98,7 @@ internal class CaptureStateObserver(private val app: TacitApp, private val openV
                 }
                 changed
             }
-            if (added == true) SyncWorker.enqueue(app, newRecord = true)
+            if (added == true) onSendableChange()
         }
     }
 

@@ -191,6 +191,23 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
     )
     .expect("create DeviceSession");
 
+    let boundary = chrono::Utc::now() - chrono::TimeDelta::minutes(10);
+    let event = json!({
+        "operation": "capture.state", "seq": 1, "trace_key": "c3".repeat(16),
+        "at_ms": boundary.timestamp_millis() - 1000, "phase": "result", "outcome": "succeeded",
+        "attrs": {"control": "source", "target": "screen", "value": "disabled"}
+    });
+    let timeout = Duration::from_secs(10);
+    let receipt = session.send("operations.publish", json!({"events": [event]}), timeout).await.unwrap();
+    assert_eq!(receipt.body, json!({"accepted": 1, "gaps": 0}));
+    let range = json!({"category":"capture", "from":boundary.to_rfc3339(), "to":chrono::Utc::now().to_rfc3339()});
+    let ticket = session.send("diagnostic.case.create", range, timeout).await.unwrap();
+    assert_eq!(ticket.status, 201);
+    let report = session.send("diagnostic.case.get", json!({"id": ticket.body["id"]}), timeout).await.unwrap();
+    assert_eq!(report.body["capture_history"]["before"][0]["device"], paired.device_id);
+    assert_eq!(report.body["capture_history"]["before"][0]["value"], "disabled");
+    assert_eq!(report.body["capture_history"]["during"], json!([]));
+
     let list_reply = session
         .send("devices.list", json!({}), Duration::from_secs(10))
         .await

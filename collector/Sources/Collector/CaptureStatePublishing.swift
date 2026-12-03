@@ -14,12 +14,18 @@ final class CaptureStatePublishing {
   private var recorder: OperationRecorder?
 
   convenience init(config: Config) {
-    self.init(resolveRecorder: {
-      guard let route = try? config.hubRoute(),
-            let scope = OperationPublishing.pairedScope(config: config, route: route),
-            (try? config.hubRoute()) == route else { return nil }
-      return OperationPublishing.recorder(config: config, scope: scope)
-    }, permissions: Self.observePermissions)
+    self.init(resolveRecorder: { Self.recorder(for: config) }, permissions: Self.observePermissions)
+  }
+
+  static func recorder(for config: Config) -> OperationRecorder? {
+    guard let route = try? config.hubRoute() else { return nil }
+    let recorder: OperationRecorder?
+    if let scope = OperationPublishing.pairedScope(config: config, route: route) {
+      recorder = OperationPublishing.recorder(config: config, scope: scope)
+    } else if route.remote == nil, let token = config.token {
+      recorder = OperationPublishing.legacyRecorder(config: config, route: route, token: token)
+    } else { return nil }
+    return (try? config.hubRoute()) == route ? recorder : nil
   }
 
   init(resolveRecorder: @escaping () -> OperationRecorder?, permissions: @escaping (Sources) -> [Observation]) {
@@ -51,7 +57,8 @@ final class CaptureStatePublishing {
       // Full Disk Access has no preflight API. Only probe the Safari file while the source is
       // enabled. The probe checks whether it can be opened and does not read database contents.
       case .browser: return enabled ? .permission(source, SystemPermissions.safariHistoryAccess()) : nil
-      case .agentSessions, .extensionSource: return .permission(source, .notRequired)
+      case .agentSessions: return .permission(source, .notRequired)
+      case .extensionSource: return .permission(source, .unknown)
       }
     }
   }

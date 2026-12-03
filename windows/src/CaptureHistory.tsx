@@ -21,7 +21,8 @@ export function CaptureHistory({ history, lang, expanded }: { history: CaptureRe
   function rows(readings: Reading[]) {
     return <ul>{readings.map(item => <li key={item.trace_id}>
       <time dateTime={new Date(item.at_ms).toISOString()}>{time.format(item.at_ms)}</time>
-      {" · "}{item.device} · {targets[item.target]}{item.source_ref && ` ${item.source_ref.slice(0,8)}`} · {values[item.value]}
+      {" · "}{item.device} · {targets[item.target]}{item.source_ref && ` ${item.source_ref.slice(0,8)}`} · {item.control === "permission" && item.value === "unknown"
+        ? l("权限未知","Permission unknown") : values[item.value]}
       {item.uncertain && <span className="attention"> · {l("证据不完整","Incomplete evidence")}</span>}
     </li>)}</ul>;
   }
@@ -30,7 +31,7 @@ export function CaptureHistory({ history, lang, expanded }: { history: CaptureRe
       <strong>{l("开始前最后一次观测","Last observed before the range")}</strong>
       {history.before.length ? rows(history.before) : <p>{l("没有更早的状态记录。","No earlier state was observed.")}</p>}
       <strong>{l("时段内观测","Observed in the range")}</strong>
-      {history.during.length ? rows(history.during) : <p>{l("这个时段没有新的状态观测。","The hub has no new observations for this range.")}</p>}
+      {history.during.length ? rows(history.during) : <p>{l("这个时段没有新的观测，期间是否发生变化仍然未知。","There are no new observations in this range. Changes during it are unknown.")}</p>}
     </div>
   </details>;
 }

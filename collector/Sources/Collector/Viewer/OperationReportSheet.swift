@@ -8,6 +8,7 @@ struct OperationReportPreview {
       struct Failure: Decodable { let eventId, operation, step, errorCode: String }
       let traceCount, eventCount: Int
       let captureCount: Int?
+      let truncated: Bool?
       let incomplete: Bool
       let failures: [Failure]
     }
@@ -105,6 +106,9 @@ struct OperationReportSheet: View {
         if preview.summary.traceCount == 0 && captureCount == 0 {
           Text(L10n.text(zh: "这段时间内，中枢没有收到符合条件的操作，无法确认原因。", en: "The hub received no matching operations in this time range. The cause is unknown."))
             .foregroundStyle(Palette.attention)
+        } else if preview.summary.truncated == true {
+          Text(L10n.text(zh: "报告已达条数上限，部分记录未列出。", en: "The report reached its limit. Some records were omitted."))
+            .foregroundStyle(Palette.attention)
         } else if preview.summary.incomplete {
           Text(L10n.text(zh: "部分操作的证据不完整，无法确认这些操作的根因。", en: "Some operations have incomplete evidence. Their cause is unconfirmed."))
             .foregroundStyle(Palette.attention)
@@ -165,7 +169,10 @@ struct OperationReportSheet: View {
           Text(L10n.text(zh: "采集插件", en: "Capture plugins")).tag("plugin")
           Text(L10n.text(zh: "AI 工具", en: "AI tools")).tag("agent")
         }.disabled(busy)
-        Text(L10n.text(zh: "诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
+        Text(category == "all" || category == "capture" ?
+             L10n.text(zh: "诊断包包含设备采集状态，以及所选时段开始前的最后一次观测。生成后可预览并选择是否分享。",
+                       en: "The report includes capture settings and permissions, including the last observation before the range. Preview it before sharing.") :
+             L10n.text(zh: "诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
                        en: "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing."))
           .foregroundStyle(Palette.muted)
       }

@@ -5,6 +5,18 @@ import Testing
 @testable import Collector
 
 @Suite struct CaptureStatePublishingTests {
+  @Test func localCollectorCanObserveBeforeItsDeviceLinkExists() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let config = Config(dataDir: directory, bun: "")
+    #expect(CaptureStatePublishing.recorder(for: config) == nil)
+    let token = "synthetic-loopback-token"
+    try Data(token.utf8).write(to: directory.appendingPathComponent("token"))
+    let expected = OperationRecorder.scope(route: .local, device: config.device, identity: token)
+    #expect(CaptureStatePublishing.recorder(for: config)?.scope == expected)
+  }
+
   @MainActor @Test func launchControlsAndPermissionRechecksProduceOnlyObservedChanges() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("capture-state-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

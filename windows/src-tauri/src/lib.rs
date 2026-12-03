@@ -314,7 +314,7 @@ async fn set_source_enabled(
     source: String,
     enabled: bool,
 ) -> Result<StatusSnapshot, String> {
-    let updated = update_source_enabled_serialized(
+    let _updated = update_source_enabled_serialized(
         &state.paths.data_dir,
         &state.settings,
         &state.settings_write_lock,
@@ -339,7 +339,7 @@ async fn set_source_enabled(
         state.plugins.cancel_plugin(&source);
     }
     #[cfg(windows)]
-    if (updated.screen && updated.ocr) || updated.wechat {
+    if (_updated.screen && _updated.ocr) || _updated.wechat {
         state.ocr_models.ensure_background();
     }
     #[cfg(windows)]
