@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { TimelineItem, HistoryRecord } from "./backendTypes";
 import { localDayBounds, shiftDay, toDayKey } from "./dates";
@@ -21,6 +21,11 @@ if (process.env.RA_WINDOWS_READER_TEST === "1") {
 
 async function registerNavigationTests() {
   const { byText, click, deferred, installDom, removeDom, render, settle } = await import("./testing");
+  // Give the Tokyo cases a concrete zone to restore. On Bun, deleting TZ can leave Date in the last selected zone.
+  process.env.TZ ??= Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // The demo and the reader must also keep the same date throughout the suite.
+  setSystemTime(new Date(2026, 5, 18, 18));
+  afterAll(() => setSystemTime());
   const { default: App } = await import("./App");
   const { api, RequestError } = await import("./api");
   await import("./mock");
