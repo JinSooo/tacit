@@ -13,9 +13,11 @@ struct Recognition {
   let confidence: Double?
   var language: String? = nil
 }
-protocol Inference {
-  func embedding(_ samples: [Float]) throws -> [Float]
+protocol Transcription {
   func transcribe(_ samples: [Float]) throws -> Recognition
+}
+protocol Inference: Transcription {
+  func embedding(_ samples: [Float]) throws -> [Float]
 }
 final class Models: Inference {
   let strings = Strings()

@@ -5,6 +5,27 @@ import AudioStore
 import CollectorCore
 @testable import Collector
 
+@Test func modelPreparationUsesTheLocalRecoveryCommandAndReportsDownloadFailure() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let bun = root.appendingPathComponent("bun-fixture")
+  let script = """
+  #!/bin/sh
+  [ "$#" = 2 ] && [ "$1" = "$RA_DATA_DIR/hub/src/cli.ts" ] && [ "$2" = recovery-models ] || exit 3
+  [ -f "$RA_DATA_DIR/retry" ] && exit 0
+  printf '%s\\n' 'audio_models_error:checksum' >&2
+  exit 1
+  """
+  try script.write(to: bun, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bun.path)
+  let config = Config(dataDir: root, repo: root.path, bun: bun.path)
+  await #expect(throws: RecoveryModelDownloadError.checksum) { try await AudioModelDownload.prepareRecovery(config: config) }
+
+  try Data().write(to: root.appendingPathComponent("retry"))
+  try await AudioModelDownload.prepareRecovery(config: config)
+}
+
 @Test(arguments: [55.0, 65.0])
 func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
