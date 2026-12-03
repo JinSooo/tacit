@@ -46,13 +46,15 @@ test("filter-only search includes the entire local day, scopes every hit and kee
   expect((await read("get", { id: original.id })).page.kind).toBe("thread");
 
   const pinned = { id: original.id, version_id: original.id, level: "detail" };
-  const first = (await read("get", pinned)).page;
+  const first = (await read("get", { ...pinned, citation_ref: "p5" })).page;
+  expect(first.citation_ref).toBe("p5");
   expect(first.item).toMatchObject(ref); expect(first.next_cursor).toBeTruthy();
   const later = fixture({ source: "manual.correction", corrects: original.id, t_start: new Date(+date + 2).toISOString(), body: "再次确认" });
   expect(ctx.db.ingest([later]).accepted).toBe(1);
   let cursor = first.next_cursor, body = first.item.body;
   while (cursor) {
-    const next = (await read("get", { ...pinned, cursor })).page;
+    const next = (await read("get", { ...pinned, cursor, citation_ref: "p1234567890123456" })).page;
+    expect(next.citation_ref).toBe("p1234567890123456");
     expect(next.item.content_hash).toBe(expected); expect(next.item.body.length).toBeGreaterThan(0);
     body += next.item.body; cursor = next.next_cursor;
   }

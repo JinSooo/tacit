@@ -334,6 +334,9 @@ export class AgentReads {
       if (params.has("cursor")) throw new InputError("cursor 需要 detail 或 evidence");
       fitItem(item, () => fitsResponse(value));
     } else {
+      // Include the MCP page label while sizing the body and its continuation cursor.
+      const pageRef = params.get("citation_ref");
+      if (pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
       let offset = 0;
       if (params.has("cursor")) {
         const c = decode(params.get("cursor")!);

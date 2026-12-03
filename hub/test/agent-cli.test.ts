@@ -195,7 +195,8 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     store.setState("now", { brief: "合成当前状态" });
     const env = { RA_PORT: String(server.port) };
     const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "needle" }), call(4, "timeline"), call(5, "get", { id: "missing" }),
-      call(6, "search", { source: source.source, device: source.device }), call(7, "get", { id: source.id, version_id: source.id, level: "detail" })];
+      call(6, "search", { source: source.source, device: source.device }), call(7, "get", { id: source.id, version_id: source.id, level: "detail" }),
+      call(8, "get", { id: source.id, level: "evidence" })];
     const result = await run(ctx.dir, ["mcp", "--tool", "codex"], inputs.join("\n"), env);
     expect(result.code).toBe(0); expect(result.stderr).toBe("");
     const messages = result.stdout.trim().split("\n").map(line => JSON.parse(line).result);
@@ -207,7 +208,13 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     }
     expect(messages[4].isError).toBe(true); expect(messages[4].content[0].text).toContain("404");
     expect(JSON.parse(messages[5].content[0].text).records[0]).toMatchObject({ record_id: source.id, version_id: source.id });
-    expect(JSON.parse(messages[6].content[0].text).item.body).toBe(source.body);
+    const pinned = JSON.parse(messages[6].content[0].text), effective = JSON.parse(messages[7].content[0].text);
+    expect(pinned.item.body).toBe(source.body);
+    expect(pinned.citation_ref).toMatch(/^p\d+$/);
+    expect(effective.citation_ref).toMatch(/^p\d+$/);
+    expect(effective.citation_ref).not.toBe(pinned.citation_ref);
+    expect(effective.item.version_id).not.toBe(pinned.item.version_id);
+    expect(JSON.parse(messages[1].content[0].text).citation_ref).toBeUndefined();
     // 从真实生成的 Desktop 配置启动进程，覆盖带空格的路径及独立审计身份。
     const desktopHome = join(ctx.dir, "desktop home");
     const desktopAppData = join(desktopHome, "AppData", "Roaming");
