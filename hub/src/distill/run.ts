@@ -34,7 +34,7 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
 import { nowSummary } from "../now-status.ts";
-import { composePolish, composeReview, displacedReviewItems, incrementalReview, overviewFromDayItems, reviewPlan, reviewMaterial, reviewWindowChanged, type ReviewDetail } from "./day-review.ts";
+import { composePolish, composeReview, incrementalReview, overviewFromDayItems, retainedReviewItems, reviewOwnership, reviewPlan, reviewMaterial, reviewWindowChanged, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
@@ -888,10 +888,16 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const next = localDayStartAt(start, 1);
   const bounds = localDayBounds(start);
   const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
-  const revision = contentRevision(d.db);
-  const input = daySummaryInput(store, date, start, end);
-  const lang = readGeneral(d.db).language;
-  const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(d.db, start, end, undefined, lang), material = reviewMaterial(segments);
+  const { revision, previous, retained, input, lang, segments, omittedRecordIds, dependencyRecordIds } = d.db.db.transaction(() => {
+    const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
+    const retained = retainedReviewItems(d.db, previous, start, next);
+    const ownership = reviewOwnership(d.db, date, start, end, retained);
+    const lang = readGeneral(d.db).language;
+    return { revision: contentRevision(d.db), previous, retained, lang,
+      input: daySummaryInput(store, date, start, end, ownership),
+      ...reviewPlan(d.db, start, end, undefined, lang, ownership) };
+  })();
+  const material = reviewMaterial(segments);
   const failed = (calls: number, discarded = false, error?: ModelErrorCode) => {
     store.hub.db.transaction(() => {
       store.upsertDay({ date, needs_regen: 1 });
@@ -923,16 +929,16 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
       discardedCall(d.db, result?.call_id);
       return failed(calls, true);
     }
-    const previous = store.day(date)?.detail as ReviewDetail | null;
-    const ids = new Set(detail.items.map(item => item.id));
-    const displaced = displacedReviewItems(previous, start, next).filter(item => !ids.has(item.id));
-    if (displaced.length) {
-      const carried = new Set(displaced.map(item => item.id));
+    if (retained.length) {
+      const carried = new Set(retained.map(item => item.id));
+      const members = new Set(retained.flatMap(item => [...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)]));
       const dependencies = previous?.polished_segments
         ?.filter(segment => carried.has(segment.id)).flatMap(segment => segment.model_dependencies ?? segment.dependencies)
         ?? previous?.record_ids ?? [];
-      detail.items = [...detail.items, ...displaced].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
-      detail.record_ids = [...new Set([...detail.record_ids, ...dependencies, ...displaced.flatMap(item => item.record_ids)])];
+      detail.items = [...detail.items, ...retained].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+      detail.omitted_record_ids = detail.omitted_record_ids.filter(id => !members.has(id));
+      detail.record_ids = [...new Set([...detail.record_ids, ...dependencies, ...members])];
+      detail.summary ??= overviewFromDayItems(store.correctedTimelineItems(date, retained), bounds, lang);
     }
     store.upsertDay({ date, detail: { ...detail, ...bounds }, brief: detail.summary, needs_regen: 0, updated_at: toLocalIso(now) });
     store.setState(`day_failed:${date}`, null);
@@ -952,14 +958,19 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   progress.step = "today";
   const date = localDateString(now), start = localDayStartAt(now);
   const bounds = localDayBounds(start);
-  const revision = contentRevision(d.db), end = now + 1;
-  let input = daySummaryInput(store, date, start, end);
+  const end = now + 1;
+  const { revision, previous, plan, snapshot, lang } = d.db.db.transaction(() => {
+    const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
+    const retained = retainedReviewItems(d.db, previous, start, Date.parse(bounds.day_end));
+    const ownership = reviewOwnership(d.db, date, start, end, retained);
+    return { revision: contentRevision(d.db), previous, lang: readGeneral(d.db).language,
+      snapshot: daySummaryInput(store, date, start, end, ownership),
+      plan: incrementalReview(d.db, start, now, previous, retained, ownership) };
+  })();
+  let input = snapshot;
   const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === Date.parse(bounds.day_end) &&
     revision === contentRevision(d.db) && input === daySummaryInput(store, date, start, end);
   const { polish, overview } = readTimelineSettings(d.db);
-  const lang = readGeneral(d.db).language;
-  const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
-  const plan = incrementalReview(d.db, start, now, previous);
   if (!previous && !plan.pending.length && !plan.omittedIds([], []).length) return { calls: 0, ok: true };
 
   let calls = 0, error: ModelErrorCode | undefined;
@@ -992,9 +1003,10 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     ...plan.pending.map(entry => entry.snapshot).filter(entry => entry.pending && !completed.some(segment => segment.id === entry.id))]
     .sort((a, b) => a.start - b.start);
   const items = [...plan.items, ...(polished ?? [])].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+  const windowChanged = reviewWindowChanged(previous, bounds);
   const detail: ReviewDetail = {
     ...previous, ...bounds, items,
-    summary: reviewWindowChanged(previous, bounds) ? overviewFromDayItems(items, bounds, lang) : previous?.summary ?? null,
+    summary: windowChanged ? overviewFromDayItems(store.correctedTimelineItems(date, items), bounds, lang) : previous?.summary ?? null,
     timeline: items.map(item => ({ start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title }))
       .filter(item => item.start !== item.end),
     cutoff: toLocalIso(Math.max(Date.parse(previous?.cutoff ?? "") || start,
@@ -1003,6 +1015,10 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     polished_segments: snapshots,
     record_ids: [],
   };
+  if (windowChanged) {
+    delete detail.overview_input;
+    delete detail.overview_checked_ms;
+  }
   detail.record_ids = [...new Set([...detail.omitted_record_ids, ...snapshots.flatMap(segment => segment.dependencies)])];
   const overviewDue = overview !== "nightly" && timing !== "fast" &&
     (timing === "manual" || overview === "hourly" || now - (detail.overview_checked_ms ?? 0) >= 3 * HOUR);
