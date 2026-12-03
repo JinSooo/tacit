@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
-import { defaultLimits } from "../../relay/src/core.ts";
+import { defaultLimits, RelayError } from "../../relay/src/core.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -982,34 +982,47 @@ test("record reads through the relay recheck repeated delivery without keeping a
     expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).body)
       .toMatchObject({ text: record.body, version_id: record.id });
 
-    await hub.stop();
-    const nonce = await submit(box, admin, "records.agent-reads", { record_id: record.id }, hub.time());
-    limits.space_bytes = 1; // Leave the authenticated request in the up mailbox after the hub processes it.
-    hub.start();
-    await eventually(() => {
-      const row = hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(nonce) as { result: string } | undefined;
-      if (row) { expect(row.result).toBe("null"); return true; }
+    async function redeliver(op: string, body: object, betweenDeliveries: () => Promise<void>) {
+      await hub.stop();
+      const nonce = await submit(box, admin, op, body, hub.time());
+      let held: Uint8Array | null = null;
+      const put = relay.store.put;
+      relay.store.put = function(space, mailbox, id, bytes) {
+        try { return put.call(this, space, mailbox, id, bytes); }
+        catch (error) {
+          if (space === box.space && mailbox === box.down && id === nonce && error instanceof RelayError && error.status === 507) {
+            // Hold the encrypted request at the relay after the first rejected reply.
+            // An automatic retry could otherwise send the old result while the Hub is stopping.
+            held = this.get(space, box.up, id);
+            this.remove(space, box.up, id);
+          }
+          throw error;
+        }
+      };
+      limits.space_bytes = 1;
+      hub.start();
+      let envelope: Uint8Array;
+      try { envelope = await eventually<Uint8Array>(() => held ?? undefined); }
+      finally { relay.store.put = put; }
+      expect(hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(nonce)).toEqual({ result: "null" });
+      await betweenDeliveries();
+      await hub.stop();
+      limits.space_bytes = defaultLimits.space_bytes;
+      expect(relay.store.put(box.space, box.up, nonce, envelope)).toBe(true);
+      hub.start();
+      return nonce;
+    }
+
+    const nonce = await redeliver("records.agent-reads", { record_id: record.id }, async () => {
+      expect((await hub.admin("/v1/agent/get?tool=codex&id=" + record.id + "&level=detail")).status).toBe(200);
     });
-    expect((await hub.admin("/v1/agent/get?tool=codex&id=" + record.id + "&level=detail")).status).toBe(200);
-    await hub.stop();
-    limits.space_bytes = defaultLimits.space_bytes;
-    hub.start();
     expect(await reply(admin, box, nonce)).toEqual({ status: 200, body: {
       reads: [{ tool: "codex", at: expect.any(String), kind: "get" }], next_cursor: null,
     } });
 
-    await hub.stop();
-    const withdrawn = await submit(box, admin, "records.quote", quote, hub.time());
-    limits.space_bytes = 1;
-    hub.start();
-    await eventually(() => {
-      const row = hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(withdrawn) as { result: string } | undefined;
-      if (row) { expect(row.result).toBe("null"); return true; }
+    const withdrawn = await redeliver("records.quote", quote, async () => {
+      expect((await hub.admin("/v1/records/" + record.id, "DELETE")).status).toBe(200);
     });
-    expect((await hub.admin("/v1/records/" + record.id, "DELETE")).status).toBe(200);
-    await hub.stop();
-    limits.space_bytes = defaultLimits.space_bytes;
-    hub.start();
     expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).status).toBe(404);
     expect((await remote(box, box.down, "GET", withdrawn)).status).toBe(404);
   } finally { await hub.dispose(); await relay.stop(); }
