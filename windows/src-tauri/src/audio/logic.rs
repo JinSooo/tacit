@@ -542,8 +542,13 @@ mod tests {
 
     #[test]
     fn day_is_taken_from_the_local_start_text() {
-        let m = AudioMetadata::with_id("01J00000000000000000000000".into(), t("2026-11-29T23:59:59+08:00"));
+        let start = "2026-11-29T23:59:59+08:00";
+        let mut m = AudioMetadata::with_id("01J00000000000000000000000".into(), t(start));
+        // A saved recording retains the local start captured on its own device.
+        m.t_start = start.into();
         assert_eq!(m.day().unwrap(), "2026-11-29");
+        m.t_start = "2026-11-30T00:59:59+09:00".into();
+        assert_eq!(m.day().unwrap(), "2026-11-30");
     }
 
     #[test]
