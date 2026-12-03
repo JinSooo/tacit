@@ -487,10 +487,15 @@ final class HubAPI: @unchecked Sendable {
   func setRetentionDays(_ days: Int) async throws { try await send("PUT", "/v1/audio/settings", ["retention_days": days], device: .init("audio.settings.put")) }
   func purgeAudio() async throws { try await send("POST", "/v1/audio/purge", device: .init("audio.purge")) }
 
-  func operationReport(category: String, minutes: Int) async throws -> OperationReportPreview {
+  func operationReport(category: String, minutes: Int, range: ClosedRange<Date>? = nil) async throws -> OperationReportPreview {
     struct Ticket: Decodable { let id: String }
     let binding = try hubRoute()
-    let body = try JSONSerialization.data(withJSONObject: ["category":category, "minutes":minutes] as [String: Any])
+    var parameters: [String: Any] = ["category": category]
+    if let range {
+      parameters["from"] = range.lowerBound.ISO8601Format()
+      parameters["to"] = range.upperBound.ISO8601Format()
+    } else { parameters["minutes"] = minutes }
+    let body = try JSONSerialization.data(withJSONObject: parameters)
     // The relay hub may poll only once per minute when its watch is offline.
     let timeout: TimeInterval? = binding.remote == nil ? nil : 95
     let ticket = try decode(Ticket.self, from: await request("/v1/diagnostic-cases", method: "POST", body: body, timeout: timeout,

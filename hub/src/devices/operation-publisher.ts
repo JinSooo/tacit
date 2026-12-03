@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import eventSchema from "../../../packages/diagnostics/operation-event.schema.json";
 import type { HubDB } from "../db.ts";
 import { OperationLog } from "../operation-log.ts";
 import { InputError } from "../input-error.ts";
@@ -6,7 +7,13 @@ import { insertEvents, outcomes, retentionMs, safeOperationAttrs, tracePattern,
   type CollectorOrigin, type JournalEvent, type Outcome, type Phase } from "../operation-events.ts";
 import { deviceID, object } from "./envelope.ts";
 
-const names = new Set(["sync.upload", "audio.transcribe", "plugin.run"]);
+const businessTraces = new Set(["sync.upload", "audio.transcribe", "plugin.run"]);
+const captureTargets = new Set(eventSchema.properties.attrs.properties.target.enum);
+const captureValues: Record<string, readonly string[]> = {
+  pause: ["paused", "resumed"],
+  source: ["enabled", "disabled"],
+  permission: ["granted", "denied", "undetermined", "not_required", "unknown"],
+};
 const businessWrites = new Set(["ingest", "audio.sync.ack", "audio.embeddings", "audio.skipped", "audio.samples", "audio.lines"]);
 const fields = new Set(["status", "attempt", "record_count", "duration_ms", "accepted", "duplicates", "rejected", "dropped", "status_code", "retryable", "error_code"]);
 const phaseNames = new Set<Phase>(["intent", "accepted", "attempt", "state", "error", "result"]);
@@ -52,7 +59,7 @@ export function takeOperationContext(name: string, body: Record<string, unknown>
   const context = object(body.operation_context);
   delete body.operation_context;
   if (!publisher || !context || !only(context,["operation","trace_key","seq"]) ||
-      typeof context.operation !== "string" || !names.has(context.operation) || !key(context.trace_key) || !integer(context.seq,3)) return undefined;
+      typeof context.operation !== "string" || !businessTraces.has(context.operation) || !key(context.trace_key) || !integer(context.seq,3)) return undefined;
   return {...origin(publisher,context.operation,context.trace_key,Date.now()), seq:context.seq};
 }
 
@@ -94,19 +101,40 @@ export function startUploadBatch(hub: HubDB, device: string, body: Record<string
   };
 }
 
+function captureAttributes(p: Publisher, raw: Record<string, unknown>): JournalEvent["attrs"] {
+  const {control, target, value, source_ref} = raw;
+  if (!only(raw, ["control", "target", "value", "source_ref"]) ||
+      typeof control !== "string" || !Object.hasOwn(captureValues, control) ||
+      typeof value !== "string" || !captureValues[control]!.includes(value) ||
+      typeof target !== "string" || !captureTargets.has(target) ||
+      (target === "collector") !== (control === "pause")) throw invalid();
+  if (target === "extension") {
+    if (!key(source_ref)) throw invalid();
+    return {control, target, value, source_ref: digest("source", p.owner, source_ref).slice(0,32)};
+  }
+  if (Object.hasOwn(raw, "source_ref")) throw invalid();
+  return {control, target, value};
+}
+
 function readEvent(p: Publisher, raw: unknown, now: number): JournalEvent {
   const e = object(raw);
   if (!e || !only(e,["operation","trace_key","seq","at_ms","phase","outcome","attrs"]) ||
-      typeof e.operation !== "string" || !names.has(e.operation) || !key(e.trace_key) ||
+      typeof e.operation !== "string" || !key(e.trace_key) ||
       !integer(e.seq,1) || !integer(e.at_ms,0) || e.at_ms > now + clockTolerance ||
       !phaseNames.has(e.phase as Phase) || !outcomes.includes(e.outcome as Outcome)) throw invalid();
-  if ((e.seq === 1) !== (e.phase === "intent") || (e.seq === 2) !== (e.phase === "accepted") ||
-      (e.phase === "result" ? e.outcome === "running" :
-        e.phase === "error" ? e.outcome !== "running" && e.outcome !== "failed" : e.outcome !== "running")) throw invalid();
   const rawAttrs = e.attrs === undefined ? {} : object(e.attrs);
   if (!rawAttrs) throw invalid();
-  const attrs = safeOperationAttrs(rawAttrs);
-  if (Object.keys(rawAttrs).some(k => !fields.has(k) || !Object.hasOwn(attrs,k) || attrs[k] !== rawAttrs[k])) throw invalid();
+  let attrs: JournalEvent["attrs"];
+  if (e.operation === "capture.state") {
+    if (e.seq !== 1 || e.phase !== "result" || e.outcome !== "succeeded") throw invalid();
+    attrs = captureAttributes(p, rawAttrs);
+  } else {
+    if (!businessTraces.has(e.operation) || (e.seq === 1) !== (e.phase === "intent") || (e.seq === 2) !== (e.phase === "accepted") ||
+        (e.phase === "result" ? e.outcome === "running" :
+          e.phase === "error" ? e.outcome !== "running" && e.outcome !== "failed" : e.outcome !== "running")) throw invalid();
+    attrs = safeOperationAttrs(rawAttrs);
+    if (Object.keys(rawAttrs).some(k => !fields.has(k) || !Object.hasOwn(attrs,k) || attrs[k] !== rawAttrs[k])) throw invalid();
+  }
   const {span,process_instance,owner_host} = origin(p,e.operation,e.trace_key,Math.min(e.at_ms,now));
   return {...span, event_id:eventID(span.trace_id,e.seq), event_ms:e.at_ms, process_instance, producer_seq:e.seq,
     owner_host, owner_pid:0, build:"unreported", phase:e.phase as Phase, outcome:e.outcome as Outcome, attrs};

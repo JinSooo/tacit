@@ -146,6 +146,9 @@ export function timeBound(value: unknown, key: string) {
 // A parent often reports the same failure as a child. Keep the deepest evidenced failure on each branch.
 // Successful retries in the same span and failures compensated by a successful parent are not root causes.
 function failureEvidence(events: Event[], root: string) {
+  // A capture observation is one atomic reading. It has no intent or acknowledgement steps.
+  if (events.length === 1 && events[0]!.operation === "capture.state" && events[0]!.span_id === root &&
+      events[0]!.phase === "result" && events[0]!.outcome === "succeeded") return { failures: [], incomplete: false };
   const spans = new Map<string, Event[]>();
   for (const event of events) {
     const entries = spans.get(event.span_id);

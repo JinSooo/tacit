@@ -15,6 +15,7 @@ if (process.env.TACIT_WINDOWS_REPORT_TEST === "1") {
 async function registerReportTest() {
   const http = { fetch, Request, Response, Headers };
   const { byText, click, removeDom, render, settle } = await import("./testing");
+  const { act } = await import("react");
   Object.assign(globalThis, http);
   const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
   const global = globalThis as typeof globalThis & { isTauri?: boolean };
@@ -40,10 +41,11 @@ async function registerReportTest() {
       const result = await request(path,method,body);
       return {status:result.status,body:await result.json()};
     });
-    async function preview(check: (container: HTMLElement, json: string) => void) {
+    async function preview(check: (container: HTMLElement, json: string) => void, prepare?: (container: HTMLElement) => Promise<void>) {
       const view = await render(<OperationReport lang="en" generation={4} close={() => {}} />);
       try {
         expect(byText(view.container,"button","Copy report")).toBeUndefined();
+        if (prepare) await prepare(view.container);
         await click(byText(view.container,"button","Generate report"));
         for (let i = 0; i < 100 && !view.container.querySelector("pre"); i++) await settle(10);
         expect(view.container.querySelector("[role=alert]")?.textContent).toBeUndefined();
@@ -79,6 +81,26 @@ async function registerReportTest() {
         expect(container.textContent).toContain("Upload records");
         expect(container.textContent).toContain("Network unavailable");
         expect(json).not.toContain(events[0]!.trace_key);
+      });
+      const end = Math.floor(Date.now()/60_000)*60_000;
+      const samples = [end-75*60_000,end-5*60_000].map((at_ms,i) => ({
+        operation:"capture.state",trace_key:(i ? "ca" : "cb").repeat(16),seq:1,phase:"result",outcome:"succeeded",at_ms,
+        attrs:{control:"pause",target:"collector",value:i ? "resumed" : "paused"},
+      }));
+      expect((await request("/v1/operations/publish","POST",{device:"windows",events:samples})).status).toBe(200);
+      await preview((container,json) => {
+        expect(JSON.parse(json)).toMatchObject({category:"capture",capture_history:{
+          before:[{value:"paused"}],during:[{value:"resumed"}],
+        }});
+        expect(container.textContent).toContain("Last observed before the range");
+        expect(container.textContent).toContain("Not paused");
+        expect(container.textContent).not.toContain("The cause is unknown.");
+      }, async container => {
+        for (const [id,value] of [["report-category","capture"],["report-range","0"]]) {
+          const select = container.querySelector<HTMLSelectElement>("#"+id)!;
+          await act(async () => { select.value = value!; select.dispatchEvent(new Event("change",{bubbles:true})); });
+        }
+        expect(container.querySelector<HTMLInputElement>("#report-from")?.value).toBeTruthy();
       });
     } finally { await server.stop(true); ctx.cleanup(); }
   });

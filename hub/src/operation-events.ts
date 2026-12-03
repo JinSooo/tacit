@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS operation_events (
 CREATE INDEX IF NOT EXISTS operation_events_trace ON operation_events(trace_id,sequence);
 CREATE UNIQUE INDEX IF NOT EXISTS operation_span_result ON operation_events(trace_id,span_id) WHERE phase='result';
 CREATE INDEX IF NOT EXISTS operation_events_time ON operation_events(event_ms);
+CREATE INDEX IF NOT EXISTS operation_capture_state_time ON operation_events(event_ms) WHERE operation='capture.state';
 CREATE TABLE IF NOT EXISTS operation_links (
   entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, event_id TEXT NOT NULL,
   PRIMARY KEY(entity_type,entity_id)
@@ -146,7 +147,7 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[]) {
     const origin = e.origin ?? (e.component === "collector" && !e.parent_span_id ? {span:e, process_instance:e.process_instance, owner_host:e.owner_host} : undefined);
     if (origin) {
       const {span, process_instance, owner_host} = origin;
-      const intent = e.component === "collector" && e.phase === "intent";
+      const intent = e.component === "collector" && (e.phase === "intent" || e.operation === "capture.state");
       ensureOrigin.run(span.trace_id,span.span_id,span.operation,span.component,span.device,span.started_ms,
         intent ? attrs : "{}",process_instance,owner_host,Number(intent));
     } else if (!e.parent_span_id && e.phase === "intent") {

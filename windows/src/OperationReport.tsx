@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CaptureHistory, type CaptureReadings } from "./CaptureHistory";
+import { toDayKey } from "./dates";
 import { hubRequest } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CopyButton, Row } from "./SettingsControls";
@@ -10,7 +12,10 @@ import type { Lang } from "./i18n";
 interface Report {
   schema: string;
   id: string;
-  summary: { trace_count: number; event_count: number; incomplete: boolean;
+  from: string;
+  to: string;
+  capture_history?: CaptureReadings;
+  summary: { trace_count: number; event_count: number; capture_count?: number; incomplete: boolean;
     failures: { event_id: string; operation: string; step: string; error_code: string }[] };
   traces: { run: { trace_id: string; operation: string; started_ms: number };
     events: { event_id: string; event_ms: number; operation: string; phase: string; outcome: string;
@@ -18,6 +23,7 @@ interface Report {
 }
 
 const operationLabels: Record<string,[string,string]> = {
+  "capture.state":["采集状态","Capture state"],
   "sync.upload":["上传记录","Upload records"],
   "audio.transcribe":["转写录音","Transcribe recording"],
   "plugin.run":["运行采集插件","Run capture plugin"],
@@ -42,21 +48,35 @@ const operationLabels: Record<string,[string,string]> = {
   state:["状态更新","Status updated"], invalid_input:["数据格式无效","Invalid input"], permission:["权限不足","Permission denied"],
 };
 
+function localMinute(date: Date) {
+  return toDayKey(date) + "T" + date.toTimeString().slice(0,5);
+}
+
 export function OperationReport({ lang, generation, close }: { lang: Lang; generation: number; close: () => void }) {
   const { l, working } = settingsWords(lang);
   const label = (name: string) => operationLabels[name]?.[lang === "zh" ? 0 : 1] ?? name;
   const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang, {hour:"2-digit",minute:"2-digit",second:"2-digit"});
   const [minutes,setMinutes] = useState(15);
+  const [from,setFrom] = useState(() => localMinute(new Date(Date.now()-3_600_000)));
+  const [to,setTo] = useState(() => localMinute(new Date()));
   const [category,setCategory] = useState("all");
   const [report,setReport] = useState<Report>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   async function generate() {
-    setBusy(true);
     setError("");
+    const start = new Date(from), end = new Date(to);
+    if (!minutes && (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) ||
+        localMinute(start) !== from || localMinute(end) !== to || start > end || end.getTime() > Date.now() ||
+        end.getTime()-start.getTime() > 7*86_400_000)) {
+      setError(l("请选择过去的起止时间，范围最长 7 天。","Choose a past time range of up to seven days."));
+      return;
+    }
+    setBusy(true);
     try {
       const query = {backend_generation:String(generation)};
-      const ticket = await hubRequest<{ id: string }>("/v1/diagnostic-cases", { method:"POST", query, body:{minutes,category} });
+      const range = minutes ? {minutes} : {from:start.toISOString(), to:end.toISOString()};
+      const ticket = await hubRequest<{ id: string }>("/v1/diagnostic-cases", { method:"POST", query, body:{...range,category} });
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ticket.id)) throw new Error("bad_response");
       const data = await hubRequest<Report>(`/v1/diagnostic-cases/${ticket.id}`,{query});
       if (data.schema !== "tacit.diagnostic.v1" || data.id !== ticket.id || !Array.isArray(data.summary?.failures) || !Array.isArray(data.traces)) throw new Error("bad_response");
@@ -72,10 +92,18 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
           <option value={15}>{l("最近 15 分钟","Last 15 minutes")}</option>
           <option value={60}>{l("最近 1 小时","Last hour")}</option>
           <option value={1440}>{l("最近 24 小时","Last 24 hours")}</option>
+          <option value={0}>{l("自选时间段","Custom range")}</option>
         </select></Row>
+      {!minutes && <>
+        <Row title={<label htmlFor="report-from">{l("开始时间","From")}</label>}>
+          <input id="report-from" type="datetime-local" value={from} disabled={busy} onChange={e => setFrom(e.target.value)} /></Row>
+        <Row title={<label htmlFor="report-to">{l("结束时间","To")}</label>}>
+          <input id="report-to" type="datetime-local" value={to} disabled={busy} onChange={e => setTo(e.target.value)} /></Row>
+      </>}
       <Row title={<label htmlFor="report-category">{l("操作类型","Operation type")}</label>}>
         <select id="report-category" disabled={busy} value={category} onChange={e => setCategory(e.target.value)}>
           <option value="all">{l("全部操作","All operations")}</option><option value="model">{l("模型整理","Model summaries")}</option>
+          <option value="capture">{l("采集状态","Capture state")}</option>
           <option value="sync">{l("设备同步","Device sync")}</option><option value="audio">{l("录音转写","Transcription")}</option>
           <option value="plugin">{l("采集插件","Capture plugins")}</option><option value="agent">{l("AI 工具","AI tools")}</option>
         </select></Row>
@@ -83,10 +111,13 @@ export function OperationReport({ lang, generation, close }: { lang: Lang; gener
         "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing.")}</p>
     </> : <>
       <code aria-label={l("诊断编号","Report ID")}>{report.id}</code>
-      <p>{l(`${report.summary.trace_count} 次操作，共 ${report.summary.event_count} 条事件`,
-        `${report.summary.trace_count} operations, ${report.summary.event_count} events`)}</p>
-      {report.summary.trace_count === 0 ? <p className="attention">{l("这段时间内，中枢没有收到符合条件的操作，无法确认原因。","The hub received no matching operations in this time range. The cause is unknown.")}</p> :
+      {(category === "capture" || minutes === 0) && <p>{new Date(report.from).toLocaleString(lang)} – {new Date(report.to).toLocaleString(lang)}</p>}
+      {(report.summary.trace_count > 0 || !report.summary.capture_count) && <p>{l(`${report.summary.trace_count} 次操作，共 ${report.summary.event_count} 条事件`,
+        `${report.summary.trace_count} operations, ${report.summary.event_count} events`)}</p>}
+      {!report.summary.trace_count && !report.summary.capture_count ? <p className="attention">{l("这段时间内，中枢没有收到符合条件的操作，无法确认原因。","The hub received no matching operations in this time range. The cause is unknown.")}</p> :
         report.summary.incomplete && <p className="attention">{l("部分操作的证据不完整，无法确认这些操作的根因。","Some operations have incomplete evidence. Their cause is unconfirmed.")}</p>}
+      {!!report.summary.capture_count && report.capture_history &&
+        <CaptureHistory history={report.capture_history} lang={lang} expanded={category === "capture" || !report.traces.length} />}
       {report.summary.failures.slice(0,5).map(f => <p key={f.event_id}>
         {f.operation === f.step ? label(f.step) : `${label(f.operation)} → ${label(f.step)}`}<br/>
         {f.step === "model.call" ? modelErrorText(f.error_code,lang) : label(f.error_code)}</p>)}

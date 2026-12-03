@@ -1038,15 +1038,23 @@ test("an encrypted mailbox delivers offline capture events after the Hub restart
       trace_key:key, operation:"audio.transcribe",seq:i+1,at_ms:now+i,phase,
       outcome:i === 2 ? "failed" : "running",attrs:i === 2 ? {error_code:"storage"} : {},
     }));
+    const batch = [...events, {trace_key:"ed".repeat(16), operation:"capture.state", seq:1, at_ms:now-60_000,
+      phase:"result", outcome:"succeeded", attrs:{control:"permission",target:"audio",value:"denied"}}];
     await hub.stop();
-    const nonce = await submit(box,phone,"operations.publish",{events},hub.time());
+    const nonce = await submit(box,phone,"operations.publish",{events:batch},hub.time());
     const envelope = relay.store.get(box.space,box.up,nonce)!;
     expect(Buffer.from(envelope).toString()).not.toContain(key);
     expect(Buffer.from(envelope).toString()).not.toContain("audio.transcribe");
+    expect(Buffer.from(envelope).toString()).not.toContain("denied");
     hub.start();
-    expect(await reply(phone,box,nonce)).toEqual({status:200,body:{accepted:3,gaps:0}});
-    expect((await phone.send("operations.publish",{events})).body).toEqual({accepted:3,gaps:0});
+    expect(await reply(phone,box,nonce)).toEqual({status:200,body:{accepted:4,gaps:0}});
+    expect((await phone.send("operations.publish",{events:batch})).body).toEqual({accepted:4,gaps:0});
     const report = await hub.admin("/v1/diagnostic-cases","POST",{minutes:15,category:"audio"});
     expect(await report.json()).toMatchObject({summary:{trace_count:1,event_count:3,failures:[{step:"audio.transcribe",error_code:"storage"}]}});
+    const capture = await hub.admin("/v1/diagnostic-cases","POST",{category:"capture",from:new Date(now-30_000).toISOString(),to:new Date(now).toISOString()});
+    const { id } = await capture.json() as {id:string};
+    const snapshot = await hub.admin("/v1/diagnostic-cases/"+id);
+    expect(await snapshot.json()).toMatchObject({summary:{capture_count:1,failures:[]},
+      capture_history:{before:[{control:"permission",target:"audio",value:"denied",at_ms:now-60_000}],during:[]}});
   } finally { await hub.dispose(); await relay.stop(); }
 }, 15_000);
