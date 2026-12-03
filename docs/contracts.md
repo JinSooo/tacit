@@ -108,6 +108,9 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 |---|---|---|
 | GET | `/v1/records?from&to&device&source&q&limit&cursor` | 时间倒序；`q` 走全文检索；`cursor` 分页；默认不返回 `body`，`?body=1` 才返回 |
 | GET | `/v1/records/:id` | 单条，带 body，带挂在它上面的修正 |
+| GET | `/v1/quote-marks` | 可按 `q, from, to, source, cursor` 查公开重点原话。时间和来源取原始记录，关键词按空白拆分，全部匹配所标文字。返回 `{ marks, next_cursor }`，每页最多 20 条。 |
+| GET | `/v1/quote-marks/:id` | 重新核对可见性，返回原记录、所选版本、选区和原话。标记撤下后返回 404。 |
+| GET、PUT | `/v1/quote-marks/selection` | 用 `record_id, version_id, start, end` 查询选区状态。写入时在 JSON 中另传 `marked` 布尔值，同一选区重复提交结果相同。选区为原始正文 UTF-16 半开区间，沿用 `records.quote` 的长度和字符边界。 |
 | POST | `/v1/records` | 手动补写或修正（body 是一条 RecordV1，`source` 必须是 `manual.*`） |
 | DELETE | `/v1/records` | 管理令牌；`{ ids: [ULID] }`，每批 1–100 个；同一事务清理引用并连带删修正，返回 `{ deleted }`（含修正数量），不存在的 id 忽略 |
 | DELETE | `/v1/records/:id` | 真删：记录、全文索引一起删，留墓碑（只存 id、source、source_ref、内容哈希、删除时间） |
@@ -843,6 +846,8 @@ CREATE TABLE project_context_cache (
 | `records.list` | `{ from?, to?, device?, source?, q?, limit?, cursor?, body?, include_private? }` | 同 `GET /v1/records` | 详细档与原文搜索用；不含无权限查看的私密记录正文 |
 | `records.sources` | `{ from, to, include_private? }` | 同 `GET /v1/records/sources?from=…&to=…` | 返回日期范围内可检索记录的来源，沿用原文权限，包含已出现的插件来源 |
 | `records.quote` | `{ record_id, version_id, start, end, project_id? }` | 同 `GET /v1/records/:id/quote` | 当前可读的公开版本，按 UTF-16 起止位置核对原句及出处；项目待整理入口另核对项目归属 |
+| `quote-marks.list`、`quote-marks.get` | 筛选字段或 `{ id }` | 同对应的 HTTP 读取 | 查看及管理设备可在线读取。重点只保存定位，打开结果重新读取指定版本。 |
+| `quote-marks.selection`、`quote-marks.set` | 原记录、版本及选区，写入另带 `marked` | 读取返回 `{ marked, can_mark }`，写入返回 `{ marked }` | 仅管理设备可写。选中版本或原记录被删除、变为私密时撤下标记，旧链接随即失效。 |
 | `records.agent-reads` | `{ record_id, cursor?, limit? }` | 同 `GET /v1/records/:id/agent-reads` | 仅管理员，按时间分页返回工具、时间和读取类型。只列实际返回这条记录的搜索结果和请求原文的读取 |
 | `decision.history`、`decision.history.get` | `{ thread_id }`；详情另传 `fact_id`，续读时传 `record_id, offset` | 同 `GET /v1/threads/:id/decision-history[/:fact_id]` | 只读同项目明确替代的直接上一版和公开依据，每次读取重新核对 |
 | `history.segments` | `{ from, to, device?, include_private? }` | 同 `GET /v1/history/segments` | 详细档时间轴泳道与按小时列表 |
@@ -919,6 +924,12 @@ CREATE TABLE project_context_cache (
 
 ---
 
+#### 6.9.8 本机增量备份与桌面恢复
+
+- Mac、Windows 在本机绑定下通过本机命令管理备份。选好文件夹后，`backup save --data-dir <数据目录> --output <备份位置>` 创建首个恢复点。以后的 `save` 复用已保存的位置。中枢定时运行 `scheduled`，距离上次成功满一天时才保存。`status` 返回位置、最近成功时间或当前错误。
+- `Tacit Backups` 下的 `points` 保存每次恢复所需的完整索引，`blocks` 按密文哈希共享 256 KiB 数据块，最后一块可以更短。先取得一致的加密快照，剔除试听音频，再写数据块，最后发布经过认证的索引。密钥与原始录音另存。
+- `backup points --bundle <位置>` 可列出恢复点。桌面恢复使用 `restore-local --bundle <位置> --data-dir <目标> --point <恢复点> --format database|sealed --key-stdin`。源密钥从标准输入读取。旧版整库包省略 `--point`。在独占目标库后检查原文、墓碑和远端配对，核验备份并用目标本机保护的密钥存储。切换时保留本机身份，旧设备需重新配对。崩溃重启后按数据库更名的提交点完成或撤销未发布的步骤。
+
 ### 6.10 Mac 采集端和 AI 工具接入改走设备协议
 
 中枢已提供本机登记和设备接入，Claude Code / Codex 可经设备协议查询、追加与带入项目上下文。Mac 同机登记后，内建采集上传走设备协议。插件与音频代理、查看窗口和设置页的迁移见 6.10.3–6.10.4。Claude Desktop 沿用旧接入。
@@ -974,6 +985,7 @@ CREATE TABLE project_context_cache (
 | `delete` | DELETE `/v1/records` | `{ ids }`（1–100 个 ULID），兼容 6.5 的 `device?`，忽略其值 | `{ deleted }`，非管理设备只删自身记录 |
 | `segment.correct` | PATCH `/v1/days/:date/segments/:id` | `{ date, id, description }` | `{ item }` |
 | `segment.delete` | DELETE `/v1/days/:date/segments/:id` | `{ date, id, record_ids }`，完整段成员 | `{ deleted }` |
+| `segment.exclude` | POST `/v1/days/:date/segments/:id/exclude` | `{ date, id, t_start, record_ids }`，HTTP 请求体只需开始时刻与完整成员 | `{ excluded, invalidation }`，仅管理员 |
 | `privacy.forget.preview` | POST `/v1/privacy/forget/preview` | `{ minutes }`，仅管理员 | `{ minutes, from, to, count, selection }` |
 | `privacy.forget` | POST `/v1/privacy/forget` | `{ minutes, to, selection }`，仅管理员，沿用跨设备删除限额 | `{ deleted }` |
 | `project.remove` | DELETE `/v1/projects/:id` | `{ id }` | `{ removed: true }` |
@@ -1122,6 +1134,7 @@ CREATE TABLE project_context_cache (
    - 远程设备（`local_only=0`）通过设备 op 真删**其他设备**的原始记录时共用全库滑动窗口，包括 `delete` 和 `segment.delete`。按实际删除的其他设备记录及其连带修正计数，同一条只计一次；删除本设备自己采集的记录不计入（密钥泄露也只波及这台设备自己的数据，手机等采集端的删除不会被共享额度拦下）。每分钟最多 **200 条**、每 24 小时最多 **1,000 条**，重启或更换设备不清零。超出时整批不删，返回加密 `429`（`{ "error": "远程删除达到安全上限，请在中枢本机执行或稍后再试" }`）。
    - 本机登记设备（`local_only=1`）和旧本机管理接口不占远程限额。本机登记设备与中枢同机，原本即可使用本机管理令牌操作。远程限额防的是远程设备密钥泄露。
    - `segment.delete { date, id, record_ids }` 沿用 4.5 的段删除，成员发生变化返回 `409`。 `project.remove` 只解除归属，保留原始记录，无删除计数。
+   - `segment.exclude` 按中枢日期、段 ID、绝对开始时刻和确认时的成员核对，草稿按当前切段结果核对。成员已变或无法唯一定位返回 `409`。确认后以原始记录根 ID 保存排除状态，同事务撤下相关日概述、事项、项目及录音总结，并发送派生缓存失效通知。后续修正继承排除状态。原有原文读取权限与用户手动标记的公开原话照旧。共用同一原文的其他段也受影响。
 2. **安全审计表（`security_audit`）**：
    - 新增持久化审计表 `security_audit(id TEXT PRIMARY KEY, at TEXT NOT NULL, actor_device TEXT, action TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL, detail_code TEXT)`（不含任何记录正文），定期清理超过 **90 天** 的事件。本机管理令牌可读 `GET /v1/settings/security-audit`，返回 `{ events }`（最近 200 条）。
    - 记录事件：`pair.create`、`pair.complete`、`device.local_register`、`device.remove`、`device.role_change`、`key.set`、`key.delete`、`relay.change`、`remote.delete`（仅记条数，用成功事件计算限额）、`local.delete`（仅记本机设备实际删除条数）、`auth.denied`（403 越权，记录已知操作名，未登记的名称记为 `unknown_op`）。事件不含原文、凭据、信箱 URL 或邀请内容。

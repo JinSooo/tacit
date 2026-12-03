@@ -33,7 +33,15 @@ Export a key backup from **Settings › Maintenance** on Mac or Windows and keep
 
 To check an existing backup, open **Settings › Maintenance › Verify text backup** and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
-## Full backup bundles and migration
+## Daily backups and moving to a new computer
+
+1. On the old Mac or Windows PC, open **Settings › Maintenance › Encrypted incremental backup** and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
+2. Save the old computer’s key separately. Back up original recordings from each recording device if you want to keep them.
+3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › Maintenance** while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
+
+A restore point contains the library as it was when saved, including quote marks, summary exclusions and deletion markers. An older point may still contain something you deleted later. Keep the whole **Tacit Backups** folder together because points share blocks. Tacit refuses to replace a destination that already has history, deletion markers or remote device pairings. A version 1 full backup bundle can also be selected for desktop restore.
+
+## Full backup bundles and command-line restore
 
 Use **Settings › Maintenance › Full data backup** to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
 
@@ -86,6 +94,14 @@ Deleting a record in Tacit permanently deletes its content from the database:
 - Affected summaries, task details, and the **Now** cache are withdrawn immediately until regenerated from remaining records.
 - Deletions sync bidirectionally to paired devices; online devices clear pushed summaries immediately, while offline devices clear them the next time they connect.
 - To limit accidental mass deletion from remote devices, remote deletions of records created on *other* devices are capped at 200 per minute and 1,000 per 24 hours (deleting a device's own records or deleting locally on the Mac hosting the background service has no such limit).
+
+### Keep the original and exclude it from summaries
+
+On Mac or Windows, a Hub administrator can expand a timeline segment and exclude it from summarization. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
+
+### Mark a passage you want to find again
+
+Select text in a public original on Mac or Windows and mark the passage. Open it from Search to read the selected version, including after a later correction changes the wording. The mark refers to that version and selection. Making the original private or deleting it removes the mark. Removing a mark keeps the original.
 
 ### Run log retention
 
