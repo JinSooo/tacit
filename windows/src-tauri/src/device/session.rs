@@ -820,7 +820,8 @@ impl DeviceSession {
 }
 
 fn is_live_record_read(op: &str) -> bool {
-    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get")
+    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get"
+        | "quote-marks.list" | "quote-marks.get" | "quote-marks.selection")
 }
 
 // Keep mailbox reads public and give a live read its own nonce after a direct attempt.

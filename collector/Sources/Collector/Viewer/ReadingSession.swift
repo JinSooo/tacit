@@ -232,6 +232,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
   }
 
   var filter: Filter?
+  var markedOnly = false
   struct Results {
     let filter: Filter?
     let query: String

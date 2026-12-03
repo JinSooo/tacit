@@ -135,6 +135,13 @@ struct RootView: View {
       }
       .navigationTitle("")
       .toolbar { BackButton() }
+    case .markedQuote(let id, let link):
+      let state = store.session(in: stack).state(location) { RecordReading() }
+      RecordInspector(id: id, reading: state, marked: link) { _ in
+        store.closeDestination(at: location)
+      }
+      .navigationTitle("")
+      .toolbar { BackButton() }
     case .projectEvidenceRecord(let project, let id):
       LiveEvidenceInspector(id: id, project: project) {
         store.closeDestination(at: location)

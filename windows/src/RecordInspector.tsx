@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useContext, useMemo, useState } from "react";
 import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretLeftIcon, NotePencilIcon, PencilSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { durationText, recordDuration, RecordCopyButton, RecordText } from "./ActivityRecords";
 import { api } from "./api";
@@ -9,34 +9,51 @@ import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
-import { RecordLiveActions } from "./RecordLiveActions";
+import { RecordLiveAccess, RecordLiveActions } from "./RecordLiveActions";
 import type { RecordSearchFocus } from "./backendTypes";
 import { searchHitRange } from "../../packages/record/search-snippet";
 import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel } from "./SourceIcons";
+import { useQuoteMarkVisibility, type QuoteMarkLink } from "./quoteMarks";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
-export function RecordInspector({ id, lang, close, deleted, reading, toggleReading, back, search, pendingProject, evidenceReady }: {
+export function RecordInspector({ id, lang, close, deleted, reading, toggleReading, back, search, pendingProject, evidenceReady, marked }: {
   id: string; lang: Lang; close?: () => void; deleted: (id: string) => void;
   reading?: boolean; toggleReading?: () => void;
   back?: { title: string; select: () => void };
   search?: RecordSearchFocus;
   pendingProject?: string;
   evidenceReady?: boolean;
+  marked?: QuoteMarkLink;
 }) {
   const t = words(lang);
   const [revision, setRevision] = useState(0);
+  const access = useContext(RecordLiveAccess);
+  const visibility = useQuoteMarkVisibility(Boolean(marked));
   const load = useCallback(async (signal: AbortSignal) => {
-    if (pendingProject) return api.projectEvidenceRecord(pendingProject, id);
+    if (pendingProject) return { record: await api.projectEvidenceRecord(pendingProject, id) };
     const result = await api.record(id);
     signal.throwIfAborted();
+    if (marked) {
+      // Resolve the mark after loading the record. A record cache is insufficient to reopen a mark.
+      const mark = await api.quoteMark(marked.id, marked.generation);
+      const version = [result, ...(result?.corrections ?? [])].find(row => row?.id === mark.version_id);
+      if (mark.record_id !== id || result?.id !== id || result?.sensitivity === "private"
+          || result.corrections?.at(-1)?.sensitivity === "private" || version?.sensitivity === "private"
+          || version?.body.slice(mark.start, mark.end) !== mark.text) throw new Error("Quote mark withdrawn");
+      return { record: result, mark };
+    }
     // A correction can itself be reached from a record list. Edit its original, as in search.
-    if (result?.source === "manual.correction" && result.corrects) return api.record(result.corrects);
-    return result;
-  }, [id, pendingProject]);
-  const available = !pendingProject || !!evidenceReady;
-  const { data, error } = useResource(`${id}:${revision}`, load, pendingProject ? 30_000 : 0, available);
-  const record = !available ? null : pendingProject && error ? undefined : data;
+    if (result?.source === "manual.correction" && result.corrects) return { record: await api.record(result.corrects) };
+    return { record: result };
+  }, [id, pendingProject, marked]);
+  const available = (!pendingProject || !!evidenceReady) && (!marked || Boolean(access?.quote
+    && marked.generation === access.generation && visibility.visible && evidenceReady));
+  const key = JSON.stringify([id, revision, marked?.id, marked && visibility.revision, marked && access?.revision]);
+  const { data, error } = useResource(key, load, pendingProject || marked ? 30_000 : 0, available);
+  const record = !available ? null : (pendingProject || marked) && error ? undefined : data?.record;
+  const mark = available && !error ? data?.mark : undefined;
+  const markRange = useMemo(() => mark && ({ start: mark.start, end: mark.end }), [mark?.start, mark?.end]);
   const recordID = record?.id ?? id;
   const loadConversation = useCallback(() => api.conversation(recordID), [recordID]);
   const audio = !pendingProject && Boolean(record && isConversation(record));
@@ -64,8 +81,9 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const correction = record?.corrections?.at(-1);
   const current = correction ?? record;
   const readingRecord = record && current ? { ...record, body: current.body ?? "" } : undefined;
-  const version = search && record ? (search.version === record.id ? record : record.corrections?.find(row => row.id === search.version)) : undefined;
-  const range = version && search && !waitingForConversation ? searchHitRange(version.body ?? "", search.query) : undefined;
+  const versionID = mark?.version_id ?? search?.version;
+  const version = versionID && record ? (versionID === record.id ? record : record.corrections?.find(row => row.id === versionID)) : undefined;
+  const range = markRange ?? (version && search && !waitingForConversation ? searchHitRange(version.body ?? "", search.query) : undefined);
   const matched = range ? version?.id : undefined;
   const currentHit = matched === current?.id ? range : undefined;
   const originalHit = matched === record?.id ? range : undefined;
@@ -97,7 +115,9 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
       </div>}
     </div>
     {!error && record === undefined && <DelayedMessage text={t.readingRecords} />}
-    {error ? <div><p className="attention" role="alert">{t.couldNotFinish}</p>
+    {error ? <div><p className="attention" role="alert">{marked
+      ? (lang === "zh" ? "重点原话已撤下，或暂时无法核对。" : "The marked quote was withdrawn or could not be verified.")
+      : t.couldNotFinish}</p>
       <button className="text-button" onClick={() => setRevision(value => value + 1)}>{t.reloadRecord}</button></div> : null}
     {record === null && <p className="muted">{t.recordUnavailable}</p>}
     {record && current && readingRecord && <>
@@ -112,7 +132,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
         </button>}
       </div>
       <RecordLiveActions key={revision} record={record} preferred={version?.id ?? (id === record.id ? current.id : id)}
-        project={pendingProject} lang={lang} />
+        project={pendingProject} lang={lang} initialRange={markRange} />
       {correction && <div className="record-inspector-correction muted">
         <NotePencilIcon size={14} aria-hidden />
         <span>{t.correctedAt(`${formatReadingDate(new Date(correction.t_start), lang)} ${formatTime(correction.t_start, lang)}`)}</span>
