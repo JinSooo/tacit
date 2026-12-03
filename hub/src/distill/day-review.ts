@@ -1,3 +1,4 @@
+import { newestCorrection, privateLineage } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatKey, recordChat } from "../chat.ts";
@@ -86,23 +87,22 @@ type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelat
 
 function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?: DraftWindow): ReviewRecord[] {
   type RawRow = {
-    id: string; source: string; source_ref: string | null; title: string; t_start: string; t_start_ms: number; t_end: string | null;
+    id: string; source: string; source_ref: string | null; title: string; effective_title: string; t_start: string; t_start_ms: number; t_end: string | null;
     context: string | null; key: string | null; thread_id: string | null; project_id: string | null; project_name: string | null; device: string;
     body: string | null; corrected: number;
   };
   const cutoff = draft?.cutoff;
   const queryStart = cutoff === undefined ? start : Math.max(start, cutoff);
-  const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.project_id,p.name AS project_name,
+  const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,COALESCE(c.title,r.title) AS effective_title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.project_id,p.name AS project_name,
     CASE WHEN r.source IN (${sourceList(SKELETON_SOURCES)}) THEN NULL ELSE COALESCE(c.body,r.body) END AS body,
     c.id IS NOT NULL AS corrected
     FROM records r
     LEFT JOIN frame_records fr ON fr.record_id=r.id LEFT JOIN frames f ON f.id=fr.frame_id
     LEFT JOIN assignments a ON a.frame_id=f.id LEFT JOIN threads t ON t.id=a.thread_id
     LEFT JOIN projects p ON p.id=t.project_id
-    LEFT JOIN records c ON c.id=(SELECT cc.id FROM records cc WHERE cc.corrects=r.id AND cc.source='manual.correction'
-      ORDER BY cc.t_start_ms DESC,cc.id DESC LIMIT 1)
+    LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE r.t_start_ms<? AND r.t_start_ms>=? AND (r.t_start_ms>=? OR (r.t_end IS NOT NULL AND julianday(r.t_end)>julianday(?)))
-      AND r.sensitivity<>'private' AND COALESCE(c.sensitivity,'normal')<>'private'
+      AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')}
       AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
         OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
           AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
@@ -134,7 +134,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, draft?:
     const key = row.key ?? frameKey({
       id: row.id, source: row.source, source_ref: row.source_ref ?? undefined, title: row.title, context,
     } as Parameters<typeof frameKey>[0], aliases);
-    const title = terse(redactString(row.title).text, 120) || (lang === "en" ? "Source record" : "原始记录");
+    const title = terse(redactString(row.effective_title).text, 120) || (lang === "en" ? "Source record" : "原始记录");
     const reference = { id: row.id, source: row.source, title, at: row.t_start };
     const evidence = readDayEvidence(reference, original,
       row.body, !!row.corrected, evidenceStart, end);

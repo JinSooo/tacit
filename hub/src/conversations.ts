@@ -1,3 +1,4 @@
+import { newestCorrection, privateLineage } from "./record-catalog.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, recordDeviceFilter, sourceList } from "./record-sources.ts";
@@ -207,9 +208,9 @@ function audioRows(db: HubDB, from: number, to: number, device?: string, matchDe
     }
   }
   return db.db.prepare<[number, number, ...string[]], AudioMetaRow>(`SELECT r.id,r.source,r.device,r.t_start,r.t_start_ms,r.t_end,r.context,
-    CASE WHEN r.sensitivity='private' OR COALESCE(c.sensitivity,'normal')='private' THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
+    CASE WHEN r.sensitivity='private' OR ${privateLineage('c.id')} THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
     FROM records r
-    LEFT JOIN records c ON c.id=(SELECT cc.id FROM records cc WHERE cc.corrects=r.id AND cc.source='manual.correction' ORDER BY cc.t_start_ms DESC,cc.id DESC LIMIT 1)
+    LEFT JOIN records c ON c.id=${newestCorrection('r.id')}
     WHERE r.source IN (${sourceList(AUDIO_SOURCES)}) AND r.t_start_ms>=? AND r.t_start_ms<=?${deviceClause}
     ORDER BY r.t_start_ms,r.id`).all(from, to, ...deviceArgs);
 }
@@ -224,8 +225,7 @@ export function conversationsIn(db: HubDB, from: number, to: number, device?: st
 
 /** 用户写的修正优先于转写原文。 */
 function bodyOf(db: HubDB, r: RecordRow): string {
-  const c = db.db.prepare("SELECT body FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms DESC,id DESC LIMIT 1").get(r.id) as { body: string } | undefined;
-  return c?.body ?? r.body;
+  return db.effective(r.id)?.body ?? r.body;
 }
 
 export function groupTurns(db: HubDB, g: ConversationGroup, namer = speakerNamer(db)()): Turn[] {
@@ -248,6 +248,7 @@ interface SummaryRow { id: string; record_ids: string; title: string; summary: s
 
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
 export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
+  if (g.private) return null;
   const row = db.db.prepare("SELECT * FROM conversation_summaries WHERE id=?").get(g.id) as SummaryRow | undefined;
   if (!row || row.record_ids !== JSON.stringify(g.record_ids)) return null;
   return { title: row.title, summary: row.summary, points: JSON.parse(row.points) as string[] };

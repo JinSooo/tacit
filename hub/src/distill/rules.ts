@@ -90,8 +90,9 @@ export class DistillRules {
   }
   private publicRecords(frame: Frame) {
     return frame.record_ids.flatMap(id => {
-      const record = this.store.hub.get(id);
-      return record && record.sensitivity !== "private" ? [record] : [];
+      const record = this.store.hub.stored(id);
+      const version = record && this.store.hub.effective(id);
+      return record && version && version.sensitivity !== "private" ? [record] : [];
     });
   }
   hasIgnoredProjectKey(frame: Frame, ignored: ProjectKeys): boolean {

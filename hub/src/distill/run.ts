@@ -25,7 +25,7 @@ import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
 import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
-import { decisionEvidenceReader, isDecision } from "./decision-evidence.ts";
+import { decisionEvidenceReader, isDecision, publicEvidenceRecord } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
 import { evidenceTime } from "./evidence-time.ts";
@@ -119,12 +119,12 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
     const previous = store.getState<number>("correction_ingest_seq");
     const correctionCursor = previous ?? Math.min(high, store.getState<number>("correction_rowid") ?? 0);
     if (high > correctionCursor) {
-      const corrections = db.db.prepare<[number,number], { id: string; corrects: string; t_start: string }>(`
-        SELECT r.id,r.corrects,r.t_start FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+      const corrections = db.db.prepare<[number,number], { id: string; t_start: string }>(`
+        SELECT r.id,r.t_start FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
         WHERE s.seq>? AND s.seq<=? AND r.source='manual.correction' ORDER BY s.seq`).all(correctionCursor, high);
       for (const r of corrections) {
         store.removeRecord(r.id, r.t_start);
-        store.correctRecord(r.corrects);
+        store.correctRecord(r.id);
       }
     }
     if (previous === null || high > correctionCursor) store.setState("correction_ingest_seq", Math.max(high, correctionCursor));
@@ -204,7 +204,7 @@ export function touchThread(store: DistillStore, threadId: string, frame: Frame)
 function displayFrameKey(store: DistillStore, f: Frame): string {
   if (!f.key.startsWith("chat:")) return f.key;
   const aliases = chatAliases(store.hub);
-  const latest = f.record_ids.map(id => store.hub.get(id)).filter(r => r !== null).filter(r => !!recordChat(r))
+  const latest = f.record_ids.map(id => store.hub.stored(id)).filter(r => r !== null).filter(r => !!recordChat(r))
     .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id))
     .flatMap(r => [`chat:${chatApp(r)}:${aliases.name(chatApp(r), recordChat(r)!)}`, `chat:${chatApp(r)}:${recordChat(r)}`])
     .find(key => chatKey(key) === chatKey(f.key));
@@ -244,20 +244,13 @@ function audioSummaryLookup(hub: HubDB, frames: Frame[]): AudioSummaryLookup {
   };
 }
 
-function effectiveOf(original: StoredRecord & { corrections: StoredRecord[] }): StoredRecord {
-  const latest = original.corrections.at(-1);
-  if (!latest) return original;
-  return { ...original, ...latest, context: original.context,
-    sensitivity: original.sensitivity === "private" || latest.sensitivity === "private" ? "private" : latest.sensitivity };
-}
-
 export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords: number; excerpt: (source: string) => number; audioSummary?: AudioSummaryLookup }): P.FrameView {
   const f = frame;
-  const loaded = new Map<string, StoredRecord & { corrections: StoredRecord[] }>();
+  const loaded = new Map<string, StoredRecord>();
   const load = (id: string) => {
     let r = loaded.get(id);
     if (!r) {
-      const found = store.hub.get(id);
+      const found = store.hub.stored(id);
       if (found) { loaded.set(id, found); r = found; }
     }
     return r ?? null;
@@ -274,12 +267,15 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
     const s = g && storedSummary(store.hub, g);
     return g && s ? { group: g, summary: s } : null;
   });
+  const repos = new Set<string>();
   const records: P.FrameView["records"] = ids.flatMap(id => {
     const original = load(id);
     if (!original || original.source === "manual.correction") return [];
-    const originalEffective = effectiveOf(original);
+    const originalEffective = store.hub.effective(id);
+    if (!originalEffective) return [];
     // private 记录的标题和正文都不发给模型；同一片段里的其他记录照常发送。
     if (originalEffective.sensitivity === "private") { hidden++; return []; }
+    if (original.context?.repo) repos.add(original.context.repo);
     if (SKELETON_SOURCES.has(original.source) && (originalEffective.source !== "manual.correction" || original.source === "android.usage")) {
       // 骨架只提供活动时间和标题，正文留给 History 和主动查询。
       return [{ id, source: original.source, title: originalEffective.title, recorded_at: original.t_start,
@@ -303,8 +299,7 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
   if (ids.length < materialIDs.length) records.push({ id: "", source: "note", title: `（共 ${materialIDs.length} 条独立材料，只列出 ${ids.length} 条）`, excerpt: "" });
   // 整个片段都是私密记录时才整段隐藏（只给应用和时长）。
   const allPrivate = hidden > 0 && records.every(r => r.source === "note");
-  const repos = [...new Set(ids.flatMap(id => { const r = load(id); return r?.sensitivity !== "private" && r?.context?.repo ? [r.context.repo] : []; }))];
-  return { id: f.id, start: clock(f.t_start_ms), end: clock(f.t_end_ms), key: displayFrameKey(store, f), ...(repos.length ? { repos } : {}), private: allPrivate, records };
+  return { id: f.id, start: clock(f.t_start_ms), end: clock(f.t_end_ms), key: displayFrameKey(store, f), ...(repos.size ? { repos: [...repos] } : {}), private: allPrivate, records };
 }
 
 /** 按字数预算分批，单个片段超预算时自成一批。 */
@@ -424,7 +419,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
 }
 
 function skeletonOnly(store: DistillStore, f: Frame): boolean {
-  const sources = f.record_ids.map(id => store.hub.get(id)?.source).filter((s): s is string => !!s);
+  const sources = f.record_ids.map(id => store.hub.stored(id)?.source).filter((s): s is string => !!s);
   return sources.length > 0 && sources.every(s => SKELETON_SOURCES.has(s));
 }
 
@@ -623,7 +618,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     const links = store.threadSupersessions(id);
     let detail: unknown = rebuild ? { goal: "", progress: "", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] } : thread.detail;
     if (detail && typeof detail === "object" && "quotes" in detail && Array.isArray(detail.quotes)) {
-      detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(store.hub.get(q.record_id), q.text)) };
+      detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(publicEvidenceRecord(store.hub, q.record_id), q.text)) };
     }
     let title = thread.title, ok = true;
     const presentParts = new Set(pieces.map(p => p.key));
@@ -641,7 +636,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       calls++;
       const changes = supersessions.map(({ was, current }) => ({ historical: P.excerpt(was.text, 280), current: P.excerpt(current.text, 280) }));
       const asOf = changes.length ? { ...(detail as object), decision_history: changes } : detail;
-      const request = threadRequest({ title, detail: asOf }, factViews(store, "thread_id", id), chunk.map(x => x.v), projectHint(store, store.thread(id)!), recordId => store.hub.get(recordId), lang);
+      const request = threadRequest({ title, detail: asOf }, factViews(store, "thread_id", id), chunk.map(x => x.v), projectHint(store, store.thread(id)!), recordId => publicEvidenceRecord(store.hub, recordId), lang);
       const r = await complete<ThreadModelOutput>(d, { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
       if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
@@ -663,7 +658,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         const ids = kept.map(f => {
           if (!f) return null;
           const fid = ulid(now);
-          const when = Math.max(...f.evidence.map(e => Date.parse(store.hub.get(e)?.t_start ?? "") || 0));
+          const when = Math.max(...f.evidence.map(e => Date.parse(store.hub.stored(e)?.t_start ?? "") || 0));
           store.writeFact({ id: fid, thread_id: id, project_id: store.thread(id)!.project_id ?? null, kind: f.kind, text: f.text, reason: f.reason ?? undefined, evidence: f.evidence, confidence: f.confidence, origin: "llm", valid_at: new Date(when || now).toISOString(), created_at: new Date(now).toISOString() });
           facts++; return fid;
         });
@@ -682,7 +677,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
         const prevQuotes = ((detail as { quotes?: { record_id: string }[] })?.quotes ?? []).map(q => q.record_id);
         const allowed = new Set([...known, ...prevQuotes]);
-        detail = { ...out.detail, quotes: out.detail.quotes.filter(q => allowed.has(q.record_id) && groundedQuote(store.hub.get(q.record_id), q.text)) };
+        detail = { ...out.detail, quotes: out.detail.quotes.filter(q => allowed.has(q.record_id) && groundedQuote(publicEvidenceRecord(store.hub, q.record_id), q.text)) };
         title = out.title.trim() || title;
         store.upsertThread({ ...store.thread(id)!, title, detail });
         for (const piece of chunk) doneParts.add(piece.key);

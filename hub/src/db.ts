@@ -19,8 +19,8 @@ import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type R
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
-import { ensureRecordCatalog, recordTextHash } from "./record-catalog.ts";
-import { ensureAgentAuditSchema, registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
+import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
+import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
 import { projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
@@ -115,17 +115,20 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 
 export class HubDB {
   readonly db: DatabaseTypes.Database;
+  private readonly frozen: boolean;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
-  private latestCorrectionStmt?: DatabaseTypes.Statement<[string], Row>;
+  private recordRootStmt?: DatabaseTypes.Statement<[string], { id: string | null }>;
+  private effectiveStmt?: DatabaseTypes.Statement<[string], Row>;
   private recordFtsMaintenance?: ReturnType<typeof startRecordFtsMaintenance>;
   private insertStoredStmt?: DatabaseTypes.Statement;
   private indexStoredStmt?: DatabaseTypes.Statement;
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
-  private correctionsByTargetStmt?: DatabaseTypes.Statement<[string], Row>;
+  private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   constructor(file: string, key: string, { frozen = false, ...options }: { fileMustExist?: boolean; frozen?: boolean } = {}) {
     if (!key) throw new Error("数据库密钥不能为空");
     this.db = new Database(file, options);
+    this.frozen = frozen;
     let migrating = false;
     try {
       if (process.platform !== "win32" && !frozen && file !== ":memory:") chmodSync(file, 0o600);
@@ -224,6 +227,7 @@ export class HubDB {
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
         this.db.exec(operationSchema);
+        this.withdrawLegacyNestedCorrections();
       }).immediate();
       this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
@@ -274,6 +278,23 @@ export class HubDB {
     if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
   }
 
+  /** Older v19 writers withdrew only the immediate target's derived text. */
+  private withdrawLegacyNestedCorrections() {
+    const store = new DistillStore(this);
+    if (store.getState<boolean>("nested_correction_withdrawal")) return;
+    const roots = this.db.prepare<[], { id: string }>(`
+      SELECT DISTINCT parent.corrects AS id FROM records parent
+      JOIN records root ON root.id=parent.corrects AND root.source<>'manual.correction'
+      WHERE parent.source='manual.correction' AND EXISTS (
+        SELECT 1 FROM records child INDEXED BY records_corrects
+        WHERE child.corrects=parent.id AND child.source='manual.correction'
+      )`).all();
+    if (roots.length) projectionWithdrawal(this.db, () => {
+      for (const { id } of roots) store.correctRecord(id);
+    });
+    store.setState("nested_correction_withdrawal", true);
+  }
+
   checkRecordSearchIndex(): void { checkRecordFts(this); }
   rebuildRecordSearchIndex(): void { rebuildRecordFts(this); this.recordFtsMaintenance?.markActivity(true); }
 
@@ -288,7 +309,7 @@ export class HubDB {
       const owner = this.db.prepare("SELECT 1 FROM records WHERE id=? AND device=?");
       const correction = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,created_at)
-        SELECT r.device,'correction',?,? FROM records r JOIN devices d ON d.id=r.device WHERE r.id=?
+        SELECT DISTINCT r.device,'correction',?,? FROM records r JOIN devices d ON d.id=r.device WHERE r.id IN (?,?)
       `);
       records.forEach((raw, i) => {
         const validation = validateRecord(raw);
@@ -338,8 +359,8 @@ export class HubDB {
         const record: StoredRecord = { ...redactRecord(r), t_received: new Date().toISOString() };
         this.insertStoredRecord(record);
         if (record.source === "manual.correction" && record.corrects) {
-          correction.run(record.id, record.t_received, record.corrects);
-          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.corrects!));
+          correction.run(record.id, record.t_received, record.corrects, this.rootId(record.id));
+          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
         }
         result.accepted++;
       });
@@ -403,20 +424,28 @@ export class HubDB {
   get(id: string): (StoredRecord & { corrections: StoredRecord[] }) | null {
     const record = this.stored(id);
     if (!record) return null;
-    const corrections = (this.correctionsByTargetStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms,id")).all(id).map(r => decode(r));
+    const corrections = (this.correctionsByTargetStmt ??= this.db.prepare<[string, string], Row>(`
+      ${correctionFamily("?")}
+      SELECT r.rowid,r.* FROM family f CROSS JOIN records r ON r.id=f.id WHERE r.id<>?
+      ORDER BY f.t_start_ms,f.id`)).all(id,id).map(r => decode(r));
     return { ...record, corrections };
   }
 
-  /** 整理只读最新修正；保留原活动上下文，证据指向实际提供正文的修正记录。 */
+  rootId(id: string): string | null {
+    return (this.recordRootStmt ??= this.db.prepare<[string], { id: string | null }>(`
+      SELECT ${recordRoot("r")} AS id FROM records r WHERE r.id=?`)).get(id)?.id ?? null;
+  }
+
+  /** Keep the root's activity context and the immutable version that supplied the text. */
   effective(id: string): StoredRecord | null {
-    const original = this.stored(id);
-    if (!original) return null;
-    const row = (this.latestCorrectionStmt ??= this.db.prepare<[string], Row>(
-      "SELECT rowid,* FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms DESC,id DESC LIMIT 1")).get(id);
-    if (!row) return original;
-    const latest = decode(row);
-    return { ...original, ...latest, context: original.context,
-      sensitivity: original.sensitivity === "private" || latest.sensitivity === "private" ? "private" : latest.sensitivity };
+    const row = (this.effectiveStmt ??= this.db.prepare<[string], Row>(`
+      SELECT v.rowid,v.*,root.context AS root_context,root.people AS root_people,root.media AS root_media,
+        root.sensitivity='private' OR (v.source='manual.correction' AND ${privateLineage("v.id")}) AS inherited_private
+      FROM records r JOIN records root ON root.id=(${recordRoot("r")})
+      JOIN records v ON v.id=COALESCE(${newestCorrection("root.id")},root.id)
+      WHERE r.id=?`)).get(id);
+    return row ? decode({ ...row, context: row.root_context, people: row.people ?? row.root_people, media: row.media ?? row.root_media,
+      sensitivity: row.inherited_private ? "private" : row.sensitivity }) : null;
   }
 
   deviceChanges(device: string, cursor: number) {
@@ -425,7 +454,7 @@ export class HubDB {
       seq: number; change_kind: "delete" | "correction"; record_id: string; change_source: string; change_ref: string | null;
     }>(`
       SELECT r.*, c.seq, c.kind AS change_kind, c.record_id, c.source AS change_source, c.source_ref AS change_ref
-      FROM device_changes c LEFT JOIN records r ON c.kind='correction' AND r.id=c.record_id
+      FROM device_changes c LEFT JOIN records r ON c.kind='correction' AND r.id=c.record_id AND ${publicRecord}
       WHERE c.device=? AND c.seq>? ORDER BY c.seq LIMIT ?
     `).all(device, cursor, pageSize + 1);
     const more = rows.length > pageSize;
@@ -453,7 +482,7 @@ export class HubDB {
         WITH RECURSIVE targets(id) AS (
           SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
           UNION
-          SELECT r.id FROM records r JOIN targets t ON r.corrects=t.id WHERE r.source='manual.correction'
+          SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
           UNION
           SELECT r.id FROM records r JOIN targets t
             ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'
@@ -476,25 +505,28 @@ export class HubDB {
       const store = new DistillStore(this);
       store.removeRecords(rows.map(r => ({ id: r.id as string, time: r.t_start as string })));
       const deleted = new Set(rows.map(r => r.id));
-      const corrected = new Set<string>();
-      const privateRoots = new Set(rows.flatMap(row =>
-        row.corrects && !deleted.has(row.corrects) &&
-          typeof row.source_ref === "string" && row.source_ref.startsWith("history-private:") ? [row.corrects] : []));
+      if (this.frozen) retainFrozenAuditVersions(this, [...deleted]);
+      const roots = new Map(rows.filter(row => row.source === "manual.correction").map(row => [row.id, this.rootId(row.id)]));
+      const corrected = new Set([...roots.values()].filter((id): id is string => !!id && !deleted.has(id)));
+      const privateRoots = new Set(rows.flatMap(row => {
+        const root = roots.get(row.id);
+        return root && !deleted.has(root) && typeof row.source_ref === "string" && row.source_ref.startsWith("history-private:")
+          ? [root] : [];
+      }));
       const tombstone = this.db.prepare("INSERT INTO tombstones(id,source,source_ref,content_hash,deleted_at) VALUES(?,?,?,?,?)");
       const fts = this.db.prepare("DELETE FROM records_fts WHERE rowid=?"), record = this.db.prepare("DELETE FROM records WHERE id=?");
       const at = new Date().toISOString();
       const change = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,source,source_ref,created_at)
         SELECT d.id,'delete',?,?,?,? FROM devices d
-        WHERE d.id=? OR d.id=(SELECT device FROM records WHERE id=?)
+        WHERE d.id=? OR d.id IN (SELECT device FROM records WHERE id IN (?,?))
       `);
       // 原记录仍在时查修正的接收方，批量删除的顺序不会影响下发。
       for (const r of rows) change.run(r.id, r.source, r.source_ref, at, r.device,
-        r.source === "manual.correction" ? r.corrects : null);
+        r.source === "manual.correction" ? r.corrects : null, roots.get(r.id) ?? null);
       for (const r of rows) {
         const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
         tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
-        if (r.corrects && !deleted.has(r.corrects)) corrected.add(r.corrects as string);
       }
       for (const id of corrected) {
         const remaining = privateRoots.has(id) ? this.effective(id) : null;

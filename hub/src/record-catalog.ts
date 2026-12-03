@@ -31,19 +31,56 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
   `);
 }
 
-// Fail closed on missing ancestry, cycles and any private original or latest correction.
-export const publicRecord = `NOT EXISTS (
-  WITH RECURSIVE lineage(id,sensitivity,source,corrects) AS (
-    SELECT r.id,r.sensitivity,r.source,r.corrects
+/** A correction may target another correction in existing databases. UNION also terminates corrupt cycles. */
+function lineage(start: string) {
+  return `WITH RECURSIVE lineage(id,source,corrects,sensitivity) AS (
+    ${start}
     UNION
-    SELECT p.id,p.sensitivity,p.source,p.corrects FROM lineage l JOIN records p ON p.id=l.corrects
+    SELECT p.id,p.source,p.corrects,p.sensitivity FROM lineage l JOIN records p ON p.id=l.corrects
     WHERE l.source='manual.correction'
-  )
-  SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM lineage WHERE source<>'manual.correction')
-  UNION ALL
-  SELECT 1 FROM lineage l WHERE l.sensitivity='private' OR
-    (SELECT c.sensitivity FROM records c WHERE c.corrects=l.id AND c.source='manual.correction'
-      ORDER BY c.t_start_ms DESC,c.id DESC LIMIT 1)='private'
+  )`;
+}
+
+// The caller already has a records row. Ordinary records need no ancestry lookup.
+export function recordRoot(row: string) {
+  return `CASE WHEN ${row}.source<>'manual.correction' THEN ${row}.id ELSE (
+    ${lineage(`SELECT ${row}.id,${row}.source,${row}.corrects,${row}.sensitivity`)}
+    SELECT id FROM lineage WHERE source<>'manual.correction'
+  ) END`;
+}
+
+export function correctionFamily(root: string) {
+  // Anchor each step on the parent key. The index also exists on frozen v19 snapshots.
+  return `WITH RECURSIVE family(id,t_start_ms) AS (
+    SELECT c.id,c.t_start_ms FROM records c INDEXED BY records_corrects
+    WHERE c.corrects=(${root}) AND c.source='manual.correction'
+    UNION
+    SELECT c.id,c.t_start_ms FROM family f CROSS JOIN records c INDEXED BY records_corrects
+    WHERE c.corrects=f.id AND c.source='manual.correction'
+  )`;
+}
+
+export function newestCorrection(root: string) {
+  return `(${correctionFamily(root)} SELECT id FROM family ORDER BY t_start_ms DESC,id DESC LIMIT 1)`;
+}
+
+export function privateLineage(id: string) {
+  return `EXISTS (
+    ${lineage(`SELECT p.id,p.source,p.corrects,p.sensitivity FROM records p WHERE p.id=${id}`)}
+    SELECT 1 FROM lineage WHERE sensitivity='private'
+  )`;
+}
+
+// A historical version must be public in its own right and cannot bypass a current privacy withdrawal.
+function publicVersion(row: string, effective: string) {
+  return `${row}.sensitivity<>'private'
+    AND (${row}.source<>'manual.correction' OR NOT ${privateLineage(`${row}.id`)})
+    AND NOT ${privateLineage(effective)}`;
+}
+
+export const publicRecord = `EXISTS (
+  SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.sensitivity<>'private'
+    AND ${publicVersion("r", newestCorrection("root.id"))}
 )`;
 
 export interface VersionReference {
@@ -58,15 +95,20 @@ export function versionReferences(db: HubDB["db"], ids: string[]): Map<string, V
   if (!ids.length) return new Map();
   type Row = { id: string; root: string | null; visible: number; digest: Buffer | null; title: string; body: string };
   const rows = db.prepare<[string], Row>(`
-    SELECT r.id, CASE WHEN r.source<>'manual.correction' THEN r.id ELSE (
-      WITH RECURSIVE lineage(id,source,corrects) AS (
-        SELECT r.id,r.source,r.corrects UNION
-        SELECT p.id,p.source,p.corrects FROM lineage l JOIN records p ON p.id=l.corrects WHERE l.source='manual.correction'
-      ) SELECT id FROM lineage WHERE source<>'manual.correction'
-    ) END AS root, ${publicRecord} AS visible, c.text_hash AS digest,
+    WITH requested AS MATERIALIZED (
+      SELECT r.id,${recordRoot("r")} AS root FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
+    ), roots AS MATERIALIZED (
+      SELECT root FROM requested WHERE root IS NOT NULL GROUP BY root
+    ), effective AS MATERIALIZED (
+      SELECT root,${newestCorrection("roots.root")} AS correction FROM roots
+    ), visibility AS MATERIALIZED (
+      SELECT root, NOT ${privateLineage("e.correction")} AS visible FROM effective e
+    )
+    SELECT r.id,q.root, (v.visible AND r.sensitivity<>'private'
+        AND (r.source<>'manual.correction' OR NOT ${privateLineage("r.id")})) AS visible, c.text_hash AS digest,
       CASE WHEN c.text_hash IS NULL THEN r.title END AS title, CASE WHEN c.text_hash IS NULL THEN r.body END AS body
-    FROM records r LEFT JOIN record_ingest_seq c ON c.record_id=r.id
-    WHERE r.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
+    FROM requested q JOIN records r ON r.id=q.id LEFT JOIN visibility v ON v.root=q.root
+    LEFT JOIN record_ingest_seq c ON c.record_id=r.id`).all(JSON.stringify([...new Set(ids)]));
   return new Map(rows.map(row => [row.id, { record_id: row.root ?? row.id, version_id: row.id,
     content_hash: (row.digest ?? recordTextHash(row.title, row.body)).toString("hex"), private: !row.visible }]));
 }

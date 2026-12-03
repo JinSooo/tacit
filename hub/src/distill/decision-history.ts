@@ -1,26 +1,14 @@
 import type { StoredRecord } from "../db.ts";
-import { citedDecision, type DecisionCitation } from "./decision-evidence.ts";
+import { citedDecision, publicEvidenceRecord, type DecisionCitation } from "./decision-evidence.ts";
 import type { DistillStore, Fact } from "./store.ts";
 
 export function decisionHistory(store: DistillStore, threadId: string, visible: (id: string) => boolean, factId?: string) {
-  function effectiveRoot(record: StoredRecord & { corrections: StoredRecord[] }) {
-    const visited = new Set([record.id]);
-    let child = record;
-    while (child.corrects) {
-      const parent = store.hub.get(child.corrects);
-      if (!parent || visited.has(parent.id) || parent.corrections.at(-1)?.id !== child.id) return null;
-      visited.add(parent.id);
-      child = parent;
-    }
-    return child.id;
-  }
-
   function evidence(fact: Fact, project: string) {
     if (!fact.thread_id || store.thread(fact.thread_id)?.project_id !== project || !fact.evidence.length) return null;
     const records: StoredRecord[] = [];
     for (const id of new Set(fact.evidence)) {
-      const record = visible(id) && store.hub.get(id);
-      const root = record && !record.corrections.length && effectiveRoot(record);
+      const record = visible(id) && publicEvidenceRecord(store.hub, id);
+      const root = record && store.hub.rootId(id);
       if (!record || !root || !store.evidenceStillAssigned(fact.thread_id, root)) return null;
       if (record.body.trim()) records.push(record);
     }

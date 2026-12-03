@@ -212,14 +212,8 @@ export class Projection {
 
   private publicRecordRoot(id: string) {
     if (!this.public(id)) throw new WireError(404, "记录不存在");
-    return this.sql.prepare<[string], { id: string; source: string; t_start: string }>(`
-      WITH RECURSIVE lineage(id, source, corrects, t_start) AS (
-        SELECT id, source, corrects, t_start FROM records WHERE id=?
-        UNION
-        SELECT p.id, p.source, p.corrects, p.t_start FROM records p
-          JOIN lineage child ON p.id=child.corrects WHERE child.source='manual.correction'
-      )
-      SELECT id, source, t_start FROM lineage WHERE source<>'manual.correction'`).get(id)!;
+    return this.sql.prepare<[string], { id: string; source: string; t_start: string }>(
+      "SELECT id,source,t_start FROM records WHERE id=?").get(this.hub.rootId(id)!)!;
   }
 
   recordQuote(id: unknown, body: Record<string, unknown>) {
@@ -259,15 +253,17 @@ export class Projection {
         before = [c[1], c[2]];
       }
       const rows = this.sql.prepare<unknown[], { id: string; at: string; tool: string; kind: "search" | "get" }>(`
-        WITH RECURSIVE versions(id) AS (
-          SELECT id FROM records WHERE id=?
-          UNION
-          SELECT r.id FROM versions v JOIN records r ON r.corrects=v.id WHERE r.source='manual.correction'
+        WITH RECURSIVE versions(id, private) AS (
+          SELECT id,0 FROM records WHERE id=?
+          UNION ALL
+          SELECT r.id,v.private OR r.sensitivity='private'
+          FROM versions v CROSS JOIN records r INDEXED BY records_corrects
+          WHERE r.corrects=v.id AND r.source='manual.correction'
         ), visible(id, shadowed) AS MATERIALIZED (
           SELECT r.id, EXISTS(SELECT 1 FROM threads WHERE id=r.id)
             OR EXISTS(SELECT 1 FROM projects WHERE id=r.id)
             OR EXISTS(SELECT 1 FROM distill_state WHERE k='thread_redirect:' || r.id)
-          FROM versions v JOIN records r ON r.id=v.id WHERE ${publicRecord}
+          FROM versions r WHERE NOT r.private
         )
         SELECT a.id AS id,a.at AS at,a.tool AS tool,a.kind AS kind
         FROM (SELECT DISTINCT v.audit_id FROM visible

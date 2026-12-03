@@ -321,7 +321,7 @@ export class AgentReads {
 
   private record(id: string, level: string, params: URLSearchParams) {
     const requested = params.has("version_id") ? required(params, "version_id", 128) : null;
-    const r = requested ? this.hub.stored(requested) : this.hub.effective(id);
+    const r = requested ? this.hub.stored(requested) : this.hub.effective(id) ?? this.hub.stored(id);
     if (!r) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
     const refs = versionReferences(this.hub.db, [...new Set([id, r.id])]);
     const ref = refs.get(r.id);
@@ -359,7 +359,7 @@ export class AgentReads {
       }
       render(low);
     }
-    return { value, ids: [...new Set([id, r.id])], status: 200 };
+    return { value, ids: [...new Set([ref.record_id, r.id])], status: 200 };
   }
 
   private search(params: URLSearchParams) {
@@ -508,7 +508,7 @@ export class AgentReads {
       if (ids.length && (kind === "get" || kind === "search")) args.versioned_results = true;
       const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
         : kind === "search" || kind === "timeline" ? output.records : [];
-      if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.id, version_id: r.version_id, content_hash: r.content_hash }));
+      if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.record_id, version_id: r.version_id, content_hash: r.content_hash }));
     }
     const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,kind,JSON.stringify(args),JSON.stringify(ids),Buffer.byteLength(json),Number(status < 400)];
     // 设备请求已持有写事务，审计随 nonce 一起提交。
@@ -567,7 +567,7 @@ export class AgentReads {
         };
         if (this.hub.db.prepare("SELECT 1 FROM tombstones WHERE source=? AND source_ref=?").get(AGENT_SOURCE,sourceRef))
           return { result: "deleted", message: "用户删除过这条内容，不再写入。" };
-        const original = this.hub.db.prepare("SELECT id,sensitivity FROM records WHERE source=? AND source_ref=?").get(AGENT_SOURCE,sourceRef) as { id: string; sensitivity: string } | undefined;
+        const original = this.hub.db.prepare("SELECT id FROM records WHERE source=? AND source_ref=?").get(AGENT_SOURCE,sourceRef) as { id: string } | undefined;
         const now = toLocalIso(new Date());
         if (!original) {
           const id = ulid();
@@ -576,15 +576,14 @@ export class AgentReads {
           return { result: "created", id, redactions };
         }
         // 和最新版本比：有修正时以最后一条修正为准（与网页、客户端显示一致）。
-        const latest = this.hub.db.prepare("SELECT id,title,body FROM records WHERE corrects=? AND source='manual.correction' ORDER BY t_start_ms DESC,id DESC LIMIT 1").get(original.id) as { id: string; title: string; body: string } | undefined
-          ?? this.hub.db.prepare("SELECT id,title,body FROM records WHERE id=?").get(original.id) as { id: string; title: string; body: string };
+        const latest = this.hub.effective(original.id)!;
         if (latest.title === clean.title && latest.body === clean.body) {
           ids = [...new Set([original.id,latest.id])];
           return { result: "unchanged", id: original.id, latest_id: latest.id };
         }
         const id = ulid();
         const redactions = ingest({ id,schema: 1,device: device ?? LEGACY_AGENT_DEVICE,source: "manual.correction",kind: "event",t_start: now,title,body,corrects: original.id,context,capture: { method: "manual" },
-          sensitivity: original.sensitivity === "private" || sensitivity === "private" ? "private" : "normal" });
+          sensitivity: latest.sensitivity === "private" || sensitivity === "private" ? "private" : "normal" });
         ids = [original.id,id];
         return { result: "corrected", id: original.id, correction_id: id, redactions };
         };
@@ -624,7 +623,7 @@ export class AgentReads {
     const page = rows.slice(0,limit), last = page.at(-1);
     const expiredBefore = auditQueryExpiry();
     const versionRows = page.length ? this.hub.db.prepare(`SELECT audit_id,result_id,version_id,content_hash FROM agent_read_versions
-      WHERE audit_id IN (${page.map(() => "?").join(",")}) ORDER BY audit_id,result_id`).all(...page.map(row => row.id)) as (AgentAuditVersion & { audit_id: string })[] : [];
+      WHERE audit_id IN (${page.map(() => "?").join(",")}) ORDER BY audit_id,result_id,version_id`).all(...page.map(row => row.id)) as (AgentAuditVersion & { audit_id: string })[] : [];
     const versionsByAudit = new Map<string, AgentAuditVersion[]>();
     for (const row of versionRows) {
       const list = versionsByAudit.get(row.audit_id) ?? [];

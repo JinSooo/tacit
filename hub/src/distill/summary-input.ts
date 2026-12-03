@@ -1,3 +1,4 @@
+import { publicRecord } from "../record-catalog.ts";
 import type { DistillStore } from "./store.ts";
 import { timelineCorrectionKey } from "./store.ts";
 import { readGeneral } from "../general-settings.ts";
@@ -47,7 +48,7 @@ export function daySummaryInput(store: DistillStore, date: string, start: number
     LEFT JOIN assignments a ON a.frame_id=f.id LEFT JOIN threads t ON t.id=a.thread_id
     LEFT JOIN projects p ON p.id=t.project_id
     WHERE r.t_start_ms<? AND r.t_start_ms>=? AND (r.t_start_ms>=? OR julianday(r.t_end)>julianday(?))
-      AND r.sensitivity<>'private'
+      AND ${publicRecord}
       AND (r.source IN (${sourceList(SKELETON_SOURCES)},${sourceList(AUDIO_SOURCES)},${sourceList(AGENT_SESSION_SOURCES)},${sourceList(WECHAT_SOURCES)},'manual.note')
         OR (r.source NOT IN ('mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.agent','manual.correction')
           AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
