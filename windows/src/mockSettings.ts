@@ -161,6 +161,8 @@ export function createMockSettings(scenario: string, now: string) {
           agent_sessions: { running: false, failed: false }, screen: { sent: 12, queued_batches: 0 },
         };
         case "settings_export_keys": return "Fictional key backup for interface preview only.";
+        case "settings_pick_backup_destination": return "C:\\Example\\Tacit backups";
+        case "settings_create_backup": return { path: "C:\\Example\\Tacit backups\\tacit-backup-20261203-120000", records: 173, created_at: now };
         case "settings_import_history":
         case "settings_open_status": return;
         default: throw new Error(`Unknown mock command: ${name}`);

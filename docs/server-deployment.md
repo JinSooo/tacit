@@ -154,6 +154,21 @@ To keep all existing records and summaries, perform these steps in order.
 
 2. Quit Tacit on the old Mac or stop the Background service. Check that no `hub` or `distill` process is using `history.db` before copying it.
 3. Copy `~/Library/Application Support/tacit/history.db` from the old Mac to `/srv/tacit-data/history.db` on the server. Set permissions to `0600` and ownership to `1000:1000`. If you use API models on the Mac, you can also copy `models.json` as long as all providers are `anthropic` or `openai-compatible`.
+
+   To use a full backup bundle for this step, create it in **Settings › Maintenance › Full data backup** on the old Mac and copy it to the server. Give the container user (UID 1000) read access to the bundle and write access to the empty data directory. At the Bash prompt below, enter the database key exported in step 1.
+
+   ```bash
+   read -rs -p 'Old Mac database key: ' tacit_db_key
+   printf '\n'
+   printf '%s' "$tacit_db_key" | docker run --rm -i \
+     -v /absolute/path/to/backup-bundle:/backup:ro -v /srv/tacit-data:/data \
+     tacit-hub:local bun hub/src/cli.ts backup restore \
+     --bundle /backup --data-dir /data --format database --key-stdin
+   unset tacit_db_key
+   ```
+
+   Restore verifies the encrypted history before writing. Continue with step 4 to import the same database key into the server. A bundle that already contains `secrets.enc` can also be restored with `--format sealed` and its original master key. Keep that key outside the bundle and the data directory. Original audio stays with the recording device.
+
 4. Import the original database key into the server's `secrets.enc`. In Bash, paste the exported key at the hidden prompt. The import reads it from stdin.
 
    ```bash
