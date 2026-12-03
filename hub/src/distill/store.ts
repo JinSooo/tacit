@@ -25,6 +25,8 @@ import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
 import { eligibleDistillRoot, excludedDistillRecord } from "./segment-exclusion.ts";
 
+const withdrawnThreadTitle = "正在重新整理";
+
 export interface ProjectKeys { repos: string[]; hosts: string[]; chats: string[]; remotes?: string[] }
 export interface Project { id: string; name: string; confirmed?: number; keys: ProjectKeys; brief?: string | null; detail?: unknown; salience?: number; last_ms?: number; needs_regen?: number; updated_at?: string }
 export interface Thread { id: string; domain?: "work" | "life" | null; project_hint?: string | null; project_id?: string | null; status: "active" | "paused" | "done" | "abandoned" | "archived"; title: string; brief?: string | null; detail?: unknown; first_ms?: number; last_ms?: number; active_minutes?: number; sessions?: number; needs_regen?: number; updated_at?: string }
@@ -700,7 +702,7 @@ export class DistillStore {
       if (t?.project_id) projects.add(t.project_id);
       // 删除原文或改归属时，清理事项覆盖日期，而不只清理被删记录当天。
       if (clearThreadDays && t?.first_ms != null && t?.last_ms != null) this.sql.prepare("UPDATE days SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE date BETWEEN ? AND ?" + keepIncremental).run(localDateString(t.first_ms), localDateString(t.last_ms));
-      this.sql.prepare("UPDATE threads SET title='正在重新整理',brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(id);
+      this.sql.prepare("UPDATE threads SET title=?,brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(withdrawnThreadTitle, id);
       this.setState(`digest:${id}`, null);
     }
     for (const id of projects) {
@@ -852,8 +854,20 @@ export class DistillStore {
       if (last === null || frame.t_start_ms - last > 30 * 60_000) sessions++;
       last = Math.max(last ?? frame.t_end_ms, frame.t_end_ms);
     }
+    if (last === null && this.sql.prepare("SELECT 1 FROM facts WHERE thread_id=? AND invalid_at IS NULL LIMIT 1").get(id)) {
+      last = this.thread(id)?.last_ms ?? null;
+    }
     this.sql.prepare("UPDATE threads SET first_ms=?,last_ms=?,active_minutes=?,sessions=? WHERE id=?")
       .run(frames[0]?.t_start_ms ?? null, last, this.activeMinutes(id), sessions, id);
+  }
+
+  archiveEmptyWithdrawnThreads(): number {
+    // Older withdrawals also leave this empty placeholder, with no last activity for the lifecycle clock.
+    return this.sql.prepare(`UPDATE threads SET status='archived',needs_regen=0
+      WHERE status IN ('active','paused') AND first_ms IS NULL AND last_ms IS NULL
+        AND sessions=0 AND active_minutes=0 AND title=? AND brief IS NULL AND detail IS NULL
+        AND NOT EXISTS (SELECT 1 FROM assignments WHERE thread_id=threads.id)
+        AND NOT EXISTS (SELECT 1 FROM facts WHERE thread_id=threads.id AND invalid_at IS NULL)`).run(withdrawnThreadTitle).changes;
   }
 
   withdrawExcludedEvidence(roots: Set<string>, date: string, now: number) {
@@ -884,6 +898,7 @@ export class DistillStore {
     this.clearTimelineCorrections(ids);
     this.clearDerived(threads, projects, times, { preserveResolvedPending: true, preserveIncrementalDays: true });
     for (const id of frameThreads) this.refreshThreadFrameStats(id);
+    if (frameThreads.size) this.archiveEmptyWithdrawnThreads();
     for (const id of projects) this.setState(`project_evidence_at:${id}`, null);
     for (const day of new Set([date, ...times.map(at => localDateString(Date.parse(at))), localDateString(now)])) {
       touchProjectionDay(this.sql, day);
