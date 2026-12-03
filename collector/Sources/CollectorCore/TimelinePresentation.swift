@@ -11,7 +11,7 @@ extension DayDiary.Body {
 
 extension DayDiary {
   public func timelineDrafts(isToday: Bool) -> [Draft]? {
-    isToday ? drafts : nil
+    isToday || isLocalDay == true ? drafts : nil
   }
 }
 
@@ -21,12 +21,17 @@ public struct TimelineDaySelection {
 
   public var hasContent: Bool { reviewedItems != nil || !drafts.isEmpty }
 
-  public init(diary: DayDiary?, isToday: Bool) {
+  public init(diary: DayDiary?, isToday: Bool, now: Date? = nil) {
     reviewedItems = diary?.detail?.reviewedItems
-    let reviewedIDs = Set((reviewedItems ?? []).map(\.id))
+    let date = diary?.date ?? ""
+    let reviewedIDs = Set((reviewedItems ?? []).map { $0.key(on: date) })
     // Polishing keeps the segment ID, so an overlapping draft must yield to the review.
     drafts = (diary?.timelineDrafts(isToday: isToday) ?? [])
-      .filter { !reviewedIDs.contains($0.id) }.map(\.item)
+      .filter { draft in
+        guard let now, let expiresAt = draft.expiresAt else { return true }
+        return now < expiresAt
+      }
+      .map(\.item).filter { !reviewedIDs.contains($0.key(on: date)) }
   }
 }
 
