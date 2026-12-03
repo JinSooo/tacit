@@ -561,6 +561,9 @@ macOS 的权限按签名身份授权。目前安装包未经过 Apple 公证：
 
 ## 14. 待定方向
 
+- 自定义整理规则的需求从反复出现的同类纠正里核对。事实写错或事项归属错误可用已有入口纠正。若用户需要反复表达同一种整理偏好，再据实例决定开放哪条规则。
+- 评估语义检索时，按第 11 节保留原查询的时间、来源和设备条件，核对目标原文在查询时是否已入库。遇到识字错字可先试同句中辨识度高的短片段。记录原文换了一种表达、关键词和短片段仍找不到的实例。
+- 评估 Markdown 或 JSON 推送时，记录实际需要转出的内容、接收工具和使用频率，再决定格式与交付方式。复制一句原话、迁移整库与持续推送分别核对。
 - 若未来开放移动端网页访问中枢时的认证方案。
 - 长期用户画像的数据结构与隐私边界。
 - 第三方插件 Git 安装是否强制校验签名或固定提交。
@@ -571,7 +574,7 @@ macOS 的权限按签名身份授权。目前安装包未经过 Apple 公证：
 |---|---|---|
 | screenpipe | source-available 商业许可 | 采集思路参考（AX 优先、OCR 兜底），不作依赖 |
 | Omi | MIT | 纯手机录音模式、记忆结构参考 |
-| 涛声 TaoSheng（github.com/0xCoach/TaoSheng） | MIT | Android 本机转写（SenseVoice + QNN）、声纹窗口判定、麦克风礼让参考 |
+| 涛声 TaoSheng | v0.3.1 及以前为 MIT。v0.4.0 起为 FSL-1.1-MIT，每版发布满两年后转为 MIT | Android 本机转写（SenseVoice + QNN）、声纹窗口判定、麦克风礼让参考。[许可变更说明](https://github.com/0xCoach/TaoSheng/releases/tag/v0.4.0) · [v0.7.3 许可证](https://github.com/0xCoach/TaoSheng/blob/v0.7.3/LICENSE.md) |
 | Dayflow | MIT | 屏幕 → 活动卡片 → 时间线的分层摘要参考 |
 | Graphiti / Zep | Apache-2.0 | 双时态事实模型参考 |
 | Letta | Apache-2.0 | 常驻小文档 + 后台异步整理的思路 |
