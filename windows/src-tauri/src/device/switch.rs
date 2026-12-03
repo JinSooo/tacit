@@ -102,6 +102,7 @@ pub struct RetainedRemoteSnapshot {
 pub struct RemoteBackendSnapshot {
     pub mode: String, // "local" | "remote"
     pub generation: u64,
+    pub projection_generation: u64,
     pub binding_error: Option<String>,
     pub hub_id: Option<String>,
     pub hub_name: Option<String>,
@@ -477,6 +478,10 @@ impl RemoteCoordinator {
             None
         };
 
+        let projection_generation = match self.projection().await {
+            Some(projection) => projection.generation().await,
+            None => 0,
+        };
         RemoteBackendSnapshot {
             mode: if active_remote.is_some() || binding_error.is_some() {
                 "remote".to_string()
@@ -484,6 +489,7 @@ impl RemoteCoordinator {
                 "local".to_string()
             },
             generation: binding.generation,
+            projection_generation,
             binding_error,
             hub_id: active_hub_id,
             hub_name,

@@ -39,6 +39,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const ready = snapshot?.hub.state === "running";
   const remote = snapshot?.remote?.mode === "remote";
   const offline = remote && (!snapshot?.remote?.channel || snapshot.remote.channel.kind === "offline");
+  const canExclude = ready && !snapshot?.remote?.binding_error && (!remote ||
+    snapshot?.remote?.role === "admin" && snapshot.remote.channel?.kind === "direct" && !snapshot.remote.frozen);
   const canonicalDay = focus?.day === day ? focus.canonicalDay : undefined;
   const load = useCallback((signal: AbortSignal) => readLocalTimeline(day, {
     readDay: api.day, readTimeZone: api.hubTimeZone, signal, remote, offline, canonicalDay,
@@ -126,7 +128,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
             project={showProjects ? projects.find(project => project.id === item.project_id)?.name : undefined}
             toggle={() => setExpanded(open ? undefined : { day, key })}>
             {open && <ActivityRecords day={item.canonicalDate} item={item} draft={draft} lang={lang}
-              changed={changed} openRecord={openRecord}
+              changed={changed} openRecord={openRecord} exclusionAccess={canExclude
+                ? { generation: snapshot?.remote?.generation ?? 0, committed: onProjectChange } : undefined}
               taskHistory={item.thread_id ? () => openTask(item.thread_id!, changed) : undefined} />}
           </ActivityRow>;
         })}

@@ -26,7 +26,7 @@ const adminOps = new Set([
   "agent.enroll",
   ...historyImportOps,
   "devices.role.update", "devices.remove", "devices.pairing.create", "devices.pairing.cancel", "devices.list",
-  "records.create", "segment.correct", "segment.delete", "project.remove", "distill.request", "audit.list",
+  "records.create", "segment.correct", "segment.delete", "segment.exclude", "project.remove", "distill.request", "audit.list",
   "pending.list", "pending.resolve", "facts.create", "facts.detach",
   "distill.list", "audio.purge", "speakers.list", "audio.sample.get",
   "settings.security-events.list", "settings.security-events.ack",

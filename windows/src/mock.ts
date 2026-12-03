@@ -309,6 +309,10 @@ function request(args: Record<string, unknown>): HubResponse {
   const parts = path.split("/").map(decodeURIComponent);
   const id = parts[3];
 
+  if (method === "POST" && parts[2] === "days" && parts[4] === "segments" && parts[6] === "exclude") {
+    return response({ error: "background_unavailable" }, 503);
+  }
+
   const settingsResponse = settingsMock.request(path, method, body);
   if (settingsResponse !== undefined) return response(settingsResponse, path === "/v1/distill/requests" && method === "POST" ? 202 : 200);
   if (path === "/v1/projects") return response({ projects });
