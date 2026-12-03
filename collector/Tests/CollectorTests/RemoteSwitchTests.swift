@@ -1,3 +1,4 @@
+import AppKit
 import AudioStore
 import CollectorCore
 import CryptoKit
@@ -6,6 +7,17 @@ import Testing
 @testable import Collector
 
 private enum SwitchFault: Error { case interrupted, offline }
+
+@Test func backupFolderPickerRunsOnAppKitThreadWhenCalledFromBackground() async {
+  let selected = await Task.detached {
+    await IncrementalBackup.pickFolder { panel, reply in
+      #expect(Thread.isMainThread)
+      #expect(panel.canChooseDirectories && !panel.canChooseFiles)
+      reply(.cancel)
+    }
+  }.value
+  #expect(selected == nil)
+}
 
 private func preparedBinding() throws -> HubBinding {
   let key = Data(repeating: 11, count: 32)
