@@ -2,11 +2,13 @@ import type { HubDB } from "../db.ts";
 import { WireError } from "../devices/envelope.ts";
 import { projectionHead, projectionInvalidationSince, projectionWithdrawal } from "../devices/projection-store.ts";
 import { InputError } from "../input-error.ts";
+import { localDateString } from "../local-date.ts";
 import { recordRoot } from "../record-catalog.ts";
 import type { ReviewItem } from "./day-review.ts";
 import type { DistillStore } from "./store.ts";
 
-const prefix = "distill_excluded:";
+export const distillExclusionPrefix = "distill_excluded:";
+const prefix = distillExclusionPrefix;
 const eligibleRoot = (root: string) => `NOT EXISTS (SELECT 1 FROM distill_state excluded WHERE excluded.k='${prefix}' || (${root}))`;
 export const eligibleDistillRoot = eligibleRoot("r.id");
 export const eligibleDistillVersion = eligibleRoot(recordRoot("r"));
@@ -22,6 +24,15 @@ export function anyExcludedRoots(hub: HubDB, roots: readonly string[]) {
 
 export function excludedDistillRecord(hub: HubDB, id: string) {
   return excludedDistillRoot(hub, hub.rootId(id) ?? id);
+}
+
+/** Call in the same write transaction as the records or segment being changed. */
+export function markDistillExclusions(store: DistillStore, roots: ReadonlySet<string>, now: number, date = localDateString(now)) {
+  const mark = store.hub.db.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES (?, 'true')");
+  const added = new Set<string>();
+  for (const root of roots) if (mark.run(prefix + root).changes) added.add(root);
+  if (added.size) store.withdrawExcludedEvidence(added, date, now);
+  return added.size;
 }
 
 type Segment = Pick<ReviewItem, "id" | "t_start" | "record_ids">;
@@ -62,9 +73,7 @@ export function excludeTimelineSegment(store: DistillStore, date: string, id: st
       if (!root) throw changed();
       roots.add(root);
     }
-    const mark = sql.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES (?, 'true')");
-    for (const root of roots) mark.run(prefix + root);
-    store.withdrawExcludedEvidence(roots, date, now);
+    markDistillExclusions(store, roots, now, date);
     return { excluded: roots.size, invalidation: projectionInvalidationSince(sql, before) };
   });
 }

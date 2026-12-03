@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { toLocalIso, validateRecord } from "../../packages/record/index.ts";
+import { AgentReads } from "../src/agent.ts";
 import { HubDB, openHistoryReadOnly } from "../src/db.ts";
-import { historyImport } from "../src/devices/history-import.ts";
+import { historyImport, type HistoryChange } from "../src/devices/history-import.ts";
 import { exportHistory, previewHistoryExport, runHistoryExport } from "../src/history-export.ts";
-import { distillRound } from "../src/distill/run.ts";
+import { reconcileHistory } from "../src/history-reconcile.ts";
+import { dayStep, distillRound, type LLM } from "../src/distill/run.ts";
+import { excludedDistillRecord, excludeTimelineSegment } from "../src/distill/segment-exclusion.ts";
+import type { ReviewItem } from "../src/distill/day-review.ts";
 import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
-import { fixture, setup } from "./helpers.ts";
+import { emptyDayOutput, fixture, setup } from "./helpers.ts";
 
 const snapshot_id = "a".repeat(64), hub_id = "fixture", now = Date.parse("2026-11-24T00:00:00Z");
 const identities = [{ device: "mac", kind: "mac", sources: ["mac.screen", "mac.audio", "manual.note", "manual.correction"] }];
@@ -19,7 +24,8 @@ function importFixture(db: HubDB) {
   const started = send("begin", begin);
   expect(started.status).toBe(200);
   const session_id = (started.body as { session_id: string }).session_id;
-  const batch = (batch_number: number, records: unknown[]) => send("batch", { session_id, batch_number, records });
+  const batch = (batch_number: number, records: object[]) => send("batch", { session_id, batch_number,
+    records: records.map(record => ({ distill_excluded: false, ...record })) });
   return { send, batch, session_id };
 }
 
@@ -30,6 +36,7 @@ test("v18 加密库迁移到 v19，保留原文、墓碑和完整性", () => {
     ctx.db.ingest([live, erased]);
     ctx.db.delete(erased.id);
     ctx.db.db.exec(`
+      DROP TRIGGER history_import_excluded; DROP TRIGGER history_import_mapped_exclusion;
       DROP TRIGGER history_import_deleted; DROP TRIGGER history_import_private_0; DROP TRIGGER history_import_private_1;
       DROP TABLE history_import_sessions; DROP TABLE history_import_batches; DROP TABLE history_import_ids;
       DROP TABLE history_import_changes; DROP TABLE history_import_days; PRAGMA user_version=18;
@@ -136,9 +143,9 @@ test("finish 幂等安排启用前日期，后台切片并尊重每日模型上�
     expect(batch(1, [imported]).status).toBe(200);
     const date = localDateString(Date.parse(imported.t_start));
     expect(ctx.db.db.prepare("SELECT * FROM history_import_days").all()).toEqual([]);
-    const finished = send("finish", { session_id });
+    const finished = send("finish", { session_id, distill_exclusions: true });
     expect(finished.body).toMatchObject({ queued_days: 1, finished_at: new Date(now).toISOString() });
-    expect(send("finish", { session_id })).toEqual(finished);
+    expect(send("finish", { session_id, distill_exclusions: true })).toEqual(finished);
     expect(ctx.db.db.prepare("SELECT date FROM history_import_days").all()).toEqual([{ date }]);
     expect(batch(2, [fixture()]).status).toBe(409);
 
@@ -236,8 +243,8 @@ test("过去导入日一次出队，非法日期不入队，附件与空 WAL 边
     const spaced = fixture({ context: { url: " file:///example.wav" } }), empty = fixture({ media: [] });
     const reply = batch(1, [lingering, farFuture, spaced, empty]).body as { items: { status: string; code?: string }[] };
     expect(reply.items.map(i => i.code ?? i.status)).toEqual(["added", "added", "media_not_allowed", "media_not_allowed"]);
-    send("batch", { session_id, batch_number: 2, records: [fixture({ device: "mac-zzzzzzzz" })] });
-    send("finish", { session_id });
+    batch(2, [fixture({ device: "mac-zzzzzzzz" })]);
+    send("finish", { session_id, distill_exclusions: true });
     const queued = (ctx.db.db.prepare("SELECT date FROM history_import_days").all() as { date: string }[]).map(r => r.date);
     expect(queued.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d))).toBe(true);
     const ctxLlm = { db: ctx.db, now: () => now, llm: { async complete(): Promise<never> { throw new Error("offline"); } } };
@@ -277,7 +284,7 @@ test("跨午夜的导入录音在一个窗口里切片，两天都标重整并�
     const start = new Date(2026, 10, 20, 23, 58), end = new Date(2026, 10, 21, 0, 6);
     const audio = fixture({ source: "mac.audio", t_start: start.toISOString(), t_end: end.toISOString(), body: "合成跨午夜对话转写" });
     expect((batch(1, [audio]).body as { items: { status: string }[] }).items[0]?.status).toBe("added");
-    send("finish", { session_id });
+    send("finish", { session_id, distill_exclusions: true });
     const days = [localDateString(+start), localDateString(+end)];
     expect((ctx.db.db.prepare("SELECT date FROM history_import_days ORDER BY date").all() as { date: string }[]).map(r => r.date)).toEqual(days);
     const llm = { async complete(): Promise<never> { throw new Error("offline"); } };
@@ -335,5 +342,174 @@ test("an empty batch fence makes an unconfirmed larger upload ineligible to comm
     expect(send("batch", fence).status).toBe(200);
     expect(batch(1, [record])).toEqual({ status: 409, body: { error: "batch_changed" } });
     expect(ctx.db.get(record.id)).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
+test("two encrypted Hubs keep exclusions through real export, import and frozen reconciliation", async () => {
+  const local = setup(), remote = setup();
+  const localStore = new DistillStore(local.db), remoteStore = new DistillStore(remote.db);
+  const start = Date.parse("2026-11-20T08:00:00");
+  const at = start + 8 * 3_600_000;
+  const date = localDateString(start);
+  const note = (body: string, offset: number) => fixture({
+    body, title: body, source: "manual.note", t_start: toLocalIso(start + offset * 60_000), capture: { method: "manual" },
+  });
+  const before = { ...note("Synthetic cobalt lantern", 0), source_ref: "fixture-lantern" };
+  const alias = { ...before, id: fixture().id };
+  const revised = { ...note("Synthetic revised lantern", 1), source: "manual.correction", corrects: before.id };
+  const after = note("Synthetic paper compass", 90);
+  const afterEdit = { ...note("Synthetic revised compass", 91), source: "manual.correction", corrects: after.id };
+  const keep = { ...note("Synthetic glass carousel", 180), source: "mac.audio", kind: "span" as const,
+    t_end: toLocalIso(start + 182 * 60_000), capture: { method: "asr" as const },
+    body: "[11:00:30] 我：Synthetic glass carousel needs a shelf near the window." };
+  const privateNote = { ...note("Synthetic private note", 240), sensitivity: "private" as const };
+  const foreign = { ...note("Synthetic foreign note", 300), device: "win-aaaaaaaa", t_start: toLocalIso(at + 86_400_000) };
+  function seedDay(store: DistillStore, ...records: ReturnType<typeof note>[]) {
+    const items: ReviewItem[] = records.map(record => ({
+      id: `fixture-${record.id}`, title: record.title, description: record.body, t_start: record.t_start,
+      t_end: record.t_start, active_seconds: 0, sources: [record.source], apps: [], project_id: null,
+      record_ids: [record.id], evidence: [{ id: record.id, at: record.t_start, source: record.source, title: record.title }],
+    }));
+    store.upsertDay({ date, detail: { cutoff: toLocalIso(at), summary: items[0]?.title ?? null, timeline: [],
+      items, record_ids: records.map(r => r.id), omitted_record_ids: [] } });
+    return items;
+  }
+  function exclude(store: DistillStore, item: ReviewItem) {
+    return excludeTimelineSegment(store, date, item.id, { record_ids: item.record_ids, t_start: item.t_start }, at);
+  }
+  try {
+    expect(local.db.ingest([before, revised, after, afterEdit, keep, privateNote, foreign]).accepted).toBe(7);
+    const original = seedDay(localStore, before)[0]!;
+    expect(exclude(localStore, original).excluded).toBe(1);
+    seedDay(localStore, after);
+    // This is a frozen v19 file made before these derived-cache indexes existed.
+    local.db.db.exec(`
+      DROP TRIGGER history_import_excluded; DROP TRIGGER history_import_mapped_exclusion;
+      DROP TRIGGER chat_alias_insert; DROP TRIGGER chat_alias_update; DROP TRIGGER chat_alias_delete;
+      DROP TABLE chat_alias_state; DROP TRIGGER pending_frame_record_delete; DROP TABLE pending_frame_records;
+    `);
+    local.db.close();
+
+    expect(remote.db.ingest([alias]).accepted).toBe(1);
+    seedDay(remoteStore, alias);
+    const staleFrame = { id: "fixture-stale", key: "fixture", record_ids: [alias.id],
+      t_start_ms: start, t_end_ms: start, chars: alias.body.length, private: 0, status: "new" as const };
+    remoteStore.createFrame(staleFrame);
+    const first = exportHistory(local.file, local.config.dbKey, undefined, 1);
+    expect(first.records).toMatchObject([{ id: before.id, distill_excluded: true }]);
+    expect(first).toMatchObject({ total: 5, private_count: 1 });
+    expect(validateRecord(first.records[0]).ok).toBe(false); // Older Hubs reject the extension under Record v1.
+    const send = (op: string, body: object) => historyImport(remote.db, "fixture-manager", hub_id, at,
+      "history.import." + op, body as Record<string, unknown>);
+    const opened = send("begin", { hub_id, snapshot_id: first.snapshot_id, identities: first.identities });
+    const { session_id } = opened.body as { session_id: string };
+    expect(opened.body).toMatchObject({ distill_exclusions: true });
+    const { distill_excluded: _, ...legacyRecord } = first.records[0]!;
+    expect(send("batch", { session_id, batch_number: 1, records: [legacyRecord] }))
+      .toEqual({ status: 409, body: { error: "history_exclusions_required" } });
+    expect(send("finish", { session_id }).status).toBe(409);
+    expect(remoteStore.frames()).toHaveLength(1);
+
+    const batch = { session_id, batch_number: 1, records: first.records };
+    remote.db.db.exec(`CREATE TEMP TRIGGER fixture_fail_receipt BEFORE INSERT ON history_import_batches
+      BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END;`);
+    expect(() => send("batch", batch)).toThrow("synthetic receipt failure");
+    expect(excludedDistillRecord(remote.db, alias.id)).toBe(false);
+    expect(remoteStore.day(date)?.detail?.items).toMatchObject([{ id: `fixture-${alias.id}` }]);
+    expect(remoteStore.frames()).toHaveLength(1);
+    expect(send("changes", { session_id, after: 0 }).body).toEqual({ changes: [], cursor: 0, more: false });
+    remote.db.db.exec("DROP TRIGGER fixture_fail_receipt");
+    const receipt = send("batch", batch);
+    expect(receipt.body).toMatchObject({ items: [{ id: before.id, status: "exists", remote_id: alias.id }] });
+    expect(send("batch", batch)).toEqual(receipt);
+    expect(send("batch", { ...batch, records: [{ ...first.records[0], distill_excluded: false }] }).status).toBe(409);
+    expect(remoteStore.frames()).toHaveLength(0);
+    expect(remoteStore.day(date)?.detail).toBeNull();
+
+    let page = first;
+    for (let number = 2; page.next_cursor; number++) {
+      page = exportHistory(local.file, local.config.dbKey, page.next_cursor, 1);
+      expect(page.records[0]?.distill_excluded).toBe(false);
+      expect(send("batch", { session_id, batch_number: number, records: page.records }).status).toBe(200);
+      // Exit after this root was mapped, before its correction page arrives.
+      if (page.records[0]?.id === after.id) expect(exclude(remoteStore, seedDay(remoteStore, after)[0]!).excluded).toBe(1);
+    }
+
+    expect(remote.db.effective(alias.id)?.body).toBe(revised.body);
+    expect(excludedDistillRecord(remote.db, revised.id)).toBe(true);
+    expect(excludedDistillRecord(remote.db, afterEdit.id)).toBe(true);
+    expect(remote.db.get(privateNote.id)).toBeNull();
+    expect(remote.db.get(foreign.id)).toBeNull();
+    expect(send("finish", { session_id, distill_exclusions: true }).body).toMatchObject({ queued_days: 1 });
+    expect(send("changes", { session_id, after: 0 })).toEqual({ status: 409, body: { error: "history_exclusions_required" } });
+    const withdrawal = { session_id, distill_exclusions: true };
+    const result = send("changes", { ...withdrawal, after: 0 });
+    const { changes, cursor } = result.body as { changes: HistoryChange[]; cursor: number };
+    expect(changes).toEqual([{ id: before.id, kind: "excluded" }, { id: after.id, kind: "excluded" }]);
+    expect(send("verify", { ...withdrawal, ids: [before.id, revised.id, after.id, foreign.id] }).body).toEqual({
+      distill_exclusions: true, items: [{ id: before.id, status: "excluded" }, { id: revised.id, status: "present" },
+        { id: after.id, status: "excluded" }, { id: foreign.id, status: "unknown" }],
+    });
+    expect(send("changes", { ...withdrawal, after: cursor }).body).toMatchObject({ changes: [], more: false });
+    expect(reconcileHistory(local.file, local.config.dbKey, changes)).toEqual({
+      items: [{ id: before.id, status: "already" }, { id: after.id, status: "applied" }],
+    });
+    expect(reconcileHistory(local.file, local.config.dbKey, changes).items.every(item => item.status === "already")).toBe(true);
+
+    const returned = new HubDB(local.file, local.config.dbKey);
+    try {
+      for (const db of [remote.db, returned]) {
+        const root = db === remote.db ? alias : before;
+        expect(db.get(root.id)?.body).toBe(before.body);
+        expect(db.effective(after.id)).toMatchObject({ body: afterEdit.body, sensitivity: "normal" });
+        expect(db.list(new URLSearchParams({ q: "paper compass" })).records.map(record => record.id)).toContain(after.id);
+        const query = new URLSearchParams({ id: after.id, version_id: afterEdit.id, level: "detail", tool: "codex" });
+        expect(JSON.stringify(new AgentReads(db).read("get", query))).toContain(afterEdit.body);
+        const store = new DistillStore(db), prompts: string[] = [];
+        const llm: LLM = { async complete<T>(request: { prompt: string }) {
+          prompts.push(request.prompt);
+          return { ok: true, data: emptyDayOutput as T, ms: 1 };
+        } };
+        expect((await dayStep({ db, llm }, store, date, at)).ok).toBe(true);
+        expect(prompts.join()).toContain("Synthetic glass carousel");
+        expect(prompts.join()).not.toMatch(/lantern|compass/);
+        const frames = store.persistFrames(0, at, at).frames.flatMap(frame => frame.record_ids);
+        expect(frames).toContain(keep.id);
+        expect(frames.some(id => [root.id, revised.id, after.id, afterEdit.id].includes(id))).toBe(false);
+      }
+    } finally { returned.close(); }
+  } finally { local.cleanup(); remote.cleanup(); }
+});
+
+test("withdrawal cursor survives v19 upgrade and new exclusions behind the current page", () => {
+  const ctx = setup();
+  try {
+    const { batch, send, session_id } = importFixture(ctx.db);
+    const deleted = fixture();
+    const roots = Array.from({ length: 201 }, () => fixture());
+    expect(batch(1, [deleted, ...roots.slice(0, 199)]).status).toBe(200);
+    expect(batch(2, roots.slice(199)).status).toBe(200);
+    ctx.db.delete(deleted.id);
+    const { cursor } = send("changes", { session_id, after: 0 }).body as { cursor: number };
+    ctx.db.db.exec("DROP TRIGGER history_import_excluded; DROP TRIGGER history_import_mapped_exclusion");
+    const mark = ctx.db.db.prepare("INSERT INTO distill_state(k,v) VALUES (?, 'true')");
+    for (const root of roots.slice(0, 200)) mark.run(`distill_excluded:${root.id}`);
+    ctx.db.close();
+
+    const upgraded = new HubDB(ctx.file, ctx.config.dbKey);
+    try {
+      const changes = (after: number) => historyImport(upgraded, "fixture-admin", hub_id, now,
+        "history.import.changes", { session_id, after, distill_exclusions: true }).body as { changes: HistoryChange[]; cursor: number; more: boolean };
+      const first = changes(cursor);
+      expect(first.changes).toHaveLength(200);
+      expect(first.changes.every(change => change.kind === "excluded")).toBe(true);
+      expect(first.more).toBe(false);
+      const last = roots.at(-1)!;
+      upgraded.db.prepare("INSERT INTO distill_state(k,v) VALUES (?, 'true')").run(`distill_excluded:${last.id}`);
+      const tail = changes(first.cursor);
+      expect(tail.changes).toEqual([{ id: last.id, kind: "excluded" }]);
+      expect(changes(tail.cursor).changes).toEqual([]);
+      expect(changes(first.cursor)).toEqual(tail);
+    } finally { upgraded.close(); }
   } finally { ctx.cleanup(); }
 });
