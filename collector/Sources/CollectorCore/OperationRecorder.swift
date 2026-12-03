@@ -6,6 +6,7 @@ public enum DiagnosticOperation: String, Codable, Sendable {
   case upload = "sync.upload"
   case transcription = "audio.transcribe"
   case plugin = "plugin.run"
+  case captureState = "capture.state"
 }
 
 public struct OperationContext: Codable, Equatable, Sendable {
@@ -48,6 +49,10 @@ public struct OperationRecorder: Sendable {
     let status_code: Int?
     let retryable: Bool?
     let error_code: Code?
+    private(set) var control: CaptureStateObservation.Control?
+    private(set) var target: String?
+    private(set) var value: String?
+    private(set) var source_ref: String?
 
     public init(status: Status? = nil, recordCount: Int? = nil, duration: TimeInterval? = nil,
                 accepted: Int? = nil, duplicates: Int? = nil, rejected: Int? = nil,
@@ -61,6 +66,18 @@ public struct OperationRecorder: Sendable {
       self.status_code = statusCode
       self.retryable = retryable
       self.error_code = code
+    }
+
+    fileprivate init(observation: CaptureStateObservation, key: SymmetricKey) {
+      self.init()
+      let field = observation.key
+      control = field.control
+      target = field.source?.target ?? "collector"
+      value = observation.value
+      if case .extensionSource(let id) = field.source {
+        let input = Data("capture.state.source-ref\n\(id)".utf8)
+        source_ref = DeviceProtocol.hexEncode(Data(HMAC<SHA256>.authenticationCode(for: input, using: key).prefix(16)))
+      }
     }
 
     public static func failure(_ error: Error) -> Self {
@@ -171,6 +188,8 @@ public struct OperationRecorder: Sendable {
   // for its disk writes. Workers in other processes use the directory lock.
   private final class Writer: @unchecked Sendable {
     let queue = DispatchQueue(label: "tacit.operation-outbox", qos: .utility)
+    // Only the collector supplies these observations, and only on this serial queue.
+    var captureBaseline: [CaptureStateObservation.Key: (value: String, at: Date)] = [:]
   }
 
   private final class Writers: @unchecked Sendable {
@@ -183,12 +202,12 @@ public struct OperationRecorder: Sendable {
     private var entries: [URL: Entry] = [:]
     private var losses: [URL: Gap] = [:]
 
-    func missed(_ file: URL, at: Int64) {
+    func missed(_ file: URL, at: Int64, count: Int = 1) {
       lock.withLock {
         var gap = losses[file] ?? Gap(id: OperationRecorder.id(), from_ms: at, to_ms: at, dropped: 0)
         gap.from_ms = min(gap.from_ms, at)
         gap.to_ms = max(gap.to_ms, at)
-        gap.dropped += 1
+        gap.dropped += count
         losses[file] = gap
       }
     }
@@ -252,7 +271,31 @@ public struct OperationRecorder: Sendable {
   }
 
   public func trace(_ operation: DiagnosticOperation, subject: String = OperationRecorder.id()) -> OperationTrace {
-    OperationTrace(recorder: self, operation: operation, subject: subject)
+    precondition(operation != .captureState, "Capture state uses single-event observations")
+    return OperationTrace(recorder: self, operation: operation, subject: subject)
+  }
+
+  public func recordCaptureState(_ observations: [CaptureStateObservation], at date: Date) {
+    submit {
+      let refresh = date.addingTimeInterval(-86_400)
+      writer.captureBaseline = writer.captureBaseline.filter { $0.value.at > refresh }
+      let changed = observations.filter { writer.captureBaseline[$0.key]?.value != $0.value }
+      guard !changed.isEmpty else { return }
+      let at = Int64(date.timeIntervalSince1970 * 1000)
+      let saved: Void? = try? transaction { state, key in
+        for observation in changed {
+          state.events.append(Event(trace_key: Self.id(), operation: .captureState, seq: 1, at_ms: at,
+                                    phase: .result, outcome: .succeeded, attrs: .init(observation: observation, key: key)))
+        }
+        state.trim()
+        return ((), true)
+      }
+      if saved != nil {
+        for observation in changed { writer.captureBaseline[observation.key] = (observation.value, date) }
+      } else {
+        Self.writers.missed(directory.appendingPathComponent(name), at: at, count: changed.count)
+      }
+    }
   }
 
   // The worker and host share the encrypted snapshot. Never wait for another process's file lock.
