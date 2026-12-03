@@ -52,7 +52,7 @@ enum IncrementalBackup {
   }
 
   @MainActor static func pickFolder(
-    present: (NSOpenPanel, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { panel, reply in
+    present: @MainActor (NSOpenPanel, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { panel, reply in
       panel.begin(completionHandler: reply)
     }
   ) async -> URL? {
@@ -217,10 +217,10 @@ struct RestoreBackupSheet: View {
       if !points.isEmpty {
         Picker(L10n.text(zh: "恢复点", en: "Restore point"), selection: $point) {
           ForEach(points, id: \.self) { saved in
-            Text(saved.createdAt.formatted()).tag(Optional(saved))
+            Text(saved.createdAt.formatted(date: .abbreviated, time: .standard)).tag(Optional(saved))
           }
         }.disabled(busy || restored)
-          .onChange(of: point) { _, next in
+          .onChange(of: point, initial: true) { _, next in
             format = next?.sealed == true ? .sealed : .database
             secret = ""
             message = nil
