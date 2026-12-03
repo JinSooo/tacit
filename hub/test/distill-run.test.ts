@@ -10,6 +10,8 @@ import { createLLM, type LLMRequest } from "../src/llm/index.ts";
 import { emptyDayOutput, fixture, setup, removeProjectionSchema } from "./helpers.ts";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
+import { correctTimelineSegment } from "../src/timeline.ts";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 
 // 全部用合成数据和假模型，不调用任何真实模型。
@@ -99,6 +101,176 @@ function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>,
 }
 
 const round = (llm: LLM, nowMs: number, slow = true) => distillRound({ db: ctx.db, llm, now: () => nowMs }, { slow, days: "all", enabledDefault: base - 60 * MIN });
+
+function duringCall(llm: LLM, task: string, write: () => void): LLM {
+  let written = false;
+  return {
+    async complete<T>(req: LLMRequest) {
+      const result = await llm.complete<T>(req);
+      if (req.task === task && !written) {
+        written = true;
+        write();
+      }
+      return result;
+    },
+  };
+}
+
+function summaryRaceFixture() {
+  store.upsertProject({ id: "p", name: "合成项目", keys: { repos: [repo], hosts: [], chats: [] }, needs_regen: 1 });
+  store.upsertThread({ id: "t", title: "合成事项", status: "active", domain: "work", project_id: "p", project_hint: "p",
+    first_ms: base, last_ms: base + 20 * MIN, needs_regen: 1 });
+  const frame = (id: string, record: RecordV1) => {
+    expect(ctx.db.ingest([record]).accepted).toBe(1);
+    store.createFrame({ id, key: `repo:${repo}`, record_ids: [record.id],
+      t_start_ms: Date.parse(record.t_start), t_end_ms: Date.parse(record.t_end!), chars: record.body.length, private: 0, status: "new" });
+    return () => {
+      store.assign(id, "t", "user", 1);
+      touchThread(store, "t", store.frames().find(f => f.id === id)!);
+    };
+  };
+  const first = session(1, 19, "较新的合成工作已经核对");
+  frame("first-frame", first)();
+  const late = session(0.9, 5, "更早的合成原话已经归入事项");
+  const assignLate = frame("late-frame", late);
+  return { first, late, assignLate, frame };
+}
+
+test("详细版调用中早已入库的片段归入事项时保留待更新，下一轮读到该片段", async () => {
+  const { late, assignLate } = summaryRaceFixture();
+  const initial = fakeLLM();
+  const at = base + 60 * MIN;
+  const result = await digestStep({ db: ctx.db, llm: duringCall(initial.llm, "thread_digest", assignLate) }, store, at);
+  expect(result).toMatchObject({ failed: 1, updated: 0, calls: 1 });
+  expect(store.thread("t")).toMatchObject({ needs_regen: 1, detail: null, last_ms: base + 20 * MIN });
+
+  const retry = fakeLLM();
+  await digestStep({ db: ctx.db, llm: retry.llm }, store, at + MIN);
+  expect(retry.calls.find(c => c.kind === "thread")?.req.prompt).toContain(late.body);
+  expect(store.thread("t")?.needs_regen).toBe(0);
+});
+
+test("简略版调用中归入的原话仍可被 Agent 查到，下一轮只提炼新片段", async () => {
+  const { first, late, assignLate, frame } = summaryRaceFixture();
+  const at = base + 60 * MIN;
+  await digestStep({ db: ctx.db, llm: fakeLLM().llm }, store, at);
+  const second = session(15, 4, "已写入详细版的第二份合成材料");
+  frame("second-frame", second)();
+  const initial = fakeLLM();
+  await digestStep({ db: ctx.db, llm: duringCall(initial.llm, "thread_brief", assignLate) }, store, at + MIN);
+  expect(store.thread("t")?.needs_regen).toBe(1);
+  expect(store.getState("digest:t")).toMatchObject({ frames: ["first-frame", "second-frame"], brief_frames: ["first-frame"] });
+  expect(new AgentReads(ctx.db).pendingProjectEvidence("p", at).map(r => r.id)).toEqual([second.id, late.id]);
+
+  const retry = fakeLLM();
+  await digestStep({ db: ctx.db, llm: retry.llm }, store, at + 2 * MIN);
+  const prompt = retry.calls.find(c => c.kind === "thread")!.req.prompt;
+  expect(prompt).toContain(late.body);
+  expect(prompt).not.toContain(second.body);
+  expect(prompt).not.toContain(first.body);
+  expect(store.thread("t")?.needs_regen).toBe(0);
+  expect(new AgentReads(ctx.db).pendingProjectEvidence("p", at)).toEqual([]);
+});
+
+test.each(["project", "project_brief"])("%s 运行中写入用户决定时保留待更新，下一轮用新决定", async task => {
+  const { first } = summaryRaceFixture();
+  const at = base + 60 * MIN;
+  await digestStep({ db: ctx.db, llm: fakeLLM().llm }, store, at);
+  const initial = fakeLLM();
+  const decision = "用户决定将合成展板移到东侧";
+  const write = () => store.writeFact({ id: "user-decision", thread_id: "t", project_id: "p", kind: "decision",
+    text: decision, origin: "user", evidence: [first.id], valid_at: iso(at), created_at: iso(at) });
+  const result = await projectStep({ db: ctx.db, llm: duringCall(initial.llm, task, write) }, store, at);
+  expect(result).toMatchObject({ failed: 1, updated: 0 });
+  expect(store.project("p")).toMatchObject({ needs_regen: 1, brief: null });
+  const retry = fakeLLM();
+  await projectStep({ db: ctx.db, llm: retry.llm }, store, at + MIN);
+  expect(retry.calls.find(c => c.kind === "project")?.req.prompt).toContain(decision);
+  expect(store.project("p")).toMatchObject({ needs_regen: 0, brief: "合成简略" });
+});
+
+test("项目详细版调用中归入较早片段，不因原记录早已存在而清掉待更新", async () => {
+  const { late, assignLate } = summaryRaceFixture();
+  const at = base + 60 * MIN;
+  await digestStep({ db: ctx.db, llm: fakeLLM().llm }, store, at);
+  const thread = store.thread("t")!;
+  const initial = fakeLLM();
+  expect(await projectStep({ db: ctx.db, llm: duringCall(initial.llm, "project", assignLate) }, store, at))
+    .toMatchObject({ failed: 1, calls: 1 });
+  expect(store.project("p")).toMatchObject({ needs_regen: 1, detail: null });
+  expect(store.thread("t")).toMatchObject({ last_ms: thread.last_ms, active_minutes: thread.active_minutes });
+  expect(new AgentReads(ctx.db).pendingProjectEvidence("p", at).map(r => r.id)).toEqual([late.id]);
+
+  const retry = fakeLLM();
+  await digestStep({ db: ctx.db, llm: retry.llm }, store, at + MIN);
+  expect((await projectStep({ db: ctx.db, llm: retry.llm }, store, at + MIN)).updated).toBe(1);
+  expect(store.project("p")?.needs_regen).toBe(0);
+});
+
+test("事项详细版等待时收到无归属的独立活动，仍可发布摘要", async () => {
+  summaryRaceFixture();
+  const at = base + 60 * MIN, model = fakeLLM();
+  const unrelated = session(30, 10, "独立的合成工作");
+  const llm = duringCall(model.llm, "thread_digest", () => expect(ctx.db.ingest([unrelated]).accepted).toBe(1));
+  expect((await digestStep({ db: ctx.db, llm }, store, at)).updated).toBe(1);
+  expect(store.thread("t")?.needs_regen).toBe(0);
+});
+
+test("日收尾不清掉模型运行时迟到的本日原话，其他日期的写入不影响重试", async () => {
+  const start = localDayStartAt(base), date = localDateString(start), at = localDayStartAt(start, 1);
+  const activity = (offset: number, body: string) => session(0, 10, body, {
+    source_ref: `synthetic:${offset}`, t_start: iso(start + offset * MIN), t_end: iso(start + (offset + 10) * MIN),
+  });
+  const first = activity(60, "已核对合成展板的第一部分");
+  const late = activity(55, "迟到的原话说明展板还要调整");
+  expect(ctx.db.ingest([first]).accepted).toBe(1);
+  store.upsertDay({ date, needs_regen: 1 });
+  const model = fakeLLM();
+  const run = (record: RecordV1) => dayStep({ db: ctx.db, llm: duringCall(model.llm, "day", () => {
+    const writer = new HubDB(ctx.file, ctx.config.dbKey);
+    try { expect(writer.ingest([record]).accepted).toBe(1); }
+    finally { writer.close(); }
+  }) }, store, date, at);
+  expect((await run(late)).ok).toBe(false);
+  expect(store.day(date)).toMatchObject({ needs_regen: 1, detail: null });
+  expect((await run(activity(-60, "另一天的独立合成活动"))).ok).toBe(true);
+  expect(model.calls.at(-1)?.req.prompt).toContain("迟到的原话说明展板还要调整");
+  expect(store.day(date)?.needs_regen).toBe(0);
+});
+
+test("当天润色等待期间收到迟到记录，下轮润色时原话仍在，成功后不重复调用", async () => {
+  const first = session(0, 10, "上午核对过的合成内容");
+  const late = session(2, 4, "上午迟到的另一份合成内容");
+  expect(ctx.db.ingest([first]).accepted).toBe(1);
+  const at = base + 60 * MIN, date = localDateString(base), model = fakeLLM();
+  await round(duringCall(model.llm, "day_polish", () => {
+    expect(ctx.db.ingest([late]).accepted).toBe(1);
+  }), at, false);
+  expect(store.day(date)?.detail ?? null).toBeNull();
+  await round(model.llm, at + MIN, false);
+  const polish = model.calls.filter(c => c.kind === "day_polish");
+  expect(polish).toHaveLength(2);
+  expect(polish[1]?.req.prompt).toContain(late.body.replace(/^\[我\] /, ""));
+  expect(store.day(date)?.detail.items.flatMap((item: { record_ids: string[] }) => item.record_ids)).toContain(late.id);
+  await round(model.llm, at + 2 * MIN, false);
+  expect(model.calls.filter(c => c.kind === "day_polish")).toHaveLength(2);
+});
+
+test("当天概述等待期间修正了段落，下轮只更新概述", async () => {
+  const original = session(0, 10, "已确认合成展板的尺寸");
+  expect(ctx.db.ingest([original]).accepted).toBe(1);
+  const at = base + 60 * MIN, date = localDateString(base), model = fakeLLM();
+  const corrected = "已确认合成展板比例";
+  await round(duringCall(model.llm, "day_brief", () => {
+    const id = store.day(date)!.detail.items[0].id;
+    expect(correctTimelineSegment(store, date, id, { description: corrected })).not.toBeNull();
+  }), at);
+  expect(store.day(date)?.brief).toBeNull();
+  await round(model.llm, at + MIN);
+  expect(model.calls.filter(c => c.kind === "day_polish")).toHaveLength(1);
+  expect(model.calls.filter(c => c.kind === "day_brief").at(-1)?.req.prompt).toContain(corrected);
+  expect(store.day(date)?.brief).toBe("合成项目展板有了进展。已核对版式。");
+});
 
 test("归档仍提炼并参与项目历史，模型提示完成也不再提问，归线程候选排除归档", async () => {
   const record = session(0, 20, "合成归档历史");
