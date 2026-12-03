@@ -29,6 +29,7 @@ import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdr
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
+import { summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
@@ -244,6 +245,7 @@ export class HubDB {
         if (version < 18) this.db.exec(securityEventsSchema);
         ensureHistoryExclusionChanges(this.db);
         if (version < 19) this.db.pragma("user_version=19");
+        this.db.exec(summaryExclusionSyncSchema);
         ensureTimelineCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
         this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
@@ -489,24 +491,26 @@ export class HubDB {
       sensitivity: row.inherited_private ? "private" : row.sensitivity }) : null;
   }
 
-  deviceChanges(device: string, cursor: number) {
+  deviceChanges(device: string, cursor: number, includeExclusions = false) {
     const pageSize = 200;
-    const rows = this.db.prepare<[string, number, number], Row & {
-      seq: number; change_kind: "delete" | "correction"; record_id: string; change_source: string; change_ref: string | null;
+    const rows = this.db.prepare<[string, number, number, number], Row & {
+      seq: number; change_kind: "delete" | "correction" | "summary_exclusion"; record_id: string; change_source: string; change_ref: string | null;
     }>(`
       SELECT r.*, c.seq, c.kind AS change_kind, c.record_id, c.source AS change_source, c.source_ref AS change_ref
       FROM device_changes c LEFT JOIN records r ON c.kind='correction' AND r.id=c.record_id AND ${publicRecord}
-      WHERE c.device=? AND c.seq>? ORDER BY c.seq LIMIT ?
-    `).all(device, cursor, pageSize + 1);
+      WHERE c.device=? AND c.seq>? AND (? OR c.kind<>'summary_exclusion') ORDER BY c.seq LIMIT ?
+    `).all(device, cursor, Number(includeExclusions), pageSize + 1);
     const more = rows.length > pageSize;
     if (more) rows.pop();
     type Change =
       | { seq: number; kind: "delete"; id: string; source: string; source_ref: string | null }
+      | { seq: number; kind: "summary_exclusion"; id: string }
       | { seq: number; kind: "correction"; record: RecordV1 };
     const changes = rows.flatMap<Change>(row => {
       if (row.change_kind === "delete") {
         return [{ seq: row.seq, kind: row.change_kind, id: row.record_id, source: row.change_source, source_ref: row.change_ref }];
       }
+      if (row.change_kind === "summary_exclusion") return [{ seq: row.seq, kind: row.change_kind, id: row.record_id }];
       if (!row.id) return [];
       return [{ seq: row.seq, kind: row.change_kind, record: decode(row, true, false) }];
     });

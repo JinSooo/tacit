@@ -64,6 +64,7 @@ class Vault(
             // These tables stay local. The old sent column has no destination and is ignored.
             db.execSQL("CREATE TABLE IF NOT EXISTS own_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE IF NOT EXISTS mac_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
             migrateDeliveryScope()
         }
         // 0.3 的手机端整理已撤下，派生文本不再展示，也不再维护：升级时直接删掉。
@@ -125,7 +126,8 @@ class Vault(
 
     @Synchronized internal fun ownSummaries(): List<ConversationSummary> = summaryRows("own_summaries", "")
 
-    @Synchronized internal fun saveOwnSummary(s: ConversationSummary) {
+    @Synchronized internal fun saveOwnSummary(s: ConversationSummary): Boolean {
+        if (summaryExclusions(s.recordIds).isNotEmpty() || s.recordIds.any(::isRecordDeleted)) return false
         transaction {
             // A conversation that grew or shrank replaces the summary of its old shape.
             for (id in s.recordIds) deleteOwnSummariesForRecord(id)
@@ -135,13 +137,20 @@ class Vault(
         }
         changes.value++
         if (syncConnection().liveDestination() != null) onSendableChange()
+        return true
     }
+
+    @Synchronized internal fun summaryExclusions(ids: Collection<String>): Set<String> =
+        if (ids.isEmpty()) emptySet() else db.rawQuery(
+            "SELECT e.id FROM json_each(?) i CROSS JOIN summary_exclusions e ON e.id=i.value",
+            arrayOf(JSONArray(ids).toString()),
+        ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
 
     /** Own summaries the Mac has not adopted yet, once every record in them has reached the Mac. */
     @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
         return summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
-            .asSequence().filter { s -> s.recordIds.isNotEmpty() && s.recordIds.all { id ->
+            .asSequence().filter { s -> s.recordIds.isNotEmpty() && summaryExclusions(s.recordIds).isEmpty() && s.recordIds.all { id ->
                 deliveryState(destination, id) == "confirmed" && !hasRestrictedSummaryInput(id, destination.hub)
             } }.take(50).toList()
     }
@@ -187,9 +196,14 @@ class Vault(
         val rows = (0 until list.length()).map(list::getJSONObject)
         transaction {
             db.execSQL("DELETE FROM mac_summaries WHERE end>=? AND start<=?", arrayOf(from, to))
-            for (r in rows) db.execSQL("INSERT OR REPLACE INTO mac_summaries VALUES(?,?,?,?,?,?,?)", arrayOf(
-                r.getString("id"), r.getJSONArray("record_ids").toString(), r.getLong("start_ms"), r.getLong("end_ms"),
-                r.getString("title"), r.getString("summary"), r.getJSONArray("points").toString()))
+            for (r in rows) {
+                val ids = r.getJSONArray("record_ids")
+                val members = (0 until ids.length()).map(ids::getString)
+                if (summaryExclusions(members).isNotEmpty() || members.any(::isRecordDeleted)) continue
+                db.execSQL("INSERT OR REPLACE INTO mac_summaries VALUES(?,?,?,?,?,?,?)", arrayOf(
+                    r.getString("id"), ids.toString(), r.getLong("start_ms"), r.getLong("end_ms"),
+                    r.getString("title"), r.getString("summary"), r.getJSONArray("points").toString()))
+            }
         }
         changes.value++
     }
@@ -373,10 +387,10 @@ class Vault(
             }
             db.delete("sync_records", "id=?", arrayOf(target))
             db.delete("record_deliveries", "id=?", arrayOf(target))
+            db.delete("summary_exclusions", "id=?", arrayOf(target))
             if (destination == null) db.delete("sync_deletes", "id=?", arrayOf(target))
             // A summary of a conversation that lost a record is wrong now; the phone rewrites it from what is left.
-            deleteOwnSummariesForRecord(target)
-            db.execSQL("DELETE FROM mac_summaries WHERE instr(record_ids, ?)>0", arrayOf("\"$target\""))
+            deleteSummariesForRecord(target)
             count += db.delete("records", "id=?", arrayOf(target))
         }
         return count
@@ -386,6 +400,11 @@ class Vault(
         val token = "\"$id\""
         db.execSQL("DELETE FROM summary_deliveries WHERE id IN (SELECT id FROM own_summaries WHERE instr(record_ids,?)>0)", arrayOf(token))
         db.execSQL("DELETE FROM own_summaries WHERE instr(record_ids,?)>0", arrayOf(token))
+    }
+
+    private fun deleteSummariesForRecord(id: String) {
+        deleteOwnSummariesForRecord(id)
+        db.execSQL("DELETE FROM mac_summaries WHERE instr(record_ids,?)>0", arrayOf("\"$id\""))
     }
 
     internal fun audioSourceRef(clipId: String): String = hash(prefs.device + ":" + Sources.AUDIO + ":audio:" + clipId)
@@ -706,6 +725,12 @@ class Vault(
                     deleteTree(change.id, null)
                 }
                 is RecordChange.Correction -> insertRemoteCorrection(destination, change.record)
+                is RecordChange.SummaryExclusion -> {
+                    if (!hasTombstone("id:${change.id}")) {
+                        db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(change.id))
+                        deleteSummariesForRecord(change.id)
+                    }
+                }
             }
         }
         if (page.isNotEmpty()) changes.value++
@@ -754,6 +779,7 @@ class Vault(
 internal sealed interface RecordChange {
     data class Delete(val id: String, val source: String?, val ref: String?) : RecordChange
     data class Correction(val record: JSONObject) : RecordChange
+    data class SummaryExclusion(val id: String) : RecordChange
 }
 
 internal const val RECORD_TOO_LARGE = "record_too_large"

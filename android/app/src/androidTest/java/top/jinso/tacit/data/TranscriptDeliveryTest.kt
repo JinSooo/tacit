@@ -15,6 +15,8 @@ import org.junit.runner.RunWith
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.summary.WrittenSummary
+import top.jinso.tacit.summary.writePhoneSummary
 import top.jinso.tacit.sync.*
 import java.io.File
 import java.util.UUID
@@ -24,6 +26,86 @@ class TranscriptDeliveryTest {
     private val a = SyncDestination("fixture-hub-a", "android-aebagbaf")
     private val b = SyncDestination("fixture-hub-b", "android-bebagbaf")
     private val aNew = a.copy(device = "android-cebagbaf")
+
+    @Test fun exclusionWithdrawsCachedAndLocalSummariesAcrossUpgradeAndReplay() = isolated {
+        pair(a)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val withdrawn = transcript("Marsh label")
+        val otherPart = transcript("Bottle label")
+        val control = transcript("Museum roof")
+        val private = transcript("Private recording", private = true)
+        val original = vault.wire(withdrawn)
+        val oldSummary = summary(withdrawn, otherPart)
+        val independent = summary(control)
+        vault.saveOwnSummary(oldSummary)
+        vault.saveOwnSummary(independent)
+        val oldCache = macSummaries(withdrawn)
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        vault.applyUploadReceipt(a, listOf(withdrawn, otherPart, control), receipt(3))
+        editDatabase { execSQL("DROP TABLE summary_exclusions") }
+        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+
+        val change = RecordChange.SummaryExclusion(withdrawn)
+        vault.applyChanges(b, listOf(change))
+        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+        val result = WrittenSummary("Late result", "This should be discarded", emptyList())
+        var calls = 0
+        runBlocking {
+            assertFalse(writePhoneSummary(vault, { vault.summaryExclusions(oldSummary.recordIds).isNotEmpty() }, {
+                calls++
+                vault.applyChanges(a, listOf(change))
+                result
+            }) { error("The model completed after the exclusion was applied") })
+        }
+        assertEquals(listOf(independent), vault.summaries())
+        assertTrue(vault.macSummaries().isEmpty())
+        assertEquals(original, vault.wire(withdrawn))
+        assertEquals("normal", vault.get(withdrawn)?.sensitivity)
+        assertEquals("private", vault.get(private)?.sensitivity)
+        assertEquals(listOf(independent), vault.unsentSummaries(a))
+
+        reopen()
+        vault.applyChanges(a, listOf(change, change))
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        assertFalse(vault.saveOwnSummary(oldSummary))
+        runBlocking {
+            assertFalse(writePhoneSummary(vault, { vault.summaryExclusions(oldSummary.recordIds).isNotEmpty() }, {
+                calls++
+                result
+            }) { error("An excluded group must not regenerate") })
+            // A plain stale response keeps the phone's summary and does not exclude a record.
+            vault.pushOwnSummaries(a) { _, _ ->
+                JSONObject().put("saved", JSONArray()).put("stale", JSONArray(listOf(independent.id)))
+            }
+        }
+        assertEquals(1, calls)
+        assertEquals(setOf(withdrawn), vault.summaryExclusions(oldSummary.recordIds + control))
+        assertEquals(listOf(independent), vault.summaries())
+        assertTrue(vault.unsentSummaries(a).isEmpty())
+
+        // An exclusion that happened after the pull can arrive in the upload response.
+        val uploadRace = transcript("Late withdrawal")
+        val queued = summary(uploadRace)
+        assertTrue(vault.saveOwnSummary(queued))
+        vault.applyUploadReceipt(a, listOf(uploadRace), receipt(1))
+        runBlocking {
+            vault.pushOwnSummaries(a) { _, body ->
+                assertEquals(queued.id, body.getJSONArray("summaries").getJSONObject(0).getString("id"))
+                JSONObject().put("saved", JSONArray()).put("stale", JSONArray(listOf(queued.id)))
+                    .put("excluded_record_ids", JSONArray(listOf(uploadRace)))
+            }
+        }
+        assertEquals(setOf(uploadRace), vault.summaryExclusions(listOf(uploadRace)))
+        assertEquals(listOf(independent), vault.summaries())
+
+        vault.applyChanges(a, listOf(RecordChange.Delete(withdrawn, Sources.AUDIO, null), change))
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        assertNull(vault.get(withdrawn))
+        assertNotNull(vault.get(otherPart))
+        assertTrue(vault.summaryExclusions(listOf(withdrawn)).isEmpty())
+        assertTrue(vault.macSummaries().isEmpty())
+        assertFalse(vault.saveOwnSummary(oldSummary))
+    }
 
     @Test fun resendsOnlyLocalTranscriptsAndWaitsForEveryReceiptBeforePushingTheSummary() = isolated {
         val first = transcript("first")
@@ -430,14 +512,20 @@ class TranscriptDeliveryTest {
         }
 
         fun oldSchema(change: SQLiteDatabase.() -> Unit) {
+            editDatabase {
+                execSQL("ALTER TABLE records DROP COLUMN sync_replay")
+                execSQL("ALTER TABLE records DROP COLUMN sync_hub")
+                execSQL("DROP TABLE record_deliveries")
+                execSQL("DROP TABLE summary_deliveries")
+                change()
+            }
+        }
+
+        fun editDatabase(change: SQLiteDatabase.() -> Unit) {
             vault.close()
             val key = Keys(context).databaseKey(true)
             try {
                 SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "history.db"), key, null, null).use { db ->
-                    db.execSQL("ALTER TABLE records DROP COLUMN sync_replay")
-                    db.execSQL("ALTER TABLE records DROP COLUMN sync_hub")
-                    db.execSQL("DROP TABLE record_deliveries")
-                    db.execSQL("DROP TABLE summary_deliveries")
                     db.change()
                 }
             } finally { key.fill(0) }
