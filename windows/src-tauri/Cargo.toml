@@ -1,6 +1,6 @@
 [package]
 name = "tacit"
-version = "0.2.1"
+version = "0.3.0"
 description = "Tacit Windows tray collector and hub supervisor"
 edition = "2021"
 
