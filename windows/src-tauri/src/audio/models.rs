@@ -57,6 +57,46 @@ pub fn failure_category(stderr: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// Runs only for an explicitly confirmed manual retry. The CLI verifies the exact model even if it exists.
+pub(super) async fn prepare_recovery_model(
+    paths: &crate::config::AppPaths,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), &'static str> {
+    let cli = paths.hub_cli();
+    if !paths.bun_exe.is_file() || !cli.is_file() {
+        return Err("recovery_model_missing_install");
+    }
+    let mut command = tokio::process::Command::new(&paths.bun_exe);
+    command
+        .arg(cli)
+        .arg("recovery-models")
+        .env("RA_DATA_DIR", &paths.data_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|quitting| *quitting) => return Err("recovery_unavailable"),
+        output = command.output() => output.map_err(|_| "recovery_model_missing_install")?,
+    };
+    if output.status.success() {
+        return if crate::transcribe::whisper::model_path(&paths.data_dir).is_file() {
+            Ok(())
+        } else {
+            Err("recovery_model_failed")
+        };
+    }
+    Err(match failure_category(&String::from_utf8_lossy(&output.stderr)).as_str() {
+        "network" => "recovery_model_network",
+        "checksum" => "recovery_model_checksum",
+        "disk" => "recovery_model_disk",
+        _ => "recovery_model_failed",
+    })
+}
+
 impl Models for BunModels {
     fn ready(&self) -> bool {
         let dir = self.data_dir.join("models");
@@ -152,5 +192,30 @@ mod tests {
         models.start(Box::new(move |ok| tx.send(ok).unwrap()));
         assert!(!rx.recv().unwrap());
         assert_eq!(models.last_failure().as_deref(), Some("missing_install"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_cli_uses_the_global_model_path_and_can_retry_after_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::config::AppPaths {
+            data_dir: temp.path().join("global data"),
+            runtime_dir: temp.path().join("runtime"),
+            bun_exe: "/bin/sh".into(),
+        };
+        let cli = paths.hub_cli();
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "echo audio_models_error:network >&2\nexit 1\n").unwrap();
+        let (_keep_running, mut shutdown) = tokio::sync::watch::channel(false);
+        assert_eq!(prepare_recovery_model(&paths, &mut shutdown).await, Err("recovery_model_network"));
+        assert!(!crate::transcribe::whisper::model_path(&paths.data_dir).exists());
+
+        std::fs::write(&cli, r#"
+            set -eu
+            [ "$1" = recovery-models ]
+            mkdir -p "$RA_DATA_DIR/models/whisper"
+            echo fixture > "$RA_DATA_DIR/models/whisper/ggml-large-v3-turbo-q5_0.bin"
+        "#).unwrap();
+        assert_eq!(prepare_recovery_model(&paths, &mut shutdown).await, Ok(()));
     }
 }

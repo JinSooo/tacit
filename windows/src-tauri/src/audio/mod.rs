@@ -80,6 +80,7 @@ pub struct AudioService {
     sync_wake: Arc<Notify>,
     transcribe: Arc<crate::transcribe::launcher::TranscribeState>,
     recovery_listing: Mutex<store::RecoveryListingCache>,
+    recovery_request: tokio::sync::Mutex<()>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -164,6 +165,7 @@ impl AudioService {
             sync_wake: Arc::new(Notify::new()),
             transcribe,
             recovery_listing: Mutex::default(),
+            recovery_request: tokio::sync::Mutex::new(()),
             thread: Mutex::new(thread),
         })
     }
