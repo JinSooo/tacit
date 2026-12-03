@@ -16,6 +16,7 @@ import { RecordLiveAccess } from "./RecordLiveActions";
 import "./detail-navigation.css";
 import { Timeline } from "./Timeline";
 import { toDayKey } from "./dates";
+import { recordTimelineFocus } from "./localTimeline";
 import { useResource } from "./useResource";
 import type { LanguagePreference } from "./settingsTypes";
 import { words } from "./words";
@@ -382,8 +383,8 @@ export default function App() {
               else if (kind === "project") go({ page: "project", id });
               else {
                 const origin = settingsLayer.current;
-                const location = await api.timelineLocation(id);
-                if (readerEpoch === activeReaderEpoch.current && origin?.isConnected) openLocation({ day: location.date, record: id, segment: location.segment_id ?? undefined });
+                const location = await recordTimelineFocus(id, api);
+                if (readerEpoch === activeReaderEpoch.current && origin?.isConnected) openLocation(location);
               }
             }} />
         </div>

@@ -6,6 +6,7 @@ import { shiftDay, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import type { Lang } from "./i18n";
 import { maintenanceErrorText } from "./maintenanceErrors";
+import { canonicalRange } from "./localTimeline";
 import { CopyButton, Row, Section } from "./SettingsControls";
 import { SettingsFreeSpace } from "./SettingsFreeSpace";
 import { SettingsHistoryBackup } from "./SettingsHistoryBackup";
@@ -110,7 +111,11 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
           <br />{l("读取已有记录，跳过已经整理的内容，会调用 AI 模型。", "Reads existing records, skips previous summaries, and calls the configured AI models.")}
           {backfill && <RunResult text={statusText[backfill.status]} error={backfill.status === "failed"} />}</>}>
         <button type="button" className="text-button" disabled={!ready || !from || !to || from > to || to > today || !!busy || pending(backfill?.status)}
-          onClick={() => void run("backfill", async () => { await api.requestSummary({ kind: "backfill", from, to }); refresh(n => n + 1); })}>
+          onClick={() => void run("backfill", async () => {
+            const range = canonicalRange(from, to, await api.hubTimeZone());
+            await api.requestSummary({ kind: "backfill", ...range });
+            refresh(n => n + 1);
+          })}>
           {busy === "backfill" ? t.working : l("整理", "Summarize")}
         </button>
       </Row>
