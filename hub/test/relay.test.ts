@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
-import { defaultLimits, RelayError } from "../../relay/src/core.ts";
+import { defaultLimits, hello, RelayError } from "../../relay/src/core.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -325,6 +325,20 @@ test("回执写入失败后重启可补发原结果，已执行的请求不再�
     await eventually(async () => (await list(box, box.up, hub.credentials.get(box.space))).length === 0 || undefined);
   } finally { await hub.dispose(); relay.stop(true); }
 });
+
+test("a reachable relay can answer its connection check after one scheduler tick", async () => {
+  const hub = await hubFixture();
+  const relay = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname !== "/v1/hello") return new Response(null, { status: 404 });
+    await Bun.sleep(5_300);
+    return hello(defaultLimits);
+  } });
+  try {
+    const response = await hub.admin(path + "/test", "POST", { url: relay.url.origin });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ tacit_relay: 1 });
+  } finally { await relay.stop(true); await hub.dispose(); }
+}, 15_000);
 
 test("能连上但不是信箱的地址提示“不是 Tacit 信箱”，不当成连不上", async () => {
   const hub = await hubFixture();

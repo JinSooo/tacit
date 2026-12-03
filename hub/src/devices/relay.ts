@@ -12,6 +12,8 @@ import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from 
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 
 const tickMs = 5_000;
+// A working relay on a slow link can take longer than one scheduler tick to reply.
+const controlTimeoutMs = 20_000;
 // 单条消息最大 1 MiB，经代理或慢网络时一次存取可能要十几秒（2026-11-23 线上实测 14–17 秒）。
 const messageTimeoutMs = 60_000;
 const pollMs = 60_000;
@@ -226,7 +228,7 @@ export class RelayService {
     }
   }
 
-  private async request(url: string, method: string, token?: string, body?: unknown, timeout = tickMs, space?: string) {
+  private async request(url: string, method: string, token?: string, body?: unknown, timeout = controlTimeoutMs, space?: string) {
     const init: RequestInit = {
       method, redirect: "error", signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeout)]),
       headers: {
@@ -316,7 +318,7 @@ export class RelayService {
     try {
       const response = await proxiedFetch(url, {
         method: "GET", redirect: "error", keepalive: false,
-        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(tickMs)]),
+        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(controlTimeoutMs)]),
       }, proxy);
       void response.body?.cancel().catch(() => {});
       return { ok: response.ok, code: response.ok ? undefined : `HTTP_${response.status}` };
@@ -386,7 +388,7 @@ export class RelayService {
     if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
     try {
-      const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : tickMs;
+      const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : controlTimeoutMs;
       const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout, space.space);
       this.connected.set(space.space, true);
       this.backoff.delete(space.space);
@@ -614,7 +616,7 @@ export class RelayService {
         this.networkFailed(space.space, "ETIMEDOUT");
         this.closeWatch(space.space);
       }
-    }, tickMs);
+    }, controlTimeoutMs);
     deadline.unref();
   }
 
