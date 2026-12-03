@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString } from "../src/local-date.ts";
-import { sliceStep } from "../src/distill/run.ts";
+import { dayDrafts } from "../src/distill/day-review.ts";
+import { frameView, sliceStep } from "../src/distill/run.ts";
 import { sliceFrames } from "../src/distill/frames.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { Projection } from "../src/devices/projection.ts";
@@ -215,4 +216,61 @@ test("many short fields in a legacy detail object cannot overflow one MCP respon
   new DistillStore(ctx.db).upsertThread({ id: "synthetic", status: "active", title: "旧格式事项", detail });
   const { page } = await read("get", { id: "synthetic", level: "detail" });
   expect(page).toMatchObject({ truncated: true, item: { id: "synthetic", title: "旧格式事项" } });
+});
+
+test("branching corrections resolve the newest version, keep old pins and withdraw inherited private text", async () => {
+  const root = fixture({ source: "manual.note", title: "Synthetic root", body: "Launch evidence from the root" });
+  const time = (minutes: number) => new Date(Date.parse(root.t_start) + minutes * 60_000).toISOString();
+  const revision = (corrects: string, n: number, body: string, sensitivity: "normal" | "private" = "normal") =>
+    fixture({ source: "manual.correction", corrects, t_start: time(n), title: body, body, sensitivity });
+  const first = revision(root.id, 1, "Launch evidence from the earlier branch");
+  const sibling = revision(root.id, 2, "Launch evidence from the newer sibling");
+  const nested = revision(first.id, 3, "Launch evidence from the newest branch");
+  expect(ctx.db.ingest([root, first, sibling, nested]).accepted).toBe(4);
+  for (const id of [root.id, first.id, sibling.id, nested.id]) {
+    expect((await read("get", { id, level: "detail" })).page.item).toMatchObject({
+      record_id: root.id, version_id: nested.id, body: nested.body,
+    });
+  }
+  const get = (id: string, version_id: string) => read("get", { id, version_id, level: "detail" });
+  expect((await get(sibling.id, first.id)).page.item.body).toBe(first.body);
+  const projection = () => new Projection(ctx.db, Date.now());
+  expect(projection().recordQuote(first.id, { version_id: sibling.id, start: 0, end: 6 }))
+    .toMatchObject({ record_id: root.id, version_id: sibling.id, text: "Launch" });
+
+  await read("search", { q: "Launch", source: "manual.correction" });
+  const search = new AgentReads(ctx.db).audit(new URLSearchParams()).reads.find(r => r.kind === "search");
+  expect(search?.result_versions).toEqual([first, sibling, nested].map(version => ({
+    result_id: root.id, version_id: version.id,
+    content_hash: createHash("sha256").update(JSON.stringify([version.title, version.body])).digest("hex"),
+  })).sort((a, b) => a.version_id.localeCompare(b.version_id)));
+
+  const start = Date.parse(root.t_start) - 1000, end = Date.parse(time(120));
+  const store = new DistillStore(ctx.db);
+  const frame = { id: "synthetic-frame", key: "note", record_ids: [root.id], t_start_ms: start,
+    t_end_ms: start + 1000, chars: root.body.length, private: 0, status: "new" as const };
+  store.createFrame(frame);
+  store.upsertThread({ id: "synthetic-correction-thread", status: "active", title: "Synthetic launch" });
+  store.assign(frame.id, "synthetic-correction-thread", "user", 1);
+  const view = () => frameView(store, frame, { maxRecords: 10, excerpt: () => 1000 });
+  expect(view().records[0]).toMatchObject({ id: nested.id, excerpt: nested.body });
+  expect(JSON.stringify(dayDrafts(ctx.db, start, end, { covered: new Set() }))).toContain(nested.body);
+
+  const hidden = revision(nested.id, 4, "Synthetic private ancestor", "private");
+  const inherited = revision(hidden.id, 5, "Synthetic private descendant");
+  expect(ctx.db.ingest([hidden, inherited]).accepted).toBe(2);
+  const active = (await read("get", { id: first.id, level: "detail" })).page.item;
+  expect(active).toMatchObject({ record_id: root.id, version_id: inherited.id, body: inherited.body, private: true });
+  expect((await get(sibling.id, root.id)).page.item).toMatchObject({ body: root.body, sensitivity: "private" });
+  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records[0]).toMatchObject({ id: root.id, private: true });
+  expect(projection().read("records.get", { ids: [root.id, inherited.id], include_corrections: true }, 100_000, false))
+    .toMatchObject({ records: [{ id: root.id, redacted_private: true }, { id: inherited.id, redacted_private: true }] });
+  expect(() => projection().recordQuote(root.id, { version_id: sibling.id, start: 0, end: 6 })).toThrow("记录不存在");
+  expect(view()).toMatchObject({ private: true });
+  expect((await read("get", { id: "synthetic-correction-thread", level: "evidence" })).page.item.records).toEqual([]);
+  expect(dayDrafts(ctx.db, start, end, { covered: new Set() })).toEqual([]);
+  expect(ctx.db.deleteMany([first.id])).toBe(4);
+  expect(ctx.db.get(root.id)?.corrections.map(r => r.id)).toEqual([sibling.id]);
+  expect((await read("get", { id: root.id, level: "detail" })).page.item)
+    .toMatchObject({ version_id: sibling.id, sensitivity: "normal", body: sibling.body });
 });
