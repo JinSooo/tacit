@@ -460,7 +460,7 @@ AI 会话按含真实用户输入的批次实际起止计在场时间，每条�
 
 - 从源码安装：一个脚本完成创建自签名证书 → 构建并签名采集端 → 安装中枢为 launchd 服务 → 打开引导页。
 - 数据目录：`~/Library/Application Support/tacit/`。
-- 备份 = 加密的数据库文件 + 钥匙串里的密钥。**丢了密钥就丢了数据**，用 `bun hub/src/cli.ts keys export` 导出恢复命令，状态页和安装结束时提示。
+- 整库备份包是版本化的 `tacit-backup` 目录，原子写入加密的数据库、整理配置和（服务端模式下）加密 `secrets.enc`，附带 manifest 与 SHA-256 校验清单；不包含原始录音或明文密钥。Mac 和 Windows 设置页可以创建备份包，CLI 可以创建、核验并恢复到空目录。**丢了密钥就丢了数据**，密钥仍用 `bun hub/src/cli.ts keys export` 单独导出并保存。
 - 升级时做 schema 迁移，迁移前自动备份。
 - 卸载：移除 launchd 服务、Agent hook 和 MCP 注册，数据是否删除由用户选。
 - 不收集任何遥测。

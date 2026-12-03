@@ -494,6 +494,8 @@ pub fn run() {
             settings_cmds::settings_local_space,
             settings_cmds::settings_export_keys,
             history_verification::settings_pick_history_backup,
+            history_verification::settings_pick_backup_destination,
+            history_verification::settings_create_backup,
             extension_sources::extension_pick_path,
             extension_sources::extension_manage,
             extension_sources::extension_run,

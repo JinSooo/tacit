@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ f6c0606d113ede62539ec841a2e257a0205a9f2b -->
+<!-- source: docs/privacy-and-data.md @ 67a71e91191a4355d1f29114a54ac16868045a1e -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -34,6 +34,20 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 请在 Mac 或 Windows 上打开 **设置 › 维护** 导出密钥备份，存放在密码管理器或离线介质中，并与数据目录分开保管。
 
 要检查已有备份，打开 **设置 › 维护 › 核验文字备份**，选择停止后台后拷出的 `history.db`。Mac 备份可粘贴导出的 `db-key` 那一行或其中的十六进制密钥。Windows 备份需要把同份备份的 `secrets.enc` 放在数据库旁，再粘贴导出的根密钥。Tacit 在本机读取临时加密副本，核验通过后显示文字记录数和首末日期。原声文件需要另行备份。
+
+## 整库备份包与迁移
+
+在 **设置 › 维护 › 整库备份** 选择保存位置，Tacit 会原子生成一个新的 `tacit-backup-…` 目录。备份包包含加密的 `history.db`、整理模型配置、服务端模式下的加密 `secrets.enc`（如有）以及版本、时区和 SHA-256 校验清单。它不包含原始录音、查看缓存、插件代码或任何明文密钥。每次备份都会在复制前后检查源库是否被改写，已有目录不会覆盖。
+
+命令行也可以操作同一格式：
+
+```sh
+bun hub/src/cli.ts backup create --data-dir <数据目录> --output <新的备份目录>
+bun hub/src/cli.ts backup verify --bundle <备份目录>
+bun hub/src/cli.ts backup restore --bundle <备份目录> --data-dir <空的新数据目录> --key-stdin
+```
+
+`verify` 不带密钥时只检查包文件和校验清单，带当前数据目录或标准输入密钥时还会解密并检查记录库。`restore` 只接受空目标目录，先核验再写入，适合把整套文字历史搬到另一台机器或独立服务端；它不会把不同数据目录自动合并。恢复后仍需把 Mac 钥匙串密钥、Windows 根密钥或服务端的外部根密钥按各平台说明单独恢复，原始录音也要从设备自己的备份恢复。
 
 ## 内置排除、私密记录与密钥拦截
 

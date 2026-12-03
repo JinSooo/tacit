@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "./api";
+import { api, native } from "./api";
 import type { StatusSnapshot } from "./backendTypes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { shiftDay, toDayKey } from "./dates";
@@ -26,6 +26,7 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<{ task: string; text: string }>();
   const [preview, setPreview] = useState<{ title: string; value: string; backup?: boolean }>();
+  const [dataBackup, setDataBackup] = useState<{ path: string; records: number }>();
   const [logs, setLogs] = useState(false);
   const [revision, refresh] = useState(0);
   const ready = snapshot?.hub.state === "running";
@@ -124,6 +125,19 @@ export function SettingsMaintenance({ lang, snapshot, update, viewerEpoch, openA
       "请把密钥存进密码管理器，和数据备份分开保存。",
       "Save the key in a password manager, separate from your data backup.",
     )}>
+      {snapshot?.remote?.mode !== "remote" && <Row title={l("整库备份", "Full data backup")} detail={<>{l(
+        "生成一个新的版本化备份目录，包含加密文字记录和整理配置。服务端模式下会包含加密密钥文件。原始录音需要另外备份。",
+        "Create a new versioned folder with encrypted text records and summarization settings. Server mode also includes its encrypted key file. Back up original audio separately.",
+      )}{dataBackup && <><br /><span className="row-sub">{l("最近备份", "Latest backup")} <code>{dataBackup.path}</code> · {dataBackup.records.toLocaleString(lang === "zh" ? "zh-CN" : "en-US")} {l("条记录", "records")}</span></>}</>}>
+        <button type="button" className="text-button" disabled={!native || !!busy} onClick={() => void run("data-backup", async () => {
+          const parent = await api.pickBackupDestination();
+          if (!parent) return;
+          const result = await api.createBackup(parent);
+          setDataBackup({ path: result.path, records: result.records });
+          setMessage({ task: "data-backup", text: l("备份完成", "Backup finished") });
+        })}>{busy === "data-backup" ? t.working : l("备份…", "Back up…")}</button>
+      </Row>}
+      {snapshot?.remote?.mode !== "remote" && message?.task === "data-backup" && <p className="settings-message" role="status">{message.text}</p>}
       <Row title={l("密钥备份", "Key backup")}>
         <button type="button" className="text-button" disabled={!!busy} onClick={() => void run("backup", async () => {
           setPreview({ title: l("Tacit 密钥备份", "Tacit key backup"), value: await api.exportKeys(), backup: true });

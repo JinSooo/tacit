@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ 105ca7e623190229d58563b6762eeeef20f3383c -->
+<!-- source: docs/server-deployment.md @ 5198e7e43aa4b3b8187ae1f6656ee0ca10ca84e7 -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -171,6 +171,21 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
 3. **拷贝 `history.db` 到服务器数据目录**：
    - 将旧 Mac 的 `~/Library/Application Support/tacit/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
    - 如果此前已在 Mac 上配置过 API 模型，也可以按需把 `models.json` 拷过去（确保其中只使用 `anthropic` 或 `openai-compatible`，不含 `claude-cli`/`codex-cli`）。
+
+   这一步也可以使用整库备份包。在旧 Mac 的「设置 › 维护 › 整库备份」创建备份包，复制到服务器。确保容器用户（UID 1000）可读备份包、可写空的数据目录。在下面的 Bash 提示中输入第 1 步导出的数据库密钥。
+
+   ```bash
+   read -rs -p '旧 Mac 数据库密钥: ' tacit_db_key
+   printf '\n'
+   printf '%s' "$tacit_db_key" | docker run --rm -i \
+     -v /备份包的绝对路径:/backup:ro -v /srv/tacit-data:/data \
+     tacit-hub:local bun hub/src/cli.ts backup restore \
+     --bundle /backup --data-dir /data --format database --key-stdin
+   unset tacit_db_key
+   ```
+
+   恢复命令会先校验加密文字库，再写入文件。接着按第 4 步把同一把数据库密钥导入服务器。包内已有 `secrets.enc` 时，也可以用 `--format sealed` 和原根密钥恢复。根密钥要单独保存在备份包和数据目录之外。原始录音留在录音设备上。
+
 4. **把原 `db-key` 导入服务器 `secrets.enc`**（经标准输入传入，不落命令行参数，也不会回显）：
    ```bash
    printf '%s' '<旧 Mac 导出的 db-key 十六进制值>' | \

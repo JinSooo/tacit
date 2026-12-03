@@ -33,6 +33,20 @@ Export a key backup from **Settings › Maintenance** on Mac or Windows and keep
 
 To check an existing backup, open **Settings › Maintenance › Verify text backup** and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
+## Full backup bundles and migration
+
+Use **Settings › Maintenance › Full data backup** to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
+
+The same format is available from the CLI:
+
+```sh
+bun hub/src/cli.ts backup create --data-dir <data-directory> --output <new-backup-directory>
+bun hub/src/cli.ts backup verify --bundle <backup-directory>
+bun hub/src/cli.ts backup restore --bundle <backup-directory> --data-dir <empty-new-data-directory> --key-stdin
+```
+
+`verify` without a key checks the package files and checksum manifest. Supplying the current data directory or a key on standard input also decrypts and checks the history database. `restore` only accepts an empty target directory, verifies before writing, and is intended for moving the complete text history to another machine or a self-hosted server. It does not merge two data directories. Restore the Mac Keychain key, Windows root key, or the server’s external root key separately according to that platform’s instructions. Original audio must also be restored from the recording device’s own backup.
+
 ## Built-in exclusions, Private records & secret blocking
 
 ### Automatic capture exclusions

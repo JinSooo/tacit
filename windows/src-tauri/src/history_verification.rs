@@ -2,9 +2,9 @@ use crate::config::AppPaths;
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use std::{process::Stdio, sync::Arc};
+use std::{path::PathBuf, process::Stdio, sync::Arc};
 use tauri::{State, WebviewWindow};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{io::AsyncWriteExt, process::Command, time::{timeout, Duration}};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +52,75 @@ pub(crate) async fn settings_pick_history_backup(
     }
     #[cfg(not(windows))]
     Err("unavailable")
+}
+
+#[tauri::command]
+pub(crate) async fn settings_pick_backup_destination(
+    #[allow(unused_variables)] window: WebviewWindow,
+) -> Result<Option<String>, &'static str> {
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|_| "unavailable")?.0 as usize;
+        tauri::async_runtime::spawn_blocking(move || pick_local_path(owner, true))
+            .await
+            .map_err(|_| "unavailable")?
+    }
+    #[cfg(not(windows))]
+    Err("unavailable")
+}
+
+#[derive(Serialize)]
+pub(crate) struct BackupCreateResult {
+    path: String,
+    records: u64,
+    created_at: String,
+}
+
+#[tauri::command]
+pub(crate) async fn settings_create_backup(
+    state: State<'_, Arc<AppState>>,
+    parent: String,
+) -> Result<BackupCreateResult, &'static str> {
+    let parent = PathBuf::from(parent);
+    if !parent.is_absolute() || !parent.is_dir() {
+        return Err("backup_output_invalid");
+    }
+    let output = parent.join(format!("tacit-backup-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    if output.exists() {
+        return Err("backup_bundle_exists");
+    }
+    let paths = &state.paths;
+    let mut command = Command::new(&paths.bun_exe);
+    configure_no_window(&mut command);
+    command
+        .arg("--no-install")
+        .arg(paths.hub_cli())
+        .args(["backup", "create", "--data-dir"])
+        .arg(&paths.data_dir)
+        .args(["--output"])
+        .arg(&output)
+        .current_dir(&paths.runtime_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command.spawn().map_err(|_| "backup_unavailable")?;
+    let result = timeout(Duration::from_secs(300), child.wait_with_output())
+        .await
+        .map_err(|_| "backup_timeout")?
+        .map_err(|_| "backup_failed")?;
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        for code in ["backup_output_invalid", "backup_bundle_exists", "backup_file_changed"] {
+            if stderr.contains(code) { return Err(code); }
+        }
+        return Err("backup_failed");
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&result.stdout).map_err(|_| "backup_failed")?;
+    let database = manifest.get("database").ok_or("backup_failed")?;
+    let records = database.get("records").and_then(serde_json::Value::as_u64).ok_or("backup_failed")?;
+    let created_at = manifest.get("created_at").and_then(serde_json::Value::as_str).ok_or("backup_failed")?;
+    Ok(BackupCreateResult { path: output.to_string_lossy().into_owned(), records, created_at: created_at.to_owned() })
 }
 
 #[cfg(windows)]
