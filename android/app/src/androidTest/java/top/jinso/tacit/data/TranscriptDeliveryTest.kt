@@ -41,7 +41,9 @@ class TranscriptDeliveryTest {
         vault.saveOwnSummary(independent)
         val oldCache = macSummaries(withdrawn)
         vault.saveMacSummaries(a, 0, 100, oldCache)
-        vault.applyUploadReceipt(a, listOf(withdrawn, otherPart, control), receipt(3))
+        val uploaded = batch(a)
+        assertTrue(uploaded.containsAll(listOf(withdrawn, otherPart, control)))
+        vault.applyUploadReceipt(a, uploaded, receipt(uploaded.size))
         editDatabase { execSQL("DROP TABLE summary_exclusions") }
         assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
 
@@ -87,6 +89,7 @@ class TranscriptDeliveryTest {
         val uploadRace = transcript("Late withdrawal")
         val queued = summary(uploadRace)
         assertTrue(vault.saveOwnSummary(queued))
+        assertEquals(listOf(uploadRace), batch(a))
         vault.applyUploadReceipt(a, listOf(uploadRace), receipt(1))
         runBlocking {
             vault.pushOwnSummaries(a) { _, body ->
