@@ -173,26 +173,52 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='records'
   `).pluck().all());
   const family = recordDeviceFamily(device);
-  const partitionFamily = !!family && indexes.has("records_device_time") && !small;
-  const devices = partitionFamily ? [device, ...familyDevices(hub, family)] : [device];
+  let familyIds: string[] | undefined;
+  const deviceIds = (id: string) => familyIds ??= family ? [id, ...familyDevices(hub, family)] : [id];
+  const dateArgs: unknown[] = [];
+  const dateScope = condition(datePredicates.map(predicate => predicate("r", dateArgs)));
 
-  function selectLayer(layer: number, scopedDevice: string | null, remaining: number) {
+  function pageIndex(layer: number, remaining: number) {
+    const layerIndex = layer === 0 ? "records_content_time" : "records_skeleton_time";
+    const scopeIndex = source !== null && indexes.has("records_source_time") ? "records_source_time"
+      : source === null && prioritizeContent && indexes.has(layerIndex) ? layerIndex : null;
+    if (device === null || small || !indexes.has("records_device_time")) return scopeIndex ?? "records_time";
+    if (!scopeIndex) return "records_device_time";
+
+    // Compare just one page of ordered index entries. The side with fewer
+    // entries in that same time span is the narrower starting point.
+    const before = layer === cursor.tier ? cursor.position : undefined;
+    const window = dateScope + (before ? ` AND ${timeKey("r")} < (?,?)` : "");
+    const windowArgs = [...dateArgs, ...before ?? []];
+    const sample = Math.max(32, remaining);
+    const scope = source !== null ? "r.source=?" : tier(layer, "r.");
+    const scopeArgs = source === null ? [] : [source];
+    const edge = hub.db.prepare<unknown[], Pick<RecordPageKey, "t_start_ms" | "id">>(`
+      SELECT r.t_start_ms,r.id FROM records r INDEXED BY ${scopeIndex}
+      WHERE ${scope} ${window} ${ordered} LIMIT 1 OFFSET ?
+    `).get(...scopeArgs, ...windowArgs, sample - 1);
+    if (!edge) return scopeIndex;
+    const count = hub.db.prepare<unknown[], number>(`SELECT count(*) FROM (
+      SELECT 1 FROM records r INDEXED BY records_device_time WHERE r.device=?
+        AND ${timeKey("r")} >= (?,?) ${window} LIMIT ?
+    )`).pluck();
+    let needed = sample;
+    for (const id of deviceIds(device)) {
+      needed -= count.get(id, ...position(edge), ...windowArgs, needed)!;
+      if (!needed) return scopeIndex;
+    }
+    return "records_device_time";
+  }
+
+  function selectLayer(layer: number, scopedDevice: string | null, remaining: number, index: string) {
     const scoped = [...filters];
-    const exactDevice = scopedDevice !== null && (partitionFamily || !family);
     if (scopedDevice !== null) scoped.push((row, args) => {
       args.push(scopedDevice);
-      return exactDevice ? `${row}.device=?` : recordDeviceFilter(scopedDevice).replaceAll("r.device", `${row}.device`);
+      return index === "records_device_time" ? `${row}.device=?` : recordDeviceFilter(scopedDevice).replaceAll("r.device", `${row}.device`);
     });
     const scopeArgs: unknown[] = [];
     const scope = scoped.map(predicate => predicate("r", scopeArgs));
-    const layerIndex = layer === 0 ? "records_content_time" : "records_skeleton_time";
     if (prioritizeContent && source === null) scope.push(tier(layer, "r."));
-    // Equality-constrained device and source indexes preserve time order.
-    // For a tier, SQLite otherwise treats its source list as separate seeks
-    // and sorts every candidate. The original time index also works in v19.
-    const index = exactDevice && indexes.has("records_device_time") ? "records_device_time"
-      : source !== null && indexes.has("records_source_time") ? "records_source_time"
-      : prioritizeContent && source === null && indexes.has(layerIndex) ? layerIndex : "records_time";
     const table = `records r INDEXED BY ${index}`;
     const before = layer === cursor.tier ? cursor.position : undefined;
     const columns = `r.rowid,r.t_start_ms,r.id,${layer} AS tier`;
@@ -238,11 +264,9 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
           if (!triedHanIndex) {
             // A complete Han candidate list is shared across tiers and
             // devices. Use the date window to decide when to build it.
-            const dateArgs: unknown[] = [];
-            const dates = datePredicates.map(predicate => predicate("r", dateArgs));
             const largeWindow = hub.db.prepare<unknown[], number>(`
               SELECT 1 FROM records r INDEXED BY records_time
-              WHERE 1 ${condition(dates)} ${beforeFilter} ${ordered} LIMIT 1 OFFSET ?
+              WHERE 1 ${dateScope} ${beforeFilter} ${ordered} LIMIT 1 OFFSET ?
             `).pluck().get(...dateArgs, ...before ?? [], hanScanLimit - 1);
             if (largeWindow) {
               hanPostings = singleHanPostings(hub, han);
@@ -318,15 +342,17 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   for (const layer of tiers) {
     if (layer < cursor.tier || keys.length > limit) continue;
     const remaining = limit + 1 - keys.length;
+    const index = pageIndex(layer, remaining);
+    const devices = device !== null && index === "records_device_time" ? deviceIds(device) : [device];
     if (devices.length === 1) {
-      keys.push(...selectLayer(layer, devices[0]!, remaining));
+      keys.push(...selectLayer(layer, devices[0]!, remaining, index));
       continue;
     }
     // Each ID contributes at most one page. Screen groups include device, so
     // selecting a representative within one ID has no effect on another.
     const top: RecordPageKey[] = [];
     for (const id of devices) {
-      top.push(...selectLayer(layer, id, remaining));
+      top.push(...selectLayer(layer, id, remaining, index));
       top.sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id === b.id ? 0 : a.id > b.id ? -1 : 1));
       if (top.length > remaining) top.length = remaining;
     }
