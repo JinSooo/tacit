@@ -697,10 +697,10 @@ extension HubAPI {
     try await send("PUT", "/v1/settings/devices/\(id)/role", ["role": role],
                    device: .init("devices.role.update", ["id": .string(id)]))
   }
-  func pendingSecurityEvents() async throws -> [TimelineSecurityEvent] {
+  func pendingSecurityEvents(on binding: HubBinding.Route) async throws -> [TimelineSecurityEvent] {
     struct Reply: Decodable { let events: [TimelineSecurityEvent] }
     return try await call(Reply.self, "GET", "/v1/settings/security-events", nil, timeout: 5,
-                          device: .init("settings.security-events.list")).events
+                          device: .init("settings.security-events.list"), expectedBinding: binding).events
   }
 
   func acknowledgeSecurityEvent(_ id: String) async throws {

@@ -129,6 +129,10 @@ private actor QuoteReplyHold {
       throw AdaptiveViewerDataSource.mapDeviceError(error)
     }
   }, hubRoute: { route })
+  let permissions = TimelineSecurityEventState()
+  await permissions.refresh(using: remote)
+  #expect(permissions.adminBinding == remoteBinding)
+  let recent = try await remote.previewRecentDeletion(minutes: 15, binding: remoteBinding)
   #expect(try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route).reads.map(\.kind) == [.get, .get, .search])
   #expect(try await local.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: .local, marked: true).marked)
   #expect(try await remote.quoteMarkSelection(fixture.id, version: old.id, range: oldRange, binding: route, marked: true).marked)
@@ -180,6 +184,10 @@ private actor QuoteReplyHold {
   route = remoteBinding
 
   try await update("PUT", "v1/settings/devices/\(deviceID)/role", ["role": "view"])
+  await permissions.refresh(using: remote)
+  #expect(permissions.adminBinding == nil)
+  await #expect(throws: HubError.self) { _ = try await remote.previewRecentDeletion(minutes: 15, binding: route) }
+  await #expect(throws: HubError.self) { _ = try await remote.forgetRecent(recent, binding: route) }
   await #expect(throws: HubError.self) { _ = try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route) }
   #expect(try await remote.recordQuote(fixture.id, version: old.id, range: oldRange, project: nil, binding: route).text == fixture.sentence)
 
