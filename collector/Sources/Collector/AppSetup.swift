@@ -1,4 +1,5 @@
 import AppKit
+import AudioStore
 import CollectorCore
 
 /// 应用包自带的后台运行目录和运行时 Contents/Helpers/Tacit（即 Bun，安装包和 install.sh 构建的应用都有）。
@@ -237,13 +238,17 @@ final class AudioModelDownload {
   }
 
   /// Invoked only for a confirmed recording recovery, including when a cached model needs verification.
-  static func prepareRecovery(config: Config) async throws {
-    guard let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun) else {
+  static func prepareRecovery(config: Config, workerURL: URL, store: AudioStore, request: RecordingRecoveryRequest) async throws {
+    let library = whisperLibraryURL(for: workerURL).resolvingSymlinksInPath()
+    let file = try? library.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey])
+    guard file?.isRegularFile == true, file?.isReadable == true,
+          let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun) else {
       throw RecoveryModelDownloadError.installation
     }
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       DispatchQueue.global(qos: .utility).async {
         do {
+          _ = try store.resolveRecovery(request)
           let result = try run(config: config, repo: repo, command: "recovery-models")
           guard result.status == 0 else { throw RecoveryModelDownloadError(stderr: result.stderr) }
           continuation.resume()

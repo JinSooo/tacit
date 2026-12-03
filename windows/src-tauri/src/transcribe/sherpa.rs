@@ -443,7 +443,7 @@ impl Inference for SherpaInference {
                 };
                 let language = if value.lang.is_null() { None } else { language_code(&CStr::from_ptr(value.lang).to_string_lossy()) };
                 free(result);
-                Ok(Recognition { text: text.split(['\r', '\n']).collect::<Vec<_>>().join(" ").trim().to_string(), confidence: scores, language })
+                Ok(Recognition { text, confidence: scores, language })
             };
             destroy(stream);
             out

@@ -481,11 +481,14 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 let recognition = self.inference.transcribe(&samples)?;
                 (samples, recognition)
             };
-            if !recognition.text.is_empty() {
+            // A timestamp and speaker prefix delimit each turn in the hub's plain-text format.
+            let text = recognition.text.split(['\r', '\n', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}'])
+                .map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
                 lines.push(TranscriptLine {
                     segment: segment.clone(),
                     local: logic::majority(&logic::windows_of(windows, i)),
-                    text: recognition.text,
+                    text,
                     confidence: recognition.confidence,
                     language: recognition.language,
                     clip_seconds: Some(samples.len() as f64 / 16_000.0),

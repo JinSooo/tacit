@@ -664,15 +664,7 @@ final class AudioCoordinator: @unchecked Sendable {
         self.snapshotLock.withLock { if self.trackedWorker === p { self.trackedWorker = nil } }
         self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
         if crashed, recovery == nil { self.workerCrashedAt = Date() }
-        switch p.terminationStatus {
-        case 0: completion?(.success(()))
-        case 10: completion?(.failure(RecordingRecoveryError.expired))
-        case 11: completion?(.failure(RecordingRecoveryError.noSpeech))
-        case 12: completion?(.failure(RecordingRecoveryError.pending))
-        case 13: completion?(.failure(AudioError.busy))
-        case 14: completion?(.failure(RecordingRecoveryError.unconfirmedSelection))
-        default: completion?(.failure(RecordingRecoveryError.unavailable))
-        }
+        completion?(Self.recoveryResult(reason: p.terminationReason, status: p.terminationStatus))
       }
     }
     if let recovery {
@@ -719,6 +711,19 @@ final class AudioCoordinator: @unchecked Sendable {
       workerFailureAt = Date()
     }
   }
+  static func recoveryResult(reason: Process.TerminationReason, status: Int32) -> Result<Void, Error> {
+    guard reason == .exit else { return .failure(RecordingRecoveryError.unavailable) }
+    switch status {
+    case 0: return .success(())
+    case 10: return .failure(RecordingRecoveryError.expired)
+    case 11: return .failure(RecordingRecoveryError.noSpeech)
+    case 12: return .failure(RecordingRecoveryError.pending)
+    case 13: return .failure(AudioError.busy)
+    case 14: return .failure(RecordingRecoveryError.unconfirmedSelection)
+    default: return .failure(RecordingRecoveryError.unavailable)
+    }
+  }
+
   struct RecoveryDay: Sendable {
     let route: HubBinding.Route
     let recordings: [RecoverableRecording]
@@ -796,17 +801,14 @@ final class AudioCoordinator: @unchecked Sendable {
     defer { snapshotLock.withLock { recoveringRecording = false } }
 
     let initial = try await recoveryPolicy(on: route)
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    let storage: AudioStore = try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
-        do {
-          _ = try storageForRecovery(request, on: route, policy: initial)
-          continuation.resume()
-        } catch { continuation.resume(throwing: error) }
+        continuation.resume(with: Result { try storageForRecovery(request, on: route, policy: initial) })
       }
     }
 
-    // Download and verify outside the audio queue, without holding a worker or backend-switch lease.
-    try await AudioModelDownload.prepareRecovery(config: config)
+    // Clip verification and the download run outside the audio queue, without a worker or backend-switch lease.
+    try await AudioModelDownload.prepareRecovery(config: config, workerURL: workerURL, store: storage, request: request)
     let policy = try await recoveryPolicy(on: route)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       queue.async { [self] in
