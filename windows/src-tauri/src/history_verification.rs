@@ -97,8 +97,11 @@ pub(crate) async fn settings_finish_initial_history_choice(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("backup_failed"),
         }
-        state.initial_history_choice.store(false, Ordering::SeqCst);
-        crate::set_capture_paused(&state, state.recording_pause.deadline().is_some());
+        state.recording_pause.observe(|paused| {
+            state.paused.store(paused, Ordering::SeqCst);
+            state.initial_history_choice.store(false, Ordering::SeqCst);
+            crate::notify_collectors_of_pause(&state, paused);
+        });
         crate::emit_status_changed(&app);
     }
     Ok(state.snapshot().await)

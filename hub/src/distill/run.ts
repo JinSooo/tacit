@@ -1309,6 +1309,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   const req = configError || activeCooldown(store, now) ? null : requests.claim(now);
   const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : "round" };
   if (req) {
+    const parent = requests.operation(req.id);
+    if (parent) d.llm = { complete: <T>(input: LLMRequest) => deps.llm.complete<T>({...input, operation:parent}) };
     let error: ModelErrorCode | undefined, requeue = false;
     try {
       // 打开时间线排的当天补整理：排队后常规轮次已经写过今天，就不再重写一遍。

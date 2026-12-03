@@ -161,11 +161,14 @@ internal class RelayExchange(
     private val waitMillis: Long = REPLY_WAIT,
     private val now: () -> Long = System::currentTimeMillis,
     private val canResubmit: (RelayJournal.Delivery) -> Boolean = { true },
+    private val onResubmit: (RelayJournal.Delivery) -> Unit = {},
+    private val onResubmitFailure: (RelayJournal.Delivery, Exception) -> Unit = { _, _ -> },
 ) {
     fun drain(
         allowMove: Boolean = true,
         timelineRequestIds: Set<String> = emptySet(),
         originalRequests: Set<String> = emptySet(),
+        operationReplyId: String? = null,
         onTimelineReply: (String, JSONObject) -> Unit = { _, _ -> },
         projection: ((JSONObject) -> Boolean)? = null,
     ) {
@@ -174,7 +177,7 @@ internal class RelayExchange(
         val timelineReplies = mutableListOf<Pair<String, JSONObject>>()
         val retiredReceipts = mutableListOf<Pair<String, JSONObject?>>()
         mailbox.scan { nonce ->
-            if (nonce in originalRequests) return@scan
+            if (nonce == operationReplyId || nonce in originalRequests) return@scan
             val wire = mailbox.get(nonce)
             if (wire != null) {
                 val message = open(wire, nonce)
@@ -274,8 +277,14 @@ internal class RelayExchange(
                 journal.markPosted(delivery.nonce)
                 continue
             }
-            post(request, fresh = false)
-            protocol.response(delivery.op, receive(delivery.nonce))
+            onResubmit(delivery)
+            try {
+                post(request, fresh = false)
+                protocol.response(delivery.op, receive(delivery.nonce))
+            } catch (error: Exception) {
+                onResubmitFailure(delivery, error)
+                throw error
+            }
         }
     }
 
@@ -317,13 +326,18 @@ internal data class RelayUpload(val request: DeviceEnvelope.Request, val count: 
 
 internal fun relayUpload(
     protocol: DeviceMessages, batch: List<Pair<String, JSONObject>>, limit: Int,
+    attach: ((List<Pair<String, JSONObject>>, JSONObject) -> Unit)? = null,
 ): RelayUpload? {
     require(batch.isNotEmpty())
     var count = batch.size
     while (true) {
         val body = JSONObject().put("records", JSONArray(batch.take(count).map { it.second }))
         val request = protocol.request("ingest", body)
-        if (request.json.size <= limit) return RelayUpload(request, count)
+        if (request.json.size <= limit) {
+            attach?.invoke(batch.take(count),body)
+            val traced = if (body.has("operation_context") || body.has("operation_contexts")) protocol.request("ingest",body) else request
+            return RelayUpload(if (traced.json.size <= limit) traced else request, count)
+        }
         if (count == 1) return null
         count = (count + 1) / 2
     }

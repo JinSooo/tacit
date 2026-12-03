@@ -31,6 +31,7 @@ import { historyImportSchema } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
+import { currentOperation, OperationLog } from "./operation-log.ts";
 import { operationSchema, pruneOperationLog } from "./operation-events.ts";
 import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
 
@@ -246,12 +247,12 @@ export class HubDB {
         this.db.exec(recordSearchIndexes);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
+        this.db.exec(operationSchema);
         ensureRecordCatalog(this.db);
         ensureQuoteMarks(this.db);
         ensureChatAliasState(this.db);
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
-        this.db.exec(operationSchema);
         this.withdrawLegacyNestedCorrections();
       }).immediate();
       this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
@@ -342,6 +343,7 @@ export class HubDB {
         INSERT INTO device_changes(device,kind,record_id,created_at)
         SELECT DISTINCT r.device,'correction',?,? FROM records r JOIN devices d ON d.id=r.device WHERE r.id IN (?,?)
       `);
+      let transcripts = 0;
       records.forEach((raw, i) => {
         const validation = validateRecord(raw);
         if (!validation.ok) { result.rejected.push({ index: i, errors: validation.errors }); return; }
@@ -393,8 +395,13 @@ export class HubDB {
           correction.run(record.id, record.t_received, record.corrects, this.rootId(record.id));
           projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
         }
+        if (AUDIO_SOURCES.has(record.source)) transcripts++;
         result.accepted++;
       });
+      const operation = currentOperation(this.db);
+      if (transcripts && operation) {
+        new OperationLog(this).start("audio.transcript.ingest", {audio_records:transcripts}, {parent:operation}).finish("succeeded");
+      }
       if (result.accepted && this.db.prepare("SELECT 1 FROM devices WHERE role IN ('view','admin') LIMIT 1").get()) {
         scheduleProjectionDraft(this.db, Date.now());
       }

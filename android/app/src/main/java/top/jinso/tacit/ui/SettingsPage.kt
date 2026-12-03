@@ -79,7 +79,10 @@ internal fun SettingsPage(
     val activity = LocalActivity.current ?: return
     val recoverPermission = rememberPermissionRecovery(notify)
     var pendingPermission by rememberSaveable { mutableStateOf<String?>(null) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (pendingPermission == Sources.AUDIO) {
+            app.captureState.microphoneChanged(activity, decisionReturned = Manifest.permission.RECORD_AUDIO in result)
+        }
         refreshHealth()
         val granted = when (pendingPermission) {
             Sources.AUDIO -> activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

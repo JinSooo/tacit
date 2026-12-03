@@ -333,27 +333,30 @@ pub async fn update_source_enabled_serialized(
     ocr_enabled: &AtomicBool,
     source: &str,
     enabled: bool,
+    on_saved: impl FnOnce(&CollectorSettings, bool),
 ) -> Result<CollectorSettings, String> {
     let _serial = write_lock.lock().await;
     let mut updated = settings.read().await.clone();
-    match source {
-        "agent-sessions" => updated.agent_sessions = enabled,
-        "browser" => updated.browser = enabled,
-        "screen" => updated.screen = enabled,
-        "ocr" => updated.ocr = enabled,
-        "audio" => updated.audio = enabled,
+    let flag = match source {
+        "agent-sessions" => &mut updated.agent_sessions,
+        "browser" => &mut updated.browser,
+        "screen" => &mut updated.screen,
+        "ocr" => &mut updated.ocr,
+        "audio" => &mut updated.audio,
         "wechat" => {
-            updated.wechat = enabled;
             updated.wechat_added |= enabled;
+            &mut updated.wechat
         }
         _ => return Err("unknown source".to_string()),
-    }
+    };
+    let changed = std::mem::replace(flag, enabled) != enabled;
     // Publish only after the change is saved, so a failed opt-in never starts capture.
     save_collector_settings(data_dir, &updated)
         .map_err(|err| format!("failed to save settings: {err}"))?;
     *settings.write().await = updated.clone();
     screen_enabled.store(updated.screen, Ordering::SeqCst);
     ocr_enabled.store(updated.ocr, Ordering::SeqCst);
+    on_saved(&updated, changed);
 
     Ok(updated)
 }
@@ -504,7 +507,16 @@ mod tests {
 
     #[tokio::test]
     async fn serialized_source_toggles_persist_and_rollback_on_write_failure() {
+        use crate::capture_state::{Observation, Target};
+        use crate::operation_trace::{
+            test_support::{events, local_files},
+            Journal,
+        };
+        use serde_json::json;
+
         let dir = tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
         let settings = Arc::new(RwLock::new(CollectorSettings::default()));
         let write_lock = Arc::new(AsyncMutex::new(()));
         let screen_enabled = Arc::new(AtomicBool::new(true));
@@ -519,7 +531,14 @@ mod tests {
                 &screen_enabled,
                 &ocr_enabled,
                 "agent-sessions",
-                false
+                false,
+                |updated, changed| {
+                    assert!(changed);
+                    journal.observe_current_capture(Observation::Source(
+                        Target::AgentSessions,
+                        updated.agent_sessions,
+                    ));
+                }
             ),
             update_source_enabled_serialized(
                 dir.path(),
@@ -528,7 +547,14 @@ mod tests {
                 &screen_enabled,
                 &ocr_enabled,
                 "browser",
-                false
+                false,
+                |updated, changed| {
+                    assert!(changed);
+                    journal.observe_current_capture(Observation::Source(
+                        Target::Browser,
+                        updated.browser,
+                    ));
+                }
             ),
             update_source_enabled_serialized(
                 dir.path(),
@@ -537,7 +563,14 @@ mod tests {
                 &screen_enabled,
                 &ocr_enabled,
                 "screen",
-                false
+                false,
+                |updated, changed| {
+                    assert!(changed);
+                    journal.observe_current_capture(Observation::Source(
+                        Target::Screen,
+                        updated.screen,
+                    ));
+                }
             ),
         );
         assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
@@ -555,6 +588,26 @@ mod tests {
         assert_eq!(settings.read().await.clone(), expected);
         assert_eq!(load_collector_settings(dir.path()), expected);
         assert!(!screen_enabled.load(Ordering::SeqCst));
+        let recorded = events(&journal, dir.path());
+        let recorded = recorded.as_array().unwrap();
+        assert_eq!(recorded.len(), 3);
+        for target in ["agent-sessions", "browser", "screen"] {
+            assert!(recorded.iter().any(|event| event["attrs"] == json!({
+                "control": "source", "target": target, "value": "disabled",
+            })));
+        }
+        update_source_enabled_serialized(
+            dir.path(),
+            &settings,
+            &write_lock,
+            &screen_enabled,
+            &ocr_enabled,
+            "screen",
+            false,
+            |_, changed| assert!(!changed, "saving the same value is not a state change"),
+        )
+        .await
+        .unwrap();
 
         // Force write failure by placing a directory at the target file path.
         let bad_dir = tempdir().unwrap();
@@ -567,6 +620,7 @@ mod tests {
                 &ocr_enabled,
             "screen",
             true,
+            |_, _| panic!("an unsuccessful write reported its new state"),
         )
         .await;
         assert!(err.is_err(), "expected write failure error");
@@ -592,9 +646,11 @@ mod tests {
         let write_lock = AsyncMutex::new(());
         let screen = AtomicBool::new(true);
         let ocr = AtomicBool::new(true);
-        update_source_enabled_serialized(dir.path(), &settings, &write_lock, &screen, &ocr, "ocr", false)
-            .await
-            .unwrap();
+        update_source_enabled_serialized(
+            dir.path(), &settings, &write_lock, &screen, &ocr, "ocr", false, |_, _| {},
+        )
+        .await
+        .unwrap();
         assert!(!ocr.load(Ordering::SeqCst));
         assert!(screen.load(Ordering::SeqCst));
         let saved = load_collector_settings(dir.path());
@@ -619,6 +675,7 @@ mod tests {
                 &ocr,
                 "wechat",
                 enabled,
+                |_, _| {},
             )
             .await
             .unwrap();
@@ -655,6 +712,7 @@ mod tests {
             &ocr,
             "wechat",
             false,
+            |_, _| {},
         )
         .await
         .unwrap();

@@ -14,9 +14,13 @@ struct OpenLogsButton: View {
 struct DiagnosticSettingsRow: View {
   @Environment(ViewerStore.self) private var store
   @State private var showing = false
+  @State private var reporting = false
 
   var body: some View {
     SettingsRow {
+      if store.remoteBackend?.frozen != true && store.remoteBackend?.recovering != true {
+        Button(L10n.text(zh: "报告问题", en: "Report a problem")) { reporting = true }
+      }
       Button(L10n.Settings.previewAndCopy) { showing = true }
     } label: {
       Text(L10n.Settings.diagnostics)
@@ -24,6 +28,9 @@ struct DiagnosticSettingsRow: View {
         .font(.system(size: TextSize.caption))
         .foregroundStyle(Palette.muted)
     }
+    .sheet(isPresented: $reporting) { OperationReportSheet(api: store.api) }
+    .onChange(of: store.remoteBackend?.context.binding.route) { reporting = false }
+    .onChange(of: store.remoteBackend?.frozen) { if store.remoteBackend?.frozen == true { reporting = false } }
     .sheet(isPresented: $showing) { DiagnosticPreview(api: store.api) }
   }
 }

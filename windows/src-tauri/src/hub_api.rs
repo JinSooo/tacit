@@ -89,7 +89,9 @@ async fn request(
     let recent_deletion = method == Method::POST
         && matches!(path, "/v1/privacy/forget/preview" | "/v1/privacy/forget");
     let quote_marks = path == "/v1/quote-marks" || path.starts_with("/v1/quote-marks/");
-    if bound_read || recent_deletion || quote_marks {
+    let diagnostic_case = (method == Method::POST && path == "/v1/diagnostic-cases")
+        || (method == Method::GET && path.starts_with("/v1/diagnostic-cases/"));
+    if bound_read || recent_deletion || quote_marks || diagnostic_case {
         let mut query = query.unwrap_or_default();
         let generation = query.remove("backend_generation")
             .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
@@ -745,6 +747,24 @@ async fn remote_request(
 
         // --- Status, runtime logs, audit, security events ---
         (Method::GET, ["status"]) => send_op(&session, "status.get", json!({}), timeout).await,
+        (Method::POST, ["diagnostic-cases"]) => {
+            send_op(
+                &session,
+                "diagnostic.case.create",
+                body.unwrap_or_else(|| json!({})),
+                Duration::from_secs(95),
+            )
+            .await
+        }
+        (Method::GET, ["diagnostic-cases", id]) => {
+            send_op(
+                &session,
+                "diagnostic.case.get",
+                json!({ "id": id }),
+                Duration::from_secs(95),
+            )
+            .await
+        }
         (Method::GET, ["runtime", "models"]) => {
             let m = query_map(query, &["cursor"], &["limit"], &[]);
             send_op(&session, "runtime.models", Value::Object(m), timeout).await

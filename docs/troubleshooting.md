@@ -6,6 +6,14 @@ When reporting a problem, include what happened, when it happened, and your diag
 
 Keep your data directory, key backup, and links with access tokens private.
 
+## Trace an operation
+
+On Mac or Windows, open **Settings › Maintenance › Diagnostics › Report a problem**. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
+
+If a device was offline, reconnect it to the same Hub and generate a fresh report for the original time range. The report can show the device queue, each delivery attempt and the Hub receipt. A successful retry remains visible alongside the earlier failure. Previously generated reports keep the evidence available at the time.
+
+An administrator of the same Hub can retrieve a report by its ID. To share it with someone else, review the preview and use **Copy report** to send them the JSON yourself. When the Hub is unreachable, the local diagnostics preview remains available.
+
 ## Tacit won't open or your system blocks it
 
 On Mac, drag Tacit from the disk image to Applications and open it from there. If macOS says it can't verify the developer, confirm that you downloaded the installer from the project release page. Then open **System Settings › Privacy & Security**, click **Open Anyway** under Security, and follow the prompts. Include the macOS message and Tacit version in your report. [Apple's instructions for opening the app](https://support.apple.com/en-us/102445)
@@ -17,6 +25,8 @@ On Windows, run `Tacit-<version>-setup.exe`. If Windows SmartScreen warns about 
 Check the **Setup checklist** at the top of the Timeline. While the service is starting, it shows **Preparing the background service…**. If preparation fails, it shows the reason along with **Prepare again** and **Open log folder**. Try **Prepare again** first. If it still fails, include the message and your diagnostics in your report, and keep the full logs on your computer.
 
 ## Records or a source are missing
+
+For a gap earlier in the day, open **Settings › Maintenance › Diagnostics › Report a problem**, choose **Capture state** and **Custom range**, and enter the local start and end times. Each device shows its last observed pause, source and permission states before the range, followed by observations inside it. For example, a microphone permission denial observed at 10:15 can explain missing recordings from that point. If a device was offline, generate a fresh report after it reconnects. An unobserved period or a marked gap leaves the cause uncertain.
 
 Open **Settings › Sources** and select the missing source. Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). On both Mac and Windows, **WeChat conversations** is optional—if it isn't in the list yet, add it from **Add Source** (Mac) or **Add data source** (Windows). Include the source name and its status in your report.
 

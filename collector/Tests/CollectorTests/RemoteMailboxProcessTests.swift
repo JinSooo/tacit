@@ -27,14 +27,18 @@ private final class FixtureKeys: @unchecked Sendable {
   try await runRelayProcess(rePair: true)
 }
 
-@MainActor private func runRelayProcess(rePair: Bool) async throws {
+@Test @MainActor func operationReportThroughRelay() async throws {
+  try await runRelayProcess(rePair: false, diagnosticOnly: true)
+}
+
+@MainActor private func runRelayProcess(rePair: Bool, diagnosticOnly: Bool = false) async throws {
   guard ProcessInfo.processInfo.environment["TACIT_RELAY_PROCESS_TEST"] == "1" else { return }
   let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
   let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-mailbox-process-" + UUID().uuidString)
   try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: temporary) }
-  let relayPort = rePair ? 48723 : 48720
+  let relayPort = diagnosticOnly ? 48726 : rePair ? 48723 : 48720
   let adminPort = relayPort + 1, devicePort = relayPort + 2
   let relay = URL(string: "http://127.0.0.1:\(relayPort)")!
   let admin = URL(string: "http://127.0.0.1:\(adminPort)")!
@@ -192,6 +196,52 @@ private final class FixtureKeys: @unchecked Sendable {
     return collector.pendingCount == 0 && collector.sent == 2
   }
   try await waitFor("one row after retry") { (try? String(contentsOf: countFile, encoding: .utf8)) == "1" }
+  if diagnosticOnly {
+    await session.setForeground(true)
+    let recorder = try #require(OperationRecorder(directory: data, scope: connection.diagnosticScope) { queueKey })
+    let trace = recorder.trace(.upload)
+    trace.queued()
+    await recorder.drain()
+    let attempt = try #require(await trace.attempt(.init(status: .sending, recordCount: 1)))
+    let items: [String: DeviceJSON] = ["records":.array([.object(["id":.string(ULID.make()), "body":.string("fictional private upload")])]),
+      "operation_context":attempt.json]
+    func fixtureAction(_ op: String, _ body: [String: DeviceJSON], _ route: HubBinding.Route?) async throws -> DeviceResponsePayload? {
+      do { return try await host.send(op: op, body: body, on: route, diagnosticScope: recorder.scope) }
+      catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
+    }
+    let rejected = try await fixtureAction("ingest", items, committed.route)
+    #expect(rejected?.body["rejected"]?.arrayValue?.count == 1)
+    trace.record(.result,.failed,.init(rejected: 1, code: .invalid_input))
+    let start = Date().addingTimeInterval(-1800)
+    recorder.recordCaptureState([.pause(true)], at: start.addingTimeInterval(-300))
+    // Check the test process's own authorization without requesting microphone access.
+    let microphone = SystemPermissions.microphoneAccess()
+    recorder.recordCaptureState([.pause(false), .permission(.audio, microphone)], at: start.addingTimeInterval(300))
+    let batch = try #require(await recorder.batch())
+    let receipt = try await connection.client.send(op: OperationRecorder.publishOp, body: batch)
+    try #require(batch.matches(receipt.bodyData))
+    await recorder.acknowledge(batch)
+    #expect(await recorder.batch()?.isEmpty != false)
+    let reports = HubAPI(base: { admin }, token: { nil }, deviceAction: { op, body, timeout, binding in
+      let target = try #require(try await host.connection(for: binding))
+      do { return try await target.client.send(op: op, body: body, timeout: timeout) }
+      catch { throw RelayProcessFailure(reason: "diagnostic fixture \(op) failed: \(error)") }
+    }, hubRoute: { committed.route })
+    let preview = try await reports.operationReport(category: "sync", minutes: 15)
+    #expect(preview.summary.failures.contains { $0.operation == "sync.upload" && $0.step == "ingest" && $0.errorCode == "invalid_input" })
+    let joined = try #require(preview.report.traces.first { $0.run.operation == "sync.upload" })
+    #expect(joined.events.map(\.operation).contains("ingest"))
+    #expect(!preview.json.contains(attempt.trace_key))
+    #expect(!preview.json.contains("fictional private upload"))
+    #expect(!preview.json.contains("Synthetic e2e"))
+    let capture = try await reports.operationReport(category: "capture", minutes: 0, range: start...start.addingTimeInterval(600))
+    let history = try #require(capture.report.captureHistory)
+    #expect(history.before.map(\.value) == ["paused"])
+    #expect(Set(history.during.map(\.value)) == ["resumed", microphone.rawValue])
+    #expect(history.before.allSatisfy { $0.device == pairing.deviceID && !$0.uncertain })
+    #expect(capture.summary.captureCount == 3)
+    return
+  }
   if rePair {
     let token = try String(contentsOf: tokenFile, encoding: .utf8)
     func control(_ method: String, _ path: String) async throws -> Data {
@@ -418,7 +468,9 @@ private final class FixtureKeys: @unchecked Sendable {
   try await waitFor("request-level 403 was reported") {
     // Old versions immediately cleared the displayed error by starting the
     // next POST, so the rejection counter is also an observable completion.
-    if collector.lastError == "后台服务拒绝了记录（403）" || collector.rejected > priorRejected { return true }
+    let issue = collector.deliveryIssue
+    if (issue.category == .rejected && issue.message == UploadResponseFailure(status: 403).message)
+      || collector.rejected > priorRejected { return true }
     collector.flush()
     return false
   }

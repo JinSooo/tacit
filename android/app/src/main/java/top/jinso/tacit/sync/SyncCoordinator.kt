@@ -45,6 +45,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), isDeleted = { vault.isRecordDeleted(it) })
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
+    private val operationRelayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val directDiscovery = DirectDiscoveryBackoff(SystemClock::elapsedRealtime)
     private val originalReads = Mutex()
     private val originalRequests = ConcurrentHashMap.newKeySet<String>()
@@ -98,6 +99,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     .put("public", public)
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
                     .put("relay", paired.relay?.json()))
+                app.captureState.sample()
                 pendingPair = null
                 app.prefs.hubLanguage = null
                 SyncWorker.schedulePeriodic(app)
@@ -139,6 +141,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             if (fromForeground) timeline.clear()
             return@withLock
         }
+        if (periodic) app.captureState.sample()
         if (fromForeground && !timelineWorkerScheduled) {
             SyncWorker.schedulePeriodic(app)
             timelineWorkerScheduled = true
@@ -154,6 +157,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         timelineCache.bind(timelineOwner(data))
         val ctx = currentCoroutineContext()
         var recovered = false
+        var publishAfterRound: (() -> Unit)? = null
         try {
             val journal = RelayJournal(data, { vault.saveSyncConnection(data) })
             var unavailable: MacUnavailable? = null
@@ -178,7 +182,17 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val protocol = DeviceMessages(hubKey, keys, device)
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
-                canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.canRetryUpload(destination, id) } })
+                canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.canRetryUpload(destination, id) } },
+                onResubmit = { delivery ->
+                    if (delivery.op == "ingest") vault.withOperationJournal(destination) {
+                        uploadResubmitted(delivery.ids.filter { id ->
+                            vault.wire(id)?.let { JSONObject(it).optString("sensitivity") != "private" } == true
+                        })
+                    }
+                },
+                onResubmitFailure = { delivery, error ->
+                    if (delivery.op == "ingest") uploadFailed(destination, delivery.ids, error)
+                })
             val startingRelay = journal.active
             if (!foregroundRecovery) {
                 for (retired in journal.retired().filter { it != startingRelay }) {
@@ -220,6 +234,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     refreshDirectTimeline(deviceClient(data, origin, networkBudget()), role)
                 }
                 if (wait > 0 && !recovered) return@withLock
+                publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
                 pullFromMac(data, destination, client::send)
                 sendDirect(destination, client, journal)
@@ -230,6 +245,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 val config = journal.active?.takeUnless { journal.disabled } ?: throw requireNotNull(unavailable)
                 val mailbox = RelayMailbox(config, rateLimit = relayBackoff)
                 val relay = exchange(mailbox)
+                publishAfterRound = {
+                    publishOperations(data, destination, protocol, null, journal.active?.takeUnless { journal.disabled })
+                }
                 journal.useMailbox(config) {
                     if (config != startingRelay) pollRelayTimeline(data, journal, config, protocol, postDue = true)
                     if (journal.active != config) throw RelayWaiting()
@@ -260,6 +278,8 @@ internal class SyncCoordinator(private val app: TacitApp) {
             vault.saveSyncConnection(data)
             SyncWorker.retry(app, delay)
         }
+        ctx.ensureActive()
+        publishAfterRound?.invoke()
     }
 
     suspend fun refreshTimeline(foreground: Boolean = false) = withContext(Dispatchers.IO) {
@@ -404,6 +424,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val relay = RelayExchange(protocol, journal, mailbox, { delivery, reply -> applyRelayReceipt(data, delivery, reply) })
         journal.useMailbox(config) {
             relay.drain(timelineRequestIds = state.replyIds, originalRequests = originalRequests,
+                operationReplyId = operationReplyId(data, config),
                 onTimelineReply = { nonce, message ->
                     if (journal.active == config) state.reply(nonce, message, protocol)
                 }, projection = state::push)
@@ -416,7 +437,8 @@ internal class SyncCoordinator(private val app: TacitApp) {
             journal.useMailbox(config) {
                 val relay = RelayExchange(protocol, journal, RelayMailbox(config, rateLimit = relayBackoff),
                     { delivery, reply -> applyRelayReceipt(data, delivery, reply) })
-                relay.drain(allowMove = false, originalRequests = originalRequests) { message ->
+                relay.drain(allowMove = false, originalRequests = originalRequests,
+                    operationReplyId = operationReplyId(data, config)) { message ->
                     val active = journal.active
                     if (active == null) timeline.push(message, view = false)
                     else relayTimeline(data, active).push(message)
@@ -438,6 +460,32 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 deviceHttp(origin, request, timeout)
             }
         }, data.getString("device"))
+
+    private fun operationReplyId(data: JSONObject, config: RelayConfig): String? {
+        val destination = data.liveDestination() ?: return null
+        return vault.withOperationJournal(destination) { mail?.takeIf { it.box == config.down }?.nonce }
+    }
+
+    private fun publishOperations(
+        data: JSONObject, destination: SyncDestination, protocol: DeviceMessages, origin: String?, config: RelayConfig?,
+    ) {
+        try {
+            val publisher = OperationPublisher({ observe ->
+                vault.withOperationJournal(destination) { observe() } != null
+            })
+            val deadline = SystemClock.elapsedRealtime() + 2_500L
+            val budget = { (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0).toInt() }
+            if (origin != null) publisher.direct(deviceClient(data, origin, budget)::send)
+            else if (config != null) {
+                relayBackoff.beforeRequest(config.space)
+                publisher.relay(protocol, RelayMailbox(config, remainingMillis = budget, rateLimit = operationRelayBackoff))
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Operations use a separate network budget and never change the business delivery state.
+        }
+    }
 
     private fun applyRelayReceipt(data: JSONObject, delivery: RelayJournal.Delivery, reply: JSONObject) {
         val destination = data.liveDestination() ?: return
@@ -532,8 +580,15 @@ internal class SyncCoordinator(private val app: TacitApp) {
         while (true) {
             val batch = vault.uploadBatch(destination, journal.inFlight("ingest"))
             if (batch.isEmpty()) break
-            val receipt = client.send("ingest", JSONObject().put("records", JSONArray(batch.map { it.second })))
-            vault.applyUploadReceipt(destination, batch.map { it.first }, receipt)
+            val ids = batch.map { it.first }
+            val body = JSONObject().put("records", JSONArray(batch.map { it.second }))
+            attachUploadContexts(destination,batch,body)
+            try {
+                vault.applyUploadReceipt(destination, ids, client.send("ingest", body))
+            } catch (error: Exception) {
+                uploadFailed(destination, ids, error)
+                throw error
+            }
         }
     }
 
@@ -561,19 +616,34 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + oversized)
             if (batch.isEmpty()) break
             val limit = messageLimit ?: mailbox.messageBytes.also { messageLimit = it }
-            val upload = relayUpload(protocol, batch, limit)
+            val upload = relayUpload(protocol, batch, limit) { selected, body -> attachUploadContexts(destination,selected,body) }
             if (upload == null) {
                 // A record too large for this mailbox can still go directly to the Mac.
                 oversized += batch.first().first
                 continue
             }
+            val ids = batch.take(upload.count).map { it.first }
             try {
-                relay.sendWrite("ingest", upload.request, batch.take(upload.count).map { it.first })
-            } catch (error: EnvelopeTooLarge) {
+                relay.sendWrite("ingest", upload.request, ids)
+            } catch (error: Exception) {
+                uploadFailed(destination, ids, error)
+                if (error !is EnvelopeTooLarge) throw error
                 // A self-hosted limit can change between hello and PUT.
                 messageLimit = minOf(limit, upload.request.json.size - 1)
             }
         }
+    }
+
+    private fun attachUploadContexts(destination: SyncDestination, batch: List<Pair<String, JSONObject>>, body: JSONObject) {
+        val contexts = vault.withOperationJournal(destination) { uploadAttempts(tracedUploadIds(batch)) }.orEmpty()
+        attachRecordContexts(body,batch.map { it.first },contexts)
+    }
+
+    private fun tracedUploadIds(batch: List<Pair<String, JSONObject>>) =
+        batch.filter { it.second.optString("sensitivity") != "private" }.map { it.first }
+
+    private fun uploadFailed(destination: SyncDestination, ids: List<String>, error: Exception) {
+        vault.withOperationJournal(destination) { uploadFailure(ids, operationFailure(error)) }
     }
 
     private fun deleteBody(ids: List<String>) = JSONObject().put("ids", JSONArray(ids))

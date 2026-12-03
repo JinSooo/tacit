@@ -1,6 +1,9 @@
 use crate::config::{read_device_id, read_token};
 use crate::hub_supervisor::wait_for_shutdown;
 use crate::locale::Lang;
+use crate::operation_trace::{
+    Attrs, Context, ErrorCode, Journal, Outcome, RequestError, Scope, Status, Trace, CONTEXT_BYTES,
+};
 use crate::outbox::{
     default_cipher, DiskOutbox, OutboxError, PlatformCipher, DEFAULT_OUTBOX_MAX_BYTES,
 };
@@ -64,7 +67,58 @@ pub enum BatchError {
 #[derive(Debug)]
 enum UploadError {
     Cancelled,
-    Failed(String),
+    Failed(String, RequestError),
+}
+
+impl UploadError {
+    fn failed(message: impl Into<String>, error_code: ErrorCode) -> Self {
+        Self::Failed(
+            message.into(),
+            RequestError {
+                error_code,
+                status: None,
+            },
+        )
+    }
+}
+
+fn observe_spill_error(trace: Option<&Trace>, error_code: ErrorCode) {
+    if let Some(trace) = trace {
+        trace.error(
+            RequestError {
+                error_code,
+                status: None,
+            }
+            .attrs(),
+        );
+    }
+}
+
+fn observe_upload(trace: Option<&Trace>, result: &Result<DeliveryReceipt, UploadError>) {
+    let Some(trace) = trace else { return };
+    match result {
+        Ok(receipt) => trace.finish(
+            Outcome::Succeeded,
+            Attrs {
+                status: Some(Status::Acknowledged),
+                accepted: Some(receipt.accepted as u64),
+                duplicates: Some(receipt.duplicates as u64),
+                rejected: Some(receipt.rejected.len() as u64),
+                ..Attrs::default()
+            },
+        ),
+        Err(UploadError::Failed(_, error)) => {
+            let mut attrs = error.attrs();
+            // The business queue keeps an unconfirmed batch even after an unexpected reply.
+            attrs.retryable = Some(true);
+            trace.error(attrs);
+        }
+        Err(UploadError::Cancelled) => trace.state(Attrs {
+            status: Some(Status::Interrupted),
+            retryable: Some(true),
+            ..Attrs::default()
+        }),
+    }
 }
 
 #[derive(Serialize)]
@@ -75,6 +129,7 @@ struct IngestBody<'a> {
 
 #[derive(Debug)]
 pub struct PreparedBatch {
+    first_id: String,
     pub count: usize,
     pub body: Vec<u8>,
 }
@@ -121,7 +176,11 @@ pub fn build_batch(
     })
     .map_err(|_| BatchError::RecordTooLarge)?;
 
-    Ok(PreparedBatch { count: take, body })
+    Ok(PreparedBatch {
+        first_id: pending[0].id.clone(),
+        count: take,
+        body,
+    })
 }
 
 /// Split a slice of records into chunks that each fit within `max_count` and `max_bytes`.
@@ -205,6 +264,7 @@ pub struct Uploader {
     lang: Lang,
     client: reqwest::Client,
     outbox: DiskOutbox<PlatformCipher>,
+    pub(crate) journal: Arc<Journal>,
     ready_port: watch::Receiver<Option<u16>>,
     remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
     state: Arc<Mutex<UploaderState>>,
@@ -244,6 +304,7 @@ impl Uploader {
             .build()
             .expect("reqwest client build");
         Self {
+            journal: Journal::new(data_dir.clone()),
             data_dir,
             lang,
             client,
@@ -442,7 +503,7 @@ impl Uploader {
                     self.record_success(acc, dup, rej).await;
                 }
                 Err(UploadError::Cancelled) => return,
-                Err(UploadError::Failed(err)) => {
+                Err(UploadError::Failed(err, _)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -475,7 +536,7 @@ impl Uploader {
             };
 
             match self
-                .post_batch_cancellable(&url, &token, &prepared, shutdown)
+                .post_batch_cancellable(&url, &token, &device, &prepared, shutdown)
                 .await
             {
                 Ok(receipt) => {
@@ -493,7 +554,7 @@ impl Uploader {
                     .await;
                 }
                 Err(UploadError::Cancelled) => return,
-                Err(UploadError::Failed(err)) => {
+                Err(UploadError::Failed(err, _)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -524,6 +585,7 @@ impl Uploader {
             return;
         }
         let device = session.device_id().await;
+        let scope = Scope::remote(&self.data_dir, &session).await;
         let max_bytes = session.max_batch_bytes().await.saturating_sub(32 * 1024);
 
         // 1. Drain oldest disk outbox files first.
@@ -549,7 +611,14 @@ impl Uploader {
                 r.device = device.clone();
             }
             match self
-                .send_remote_chunks(&session, &device, &records, max_bytes, shutdown)
+                .send_remote_chunks(
+                    &session,
+                    &device,
+                    &records,
+                    max_bytes,
+                    shutdown,
+                    scope.as_ref(),
+                )
                 .await
             {
                 Ok((acc, dup, rej)) => {
@@ -561,7 +630,7 @@ impl Uploader {
                     self.record_success(acc, dup, rej).await;
                 }
                 Err(UploadError::Cancelled) => return,
-                Err(UploadError::Failed(err)) => {
+                Err(UploadError::Failed(err, _)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -595,7 +664,7 @@ impl Uploader {
             };
             let count = prepared.count;
             match self
-                .send_remote_batch(&session, &slice[..count], shutdown)
+                .send_remote_batch(&session, &slice[..count], shutdown, scope.clone())
                 .await
             {
                 Ok(receipt) => {
@@ -613,7 +682,7 @@ impl Uploader {
                     .await;
                 }
                 Err(UploadError::Cancelled) => return,
-                Err(UploadError::Failed(err)) => {
+                Err(UploadError::Failed(err, _)) => {
                     self.record_error(err).await;
                     self.spill_memory_to_outbox(&device).await;
                     return;
@@ -629,16 +698,22 @@ impl Uploader {
         records: &[Record],
         max_bytes: usize,
         shutdown: &mut watch::Receiver<bool>,
+        scope: Option<&Scope>,
     ) -> Result<(u64, u64, u64), UploadError> {
         let (chunks, skipped) = split_batches(device, records, BATCH_RECORD_LIMIT, max_bytes);
         if chunks.is_empty() && skipped > 0 {
-            return Err(UploadError::Failed("record_too_large_for_channel".into()));
+            return Err(UploadError::failed(
+                "record_too_large_for_channel",
+                ErrorCode::InvalidInput,
+            ));
         }
         let mut acc = 0u64;
         let mut dup = 0u64;
         let mut rej = skipped as u64;
         for chunk in chunks {
-            let receipt = self.send_remote_batch(session, &chunk, shutdown).await?;
+            let receipt = self
+                .send_remote_batch(session, &chunk, shutdown, scope.cloned())
+                .await?;
             acc += receipt.accepted as u64;
             dup += receipt.duplicates as u64;
             rej += receipt.rejected.len() as u64;
@@ -651,20 +726,40 @@ impl Uploader {
         session: &crate::device::session::DeviceSession,
         records: &[Record],
         shutdown: &mut watch::Receiver<bool>,
+        scope: Option<Scope>,
     ) -> Result<DeliveryReceipt, UploadError> {
-        let body = serde_json::json!({ "records": records });
-        let fut = session.send("ingest", body, Duration::from_secs(30));
-        let reply = tokio::select! {
-            res = fut => res.map_err(|e| UploadError::Failed(e.to_string()))?,
-            _ = wait_for_shutdown(shutdown) => return Err(UploadError::Cancelled),
+        let mut body = serde_json::json!({ "records": records });
+        let trace = self.journal.upload(scope, &records[0].id, records.len());
+        Context::attach(
+            trace
+                .as_ref()
+                .and_then(|trace| trace.sending(Some(records.len()))),
+            &mut body,
+        );
+        let request = async {
+            let reply = session
+                .send("ingest", body, Duration::from_secs(30))
+                .await
+                .map_err(|error| {
+                    UploadError::Failed(error.to_string(), RequestError::remote(error))
+                })?;
+            if reply.status != 200 {
+                return Err(UploadError::Failed(
+                    format!("remote_ingest_{}", reply.status),
+                    RequestError::http(reply.status),
+                ));
+            }
+            serde_json::to_vec(&reply.body)
+                .ok()
+                .and_then(|bytes| DeliveryReceipt::parse(&bytes, records.len()))
+                .ok_or_else(|| UploadError::failed("invalid_receipt", ErrorCode::Unknown))
         };
-        if reply.status != 200 {
-            return Err(UploadError::Failed(format!("remote_ingest_{}", reply.status)));
-        }
-        let bytes = serde_json::to_vec(&reply.body)
-            .map_err(|_| UploadError::Failed("invalid_receipt".into()))?;
-        DeliveryReceipt::parse(&bytes, records.len())
-            .ok_or_else(|| UploadError::Failed("invalid_receipt".into()))
+        let result = tokio::select! {
+            res = request => res,
+            _ = wait_for_shutdown(shutdown) => Err(UploadError::Cancelled),
+        };
+        observe_upload(trace.as_ref(), &result);
+        result
     }
 
     async fn spill_memory_to_outbox(&self, device: &str) {
@@ -679,16 +774,28 @@ impl Uploader {
             split_batches(device, &records, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT);
         let mut saved_count = 0usize;
         let mut spill_error: Option<String> = None;
+        let scope = Scope::current(&self.data_dir);
         for chunk in chunks {
+            let trace = self
+                .journal
+                .upload(scope.clone(), &chunk[0].id, chunk.len());
             match self.outbox.save_batch(&chunk) {
                 Ok(_) => {
                     saved_count += chunk.len();
+                    if let Some(trace) = &trace {
+                        trace.state(Attrs {
+                            status: Some(Status::Requeued),
+                            ..Attrs::default()
+                        });
+                    }
                 }
                 Err(OutboxError::Full) => {
+                    observe_spill_error(trace.as_ref(), ErrorCode::StorageBusy);
                     spill_error = Some(queue_full_message(self.lang()));
                     break;
                 }
                 Err(err) => {
+                    observe_spill_error(trace.as_ref(), ErrorCode::Storage);
                     spill_error = Some(format!("outbox save failed: {err}"));
                     break;
                 }
@@ -721,9 +828,9 @@ impl Uploader {
         let mut rej = skipped as u64;
         for chunk in chunks {
             let prep = build_batch(device, &chunk, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT)
-                .map_err(|e| UploadError::Failed(e.to_string()))?;
+                .map_err(|error| UploadError::failed(error.to_string(), ErrorCode::InvalidInput))?;
             let receipt = self
-                .post_batch_cancellable(url, token, &prep, shutdown)
+                .post_batch_cancellable(url, token, device, &prep, shutdown)
                 .await?;
             acc += receipt.accepted as u64;
             dup += receipt.duplicates as u64;
@@ -736,6 +843,7 @@ impl Uploader {
         &self,
         url: &str,
         token: &str,
+        device: &str,
         prepared: &PreparedBatch,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<DeliveryReceipt, UploadError> {
@@ -743,34 +851,57 @@ impl Uploader {
             return Err(UploadError::Cancelled);
         }
 
+        let scope = Scope::local(&self.data_dir, device);
+        let trace = self
+            .journal
+            .upload(scope, &prepared.first_id, prepared.count);
+        let context = trace
+            .as_ref()
+            .and_then(|trace| trace.sending(Some(prepared.count)));
+        let mut request_body = prepared.body.clone();
+        if request_body.len() <= BATCH_BYTE_LIMIT - CONTEXT_BYTES {
+            if let Some(context) = context.and_then(|context| serde_json::to_vec(&context).ok()) {
+                request_body.pop();
+                request_body.extend_from_slice(b",\"operation_context\":");
+                request_body.extend_from_slice(&context);
+                request_body.push(b'}');
+            }
+        }
         let request_fut = async {
             let resp = self
                 .client
                 .post(url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
-                .body(prepared.body.clone())
+                .body(request_body)
                 .send()
                 .await
-                .map_err(|e| UploadError::Failed(format!("connect failed: {e}")))?;
+                .map_err(|e| {
+                    UploadError::Failed(format!("connect failed: {e}"), RequestError::network(&e))
+                })?;
 
             let status = resp.status();
             let body = resp
                 .bytes()
                 .await
-                .map_err(|e| UploadError::Failed(format!("read response failed: {e}")))?;
+                .map_err(|e| UploadError::Failed(format!("read response failed: {e}"), RequestError::network(&e)))?;
             if !status.is_success() {
-                return Err(UploadError::Failed(format!("HTTP {}", status.as_u16())));
+                return Err(UploadError::Failed(
+                    format!("HTTP {}", status.as_u16()),
+                    RequestError::http(status.as_u16()),
+                ));
             }
             DeliveryReceipt::parse(&body, prepared.count)
-                .ok_or_else(|| UploadError::Failed("invalid delivery receipt".to_string()))
+                .ok_or_else(|| UploadError::failed("invalid delivery receipt", ErrorCode::Unknown))
         };
 
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = wait_for_shutdown(shutdown) => Err(UploadError::Cancelled),
             res = request_fut => res,
-        }
+        };
+        observe_upload(trace.as_ref(), &result);
+        result
     }
 
     async fn record_success(&self, accepted: u64, duplicates: u64, rejected: u64) {
@@ -943,51 +1074,79 @@ mod tests {
 
     #[tokio::test]
     async fn uploader_spills_on_failure_and_deletes_only_on_valid_receipt() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("windows-device.json"),
-            r#"{"device":"win-up000001"}"#,
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("token"), "test-secret-token\n").unwrap();
+        use crate::operation_trace::test_support::{assert_local, events, local_files, serve};
+        use serde_json::json;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let mut previous_key = None;
+        let (port, server) = serve(2, move |headers, body| {
+            assert_local(headers, "POST /v1/ingest ");
+            assert_eq!(body["device"], "win-fixture2");
+            let context = &body["operation_context"];
+            assert_eq!(context["operation"], "sync.upload");
+            let key = context["trace_key"].as_str().unwrap();
+            assert_eq!(key.len(), 32);
+            if let Some(first_key) = &previous_key {
+                assert_eq!(key, first_key);
+                assert_eq!(context["seq"], 6);
+                (200, json!({"accepted":1,"duplicates":0,"rejected":[]}))
+            } else {
+                assert_eq!(context["seq"], 3);
+                previous_key = Some(key.to_owned());
+                (200, json!({"accepted":0,"duplicates":0,"rejected":[]}))
+            }
+        })
+        .await;
         let (_ptx, prx) = watch::channel(Some(port));
 
-        // First request returns an incomplete/invalid receipt; second returns a valid receipt.
-        let server = tokio::spawn(async move {
-            for body in [
-                r#"{"accepted":0,"duplicates":0,"rejected":[]}"#,
-                r#"{"accepted":1,"duplicates":0,"rejected":[]}"#,
-            ] {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 8192];
-                let _ = sock.read(&mut buf).await;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                sock.write_all(resp.as_bytes()).await.unwrap();
-            }
-        });
+        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::En, prx.clone());
+        let record = mk_record(0, 0);
+        let record_id = record.id.clone();
+        uploader.enqueue(vec![record]).await;
+        uploader.flush().await;
+        let st = uploader.status().await;
+        assert_eq!(st.outbox_files, 1);
+        assert_eq!(st.accepted_total, 0);
+        drop(uploader);
 
-        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::En, prx);
+        let restarted = Uploader::new(dir.path().to_path_buf(), Lang::En, prx);
+        restarted.flush().await;
+        let st = restarted.status().await;
+        assert_eq!(st.outbox_files, 0);
+        assert_eq!(st.accepted_total, 1);
+        let events = events(&restarted.journal, dir.path());
+        assert_eq!(events[3]["phase"], "error");
+        assert_eq!(events[4]["attrs"]["status"], "requeued");
+        assert_eq!(events[6]["phase"], "result");
+        assert_eq!(events[6]["outcome"], "succeeded");
+        assert_eq!(events[6]["attrs"]["accepted"], 1);
+        assert!(!events.to_string().contains(&record_id));
+        assert!(!events.to_string().contains("doc-0.txt"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_diagnostic_storage_does_not_block_business_delivery() {
+        use crate::operation_trace::test_support::{assert_local, local_files, serve};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        std::fs::create_dir(dir.path().join("windows-operation-traces.dpapi")).unwrap();
+        let (port, server) = serve(1, |headers, body| {
+            assert_local(headers, "POST /v1/ingest ");
+            assert!(body.get("operation_context").is_none());
+            assert_eq!(body["records"].as_array().unwrap().len(), 1);
+            (200, json!({"accepted":1,"duplicates":0,"rejected":[]}))
+        })
+        .await;
+        let (_ptx, prx) = watch::channel(Some(port));
+        let uploader = Uploader::new(dir.path().into(), Lang::En, prx);
         uploader.enqueue(vec![mk_record(0, 0)]).await;
-
-        // First flush gets invalid receipt -> must spill to DPAPI outbox and NOT drop record.
         uploader.flush().await;
-        let st1 = uploader.status().await;
-        assert_eq!(st1.outbox_files, 1);
-        assert_eq!(st1.accepted_total, 0);
-
-        // Second flush gets valid receipt -> outbox file must be deleted and accepted_total == 1.
-        uploader.flush().await;
-        let st2 = uploader.status().await;
-        assert_eq!(st2.outbox_files, 0);
-        assert_eq!(st2.accepted_total, 1);
-
+        assert_eq!(uploader.status().await.accepted_total, 1);
+        assert_eq!(uploader.status().await.pending_memory, 0);
         server.await.unwrap();
     }
 

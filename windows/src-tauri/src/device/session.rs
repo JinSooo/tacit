@@ -510,10 +510,12 @@ impl DeviceSession {
     ) -> Result<DeviceReply, DeviceError> {
         let client = build_http_client(Duration::from_secs(15)).map_err(|_| DeviceError::Offline)?;
         let (tx, rx) = oneshot::channel();
-        self.pending_relay
-            .lock()
-            .await
-            .insert(nonce.to_string(), tx);
+        {
+            let mut pending = self.pending_relay.lock().await;
+            // A worker or collector task can be cancelled while the mailbox is awaiting its reply.
+            pending.retain(|_, waiter| !waiter.is_closed());
+            pending.insert(nonce.to_string(), tx);
+        }
 
         let put_url = format!(
             "{}/v1/spaces/{}/boxes/{}/messages/{}",
@@ -821,7 +823,8 @@ impl DeviceSession {
 
 fn is_live_record_read(op: &str) -> bool {
     matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get"
-        | "quote-marks.list" | "quote-marks.get" | "quote-marks.selection")
+        | "quote-marks.list" | "quote-marks.get" | "quote-marks.selection"
+        | "diagnostic.case.get" | "operations.list" | "operations.trace")
 }
 
 // Keep mailbox reads public and give a live read its own nonce after a direct attempt.
@@ -860,7 +863,10 @@ mod relay_read_tests {
 
     #[test]
     fn live_reads_start_a_fresh_request_when_switching_channels() {
-        for op in ["decision.history", "decision.history.get", "records.quote", "records.agent-reads"] {
+        for op in [
+            "decision.history", "decision.history.get", "records.quote", "records.agent-reads",
+            "diagnostic.case.get", "operations.list", "operations.trace",
+        ] {
             let body = json!({ "thread_id": "garden" });
             let mut request = RequestPlaintext {
                 op: op.into(),

@@ -216,16 +216,32 @@ private func enqueueCapture(_ records: [Record], session: RemoteDeviceSession) a
   defer { f.remove() }
   let record = try f.record()
   let first = try f.session()
+  let key = SymmetricKey(size: .bits256)
+  let scope = OperationRecorder.scope(route: f.route, device: f.link.device_id, identity: f.link.hub_pk)
+  let diagnostics = try #require(OperationRecorder(directory: f.directory, scope: scope) { key })
+  await first.setCaptureRecorder(diagnostics)
   try await enqueueCapture([record], session: first)
   await f.firstBox.failNext(.transportError("dropped response"))
   await first.runPump()
   let attempt = try #require(await f.firstBox.sent.first)
+  let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: attempt.1)
+  let body = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: f.hub, senderPublicKey: f.device.publicKey)
+  let request = try JSONDecoder().decode([String: DeviceJSON].self, from: body)
+  let context = try #require(request["body"]?.objectValue?["operation_context"]?.objectValue)
+  #expect(context["operation"] == .string("sync.upload"))
   let recovered = try f.session()
+  let reopened = try #require(OperationRecorder(directory: f.directory, scope: scope) { key })
+  await recovered.setCaptureRecorder(reopened)
   await recovered.runPump()
   let submissions = await f.firstBox.sent
   #expect(submissions.count == 2)
   #expect(submissions.last?.0 == attempt.0)
   #expect(submissions.last?.1 == attempt.1)
+  let batch = try #require(await reopened.batch())
+  let trace = try JSONDecoder().decode([String: DeviceJSON].self, from: JSONEncoder().encode(batch))
+  let events = try #require(trace["events"]?.arrayValue)
+  #expect(events.allSatisfy { $0.objectValue?["trace_key"] == context["trace_key"] })
+  #expect(events.last?.objectValue?["attrs"]?.objectValue?["status"] == .string("requeued"))
 
   await f.firstBox.deliver(id: attempt.0, wire: try f.reply(attempt.0, accepted: 0))
   await recovered.runPump()
@@ -1209,4 +1225,59 @@ private actor ModelTestTransport: DeviceTransport {
   #expect(try await restarted.captureBatchLimits().requiresDirect == [records[0].id])
   #expect(try await restarted.reservedCaptureIDs().isEmpty)
   #expect(await f.firstBox.sent.count == 2)
+}
+
+@Test func sealedDiagnosticPublishDoesNotFreezeBindingAfterAuthorizationFailure() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let first = try f.session()
+  let client = try await first.clientInBackground()
+  let body: [String: DeviceJSON] = ["events": .array([]), "gaps": .array([])]
+  let publish = Task { try await client.send(op: OperationRecorder.publishOp, body: body, timeout: 4) }
+  defer { publish.cancel() }
+  let delivery = try await f.waitForDelivery(op: OperationRecorder.publishOp)
+  await first.runPump()
+  let sent = try #require(await f.firstBox.sent.first)
+  let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: sent.1)
+  let plain = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: f.hub, senderPublicKey: f.device.publicKey)
+  let request = try JSONDecoder().decode([String: DeviceJSON].self, from: plain)
+  #expect(request["op"] == .string(OperationRecorder.publishOp))
+  #expect(request["body"]?.objectValue == body)
+
+  await f.firstBox.deliver(id: delivery.nonce, wire: try f.wire(["status": .int(401), "body": .object([:])], id: delivery.nonce))
+  await first.runPump()
+  await #expect(throws: DeviceClientError.self) { _ = try await publish.value }
+
+  let next = Task { try await client.send(op: OperationRecorder.publishOp, body: body, timeout: 4) }
+  defer { next.cancel() }
+  let replacement = try await f.waitForDelivery(op: OperationRecorder.publishOp, excluding: delivery.nonce)
+  await first.runPump()
+  let receipt: [String: DeviceJSON] = ["accepted": .int(0), "gaps": .int(0)]
+  await f.firstBox.deliver(id: replacement.nonce, wire: try f.wire(["status": .int(200), "body": .object(receipt)], id: replacement.nonce))
+  await first.runPump()
+  #expect(try await next.value.body == receipt)
+}
+
+@Test func directDiagnosticPublishFailureLeavesCaptureIdentityUsable() async throws {
+  let origin = URL(string: "http://127.0.0.1:48670")!
+  let f = try RelayFixture(addresses: [origin])
+  defer { f.remove() }
+  let session = try f.session(direct: { url in
+    #expect(url == origin)
+    return RelayTestDirect { request in
+      if request.operation == OperationRecorder.publishOp {
+        return DeviceTransportResponse(statusCode: 401, body: Data())
+      }
+      #expect(request.operation == "ingest")
+      return DeviceTransportResponse(statusCode: 200, body: try f.reply(request.nonce, accepted: 1))
+    }
+  })
+  let client = try await session.clientInBackground()
+  await #expect(throws: DeviceClientError.self) {
+    _ = try await client.send(op: OperationRecorder.publishOp, body: ["events": .array([])])
+  }
+  let record = try f.record()
+  let result = try await session.sendCapture([record])
+  #expect(result.ids == [record.id])
+  #expect(DeliveryReceipt.decode(result.body, batchCount: 1)?.accepted == 1)
 }

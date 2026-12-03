@@ -108,6 +108,35 @@ async function submit(relay: RelayConfig, phone: DeviceClient, op: string, body:
   return message;
 }
 
+async function holdRequestAfterRejectedReply(
+  hub: Awaited<ReturnType<typeof hubFixture>>, relay: ReturnType<typeof relayFixture>, box: RelayConfig, nonce: string,
+) {
+  const { store } = relay;
+  const put = store.put;
+  const capacity = store.limits.space_bytes;
+  let held: Uint8Array | null = null;
+  store.put = function(space, mailbox, id, bytes) {
+    try { return put.call(this, space, mailbox, id, bytes); }
+    catch (error) {
+      if (space === box.space && mailbox === box.down && id === nonce && error instanceof RelayError && error.status === 507) {
+        // Hold the original envelope once the relay refuses the reply, so an in-flight retry cannot race the restart.
+        held = this.get(space, box.up, id);
+        this.remove(space, box.up, id);
+      }
+      throw error;
+    }
+  };
+  try {
+    store.limits.space_bytes = 1;
+    hub.start();
+    const envelope = await eventually<Uint8Array>(() => held ?? undefined);
+    return () => { expect(store.put(box.space, box.up, nonce, envelope)).toBe(true); };
+  } finally {
+    store.put = put;
+    store.limits.space_bytes = capacity;
+  }
+}
+
 async function replyWire(relay: RelayConfig, nonce: string) {
   return await eventually(async () => {
     const response = await remote(relay, relay.down, "GET", nonce);
@@ -285,13 +314,12 @@ test("回执写入失败后重启可补发原结果，已执行的请求不再�
     await hub.stop();
     const record = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:fixture-recovery" });
     const nonce = await submit(box, phone, "ingest", { records: [record] }, hub.time());
-    limits.space_bytes = 1;
-    hub.start();
-    await eventually(() => hub.db.get(record.id) ?? undefined);
+    const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
+    expect(hub.db.get(record.id)).not.toBeNull();
     await hub.stop();
+    restoreRequest();
     expect((await list(box, box.up, hub.credentials.get(box.space))).map(m => m.id)).toEqual([nonce]);
     expect(await list(box)).toEqual([]);
-    limits.space_bytes = defaultLimits.space_bytes;
     hub.start();
     expect(await reply(phone, box, nonce)).toMatchObject({ status: 200, body: { accepted: 1, duplicates: 0 } });
     await eventually(async () => (await list(box, box.up, hub.credentials.get(box.space))).length === 0 || undefined);
@@ -320,19 +348,17 @@ test("回执还没投出去时删掉记录，回执随删除清掉，原请求�
     await hub.stop();
     const record = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:fixture-erase" });
     const nonce = await submit(box, phone, "ingest", { records: [record] }, hub.time());
-    limits.space_bytes = 1;
-    hub.start();
-    await eventually(() => hub.db.get(record.id) ?? undefined);
+    const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
+    expect(hub.db.get(record.id)).not.toBeNull();
     await hub.stop();
     expect(hub.db.db.prepare("SELECT COUNT(*) AS n FROM relay_receipts").get()).toEqual({ n: 1 });
     expect(hub.db.deleteMany([record.id])).toBe(1);
     expect(hub.db.db.prepare("SELECT COUNT(*) AS n FROM relay_receipts").get()).toEqual({ n: 0 });
-    limits.space_bytes = defaultLimits.space_bytes;
+    restoreRequest();
     hub.start();
     await eventually(async () => (await list(box, box.up, hub.credentials.get(box.space))).length === 0 || undefined);
     expect(await list(box)).toEqual([]);
     expect(hub.db.get(record.id)).toBeFalsy();
-    expect(nonce).toBeTruthy();
   } finally { await hub.dispose(); relay.stop(true); }
 });
 
@@ -857,15 +883,14 @@ test("信箱查看窗口 op 走共享设置逻辑，禁私密读取，按完整�
     // reconnecting without running the setting twice or restarting early.
     await hub.stop();
     const nonce = await submit(box, admin, "settings.hub.put", { port: 49002 }, hub.time());
-    limits.space_bytes = 1;
-    hub.start();
+    const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
     await eventually(() => {
       const row = hub.db.db.prepare<[string], { result: string }>("SELECT result FROM relay_receipts WHERE id=?").get(nonce);
       return row && JSON.parse(row.result).status === 200 ? true : undefined;
     });
     expect(restarted).toBe(0);
     await hub.stop();
-    limits.space_bytes = defaultLimits.space_bytes;
+    restoreRequest();
     hub.start();
     expect(await reply(admin, box, nonce)).toEqual({ status: 200, body: { port: 49002, restarting: true } });
     await eventually(() => restarted === 1 || undefined);
@@ -892,8 +917,7 @@ test("历史导入经真实信箱在同一事务留下上行收据，换 nonce �
     const batch = { session_id: started.body.session_id, batch_number: 1, records: [record] };
     await hub.stop();
     const nonce = await submit(box, admin, "history.import.batch", batch, hub.time());
-    limits.space_bytes = 1;
-    hub.start();
+    const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
     const pending = await eventually(() => hub.db.db.prepare<[string], { result: string }>(
       "SELECT result FROM relay_receipts WHERE id=?").get(nonce));
     expect(hub.db.get(record.id)?.body).toBe(record.body);
@@ -901,7 +925,7 @@ test("历史导入经真实信箱在同一事务留下上行收据，换 nonce �
       status: 200, body: { items: [{ id: record.id, status: "added", remote_id: record.id }] },
     });
     await hub.stop();
-    limits.space_bytes = defaultLimits.space_bytes;
+    restoreRequest();
     hub.start();
     const response = await reply(admin, box, nonce);
     expect(response).toEqual(JSON.parse(pending.result));
@@ -1026,30 +1050,11 @@ test("record reads through the relay recheck repeated delivery without keeping q
     async function redeliver(op: string, body: object, betweenDeliveries: () => Promise<void>) {
       await hub.stop();
       const nonce = await submit(box, admin, op, body, hub.time());
-      let held: Uint8Array | null = null;
-      const put = relay.store.put;
-      relay.store.put = function(space, mailbox, id, bytes) {
-        try { return put.call(this, space, mailbox, id, bytes); }
-        catch (error) {
-          if (space === box.space && mailbox === box.down && id === nonce && error instanceof RelayError && error.status === 507) {
-            // Hold the encrypted request at the relay after the first rejected reply.
-            // An automatic retry could otherwise send the old result while the Hub is stopping.
-            held = this.get(space, box.up, id);
-            this.remove(space, box.up, id);
-          }
-          throw error;
-        }
-      };
-      limits.space_bytes = 1;
-      hub.start();
-      let envelope: Uint8Array;
-      try { envelope = await eventually<Uint8Array>(() => held ?? undefined); }
-      finally { relay.store.put = put; }
+      const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
       expect(hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(nonce)).toEqual({ result: "null" });
       await betweenDeliveries();
       await hub.stop();
-      limits.space_bytes = defaultLimits.space_bytes;
-      expect(relay.store.put(box.space, box.up, nonce, envelope)).toBe(true);
+      restoreRequest();
       hub.start();
       return nonce;
     }
@@ -1082,3 +1087,34 @@ test("record reads through the relay recheck repeated delivery without keeping q
     expect((await remote(box, box.down, "GET", privateReply)).status).toBe(404);
   } finally { await hub.dispose(); await relay.stop(); }
 }, 20_000);
+
+test("an encrypted mailbox delivers offline capture events after the Hub restarts, with a durable receipt", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    await configure(hub,relay.url);
+    const phone = await hub.pair(true), box = await deviceConfig(phone);
+    const key = "ac".repeat(16), now = Date.now()-500;
+    const events = ["intent","accepted","result"].map((phase,i) => ({
+      trace_key:key, operation:"audio.transcribe",seq:i+1,at_ms:now+i,phase,
+      outcome:i === 2 ? "failed" : "running",attrs:i === 2 ? {error_code:"storage"} : {},
+    }));
+    const batch = [...events, {trace_key:"ed".repeat(16), operation:"capture.state", seq:1, at_ms:now-60_000,
+      phase:"result", outcome:"succeeded", attrs:{control:"permission",target:"audio",value:"denied"}}];
+    await hub.stop();
+    const nonce = await submit(box,phone,"operations.publish",{events:batch},hub.time());
+    const envelope = relay.store.get(box.space,box.up,nonce)!;
+    expect(Buffer.from(envelope).toString()).not.toContain(key);
+    expect(Buffer.from(envelope).toString()).not.toContain("audio.transcribe");
+    expect(Buffer.from(envelope).toString()).not.toContain("denied");
+    hub.start();
+    expect(await reply(phone,box,nonce)).toEqual({status:200,body:{accepted:4,gaps:0}});
+    expect((await phone.send("operations.publish",{events:batch})).body).toEqual({accepted:4,gaps:0});
+    const report = await hub.admin("/v1/diagnostic-cases","POST",{minutes:15,category:"audio"});
+    expect(await report.json()).toMatchObject({summary:{trace_count:1,event_count:3,failures:[{step:"audio.transcribe",error_code:"storage"}]}});
+    const capture = await hub.admin("/v1/diagnostic-cases","POST",{category:"capture",from:new Date(now-30_000).toISOString(),to:new Date(now).toISOString()});
+    const { id } = await capture.json() as {id:string};
+    const snapshot = await hub.admin("/v1/diagnostic-cases/"+id);
+    expect(await snapshot.json()).toMatchObject({summary:{capture_count:1,failures:[]},
+      capture_history:{before:[{control:"permission",target:"audio",value:"denied",at_ms:now-60_000}],during:[]}});
+  } finally { await hub.dispose(); await relay.stop(); }
+}, 15_000);
