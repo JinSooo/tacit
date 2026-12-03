@@ -1,8 +1,37 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 import { toLocalIso } from "../../packages/record/index.ts";
+
+test("recent deletion seeks both bounds and preserves the overlap rules at the millisecond edges", () => {
+  const ctx = setup();
+  try {
+    const end = Date.parse("2026-06-18T16:00:00Z"), start = end - 15 * 60_000;
+    const at = (ms: number) => new Date(ms).toISOString();
+    const span = (from: number, to: string) => fixture({ kind: "span", t_start: at(from), t_end: to });
+    const removed = [fixture({ t_start: at(start) }), fixture({ t_start: at(end) }),
+      span(start - 1000, "2026-06-18T17:45:00.001+02:00")];
+    const kept = [span(start - 1000, "2026-06-18T17:45:00.000+02:00"), fixture({ t_start: at(start - 1) }),
+      span(end + 1, at(end + 1000))];
+    expect(ctx.db.ingest([...removed, ...kept]).accepted).toBe(6);
+    const prepare = spyOn(ctx.db.db, "prepare");
+    let preview, selectionSQL;
+    try {
+      preview = ctx.db.previewRecentDeletion(15, end);
+      selectionSQL = prepare.mock.calls.find(([sql]) => sql.includes("julianday(t_end)"))?.[0];
+    } finally { prepare.mockRestore(); }
+    expect(preview.count).toBe(3);
+    expect(selectionSQL).toBeDefined();
+    const plan = ctx.db.db.prepare<unknown[], { detail: string }>("EXPLAIN QUERY PLAN " + selectionSQL).all(start, end, at(start), start);
+    const details = plan.map(row => row.detail).join("\n");
+    expect(details).toMatch(/records_time \(t_start_ms>\? AND t_start_ms<\?\)/);
+    expect(details).toMatch(/records_span_end \(<expr>>\?\)/);
+    expect(ctx.db.forgetRecent(preview, end)).toEqual({ deleted: 3 });
+    for (const r of removed) expect(ctx.db.get(r.id)).toBeNull();
+    for (const r of kept) expect(ctx.db.get(r.id)).not.toBeNull();
+  } finally { ctx.cleanup(); }
+});
 
 test("批量真删一次撤下派生内容，连带修正，保留其他记录并阻止重导入", async () => {
   const ctx = setup(), store = new DistillStore(ctx.db);
