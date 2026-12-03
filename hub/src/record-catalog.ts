@@ -12,9 +12,16 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
     db.exec(`
       CREATE TABLE record_ingest_seq(seq INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE, text_hash BLOB);
       INSERT INTO record_ingest_seq(seq,record_id) SELECT rowid,id FROM records;
+      INSERT OR IGNORE INTO distill_state(k,v)
+        SELECT 'correction_ingest_seq',json(min(CAST(v AS INTEGER),(SELECT coalesce(max(seq),0) FROM record_ingest_seq)))
+        FROM distill_state WHERE k='correction_rowid';
     `);
   }
   db.exec(`
+    CREATE TABLE IF NOT EXISTS pending_frame_records(record_id TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS pending_frame_record_delete AFTER DELETE ON records BEGIN
+      DELETE FROM pending_frame_records WHERE record_id=old.id;
+    END;
     CREATE TRIGGER IF NOT EXISTS record_ingest_insert AFTER INSERT ON records BEGIN
       INSERT INTO record_ingest_seq(record_id) VALUES(new.id);
     END;

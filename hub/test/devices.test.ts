@@ -974,6 +974,10 @@ test("Agent 项目投影和查看端缓存按原文读取权限隔离", async ()
 
     const correction = fixture({ source: "manual.correction", corrects: evidence.id, sensitivity: "private", body: "合成私密内容" });
     expect(hub.db.ingest([correction]).accepted).toBe(1);
+    const found = await agent.send<{ records: { id: string; version_id: string }[] }>("agent.search", { tool: "codex", source: "manual.note" });
+    expect(found.body.records).toContainEqual(expect.objectContaining({ id: evidence.id, version_id: evidence.id }));
+    expect(await agent.send("agent.get", { tool: "codex", id: evidence.id, version_id: evidence.id, level: "detail" }))
+      .toMatchObject({ status: 200, body: { item: { version_id: evidence.id, private: true } } });
     const refreshed = await pull(agent, live.cursor, live.epoch);
     expect(refreshed.changes).toContainEqual(expect.objectContaining({ kind: "project_context" }));
     expect(JSON.stringify(refreshed.changes)).not.toContain(evidence.id);

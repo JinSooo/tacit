@@ -115,13 +115,19 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
   const store = new DistillStore(db), rules = new DistillRules(store);
   return db.db.transaction(() => {
     // 补处理先前版本已入库但未影响整理的修正，也去掉旧的独立修正片段。
-    const correctionCursor = store.getState<number>("correction_rowid") ?? 0;
-    const corrections = db.db.prepare("SELECT rowid,id,corrects,t_start FROM records WHERE source='manual.correction' AND rowid>? ORDER BY rowid").all(correctionCursor) as { rowid: number; id: string; corrects: string; t_start: string }[];
-    for (const r of corrections) {
-      store.removeRecord(r.id, r.t_start);
-      store.correctRecord(r.corrects);
+    const high = db.db.prepare<[], { seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
+    const previous = store.getState<number>("correction_ingest_seq");
+    const correctionCursor = previous ?? Math.min(high, store.getState<number>("correction_rowid") ?? 0);
+    if (high > correctionCursor) {
+      const corrections = db.db.prepare<[number,number], { id: string; corrects: string; t_start: string }>(`
+        SELECT r.id,r.corrects,r.t_start FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+        WHERE s.seq>? AND s.seq<=? AND r.source='manual.correction' ORDER BY s.seq`).all(correctionCursor, high);
+      for (const r of corrections) {
+        store.removeRecord(r.id, r.t_start);
+        store.correctRecord(r.corrects);
+      }
     }
-    if (corrections.length) store.setState("correction_rowid", corrections.at(-1)!.rowid);
+    if (previous === null || high > correctionCursor) store.setState("correction_ingest_seq", Math.max(high, correctionCursor));
     let cursor = store.getState<number>("cursor_ms");
     if (cursor === null) { cursor = now; store.setState("cursor_ms", cursor); }
     const enabled = store.getState<number>("enabled_ms") ?? enabledDefault;
