@@ -17,6 +17,9 @@ import CollectorCore
       let root = URL(fileURLWithPath: path, isDirectory: true)
       let models = flags["--models"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("models")
       let transport: any HubTransport
+      let env = ProcessInfo.processInfo.environment
+      let diagnosticRoot = env["RA_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      var scope = env["RA_OPERATION_SCOPE"]
       if let mode = flags["--transport"] {
         guard mode == "stdio", flags["--hub"] == nil else { throw WorkerError.arguments }
         // 在加载任何原生模型库之前接管 fd 0/1，防止原生库日志污染 JSONL 代理通道。
@@ -27,22 +30,50 @@ import CollectorCore
         let token = try String(contentsOf: root.appendingPathComponent("token"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw WorkerError.arguments }
         transport = Hub(base: hubURL, token: token)
+        // Legacy diagnostics follow only the local Hub authenticated by this worker's token.
+        let route = diagnosticRoot.flatMap { try? HubBinding.read(from: $0).route }
+        if hubURL.host != "127.0.0.1" || route.flatMap({ $0.remote == nil ? $0 : nil })
+          .map({ OperationRecorder.scope(route: $0, device: device, identity: token) }) != scope {
+          scope = nil
+        }
       }
       let remoteDelivery = flags["--remote-delivery"] == "yes" && flags["--transport"] == "stdio"
-      let worker = Worker(store: try AudioStore(dataDirectory: root), hub: transport, device: device, remoteDelivery: remoteDelivery) { try Models(directory: models) }
-      if let retry = flags["--retry"] {
-        do { try await worker.recover(retry) { try Whisper(modelDirectory: models) } }
-        catch RecordingRecoveryError.expired { exit(10) }
-        catch RecordingRecoveryError.noSpeech { exit(11) }
-        catch WorkerError.pendingDelivery { exit(12) }
-        catch WorkerError.deliveryPaused { exit(12) }
-        catch AudioError.busy { exit(13) }
-        catch RecordingRecoveryError.unconfirmedSelection { exit(14) }
-        return
-      }
-      let failures = try await worker.run()
-      if failures > 0 { exit(1) }
+      let store = try AudioStore(dataDirectory: root)
+      let recorder = diagnosticRoot.flatMap { directory in scope.flatMap { store.operationRecorder(directory: directory, scope: $0) } }
+      let launch = env["RA_OPERATION_WORKER"].flatMap { recorder?.trace(.transcription, subject: $0) }
+      let worker = Worker(store: store, hub: transport, device: device, remoteDelivery: remoteDelivery,
+                          recorder: recorder, launch: launch) { try Models(directory: models) }
+      await run(worker, retry: flags["--retry"], models: models)
     } catch WorkerError.deliveryPaused { return }
     catch { fputs("转写进程失败（参数、同步或本机资源不可用）\n", stderr); exit(1) }
+  }
+
+  private static func run(_ worker: Worker, retry: String?, models: URL) async {
+    let result: Int32
+    do {
+      result = try await runStatus(worker, retry: retry, models: models)
+    } catch WorkerError.deliveryPaused {
+      result = 0
+    } catch {
+      fputs("转写进程失败（参数、同步或本机资源不可用）\n", stderr)
+      await worker.flushDiagnostics()
+      exit(1)
+    }
+    await worker.flushDiagnostics()
+    if result != 0 { exit(result) }
+  }
+
+  private static func runStatus(_ worker: Worker, retry: String?, models: URL) async throws -> Int32 {
+    if let retry {
+      do { try await worker.recover(retry) { try Whisper(modelDirectory: models) } }
+      catch RecordingRecoveryError.expired { return 10 }
+      catch RecordingRecoveryError.noSpeech { return 11 }
+      catch WorkerError.pendingDelivery { return 12 }
+      catch WorkerError.deliveryPaused { return 12 }
+      catch AudioError.busy { return 13 }
+      catch RecordingRecoveryError.unconfirmedSelection { return 14 }
+      return 0
+    }
+    return try await worker.run() > 0 ? 1 : 0
   }
 }

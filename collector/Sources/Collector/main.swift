@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   )
   let switchWriteGate = RemoteSwitchWriteGate()
   lazy var remotePairing = RemotePairing(dataDirectory: config.dataDir)
-  lazy var hub = HubClient(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, onHealthEvent: { [weak self] in
+  lazy var hub = HubClient(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true, onHealthEvent: { [weak self] in
     nonisolated(unsafe) let delegate = self
     DispatchQueue.main.async { delegate?.writeStatus() }
   }, onLinked: { [weak self] _ in
@@ -79,8 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     )
   }()
   @MainActor private lazy var deviceDiscovery = DeviceDiscovery(advertiser: BonjourDeviceAdvertiser())
-  lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate)
-  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate)
+  lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true)
+  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate) { [config] scope in
+    OperationPublishing.recorder(config: config, scope: scope)
+  }
   private lazy var loginStartup = LoginStartup(home: FileManager.default.homeDirectoryForCurrentUser, dataDir: config.dataDir,
                                               beginWrite: switchWriteGate.begin, endWrite: switchWriteGate.end)
   @MainActor lazy var historyImporter = HistoryImporter(directory: config.dataDir, gate: switchWriteGate, operations: .init(

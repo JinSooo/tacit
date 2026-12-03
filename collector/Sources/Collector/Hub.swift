@@ -89,6 +89,7 @@ final class HubClient: @unchecked Sendable {
   private var retiredStatus: [HubBinding.Route?: OutboxStatus] = [:]
   private let writeGate: RemoteSwitchWriteGate?
   private let upload: CollectorUpload
+  private let operations: OperationPublishing?
   private let openOutbox: (URL) throws -> OutboxStore
   private var inFlight = false
   private let lock = NSLock()
@@ -127,7 +128,7 @@ final class HubClient: @unchecked Sendable {
   private let onHealthEvent: (@Sendable () -> Void)?
 
   init(config: Config, deviceSession: HostDeviceSession? = nil,
-       writeGate: RemoteSwitchWriteGate? = nil, onHealthEvent: (@Sendable () -> Void)? = nil,
+       writeGate: RemoteSwitchWriteGate? = nil, diagnostics: Bool = false, onHealthEvent: (@Sendable () -> Void)? = nil,
        openOutbox: @escaping (URL) throws -> OutboxStore = {
          // 远端代次的待发目录给信箱 journal 预留空间，二者合计不超过 1 GiB。
          let reserve = $0.lastPathComponent.hasPrefix("outbox-") && !$0.lastPathComponent.hasSuffix("-local")
@@ -139,7 +140,8 @@ final class HubClient: @unchecked Sendable {
     self.onHealthEvent = onHealthEvent
     self.writeGate = writeGate
     self.openOutbox = openOutbox
-    upload = CollectorUpload(config: config, deviceSession: deviceSession, onLinked: onLinked)
+    upload = CollectorUpload(config: config, deviceSession: deviceSession, diagnostics: diagnostics, onLinked: onLinked)
+    operations = diagnostics ? deviceSession.map { OperationPublishing(config: config, session: $0, writeGate: writeGate) } : nil
     queue = OutboundQueue()
     io.async { [self] in retryOutbox() }
   }
@@ -215,6 +217,7 @@ final class HubClient: @unchecked Sendable {
   }
 
   func flush() {
+    if let operations { Task(priority: .utility) { await operations.flush() } }
     Task {
       do { try writeGate?.begin() } catch { return }
       defer { writeGate?.end() }
@@ -258,13 +261,15 @@ final class HubClient: @unchecked Sendable {
         }
         let records = delivery.records
         guard let receipt = DeliveryReceipt.decode(delivery.body, batchCount: records.count) else {
+          delivery.trace?.record(.error, .running, .init(retryable: true, code: .unknown))
           finish(on: route, error: "后台未确认完整接收，待发送记录已保留。", done: nil)
           return
         }
         // 明确拒收只记数量，不把中枢返回的正文写入日志。
         let bad = receipt.rejected.count
         if bad > 0 { NSLog("tacit: hub 拒收 %d 条", bad) }
-        finish(on: route, error: nil, done: (delivery.route, Set(records.map(\.id)), records.count - bad, bad))
+        finish(on: route, error: nil, done: (delivery.route, Set(records.map(\.id)), records.count - bad, bad),
+               trace: delivery.trace, receipt: receipt)
       } catch DeviceClientError.hubBusy, DeviceClientError.operationError(_, 503, _), DeviceClientError.plaintextError(503, _) {
         finish(on: route, error: nil, done: nil, status: 503)
       } catch DeviceClientError.operationError(_, let status, _), DeviceClientError.plaintextError(let status, _) {
@@ -295,7 +300,9 @@ final class HubClient: @unchecked Sendable {
     Task { [weak self, writeGate] in
       guard let self else { writeGate?.end(); return }
       do {
-        guard let session = try await upload.remoteSession(for: route) else { throw RemoteDeviceSession.Failure.unavailable }
+        guard let (session, recorder) = try await upload.tracedRemoteSession(for: route) else {
+          throw RemoteDeviceSession.Failure.unavailable
+        }
         let delivery: RemoteDeviceSession.CaptureDelivery
         if let completed = try await session.completedCapture() {
           delivery = completed
@@ -326,18 +333,21 @@ final class HubClient: @unchecked Sendable {
           // “已交给传输”标记由 sendCapture 按实际打包的记录 ID 在任何网络 I/O 前写入。
           delivery = try await session.sendCapture(batch)
         }
+        let trace = delivery.ids.first.flatMap { recorder?.trace(.upload, subject: $0) }
         if let status = delivery.rejectedStatus {
+          trace?.record(.error, .running, .failure(DeviceClientError.operationError(op: "ingest", status: status, message: nil)))
           if let nonce = delivery.nonce { try await session.releaseRejectedCapture(nonce: nonce, status: status) }
           finish(on: route, rejectedStatus: status)
           return
         }
         guard let receipt = DeliveryReceipt.decode(delivery.body, batchCount: delivery.ids.count) else {
+          trace?.record(.error, .running, .init(retryable: true, code: .unknown))
           finish(on: route, error: "后台未确认完整接收，待发送记录已保留。", done: nil)
           return
         }
         let rejected = receipt.rejected.count
         let done = (route, Set(delivery.ids), delivery.ids.count - rejected, rejected)
-        finish(on: route, error: nil, done: done, relay: delivery.nonce.map { (session, $0) })
+        finish(on: route, error: nil, done: done, relay: delivery.nonce.map { (session, $0) }, trace: trace, receipt: receipt)
       } catch RemoteDeviceSession.Failure.awaitingReceipt, is RemoteSwitchWriteGate.Paused {
         finish(on: route, error: nil, done: nil)
       } catch DeviceClientError.envelopeTooLarge {
@@ -356,12 +366,21 @@ final class HubClient: @unchecked Sendable {
   }
 
   private func finish(on route: HubBinding.Route, error: String?, done: (HubBinding.Route, Set<String>, Int, Int)?, status: Int? = nil,
-                      relay: (RemoteDeviceSession, String)? = nil, failureCategory: UploadResponseFailure.Category? = nil) {
+                      relay: (RemoteDeviceSession, String)? = nil, failureCategory: UploadResponseFailure.Category? = nil,
+                      trace: OperationTrace? = nil, receipt: DeliveryReceipt? = nil) {
     io.async { [self] in
       var acknowledged = done
       if let done {
         do { try buffer(for: done.0).acknowledge(done.1, at: ProcessInfo.processInfo.systemUptime) }
-        catch { acknowledged = nil }
+        catch {
+          acknowledged = nil
+          trace?.record(.error, .running, .init(retryable: true, code: .storage))
+        }
+        if acknowledged != nil, let receipt {
+          trace?.record(.result, done.2 > 0 ? .succeeded : .failed,
+                        .init(status: .acknowledged, accepted: receipt.accepted, duplicates: receipt.duplicates,
+                              rejected: receipt.rejected.count))
+        }
       }
       let current = (try? config.hubRoute()) == route
       lock.lock()
@@ -557,11 +576,14 @@ final class PluginScheduler {
   private let jobs = DispatchQueue(label: "tacit.plugins", qos: .utility)
   private let deviceSession: HostDeviceSession?
   private let writeGate: RemoteSwitchWriteGate?
+  private let diagnosticRecorder: ((String) -> OperationRecorder?)?
 
-  init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil) {
+  init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
+       diagnosticRecorder: ((String) -> OperationRecorder?)? = nil) {
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
+    self.diagnosticRecorder = diagnosticRecorder
   }
 
   var available: Bool { config.repo != nil && FileManager.default.isExecutableFile(atPath: config.bun) }
@@ -570,18 +592,20 @@ final class PluginScheduler {
   func runAll() {
     guard available else { return }
     lock.lock(); if regularQueued { lock.unlock(); return }; regularQueued = true; lock.unlock()
+    let queuedAt = Date()
     jobs.async {
       self.lock.lock(); self.regularQueued = false; self.lock.unlock()
-      for p in self.plugins where self.canRun(p) { _ = self.run(p, since: nil) }
+      for p in self.plugins where self.canRun(p) { _ = self.run(p, since: nil, queuedAt: queuedAt) }
     }
   }
 
   /// 指定插件运行一次（立即运行、同步、导入）。完成回调在后台线程，参数是每个插件的结果。
   func run(_ names: [String], since: Date?, completion: (([String: Outcome]) -> Void)? = nil) {
     guard available else { completion?([:]); return }
+    let queuedAt = Date()
     jobs.async {
       var results: [String: Outcome] = [:]
-      for p in names where self.canRun(p) { results[p] = self.run(p, since: since) }
+      for p in names where self.canRun(p) { results[p] = self.run(p, since: since, queuedAt: queuedAt) }
       completion?(results)
     }
   }
@@ -602,21 +626,38 @@ final class PluginScheduler {
     return try resolved?.get()
   }
 
-  private func run(_ name: String, since: Date?) -> Outcome {
+  private func run(_ name: String, since: Date?, queuedAt: Date) -> Outcome {
     do { try writeGate?.begin() }
     catch { return Outcome(ok: false, accepted: 0, text: L10n.Settings.switchingBackend, at: Date()) }
     defer { writeGate?.end() }
     guard let repo = config.repo else { return Outcome(ok: false, accepted: 0, text: L10n.Settings.repoMissing, at: Date()) }
     lock.lock(); current = name; lock.unlock()
     defer { lock.lock(); current = nil; process = nil; lock.unlock() }
-    let route: HubBinding.Route
-    let connection: HostDeviceSession.Connection?
-    do {
-      route = try config.hubRoute()
-      connection = try resolveConnection(on: route)
-    } catch {
+    guard let route = try? config.hubRoute() else {
       return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
     }
+    let connection: HostDeviceSession.Connection?
+    do {
+      connection = try resolveConnection(on: route)
+    } catch {
+      if let diagnosticRecorder, let scope = OperationPublishing.pairedScope(config: config, route: route) {
+        let trace = diagnosticRecorder(scope)?.trace(.plugin)
+        trace?.queued(at: queuedAt)
+        trace?.record(.result, .failed, .failure(error))
+      }
+      return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
+    }
+    let recorder: OperationRecorder?
+    if let diagnosticRecorder, let connection {
+      recorder = diagnosticRecorder(connection.diagnosticScope)
+    } else if let diagnosticRecorder, let token = config.token {
+      recorder = diagnosticRecorder(OperationRecorder.scope(route: route, device: config.device, identity: token))
+    } else {
+      recorder = nil
+    }
+    let trace = recorder?.trace(.plugin)
+    trace?.queued(at: queuedAt)
+    trace?.record(.state, .running, .init(status: .claimed))
     let p = Process()
     p.executableURL = URL(fileURLWithPath: config.bun)
     if let connection {
@@ -644,9 +685,25 @@ final class PluginScheduler {
     p.standardOutput = out; p.standardError = FileHandle.nullDevice
     let started = Date()
     lock.lock()
-    guard active.contains(name) && isEnabled(name) else { lock.unlock(); return Outcome(ok: true, accepted: 0, text: L10n.Settings.disabledOrPaused, at: Date()) }
-    do { try p.run(); process = p; lock.unlock() } catch { lock.unlock(); return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.failedToStart, at: Date())) }
-    let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+    guard active.contains(name) && isEnabled(name) else {
+      lock.unlock()
+      trace?.record(.result, .cancelled, .init(status: .skipped))
+      return Outcome(ok: true, accepted: 0, text: L10n.Settings.disabledOrPaused, at: Date())
+    }
+    do {
+      try p.run(); process = p; lock.unlock()
+      trace?.record(.state, .running, .init(status: .processing))
+    } catch {
+      lock.unlock()
+      trace?.record(.result, .failed, .init(code: .unknown))
+      return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.failedToStart, at: Date()))
+    }
+    let timer = DispatchWorkItem {
+      if p.isRunning {
+        trace?.record(.error, .running, .init(code: .timeout))
+        p.terminate()
+      }
+    }
     DispatchQueue.global().asyncAfter(deadline: .now() + PluginImport.timeout(since: since), execute: timer)
     let summary: String
     if let connection, let deviceSession, let input {
@@ -668,10 +725,24 @@ final class PluginScheduler {
           deviceID: connection.deviceID,
           allowedSources: PluginProxy.allowedSources(for: name)
         ) { op, body in
-          guard let reply = try await deviceSession.send(op: op, body: body, on: connection.route) else {
-            throw DeviceClientError.deviceRemoved(message: nil)
+          var request = body
+          let count = body["records"]?.arrayValue?.count
+          if let context = await trace?.attempt(.init(status: .sending, recordCount: count)) {
+            request["operation_context"] = context.json
           }
-          return reply
+          do {
+            guard let reply = try await deviceSession.send(op: op, body: request, on: connection.route, diagnosticScope: recorder?.scope) else {
+              throw DeviceClientError.deviceRemoved(message: nil)
+            }
+            if let count, let receipt = DeliveryReceipt.decode(reply.bodyData, batchCount: count) {
+              trace?.record(.state, .running, .init(status: .acknowledged, accepted: receipt.accepted,
+                                                    duplicates: receipt.duplicates, rejected: receipt.rejected.count))
+            }
+            return reply
+          } catch {
+            trace?.record(.error, .running, .failure(error))
+            throw error
+          }
         }
       }
       proxyDone.wait()
@@ -688,6 +759,11 @@ final class PluginScheduler {
       accepted = j["accepted"] as? Int; failure = j["failure"] as? String
       warnings = j["warnings"] as? [String] ?? []
     }
+    let cancelled = lock.withLock { !active.contains(name) }
+    let outcome: OperationRecorder.Outcome = ok ? .succeeded : (cancelled ? .cancelled : .failed)
+    trace?.record(.result, outcome, .init(duration: Date().timeIntervalSince(started),
+                                          accepted: accepted.flatMap { $0 >= 0 ? $0 : nil },
+                                          code: cancelled ? .interrupted : (ok ? nil : .unknown)))
     let text = PluginImport.outcomeText(ok: ok, exitStatus: p.terminationStatus, accepted: accepted, elapsed: Date().timeIntervalSince(started), failure: failure, warnings: warnings)
     return set(name, Outcome(ok: ok, accepted: accepted ?? 0, text: text, at: Date()))
   }

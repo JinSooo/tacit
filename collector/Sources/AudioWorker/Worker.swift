@@ -80,14 +80,45 @@ final class Worker {
   let loadModels: () throws -> any Inference
   let decode: (Data) throws -> [Float]
   private var models: (any Inference)?
-  init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false, decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, loadModels: @escaping () throws -> any Inference) {
+  private let recorder: OperationRecorder?
+  private let launch: OperationTrace?
+  init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false,
+       decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, recorder: OperationRecorder? = nil,
+       launch: OperationTrace? = nil, loadModels: @escaping () throws -> any Inference) {
     self.store = store; self.hub = hub; self.device = device; self.remoteDelivery = remoteDelivery; self.decode = decode; self.loadModels = loadModels
+    self.recorder = recorder; self.launch = launch
   }
+
+  func flushDiagnostics() async { await recorder?.drain() }
   func inference() throws -> any Inference {
     if let models { return models }; let m = try loadModels(); models = m; return m
   }
-  func post(_ path: String, _ body: [String: Any]) async throws -> Data {
-    try await hub.request(path, body: JSONSerialization.data(withJSONObject: body))
+  func post(_ path: String, _ body: [String: Any], trace: OperationTrace? = nil) async throws -> Data {
+    let trace = trace ?? launch
+    let count = (body["records"] as? [[String: Any]])?.count
+    var request = body
+    if let context = await trace?.attempt(.init(status: .sending, recordCount: count)) {
+      request["operation_context"] = ["trace_key": context.trace_key, "operation": context.operation.rawValue, "seq": context.seq]
+      request["device"] = device
+    }
+    do {
+      let response = try await hub.request(path, body: JSONSerialization.data(withJSONObject: request))
+      if let count, let receipt = DeliveryReceipt.decode(response, batchCount: count) {
+        trace?.record(.state, .running, .init(status: .acknowledged, accepted: receipt.accepted,
+                                             duplicates: receipt.duplicates, rejected: receipt.rejected.count))
+      }
+      return response
+    } catch {
+      switch error {
+      case WorkerError.pendingDelivery:
+        trace?.record(.state, .running, .init(status: .requeued, retryable: true))
+      case WorkerError.deliveryPaused:
+        trace?.record(.state, .running, .init(status: .interrupted, retryable: true, code: .interrupted))
+      default:
+        trace?.record(.error, .running, .failure(error))
+      }
+      throw error
+    }
   }
   func audio(_ segment: AudioSegment, _ meta: AudioMetadata) throws -> [Float] {
     let decoded = try decode(store.readSegment(segment.file, meta: meta))
@@ -302,7 +333,11 @@ final class Worker {
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days,
         purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) { continue }
       let start = Date()
+      let trace = recorder?.trace(.transcription, subject: meta.id)
+      trace?.queued(at: AudioPolicy.date(meta.t_end ?? "") ?? start)
+      trace?.record(.state, .running, .init(status: .claimed))
       do {
+        trace?.record(.state, .running, .init(status: .processing))
         meta.segments = ordered(meta.segments)
         var cache = try clustered(meta)
         let meeting = !meta.meeting_apps.isEmpty
@@ -313,7 +348,7 @@ final class Worker {
           if uploaded.isEmpty { cache.hub = [] } else {
             guard try conversationExists(meta) else { continue }
             let response = try await post("/v1/audio/embeddings", ["device": device, "conversation_ref": meta.id, "t_start": meta.t_start,
-              "t_end": meta.t_end!, "speakers": uploaded.map { ["local": $0.local, "track": $0.track.rawValue, "seconds": $0.seconds, "centroid": $0.centroid] as [String: Any] }])
+              "t_end": meta.t_end!, "speakers": uploaded.map { ["local": $0.local, "track": $0.track.rawValue, "seconds": $0.seconds, "centroid": $0.centroid] as [String: Any] }], trace: trace)
             cache.hub = try JSONDecoder().decode(EmbeddingsResponse.self, from: response).speakers
           }
           guard Set(cache.hub.map(\.local)) == Set(uploaded.map(\.local)), Set(cache.hub.map(\.local)).count == cache.hub.count else { throw WorkerError.response }
@@ -334,15 +369,14 @@ final class Worker {
             var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)
             if remoteDelivery { record["id"] = meta.id }
             guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
-            let payload = try JSONSerialization.data(withJSONObject: ["device": device, "records": [record]])
             guard try conversationExists(meta) else { continue }
-            let response = try await hub.request("/v1/ingest", body: payload)
+            let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
             if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
           }
         }
         guard try conversationExists(meta) else { continue }
-        if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:]) }
+        if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:], trace: trace) }
         var completed = meta
         try completed.transition(to: next, at: Date())
         if let saved {
@@ -350,6 +384,12 @@ final class Worker {
         }
         try store.updateMetadata(completed)
         meta = completed
+        if next == .waiting_me {
+          trace?.record(.state, .running, .init(status: .requeued))
+        } else {
+          trace?.record(.result, .succeeded, .init(status: next == .skipped ? .skipped : .acknowledged,
+                                                   duration: Date().timeIntervalSince(start)))
+        }
       } catch WorkerError.deliveryPaused {
         return failures
       } catch WorkerError.pendingDelivery {
@@ -357,13 +397,23 @@ final class Worker {
         // Retain the audio and its retry budget for the next run.
         continue
       } catch {
-        if (try? conversationExists(meta)) == false { continue }
+        if (try? conversationExists(meta)) == false {
+          trace?.record(.result, .cancelled, .init(status: .interrupted))
+          continue
+        }
         // 不序列化底层异常；HTTP 错误可能携带请求内容或服务端转写文字。
         do {
           try meta.transition(to: .failed, at: Date(), error: "音频处理失败")
           try store.updateMetadata(meta)
+          let retry = (meta.attempts ?? 0) < 3
+          if retry { trace?.record(.error, .running, .init(status: .requeued, retryable: true, code: .unknown)) }
+          else { trace?.record(.result, .failed, .init(retryable: false, code: .unknown)) }
         } catch {
-          if (try? conversationExists(meta)) == false { continue }
+          if (try? conversationExists(meta)) == false {
+            trace?.record(.result, .cancelled, .init(status: .interrupted))
+            continue
+          }
+          trace?.record(.error, .running, .init(retryable: true, code: .storage))
           fputs("\(meta.id) metadata_failed\n", stderr)
         }
         failures += 1
