@@ -31,7 +31,7 @@ import CollectorCore
       let remoteDelivery = flags["--remote-delivery"] == "yes" && flags["--transport"] == "stdio"
       let worker = Worker(store: try AudioStore(dataDirectory: root), hub: transport, device: device, remoteDelivery: remoteDelivery) { try Models(directory: models) }
       if let retry = flags["--retry"] {
-        do { try await worker.recover(retry) }
+        do { try await worker.recover(retry) { try Whisper(modelDirectory: models) } }
         catch RecordingRecoveryError.expired { exit(10) }
         catch RecordingRecoveryError.noSpeech { exit(11) }
         catch WorkerError.pendingDelivery { exit(12) }
