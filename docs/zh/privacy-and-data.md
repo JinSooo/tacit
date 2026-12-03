@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ dddcfa98eca1ff5107cc68aabe4af5a18d84497b -->
+<!-- source: docs/privacy-and-data.md @ 4158d9ac89e94fe05a3aaeee645478b33c9200d3 -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -100,6 +100,8 @@ bun hub/src/cli.ts backup restore --bundle <备份目录> --data-dir <空的新�
 ### 保留原文，让一段退出整理
 
 中枢管理员可以在 Mac 或 Windows 展开时间线上的一段，选择退出整理。确认前请核对这段包含哪些原文。同一条原文若用于多段，其他段对它的引用也受影响。Tacit 会撤下用过它的摘要，以后整理也会跳过它。你仍能从全部记录打开原文，原先有读取权限的 AI 工具也能主动搜索和读取它。
+
+Android 的「手机对话总结」也遵守这个选择。手机经直连或中转信箱同步后，会撤下用过该转写的旧总结，跳过包含该转写的对话。同步时正在生成的总结也会丢弃。手机离线时仍可能显示或生成总结，下次同步后生效。录音原文及其读取权限照旧。
 
 ### 标记以后想找的原话
 

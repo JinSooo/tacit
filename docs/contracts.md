@@ -688,10 +688,10 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 |---|---|---|---|
 | `ingest` | `{ records }` | 同 `/v1/ingest` | 额外规则：`record.device` 必须等于调用方；`source` 与修正范围按 6.10.1 检查，不符合的那一条进 `rejected` |
 | `delete` | `{ ids }`（1–100） | `{ deleted }` | `collect` 和 `view` 只删除本设备的记录，忽略已知属于其他设备的 id。中枢还没有的 id 留一个不含内容的墓碑，之后同 id 的记录到达时按重复处理。`admin` 可以删除任意已入库记录；远程设备删除其他设备的记录受 6.11.4 限额，删本设备记录不计入。所有路径走真删流程，连带删除目标的修正。 |
-| `sync` | `{ cursor }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
-| `sync.ack` | `{ cursor }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更 |
-| `conversations` | `{ from, to }`（毫秒，范围不超过 32 天） | `{ conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、还在等）不返回，手机照旧显示自己的原文。 |
-| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points ≤ 5 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ saved: [id], stale: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。手机只在这一场的记录都已被中枢确认接收后才发。 |
+| `sync` | `{ cursor, summary_exclusions? }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；Android 用 `summary_exclusions: true` 接收退出整理标记；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
+| `sync.ack` | `{ cursor, summary_exclusions? }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更。只有 Android 带 `summary_exclusions: true` 才确认并移除退出整理变更。 |
+| `conversations` | `{ from, to }`（毫秒，范围不超过 32 天） | `{ conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
+| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points ≤ 5 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
 | `audio.sync`、`audio.sync.ack`、`audio.embeddings`、`audio.skipped`（body 带 `conversation_ref`）、`audio.samples`、`audio.lines` | 同 5.4 对应接口 | 同 5.4 | `audio.lines` 对应本机 `POST /v1/audio/lines`（`{ conversation_ref, lines: [{ at, speaker_id, hidden }] }` → `{ stored }`）。设备只可上传分给自己的样本；对话键不能属于其他设备；上传 `audio.lines` 前须已上传该对话的记录或声纹。本机登记的 Mac（`platform=mac`、`local_only=1`）与历史 `device="mac"` 共享音频归属、清理与分场身份，远端设备按各自 `device_id` 隔离。 |
 | `collector.status` | `{ time, transcription: { pending, failed } \| null, outbox_bytes, outbox_dropped, outbox_degraded, hub_busy, queue_peak }` | `{ ok: true }` | 采集端每 60 秒或出错时上报本机健康状态；`time` 为带时区的 RFC 3339，`transcription` 为 `null` 表示录音关闭。中枢按 `device_id` 存进 `distill_state`（`collector_status:<device_id>`），状态接口优先读取已登记设备的上报（优先本机 Mac），无上报时回落到 `collector-status.json`。移除设备时清除其上报。 |
 
@@ -699,11 +699,12 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 ### 6.6 下发变更
 
-- 新表 `device_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, source TEXT, source_ref TEXT, created_at TEXT NOT NULL)`，与触发它的写入同一事务：
+- 待下发变更写入 `device_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, source TEXT, source_ref TEXT, created_at TEXT NOT NULL)`。删除和修正与触发变更的写入在同一事务：
   - `delete`：删除一条 `device` 是已配对设备的记录（不论删除由谁发起，包括这台设备自己，回声无害）。删除可同步的修正时也向其原记录所属设备下发删除。
   - `correction`：入库一条 `manual.correction`，其 `corrects` 指向已配对设备的记录（不论修正来自 Mac 还是手机）。
-- `sync` 返回的 `changes` 为 `{ seq, kind: "delete", id, source, source_ref }` 或 `{ seq, kind: "correction", record: RecordV1 }`；修正记录若已被删除则跳过这条变更。`cursor` 推进到本页最后一条已扫描的变更，`more` 按队列判断，`changes` 为空时也可能需要继续翻页或确认。修正里的 `record` 不含中枢字段 `t_received`。
-- 手机收到 `delete`：删本地记录、它的修正和待发送条目，写本地墓碑；收到 `correction`：按原样存入本地库（同 id 已存在就跳过）。处理完再 `sync.ack`。
+  - `summary_exclusion`：支持该变更的 Android 同步时，中枢把已退出整理且属于这台设备的录音原文补进队列，既有库里的标记也会下发。仅含 `{ seq, kind: "summary_exclusion", id }`，`id` 是 `android.audio` 原文根 ID，不含正文和修正。中枢按设备记录确认，直到确认前都可重放。
+- `sync` 的 `changes` 中，删除返回 `{ seq, kind: "delete", id, source, source_ref }`，修正返回 `{ seq, kind: "correction", record: RecordV1 }`。修正需仍可公开读取，`record` 不含中枢字段 `t_received`。`cursor` 推进到本页最后一条已扫描的变更，`more` 按队列判断，`changes` 为空时也可能需要继续翻页或确认。
+- 手机收到 `delete`：删本地记录、它的修正和待发送条目，写本地墓碑；收到 `correction`：按原样存入本地库（同 id 已存在就跳过）。收到 `summary_exclusion` 时在本地加密库保存标记，并在同一事务撤下引用该原文的手机总结和中枢总结缓存。任一成员退出整理，整场不再交给手机模型；存结果前重新检查。原文、修正、权限和同步状态照旧。真删仍走 `delete`，删除标记并保留墓碑。处理完再 `sync.ack`。直连和中转信箱沿用同一套操作。
 - 设备移除时删掉它全部待下发变更。
 
 ### 6.7 手机上传

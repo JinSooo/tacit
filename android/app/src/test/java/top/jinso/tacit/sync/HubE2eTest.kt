@@ -10,8 +10,14 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.summary.WrittenSummary
+import top.jinso.tacit.summary.writePhoneSummary
 import java.net.URI
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 class HubE2eTest {
     @Test fun pairUploadReceiveEditsAndAcknowledge() {
@@ -42,6 +48,54 @@ class HubE2eTest {
             .put("source", source).put("kind", "event").put("t_start", Instant.now().toString())
             .put("sensitivity", "normal").put("capture", JSONObject().put("method", "manual"))
             .put("title", "合成记录").put("body", "用于离线互通验证").put("corrects", parent)
+
+        fun recording(device: String, ref: String, at: Instant): JSONObject {
+            val start = at.truncatedTo(ChronoUnit.SECONDS)
+            val clock = start.atOffset(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+            return note("android.audio").put("device", device).put("source_ref", ref).put("kind", "span")
+                .put("t_start", start.toString()).put("t_end", start.plusSeconds(1).toString())
+                .put("capture", JSONObject().put("method", "asr"))
+                .put("body", "[$clock] 我：这一轮确认苗圃标签明天由罗老师校对，然后更新出库清单。")
+        }
+
+        suspend fun excludeWhileWriting(record: JSONObject, send: suspend (String, JSONObject) -> JSONObject) {
+            val id = record.getString("id")
+            val day = Instant.parse(record.getString("t_start")).atZone(ZoneId.systemDefault()).toLocalDate()
+            val summary = JSONObject().put("id", id).put("record_ids", JSONArray(listOf(id)))
+                .put("title", "Nursery stock").put("summary", "Rowan will check the labels.").put("points", JSONArray())
+            val upload = JSONObject().put("summarizing", true).put("summaries", JSONArray(listOf(summary)))
+            val excluded = mutableSetOf<String>()
+            val lock = Any()
+            suspend fun sync() {
+                pullChanges({ op, body -> send(op, body) }) { page ->
+                    synchronized(lock) { excluded += page.filterIsInstance<RecordChange.SummaryExclusion>().map { it.id } }
+                }
+            }
+            var calls = 0
+            var writes = 0
+            suspend fun write(id: String, request: suspend () -> Unit) = writePhoneSummary(lock, { id in excluded }, {
+                calls++
+                request()
+                WrittenSummary("Nursery stock", "Rowan will check the labels.", emptyList())
+            }) { writes++; true }
+            assertFalse(write(id) {
+                val drafts = request("/v1/days/$day", "GET").getJSONArray("drafts")
+                val draft = (0 until drafts.length()).map(drafts::getJSONObject).single {
+                    id in it.getJSONArray("record_ids").strings()
+                }
+                val member = JSONObject().put("t_start", draft.getString("t_start")).put("record_ids", draft.getJSONArray("record_ids"))
+                assertTrue(request("/v1/days/$day/segments/${draft.getString("id")}/exclude", "POST", member).getInt("excluded") > 0)
+                sync()
+            })
+            assertEquals(setOf(id), excluded)
+            assertEquals(listOf(id), send("conversations.put", upload).getJSONArray("excluded_record_ids").strings())
+            sync()
+            assertFalse(write(id) { error("An excluded recording must never reach the model again") })
+            assertTrue(write(Ids.next()) {})
+            assertEquals(2, calls)
+            assertEquals(1, writes)
+            assertEquals(record.getString("body"), request("/v1/records/$id", "GET").getString("body"))
+        }
 
         assertTrue(matchesHub(origin, invite.hubId))
         val keys = DeviceEnvelope.generate()
@@ -111,6 +165,11 @@ class HubE2eTest {
         assertEquals(purge, audio.purgeBefore)
         assertTrue(phone.send("audio.sync.ack", audio.ack()).getBoolean("acknowledged"))
         assertNull(AudioSync.parse(phone.send("audio.sync")).purgeBefore)
+        runBlocking {
+            val record = recording(device, "fixture:direct-exit", Instant.now().minusSeconds(10))
+            assertEquals(1, phone.send("ingest", JSONObject().put("records", JSONArray(listOf(record)))).getInt("accepted"))
+            excludeWhileWriting(record, phone::send)
+        }
 
         // Keep the LAN listener active after removal so the authenticated client sees plain 401.
         request("/v1/settings/devices/pairing", "POST")
@@ -139,9 +198,7 @@ class HubE2eTest {
             val mailbox = RelayMailbox(config)
             val state = JSONObject().put("relay", config.json())
             val journal = RelayJournal(state, {})
-            val record = note("android.audio").put("device", paired.id).put("source_ref", "fixture:relay-audio")
-                .put("t_end", Instant.now().plusSeconds(1).toString())
-                .put("body", "[10:00:00] 我：这是合成的测试录音。")
+            val record = recording(paired.id, "fixture:relay-audio", Instant.now().minusSeconds(10))
             val id = record.getString("id")
             val batch = listOf(id to record)
             val mobile = OperationJournal(null,"synthetic-relay",System.currentTimeMillis())
@@ -181,6 +238,8 @@ class HubE2eTest {
             assertTrue(exchange.send("audio.sync.ack", policy.ack()).getBoolean("acknowledged"))
             assertEquals(0, exchange.send("conversations.put", JSONObject().put("summarizing", false).put("summaries", JSONArray()))
                 .getJSONArray("saved").length())
+            journal.finishRound()
+            excludeWhileWriting(record, exchange::send)
         }
     }
 }

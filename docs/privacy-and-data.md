@@ -99,6 +99,8 @@ Deleting a record in Tacit permanently deletes its content from the database:
 
 On Mac or Windows, a Hub administrator can expand a timeline segment and exclude it from summarization. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
 
+Android also applies this choice to conversation summaries written on the phone. After syncing directly or through the mailbox, the phone removes summaries that used the excluded transcript and skips any conversation that contains it. A model response still in progress when the phone receives the change is discarded. Until an offline phone syncs, it may still show or create a summary. The original transcript keeps its existing access permissions.
+
 ### Mark a passage you want to find again
 
 Select text in a public original on Mac or Windows and mark the passage. Open it from Search to read the selected version, including after a later correction changes the wording. The mark refers to that version and selection. Making the original private or deleting it removes the mark. Removing a mark keeps the original.

@@ -8,18 +8,17 @@ import type { ReviewItem } from "./day-review.ts";
 import type { DistillStore } from "./store.ts";
 
 export const distillExclusionPrefix = "distill_excluded:";
-const prefix = distillExclusionPrefix;
-const eligibleRoot = (root: string) => `NOT EXISTS (SELECT 1 FROM distill_state excluded WHERE excluded.k='${prefix}' || (${root}))`;
+const eligibleRoot = (root: string) => `NOT EXISTS (SELECT 1 FROM distill_state excluded WHERE excluded.k='${distillExclusionPrefix}' || (${root}))`;
 export const eligibleDistillRoot = eligibleRoot("r.id");
 export const eligibleDistillVersion = eligibleRoot(recordRoot("r"));
 
 export function excludedDistillRoot(hub: HubDB, root: string) {
-  return !!hub.db.prepare("SELECT 1 FROM distill_state WHERE k=?").get(prefix + root);
+  return !!hub.db.prepare("SELECT 1 FROM distill_state WHERE k=?").get(distillExclusionPrefix + root);
 }
 
 export function anyExcludedRoots(hub: HubDB, roots: readonly string[]) {
   return roots.length > 0 && !!hub.db.prepare(`SELECT 1 FROM json_each(?) ids
-    CROSS JOIN distill_state s ON s.k='${prefix}' || ids.value LIMIT 1`).get(JSON.stringify(roots));
+    CROSS JOIN distill_state s ON s.k='${distillExclusionPrefix}' || ids.value LIMIT 1`).get(JSON.stringify(roots));
 }
 
 export function excludedDistillRecord(hub: HubDB, id: string) {
@@ -30,7 +29,7 @@ export function excludedDistillRecord(hub: HubDB, id: string) {
 export function markDistillExclusions(store: DistillStore, roots: ReadonlySet<string>, now: number, date = localDateString(now)) {
   const mark = store.hub.db.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES (?, 'true')");
   const added = new Set<string>();
-  for (const root of roots) if (mark.run(prefix + root).changes) added.add(root);
+  for (const root of roots) if (mark.run(distillExclusionPrefix + root).changes) added.add(root);
   if (added.size) store.withdrawExcludedEvidence(added, date, now);
   return added.size;
 }
