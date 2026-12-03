@@ -16,7 +16,7 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { applyTimelineCorrections, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
+import { applyTimelineCorrections, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
   reviewWindowChanged, timelineCorrectionKey, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 import { readGeneral } from "../general-settings.ts";
 import { localDateString, localDayBounds, localDayStart } from "../local-date.ts";
@@ -750,6 +750,7 @@ export class DistillStore {
         detail.summary = null;
         delete detail.overview_input;
         delete detail.overview_checked_ms;
+        if (detail.item_claims) detail.item_claims = copyItemClaims(detail, items);
       }
       detail.items = items;
       detail.timeline = items.map(item => ({
