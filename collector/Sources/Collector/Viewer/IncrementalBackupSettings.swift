@@ -51,14 +51,18 @@ enum IncrementalBackup {
     }
   }
 
-  static func pickFolder() async -> URL? {
+  @MainActor static func pickFolder(
+    present: (NSOpenPanel, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { panel, reply in
+      panel.begin(completionHandler: reply)
+    }
+  ) async -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
     panel.resolvesAliases = true
     return await withCheckedContinuation { continuation in
-      panel.begin { response in continuation.resume(returning: response == .OK ? panel.url : nil) }
+      present(panel) { response in continuation.resume(returning: response == .OK ? panel.url : nil) }
     }
   }
 
@@ -131,8 +135,8 @@ struct IncrementalBackupSettingsRows: View {
       Text(state.path).font(.caption).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
       if let last = state.last {
         SettingsMessage(text: L10n.text(
-          zh: "最近备份 (last.createdAt.formatted())，(last.records) 条记录。",
-          en: "Last backup (last.createdAt.formatted()), (last.records) records."
+          zh: "最近备份 \(last.createdAt.formatted())，\(last.records) 条记录。",
+          en: "Last backup \(last.createdAt.formatted()), \(last.records) records."
         ), warning: false)
       }
     }
