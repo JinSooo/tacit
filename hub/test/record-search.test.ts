@@ -199,6 +199,11 @@ test("old encrypted v19 snapshots page without installing the indexes and normal
     expect(allPages(frozen, { q: "育苗" })).toEqual([newer.id]);
     expect(allPages(frozen, { q: "苗" })).toEqual([newer.id]);
     expect(allPages(frozen, { q: "龘" })).toEqual([]);
+    const cursor = recordListCursor(Date.parse(at(10)), "0".repeat(26), 1);
+    expect(allPages(frozen, { q: "育苗", cursor, device: "mac" })).toEqual([newer.id]);
+    expect(frozen.list(new URLSearchParams({ q: "inventory", device: "mac", limit: "1" }), agent)
+      .records.map(row => row.id)).toEqual(["33000".padStart(26, "0")]);
+    expect(allPages(frozen, { q: "garden", device: "mac", from: at(3), to: at(4) })).toEqual([newer.id]);
   }
   finally { frozen.close(); }
   expect(readFileSync(ctx.file)).toEqual(oldBytes);
