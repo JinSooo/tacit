@@ -1,3 +1,5 @@
+import { quoteMarkReads, quoteMarkWrite } from "../quote-marks.ts";
+
 export const pairingRoles = ["collect", "view", "admin"] as const;
 export type PairingRole = typeof pairingRoles[number];
 export type DeviceRole = PairingRole | "agent";
@@ -14,7 +16,7 @@ const collectOps = new Set([
   "audio.skipped", "audio.samples", "audio.lines", "conversations", "conversations.put", "collector.status", "relay",
 ]);
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
-export const freshRecordReads = new Set(["records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
+export const freshRecordReads = new Set([...quoteMarkReads, "records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
 export const projectionReads = new Set(["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", ...freshRecordReads]);
 const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
 const statusOps = new Set(["status.get", "diagnostics.get"]);
@@ -23,7 +25,7 @@ export const historyImportOps = new Set([
   "history.import.changes", "history.import.verify",
 ]);
 const adminOps = new Set([
-  "agent.enroll",
+  "agent.enroll", quoteMarkWrite,
   ...historyImportOps,
   "devices.role.update", "devices.remove", "devices.pairing.create", "devices.pairing.cancel", "devices.list",
   "privacy.forget.preview", "privacy.forget",

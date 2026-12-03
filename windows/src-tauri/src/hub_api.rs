@@ -88,7 +88,8 @@ async fn request(
         && matches!(path.rsplit('/').next(), Some("quote" | "agent-reads"));
     let recent_deletion = method == Method::POST
         && matches!(path, "/v1/privacy/forget/preview" | "/v1/privacy/forget");
-    if bound_read || recent_deletion {
+    let quote_marks = path == "/v1/quote-marks" || path.starts_with("/v1/quote-marks/");
+    if bound_read || recent_deletion || quote_marks {
         let mut query = query.unwrap_or_default();
         let generation = query.remove("backend_generation")
             .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
@@ -460,6 +461,20 @@ async fn remote_request(
         }
         (Method::GET, ["projects", project, "pending-evidence", id]) => {
             fetch_remote_record(&session, &proj, id, false, Some(project)).await
+        }
+        (Method::GET, ["quote-marks"]) => {
+            let fields = query_map(query, &["q", "from", "to", "source", "cursor"], &[], &[]);
+            send_op(&session, "quote-marks.list", Value::Object(fields), timeout).await
+        }
+        (Method::GET, ["quote-marks", "selection"]) => {
+            let fields = query_map(query, &["record_id", "version_id"], &["start", "end"], &[]);
+            send_op(&session, "quote-marks.selection", Value::Object(fields), timeout).await
+        }
+        (Method::PUT, ["quote-marks", "selection"]) => {
+            send_op(&session, "quote-marks.set", body.unwrap_or_else(|| json!({})), timeout).await
+        }
+        (Method::GET, ["quote-marks", id]) => {
+            send_op(&session, "quote-marks.get", json!({ "id": id }), timeout).await
         }
         (Method::GET, ["records", id, kind @ ("quote" | "agent-reads")]) => {
             let (op, mut fields) = if *kind == "quote" {

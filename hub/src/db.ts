@@ -20,6 +20,7 @@ import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type R
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
+import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
@@ -226,6 +227,7 @@ export class HubDB {
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
         ensureRecordCatalog(this.db);
+        ensureQuoteMarks(this.db);
         ensureChatAliasState(this.db);
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
@@ -557,7 +559,10 @@ export class HubDB {
         const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
         tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
+      const hasQuoteMarks = !this.frozen || !!this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quote_marks'").get();
       for (const id of corrected) {
+        if (hasQuoteMarks) withdrawPrivateQuoteMarks(this.db, id);
         const remaining = privateRoots.has(id) ? this.effective(id) : null;
         if (remaining && remaining.sensitivity !== "private") this.withdrawHistoryPrivacy(id, remaining);
         else store.correctRecord(id);

@@ -12,6 +12,7 @@ import { SettingsPage } from "./SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { TaskDetailPage, TaskStory } from "./TaskPage";
 import { RecordInspector } from "./RecordInspector";
+import type { QuoteMarkLink } from "./quoteMarks";
 import { RecordLiveAccess } from "./RecordLiveActions";
 import "./detail-navigation.css";
 import { Timeline } from "./Timeline";
@@ -34,6 +35,7 @@ type DetailEntry = {
   key: number;
   trigger?: HTMLElement;
   evidence?: { project: string; hubGeneration: number };
+  marked?: QuoteMarkLink;
 };
 
 export default function App() {
@@ -84,11 +86,13 @@ export default function App() {
   const projectList = projectResource.data;
   const evidenceReady = hubReady && (snapshot?.remote?.mode !== "remote" ||
     (!!snapshot.remote.channel && snapshot.remote.channel.kind !== "offline" && !snapshot.remote.frozen && snapshot.remote.role !== "collect"));
+  const admin = snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin";
   const recordAccess = {
     generation: remoteGen,
     revision: readerRevision,
     quote: evidenceReady && !snapshot?.remote?.binding_error,
-    audit: evidenceReady && !snapshot?.remote?.binding_error && (snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin"),
+    audit: evidenceReady && !snapshot?.remote?.binding_error && admin,
+    mark: evidenceReady && !snapshot?.remote?.binding_error && admin,
   };
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
@@ -300,9 +304,9 @@ export default function App() {
     setSettings(undefined);
   }
 
-  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"]) {
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"], marked?: QuoteMarkLink) {
     const trigger = document.activeElement;
-    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence };
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence, marked };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
   }
 
@@ -328,8 +332,8 @@ export default function App() {
       <section className={`reading-column ${entry.kind === "record" ? "record-page" : entry.kind === "story" ? "task-page" : "task-detail-page"}`} lang={lang}>
         {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang}
           key={entry.evidence ? String(evidenceReady && entry.evidence.hubGeneration === remoteGen && !covered) : undefined}
-          pendingProject={entry.evidence?.project}
-          evidenceReady={evidenceReady && entry.evidence?.hubGeneration === remoteGen && !covered} deleted={() => {
+          pendingProject={entry.evidence?.project} marked={entry.marked}
+          evidenceReady={evidenceReady && (entry.evidence?.hubGeneration ?? entry.marked?.generation) === remoteGen && !covered} deleted={() => {
           entry.changed();
           closeDetail(entry);
         }} />}
@@ -360,8 +364,9 @@ export default function App() {
               {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
                 lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)}
                 onRecordsDeleted={() => setReaderRevision(n => n + 1)} statusError={Boolean(status.error)} />}
-              {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady}
-                query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord} />}
+              {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady} marksActive={!settings && !readerDepth}
+                query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord}
+                openMarked={(record, mark) => openDetail("record", record, () => {}, undefined, mark)} />}
               {route.page === "project" && (pageProject ? <ProjectPage project={pageProject} lang={lang} openEvidence={openEvidence} evidenceReady={evidenceReady && !settings && !readerDepth}
                 collapsed={collapsed} ready={Boolean(project)} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
                 : <ProjectMissing lang={lang} ready={hubReady && !projectResource.error} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
