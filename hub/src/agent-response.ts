@@ -35,7 +35,12 @@ export function fitItem(item: Fields, fits: () => boolean) {
       }
     }
     visit(item);
-    if (!largest) return;
+    if (!largest) {
+      // A legacy detail can exceed the cap through thousands of small properties alone.
+      const identity = new Set([...preserved, "title", "name", "source", "device", "t_start", "t_end", "private", "sensitivity", "truncated"]);
+      for (const key of Object.keys(item)) if (!identity.has(key)) delete item[key];
+      return;
+    }
     const { parent, key } = largest;
     const value = parent[key];
     if (typeof value === "string") {

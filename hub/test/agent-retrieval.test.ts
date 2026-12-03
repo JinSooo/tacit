@@ -35,6 +35,7 @@ test("filter-only search includes the entire local day, scopes every hit and kee
   const expected = createHash("sha256").update(JSON.stringify([original.title, original.body])).digest("hex");
   const ref = { record_id: original.id, version_id: original.id, content_hash: expected };
   expect(page.records[0]).toMatchObject(ref);
+  expect(page.records[0].snippet).toStartWith("预算初稿");
   expect((await read("timeline", filter)).page.records[0]).toMatchObject(ref);
   expect((await read("search", { q: "终稿" })).page.records[0]).toMatchObject({ id: revised.id, record_id: original.id, version_id: revised.id });
   const store = new DistillStore(ctx.db);
@@ -188,4 +189,11 @@ test("a large closed import advances its cursor without spreading every timestam
   const sliced = sliceFrames(rows, 0, Date.parse(example.t_start) + 86400000);
   expect(sliced.cursor_ms).toBe(Date.parse(example.t_start));
   expect(sliced.frames[0]!.record_ids).toHaveLength(total);
+});
+
+test("many short fields in a legacy detail object cannot overflow one MCP response", async () => {
+  const detail = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`field_${i}`, "synthetic"]));
+  new DistillStore(ctx.db).upsertThread({ id: "synthetic", status: "active", title: "旧格式事项", detail });
+  const { page } = await read("get", { id: "synthetic", level: "detail" });
+  expect(page).toMatchObject({ truncated: true, item: { id: "synthetic", title: "旧格式事项" } });
 });

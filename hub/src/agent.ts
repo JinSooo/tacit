@@ -135,6 +135,14 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
 }
 
 function snippet(body: string, terms: string[]): string | undefined {
+  if (!terms.length) {
+    let lead = "", size = 0;
+    for (const char of body) {
+      if (size++ === 120) return lead + "…";
+      lead += char;
+    }
+    return lead || undefined;
+  }
   const lower = body.toLowerCase();
   const matches = terms.map(term => lower.indexOf(term.toLowerCase())).filter(index => index >= 0);
   if (!matches.length) return undefined;
