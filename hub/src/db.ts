@@ -17,6 +17,7 @@ import { redactRecord } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
+import { ensureChatAliasState } from "./chat-aliases.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
 import { ensureRecordCatalog, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, stopAgentAudit } from "./agent-audit.ts";
@@ -217,6 +218,7 @@ export class HubDB {
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
         ensureRecordCatalog(this.db);
+        ensureChatAliasState(this.db);
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
       }).immediate();

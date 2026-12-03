@@ -107,11 +107,16 @@ export class DistillStore {
       // The ingest sequence survives deletion of the highest rowid. Recheck recent unfinished activities by event time.
       const rows = (before !== undefined
         ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
-        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR t_start_ms>?) AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
-      const result = sliceFrames(rows.map(r => this.hub.get(r.id)!),cursor,now,chatAliases(this.hub));
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source<>'manual.correction' AND (t_start_ms>=? OR source GLOB 'manual.*') AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+      const result = sliceFrames(rows.map(r => this.hub.stored(r.id)!),cursor,now,chatAliases(this.hub));
       const frames = result.frames.map(f => ({ ...f,id: ulid() }));
       for (const frame of frames) this.createFrame(frame);
       if (before === undefined) {
+        // A machine can sleep longer than the recent-time window while a frame is still open.
+        // Keep these IDs across restarts and retire them in the same transaction as the completed frame.
+        this.sql.exec("DELETE FROM pending_frame_records");
+        this.sql.prepare(`INSERT INTO pending_frame_records(record_id) SELECT value FROM json_each(?)
+          WHERE NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=value)`).run(JSON.stringify(rows.map(r => r.id)));
         const row = this.sql.prepare("SELECT MAX(seq) AS n FROM record_ingest_seq").get() as { n: number | null };
         this.setState("last_ingest_seq",Math.max(lastIngest,row.n ?? 0));
       }
@@ -121,14 +126,16 @@ export class DistillStore {
   createFrame(frame: Frame) {
     if (!frame.record_ids.length || new Set(frame.record_ids).size !== frame.record_ids.length) throw new InputError("片段记录不能为空或重复");
     this.sql.transaction(() => {
-      for (const id of frame.record_ids) {
-        if (!this.hub.get(id)) throw new InputError("片段引用的记录不存在");
-        if (this.sql.prepare("SELECT 1 FROM frame_records WHERE record_id=?").get(id)) throw new InputError("记录已有片段");
+      const ids = JSON.stringify(frame.record_ids);
+      if (this.sql.prepare("SELECT 1 FROM json_each(?) x WHERE NOT EXISTS(SELECT 1 FROM records r WHERE r.id=x.value) LIMIT 1").get(ids)) {
+        throw new InputError("片段引用的记录不存在");
+      }
+      if (this.sql.prepare("SELECT 1 FROM frame_records WHERE record_id IN (SELECT value FROM json_each(?)) LIMIT 1").get(ids)) {
+        throw new InputError("记录已有片段");
       }
       if (this.sql.prepare("SELECT 1 FROM frames WHERE id=?").get(frame.id)) throw new InputError("片段已存在");
       this.put("frames", "id", frame);
-      const insert = this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) VALUES(?,?)");
-      for (const id of frame.record_ids) insert.run(id,frame.id);
+      this.sql.prepare("INSERT INTO frame_records(record_id,frame_id) SELECT value,? FROM json_each(?)").run(frame.id, ids);
     })();
   }
   assign(frameId: string, threadId: string, method: "rule" | "llm" | "user", confidence: number) {

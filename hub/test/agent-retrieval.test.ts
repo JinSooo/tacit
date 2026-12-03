@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString } from "../src/local-date.ts";
+import { sliceStep } from "../src/distill/run.ts";
+import { sliceFrames } from "../src/distill/frames.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -165,4 +167,25 @@ test("search-index CLI checks and rebuilds both projections on an encrypted data
   ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
   expect((await read("search", { q: "舱门" })).page.records[0].id).toBe(record.id);
   expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("t");
+});
+
+test("an unsettled activity survives a restart and three days of sleep after its ingest cursor advanced", () => {
+  const store = new DistillStore(ctx.db);
+  const at = Date.parse("2026-03-12T12:00:00Z");
+  const old = fixture({ source: "manual.note", t_start: new Date(at).toISOString() });
+  store.setState("enabled_ms", at - 86400000);
+  ctx.db.ingest([old]);
+  store.setState("cursor_ms", at - 1000);
+  expect(sliceStep(ctx.db, false, at + 1000).frames).toBe(0);
+  ctx.db.close(); ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  expect(sliceStep(ctx.db, false, at + 3 * 86400000).frames).toBe(1);
+  expect(new DistillStore(ctx.db).frames().flatMap(frame => frame.record_ids)).toEqual([old.id]);
+});
+
+test("a large closed import advances its cursor without spreading every timestamp onto the stack", () => {
+  const example = fixture({ source: "manual.note" }), total = 140_000;
+  const rows = Array.from({ length: total }, (_, i) => ({ ...example, id: String(i).padStart(26, "0") }));
+  const sliced = sliceFrames(rows, 0, Date.parse(example.t_start) + 86400000);
+  expect(sliced.cursor_ms).toBe(Date.parse(example.t_start));
+  expect(sliced.frames[0]!.record_ids).toHaveLength(total);
 });

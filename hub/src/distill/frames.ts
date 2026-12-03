@@ -48,7 +48,8 @@ export function sliceFrames(records: RecordV1[], cursor_ms: number, now = Date.n
   };
   for (const r of sorted) add(r,frameKey(r, aliases));
   const open = groups.filter(g => now-g.last < gap);
-  const next = Math.max(cursor_ms, open.length ? Math.min(...open.map(g => g.start))-1 : Math.max(cursor_ms,...sorted.map(r => Date.parse(r.t_start))));
+  const next = Math.max(cursor_ms, open.length ? open.reduce((first, g) => Math.min(first, g.start), Infinity) - 1
+    : sorted.length ? Date.parse(sorted[sorted.length - 1]!.t_start) : cursor_ms);
   return {
     frames: groups.filter(g => !open.includes(g)).sort((a,b) => a.start-b.start || a.key.localeCompare(b.key)).map(g => ({
       t_start_ms: g.start, t_end_ms: g.end, key: g.key,
