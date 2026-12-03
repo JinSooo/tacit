@@ -107,20 +107,14 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
 }
 
 export function timelineRecord(hub: HubDB, id: string, visible = (_date: string, _item: ReviewItem) => true) {
-  const record = hub.db.prepare<[string], { id: string; t_start_ms: number; t_end: string | null }>(`
-    SELECT COALESCE(original.id,r.id) id,COALESCE(original.t_start_ms,r.t_start_ms) t_start_ms,
-      CASE WHEN original.id IS NULL THEN r.t_end ELSE original.t_end END t_end
+  const record = hub.db.prepare<[string], { id: string; t_start_ms: number }>(`
+    SELECT COALESCE(original.id,r.id) id,COALESCE(original.t_start_ms,r.t_start_ms) t_start_ms
     FROM records r LEFT JOIN records original ON r.source='manual.correction' AND r.corrects=original.id WHERE r.id=?`).get(id);
   if (!record) return null;
   const from = localDateString(record.t_start_ms);
-  const end = Date.parse(record.t_end ?? "");
-  const to = Number.isFinite(end) ? localDateString(Math.max(record.t_start_ms,end)) : from;
-  const days = hub.db.prepare<[string,string,string], { date: string }>(`
-    SELECT DISTINCT d.date
-    FROM days d JOIN json_each(d.detail,'$.items') i
-    WHERE d.date BETWEEN ? AND ?
-      AND EXISTS (SELECT 1 FROM json_each(i.value,'$.record_ids') r WHERE r.value=?)
-    ORDER BY d.date`).all(from,to,record.id);
+  // Saved segments retain the day key under which their actions and evidence are stored, even after a time zone change.
+  const days = hub.db.prepare<[string], { date: string }>(`
+    SELECT owner_id AS date FROM derived_record_refs WHERE record_id=? AND kind='day' ORDER BY owner_id`).all(record.id);
   const store = new DistillStore(hub);
   for (const { date } of days) {
     const items = store.dayView(date)?.detail?.items as ReviewItem[] | undefined;

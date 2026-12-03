@@ -7,6 +7,7 @@ import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { speechUnits, summaryLength } from "../i18n/units.ts";
 import type { HubDB } from "../db.ts";
+import { localDayStartAt, type DayBounds } from "../local-date.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
@@ -47,7 +48,7 @@ export interface ReviewItem {
   apps: TimelineApp[]; record_ids: string[]; devices?: string[]; project_id: string | null;
 }
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
-export interface ReviewDetail {
+export interface ReviewDetail extends Partial<DayBounds> {
   summary: string | null;
   timeline: { start: string; end: string; text: string }[];
   items: ReviewItem[];
@@ -58,6 +59,37 @@ export interface ReviewDetail {
   polished_segments?: PolishedSegment[];
   overview_input?: string;
   overview_checked_ms?: number;
+}
+
+/** A whole-day heading is reusable only when its original interval is known. */
+export function reviewWindowChanged(detail: Partial<ReviewDetail> | null, bounds: DayBounds): boolean {
+  if (!detail) return false;
+  return !detail.day_start || !detail.day_end || Date.parse(detail.day_start) !== Date.parse(bounds.day_start) ||
+    Date.parse(detail.day_end) !== Date.parse(bounds.day_end);
+}
+
+/** Changing the hub zone can move a published segment across midnight. Its existing owner still serves its evidence and edits. */
+export function displacedReviewItems(detail: Partial<ReviewDetail> | null, start: number, end: number): ReviewItem[] {
+  return (detail?.items ?? []).filter(item => {
+    const at = Date.parse(item.t_start);
+    return at < start || at >= end;
+  });
+}
+
+/** A previous whole-day heading can no longer describe this window; reuse only its retained, polished rows. */
+export function overviewFromDayItems(items: ReviewItem[], bounds: DayBounds, lang: Lang): string | null {
+  const start = Date.parse(bounds.day_start), end = Date.parse(bounds.day_end);
+  const sorted = items.filter(item => {
+    const at = Date.parse(item.t_start);
+    return at >= start && at < end;
+  }).sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start) || a.id.localeCompare(b.id));
+  const sentences = new Set<string>();
+  for (const item of sorted) {
+    const text = firstSentence(item.description || item.title).trim();
+    if (text) sentences.add(/[。！？.!?]$/u.test(text) ? text : text + (lang === "zh" ? "。" : "."));
+    if (sentences.size === 4) break;
+  }
+  return fitSummary([...sentences].join(lang === "zh" ? "" : " "), lang) || null;
 }
 
 type PolishedSegment = {
@@ -745,6 +777,15 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
       if (old) snapshot.pending = true;
       pending.push(entry);
     }
+  }
+  const displaced = new Map(displacedReviewItems(detail, start, localDayStartAt(start, 1)).map(item => [item.id, item]));
+  for (const old of unused) {
+    const item = displaced.get(old.id);
+    if (!item || old.pending) continue;
+    // Finalized legacy diaries tracked model inputs for the entire day.
+    preserved.push(!detail?.polished_segments && detail?.record_ids
+      ? { ...old, model_dependencies: detail.record_ids } : old);
+    projects.set(old.id, item.project_id);
   }
   const keep = new Set(preserved.map(segment => segment.id));
   const items = (detail?.items ?? []).filter(item => keep.has(item.id)).map(item => {

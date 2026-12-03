@@ -17,7 +17,7 @@ import { applyTimelineCorrections, DistillStore, timelineCorrectionKey, type Thr
 import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
 import { DistillRequests } from "./requests.ts";
-import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
+import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
 import { digestPieces, digestFrameSize } from "./digest-input.ts";
 import { daySummaryInput, projectSummaryInput, threadSummaryInput } from "./summary-input.ts";
@@ -34,7 +34,7 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
 import { nowSummary } from "../now-status.ts";
-import { composePolish, composeReview, incrementalReview, reviewPlan, reviewMaterial, type ReviewDetail } from "./day-review.ts";
+import { composePolish, composeReview, displacedReviewItems, incrementalReview, overviewFromDayItems, reviewPlan, reviewMaterial, reviewWindowChanged, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
@@ -890,6 +890,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const start = localDayStart(date);
   if (start === null || start > now) return { calls: 0, ok: false, error: "bad_request" };
   const next = localDayStartAt(start, 1);
+  const bounds = localDayBounds(start);
   const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
   const revision = contentRevision(d.db);
   const input = daySummaryInput(store, date, start, end);
@@ -921,11 +922,23 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     return failed(calls, false, "schema_mismatch");
   }
   return store.hub.db.transaction(() => {
-    if (revision !== contentRevision(d.db) || input !== daySummaryInput(store, date, start, end)) {
+    if (localDayStart(date) !== start || localDayStartAt(start, 1) !== next ||
+        revision !== contentRevision(d.db) || input !== daySummaryInput(store, date, start, end)) {
       discardedCall(d.db, result?.call_id);
       return failed(calls, true);
     }
-    store.upsertDay({ date, detail, brief: detail.summary, needs_regen: 0, updated_at: toLocalIso(now) });
+    const previous = store.day(date)?.detail as ReviewDetail | null;
+    const ids = new Set(detail.items.map(item => item.id));
+    const displaced = displacedReviewItems(previous, start, next).filter(item => !ids.has(item.id));
+    if (displaced.length) {
+      const carried = new Set(displaced.map(item => item.id));
+      const dependencies = previous?.polished_segments
+        ?.filter(segment => carried.has(segment.id)).flatMap(segment => segment.model_dependencies ?? segment.dependencies)
+        ?? previous?.record_ids ?? [];
+      detail.items = [...detail.items, ...displaced].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+      detail.record_ids = [...new Set([...detail.record_ids, ...dependencies, ...displaced.flatMap(item => item.record_ids)])];
+    }
+    store.upsertDay({ date, detail: { ...detail, ...bounds }, brief: detail.summary, needs_regen: 0, updated_at: toLocalIso(now) });
     store.setState(`day_failed:${date}`, null);
     if (result?.ok) {
       appliedCall(d.db, result.call_id);
@@ -942,9 +955,11 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
 async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress): Promise<DayStepResult> {
   progress.step = "today";
   const date = localDateString(now), start = localDayStartAt(now);
+  const bounds = localDayBounds(start);
   const revision = contentRevision(d.db), end = now + 1;
   let input = daySummaryInput(store, date, start, end);
-  const stillCurrent = () => revision === contentRevision(d.db) && input === daySummaryInput(store, date, start, end);
+  const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === Date.parse(bounds.day_end) &&
+    revision === contentRevision(d.db) && input === daySummaryInput(store, date, start, end);
   const { polish, overview } = readTimelineSettings(d.db);
   const lang = readGeneral(d.db).language;
   const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
@@ -954,7 +969,8 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   let calls = 0, error: ModelErrorCode | undefined;
   const mayPolish = polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const segments = mayPolish ? plan.segments() : [];
-  const recentItems = applyTimelineCorrections(plan.items.slice(-5), store.getState<TimelineCorrections>(timelineCorrectionKey(date)));
+  const recentItems = applyTimelineCorrections(plan.items.filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5),
+    store.getState<TimelineCorrections>(timelineCorrectionKey(date)));
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
   if (segments.length) progress.step = "day_polish";
   const result = segments.length ? await complete<P.DayOutput>(d, {
@@ -982,7 +998,8 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     .sort((a, b) => a.start - b.start);
   const items = [...plan.items, ...(polished ?? [])].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
   const detail: ReviewDetail = {
-    ...previous, items, summary: previous?.summary ?? null,
+    ...previous, ...bounds, items,
+    summary: reviewWindowChanged(previous, bounds) ? overviewFromDayItems(items, bounds, lang) : previous?.summary ?? null,
     timeline: items.map(item => ({ start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title }))
       .filter(item => item.start !== item.end),
     cutoff: toLocalIso(Math.max(Date.parse(previous?.cutoff ?? "") || start,
@@ -1034,11 +1051,12 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
   const corrections = store.getState<TimelineCorrections>(timelineCorrectionKey(date));
   const projects = new Map<string, string | null>();
   // 带上开始时刻并按时间排：同一件事后来解决了，模型才能分清哪句是最新状态。
-  const activities = applyTimelineCorrections(detail.items, corrections).filter(item => item.active_seconds > 0)
+  const activities = applyTimelineCorrections(detail.items, corrections).filter(item =>
+    item.active_seconds > 0 && localDateString(Date.parse(item.t_start)) === date)
     .sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start))
     .map(({ t_start, title, description, project_id }) => {
       if (project_id && !projects.has(project_id)) projects.set(project_id, store.project(project_id)?.name ?? null);
-      return { start: t_start.slice(11, 16), title, description, project: project_id ? projects.get(project_id) ?? null : null };
+      return { start: hhmm(Date.parse(t_start)), title, description, project: project_id ? projects.get(project_id) ?? null : null };
     });
   const prompt = P.dayOverviewPrompt(activities);
   const input = createHash("sha256").update(prompt).digest("hex");

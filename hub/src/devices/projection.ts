@@ -351,7 +351,8 @@ export class Projection {
     // The overview is generated from the whole review, not just the references it quotes.
     const safe = items.length === visible.length && this.publicEvidence(original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? original?.record_ids ?? []);
     const summary = safe ? row.detail?.summary ?? null : null;
-    return { date, brief: safe ? row.brief ?? null : null, detail: row.detail ? {
+    return { date, ...(row.day_start && row.day_end ? { day_start: row.day_start, day_end: row.day_end } : {}),
+      brief: safe ? row.brief ?? null : null, detail: row.detail ? {
       summary, cutoff: row.detail.cutoff, items,
       omitted_count: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)).length,
       // 只下推公开记录的 ID（不含正文），查看端据此给详细档标“未入时间线”。
