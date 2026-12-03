@@ -24,6 +24,8 @@ import { historyImportSchema } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
+import { operationSchema, pruneOperationLog } from "./operation-events.ts";
+import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
 export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; rejected: { index: number; errors: string[] }[] }
@@ -222,6 +224,7 @@ export class HubDB {
         if (version < 19) this.db.exec(historyImportSchema);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
+        this.db.exec(operationSchema);
       }).immediate();
       migrating = false;
       const backups = file === ":memory:" ? [] : readdirSync(dirname(file)).filter(name =>
@@ -240,11 +243,22 @@ export class HubDB {
         }
       }
       registerAgentAudit(this, key);
+      const spool = file === ":memory:" ? file : file + ".operations-pending";
+      const spoolKey = createHash("sha256").update("tacit.operation-outbox.v1\0").update(key).digest("hex");
+      registerOperationOutbox(this, spool, () => {
+        const db = new Database(spool);
+        try {
+          if (process.platform !== "win32" && spool !== ":memory:") chmodSync(spool, 0o600);
+          setCipher(db, spoolKey);
+          return db;
+        } catch (error) { db.close(); throw error; }
+      });
       sanitizeStoredModelErrors(this);
       expireSnapshots(this);
+      pruneOperationLog(this.db);
       pruneSecurityAudit(this.db);
       this.snapshotTimer = setInterval(() => {
-        try { expireSnapshots(this); pruneSecurityAudit(this.db); } catch { console.error(JSON.stringify({ location: "runtime.expire", category: "storage" })); }
+        try { expireSnapshots(this); pruneOperationLog(this.db); pruneSecurityAudit(this.db); } catch { console.error(JSON.stringify({ location: "runtime.expire", category: "storage" })); }
       }, 30 * 60_000);
       this.snapshotTimer.unref();
     } catch (e) {
@@ -253,7 +267,10 @@ export class HubDB {
       throw e;
     }
   }
-  close(): void { clearInterval(this.snapshotTimer); if (this.db.open) { stopAgentAudit(this); this.db.close(); } }
+  close(): void {
+    clearInterval(this.snapshotTimer);
+    if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
+  }
 
   ingest(records: unknown[], device?: string, platform = "android", options: { crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean } = {}): IngestResult {
     return this.db.transaction(() => {
