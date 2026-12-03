@@ -16,6 +16,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -37,10 +38,8 @@ internal fun TimelineItem.matchesDevice(selection: String?): Boolean =
 
 internal data class TimelineDay(
     val overview: String?, val items: List<TimelineItem>, val drafts: List<TimelineItem>,
-) {
-    fun entries(today: Boolean): List<TimelineItem> =
-        (items + if (today) drafts else emptyList()).distinctBy { it.id }
-}
+    val range: TimelineDayRange?, val draftRange: TimelineDayRange? = range,
+)
 
 internal data class TimelineSnapshot(
     val days: Map<LocalDate, TimelineDay> = emptyMap(),
@@ -49,9 +48,14 @@ internal data class TimelineSnapshot(
     val refreshFailedAt: Long? = null,
 ) {
     fun staleSync(day: LocalDate, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Instant? {
-        if (refreshFailedAt == null || day != now.atZone(zone).toLocalDate() || day !in days ||
+        if (refreshFailedAt == null || day != now.atZone(zone).toLocalDate() ||
             lastSync == 0L || now.toEpochMilli() - lastSync <= 60 * 60_000L) return null
-        return Instant.ofEpochMilli(lastSync)
+        val range = day.timelineRange(zone)
+        return Instant.ofEpochMilli(lastSync).takeIf {
+            days.any { (canonicalDate, cached) ->
+                cached.range?.overlaps(range) ?: (day == canonicalDate || cached.items.any { it.start in range })
+            }
+        }
     }
 }
 internal data class ProjectionCursor(val epoch: Long = 0, val seq: Long = 0) {
@@ -66,7 +70,7 @@ internal data class ProjectionCursor(val epoch: Long = 0, val seq: Long = 0) {
 private const val TIMELINE_DAYS = 30
 internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
-private fun JSONObject.items(key: String, draft: Boolean = false): List<TimelineItem> = optJSONArray(key)?.objects().orEmpty().map { item ->
+private fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> = map { item ->
     TimelineItem(
         item.getString("id"), OffsetDateTime.parse(item.getString("t_start")).toInstant(),
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
@@ -75,10 +79,43 @@ private fun JSONObject.items(key: String, draft: Boolean = false): List<Timeline
     )
 }
 
-private class CachedDay(val data: JSONObject) {
+private fun JSONObject.offsetTime(key: String): OffsetDateTime? =
+    (opt(key) as? String)?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }
+
+private fun TimelineDayRange.ordered() = takeIf { start < end }
+
+private val legacyZones by lazy { ZoneId.getAvailableZoneIds().map(ZoneId::of).distinctBy { it.rules } }
+
+private fun legacyRanges(date: LocalDate, items: List<JSONObject>): Set<TimelineDayRange> {
+    val nextMidnight = date.plusDays(1).atStartOfDay()
+    val times = items.flatMap { item -> listOfNotNull(item.offsetTime("t_start"), item.offsetTime("t_end")) }
+        .filter { it.toLocalDate() == date || it.toLocalDateTime() == nextMidnight }.distinct()
+    val offset = times.firstOrNull()?.offset ?: return emptySet()
+    // The same observed offset can come from a fixed zone or a day with a clock change.
+    return (legacyZones.asSequence() + offset).filter { zone ->
+        times.all { zone.rules.getOffset(it.toInstant()) == it.offset }
+    }.map { date.timelineRange(it) }.toSet()
+}
+
+private class CachedDay(private val date: LocalDate, val data: JSONObject) {
     private val detail = data.optJSONObject("detail")
-    val day = TimelineDay(detail?.optionalString("summary") ?: data.optionalString("brief"),
-        detail?.items("items").orEmpty(), data.items("drafts", draft = true))
+    val day: TimelineDay
+
+    init {
+        val items = detail?.optJSONArray("items")?.objects().orEmpty()
+        val drafts = data.optJSONArray("drafts")?.objects().orEmpty()
+        val explicit = data.offsetTime("day_start")?.let { start ->
+            data.offsetTime("day_end")?.let { end -> TimelineDayRange(start.toInstant(), end.toInstant()).ordered() }
+        }
+        val legacy = if (explicit == null) legacyRanges(date, items + drafts) else emptySet()
+        val range = explicit ?: legacy.singleOrNull()
+        // Drafts may only be shown while every plausible canonical day is still active.
+        val draftRange = range ?: legacy.takeIf { it.isNotEmpty() }?.let { ranges ->
+            TimelineDayRange(ranges.maxOf { it.start }, ranges.minOf { it.end }).ordered()
+        }
+        day = TimelineDay(detail?.optionalString("summary") ?: data.optionalString("brief"),
+            items.items(), drafts.items(draft = true), range, draftRange)
+    }
     val references = (day.items + day.drafts).flatMap { it.recordIds }.toSet() +
         detail?.optJSONArray("omitted_record_ids")?.strings().orEmpty()
 
@@ -96,7 +133,7 @@ private class CachedDay(val data: JSONObject) {
                 put("omitted_record_ids", JSONArray(optJSONArray("omitted_record_ids")?.strings().orEmpty() - ids))
             }
         }
-        return CachedDay(updated)
+        return CachedDay(date, updated)
     }
 }
 
@@ -161,7 +198,8 @@ internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
 internal class TimelineCache(
     private val disk: TimelineDisk,
     private val isDeleted: (String) -> Boolean = { false },
-    private val today: () -> LocalDate = LocalDate::now,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val today: () -> LocalDate = { LocalDate.now(zone()) },
 ) {
     private var owner: String? = null
     private var bound = false
@@ -190,7 +228,10 @@ internal class TimelineCache(
             lastSync = state.optLong("lastSync")
             refreshFailedAt = null
             val stored = state.getJSONObject("days")
-            days = stored.keys().asSequence().associate { LocalDate.parse(it) to CachedDay(stored.getJSONObject(it)) }
+            days = stored.keys().asSequence().associate {
+                val date = LocalDate.parse(it)
+                date to CachedDay(date, stored.getJSONObject(it))
+            }
             withdrawRecords(days.values.flatMap { it.references }.filter(isDeleted).toSet())
             prune()
             publish(invalidate = true)
@@ -231,6 +272,7 @@ internal class TimelineCache(
         val changedEpoch = cursor.epoch != 0L && epoch != cursor.epoch
         val previous = if (changedEpoch) ProjectionCursor() else cursor
         val next = if (changedEpoch) mutableMapOf() else days.toMutableMap()
+        val oldest = oldest()
         var invalidate = changedEpoch
         for (change in changes.objects()) {
             val changeSeq = change.integer("seq")
@@ -242,9 +284,11 @@ internal class TimelineCache(
                     if (change.getString("op") == "delete") {
                         next.remove(day)
                         invalidate = true
-                    } else if (day >= oldest()) {
-                        val incoming = CachedDay(change.getJSONObject("data"))
-                        next[day] = incoming.withdraw(incoming.references.filter(isDeleted).toSet())
+                    } else {
+                        val incoming = CachedDay(day, change.getJSONObject("data"))
+                        if (incoming.retained(day, oldest)) {
+                            next[day] = incoming.withdraw(incoming.references.filter(isDeleted).toSet())
+                        } else next.remove(day)
                     }
                 }
                 "record_gone" -> {
@@ -284,10 +328,18 @@ internal class TimelineCache(
         publish(invalidate = false)
     }
 
-    private fun oldest() = today().minusDays(TIMELINE_DAYS - 1L)
+    private fun oldest() = today().minusDays(TIMELINE_DAYS - 1L).timelineRange(zone()).start
+
+    private fun CachedDay.retained(date: LocalDate, oldest: Instant): Boolean {
+        // An adjacent canonical entity can still contain the start of the oldest local day.
+        val end = day.range?.end ?: date.timelineRange(ZoneOffset.MIN).end
+        return end > oldest || day.items.any { it.start >= oldest } || day.drafts.any { it.start >= oldest }
+    }
 
     private fun prune() {
-        if (days.keys.any { it < oldest() }) commit(days.filterKeys { it >= oldest() }, cursor)
+        val oldest = oldest()
+        val retained = days.filter { (date, cached) -> cached.retained(date, oldest) }
+        if (retained != days) commit(retained, cursor)
     }
 
     private fun commit(
