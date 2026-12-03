@@ -288,8 +288,11 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let start: String
     public let end: String
     public let text: String
-    public init(start: String, end: String, text: String) {
+    public let startInstant: Date?
+    public let endInstant: Date?
+    public init(start: String, end: String, text: String, startInstant: Date? = nil, endInstant: Date? = nil) {
       self.start = start; self.end = end; self.text = text
+      self.startInstant = startInstant; self.endInstant = endInstant
     }
   }
   public struct Reference: Decodable, Identifiable, Hashable, Sendable {
@@ -363,6 +366,15 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
+    public private(set) var canonicalDate: String?
+
+    public func inCanonicalDay(_ date: String) -> Self {
+      var item = self
+      item.canonicalDate = date
+      return item
+    }
+
+    public func key(on date: String) -> String { "\(canonicalDate ?? date)/\(id)" }
 
     public var start: Date? { ViewerTime.parse(tStart) }
     public var end: Date? { ViewerTime.parse(tEnd) }
@@ -386,11 +398,21 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
+    public private(set) var canonicalDate: String?
+
+    public private(set) var expiresAt: Date?
+
+    public func inCanonicalDay(_ date: String, expiresAt: Date) -> Self {
+      var draft = self
+      draft.canonicalDate = date
+      draft.expiresAt = expiresAt
+      return draft
+    }
 
     public var item: Item {
       Item(id: id, title: title, description: excerpt, tStart: tStart, tEnd: tEnd,
            activeSeconds: activeSeconds, activeIntervals: activeIntervals, sources: sources, evidence: [], apps: apps,
-           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId)
+           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId, canonicalDate: canonicalDate)
     }
   }
   public struct Body: Decodable, Equatable, Sendable {
@@ -409,13 +431,24 @@ public struct DayDiary: Decodable, Equatable, Sendable {
   public let drafts: [Draft]?
   public let needsRegen: FlexBool?
   public let failed: FlexBool?
+  public let dayStart: String?
+  public let dayEnd: String?
+  /// Set only after the viewer has checked draft expiry against the canonical day.
+  public private(set) var isLocalDay: Bool?
+  public private(set) var catchUpDate: String?
+  public private(set) var catchUpCutoff: String?
 
-  public init(date: String, detail: Body?, drafts: [Draft]?, needsRegen: FlexBool?, failed: FlexBool?) {
+  public init(date: String, detail: Body?, drafts: [Draft]?, needsRegen: FlexBool?, failed: FlexBool?,
+              dayStart: String? = nil, dayEnd: String? = nil, isLocalDay: Bool? = nil,
+              catchUpDate: String? = nil, catchUpCutoff: String? = nil) {
     self.date = date; self.detail = detail; self.drafts = drafts; self.needsRegen = needsRegen; self.failed = failed
+    self.dayStart = dayStart; self.dayEnd = dayEnd; self.isLocalDay = isLocalDay; self.catchUpDate = catchUpDate
+    self.catchUpCutoff = catchUpCutoff
   }
 
   public var summary: String? {
-    guard detail?.items != nil, let text = detail?.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+    guard (detail?.items != nil || isLocalDay == true),
+          let text = detail?.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
           !text.isEmpty else { return nil }
     return text
   }

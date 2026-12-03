@@ -1809,6 +1809,114 @@ private func locateBun() -> String? {
     print("[PORT RESTART OK] device requests followed hub.json; collector-link.json addrs stayed at the original port")
   }
 
+  @Test func httpViewerUsesLocalDatesForDiaryCalendarWidgetAndOriginals() async throws {
+    var tokyo = Calendar(identifier: .gregorian)
+    tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    let calendar = tokyo
+    let now = try #require(ViewerTime.parse("2026-12-04T00:45:00+09:00"))
+    let sent = LockedList<String>()
+    let rawRecord = #"{"id":"original","source":"manual.note","t_start":"2026-12-03T22:45:00+08:00"}"#
+    let beforeMonth = """
+      {"date":"2026-11-30","day_start":"2026-11-30T00:00:00+08:00","day_end":"2026-12-01T00:00:00+08:00","detail":{"summary":"Hub November overview","items":[]}}
+      """
+    let third = """
+      {"date":"2026-12-03","day_start":"2026-12-03T00:00:00+08:00","day_end":"2026-12-04T00:00:00+08:00",
+       "detail":{"summary":"Hub December 3 overview","items":[{
+        "id":"shared","title":"Dock survey","description":"Checked the first pier.",
+        "t_start":"2026-12-03T23:30:00+08:00","t_end":"2026-12-04T02:50:00+08:00","active_seconds":900,
+        "active_intervals":[{"start":"2026-12-03T23:30:00+08:00","end":"2026-12-03T23:45:00+08:00"}],
+        "sources":["manual.note"],"devices":["phone"],"record_ids":["original"],"evidence":[
+          {"id":"original","at":"2026-12-03T22:45:00+08:00","source":"manual.note","title":"Pier log"}
+        ]}]},
+       "drafts":[{"id":"yesterday-draft","title":"Dock alerts","excerpt":"Draft only.",
+         "t_start":"2026-12-03T22:50:00+08:00","t_end":"2026-12-03T22:55:00+08:00","active_seconds":300,
+         "sources":["mac.wechat"],"apps":[],"record_ids":["draft-original"]}]}
+      """
+    let fourth = """
+      {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
+       "detail":{"summary":"Hub December 4 overview","items":[{
+        "id":"shared","title":"Dock paperwork","description":"Filed the permit.",
+        "t_start":"2026-12-04T09:00:00+08:00","t_end":"2026-12-04T09:30:00+08:00","active_seconds":1800,
+        "sources":["manual.note"],"devices":["mac"],"record_ids":["other"],"evidence":[]}]}}
+      """
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    StubURLProtocol.handler = { request in
+      let url = request.url!
+      let method = request.httpMethod!
+      sent.append("\(method) \(url.path)")
+      switch (method, url.path) {
+      case ("GET", "/v1/days/2026-11-30"): return (200, Data(beforeMonth.utf8))
+      case ("GET", "/v1/days/2026-12-03"): return (200, Data(third.utf8))
+      case ("GET", "/v1/days/2026-12-04"): return (200, Data(fourth.utf8))
+      case ("GET", "/v1/days/active"):
+        let month = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+        let keys = month == "2026-11" ? #"["2026-11-30"]"# : #"["2026-12-03","2026-12-04"]"#
+        return (200, Data(#"{"month":"\#(month ?? "")","dates":\#(keys)}"#.utf8))
+      case ("GET", "/v1/records"):
+        let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let from = fields.first { $0.name == "from" }?.value
+        let page = from == "2026-11-30T15:00:00.000Z"
+          ? #"{"records":[{"id":"month-edge","source":"manual.note","t_start":"2026-11-30T23:30:00+08:00"}]}"#
+          : #"{"records":[]}"#
+        return (200, Data(page.utf8))
+      case ("GET", "/v1/timeline/record/original"):
+        return (200, Data(#"{"date":"2026-12-03","segment_id":"shared"}"#.utf8))
+      case ("PATCH", "/v1/days/2026-12-03/segments/shared"):
+        #expect(String(decoding: try readBody(request), as: UTF8.self).contains("Rechecked the first pier."))
+        return (200, Data("{}".utf8))
+      case ("DELETE", "/v1/days/2026-12-04/segments/shared"):
+        let body = try JSONDecoder().decode([String: [String]].self, from: readBody(request))
+        #expect(body["record_ids"] == ["other"])
+        return (200, Data("{}".utf8))
+      default: return (404, Data(#"{"error":"fixture day missing"}"#.utf8))
+      }
+    }
+    defer { StubURLProtocol.handler = nil }
+    let api = HubAPI(base: { URL(string: "http://tacit-fixture.local")! }, token: { "fixture" }, configuration: config)
+    let source = HTTPViewerDataSource(api: api, calendar: calendar, clock: { now })
+    let dec4 = calendar.startOfDay(for: now)
+    let diary = try #require(try await source.diary(dec4))
+    #expect(sent.snapshot == ["GET /v1/days/2026-12-04", "GET /v1/days/2026-12-03"])
+    #expect(diary.date == "2026-12-04")
+    #expect(diary.summary == "Checked the first pier. Filed the permit.")
+    let items = try #require(diary.detail?.items)
+    #expect(items.map { $0.key(on: diary.date) } == ["2026-12-03/shared", "2026-12-04/shared"])
+    #expect(items.map(\.devices) == [["phone"], ["mac"]])
+    #expect(items[0].activeSeconds == 900)
+    #expect(items[0].end == ViewerTime.parse("2026-12-04T02:50:00+08:00"))
+    #expect(items[0].evidence.map(\.id) == ["original"])
+    let widget = WidgetSnapshot(diary: diary, now: now, calendar: calendar)
+    #expect(widget.day == "2026-12-04")
+    #expect(widget.summary == diary.summary)
+    #expect(widget.segments.map(\.title) == ["Dock paperwork", "Dock survey"])
+    #expect(WidgetSnapshot.timelineDate(from: try #require(widget.timelineURL), calendar: calendar) == dec4)
+
+    let dec3 = try #require(calendar.date(byAdding: .day, value: -1, to: dec4))
+    let previous = try #require(try await source.diary(dec3))
+    #expect(previous.summary == nil)
+    let history = TimelineDaySelection(diary: previous, isToday: false, now: now)
+    #expect(history.reviewedItems == nil)
+    #expect(history.drafts.map(\.id) == ["yesterday-draft"])
+    let original = try HubJSON.decoder().decode(HistoryRecord.self, from: Data(rawRecord.utf8))
+    #expect(try await source.timelineDay(for: original) == dec4)
+    try await api.correctSegment(items[0], on: dec4, description: "Rechecked the first pier.")
+    try await api.deleteSegment(items[1], on: dec4, recordIds: ["other"])
+    #expect(sent.snapshot.contains("PATCH /v1/days/2026-12-03/segments/shared"))
+    #expect(sent.snapshot.contains("DELETE /v1/days/2026-12-04/segments/shared"))
+
+    #expect(try await source.activeDays(inMonth: "2026-11").dates == [])
+    #expect(try await source.activeDays(inMonth: "2026-12").dates == ["2026-12-01", "2026-12-04"])
+    #expect(sent.snapshot.filter { $0 == "GET /v1/records" }.count == 2)
+
+    var shanghai = calendar
+    shanghai.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+    let sameZone = HTTPViewerDataSource(api: api, calendar: shanghai, clock: { now })
+    let before = sent.snapshot.count
+    #expect(try await sameZone.diary(now)?.summary == "Hub December 3 overview")
+    #expect(Array(sent.snapshot.dropFirst(before)) == ["GET /v1/days/2026-12-03"])
+  }
+
   @Test func activeDaysUsesProjectionCacheAndFallsBackWhenOffline() async throws {
     let dir = try makeTempDir("tacit-active-days-")
     defer { try? FileManager.default.removeItem(at: dir) }

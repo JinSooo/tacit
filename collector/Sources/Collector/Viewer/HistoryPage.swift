@@ -175,7 +175,8 @@ struct HistoryPage<Header: View>: View {
       async let missing = store.dataSource.missingRecords(key.missing, from: [])
       let (groups, extras) = try await (grouped, missing)
       try Task.checkCancellation()
-      return HistoryPageReading.Activity(segments: groups.segments, conversations: groups.conversations, missing: extras)
+      let localExtras = extras.filter { Calendar.current.isDate($0.start, inSameDayAs: day) }
+      return HistoryPageReading.Activity(segments: groups.segments, conversations: groups.conversations, missing: localExtras)
     }
     guard !Task.isCancelled else { return }
     loadedKey = key

@@ -45,18 +45,19 @@ private struct DayProvider: TimelineProvider {
     let now = Date()
     let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(3600)
     let entry = today(at: now)
-    var entries = [entry]
+    var updateTimes = Set(entry.snapshot.segments.compactMap(\.expiresAt).filter { now < $0 && $0 < midnight })
     // Advance the right edge even if the host has no new segments to publish.
     if let range = entry.snapshot.activityRange(at: now) {
       let step: TimeInterval = 30 * 60
       var next = range.upperBound.addingTimeInterval(step)
       while next < midnight {
-        entries.append(DayEntry(date: next, snapshot: entry.snapshot))
+        updateTimes.insert(next)
         next = next.addingTimeInterval(step)
       }
     }
-    // The empty entry expires yesterday's text even when the host is asleep or closed.
-    entries.append(DayEntry(date: midnight))
+    let entries = [entry] + updateTimes.sorted().map { date in
+      DayEntry(date: date, snapshot: entry.snapshot.removingExpiredDrafts(at: date))
+    } + [DayEntry(date: midnight)]
     completion(Timeline(entries: entries, policy: .after(midnight)))
   }
 
