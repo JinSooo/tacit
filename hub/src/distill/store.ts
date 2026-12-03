@@ -198,9 +198,9 @@ export class DistillStore {
     return extra.every(id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id));
   }
 
-  correctedTimelineItems(date: string, items: StoredReviewItem[]) {
-    if (!items.length) return items;
+  timelineCorrections(date: string, items: StoredReviewItem[]): TimelineCorrections {
     const resolved: TimelineCorrections = Object.create(null);
+    if (!items.length) return resolved;
     const rows = this.sql.prepare(`SELECT substr(c.k,length('timeline_corrections:')+1) AS date,c.v,d.detail FROM distill_state c
       LEFT JOIN days d ON d.date=substr(c.k,length('timeline_corrections:')+1)
       WHERE c.k BETWEEN 'timeline_corrections:' || date(?,'-2 days') AND 'timeline_corrections:' || date(?,'+2 days')
@@ -211,7 +211,9 @@ export class DistillStore {
       const source = row.date !== date && row.detail ? JSON.parse(row.detail) as Partial<ReviewDetail> : undefined;
       for (const item of items) {
         const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
-        if (!correction || resolved[item.id] || !correction.record_ids.every(id => item.record_ids?.includes(id))) continue;
+        if (!correction || !isTimelineItem(item) || !correction.record_ids.every(id => item.record_ids.includes(id))) continue;
+        const previous = resolved[item.id];
+        if (previous && (previous.revision ?? 0) >= (correction.revision ?? 0)) continue;
         if (row.date !== date) {
           const copy = source?.items?.find(other => sameTimelineOccurrence(item, other));
           if (!copy || !this.shareableCorrection(copy, source!)) continue;
@@ -219,12 +221,14 @@ export class DistillStore {
         resolved[item.id] = correction;
       }
     }
-    return items.map(item => resolved[item.id] ? { ...item, description: resolved[item.id].description } : item);
+    return resolved;
+  }
+
+  correctedTimelineItems(date: string, items: StoredReviewItem[]) {
+    return applyTimelineCorrections(items, this.timelineCorrections(date, items));
   }
 
   correctionDates(date: string, item: ReviewItem) {
-    const original = this.day(date)?.detail;
-    if (!original || !this.shareableCorrection(item, original)) return [date];
     const rows = this.sql.prepare(`SELECT d.date,d.detail FROM derived_record_refs r JOIN days d ON d.date=r.owner_id
       WHERE r.record_id=? AND r.kind='day' AND d.date!=?`).all(item.record_ids[0], date) as { date: string; detail: string }[];
     return [date, ...rows.filter(row => (JSON.parse(row.detail) as Partial<ReviewDetail>).items?.some(other =>
