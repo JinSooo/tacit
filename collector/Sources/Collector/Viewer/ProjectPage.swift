@@ -166,8 +166,8 @@ struct ProjectPage: View {
               VStack(alignment: .leading, spacing: 6) {
                 TimelineDayHeading(day: day).padding(.horizontal, TimelineReadingLayout.edge)
                 VStack(spacing: 0) {
-                  ForEach(group.items, id: \.canonicalKey) { item in
-                    let key = item.key(on: group.date)
+                  ForEach(group.items, id: \.timelineRowKey) { item in
+                    let key = item.timelineRowKey
                     TimelineSegmentRow(day: day, item: item, offersThreadStory: true, location: location,
                                        expanded: reading.expandedSegment == key) {
                       reading.expandedSegment = reading.expandedSegment == key ? nil : key

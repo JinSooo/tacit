@@ -60,7 +60,7 @@ import Testing
   let legacy = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
     {"date":"2026-12-02","detail":{"summary":"Cannot infer an old overview's offset"}}
     """.utf8))
-  #expect(westDay.project([legacy], now: now)?.summary == "Cannot infer an old overview's offset")
+  #expect(westDay.project([legacy], now: now)?.summary == nil)
   #expect(eastDay.project([legacy], now: now) == nil)
 }
 
@@ -90,4 +90,69 @@ import Testing
   #expect(local.project([cached], now: now)?.summary == "Loaded the gear. Fallback title Checked the tide. Packed the v2.1 meter.")
   #expect(LocalTimelineDay(local.interval.start.addingTimeInterval(-1), calendar: tokyo)
     .project([cached], now: now)?.detail?.items?.isEmpty ?? true)
+}
+
+@Test func localDayPrefersPolishedOccurrencesAcrossCanonicalDates() throws {
+  var tokyo = Calendar(identifier: .gregorian)
+  tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+  let now = try #require(ViewerTime.parse("2026-12-04T00:50:00+09:00"))
+  func item(_ id: String, _ start: String, _ title: String) -> String {
+    """
+    {"id":"\(id)","title":"\(title)","description":"\(title)",
+     "t_start":"\(start)","t_end":"\(start)","active_seconds":0,"sources":["manual.note"],
+     "record_ids":["\(id)"],"evidence":[]}
+    """
+  }
+  let old = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-12-03","day_start":"2026-12-03T00:00:00+08:00","day_end":"2026-12-04T00:00:00+08:00",
+     "detail":{"summary":"Overview from Taipei","items":[
+       \(item("shared","2026-12-03T23:30:00+08:00","Completed the harbor check.")),
+       \(item("mirror","2026-12-03T23:35:00+08:00","Sent the report."))]}}
+    """.utf8))
+  let current = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+09:00","day_end":"2026-12-05T00:00:00+09:00",
+     "detail":{"summary":"Overview from Tokyo","items":[
+       \(item("mirror","2026-12-04T00:35:00+09:00","Sent the report.")),
+       \(item("shared","2026-12-04T00:45:00+09:00","Checked another dock."))]},
+     "drafts":[{"id":"shared","title":"Harbor check draft","excerpt":"Draft copy of a polished entry",
+       "t_start":"2026-12-04T00:30:00+09:00","t_end":"2026-12-04T00:32:00+09:00",
+       "active_seconds":120,"sources":["manual.note"],"apps":[],"record_ids":["shared"]}]}
+    """.utf8))
+  let diary = try #require(LocalTimelineDay(now, calendar: tokyo).project([old, current], now: now))
+  #expect(diary.drafts == nil)
+  let rows = try #require(diary.detail?.items)
+  #expect(rows.map(\.id) == ["shared", "mirror", "shared"])
+  #expect(rows.map(\.canonicalDate) == ["2026-12-03", "2026-12-04", "2026-12-04"])
+  #expect(diary.summary == "Completed the harbor check. Sent the report. Checked another dock.")
+}
+
+@Test func localDayUsesRealActivityWithoutAnInferableLegacyDayAndExpiresLegacyDraftsConservatively() throws {
+  var tokyo = Calendar(identifier: .gregorian)
+  tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+  let now = try #require(ViewerTime.parse("2026-12-04T00:50:00+09:00"))
+  let unknown = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-12-04","detail":{"summary":"Unplaced overview","items":[{
+      "id":"reviewed","title":"Harbor report","description":"Filed the report.",
+      "t_start":"2026-12-03T15:25:00Z","t_end":"2026-12-03T15:35:00Z",
+      "active_seconds":600,"sources":["manual.note"],"record_ids":["log"],"evidence":[]}]},
+     "drafts":[{"id":"stale","title":"Older draft","excerpt":"Current label cannot prove freshness.",
+      "t_start":"2026-12-03T15:45:00Z","t_end":"2026-12-03T15:47:00Z",
+      "active_seconds":120,"sources":["manual.note"],"apps":[],"record_ids":["draft"]}]}
+    """.utf8))
+  let diary = try #require(LocalTimelineDay(now, calendar: tokyo).project([unknown], now: now))
+  #expect(LocalTimelineDay.canonicalBounds(of: unknown) == nil)
+  #expect(diary.detail?.items?.map(\.id) == ["reviewed"])
+  #expect(diary.summary == "Filed the report.")
+  #expect(diary.drafts == nil)
+
+  let spring = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-03-08","drafts":[{"id":"spring","title":"Night log","excerpt":"Before the clocks changed.",
+      "t_start":"2026-03-08T01:20:00.900-08:00","t_end":"2026-03-08T01:25:00-08:00",
+      "active_seconds":300,"sources":["manual.note"],"apps":[],"record_ids":["spring-log"]}]}
+    """.utf8))
+  let beforeChange = try #require(ViewerTime.parse("2026-03-08T01:30:00-08:00"))
+  let nextMidnight = try #require(ViewerTime.parse("2026-03-09T00:00:00-07:00"))
+  #expect(LocalTimelineDay.canonicalBounds(of: spring) == nil)
+  #expect(LocalTimelineDay.liveDraftExpiry(in: spring, at: beforeChange) == nextMidnight)
+  #expect(LocalTimelineDay.liveDraftExpiry(in: spring, at: nextMidnight) == nil)
 }

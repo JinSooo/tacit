@@ -163,8 +163,8 @@ struct TimelineSearchPage: View {
               Text("\(Fmt.date(day)) \(ViewerFormat.weekday(day))")
                 .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
                 .padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
-              ForEach(segments[date] ?? [], id: \.canonicalKey) { item in
-                let key = item.key(on: date)
+              ForEach(segments[date] ?? [], id: \.timelineRowKey) { item in
+                let key = item.timelineRowKey
                 TimelineSegmentRow(day: day, item: item,
                                    projectName: result.labeledProjectDays.contains(date) ? store.project(item.projectId)?.name : nil,
                                    expanded: reading.expanded == key) {

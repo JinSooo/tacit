@@ -24,14 +24,14 @@ public struct TimelineDaySelection {
   public init(diary: DayDiary?, isToday: Bool, now: Date? = nil) {
     reviewedItems = diary?.detail?.reviewedItems
     let date = diary?.date ?? ""
-    let reviewedIDs = Set((reviewedItems ?? []).map { $0.key(on: date) })
+    var visibleOccurrences = Set((reviewedItems ?? []).map { $0.occurrenceKey(on: date) })
     // Polishing keeps the segment ID, so an overlapping draft must yield to the review.
     drafts = (diary?.timelineDrafts(isToday: isToday) ?? [])
       .filter { draft in
         guard let now, let expiresAt = draft.expiresAt else { return true }
         return now < expiresAt
       }
-      .map(\.item).filter { !reviewedIDs.contains($0.key(on: date)) }
+      .map(\.item).filter { visibleOccurrences.insert($0.occurrenceKey(on: date)).inserted }
   }
 }
 
