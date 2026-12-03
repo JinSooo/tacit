@@ -37,6 +37,7 @@ if (import.meta.main) {
   // 2. 录音用的 sherpa-onnx DLL（固定版本、校验 sha256，已就位则跳过）；release 构建缺了会直接失败。
   run([join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "windows", "scripts", "fetch-sherpa.ps1")], root);
+  run([process.execPath, join(root, "scripts", "build-whisper.ts")], root);
 
   // 3. 运行时：后台快照加固定版本的 bun.exe。
   const stage = join(out, "stage", "runtime");

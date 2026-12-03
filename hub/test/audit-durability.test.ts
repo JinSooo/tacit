@@ -1,11 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { expect, spyOn, test } from "bun:test";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HubDB } from "../src/db.ts";
+import { HubDB, openHistoryReadOnly } from "../src/db.ts";
 import { createHandler } from "../src/server.ts";
 import { AgentReads } from "../src/agent.ts";
+import { enqueueAgentAudit } from "../src/agent-audit.ts";
+import { Projection } from "../src/devices/projection.ts";
+import { DistillStore } from "../src/distill/store.ts";
+import { reconcileHistory } from "../src/history-reconcile.ts";
+import { localDateString } from "../src/local-date.ts";
 import { setup, fixture } from "./helpers.ts";
 import { ulid } from "../../packages/record/index.ts";
 
@@ -123,5 +128,109 @@ test("另一个后台连接重放已缓存的待写审计时，不恢复真删�
     other?.close();
     ctx.cleanup();
     output.mockRestore();
+  }
+});
+
+test("encrypted v19 audit upgrade and replay preserve pinned reads across alias deletion and rollback", async () => {
+  const ctx = setup();
+  const root = fixture({ source: "manual.note" });
+  const alias = fixture({ source: "manual.correction", corrects: root.id });
+  const nested = fixture({ source: "manual.correction", corrects: alias.id, sensitivity: "private" });
+  const gone = fixture({ source: "manual.note" });
+  let reader: HubDB | undefined;
+  try {
+    expect(ctx.db.ingest([root, alias, nested, gone]).accepted).toBe(4);
+    const digest = (r: typeof root) => createHash("sha256").update(JSON.stringify([r.title, r.body])).digest("hex");
+    expect(ctx.db.delete(gone.id)).toBe(true);
+    ctx.db.db.exec(`
+      DROP TRIGGER agent_read_version_insert;
+      DROP TRIGGER agent_read_version_delete;
+      DROP TABLE agent_read_versions;
+      CREATE TABLE agent_read_versions(audit_id TEXT NOT NULL,result_id TEXT NOT NULL,version_id TEXT NOT NULL,
+        content_hash TEXT NOT NULL,PRIMARY KEY(audit_id,result_id));
+      CREATE TRIGGER agent_read_version_insert AFTER INSERT ON agent_reads
+        WHEN json_type(new.args,'$.result_versions')='array' BEGIN
+        INSERT INTO agent_read_versions
+          SELECT new.id,v.value->>'result_id',r.id,v.value->>'content_hash'
+          FROM json_each(new.args,'$.result_versions') v JOIN records r ON r.id=v.value->>'version_id';
+        UPDATE agent_reads SET args=json_remove(args,'$.result_versions') WHERE id=new.id;
+      END;
+      CREATE TRIGGER agent_read_version_delete AFTER DELETE ON records BEGIN
+        DELETE FROM agent_read_versions WHERE version_id=old.id OR result_id=old.id;
+      END;
+      DELETE FROM distill_state WHERE k='nested_correction_withdrawal';
+    `);
+    const store = new DistillStore(ctx.db);
+    const date = localDateString(Date.parse(root.t_start));
+    store.upsertDay({ date, brief: "Legacy synthetic stale brief", needs_regen: 0 });
+    const pinned = ulid(), orphanResult = ulid(), orphanVersion = ulid();
+    const add = ctx.db.db.prepare("INSERT INTO agent_reads VALUES(?,?,?,?,?,?,?,?)");
+    const version = ctx.db.db.prepare("INSERT INTO agent_read_versions VALUES(?,?,?,?)");
+    for (const [audit, requested, read] of [[pinned, alias, root], [orphanResult, gone, root], [orphanVersion, gone, gone]] as const) {
+      add.run(audit, new Date().toISOString(), "legacy", "get",
+        JSON.stringify({ level: "detail", target_kind: "record", versioned_results: true }), JSON.stringify([requested.id]), 100, 1);
+      version.run(audit, requested.id, read.id, digest(read));
+    }
+    ctx.db.close();
+    expect(readFileSync(ctx.file).subarray(0, 16).toString()).not.toBe("SQLite format 3\0");
+
+    const frozen = join(ctx.dir, "frozen.db");
+    copyFileSync(ctx.file, frozen);
+    expect(reconcileHistory(frozen, ctx.config.dbKey, [{ id: alias.id, kind: "deleted" }]))
+      .toEqual({ items: [{ id: alias.id, status: "applied" }] });
+    const backup = openHistoryReadOnly(frozen, ctx.config.dbKey);
+    try {
+      expect(backup.prepare("SELECT result_id,version_id FROM agent_read_versions WHERE audit_id=?").get(pinned))
+        .toEqual({ result_id: root.id, version_id: root.id });
+      expect((backup.pragma("table_info(agent_read_versions)") as { name: string; pk: number }[])
+        .find(c => c.name === "version_id")?.pk).toBe(0);
+    } finally { backup.close(); }
+
+    ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+    const versions = () => ctx.db.db.prepare("SELECT * FROM agent_read_versions ORDER BY audit_id").all();
+    expect(ctx.db.db.pragma("user_version", { simple: true })).toBe(19);
+    expect(new DistillStore(ctx.db).day(date)).toMatchObject({ brief: null, needs_regen: 1 });
+    expect(versions()).toEqual([pinned, orphanResult].sort().map(audit_id => ({
+      audit_id, result_id: root.id, version_id: root.id, content_hash: digest(root),
+    })));
+    expect(() => ctx.db.db.transaction(() => {
+      expect(ctx.db.deleteMany([alias.id])).toBe(2);
+      throw new Error("synthetic rollback");
+    })()).toThrow("synthetic rollback");
+    expect(ctx.db.effective(root.id)?.id).toBe(nested.id);
+    expect(versions()).toHaveLength(2);
+
+    // An already-running old reader can still spool the request alias. Replay after the write lock drops.
+    reader = new HubDB(ctx.file, ctx.config.dbKey);
+    const survivingRead = ulid(), deletedRead = ulid();
+    ctx.db.db.exec("BEGIN IMMEDIATE");
+    for (const [audit, read] of [[survivingRead, root], [deletedRead, nested]] as const) {
+      enqueueAgentAudit(reader, [audit, new Date().toISOString(), "queued", "get",
+        JSON.stringify({ level: "detail", versioned_results: true,
+          result_versions: [{ result_id: alias.id, version_id: read.id, content_hash: digest(read) }] }),
+        JSON.stringify([alias.id, read.id]), 100, 1]);
+    }
+    expect(readdirSync(ctx.file + ".audit-pending")).toHaveLength(2);
+    expect(ctx.db.deleteMany([alias.id])).toBe(2);
+    expect(new AgentReads(ctx.db).audit(new URLSearchParams({ tool: "queued" })).reads).toEqual([]);
+    expect(readdirSync(ctx.file + ".audit-pending")).toHaveLength(2);
+    reader.close();
+    ctx.db.db.exec("COMMIT");
+    ctx.db.close();
+    ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+    expect(versions()).toEqual([pinned, orphanResult, survivingRead].sort().map(audit_id => ({
+      audit_id, result_id: root.id, version_id: root.id, content_hash: digest(root),
+    })));
+    expect(readdirSync(ctx.file + ".audit-pending")).toEqual([]);
+    expect(new Projection(ctx.db, Date.now()).recordAgentReads(root.id, {}).reads).toHaveLength(3);
+    expect(ctx.db.db.prepare("SELECT count(*) AS count FROM agent_reads").get()).toEqual({ count: 5 });
+    expect(ctx.db.db.prepare("SELECT count(*) AS count FROM tombstones").get()).toEqual({ count: 3 });
+    expect(ctx.db.delete(root.id)).toBe(true);
+    expect(versions()).toEqual([]);
+    expect(ctx.db.db.pragma("integrity_check", { simple: true })).toBe("ok");
+  } finally {
+    if (ctx.db.db.open && ctx.db.db.inTransaction) ctx.db.db.exec("ROLLBACK");
+    reader?.close();
+    ctx.cleanup();
   }
 });

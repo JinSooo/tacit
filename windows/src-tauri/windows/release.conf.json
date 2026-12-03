@@ -3,7 +3,13 @@
     "active": true,
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
-    "resources": { "../../dist/windows/stage/runtime": "runtime" },
+    "resources": {
+      "../../dist/windows/stage/runtime": "runtime",
+      "../vendor/whisper/tacit_whisper.dll": "tacit_whisper.dll",
+      "../vendor/whisper/tacit_whisper_avx2.dll": "tacit_whisper_avx2.dll",
+      "../vendor/whisper/whisper-cpp-LICENSE.txt": "licenses/whisper-cpp-LICENSE.txt",
+      "../../native/whisper/whisper-model-LICENSE.txt": "licenses/whisper-model-LICENSE.txt"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

@@ -164,7 +164,8 @@ final class Worker {
     // 会议里每段都要独立命中声纹，不能因同一说话人的其他段像回声就一起隐藏。
     return meta.meeting_apps.isEmpty ? WorkerLogic.expandBleed(out, windows: windows, segments: meta.segments) : out
   }
-  func transcribe(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = [], selected: [String: RecoverableRecording.Clip]? = nil) throws -> [TranscriptLine] {
+  private func transcribe(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = [],
+                          selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
     var lines: [TranscriptLine] = []
     for (i, segment) in meta.segments.enumerated() {
       // 非会议的系统转写只辅助去回声，不写进记录。
@@ -175,7 +176,7 @@ final class Worker {
         guard let clip = selected[segment.file] else { continue }
         samples = WorkerLogic.trimPadding(try decode(store.readRecoveryClip(clip, in: meta)))
       } else { samples = try audio(segment, meta) }
-      let recognition = try inference().transcribe(samples)
+      let recognition = try (transcriber ?? inference()).transcribe(samples)
       if !recognition.text.isEmpty {
         lines.append(TranscriptLine(segment: segment, local: WorkerLogic.majority(windows.filter { $0.segment == i }),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000))
@@ -184,10 +185,11 @@ final class Worker {
     return lines
   }
   private func speech(_ meta: AudioMetadata, cache: SpeakerCache,
-                      selected: [String: RecoverableRecording.Clip]? = nil) throws -> [TranscriptLine] {
+                      selected: [String: RecoverableRecording.Clip]? = nil,
+                      using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
     let meeting = !meta.meeting_apps.isEmpty
     let candidates = try bleedSegments(meta, windows: cache.windows)
-    let lines = try transcribe(meta, windows: cache.windows, skipping: meeting ? [] : candidates, selected: selected)
+    let lines = try transcribe(meta, windows: cache.windows, skipping: meeting ? [] : candidates, selected: selected, using: transcriber)
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: lines, meeting: meeting)
     let hidden = Set(bleed.map { meta.segments[$0].file })
     let kept = meeting ? lines.filter { !hidden.contains($0.segment.file) } : WorkerLogic.removeEcho(lines)
@@ -231,14 +233,14 @@ final class Worker {
     return sync
   }
 
-  func recover(_ locator: String) async throws {
+  func recover(_ locator: String, loadTranscriber: () throws -> any Transcription) async throws {
     let lease = try store.lockWorker()
     defer { try? lease.close() }
-    try await recover(store.takeRecoveryRequest(locator))
+    try await recover(store.takeRecoveryRequest(locator), loadTranscriber: loadTranscriber)
   }
 
   // Runs only for a one-shot selection. Speaker and echo analysis remain local.
-  func recover(_ request: RecordingRecoveryRequest) async throws {
+  func recover(_ request: RecordingRecoveryRequest, loadTranscriber: () throws -> any Transcription) async throws {
     func check(_ sync: Sync, _ meta: AudioMetadata) throws {
       let purge = AudioPolicy.date(sync.purge_before)
       guard sync.purge_before == nil || purge != nil,
@@ -253,7 +255,7 @@ final class Worker {
     var context = retained
     context.segments = ordered(context.segments)
     let cache = try computeClusters(context)
-    let speech = try speech(context, cache: cache, selected: selected)
+    let speech = try speech(context, cache: cache, selected: selected, using: loadTranscriber())
     guard !speech.isEmpty else { throw RecordingRecoveryError.noSpeech }
     var labels = ["": "未知说话人"]
     for speaker in cache.speakers {
