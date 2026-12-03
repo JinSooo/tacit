@@ -55,12 +55,18 @@ extension AudioStore {
     }
   }
 
-  /// Returns the still-retained context for local echo/speaker analysis and the exact clips approved for transcription.
-  public func resolveRecovery(_ request: RecordingRecoveryRequest) throws -> (original: AudioMetadata, context: AudioMetadata, selected: [String: RecoverableRecording.Clip]) {
+  /// Checks the confirmed metadata before model preparation. Clip bytes are verified in resolveRecovery.
+  public func recoveryMetadata(for request: RecordingRecoveryRequest) throws -> AudioMetadata {
     let directory = try recoveryDirectory(day: String(request.start.prefix(10)), id: request.id)
     guard let meta = try? readMetadata(at: directory, readOnly: true), meta.canRecoverRecording,
           Self.fingerprint(try meta.encoded()) == request.version, !request.clips.isEmpty,
           Set(request.clips.map(\.id)).count == request.clips.count else { throw RecordingRecoveryError.expired }
+    return meta
+  }
+
+  /// Returns the still-retained context for local echo/speaker analysis and the exact clips approved for transcription.
+  public func resolveRecovery(_ request: RecordingRecoveryRequest) throws -> (original: AudioMetadata, context: AudioMetadata, selected: [String: RecoverableRecording.Clip]) {
+    let meta = try recoveryMetadata(for: request)
     let retained = try recoveryFingerprints(in: meta) { try? readRecoverySegment(at: $0).fingerprint }
     let available = recoveryEligible(meta, retained: Set(retained.keys))
     var selected: [String: RecoverableRecording.Clip] = [:]
