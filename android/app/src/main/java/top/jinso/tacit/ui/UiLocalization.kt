@@ -10,19 +10,20 @@ import androidx.compose.ui.platform.LocalContext
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
+import java.time.ZoneId
 
 private val LocalUiStrings = compositionLocalOf<UiStrings> { error("UiStrings not provided") }
 private val LocalUiFormat = compositionLocalOf<UiFormat> { error("UiFormat not provided") }
 
 @Composable
-internal fun ProvideUiLocalization(content: @Composable () -> Unit) {
+internal fun ProvideUiLocalization(zone: ZoneId = ZoneId.systemDefault(), content: @Composable () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val locale = AppLocale.locale(context)
     val lang = AppLang.resolve(locale)
     val use24Hour = DateFormat.is24HourFormat(context)
     val strings = remember(context, configuration, lang) { AppLocale.strings(context, lang) }
-    val format = remember(strings, lang, use24Hour) { UiFormat(strings, lang, use24Hour) }
+    val format = remember(strings, lang, use24Hour, zone) { UiFormat(strings, lang, use24Hour, zone) }
     CompositionLocalProvider(LocalUiStrings provides strings, LocalUiFormat provides format, content = content)
 }
 
