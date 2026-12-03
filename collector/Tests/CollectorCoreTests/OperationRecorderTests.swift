@@ -4,6 +4,84 @@ import Testing
 @testable import CollectorCore
 
 @Suite struct OperationRecorderTests {
+  @Test func captureObservationsUseIndependentResultsAndBindingPrivateReferences() async throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let key = SymmetricKey(size: .bits256)
+    let first = try recorder(root, key: key)
+    let second = try recorder(root, key: key, identity: "replacement-hub")
+    let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 * 1_000).rounded(.down) / 1_000)
+    let privateID = "ext-synthetic-private-name-and-path"
+    let extensions: [CaptureStateObservation] = [
+      .source(.extensionSource(privateID), enabled: false),
+      .permission(.extensionSource(privateID), .notRequired),
+      .source(.extensionSource("ext-another-fixture"), enabled: true),
+    ]
+    first.recordCaptureState([.pause(true)] + extensions, at: now)
+
+    let page = try #require(await first.batch())
+    let wire = try JSONEncoder().encode(page)
+    let events = try #require(try encoded(page)["events"]?.arrayValue).compactMap(\.objectValue)
+    try #require(events.count == 4)
+    let keys = events.compactMap { $0["trace_key"]?.stringValue }
+    #expect(Set(keys).count == 4 && keys.allSatisfy(OperationRecorder.isID))
+    for event in events {
+      #expect(event["operation"] == .string("capture.state"))
+      #expect(event["seq"] == .int(1))
+      #expect(event["phase"] == .string("result"))
+      #expect(event["outcome"] == .string("succeeded"))
+      #expect(event["at_ms"] == .int(Int64(now.timeIntervalSince1970 * 1_000)))
+    }
+    let attrs = events.compactMap { $0["attrs"]?.objectValue }
+    try #require(attrs.count == 4)
+    #expect(attrs[0] == ["control": .string("pause"), "target": .string("collector"), "value": .string("paused")])
+    let ref = try #require(attrs[1]["source_ref"]?.stringValue)
+    #expect(OperationRecorder.isID(ref))
+    #expect(attrs[1] == ["control": .string("source"), "target": .string("extension"),
+                         "value": .string("disabled"), "source_ref": .string(ref)])
+    #expect(attrs[2] == ["control": .string("permission"), "target": .string("extension"),
+                         "value": .string("not_required"), "source_ref": .string(ref)])
+    #expect(attrs[3]["source_ref"] != .string(ref))
+    #expect(wire.range(of: Data(privateID.utf8)) == nil)
+    let ciphertext = try Data(contentsOf: root.appendingPathComponent("operation-outbox-\(first.scope).enc"))
+    #expect(ciphertext.range(of: Data(ref.utf8)) == nil)
+
+    second.recordCaptureState(extensions, at: now)
+    let otherPage = try #require(await second.batch())
+    let otherEvents = try #require(try encoded(otherPage)["events"]?.arrayValue)
+    #expect(otherEvents.count == 3)
+    #expect(otherEvents.first?.objectValue?["attrs"]?.objectValue?["source_ref"] != .string(ref))
+    let retry = try #require(await first.batch())
+    #expect(try encoded(retry) == encoded(page))
+    #expect(page.matches(Data(#"{"accepted":4,"gaps":0}"#.utf8)))
+    await first.acknowledge(page)
+    #expect(await first.batch()?.isEmpty == true)
+
+    // Later observations derive the same reference with no stored plugin identity.
+    let reopened = try recorder(root, key: key)
+    reopened.recordCaptureState([.source(.extensionSource(privateID), enabled: true)], at: now)
+    let newPage = try #require(await reopened.batch())
+    let change = try #require(try encoded(newPage)["events"]?.arrayValue?.first?.objectValue)
+    #expect(change["attrs"]?.objectValue?["source_ref"] == .string(ref))
+  }
+
+  @Test func captureBaselineRefreshesAfterADayAndRetriesAfterAStorageFailure() async throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let healthy = try recorder(root, key: SymmetricKey(size: .bits256))
+    let unavailable = try #require(OperationRecorder(directory: root, scope: healthy.scope) { nil })
+    let now = Date()
+    let first = now.addingTimeInterval(-86_400)
+    unavailable.recordCaptureState([.pause(false)], at: first)
+    healthy.recordCaptureState([.pause(false)], at: first.addingTimeInterval(-1))
+    healthy.recordCaptureState([.pause(false)], at: now.addingTimeInterval(-2))
+    healthy.recordCaptureState([.pause(false)], at: now)
+    let page = try #require(await healthy.batch())
+    let envelope = try encoded(page)
+    #expect(envelope["events"]?.arrayValue?.count == 2)
+    #expect(envelope["gaps"]?.arrayValue?.first?.objectValue?["dropped"] == .int(1))
+  }
+
   @Test func storageUnavailableIsReportedAfterTheNextSuccessfulOpen() async throws {
     let root = try directory()
     defer { try? FileManager.default.removeItem(at: root) }
