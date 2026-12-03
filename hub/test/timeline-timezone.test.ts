@@ -87,6 +87,158 @@ test.each([true, false])("a Shanghai segment survives Tokyo midnight and owner c
   } finally { f.cleanup(); }
 });
 
+test.each([
+  ["long batch", false], ["reply-only batch", false], ["long batch", true], ["reply-only batch", true],
+] as const)("Tokyo never reprocesses the tail of a published %s (legacy: %s)", async (scenario, legacy) => {
+  const f = reviewFixture();
+  try {
+    process.env.TZ = shanghai;
+    const long = scenario === "long batch";
+    const result = "全部灯笼校验通过，共四十二项。";
+    const first = batch("22:40", long ? "23:25" : "22:55",
+      "运行完整灯笼校验脚本。" + (long ? `\n\n[AI] ${result}` : ""));
+    const reply = { ...batch("23:16", "23:22", result), body: `[AI] ${result}` };
+    const originals = long ? [first] : [first, reply];
+    const record_ids = originals.map(record => record.id);
+    expect(f.ctx.db.ingest(originals).accepted).toBe(originals.length);
+    if (long) expect(await f.close(dec3)).toEqual({ ok: true, calls: 1 });
+    else expect((await f.round(time("23:57"))).today).toMatchObject({ ok: true, calls: 1 });
+    const original = f.store.day(dec3)!.detail.items[0];
+    expect(original).toMatchObject({ id: first.id, record_ids, active_seconds: long ? 1800 : 900 });
+    expect(original.evidence.map((ref: { id: string }) => ref.id)).toEqual(record_ids);
+    expect(f.calls[0]?.prompt).toContain(result);
+    if (legacy) {
+      const { item_claims: _claims, ...detail } = f.store.day(dec3)!.detail;
+      f.store.upsertDay({ date: dec3, detail });
+    }
+    const description = "签字确认了四十二项灯笼校验结果。";
+    expect(correctTimelineSegment(f.store, dec3, first.id, { description })?.item.description).toBe(description);
+
+    process.env.TZ = tokyo;
+    const morning = time("23:59") + 8 * 3_600_000;
+    expect(f.store.dayView(dec4, { now: morning })?.drafts).toEqual([]);
+    const late = batch("23:40", "23:45", "补查灯笼挂绳后确认需要更换。");
+    expect(f.ctx.db.ingest([late]).accepted).toBe(1);
+    if (!long) expect(await f.close(dec3)).toEqual({ ok: true, calls: 0 });
+    expect(f.store.dayView(dec4, { now: morning })?.drafts).toMatchObject([{ id: late.id, record_ids: [late.id], active_seconds: 300 }]);
+    const closeNext = () => f.close(dec4);
+    if (long) {
+      expect(await closeNext()).toEqual({ ok: true, calls: 1 });
+      expect(await f.close(dec3)).toEqual({ ok: true, calls: 0 });
+    } else {
+      expect((await f.round(morning)).today).toMatchObject({ ok: true, calls: 1 });
+    }
+    expect(f.calls[1]?.prompt).toContain("补查灯笼挂绳");
+    expect(f.calls[1]?.prompt).not.toContain(result);
+    expect(f.store.day(dec4)?.detail.items).toMatchObject([{ id: late.id, record_ids: [late.id], active_seconds: 300 }]);
+
+    process.env.TZ = shanghai;
+    expect(await f.close(dec3)).toEqual({ ok: true, calls: 0 });
+    expect(f.store.dayView(dec3, { now: morning })?.detail.items).toMatchObject([{ ...original, description }]);
+    expect(f.store.day(dec4)?.detail.omitted_record_ids).not.toContain(first.id);
+    if (!long) expect(f.store.day(dec4)?.detail.omitted_record_ids).not.toContain(reply.id);
+    expect(f.calls).toHaveLength(2);
+  } finally { f.cleanup(); }
+});
+
+test("AI batches only claim a day when they supplied its primary material", async () => {
+  const f = reviewFixture();
+  try {
+    process.env.TZ = shanghai;
+    const audio = fixture({
+      source: "mac.audio", kind: "span", source_ref: "fictional-paper-lantern-meeting",
+      t_start: `${dec3}T22:35:00+08:00`, t_end: `${dec3}T23:25:00+08:00`,
+      body: "[22:40:00] 我：已经把纸灯笼摆到圆桌上。",
+    });
+    const replyText = "备用灯芯通过测试，可以移到展示柜。";
+    const secondary = { ...batch("23:05", "23:15", replyText), body: `[AI] ${replyText}` };
+    expect(f.ctx.db.ingest([audio, secondary]).accepted).toBe(2);
+    expect(await f.close(dec3)).toEqual({ ok: true, calls: 1 });
+    expect(f.calls[0]?.prompt).toContain(`"text":"${replyText}"`);
+    expect(f.calls[0]?.prompt).toContain('"secondary":true');
+    const detail = f.store.day(dec3)!.detail;
+    expect(detail.items).toMatchObject([{ id: audio.id, record_ids: [audio.id, secondary.id], active_seconds: 3000 }]);
+
+    const late = batch("23:18", "23:23", "我已经换好损坏的灯笼挂钩。");
+    expect(f.ctx.db.ingest([late]).accepted).toBe(1);
+    const [saved] = detail.items;
+    f.store.upsertDay({ date: dec3, detail: {
+      ...detail, items: [{ ...saved, record_ids: [...saved.record_ids, late.id] }],
+    } });
+    process.env.TZ = tokyo;
+    const morning = time("23:59") + 8 * 3_600_000;
+    expect(f.store.dayView(dec4, { now: morning })?.drafts).toMatchObject([{ id: late.id, record_ids: [late.id], active_seconds: 300 }]);
+    expect(await f.close(dec4)).toEqual({ ok: true, calls: 1 });
+    expect(f.calls[1]?.prompt).toContain(replyText);
+    expect(f.calls[1]?.prompt).toContain("我已经换好损坏的灯笼挂钩。");
+    expect(f.calls[1]?.prompt).not.toContain("已经把纸灯笼摆到圆桌上。");
+    expect(f.store.day(dec4)?.detail.items).toMatchObject([
+      { id: secondary.id, record_ids: [secondary.id], active_seconds: 0 },
+      { id: late.id, record_ids: [late.id], active_seconds: 300 },
+    ]);
+    expect(f.calls).toHaveLength(2);
+  } finally { f.cleanup(); }
+});
+
+test.each([false, true])("an occupied recording middle survives the two free sides (legacy combined sides: %s)", async legacy => {
+  const f = reviewFixture();
+  try {
+    process.env.TZ = tokyo;
+    const left = "已检查纸灯笼的左侧挂钩。", middle = "决定把纸灯笼移到圆桌中央。", right = "已收好纸灯笼右侧的备用挂绳。";
+    const audio = fixture({
+      source: "mac.audio", kind: "span", source_ref: "fictional-three-part-recording",
+      t_start: `${dec3}T22:30:00+08:00`, t_end: `${dec3}T23:45:00+08:00`,
+      body: `[22:35:00] 我：${left}\n[23:05:00] 我：${middle}\n[23:30:00] 我：${right}`,
+    });
+    expect(f.ctx.db.ingest([audio]).accepted).toBe(1);
+    f.store.upsertThread({ id: "fictional-recording", status: "active", title: "纸灯笼" });
+    f.store.createFrame({ id: "fictional-frame", key: "fictional-lantern", record_ids: [audio.id],
+      t_start_ms: time("22:30"), t_end_ms: time("23:45"), chars: audio.body.length, private: 0, status: "new" });
+    f.store.assign("fictional-frame", "fictional-recording", "rule", 1);
+    expect(await dayStep(f.deps, f.store, dec4, time("23:15") - 1)).toEqual({ ok: true, calls: 1 });
+    expect(f.calls[0]?.prompt).toContain(middle);
+    expect(f.calls[0]?.prompt).not.toContain(left);
+    expect(f.calls[0]?.prompt).not.toContain(right);
+    const [saved] = f.store.day(dec4)!.detail.items;
+    expect(saved).toMatchObject({ id: `${audio.id}:${time("23:00")}`, record_ids: [audio.id], active_seconds: 900 });
+    const description = "确认纸灯笼摆在圆桌中央。";
+    expect(correctTimelineSegment(f.store, dec4, saved.id, { description })?.item.description).toBe(description);
+
+    process.env.TZ = shanghai;
+    const sides = [{ id: audio.id, record_ids: [audio.id], active_seconds: 1800 },
+      { id: `${audio.id}:${time("23:15")}`, record_ids: [audio.id], active_seconds: 1800 }];
+    expect(f.store.dayView(dec3, { now: time("23:56") })?.drafts).toMatchObject([
+      { ...sides[0], excerpt: left }, { ...sides[1], excerpt: right },
+    ]);
+    expect(await f.close(dec3)).toEqual({ ok: true, calls: 1 });
+    const { activities } = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(f.calls[1]!.prompt)![1]!);
+    expect(activities.map((activity: { evidence: { text: string }[] }) => activity.evidence.map(ref => ref.text))).toEqual([[left], [right]]);
+    expect(f.store.day(dec3)?.detail.items).toMatchObject(sides);
+    expect(f.store.day(dec3)?.detail.items.map((item: ReviewItem) => item.evidence.map(ref => ref.id))).toEqual([[audio.id], [audio.id]]);
+
+    if (legacy) {
+      // Older day closes could save both sides with a single outer interval.
+      const detail = f.store.day(dec3)!.detail;
+      const [before, after] = detail.items;
+      const { item_claims: _claims, ...old } = detail;
+      const { item_claims: _middleClaims, ...oldMiddle } = f.store.day(dec4)!.detail;
+      f.store.upsertDay({ date: dec3, detail: { ...old, items: [{
+        ...before, t_end: after.t_end, active_seconds: 3600, active_intervals: [...before.active_intervals, ...after.active_intervals],
+      }] } });
+      f.store.upsertDay({ date: dec4, detail: oldMiddle });
+    }
+
+    process.env.TZ = tokyo;
+    const morning = time("23:59") + 8 * 3_600_000;
+    expect(f.store.dayView(dec4, { now: morning })?.drafts).toEqual([]);
+    expect((await f.round(morning)).today).toMatchObject({ ok: true, calls: 0 });
+    expect(await f.close(dec4)).toEqual({ ok: true, calls: 0 });
+    expect(f.store.dayView(dec4, { now: morning })?.detail.items).toMatchObject([{ ...saved, description }]);
+    if (!legacy) expect(f.store.day(dec3)?.detail.items).toMatchObject(sides);
+    expect(f.calls).toHaveLength(2);
+  } finally { f.cleanup(); }
+});
+
 test.each([[shanghai, tokyo, dec3, dec4], [tokyo, shanghai, dec4, dec3]])(
   "a corrected segment keeps its only owner when the hub moves from %s to %s", async (from, to, owner, other) => {
     const f = reviewFixture();

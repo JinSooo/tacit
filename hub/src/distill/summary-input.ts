@@ -3,8 +3,7 @@ import type { DistillStore } from "./store.ts";
 import { timelineCorrectionKey } from "./store.ts";
 import { readGeneral } from "../general-settings.ts";
 import { localMacDeviceIds } from "../record-sources.ts";
-import { localDayStartAt } from "../local-date.ts";
-import { retainedReviewItems, reviewOwnership, reviewWindowArgs, reviewWindowFilter } from "./day-review.ts";
+import { reviewAttribution, reviewWindowArgs, reviewWindowFilter } from "./day-review.ts";
 
 // These snapshots are compared under the write lock. Assignment membership can
 // change without either the record receipt time or the thread's last_ms changing.
@@ -38,11 +37,10 @@ export function projectSummaryInput(store: DistillStore, id: string): string {
 }
 
 export function daySummaryInput(store: DistillStore, date: string, start: number, end: number,
-  ownership?: ReturnType<typeof reviewOwnership>): string {
+  ownership?: ReturnType<typeof reviewAttribution>["ownership"]): string {
   const sql = store.hub.db;
   const day = store.day(date);
-  ownership ??= reviewOwnership(store.hub, date, start, end,
-    retainedReviewItems(store.hub, day?.detail ?? null, start, localDayStartAt(start, 1)));
+  ownership ??= reviewAttribution(store.hub, date, start, end, day?.detail ?? null).ownership;
   // Match day-review's input window and sources, including spans carried over midnight.
   // Only read membership and grouping metadata. Record text is immutable and a
   // correction already invalidates contentRevision.
