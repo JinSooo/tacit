@@ -115,7 +115,7 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 
 export class HubDB {
   readonly db: DatabaseTypes.Database;
-  private readonly frozen: boolean;
+  readonly frozen: boolean;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
   private recordRootStmt?: DatabaseTypes.Statement<[string], { id: string | null }>;

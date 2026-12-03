@@ -24,6 +24,7 @@ import { Projection } from "./devices/projection.ts";
 import type { ViewerActor } from "./devices/viewer-operations.ts";
 import { RuntimeLog, backgroundLog } from "./runtime-log.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
+import { excludeTimelineSegment } from "./distill/segment-exclusion.ts";
 
 const defaultWebDir = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'";
@@ -202,6 +203,12 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname === "/v1/days/active") return Response.json(activeDaysInMonth(db, url.searchParams.get("month") ?? "", {}, url.searchParams.get("time_zone") ?? undefined));
       const day = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
       if (method === "GET" && day) return respond(store.dayView(day[1]!));
+      const exclusion = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})\/exclude$/.exec(url.pathname);
+      if (method === "POST" && exclusion) {
+        let id: string;
+        try { id = decodeURIComponent(exclusion[2]!); } catch { throw new InputError("段编号无效"); }
+        return Response.json(excludeTimelineSegment(store, exclusion[1]!, id, await readJSON()));
+      }
       const segment = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})$/.exec(url.pathname);
       if (segment && (method === "PATCH" || method === "DELETE")) {
         let id: string;

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { contentRevision, appliedCall, discardedCall } from "../runtime-log.ts";
+import { anyExcludedRoots, eligibleDistillRoot, excludedDistillRoot } from "./segment-exclusion.ts";
 // 提炼流程：切片 → 归线程 → 线程详细版 → 简略版 → 项目 → 当前状态 → 日记。契约：docs/contracts.md 第 4 节。
 // 模型调用都在事务之外；每一步落库用小事务，失败只影响这一步，下一轮再试。
 // 日志只写计数，不写任何记录内容或标题。
@@ -159,7 +160,8 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
       created += r.frames.length;
       markFrameReviewDays(store, r.frames, now + 1);
       const unframed = db.db.prepare(`SELECT 1 FROM records r WHERE t_start_ms>=? AND t_start_ms<?
-          AND source<>'manual.correction' AND NOT EXISTS(SELECT 1 FROM frame_records f WHERE f.record_id=r.id) LIMIT 1`);
+          AND source<>'manual.correction' AND ${eligibleDistillRoot}
+          AND NOT EXISTS(SELECT 1 FROM frame_records f WHERE f.record_id=r.id) LIMIT 1`);
       for (const q of queued) {
         // 结束时刻异常（晚于现在很多）的记录闭合不了：日终满 48 小时就出队，留在“未入时间线”。
         if (q.next <= now && (!unframed.get(q.start, q.next) || q.next + 48 * 3_600_000 <= now)) dequeue.run(q.date);
@@ -201,14 +203,13 @@ export function touchThread(store: DistillStore, threadId: string, frame: Frame)
 // ---------------- 片段给模型看的样子 ----------------
 
 /** 比较用规整键，给模型的名称仍取组内最新记录的原文。 */
-function displayFrameKey(store: DistillStore, f: Frame): string {
+function displayFrameKey(store: DistillStore, f: Frame, materialIDs: string[]): string {
   if (!f.key.startsWith("chat:")) return f.key;
-  const aliases = chatAliases(store.hub);
-  const latest = f.record_ids.map(id => store.hub.stored(id)).filter(r => r !== null).filter(r => !!recordChat(r))
+  const aliases = chatAliases(store.hub, "distill");
+  const names = materialIDs.map(id => store.hub.stored(id)).filter(r => r !== null).filter(r => !!recordChat(r))
     .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id))
-    .flatMap(r => [`chat:${chatApp(r)}:${aliases.name(chatApp(r), recordChat(r)!)}`, `chat:${chatApp(r)}:${recordChat(r)}`])
-    .find(key => chatKey(key) === chatKey(f.key));
-  return latest ?? f.key;
+    .flatMap(r => [`chat:${chatApp(r)}:${aliases.name(chatApp(r), recordChat(r)!)}`, `chat:${chatApp(r)}:${recordChat(r)}`]);
+  return names.find(key => chatKey(key) === chatKey(f.key)) ?? names[0] ?? f.key;
 }
 
 type AudioSummaryLookup = (record: { id: string; device: string; t_start: string }) => { group: ConversationGroup; summary: Summary } | null;
@@ -256,7 +257,7 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
     return r ?? null;
   };
   // 保留原活动 ID 供后续查 effective；修正记录本身不能误当成独立活动再被过滤掉。
-  const materialIDs = f.record_ids.filter(id => load(id) !== null);
+  const materialIDs = f.record_ids.filter(id => load(id) !== null && !excludedDistillRoot(store.hub, id));
   const ids = materialIDs.length <= opts.maxRecords ? materialIDs
     : Array.from({ length: opts.maxRecords }, (_, i) => materialIDs[Math.round(i * (materialIDs.length - 1) / (opts.maxRecords - 1))]!);
   let hidden = 0;
@@ -299,7 +300,8 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
   if (ids.length < materialIDs.length) records.push({ id: "", source: "note", title: `（共 ${materialIDs.length} 条独立材料，只列出 ${ids.length} 条）`, excerpt: "" });
   // 整个片段都是私密记录时才整段隐藏（只给应用和时长）。
   const allPrivate = hidden > 0 && records.every(r => r.source === "note");
-  return { id: f.id, start: clock(f.t_start_ms), end: clock(f.t_end_ms), key: displayFrameKey(store, f), ...(repos.size ? { repos: [...repos] } : {}), private: allPrivate, records };
+  return { id: f.id, start: clock(f.t_start_ms), end: clock(f.t_end_ms), key: displayFrameKey(store, f, materialIDs),
+    ...(repos.size ? { repos: [...repos] } : {}), private: allPrivate, records };
 }
 
 /** 按字数预算分批，单个片段超预算时自成一批。 */
@@ -320,6 +322,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
   const lang = readGeneral(d.db).language;
   const log = d.log ?? (() => {});
   let assigned = 0, created = 0, ignored = 0, calls = 0, failed = 0;
+  const revision = contentRevision(d.db);
   const previous = store.getState<Candidate[]>("candidates") ?? [];
   let candidates = previous.filter(c => now - c.last_ms < LIMITS.candidateTTL);
   const saveCandidates = () => {
@@ -328,13 +331,16 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
     }
     store.setState("candidates", candidates);
   };
-  store.hub.db.transaction(() => {
+  const prepared = store.hub.db.transaction(() => {
+    if (revision !== contentRevision(d.db)) return false;
     const live = JSON.stringify(candidates.flatMap(c=>c.frame_ids));
     const expired = JSON.stringify(previous.filter(c=>!candidates.includes(c)).flatMap(c=>c.frame_ids));
     store.hub.db.prepare("UPDATE frames SET status='candidate_expired' WHERE (status='candidate' AND id NOT IN (SELECT value FROM json_each(?))) OR (status='ignored' AND id IN (SELECT value FROM json_each(?)))").run(live,expired);
     store.hub.db.prepare("UPDATE frames SET status='candidate' WHERE status='ignored' AND id IN (SELECT value FROM json_each(?))").run(live);
     saveCandidates();
-  })();
+    return true;
+  }).immediate();
+  if (!prepared) return { calls, assigned, created_threads: created, ignored, failed, candidates: 0 };
   const pending = loadFrames(store, "WHERE status='new' ORDER BY t_start_ms,id");
   // 用户说过"不属于"某些线程的片段按拒绝的线程分组单独成批：候选里直接去掉这些线程（只在提示里写不能选，
   // 模型仍会被片段里的字样带回原线程，2026-11-10 实测），片段带上被拒线程的标题，避免另起同名线程。
@@ -349,6 +355,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
     groups.get(key)!.views.push({ f, v: titles.length ? { ...v, not_threads: titles } : v });
   }
   for (const group of groups.values()) for (const batch of batches(group.views, x => JSON.stringify(x.v).length, LIMITS.assignChars, LIMITS.assignBatch)) {
+    if (revision !== contentRevision(d.db)) break;
     const excluded = new Set(group.rejected);
     const open = (store.hub.db.prepare("SELECT * FROM threads WHERE status IN ('active','paused') ORDER BY last_ms DESC LIMIT ?").all(LIMITS.assignThreads + excluded.size) as (Thread & { project_id: string | null })[])
       .filter(t => !excluded.has(t.id)).slice(0, LIMITS.assignThreads);
@@ -369,6 +376,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
     // 同一批里多个片段提议同一个新标题，或者提议的标题就是已有线程：归到同一条，不重复建。
     const byTitle = new Map(threads.map(t => [t.title, t.id]));
     store.hub.db.transaction(() => {
+      if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); failed += batch.length; return; }
       for (const { f } of batch) {
         const item = byFrame.get(f.id);
         if (!item) continue; // 模型漏掉的片段保持 new，下一轮再给
@@ -413,7 +421,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
       }
       saveCandidates();
       appliedCall(d.db,r.call_id);
-    })();
+    }).immediate();
   }
   return { calls, assigned, created_threads: created, ignored, failed, candidates: candidates.length };
 }
@@ -475,13 +483,15 @@ export function conversationTranscript(turns: { at: string; speaker: string; tex
 
 /** 结束超过 10 分钟（不会再接上新的一段）、还没有总结或组成变了的对话，各写一段总结。私密的不发给模型；自己写总结的设备跳过。 */
 export async function conversationStep(d: Deps, now: number) {
+  const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
   const schema = P.conversationSchema(lang);
   const groups = conversationsIn(d.db, now - conversationSummary.rules.windowMs, now);
   const namer = speakerNamer(d.db);
   // 自己写总结的设备由它写、跟着记录传上来（见 devices/service.ts 的 conversations.put），这里不重复花一次钱。
   const selfWritten = selfSummarizingDevices(d.db);
-  const todo = groups.filter(g => now - g.end_ms >= CONVERSATION_GAP_MS && !(g.device && selfWritten.has(g.device))).flatMap(g => {
+  const todo = groups.filter(g => !g.private && now - g.end_ms >= CONVERSATION_GAP_MS &&
+    !(g.device && selfWritten.has(g.device)) && !anyExcludedRoots(d.db, g.record_ids)).flatMap(g => {
     const turns = groupTurns(d.db, g, namer());
     return summaryState(g, turns, storedSummary(d.db, g), now) === "waiting" ? [{ g, turns }] : [];
   });
@@ -489,6 +499,7 @@ export async function conversationStep(d: Deps, now: number) {
   todo.sort((a, b) => b.g.start_ms - a.g.start_ms);
   let calls = 0, done = 0;
   for (const { g, turns } of todo.slice(0, conversationSummary.rules.perRound)) {
+    if (revision !== contentRevision(d.db)) break;
     calls++;
     const r = await complete<P.ConversationOutput>(d, { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
       prompt: P.conversationPrompt({ start: clock(g.start_ms), end: clock(g.end_ms), app: g.app }, conversationTranscript(turns), lang), schema },
@@ -497,10 +508,18 @@ export async function conversationStep(d: Deps, now: number) {
     const out = { title: r.data.title.trim(), summary: r.data.summary.trim(), points: r.data.points.map(p => p.trim()).filter(Boolean).slice(0, schema.properties.points.maxItems) };
     if (!out.title || !out.summary) { discardedCall(d.db,r.call_id); continue; }
     // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
-    const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
-    if (!current || JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids)
-      || JSON.stringify(groupTurns(d.db, current, namer())) !== JSON.stringify(turns)) { discardedCall(d.db,r.call_id); continue; }
-    d.db.db.transaction(() => { saveSummary(d.db, g, out); appliedCall(d.db,r.call_id); })(); done++;
+    const applied = d.db.db.transaction(() => {
+      const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
+      if (revision !== contentRevision(d.db) || !current || current.private ||
+          JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids) ||
+          JSON.stringify(groupTurns(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, out)) {
+        discardedCall(d.db, r.call_id);
+        return false;
+      }
+      appliedCall(d.db, r.call_id);
+      return true;
+    }).immediate();
+    if (applied) done++;
   }
   return { calls, done, pending: todo.length - done };
 }
@@ -549,12 +568,18 @@ export async function classifyStep(d: Deps, store: DistillStore) {
     if (calls >= LIMITS.threadsPerRound) break;
     calls++;
     try {
+      const revision = contentRevision(d.db);
       const t = store.thread(id)!;
       const r = await complete<P.Classification>(d, { tier: "minute", task: "classify", system: P.getPrompts(lang).CLASSIFY_SYSTEM,
         prompt: P.classifyPrompt(t, projectHint(store, t), lang), schema: P.CLASSIFY_SCHEMA });
       if (!r.ok) { failed++; continue; }
-      store.hub.db.transaction(() => { applyClassification(store,id,r.data); appliedCall(d.db,r.call_id); })();
-      updated++;
+      const applied = store.hub.db.transaction(() => {
+        if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
+        applyClassification(store, id, r.data);
+        appliedCall(d.db, r.call_id);
+        return true;
+      }).immediate();
+      if (applied) updated++; else failed++;
     } catch (error) {
       if (error instanceof ModelCooldown) throw error;
       failed++;
@@ -633,6 +658,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     if (!chunks.length && (JSON.stringify(mark?.user_facts ?? []) !== JSON.stringify(factIds)
       || JSON.stringify(mark?.fact_ids ?? currentFacts()) !== JSON.stringify(currentFacts()))) chunks.push([]);
     for (const chunk of chunks) {
+      if (!stillCurrent()) { ok = false; break; }
       calls++;
       const changes = supersessions.map(({ was, current }) => ({ historical: P.excerpt(was.text, 280), current: P.excerpt(current.text, 280) }));
       const asOf = changes.length ? { ...(detail as object), decision_history: changes } : detail;
@@ -720,6 +746,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
  * 各起了两个标题，之后两条各自长大）。只并同一领域、不分属两个项目的；片段最多的那条留下。
  */
 export async function dedupStep(d: Deps, store: DistillStore, now: number) {
+  const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
   const rows = store.hub.db.prepare(`SELECT t.*,(SELECT count(*) FROM assignments a WHERE a.thread_id=t.id) AS frames FROM threads t
     WHERE brief IS NOT NULL AND (status IN ('active','paused') OR (status='done' AND last_ms>?)) ORDER BY last_ms DESC LIMIT ?`).all(now - LIMITS.assignDoneWindow, LIMITS.dedupThreads) as (Thread & { frames: number })[];
@@ -730,7 +757,8 @@ export async function dedupStep(d: Deps, store: DistillStore, now: number) {
   if (!r.ok) return { calls: 1, merged: 0, failed: 1 };
   const byId = new Map(rows.map(t => [t.id, t]));
   let merged = 0;
-  store.hub.db.transaction(() => {
+  const applied = store.hub.db.transaction(() => {
+    if (revision !== contentRevision(d.db)) { discardedCall(d.db, r.call_id); return false; }
     for (const g of r.data.groups) {
       if (g.confidence < LIMITS.dedupConfidence) continue;
       const members = [...new Set(g.thread_ids)].map(id => byId.get(id)).filter((t): t is Thread & { frames: number } => !!t && !!store.thread(t.id));
@@ -741,8 +769,9 @@ export async function dedupStep(d: Deps, store: DistillStore, now: number) {
       for (const t of rest) { store.mergeThreads(t.id, target!.id, new Date(now).toISOString()); merged++; }
     }
     appliedCall(d.db,r.call_id);
-  })();
-  return { calls: 1, merged, failed: 0 };
+    return true;
+  }).immediate();
+  return { calls: 1, merged, failed: Number(!applied) };
 }
 
 // ---------------- 4. 项目 ----------------

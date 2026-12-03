@@ -413,6 +413,47 @@ function projectionThread(store: DistillStore, id: string, rows: ReturnType<type
   store.assign(frame, id, "rule", 1);
 }
 
+test("segment exclusion purges an old mailbox projection reply and lets the viewer reread the original", async () => {
+  const relay = relayFixture(), hub = await hubFixture();
+  try {
+    await configure(hub, relay.url);
+    const { pairing, phone: viewer } = await hub.invite(true);
+    const inviteBox = pairing.relay!;
+    const pairId = await submit(inviteBox, viewer, "pair", { ...await viewer.pairingBody(pairing), platform: "mac" }, hub.time());
+    const paired = await reply<{ device_id: string; relay: RelayConfig }>(viewer, inviteBox, pairId);
+    expect(paired.status).toBe(200);
+    viewer.device = paired.body.device_id;
+    const box = paired.body.relay;
+    const before = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    await viewer.send("projection.ack", { cursor: before.cursor, epoch: before.epoch });
+    const date = localDateString(Date.parse(hub.time()) - 2 * dayMs);
+    const record = fixture({ source: "manual.note", t_start: date + "T08:00:00Z", body: "The greenhouse tags were sorted." });
+    expect(hub.db.ingest([record]).accepted).toBe(1);
+    projectionDay(new DistillStore(hub.db), date, [record]);
+    const cursor = { cursor: before.cursor, epoch: before.epoch };
+    const oldReply = await submit(box, viewer, "projection.pull", cursor, hub.time());
+    expect(JSON.stringify((await reply(viewer, box, oldReply)).body)).toContain(record.body);
+
+    expect((await hub.admin(`/v1/days/${date}/segments/${record.id}/exclude`, "POST", {
+      t_start: record.t_start, record_ids: [record.id],
+    })).status).toBe(200);
+    const withdrawal = await eventually(async () => {
+      for (const { id } of await list(box)) {
+        const response = await remote(box, box.down, "GET", id);
+        if (response.status !== 200) continue;
+        const value = await viewer.openPayload<Record<string, unknown>>(await response.json() as ResponseEnvelope, id);
+        if (value.kind === "projection.invalidate") return value;
+      }
+    });
+    expect(withdrawal.items).toContainEqual({ kind: "day", id: date });
+    expect((await remote(box, box.down, "GET", oldReply)).status).toBe(404);
+    const fresh = await submit(box, viewer, "projection.pull", cursor, hub.time());
+    expect(JSON.stringify((await reply(viewer, box, fresh)).body)).not.toContain(record.body);
+    const raw = await submit(box, viewer, "records.get", { ids: [record.id] }, hub.time());
+    expect((await reply(viewer, box, raw)).body).toMatchObject({ records: [{ id: record.id, body: record.body }] });
+  } finally { relay.stop(true); await hub.dispose(); }
+});
+
 test("查看邀请限定 Mac；Android 和伪装请求无权读取，WebSocket 只发鉴权后的删除序号", async () => {
   const hub = await hubFixture();
   let socket: WebSocket | undefined;

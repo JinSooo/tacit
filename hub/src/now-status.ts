@@ -2,6 +2,7 @@ import { toLocalIso } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { DistillStore, type Thread } from "./distill/store.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
+import { eligibleDistillRoot, eligibleDistillVersion } from "./distill/segment-exclusion.ts";
 
 const day = 24 * 3600_000;
 export const emptyNowBrief = "最近 24 小时还没有整理出的活动。";
@@ -40,7 +41,7 @@ function pendingActivity(store: DistillStore, clock: number) {
     LEFT JOIN frames f ON f.id=fr.frame_id
     LEFT JOIN assignments a ON a.frame_id=f.id
     LEFT JOIN threads t ON t.id=a.thread_id
-    WHERE r.t_start_ms>? AND r.t_start_ms<=? AND r.sensitivity!='private' AND r.source!='manual.correction'
+    WHERE r.t_start_ms>? AND r.t_start_ms<=? AND r.sensitivity!='private' AND r.source!='manual.correction' AND ${eligibleDistillRoot}
     AND ((fr.frame_id IS NULL AND (r.t_start_ms>=? OR r.source GLOB 'manual.*')) OR f.status='new'
       OR (t.status IN ('active','paused') AND t.last_ms>? AND t.needs_regen=1 AND COALESCE(trim(t.brief),'')='')) LIMIT 1`)
     .get(clock - day, clock, enabled, clock - day);
@@ -66,7 +67,8 @@ export function currentNow(hub: HubDB, clock = Date.now(), lang: Lang = "zh") {
   if (failed) feedback = lang === "zh" ? "最近一次整理失败，显示的摘要可能不是最新内容。请到设置检查 AI 模型连接。"
     : "The last summary failed and the recap may be out of date. Check the AI model connection in Settings.";
   else if ((hasSummary || !summary) && clock - updated > 3600_000) {
-    const latest = hub.db.prepare("SELECT MAX(t_start_ms) ms FROM records WHERE sensitivity!='private'").get() as { ms: number | null };
+    const latest = hub.db.prepare(`SELECT MAX(t_start_ms) ms FROM records r WHERE sensitivity!='private'
+      AND ${eligibleDistillVersion}`).get() as { ms: number | null };
     if ((latest.ms ?? 0) > updated) feedback = lang === "zh"
       ? (hasSummary ? "有新活动尚未整理，下面是此前的摘要。" : "已有活动记录，等待整理出摘要。")
       : (hasSummary ? "New activity is waiting to be summarized. Showing the previous recap." : "Activity has been recorded and is waiting for a summary.");

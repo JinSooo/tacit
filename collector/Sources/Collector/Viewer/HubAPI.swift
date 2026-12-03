@@ -323,6 +323,15 @@ final class HubAPI: @unchecked Sendable {
                    device: .init("segment.delete", ["date": .string(date), "id": .string(id)]))
   }
 
+  func excludeSegment(_ item: DayDiary.Item, on day: Date, recordIds: [String], binding: HubBinding.Route) async throws {
+    struct Receipt: Decodable { let excluded: Int }
+    let date = item.canonicalDate ?? TimelineDay.key(day)
+    let receipt = try await call(Receipt.self, "POST", "/v1/days/\(date)/segments/\(item.id)/exclude",
+      ["t_start": item.tStart, "record_ids": recordIds],
+      device: .init("segment.exclude", ["date": .string(date), "id": .string(item.id)]), expectedBinding: binding)
+    guard receipt.excluded > 0 else { throw HubError(status: 0, kind: .badResponse) }
+  }
+
   struct TimelineResult: Decodable, Equatable, Sendable {
     struct Day: Decodable, Identifiable, Equatable, Sendable {
       let date: String

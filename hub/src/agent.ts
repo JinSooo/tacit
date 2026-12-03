@@ -20,6 +20,7 @@ import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { summaryLength } from "./i18n/units.ts";
@@ -203,7 +204,7 @@ export class AgentReads {
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
       WHERE t.project_id=? AND t.domain='work'
         AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-        AND ${publicRecord}
+        AND ${publicRecord} AND ${eligibleDistillRoot}
         AND (r.source IN (${projectEvidenceSources})
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
             AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))

@@ -1022,6 +1022,11 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
          reply.body["accepted"] == .int(1), let originalID = body["corrects"]?.stringValue {
         await session.sync.recordWasCorrected(originalID)
       }
+      if op == "segment.exclude", let invalidation = reply.body["invalidation"],
+         let push = try? RelayPushMessage.decode(from: JSONEncoder().encode(invalidation)) {
+        // Apply the committed withdrawal before reloading the reader. A failed follow-up pull can retry normally.
+        _ = try? await session.sync.handleRelayPush(push)
+      }
       try check(route)
       guard await isCurrent(session.id, route: route) else { throw CancellationError() }
       return reply

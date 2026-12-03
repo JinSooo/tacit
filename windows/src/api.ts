@@ -250,6 +250,12 @@ export const api = {
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
+  excludeSegment: async (day: string, id: string, start: string, recordIds: string[], generation: number) => {
+    const receipt = await hubRequest<{ excluded: number }>(entry("/v1/days/" + day + "/segments", id) + "/exclude", {
+      method: "POST", body: { t_start: start, record_ids: recordIds }, query: { backend_generation: String(generation) },
+    });
+    if (!Number.isInteger(receipt?.excluded) || receipt.excluded < 1) throw new RequestError(0);
+  },
   // Interconnection: remote backend, relay mailbox, paired devices, security events.
   remoteState: () => command<RemoteBackendSnapshot>("remote_state"),
   remoteParseInvite: (uri: string) => command<ParsedInvitation>("remote_parse_invite", { uri }),

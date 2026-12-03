@@ -7,7 +7,7 @@ import { base64url, object, WireError } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { deviceAccess } from "./store.ts";
 import { Projection } from "./projection.ts";
-import { projectionHead, pruneProjection, relayProjectionBytes, type ChangeRow } from "./projection-store.ts";
+import { projectionHead, projectionInvalidationSince, pruneProjection, relayProjectionBytes } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 
@@ -765,12 +765,8 @@ export class RelayService {
 
       let payload: { kind: string } & Record<string, unknown>;
       if (reset) payload = { kind: "projection.reset", epoch: head.epoch };
-      else if (urgent) {
-        const rows = this.sql.prepare<[number], ChangeRow>(`SELECT kind,entity_id FROM projection_changes
-          WHERE urgent_seq>0 AND urgent_seq>? ORDER BY urgent_seq LIMIT 1001`).all(cursor);
-        payload = rows.length > 1000 ? { kind: "projection.reset", epoch: head.epoch } :
-          { kind: "projection.invalidate", epoch: head.epoch, to_seq: head.seq, items: rows.map(row => ({ kind: row.kind, id: row.entity_id })) };
-      } else {
+      else if (urgent) payload = projectionInvalidationSince(this.sql, cursor, head);
+      else {
         const hint = { kind: "projection.hint", epoch: head.epoch, latest_seq: head.seq };
         if (offline || cursor === 0) payload = hint;
         else {
