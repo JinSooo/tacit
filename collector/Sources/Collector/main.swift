@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   )
   let switchWriteGate = RemoteSwitchWriteGate()
   lazy var remotePairing = RemotePairing(dataDirectory: config.dataDir)
-  lazy var hub = HubClient(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, onHealthEvent: { [weak self] in
+  lazy var hub = HubClient(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true, onHealthEvent: { [weak self] in
     nonisolated(unsafe) let delegate = self
     DispatchQueue.main.async { delegate?.writeStatus() }
   }, onLinked: { [weak self] _ in
@@ -36,7 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       guard let source = delegate?.viewerDataSource else { return }
       Task { await source.activateIfLinked() }
     }
-    DispatchQueue.main.async { delegate?.writeStatus(forceReport: true) }
+    DispatchQueue.main.async {
+      delegate?.observeCaptureState()
+      delegate?.writeStatus(forceReport: true)
+    }
   })
   lazy var api = HubAPI(base: { [config] in config.hubURL }, token: { [config] in config.token },
                         deviceAction: { [weak self] op, body, timeout, route in
@@ -79,8 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     )
   }()
   @MainActor private lazy var deviceDiscovery = DeviceDiscovery(advertiser: BonjourDeviceAdvertiser())
-  lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate)
-  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate)
+  lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true)
+  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate) { [config] scope in
+    OperationPublishing.recorder(config: config, scope: scope)
+  }
   private lazy var loginStartup = LoginStartup(home: FileManager.default.homeDirectoryForCurrentUser, dataDir: config.dataDir,
                                               beginWrite: switchWriteGate.begin, endWrite: switchWriteGate.end)
   @MainActor lazy var historyImporter = HistoryImporter(directory: config.dataDir, gate: switchWriteGate, operations: .init(
@@ -143,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try self.audio.publishSwitch(to: to, commit: publish)
       }
     }, bindingChanged: { [unowned self] in
+      observeCaptureState()
       await viewerDataSource.refreshBindingAfterSwitch()
       viewer.store.remoteBackend?.refreshContext()
       Task { @MainActor [weak self] in await self?.historyImporter.tick() }
@@ -361,6 +367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var captureInFlight = false
   private var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
   var pausedUntil: Date?
+  private var captureStateReady = false
+  lazy var captureStatePublishing = CaptureStatePublishing(config: config)
   var ocrSchedule = OCRSchedule()
   // 以下只在主线程读写，给"上次运行"用。
   var lastScreen: Date?
@@ -434,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 上次开启录音时崩溃：先关掉录音开关，再启动各数据源。
     if audio.initiallyBlocked { toggles.setEnabled("audio", false) }
     sources.launch(paused: paused)
+    startRecordingCaptureState()
     updateIcon()
     MainActor.assumeIsolated {
       if config.allowsLocalHub { deviceDiscovery.refreshIfDue(api: api) }
@@ -453,7 +462,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Task { @MainActor [weak self] in await self?.historyImporter.tick() }
       },
-      Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.writeStatus() },
+      Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        self?.observeCaptureState()
+        self?.writeStatus()
+      },
       Timer.scheduledTimer(withTimeInterval: config.pluginInterval, repeats: true) { [weak self] _ in self?.plugins.runAll() },
     ]
     DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.plugins.runAll() }
@@ -555,6 +567,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     MainActor.assumeIsolated { viewer.show() }; return true
   }
 
+  func applicationDidBecomeActive(_ notification: Notification) { observeCaptureState() }
+
   func application(_ application: NSApplication, open urls: [URL]) {
     guard let day = urls.lazy.compactMap({ WidgetSnapshot.timelineDate(from: $0) }).first,
           day <= Date() else { return }
@@ -595,9 +609,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // MARK: 屏幕
 
   var paused: Bool {
-    if let p = pausedUntil, p > pauseClock() { return true }
-    if pausedUntil != nil { pausedUntil = nil; sources.applyAll(paused: false) }
-    return false
+    let now = pauseClock()
+    if let until = pausedUntil, until <= now { applyPause(until: nil, observedAt: now) }
+    return pausedUntil != nil
+  }
+
+  func startRecordingCaptureState() {
+    captureStateReady = true
+    observeCaptureState()
+  }
+
+  func observeCaptureState(checkPermissions: Bool = true, at date: Date = Date()) {
+    guard captureStateReady, !terminating else { return }
+    let states: CaptureStatePublishing.Sources = sources.sources.compactMap { source in
+      let id = source.descriptor.id
+      guard let target = CaptureStateObservation.Source(id: id) else { return nil }
+      return (target, sources.isEnabled(id))
+    }
+    captureStatePublishing.record(paused: pausedUntil != nil, sources: states, at: date, checkPermissions: checkPermissions)
   }
 
   func tick() {
@@ -836,19 +865,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc func pauseTomorrow() {
     pause(until: ViewerTime.dayBounds(pauseClock(), calendar: pauseCalendar).end)
   }
-  func pause(until: Date) { pausedUntil = until; sources.applyAll(paused: true); updateIcon() }
-  @objc func resume() { pausedUntil = nil; sources.applyAll(paused: false); updateIcon() }
+  func pause(until: Date) { applyPause(until: until, observedAt: pauseClock()); updateIcon() }
+  @objc func resume() { applyPause(until: nil, observedAt: pauseClock()); updateIcon() }
+
+  private func applyPause(until: Date?, observedAt: Date) {
+    let wasPaused = pausedUntil != nil
+    pausedUntil = until
+    let isPaused = until != nil
+    if wasPaused != isPaused { observeCaptureState(checkPermissions: false, at: observedAt) }
+    sources.applyAll(paused: isPaused)
+  }
   @objc func toggleSource(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
     setSource(id, !enabled(id))
   }
   func setSource(_ id: String, _ on: Bool) {
     if on && managingPlugins.contains(id) { return }
-    sources.setEnabled(id, on, paused: paused); updateIcon()
+    let wasEnabled = sources.isEnabled(id)
+    sources.setEnabled(id, on, paused: paused)
+    if sources.isEnabled(id) != wasEnabled { observeCaptureState() }
+    updateIcon()
   }
   @objc func requestSourcePermission(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
+    requestCapturePermission(id)
+  }
+  private func requestCapturePermission(_ id: String) {
     sources.requestPermission(id)
+    observeCaptureState()
   }
   @objc func selectMicrophone(_ sender: NSMenuItem) {
     guard let setting = sender.representedObject as? String else { return }
@@ -1065,7 +1109,9 @@ extension AppDelegate: CaptureControlling {
       sources.register(source)
       source.apply(active: !paused && enabled(plugin.id))
     }
+    let changed = installedExtensions.map(\.id) != installed.map(\.id)
     installedExtensions = installed
+    if changed { observeCaptureState() }
   }
   @MainActor func pluginCommand(_ request: PluginRequest) async throws -> PluginResponse {
     if request.needsLocalBackend && !config.allowsLocalHub {
@@ -1108,7 +1154,7 @@ extension AppDelegate: CaptureControlling {
     case .resume: resume()
     case .requestAX: requestAX()
     case .setSource(let id, let on): setSource(id, on)
-    case .requestPermission(let id): sources.requestPermission(id)
+    case .requestPermission(let id): requestCapturePermission(id)
     case .runSource(let id): sources.runNow(id, paused: paused)
     case .refreshExtensions: if managingPlugins.isEmpty { reloadExtensions() }
     case .maintenance(let task): runMaintenance(task)

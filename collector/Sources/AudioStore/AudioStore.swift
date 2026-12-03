@@ -54,6 +54,12 @@ public final class AudioStore {
     }
     return stored
   }
+  public static func existingDiagnosticKey() -> SymmetricKey? { try? readKey(migrate: false) }
+
+  public func operationRecorder(directory: URL, scope: String) -> OperationRecorder? {
+    OperationRecorder(directory: directory, scope: scope) { [key] in key }
+  }
+
   private static func readKey(migrate: Bool = true) throws -> SymmetricKey? {
     let result = try SecurityCLI.findGenericPassword(account: account, service: service,
       legacyService: legacyService, runner: { arguments, stdin in

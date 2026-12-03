@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.core.Draft
+import top.jinso.tacit.data.operationScope
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
@@ -56,7 +57,10 @@ class AudioController internal constructor(
     }
     fun stop(discardPending: Boolean = false) {
         synchronized(runtime.control) {
-            if (!discardPending) runtime.app.prefs.audioCaptureWanted = false
+            if (!discardPending) {
+                runtime.app.prefs.audioCaptureWanted = false
+                runtime.app.captureState.sourceChanged()
+            }
             runtime.requested = false
             if (discardPending) runtime.generation++
             runtime.message = null
@@ -488,8 +492,17 @@ internal class AudioRuntime private constructor(val context: Context) {
         val copy = pcm.copyOf()
         submit {
             try {
+                val destination = runCatching { app.vault.operationDestination() }.getOrNull()
+                val scope = destination?.let(::operationScope)
                 // A discard (generation bump) or pause queued after capture still wins.
-                synchronized(lock) { if (token == generation && allowed()) store.add(copy, start) }
+                val clip = synchronized(lock) {
+                    if (token == generation && allowed()) store.add(copy, start, scope) else null
+                }
+                if (clip != null && destination != null && scope != null) {
+                    app.vault.withOperationJournal(destination) {
+                        audioCaptured(clip, copy.size * 1000L / SAMPLE_RATE, scope, System.currentTimeMillis())
+                    }
+                }
             } finally { copy.fill(0) }
             changed()
             schedule()
@@ -549,7 +562,10 @@ internal class AudioRuntime private constructor(val context: Context) {
         val speech = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
-        AudioProcessor(store, lock, speech, voiceprint).drain(
+        val destination = runCatching { app.vault.operationDestination() }.getOrNull()
+        AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
+            if (destination != null) app.vault.withOperationJournal(destination, observe)
+        }).drain(
             allowed = { allowed() && token == generation && policy == policyRevision },
             skipConversation = { it in pendingDeletes },
             onManualStatus = { id, status ->

@@ -189,13 +189,15 @@ impl AudioService {
     }
 
     /// Spawns the scheduler of the transcription process (`crate::transcribe`).
-    pub fn spawn_transcriber(
+    pub(crate) fn spawn_transcriber(
         &self,
+        journal: Arc<crate::operation_trace::Journal>,
         ready_port: watch::Receiver<Option<u16>>,
         remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
         shutdown: watch::Receiver<bool>,
     ) -> tauri::async_runtime::JoinHandle<()> {
         let ctx = crate::transcribe::launcher::LauncherContext {
+            journal,
             data_dir: self.data_dir.clone(),
             ready_port,
             remote,

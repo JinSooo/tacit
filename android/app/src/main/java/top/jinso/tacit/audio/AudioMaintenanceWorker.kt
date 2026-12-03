@@ -4,10 +4,19 @@ import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.jinso.tacit.TacitApp
 import java.util.concurrent.TimeUnit
 
 class AudioMaintenanceWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
-    override suspend fun doWork():Result=withContext(Dispatchers.IO){try{AudioController(applicationContext).prune().get();Result.success()}catch(_:Exception){Result.retry()}}
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        runCatching { (applicationContext as TacitApp).vault.withOperationJournal { } }
+        try {
+            AudioController(applicationContext).prune().get()
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
     companion object {
         fun schedule(context:Context) {
             val work=WorkManager.getInstance(context)

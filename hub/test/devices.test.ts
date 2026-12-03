@@ -10,6 +10,7 @@ import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { conversationStep } from "../src/distill/run.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite } from "../src/devices/envelope.ts";
+import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { ulid, validateRecord } from "../../packages/record/index.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
@@ -788,7 +789,7 @@ test("v15 升级 v16，旧查看设备迁为 view、Android 保持 collect，验
 test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、删除和管理", () => {
   const roles: DeviceRole[] = ["collect", "view", "admin", "agent"];
   const groups: [string[], DeviceRole[]][] = [
-    [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay"], ["collect", "view", "admin"]],
+    [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish"], ["collect", "view", "admin"]],
     [["projection.pull", "projection.ack", "events.subscribe"], ["view", "admin", "agent"]],
     [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active"], ["view", "admin"]],
     // 回归（2026-11-24）：查看设备经 agent.* 能读到私密原文。
@@ -1865,4 +1866,85 @@ test("browsing by day lists only the sources this reader can search, including f
     expect((await reader.send("records.sources", bounded)).body).toEqual({ sources: ["plugin.field"] });
     expect((await reader.send("records.sources", { from: bounded.to, to: bounded.from })).status).toBe(400);
   } finally { await h.dispose(); }
+});
+
+test("a paired admin can diagnose a rejected upload over the encrypted device protocol", async () => {
+  const hub = await runningHub();
+  try {
+    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view");
+    const invalid = await viewer.send("ingest",{records:[{body:"fictional-private-record"}]});
+    expect(invalid.status).toBe(200);
+    const ticket = await admin.send<{id:string}>("diagnostic.case.create",{category:"sync",minutes:15});
+    expect(ticket.status).toBe(201);
+    const report = await admin.send("diagnostic.case.get",{id:ticket.body.id});
+    expect(report.status).toBe(200);
+    expect(report.body).toMatchObject({summary:{failures:[{operation:"ingest",error_code:"invalid_input"}]}});
+    expect(JSON.stringify(report.body)).not.toContain("fictional-private-record");
+    for (const op of ["operations.list","diagnostic.case.create","diagnostic.case.get"]) {
+      expect((await viewer.send(op,op.endsWith(".get") ? {id:ticket.body.id} : {})).status).toBe(403);
+    }
+    const secondAdmin = await hub.pair("admin");
+    expect((await secondAdmin.send("devices.role.update", { id: admin.device, role: "view" })).status).toBe(200);
+    expect((await admin.send("diagnostic.case.get", {id:ticket.body.id})).status).toBe(403);
+  } finally { await hub.dispose(); }
+});
+
+test("offline events join only their sender's upload, including late arrivals, retries and restart", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("collect","android");
+    const desktop = await hub.pair("admin","windows");
+    const trace_key = "a".repeat(32), operation = "sync.upload", now = Date.now()-2000;
+    const context = (seq: number) => ({trace_key,operation,seq});
+    const event = (seq: number, phase: string, outcome = "running", attrs = {}) => ({
+      ...context(seq),at_ms:now+seq,phase,outcome,attrs,
+    });
+    const invalid = {records:[{body:"fictional private content"}],operation_context:context(3)};
+    expect((await phone.send("ingest",invalid)).body).toMatchObject({accepted:0,rejected:[expect.anything()]});
+    const log = new OperationLog(hub.db);
+    const list = () => log.list(new URLSearchParams({operation}));
+    const id = list().runs[0]!.trace_id;
+    expect(log.trace(id)).toMatchObject({incomplete:true,root_causes:[],run:{device:phone.device,status:"running"}});
+    expect(log.trace(id).events.map(e => e.operation)).toEqual(["ingest","ingest"]);
+
+    const records = [fixture({device:phone.device!,source:"android.audio"})];
+    expect((await phone.send("ingest",{records,operation_context:context(5)})).body).toMatchObject({accepted:1});
+    const late = [event(7,"result","succeeded"),event(6,"state","running",{status:"acknowledged"}),event(1,"intent"),event(2,"accepted")];
+    expect(await phone.send("operations.publish",{events:late})).toMatchObject({status:200,body:{accepted:4,gaps:0}});
+    expect(log.trace(id).incomplete).toBe(true);
+    await hub.restart();
+    expect((await phone.send("operations.publish",{events:late})).body).toEqual({accepted:4,gaps:0});
+    const retry = [event(3,"attempt","running",{status:"sending"}),event(4,"error","failed",{error_code:"invalid_input",retryable:true}),event(5,"attempt","running",{status:"sending"})];
+    expect((await phone.send("operations.publish",{events:retry})).status).toBe(200);
+    const trace = log.trace(id);
+    expect(trace).toMatchObject({run:{status:"succeeded"},incomplete:false,root_causes:[]});
+    const lastDevice = trace.events.filter(e => e.component === "collector");
+    expect(lastDevice.map(e => e.producer_seq)).toEqual([1,2,3,4,5,6,7]);
+    const acknowledged = lastDevice.find(e => e.attrs.status === "acknowledged")!;
+    const accepted = trace.events.find(e => e.attrs.origin_seq === 5)!;
+    const finished = trace.events.find(e => e.span_id === accepted.span_id && e.phase === "result")!;
+    const order = trace.events.map(e => e.event_id);
+    expect(order.indexOf(accepted.event_id)).toBeGreaterThan(order.indexOf(lastDevice[4]!.event_id));
+    expect(order.indexOf(acknowledged.event_id)).toBeGreaterThan(order.indexOf(finished.event_id));
+
+    const other = [event(1,"intent"),event(2,"accepted"),event(3,"result","failed",{error_code:"storage"})];
+    expect((await desktop.send("operations.publish",{events:other})).status).toBe(200);
+    expect(list().runs).toHaveLength(2);
+    const own = list().runs.find(r => r.device === desktop.device)!;
+    expect(log.trace(own.trace_id)).toMatchObject({incomplete:false,root_causes:[{attrs:{error_code:"storage"}}]});
+    expect((await phone.send("operations.publish",{device:desktop.device,events:other})).status).toBe(400);
+    const gap = {id:"b".repeat(32),from_ms:now,to_ms:Date.now(),dropped:3};
+    expect((await phone.send("operations.publish",{events:[],gaps:[gap]})).body).toEqual({accepted:0,gaps:1});
+    expect((await phone.send("operations.publish",{events:[],gaps:[gap]})).status).toBe(200);
+    expect(log.trace(id).incomplete).toBe(true);
+    const report = await desktop.send<{id:string}>("diagnostic.case.create",{minutes:15,trace_ids:[own.trace_id]});
+    const detail = await desktop.send("diagnostic.case.get",{id:report.body.id});
+    expect(detail.body).toMatchObject({summary:{dropped_events:0,incomplete:false,failures:[{error_code:"storage"}]}});
+    const all = await desktop.send("diagnostic.case.create",{minutes:15,category:"sync"});
+    expect(all.body).toMatchObject({summary:{dropped_events:3,incomplete:true}});
+    for (const value of [trace,detail.body,all.body]) {
+      expect(JSON.stringify(value)).not.toContain(trace_key);
+      expect(JSON.stringify(value)).not.toContain("fictional private content");
+    }
+  } finally { await hub.dispose(); }
 });

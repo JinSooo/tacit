@@ -5,7 +5,10 @@
 use crate::audio::logic::AudioStatus;
 use crate::audio::recorder::Shared;
 use crate::audio::store::{AudioStore, MetaCache};
-use crate::config::{read_device_id, read_token};
+use crate::operation_trace::{
+    self, Attrs, Context, Destination, ErrorCode, Journal, Operation, Outcome as TraceOutcome,
+    RequestError, Status, Trace,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,6 +269,7 @@ pub struct LauncherContext {
     pub state: Arc<TranscribeState>,
     /// Asks the sync task to run (it acts on deletions after the worker is gone).
     pub sync_wake: Arc<Notify>,
+    pub(crate) journal: Arc<Journal>,
 }
 
 fn now() -> f64 {
@@ -371,15 +375,11 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                 } else {
                     ctx.state.voice_changed.store(false, Ordering::SeqCst);
                     timing.last_run = Some(now());
-                    let outcome = if let Some(session) = remote_session {
-                        launch_stdio(&ctx.data_dir, session, &mut shutdown, None).await
-                    } else {
-                        launch(&ctx.data_dir, port.unwrap(), &mut shutdown, None).await
-                    };
+                    let outcome = launch_for_destination(&ctx.data_dir, &ctx.journal, remote_session, port, &mut shutdown, None).await;
                     drop(run_guard);
                     match outcome {
                         Outcome::Finished => {}
-                        Outcome::Crashed => timing.crashed_at = Some(now()),
+                        Outcome::Crashed | Outcome::TimedOut | Outcome::Cancelled => timing.crashed_at = Some(now()),
                         Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech | Outcome::RecoveryUnconfirmedSelection => timing.failed_launch_at = Some(now()),
                     }
                     // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
@@ -399,6 +399,8 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
 }
 
 enum Outcome {
+    Cancelled,
+    TimedOut,
     Finished,
     Crashed,
     NotStarted,
@@ -409,91 +411,85 @@ enum Outcome {
 
 pub(crate) async fn launch_recovery(
     data_dir: &Path,
+    journal: &Arc<Journal>,
     session: Option<Arc<crate::device::session::DeviceSession>>,
     port: Option<u16>,
     shutdown: &mut watch::Receiver<bool>,
     locator: &str,
 ) -> Result<(), String> {
     if *shutdown.borrow() { return Err("recovery_unavailable".into()); }
-    let outcome = match (session, port) {
-        (Some(session), _) => launch_stdio(data_dir, session, shutdown, Some(locator)).await,
-        (None, Some(port)) => launch(data_dir, port, shutdown, Some(locator)).await,
-        _ => Outcome::NotStarted,
-    };
+    let outcome = launch_for_destination(data_dir, journal, session, port, shutdown, Some(locator)).await;
     match outcome {
         Outcome::Finished => Ok(()),
         Outcome::RecoveryExpired => Err("recovery_expired".into()),
         Outcome::RecoveryNoSpeech => Err("recovery_no_speech".into()),
         Outcome::RecoveryUnconfirmedSelection => Err("recovery_unconfirmed_selection".into()),
-        Outcome::Crashed | Outcome::NotStarted => Err("recovery_unavailable".into()),
-    }
-}
-
-/// `Tacit.exe audio-worker --data-dir … --device … --hub http://127.0.0.1:<port>`: below-normal priority, no
-/// window, stdout discarded (native libraries print there), stderr kept for the log.
-async fn launch(data_dir: &Path, port: u16, shutdown: &mut watch::Receiver<bool>, retry: Option<&str>) -> Outcome {
-    let (Some(device), Some(_)) = (read_device_id(data_dir), read_token(data_dir)) else { return Outcome::NotStarted };
-    let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
-    let mut command = tokio::process::Command::new(exe);
-    command
-        .arg("audio-worker")
-        .arg("--data-dir")
-        .arg(data_dir)
-        .arg("--device")
-        .arg(device)
-        .arg("--hub")
-        .arg(format!("http://127.0.0.1:{port}"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(locator) = retry { command.args(["--retry", locator]); }
-    #[cfg(windows)]
-    {
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
-    }
-    let Ok(mut child) = command.spawn() else { return Outcome::NotStarted };
-    let stderr = child.stderr.take();
-    let log = log_path(data_dir);
-    let logger = tokio::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let Some(stderr) = stderr else { return };
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            append_log(&log, &line);
+        Outcome::Crashed | Outcome::NotStarted | Outcome::TimedOut | Outcome::Cancelled => {
+            Err("recovery_unavailable".into())
         }
-    });
-    let status = tokio::select! {
-        status = child.wait() => status.ok(),
-        _ = tokio::time::sleep(RUN_LIMIT) => { let _ = child.kill().await; None }
-        _ = shutdown.changed() => { let _ = child.kill().await; None }
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(2), logger).await;
-    match status.and_then(|s| s.code()) {
-        Some(0) => Outcome::Finished,
-        Some(10) => Outcome::RecoveryExpired,
-        Some(11) => Outcome::RecoveryNoSpeech,
-        Some(14) => Outcome::RecoveryUnconfirmedSelection,
-        // 1: some conversations failed, or the service was away; either way wait a little before the next run.
-        Some(1) => Outcome::NotStarted,
-        _ => Outcome::Crashed,
     }
 }
 
-/// Remote mode: `Tacit.exe audio-worker --data-dir … --device <win-id> --transport stdio`.
-/// Host proxies whitelisted audio ops (`audio.sync`, `audio.embeddings`, `audio.skipped`,
-/// `audio.samples`, `audio.lines`, and `ingest` restricted to `windows.audio`) through DeviceSession.
-async fn launch_stdio(
+async fn launch_for_destination(
     data_dir: &Path,
-    session: Arc<crate::device::session::DeviceSession>,
+    journal: &Arc<Journal>,
+    session: Option<Arc<crate::device::session::DeviceSession>>,
+    port: Option<u16>,
     shutdown: &mut watch::Receiver<bool>,
     retry: Option<&str>,
 ) -> Outcome {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let destination = match (session, port) {
+        (Some(session), _) => Some(Destination::Remote(session)),
+        (None, Some(port)) => Destination::local(data_dir, port),
+        _ => None,
+    };
+    let Some(destination) = destination else {
+        return Outcome::NotStarted;
+    };
+    let trace = journal.start(destination.scope(data_dir).await, Operation::Transcribe);
+    let started = std::time::Instant::now();
+    let outcome = launch_stdio(data_dir, destination, shutdown, retry, trace.as_ref()).await;
+    observe_worker(trace.as_ref(), &outcome, started);
+    outcome
+}
+
+fn observe_worker(trace: Option<&Trace>, outcome: &Outcome, started: std::time::Instant) {
+    if let Some(trace) = trace {
+        let (result, error_code) = match outcome {
+            Outcome::Finished => (TraceOutcome::Succeeded, None),
+            Outcome::Cancelled => (TraceOutcome::Cancelled, Some(ErrorCode::Interrupted)),
+            Outcome::TimedOut => (TraceOutcome::Failed, Some(ErrorCode::Timeout)),
+            Outcome::RecoveryExpired
+            | Outcome::RecoveryNoSpeech
+            | Outcome::RecoveryUnconfirmedSelection => {
+                (TraceOutcome::Failed, Some(ErrorCode::InvalidInput))
+            }
+            Outcome::Crashed | Outcome::NotStarted => {
+                (TraceOutcome::Failed, Some(ErrorCode::Unknown))
+            }
+        };
+        trace.finish(
+            result,
+            Attrs {
+                error_code,
+                duration_ms: Some(operation_trace::elapsed(started)),
+                ..Attrs::default()
+            },
+        );
+    }
+}
+
+/// The parent observes only the allowlisted business calls and worker exit. The worker receives no
+/// local token or remote keys, and the proxy never forwards child-supplied diagnostic metadata.
+async fn launch_stdio(
+    data_dir: &Path,
+    destination: Destination,
+    shutdown: &mut watch::Receiver<bool>,
+    retry: Option<&str>,
+    trace: Option<&Trace>,
+) -> Outcome {
     let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
-    let device = session.device_id().await;
+    let device = destination.device().await;
     let mut command = tokio::process::Command::new(exe);
     command
         .arg("audio-worker")
@@ -514,7 +510,20 @@ async fn launch_stdio(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
     }
+    run_worker_process(command, data_dir, device, destination, shutdown, trace).await
+}
+
+async fn run_worker_process(
+    mut command: tokio::process::Command,
+    data_dir: &Path,
+    device: String,
+    destination: Destination,
+    shutdown: &mut watch::Receiver<bool>,
+    trace: Option<&Trace>,
+) -> Outcome {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let Ok(mut child) = command.spawn() else { return Outcome::NotStarted };
+    if let Some(trace) = trace { trace.processing(); }
     let mut child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -526,53 +535,28 @@ async fn launch_stdio(
             append_log(&log, &line);
         }
     });
-    let proxy = tokio::spawn(async move {
+    let trace = trace.cloned();
+    let mut proxy = tokio::spawn(async move {
         let (Some(stdout), Some(ref mut stdin)) = (child_stdout, child_stdin.as_mut()) else { return };
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+            let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
-            }
-            let Ok(req) = serde_json::from_str::<Value>(trimmed) else { continue };
+            };
             let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
             let op = req.get("op").and_then(Value::as_str).unwrap_or("");
-            let mut body = req.get("body").cloned().unwrap_or_else(|| serde_json::json!({}));
-            let allowed = matches!(
-                op,
-                "audio.sync" | "audio.embeddings" | "audio.skipped" | "audio.samples" | "audio.lines" | "ingest"
-            );
-            let wire = if !allowed {
-                serde_json::json!({ "id": id, "ok": false, "status": 403, "body": { "error": "op_not_allowed" } })
-            } else {
-                let mut valid = true;
-                if op == "ingest" {
-                    if let Some(records) = body.get_mut("records").and_then(Value::as_array_mut) {
-                        for rec in records.iter_mut() {
-                            if rec.get("source").and_then(Value::as_str) != Some("windows.audio") {
-                                valid = false;
-                                break;
-                            }
-                            if let Some(obj) = rec.as_object_mut() {
-                                obj.insert("device".into(), Value::String(device.clone()));
-                            }
-                        }
-                    } else {
-                        valid = false;
-                    }
+            let body = req
+                .get("body")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let wire = match proxy_worker_request(&destination, &device, op, body, trace.as_ref())
+                .await
+            {
+                Ok((status, body)) => {
+                    serde_json::json!({ "id": id, "ok": (200..300).contains(&status), "status": status, "body": body })
                 }
-                if !valid {
-                    serde_json::json!({ "id": id, "ok": false, "status": 403, "body": { "error": "invalid_source" } })
-                } else {
-                    match session.send(op, body, Duration::from_secs(60)).await {
-                        Ok(reply) => serde_json::json!({
-                            "id": id,
-                            "ok": (200..300).contains(&reply.status),
-                            "status": reply.status,
-                            "body": reply.body,
-                        }),
-                        Err(_) => serde_json::json!({ "id": id, "ok": false, "status": 503, "body": { "error": "network" } }),
-                    }
+                Err((status, error)) => {
+                    serde_json::json!({ "id": id, "ok": false, "status": status, "body": { "error": error } })
                 }
             };
             let line = format!("{wire}\n");
@@ -582,12 +566,22 @@ async fn launch_stdio(
         }
     });
     let status = tokio::select! {
-        status = child.wait() => status.ok(),
-        _ = tokio::time::sleep(RUN_LIMIT) => { let _ = child.kill().await; None }
-        _ = shutdown.changed() => { let _ = child.kill().await; None }
+        status = child.wait() => Ok(status.ok()),
+        _ = tokio::time::sleep(RUN_LIMIT) => { let _ = child.kill().await; Err(Outcome::TimedOut) }
+        _ = crate::hub_supervisor::wait_for_shutdown(shutdown) => { let _ = child.kill().await; Err(Outcome::Cancelled) }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(2), proxy).await;
+    if tokio::time::timeout(Duration::from_secs(2), &mut proxy)
+        .await
+        .is_err()
+    {
+        proxy.abort();
+        let _ = proxy.await;
+    }
     let _ = tokio::time::timeout(Duration::from_secs(2), logger).await;
+    let status = match status {
+        Ok(status) => status,
+        Err(outcome) => return outcome,
+    };
     match status.and_then(|s| s.code()) {
         Some(0) => Outcome::Finished,
         Some(10) => Outcome::RecoveryExpired,
@@ -596,6 +590,97 @@ async fn launch_stdio(
         Some(1) => Outcome::NotStarted,
         _ => Outcome::Crashed,
     }
+}
+
+async fn proxy_worker_request(
+    destination: &Destination,
+    device: &str,
+    op: &str,
+    mut body: Value,
+    trace: Option<&Trace>,
+) -> Result<(u16, Value), (u16, &'static str)> {
+    let object = body.as_object_mut().ok_or((400, "invalid_body"))?;
+    object.remove("operation_context");
+    let mut count = None;
+    let path = match op {
+        "audio.sync" => "/v1/audio/sync".to_string(),
+        "audio.embeddings" => "/v1/audio/embeddings".to_string(),
+        "audio.samples" => "/v1/audio/samples".to_string(),
+        "audio.lines" => "/v1/audio/lines".to_string(),
+        "audio.skipped" => {
+            let reference = object
+                .get("conversation_ref")
+                .and_then(Value::as_str)
+                .filter(|id| crate::audio::logic::valid_id(id))
+                .ok_or((400, "invalid_body"))?;
+            format!("/v1/audio/conversations/{reference}/skipped")
+        }
+        "ingest" => {
+            let records = object
+                .get_mut("records")
+                .and_then(Value::as_array_mut)
+                .ok_or((403, "invalid_source"))?;
+            for record in records.iter_mut() {
+                if record.get("source").and_then(Value::as_str) != Some("windows.audio") {
+                    return Err((403, "invalid_source"));
+                }
+                record["device"] = Value::String(device.into());
+            }
+            count = Some(records.len());
+            "/v1/ingest".to_string()
+        }
+        _ => return Err((403, "op_not_allowed")),
+    };
+    let sending = op != "audio.sync";
+    if sending {
+        Context::attach(trace.and_then(|trace| trace.sending(count)), &mut body);
+    }
+    let timeout = if matches!(destination, Destination::Local { .. }) {
+        120
+    } else {
+        60
+    };
+    let (status, reply) = destination
+        .send(op, &path, body, Duration::from_secs(timeout))
+        .await
+        .map_err(|error| {
+            if let Some(trace) = trace {
+                trace.error(error.attrs());
+            }
+            (503, "network")
+        })?;
+    if let Some(trace) = trace {
+        if !(200..300).contains(&status) {
+            trace.error(RequestError::http(status).attrs());
+        } else if let Some(count) = count {
+            let receipt = serde_json::to_vec(&reply)
+                .ok()
+                .and_then(|bytes| crate::uploader::DeliveryReceipt::parse(&bytes, count));
+            if let Some(receipt) = receipt {
+                trace.state(Attrs {
+                    status: Some(Status::Acknowledged),
+                    status_code: Some(status),
+                    accepted: Some(receipt.accepted as u64),
+                    duplicates: Some(receipt.duplicates as u64),
+                    rejected: Some(receipt.rejected.len() as u64),
+                    ..Attrs::default()
+                });
+            } else {
+                trace.error(Attrs {
+                    status_code: Some(status),
+                    error_code: Some(ErrorCode::Unknown),
+                    ..Attrs::default()
+                });
+            }
+        } else if sending {
+            trace.state(Attrs {
+                status: Some(Status::Acknowledged),
+                status_code: Some(status),
+                ..Attrs::default()
+            });
+        }
+    }
+    Ok((status, reply))
 }
 
 fn log_path(data_dir: &Path) -> PathBuf {
@@ -621,6 +706,69 @@ fn append_log(path: &Path, line: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_process_proxy_links_writes_and_reports_its_real_exit_result() {
+        use crate::operation_trace::test_support::{assert_local, events, local_files, serve};
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let mut hits = 0;
+        let (port, server) = serve(2, move |headers, body| {
+            hits += 1;
+            if hits == 1 {
+                assert_local(headers, "POST /v1/audio/embeddings ");
+                assert_eq!(body["operation_context"]["seq"], 4);
+                assert_eq!(body["device"], "win-fixture2");
+                (200, json!({}))
+            } else {
+                assert_local(headers, "POST /v1/ingest ");
+                assert_eq!(body["operation_context"]["seq"], 6);
+                assert_eq!(body["operation_context"]["operation"], "audio.transcribe");
+                assert_eq!(body["records"][0]["device"], "win-fixture2");
+                (503, json!({"error":"synthetic storage failure"}))
+            }
+        })
+        .await;
+        let destination = Destination::local(dir.path(), port).unwrap();
+        let journal = Journal::new(dir.path().into());
+        let trace = journal
+            .start(destination.scope(dir.path()).await, Operation::Transcribe)
+            .unwrap();
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", r#"
+printf '%s\n' '{"id":1,"op":"audio.embeddings","body":{"operation_context":{"seq":999}}}'
+IFS= read -r reply || exit 2
+case "$reply" in *'"ok":true'*) ;; *) exit 2 ;; esac
+printf '%s\n' '{"id":2,"op":"ingest","body":{"records":[{"source":"windows.audio","body":"synthetic transcript"}]}}'
+IFS= read -r reply || exit 2
+case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
+"#]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (_shutdown, mut shutdown) = watch::channel(false);
+        let started = std::time::Instant::now();
+        let device = destination.device().await;
+        let outcome = run_worker_process(
+            command,
+            dir.path(),
+            device,
+            destination,
+            &mut shutdown,
+            Some(&trace),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::NotStarted));
+        observe_worker(Some(&trace), &outcome, started);
+        server.await.unwrap();
+        let events = events(&journal, dir.path());
+        assert_eq!(events[2]["attrs"]["status"], "processing");
+        assert_eq!(events[4]["attrs"]["status"], "acknowledged");
+        assert_eq!(events[6]["attrs"]["error_code"], "storage_busy");
+        assert_eq!(events[7]["phase"], "result");
+        assert_eq!(events[7]["outcome"], "failed");
+        assert!(!events.to_string().contains("synthetic"));
+    }
 
     fn idle() -> Situation {
         Situation {
@@ -818,6 +966,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let ctx = LauncherContext {
+            journal: Journal::new(dir.path().into()),
             data_dir: dir.path().to_path_buf(),
             ready_port,
             shared,

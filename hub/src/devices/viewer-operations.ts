@@ -3,6 +3,7 @@ import { InputError } from "../input-error.ts";
 import { localDayStart } from "../local-date.ts";
 import { GENERAL_DEFAULTS } from "../general-settings.ts";
 import { securityEventID } from "../security-audit.ts";
+import { tracePattern, casePattern } from "../operation-events.ts";
 import { deviceID } from "./envelope.ts";
 
 type PathCheck = (value: string) => boolean;
@@ -18,6 +19,8 @@ type Route = {
   binary?: boolean;
 };
 const safeID = (value: string) => /^[\w-]{1,128}$/.test(value);
+const traceID = (value: string) => tracePattern.test(value);
+const caseID = (value: string) => casePattern.test(value);
 const segmentID = (value: string) => /^[\w:.-]{1,200}$/.test(value) && value !== "." && value !== "..";
 const day = (value: string) => localDayStart(value) !== null;
 const provider = (value: string) => KEY_PROVIDERS.some(key => key === value);
@@ -47,6 +50,10 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["runtime.call", { method: "GET", path: "/v1/runtime/calls/:id", params: { id: safeID } }],
   ["runtime.background", { method: "GET", path: "/v1/runtime/background", query: { source: "string" } }],
   ["audit.list", { method: "GET", path: "/v1/audit", query: { ...pagination, tool: "string" } }],
+  ["operations.list", { method: "GET", path: "/v1/operations", query: { ...pagination, operation: "string", trace_id: "string", status: "string", from: "string", to: "string" } }],
+  ["operations.trace", { method: "GET", path: "/v1/operations/:trace_id", params: { trace_id: traceID } }],
+  ["diagnostic.case.create", { method: "POST", path: "/v1/diagnostic-cases", body: ["from", "to", "minutes", "category", "trace_ids"] }],
+  ["diagnostic.case.get", { method: "GET", path: "/v1/diagnostic-cases/:id", params: { id: caseID } }],
   ["settings.security-events.list", { method: "GET", path: "/v1/settings/security-events" }],
   ["settings.security-events.ack", { method: "POST", path: "/v1/settings/security-events/:id/ack", params: { id: securityEventID } }],
   ["settings.hub.get", { method: "GET", path: "/v1/settings/hub" }],
@@ -68,6 +75,24 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["devices.remove", { method: "DELETE", path: "/v1/settings/devices/:id", params: { id: device }, native: true, relayLock: true }],
   ["devices.role.update", { method: "PUT", path: "/v1/settings/devices/:id/role", params: { id: device }, body: ["role"], native: true, relayLock: true }],
 ]);
+
+// Local and paired clients use the same fixed operation names. Dynamic URL segments never enter the journal.
+const mutationRoutes = [...routes].filter(([name,route]) =>
+  route.method !== "GET" && name !== "diagnostic.case.create").map(([name,route]) => ({
+    name, method:route.method, pattern:new RegExp("^" + route.path.replace(/:\w+/g, "[^/]+") + "$"),
+  }));
+const hubActions = new Map([
+  ["POST /v1/ingest","ingest"],
+  ["GET /v1/audio/sync","audio.sync"], ["POST /v1/audio/sync/ack","audio.sync.ack"],
+  ["POST /v1/audio/embeddings","audio.embeddings"], ["POST /v1/audio/samples","audio.samples"], ["POST /v1/audio/lines","audio.lines"],
+]);
+export function localOperationName(method: string, pathname: string): string | undefined {
+  const name = hubActions.get(method + " " + pathname);
+  if (name) return name;
+  if (method === "DELETE" && /^\/v1\/records\/[^/]+$/.test(pathname)) return "delete";
+  if (method === "POST" && /^\/v1\/audio\/conversations\/[^/]+\/skipped$/.test(pathname)) return "audio.skipped";
+  return mutationRoutes.find(route => route.method === method && route.pattern.test(pathname))?.name;
+}
 
 export const viewerOperationNeedsRelayLock = (op: string) => routes.get(op)?.relayLock === true;
 

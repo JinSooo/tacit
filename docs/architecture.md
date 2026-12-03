@@ -29,7 +29,7 @@ flowchart LR
 | 切片、归属与总结 | `distill/frames.ts` 定义活动身份与纯切片；`DistillStore` 持有索引、归属、事实和进度；`run.ts` 调度，`day-review.ts` 组织全天证据；`conversations.ts` 负责分场与对话总结状态 | 时间线、项目页与 MCP。切片、重切、日界、删除与重新整理测试 |
 | 日期、设置与预算 | `hub/src/local-date.ts` 按中枢时区计算自然日/月；`general-settings.ts` 持久化通用设置；`hub-json.ts` 管中枢地址、端口及时区；`llm/config.ts` 管模型文件及验证，`packages/model-settings` 定义线上取值 | CLI、状态页、模型调用及客户端表单。设置、模型用量、DST 与部署测试 |
 | 传输与身份 | `hub/src/server.ts` 接收本地请求；`devices/service.ts` 与 `viewer-operations.ts` 处理设备操作及授权；`projection-store.ts` 记投影变更。各端缓存从中枢版本推进；信箱只写密文、游标与限额 | Mac/Android 直接或中转同步。设备角色、导入、投影和加密信封样例 |
-| 错误、审计与重试 | 非法输入用 `InputError`，设备协议错误用 `WireError`；`llm/error-category.ts` 归类模型问题；`runtime-log.ts`、`agent-audit.ts`、`security-audit.ts` 各拥有不同的留存、脱敏和清理职责；`db-busy.ts` 管特定 SQLite 争用 | HTTP 状态映射、诊断页、模型冷却与设备退避。对应测试验证重试、删除后撤回和审计持久性 |
+| 错误、审计与重试 | 非法输入用 `InputError`，设备协议错误用 `WireError`；`llm/error-category.ts` 归类模型问题；`operation-log.ts` 以父子步骤串联请求与后台任务，`operation-outbox.ts` 负责写锁争用时的加密暂存，`diagnostic-cases.ts` 固定用户选择范围内的证据。`runtime-log.ts`、`agent-audit.ts`、`security-audit.ts` 各拥有不同的留存、脱敏和清理职责；`db-busy.ts` 管特定 SQLite 争用 | HTTP 状态映射、诊断页、模型冷却与设备退避。对应测试验证重试、删除后撤回和审计持久性 |
 | Mac 界面与本机状态 | AppKit 宿主持有 SwiftUI 窗口，`ViewerDataSource` 提供读取，`CollectorCore` 提供可测试的展示与采集策略；`AudioStore` 管加密素材，worker 负责语音处理。系统授权由采集端发起 | 主窗口、菜单栏、Widget 快照通过各自入口呈现。SwiftPM 目标依赖见 `collector/Package.swift` |
 | Android 界面与本机状态 | Compose 根界面持有导航，`Vault` 管加密记录及本机总结，`AudioRecorderService` 持有录音生命周期；`SyncCoordinator` 协调同步，`TimelineCache` 持有可重建投影 | 本地对话、时间线、WorkManager 后台任务。JVM、Lint 和 APK 验证见 `android/scripts/verify.sh` |
 | Web、官网与资源 | React 客户端从 `web/src/api.ts` 取得请求能力，功能组件管理呈现状态；本机生产入口只挂载状态页，旧视图按冻结规则保留；Web 静态产物随应用安装。官网 `site/build.ts` 独立构建英中页面。图标源经 `scripts/export-icons.sh` 生成 | Vite 构建、Web 测试、站点测试、翻译指纹和图标一致性检查 |

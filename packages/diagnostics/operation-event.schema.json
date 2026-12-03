@@ -65,7 +65,8 @@
         "http",
         "device",
         "distill",
-        "agent"
+        "agent",
+        "collector"
       ]
     },
     "device": {
@@ -75,7 +76,7 @@
         },
         {
           "type": "string",
-          "pattern": "^(android|mac|win|agent)-[a-z2-7]{8}$"
+          "pattern": "^(?:(?:android|mac|win|agent)-[a-z2-7]{8}|mac|windows)$"
         }
       ]
     },
@@ -128,6 +129,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "control": {
+          "enum": ["pause", "source", "permission"]
+        },
+        "target": {
+          "enum": ["collector", "screen", "ocr", "audio", "wechat", "agent-sessions", "browser", "extension"]
+        },
+        "value": {
+          "enum": ["paused", "resumed", "enabled", "disabled", "granted", "denied", "undetermined", "not_required", "unknown"]
+        },
+        "source_ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
         "kind": {
           "enum": [
             "now",
@@ -169,7 +183,12 @@
             "discarded",
             "coalesced",
             "recovered",
-            "interrupted"
+            "interrupted",
+            "captured",
+            "processing",
+            "sending",
+            "acknowledged",
+            "skipped"
           ]
         },
         "task": {
@@ -262,6 +281,10 @@
         },
         "retryable": {
           "type": "boolean"
+        },
+        "origin_seq": {
+          "type": "integer",
+          "minimum": 3
         }
       }
     }

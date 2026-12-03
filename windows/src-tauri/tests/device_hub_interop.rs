@@ -191,6 +191,23 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
     )
     .expect("create DeviceSession");
 
+    let boundary = chrono::Utc::now() - chrono::TimeDelta::minutes(10);
+    let event = json!({
+        "operation": "capture.state", "seq": 1, "trace_key": "c3".repeat(16),
+        "at_ms": boundary.timestamp_millis() - 1000, "phase": "result", "outcome": "succeeded",
+        "attrs": {"control": "source", "target": "screen", "value": "disabled"}
+    });
+    let timeout = Duration::from_secs(10);
+    let receipt = session.send("operations.publish", json!({"events": [event]}), timeout).await.unwrap();
+    assert_eq!(receipt.body, json!({"accepted": 1, "gaps": 0}));
+    let range = json!({"category":"capture", "from":boundary.to_rfc3339(), "to":chrono::Utc::now().to_rfc3339()});
+    let ticket = session.send("diagnostic.case.create", range, timeout).await.unwrap();
+    assert_eq!(ticket.status, 201);
+    let report = session.send("diagnostic.case.get", json!({"id": ticket.body["id"]}), timeout).await.unwrap();
+    assert_eq!(report.body["capture_history"]["before"][0]["device"], paired.device_id);
+    assert_eq!(report.body["capture_history"]["before"][0]["value"], "disabled");
+    assert_eq!(report.body["capture_history"]["during"], json!([]));
+
     let list_reply = session
         .send("devices.list", json!({}), Duration::from_secs(10))
         .await
@@ -210,6 +227,7 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
         .send(
             "ingest",
             json!({
+                "operation_context": {"trace_key": "c4".repeat(16), "operation": "sync.upload", "seq": 3},
                 "records": [
                     {
                         "schema": 1,
@@ -252,6 +270,19 @@ async fn rust_windows_client_interoperates_with_real_bun_hub() {
         "ingest body: {}",
         ingest_reply.body
     );
+
+    let at = chrono::Utc::now().timestamp_millis() - 10;
+    let events: Vec<_> = ["intent","accepted","attempt","result"].iter().enumerate().map(|(i, phase)| json!({
+        "trace_key": "c4".repeat(16), "operation": "sync.upload", "seq": i+1,
+        "at_ms": at+i as i64, "phase": phase, "outcome": if i==3 { "succeeded" } else { "running" }
+    })).collect();
+    let receipt = session.send("operations.publish", json!({"events":events}),Duration::from_secs(10)).await.unwrap();
+    assert_eq!(receipt.body,json!({"accepted":4,"gaps":0}));
+    let runs = session.send("operations.list",json!({"operation":"sync.upload"}),Duration::from_secs(10)).await.unwrap();
+    let report = session.send("operations.trace",json!({"trace_id":runs.body["runs"][0]["trace_id"]}),Duration::from_secs(10)).await.unwrap();
+    assert_eq!(report.body["incomplete"],false);
+    assert!(report.body["events"].as_array().unwrap().iter().any(|e| e["operation"]=="ingest" && e["attrs"]["origin_seq"]==3));
+    assert!(!report.body.to_string().contains("Fictional Garden Notes"));
 
     // Pull projections via ProjectionCache and verify encrypted cache persists cleanly.
     let proj = ProjectionCache::open(client_dir.path(), &paired.hub_id);

@@ -94,6 +94,13 @@ class OperationOutbox {
     } catch { this.retry(); }
   }
 
+  pending() {
+    if (this.loss) return true;
+    if (!this.spool && (this.path === ":memory:" || !existsSync(this.path))) return false;
+    try { return !!this.storage().prepare("SELECT 1 FROM pending UNION ALL SELECT 1 FROM loss LIMIT 1").get(); }
+    catch { return true; }
+  }
+
   close() {
     if (this.spool || this.loss) this.flush();
     clearTimeout(this.timer);
@@ -106,5 +113,6 @@ export function registerOperationOutbox(hub: HubDB, path: string, open: () => SQ
   queues.set(hub, outbox);
   if (path !== ":memory:" && existsSync(path)) outbox.flush();
 }
+export const hasPendingEvents = (hub: HubDB) => queues.get(hub)?.pending() ?? false;
 export const writeEvents = (hub: HubDB, events: JournalEvent[]) => queues.get(hub)?.write(events);
 export function closeOperationOutbox(hub: HubDB) { queues.get(hub)?.close(); queues.delete(hub); }

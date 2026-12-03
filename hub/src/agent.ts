@@ -1,3 +1,4 @@
+import { retentionMs } from "./operation-events.ts";
 import { DEFAULT_EXCLUDED_TOOLS, excludedSession } from "./distill/session-purpose.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
@@ -19,6 +20,7 @@ import { ignoredRepo } from "./distill/rules.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
+import { OperationLog, httpError } from "./operation-log.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
@@ -480,11 +482,12 @@ export class AgentReads {
     }
     let value: unknown, ids: string[] = [], status = 200;
     const auditId = ulid(), revision = contentRevision(this.hub);
+    const operation = new OperationLog(this.hub).start("agent.read", { kind,tool }, { device,component:"agent",link:{type:"agent_read",id:auditId} });
     try {
       const result = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params) : kind === "timeline" ? this.timeline(params) : { value: { error: "接口不存在" },ids: [],status: 404 })();
       value = result.value; ids = result.ids; status = "status" in result && typeof result.status === "number" ? result.status : 200;
     } catch (error) {
-      if (error instanceof InputError) throw error;
+      if (error instanceof InputError) { operation.fail(error); throw error; }
       if (!isDatabaseBusy(error)) logFailure("agent.storage", error);
       value = { error: isDatabaseBusy(error) ? "数据库忙，稍后再试" : "存储操作失败" }; status = isDatabaseBusy(error) ? 503 : 500;
     }
@@ -501,7 +504,7 @@ export class AgentReads {
       const timeout = this.hub.db.pragma("busy_timeout", { simple: true }) as number;
       try {
         this.hub.db.pragma("busy_timeout=0");
-        new RuntimeLog(this.hub).context(auditId,(value as { text: string }).text,ids,revision);
+        new RuntimeLog(this.hub).context(auditId,(value as { text: string }).text,ids,revision,operation);
         args.snapshot_state = "available";
       } catch { args.snapshot_state = "unavailable"; }
       finally { this.hub.db.pragma(`busy_timeout=${timeout}`); }
@@ -517,6 +520,7 @@ export class AgentReads {
     // 设备请求已持有写事务，审计随 nonce 一起提交。
     if (device) insertAgentAudit(this.hub).run(...row);
     else enqueueAgentAudit(this.hub, row);
+    operation.finish(status < 400 ? "succeeded" : "failed", {status_code:status, record_count:ids.length, error_code:status >= 400 ? httpError(status) : undefined});
     return { status, body: value as object };
   }
 
@@ -557,6 +561,8 @@ export class AgentReads {
     const context = { app: tool, ...(link ? { url: link } : {}), ...(Object.keys(extra).length ? { extra } : {}) };
     // 审计只记结果和长度，不存标题、正文和外部标识，记录真删后审计里不残留内容。
     const args: Item = { ...(device ? { agent_device: device } : {}), title_length: title.length, body_length: body.length, has_ref: ref !== undefined };
+    const auditId = ulid();
+    const operation = new OperationLog(this.hub).start("agent.append", {tool}, {device, component:"agent", link:{type:"agent_read", id:auditId}});
     let value: Item, ids: string[] = [], status = 200;
     try {
       value = this.hub.db.transaction(() => {
@@ -594,11 +600,14 @@ export class AgentReads {
         const auditArgs = { ...args, result: result.result ?? "error", ...(result.redactions ? { redactions: result.redactions } : {}) };
         // 追加与成功审计同一事务；不能出现内容已写入但没有审计的窗口。
         insertAgentAudit(this.hub)
-          .run(ulid(), new Date().toISOString(), tool, "append", JSON.stringify(auditArgs), JSON.stringify(ids), Buffer.byteLength(JSON.stringify(result)), 1);
+          .run(auditId, new Date().toISOString(), tool, "append", JSON.stringify(auditArgs), JSON.stringify(ids), Buffer.byteLength(JSON.stringify(result)), 1);
         return result;
       }).immediate() as Item;
     } catch (error) {
-      if (error instanceof InputError) throw error;
+      if (error instanceof InputError) {
+        operation.fail(error);
+        throw error;
+      }
       if (!isDatabaseBusy(error)) logFailure("agent.storage", error);
       value = { error: isDatabaseBusy(error) ? "数据库忙，稍后再试" : "存储操作失败" }; status = isDatabaseBusy(error) ? 503 : 500;
     }
@@ -606,10 +615,11 @@ export class AgentReads {
     if (value.redactions) args.redactions = value.redactions;
     const json = JSON.stringify(value);
     if (status >= 400) {
-      const row: AgentAuditRow = [ulid(),new Date().toISOString(),tool,"append",JSON.stringify(args),"[]",Buffer.byteLength(json),0];
+      const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,"append",JSON.stringify(args),"[]",Buffer.byteLength(json),0];
       if (device) insertAgentAudit(this.hub).run(...row);
       else enqueueAgentAudit(this.hub, row);
     }
+    operation.finish(status < 400 ? "succeeded" : "failed", {status_code:status, record_count:ids.length, error_code:status >= 400 ? httpError(status) : undefined});
     return { status, body: value };
   }
 
@@ -622,7 +632,8 @@ export class AgentReads {
       if (!Array.isArray(c) || c.length !== 2 || typeof c[0] !== "string" || !Number.isFinite(Date.parse(c[0])) || typeof c[1] !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(c[1])) throw new InputError("cursor 无效");
       where.push("(at<? OR (at=? AND id<?))"); args.push(c[0],c[0],c[1]);
     }
-    const rows = this.hub.db.prepare(`SELECT * FROM agent_reads ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at DESC,id DESC LIMIT ?`).all(...args,limit+1) as Item[];
+    const rows = this.hub.db.prepare(`SELECT *, (SELECT l.trace_id FROM operation_links l JOIN operation_runs r USING(trace_id)
+      WHERE l.entity_type='agent_read' AND l.entity_id=agent_reads.id AND r.started_ms>?) AS trace_id FROM agent_reads ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at DESC,id DESC LIMIT ?`).all(Date.now()-retentionMs,...args,limit+1) as Item[];
     const page = rows.slice(0,limit), last = page.at(-1);
     const expiredBefore = auditQueryExpiry();
     const versionRows = page.length ? this.hub.db.prepare(`SELECT audit_id,result_id,version_id,content_hash FROM agent_read_versions

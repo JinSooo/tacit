@@ -33,6 +33,7 @@ final class FakeHub: HubTransport {
   var reject = false
   var duplicate = false
   var ingestOverride: [String: Any]?
+  var ingestContexts: [[String: Any]] = []
   var onIngest: (([[String: Any]]) throws -> Void)?
   var paths: [String] = []
   var records: [[String: Any]] = []
@@ -58,6 +59,7 @@ final class FakeHub: HubTransport {
       reply = ["speakers": speakers.map { ["local": $0["local"]!, "speaker_id": "speaker-test", "label": "说话人 A", "is_me": true] }]
     } else if path == "/v1/ingest" {
       let batch = json["records"] as! [[String: Any]]
+      if let context = json["operation_context"] as? [String: Any] { ingestContexts.append(context) }
       try onIngest?(batch)
       records += batch
       reply = ingestOverride ?? ["accepted": reject || duplicate ? 0 : 1, "duplicates": duplicate ? 1 : 0, "rejected": reject ? [["index": 0, "errors": ["synthetic rejection"]]] : []]
@@ -891,4 +893,38 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   let wav = WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(aac)))
   let player = try AVAudioPlayer(data: wav)
   #expect(player.duration > 3)
+}
+
+
+@Test func workerRetriesIngestOnTheSameTraceAfterRestart() async throws {
+  let (root, store, meta) = try fixture([Array(repeating: 0.2, count: 32_000)], meetings: ["synthetic meeting"])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let scope = OperationRecorder.scope(route: .local, device: "mac-fixture", identity: "synthetic-hub")
+  let first = try #require(store.operationRecorder(directory: root, scope: scope))
+  let hub = FakeHub()
+  hub.onIngest = { _ in throw WorkerError.pendingDelivery }
+  let worker = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: first) { FakeModels() }
+  #expect(try await worker.run() == 0)
+  await worker.flushDiagnostics()
+  #expect(try store.conversations().first?.status == .closed)
+  let before = try #require(await first.batch())
+  await first.acknowledge(before)
+
+  let reopened = try #require(store.operationRecorder(directory: root, scope: scope))
+  hub.onIngest = nil
+  let restarted = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: reopened) { FakeModels() }
+  #expect(try await restarted.run() == 0)
+  await restarted.flushDiagnostics()
+  #expect(try store.conversations().first?.status == .done)
+  #expect(hub.records.map { $0["id"] as? String } == [meta.id])
+  let after = try #require(await reopened.batch())
+  let batch = try JSONDecoder().decode([String: DeviceJSON].self, from: JSONEncoder().encode(after))
+  let events = try #require(batch["events"]?.arrayValue)
+  let attempt = try #require(events.compactMap(\.objectValue).first { $0["phase"] == .string("attempt") })
+  let final = try #require(events.last?.objectValue)
+  #expect(events.allSatisfy { $0.objectValue?["trace_key"] == attempt["trace_key"] })
+  #expect(final["outcome"] == .string("succeeded"))
+  #expect(hub.ingestContexts.count == 2)
+  #expect(hub.ingestContexts.first?["trace_key"] as? String == attempt["trace_key"]?.stringValue)
+  #expect(hub.ingestContexts.last?["trace_key"] as? String == attempt["trace_key"]?.stringValue)
 }
