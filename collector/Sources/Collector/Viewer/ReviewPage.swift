@@ -77,7 +77,7 @@ private struct ReviewDayContent: View {
   private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
 
   private var recentDeletionBinding: HubBinding.Route? {
-    guard selectedDay == today, localSetup == nil, store.remoteBackend?.frozen != true,
+    guard selectedDay == today, store.remoteBackend?.frozen != true,
           store.remoteBackend?.recovering != true, let binding = store.api.currentBinding,
           securityEvents.adminBinding == binding else { return nil }
     return binding
@@ -332,7 +332,7 @@ private struct ReviewDayContent: View {
 
   private var dateControls: some View {
     HStack(spacing: 16) {
-      if let binding = recentDeletionBinding {
+      if localSetup == nil, let binding = recentDeletionBinding {
         Button(RecentDeletionSheet.title + "…") { deletionRequest = .init(binding: binding) }
           .buttonStyle(ReviewDateButtonStyle()).font(.system(size: TextSize.body))
       }
