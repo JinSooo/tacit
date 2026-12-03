@@ -3,7 +3,7 @@ import { ActivityRecords, type OpenRecord } from "./ActivityRecords";
 import type { Project, TimelineItem } from "./backendTypes";
 import { formatReadingDate, localDay } from "./dates";
 import { formatTime, type Lang } from "./i18n";
-import { segmentKey, type LocatedItem } from "./localTimeline";
+import { activityKey, type LocatedItem } from "./localTimeline";
 import { useDisclosure } from "./ReaderState";
 import { SourceIcons } from "./SourceIcons";
 import { words } from "./words";
@@ -21,7 +21,7 @@ export function DayActivities({ scope, day, items, lang, projects, changed, open
   const [expanded, setExpanded] = useDisclosure<string | undefined>(`activities:${scope}:${day}`, undefined);
   return <ol className="activities">
     {items.map(item => {
-      const key = segmentKey(item.canonicalDate, item.id);
+      const key = activityKey(item, item.canonicalDate);
       return <ActivityRow key={key} item={item} lang={lang} open={expanded === key}
         project={projects?.find(project => project.id === item.project_id)?.name}
         toggle={() => setExpanded(expanded === key ? undefined : key)}>

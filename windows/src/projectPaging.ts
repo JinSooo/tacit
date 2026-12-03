@@ -1,5 +1,5 @@
 import type { TimelineDay, TimelinePage } from "./backendTypes";
-import { segmentKey } from "./localTimeline";
+import { activityKey } from "./localTimeline";
 
 /** Pages read with "load earlier", kept next to the revision they were read at. */
 export interface ExtraPages { revision: number; days: TimelineDay[]; next_cursor: string | null }
@@ -19,7 +19,7 @@ export function mergePages(first: TimelinePage | undefined, extra: ExtraPages | 
 export function withoutShown(days: TimelineDay[], shown: ReadonlySet<string>): TimelineDay[] {
   if (!shown.size) return days;
   return days.flatMap(day => {
-    const items = day.items.filter(item => !shown.has(segmentKey(day.date, item.id)));
+    const items = day.items.filter(item => !shown.has(activityKey(item, day.date)));
     return items.length ? [{ ...day, items }] : [];
   });
 }

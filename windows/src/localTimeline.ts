@@ -6,7 +6,7 @@ const zonedInstant = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 export type LocatedItem = TimelineItem & { canonicalDate: string };
 
-type DayReader = (date: string) => Promise<DayView | null>;
+type DayReader = (date: string, skipMissingSync?: boolean) => Promise<DayView | null>;
 interface DayReadOptions {
   readDay: DayReader;
   readTimeZone: () => Promise<string | undefined>;
@@ -23,8 +23,9 @@ function bounds(page: DayView | null): [number, number] | undefined {
   if (first < last) return [first, last];
 }
 
-export function segmentKey(date: string, id: string) {
-  return date + "/" + id;
+export function activityKey(item: Pick<TimelineItem, "id" | "t_start">, canonicalDate: string) {
+  const start = Date.parse(item.t_start);
+  return JSON.stringify([item.id, Number.isFinite(start) ? start : canonicalDate]);
 }
 
 export function itemLocalDay(item: TimelineItem, canonicalDate: string) {
@@ -38,7 +39,10 @@ export function groupTimelineDays(days: TimelineDay[], ascending = false) {
     for (const item of items) {
       const day = itemLocalDay(item, date);
       const group = groups.get(day) ?? new Map();
-      group.set(segmentKey(date, item.id), { ...item, canonicalDate: date });
+      const key = activityKey(item, date);
+      if (!group.has(key) || date === day && group.get(key)?.canonicalDate !== day) {
+        group.set(key, { ...item, canonicalDate: date });
+      }
       groups.set(day, group);
     }
   }
@@ -76,15 +80,30 @@ function datesBetween(from: string, to: string) {
   return dates;
 }
 
-function candidateDates(start: number, end: number, keyAt?: (instant: number) => string) {
-  // If the Hub is offline, bound civil keys by the IANA offset extremes (UTC−12 to UTC+14).
-  const first = keyAt?.(start) ?? new Date(start - 12 * hour).toISOString().slice(0, 10);
-  const last = keyAt?.(end - 1) ?? new Date(end - 1 + 14 * hour).toISOString().slice(0, 10);
+function candidateDates(start: number, end: number) {
+  if (end <= start) return [];
+  // A stored row may have been written in a different zone. Bound its possible
+  // date keys by the IANA offset extremes, even when the current zones agree.
+  const first = new Date(start - 12 * hour).toISOString().slice(0, 10);
+  const last = new Date(end - 1 + 14 * hour).toISOString().slice(0, 10);
   return datesBetween(first, last);
 }
 
 function publishedItems(page: DayView) {
   return (page.detail?.items ?? []).filter(item => Array.isArray(item.record_ids));
+}
+
+async function draftReader(pages: DayView[], now: number, { offline, remote, readTimeZone }: Pick<DayReadOptions, "offline" | "remote" | "readTimeZone">) {
+  let legacyToday: string | undefined;
+  if (!offline && pages.some(page => page.drafts?.length && !bounds(page))) {
+    const keyAt = dayKeyFormatter(await readTimeZone().catch(() => undefined));
+    legacyToday = keyAt?.(now) ?? (remote ? undefined : toDayKey(new Date(now)));
+  }
+  return (page: DayView) => {
+    const interval = bounds(page);
+    const fresh = interval ? interval[0] <= now && now < interval[1] : page.date === legacyToday;
+    return fresh ? page.drafts ?? [] : [];
+  };
 }
 
 function overviewLines(items: LocatedItem[]) {
@@ -103,7 +122,7 @@ function overviewLines(items: LocatedItem[]) {
 }
 
 export async function readLocalTimeline(day: string, options: DayReadOptions) {
-  const { readDay, signal, remote, offline, canonicalDay } = options;
+  const { readDay, signal, canonicalDay } = options;
   const [start, end] = localDayBounds(day);
   const primary = await readDay(day);
   signal?.throwIfAborted();
@@ -113,38 +132,26 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
     return start <= at && at < end;
   };
   const baseItems = primary ? publishedItems(primary) : [];
-  const spillsEarlier = baseItems.some(item => Date.parse(item.t_start) < start);
-  const spillsLater = baseItems.some(item => Date.parse(item.t_start) >= end);
-  // Fresh pages carry exact boundaries. Status is needed for a missing page or a legacy remote row.
-  const keyAt = !baseBounds && (!primary || remote || spillsEarlier || spillsLater) && !offline
-    ? dayKeyFormatter(await options.readTimeZone().catch(() => undefined)) : undefined;
-  signal?.throwIfAborted();
-  const candidates = start < end ? candidateDates(start, end, keyAt).filter(date => {
-    if (date === day) return false;
-    if (baseBounds) return date < day ? start < baseBounds[0] || spillsLater : end > baseBounds[1] || spillsEarlier;
-    return !primary || !!keyAt || spillsEarlier || spillsLater || offline;
-  }) : [];
+  const candidates = candidateDates(start, end).filter(date => date !== day);
   if (canonicalDay && canonicalDay !== day && !candidates.includes(canonicalDay)) candidates.push(canonicalDay);
-  const neighbors = (await Promise.all(candidates.map(readDay))).filter((page): page is DayView => !!page);
+  const neighbors = (await Promise.all(candidates.map(date => readDay(date, true)))).filter((page): page is DayView => !!page);
   signal?.throwIfAborted();
   const pages = [...(primary ? [primary] : []), ...neighbors];
   if (!pages.length) return null;
 
-  const now = options.now ?? Date.now();
-  const legacyToday = keyAt?.(now) ?? (!offline ? toDayKey(new Date(now)) : undefined);
+  const drafts = await draftReader(pages, options.now ?? Date.now(), options);
+  signal?.throwIfAborted();
   const rows = new Map<string, { item: LocatedItem; draft: boolean }>();
   const freshDraftDays = new Set<string>();
   for (const page of pages) {
     for (const item of publishedItems(page).filter(belongs)) {
-      const key = segmentKey(page.date, item.id);
+      const key = activityKey(item, page.date);
       if (!rows.has(key)) rows.set(key, { item: { ...item, canonicalDate: page.date }, draft: false });
     }
   }
   for (const page of pages) {
-    const interval = bounds(page);
-    if (interval ? now < interval[0] || now >= interval[1] : page.date !== legacyToday) continue;
-    for (const item of (page.drafts ?? []).filter(belongs)) {
-      const key = segmentKey(page.date, item.id);
+    for (const item of drafts(page).filter(belongs)) {
+      const key = activityKey(item, page.date);
       if (rows.has(key)) continue;
       rows.set(key, { item: { ...item, canonicalDate: page.date }, draft: true });
       freshDraftDays.add(page.date);
@@ -152,12 +159,12 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   }
   const ordered = [...rows.values()].sort((a, b) => Date.parse(a.item.t_start) - Date.parse(b.item.t_start) || a.item.id.localeCompare(b.item.id));
   const polished = ordered.filter(row => !row.draft).map(row => row.item);
-  const matchingBounds = baseBounds ? start === baseBounds[0] && end === baseBounds[1]
-    : !keyAt || keyAt(start) === day && keyAt(end - 1) === day && keyAt(start - 1) !== day && keyAt(end) !== day;
-  const preserveOverview = !!primary && matchingBounds && baseItems.every(belongs) && ordered.every(row => row.item.canonicalDate === day);
+  const preserveOverview = !!primary && baseBounds?.[0] === start && baseBounds[1] === end
+    && baseItems.every(belongs) && ordered.every(row => row.item.canonicalDate === day);
+  const selectedDates = new Set(ordered.map(row => row.item.canonicalDate));
   const relevant = pages.filter(page => {
     const interval = bounds(page);
-    return interval ? interval[0] < end && interval[1] > start : page.date === day || candidates.includes(page.date);
+    return selectedDates.has(page.date) || (interval ? interval[0] < end && interval[1] > start : page.date === day);
   });
   const cutoffs = relevant.flatMap(page => {
     const value = page.detail?.cutoff;
@@ -175,8 +182,7 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
     failed: relevant.some(page => page.failed),
     canonicalDays: relevant.map(page => page.date),
     catchUpDay: [...freshDraftDays][0],
-    aligned: matchingBounds,
-    legacyFold: preserveOverview && primary.drafts === undefined,
+    legacyFold: !!primary && primary.drafts === undefined && baseItems.every(belongs),
   };
 }
 
@@ -187,23 +193,17 @@ export async function readLocalActiveDays(month: string, options: {
   latestRecordDay: (from: string, to: string) => Promise<string | null>;
   signal: AbortSignal;
   offline?: boolean;
-  aligned?: boolean;
+  remote?: boolean;
 }) {
-  const { offline, aligned, signal, activeDays, readDay, latestRecordDay } = options;
-  const keyAt = offline ? undefined : dayKeyFormatter(await options.readTimeZone().catch(() => undefined));
-  signal.throwIfAborted();
+  const { offline, signal, activeDays, readDay, latestRecordDay } = options;
   const first = month + "-01";
   const last = shiftDay(shiftMonth(month, 1) + "-01", -1);
   const [start] = localDayBounds(first);
   const [, end] = localDayBounds(last);
   const days = datesBetween(first, last);
-  if (keyAt ? days.every(day => {
-    const [from, to] = localDayBounds(day);
-    return keyAt(from) === day && keyAt(to - 1) === day && keyAt(from - 1) !== day && keyAt(to) !== day;
-  }) : !offline && aligned !== false) return activeDays(month);
-
-  const canonicalMonths = [...new Set(candidateDates(start, end, keyAt).map(day => day.slice(0, 7)))];
+  const canonicalMonths = [...new Set(candidateDates(start, end).map(day => day.slice(0, 7)))];
   const canonicalDays = new Set((await Promise.all(canonicalMonths.map(activeDays))).flat());
+  signal.throwIfAborted();
   const active = new Set<string>();
   // The records endpoint uses absolute bounds and preserves the backend's existing visibility rules.
   if (!offline) {
@@ -218,21 +218,24 @@ export async function readLocalActiveDays(month: string, options: {
     }
   }
   // A day can contain a segment whose original record began on the previous day.
-  const unchecked = new Set(days.filter(day => !active.has(day)).flatMap(day => candidateDates(...localDayBounds(day), keyAt)));
-  const pages = await Promise.all([...canonicalDays].filter(day => unchecked.has(day)).map(readDay));
+  const unchecked = new Set(days.filter(day => !active.has(day)).flatMap(day => candidateDates(...localDayBounds(day))));
+  const pages = (await Promise.all([...canonicalDays].filter(day => unchecked.has(day)).map(date => readDay(date, true))))
+    .filter((page): page is DayView => !!page);
   signal.throwIfAborted();
-  const now = Date.now();
+  const drafts = await draftReader(pages, Date.now(), options);
+  signal.throwIfAborted();
   for (const page of pages) {
-    if (!page) continue;
     const interval = bounds(page);
-    const fresh = interval ? interval[0] <= now && now < interval[1] : !offline && page.date === (keyAt?.(now) ?? toDayKey());
-    for (const item of [...publishedItems(page), ...(fresh ? page.drafts ?? [] : [])]) {
+    for (const item of [...publishedItems(page), ...drafts(page)]) {
       const day = itemLocalDay(item, page.date);
       if (day.startsWith(month)) active.add(day);
     }
-    if (page.detail?.summary && (interval
-      ? localDayBounds(page.date)[0] === interval[0] && localDayBounds(page.date)[1] === interval[1]
-      : page.date === keyAt?.(localDayBounds(page.date)[0])) && page.date.startsWith(month)) active.add(page.date);
+    if (page.detail?.summary && page.date.startsWith(month) && interval) {
+      const [from, to] = localDayBounds(page.date);
+      if (interval[0] === from && interval[1] === to && publishedItems(page).every(item => itemLocalDay(item, page.date) === page.date)) {
+        active.add(page.date);
+      }
+    }
   }
   return [...active].sort();
 }
