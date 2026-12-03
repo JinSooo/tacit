@@ -7,7 +7,6 @@ import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
 import java.util.Locale
 import java.time.format.DateTimeFormatter
-import java.time.ZoneId
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -58,8 +57,8 @@ import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.CollectionHealth
 import top.jinso.tacit.ui.onboarding.SystemPage
 import top.jinso.tacit.ui.onboarding.openSystemPage
-import top.jinso.tacit.sync.TimelineSnapshot
-import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
@@ -76,10 +75,12 @@ import java.util.concurrent.CompletableFuture
     offerUndo: (String, suspend () -> Unit) -> Unit,
     onOpenSettings: (String?) -> Unit,
     onConversation: (List<HistoryRecord>) -> Unit,
-    timeline: TimelineSnapshot,
+    timeline: Map<LocalDate, LocalTimelineDay>,
+    staleSync: Instant?,
+    clock: TimelineClock,
     day: LocalDate,
     onDay: (LocalDate) -> Unit,
-    onTimelineItem: (TimelineItem) -> Unit,
+    onTimelineItem: (LocalTimelineItem) -> Unit,
     macRemoved: Boolean,
     health: CollectionHealth?,
 ) {
@@ -168,21 +169,16 @@ import java.util.concurrent.CompletableFuture
     var showUntranscribed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
     val candidate = myVoiceOverview(speakers, macVoice).candidate
-    val today = LocalDate.now()
-    val local = remember(rows, timeline.days, today) {
-        val projectedIds = timeline.days.flatMap { (date, value) -> value.entries(date == today) }
-            .flatMap { it.recordIds }.toSet()
-        undisplayedConversations(rows, projectedIds).groupBy { Instant.ofEpochMilli(it.start).atZone(ZoneId.systemDefault()).toLocalDate() }
-    }
-    val untranscribedByDay = remember(rows) {
+    val today = clock.today
+    val zone = clock.zone
+    val local = remember(rows, timeline, zone) { localConversationDays(rows, timeline, zone) }
+    val untranscribedByDay = remember(rows, zone) {
         rows.filter { it.hasUntranscribedClips }
             .distinctBy { it.conversationId }
-            .groupBy { Instant.ofEpochMilli(it.untranscribedStart ?: it.start).atZone(ZoneId.systemDefault()).toLocalDate() }
+            .groupBy { Instant.ofEpochMilli(it.untranscribedStart ?: it.start).atZone(zone).toLocalDate() }
             .mapValues { (_, list) -> list.sortedByDescending { it.untranscribedStart ?: it.start } }
     }
-    val availableDays = local.keys + untranscribedByDay.keys + timeline.days.filter { (date, value) ->
-        !value.overview.isNullOrBlank() || value.entries(date == today).isNotEmpty()
-    }.keys
+    val availableDays = (local.keys + untranscribedByDay.keys + timeline.keys).filterTo(mutableSetOf()) { it <= today }
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
@@ -223,14 +219,14 @@ import java.util.concurrent.CompletableFuture
         AnimatedContent(day, transitionSpec = {
             dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
         }, label = "day") { day ->
-            val dayTimeline = timeline.days[day]
+            val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
-            val projected = dayTimeline?.entries(day == today).orEmpty()
-            val devices = (projected.flatMap { it.devices } +
+            val projected = dayTimeline?.entries.orEmpty()
+            val devices = (projected.flatMap { it.item.devices } +
                 scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(app.prefs.device) }.orEmpty())
                 .distinct().sorted()
             val visibleDevice = selectedDevice?.takeIf { it in devices }
-            val entries = (projected.filter { it.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
+            val entries = (projected.filter { it.item.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
                 scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == app.prefs.device) }
                     .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
@@ -328,7 +324,7 @@ import java.util.concurrent.CompletableFuture
                     is TimelineEntry.Local -> RecordedConversation(entry.scene, summary, onConversation, axis,
                         showsSource = dayTimeline != null)
                     is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis) {
-                        onTimelineItem(entry.item)
+                        onTimelineItem(entry.value)
                     }
                 }
             }
@@ -359,8 +355,8 @@ import java.util.concurrent.CompletableFuture
                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = tacitColors.muted)
             }
         }
-        timeline.staleSync(day)?.let { instant ->
-            val synced = if (instant.atZone(ZoneId.systemDefault()).toLocalDate() == day) format.clock(instant.toEpochMilli())
+        staleSync?.takeIf { day == today }?.let { instant ->
+            val synced = if (instant.atZone(zone).toLocalDate() == day) format.clock(instant.toEpochMilli())
                 else format.dateAndClock(instant.toEpochMilli())
             item(key = "timeline-sync-time") {
                 Caption(strings.text(R.string.timeline_synced, synced), Modifier.padding(top = 12.dp, end = 12.dp))
@@ -717,7 +713,9 @@ private fun VoiceConfirmation(
 }
 
 private sealed class TimelineEntry(val key: String, val start: Instant) {
-    class Projected(val item: TimelineItem) : TimelineEntry("projected-${item.id}", item.start)
+    class Projected(val value: LocalTimelineItem) : TimelineEntry("projected-${value.key}", value.item.start) {
+        val item get() = value.item
+    }
     class Local(val scene: AudioConversationRow) : TimelineEntry("conversation-${scene.key}", Instant.ofEpochMilli(scene.start))
 }
 
