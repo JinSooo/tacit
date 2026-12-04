@@ -163,7 +163,7 @@ public struct WeChatSpeakers {
       var found = lines.filter { (row.frame.minY..<row.frame.maxY).contains($0.y + $0.height / 2) }
       var nickname: String?
       // 昵称在气泡上方，从气泡边缘开始；正文更靠右。
-      if page.isGroup, !mine, let first = found.first, (58..<79).contains(first.minX) {
+      if page.isGroup, !mine, let first = found.first, (60..<76).contains(first.minX) {
         nickname = first.text
         found.removeFirst()
       }
