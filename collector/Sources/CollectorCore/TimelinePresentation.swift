@@ -44,14 +44,14 @@ public enum TimelineProjectLabels {
 
 public enum TimelineDeviceFilter {
   public static func devices(in items: [DayDiary.Item]) -> [String] {
-    Array(Set(items.compactMap(\.devices).flatMap { $0 })).sorted()
+    Array(Set(items.compactMap(\.devices).flatMap { $0 }.map(HistoryDeviceFilter.group))).sorted()
   }
 
   public static func matches(_ item: DayDiary.Item, selection: String?) -> Bool {
     guard let selection else { return true }
     // Old projections do not carry provenance. Keep them visible until the hub sends a new day.
     guard let devices = item.devices else { return true }
-    return devices.contains(selection)
+    return devices.contains { HistoryDeviceFilter.matches($0, selection: selection) }
   }
 }
 

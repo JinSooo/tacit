@@ -10,7 +10,6 @@ struct HistoryPage<Header: View>: View {
   @Environment(ViewerStore.self) private var store
   @Bindable var reading: HistoryPageReading
   @State private var scrollTarget: String?
-  @State private var note = false
 
   let day: Date
   let diary: DayDiary?
@@ -53,8 +52,9 @@ struct HistoryPage<Header: View>: View {
     switch selection {
     case .segment(let id)?: return id
     case .record(let id, _)?:
-      guard let block = blocks.first(where: { $0.segment.recordIds.contains(id) }),
-            expanded.contains(block.id) else { return nil }
+      guard let block = blocks.first(where: { $0.segment.recordIds.contains(id) }) else { return nil }
+      if block.records.count == 1 { return block.id }
+      guard expanded.contains(block.id) else { return nil }
       return RecordRuns.collapse(block.records, conversations: conversations)
         .first(where: { $0.records.contains { $0.id == id } })?.id
     case nil: return nil
@@ -90,19 +90,19 @@ struct HistoryPage<Header: View>: View {
         scrollTarget = nil
       }
     }
-    .toolbar { toolbar }
     .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0, !store.settingsPresented { selection = nil } })) {
       inspector
         .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
-        // 检查器打开后要有地方关掉它（以前只能按 Esc，2026-11-10 用户报告）。放在检查器自己的工具栏里。
-        .toolbar {
-          ToolbarItem(placement: .primaryAction) {
-            Button { selection = nil } label: { PhIcon("sidebar-simple", size: PhIcon.toolbar).scaleEffect(x: -1) }
-              .help(L10n.hideDetails).accessibilityLabel(L10n.hideDetails).keyboardShortcut("i", modifiers: [.command, .option])
-          }
+        // 检查器打开后要有地方关掉它（以前只能按 Esc，2026-11-10 用户报告）。放在检查器自己的右上角：
+        // 放标题栏时，它一出现就把换天和档位按钮往左挤。
+        .overlay(alignment: .topTrailing) {
+          Button { selection = nil } label: { PhIcon("x", size: 12).frame(width: 24, height: 24).contentShape(Rectangle()) }
+            .buttonStyle(.plain).foregroundStyle(Palette.muted)
+            .background(Palette.paper.opacity(0.9), in: Circle())
+            .padding(12)
+            .help(L10n.hideDetails).accessibilityLabel(L10n.hideDetails).keyboardShortcut("i", modifiers: [.command, .option])
         }
     }
-    .editSheet(isPresented: $note) { NoteSheet(onSaved: $0) }
     .task(id: dayRecords == nil ? nil : loadKey) {
       guard dayRecords != nil, loadKey != loadedKey else { return }
       await loadActivity(loadKey)
@@ -142,11 +142,12 @@ struct HistoryPage<Header: View>: View {
     switch selection {
     case .segment(let id)?:
       if let block = blocks.first(where: { $0.id == id }) {
-        SegmentInspector(block: block).id(id)
+        let members = Set(block.records.map(\.id))
+        SegmentInspector(block: block, items: (diary?.detail?.reviewedItems ?? []).filter { !members.isDisjoint(with: $0.recordIds ?? []) }).id(id)
       }
     case .record(let id, let search)?:
       // 从段里点进来的记录可以回到那一段。
-      let parent = blocks.first { $0.segment.recordIds.contains(id) }
+      let parent = blocks.first { $0.segment.recordIds.contains(id) && $0.records.count > 1 }
       let state = reading.inspector.state(.init(subpage: search.map { id + "/" + $0.version + "/" + $0.query } ?? id)) { RecordReading() }
       RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }, search: search) { _ in
         selection = nil
@@ -286,14 +287,20 @@ struct HistoryPage<Header: View>: View {
 
   @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>) -> some View {
     let hasOmission = block.records.contains { omitted.contains($0.id) }
-    SegmentRow(block: block, conversation: conversationNote(block), selected: selection == .segment(block.id),
+    let only = block.records.count == 1 ? block.records.first?.id : nil
+    SegmentRow(block: block, conversation: conversationNote(block), selected: only.map { $0 == selectedRecord } ?? (selection == .segment(block.id)),
                expanded: expanded.contains(block.id), includesOmissions: hasOmission) {
+      if let only { selection = .record(only); return }
       Motion.animate { if expanded.contains(block.id) { expanded.remove(block.id) } else { expanded.insert(block.id) } }
       selection = .segment(block.id)
     }
     .padding(.horizontal, HistoryLayout.inset)
     .id(block.id)
-    if expanded.contains(block.id) {
+    if only == nil, expanded.contains(block.id), block.records.allSatisfy({ ChatMessage.chat($0) != nil }) {
+      SegmentChat(records: block.records, selected: selectedRecord) { selection = .record($0.id) }
+        .padding(.horizontal, HistoryLayout.inset).padding(.bottom, 8)
+        .transition(.reveal)
+    } else if only == nil, expanded.contains(block.id) {
       ForEach(RecordRuns.collapse(block.records, conversations: conversations)) { run in
         let hasOmission = run.records.contains { omitted.contains($0.id) }
         RecordRow(record: run.newest, run: run, selected: run.records.contains { $0.id == selectedRecord },
@@ -313,33 +320,6 @@ struct HistoryPage<Header: View>: View {
     let ids = Set(block.records.filter { AudioSource.isAudio($0.source) }.map(\.id))
     guard !ids.isEmpty else { return nil }
     return conversations.first { c in c.title != nil && c.recordIds.contains(where: ids.contains) }?.title
-  }
-
-  // MARK: 工具栏
-
-  private var toolbar: some ToolbarContent {
-    ToolbarItemGroup(placement: .primaryAction) {
-      Menu {
-        Picker(L10n.source, selection: $reading.lane) {
-          Text(L10n.allSources).tag(Lane?.none)
-          ForEach(Lane.allCases.filter { l in records.contains { Lane.of($0.source) == l } }, id: \.self) { Text($0.name).tag(Lane?.some($0)) }
-        }
-        .pickerStyle(.inline)
-        let devices = Set(records.map { HistoryDeviceFilter.group($0.device) }).sorted()
-        if devices.count > 1 {
-          Picker(L10n.device, selection: $reading.device) {
-            Text(L10n.allDevices).tag(String?.none)
-            ForEach(devices, id: \.self) { Text($0).tag(String?.some($0)) }
-          }
-          .pickerStyle(.inline)
-        }
-      } label: {
-        PhIcon("funnel-simple", fill: lane != nil || device != nil, size: PhIcon.toolbar)
-      }
-      .help(L10n.filter).accessibilityLabel(L10n.filter)
-      Button { note = true } label: { PhIcon("note-pencil", size: PhIcon.toolbar) }
-        .help(L10n.addANote).accessibilityLabel(L10n.addANote).keyboardShortcut("n", modifiers: .command)
-    }
   }
 }
 
@@ -449,6 +429,13 @@ struct RecordRow: View {
     .contentShape(Rectangle())
   }
 
+  /// AI 会话的标题就是第一句话，摘录里已经有了，只写工具和项目。
+  private var origin: String {
+    guard let tool = AgentTools.session(source: record.source) else { return title }
+    let place = (record.contextText("repo") ?? record.contextText("cwd")).map { ($0 as NSString).lastPathComponent }
+    return [tool.label, place].compactMap { $0 }.joined(separator: L10n.comma)
+  }
+
   private var timeColumn: some View {
     VStack(alignment: alignsTimeLeading || search ? .leading : .trailing, spacing: 2) {
       if compactTime {
@@ -473,12 +460,12 @@ struct RecordRow: View {
         .accessibilityLabel(TimelineSourceIdentity(record: record).label)
       VStack(alignment: .leading, spacing: 4) {
         if let snippet {
-          Text(searchExcerpt(snippet))
+          Text(SearchText.attributed(snippet, source: record.source, accent: accent))
             .font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
             .lineSpacing(3).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
-          Text(title).lineLimit(1)
+          Text(snippet == nil ? title : origin).lineLimit(1)
             .font(.system(size: snippet == nil ? TextSize.body : TextSize.caption, weight: .medium))
             .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)
           Spacer(minLength: 0)
@@ -502,19 +489,6 @@ struct RecordRow: View {
       Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, TimelineReadingLayout.edge)
     }
     .contentShape(Rectangle())
-  }
-
-  private func searchExcerpt(_ fragments: [SearchSnippet.Fragment]) -> AttributedString {
-    var excerpt = AttributedString()
-    for fragment in fragments {
-      var text = AttributedString(fragment.text)
-      if fragment.isMatch {
-        text.foregroundColor = accent
-        text.font = .system(size: TextSize.body, weight: .bold)
-      }
-      excerpt.append(text)
-    }
-    return excerpt
   }
 
   @ViewBuilder var badges: some View {

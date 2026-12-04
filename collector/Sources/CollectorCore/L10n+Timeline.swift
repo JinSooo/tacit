@@ -94,7 +94,6 @@ public extension L10n {
   static var secretsHidden: String { text(zh: "已隐去密钥", en: "Secrets hidden") }
   static var privateRecordHelp: String { text(zh: "私密：不交给 AI 整理", en: "Private: excluded from AI summaries") }
   static var includesPrivateRecords: String { text(zh: "含私密记录", en: "Includes private records") }
-  static var unsummarizedActivity: String { text(zh: "这段还没整理，整理后会写出在做什么。", en: "This activity hasn't been summarized yet.") }
   static var app: String { text(zh: "应用", en: "App") }
   static var andOthers: String { text(zh: " 等", en: " and others") }
   static var shortActivitiesHelp: String { text(zh: "每段不到 2 分钟、还没整理的活动，折在一起", en: "Groups unsummarized activities shorter than 2 minutes") }
@@ -363,8 +362,8 @@ public extension L10n {
     count(n, one: "%@ short activity", other: "%@ short activities", zh: "\(n) 段零碎活动")
   }
 
-  static func startTime(_ time: String) -> String { text(zh: "开始 \(time)", en: "Started at \(time)") }
-  static func activeTime(_ duration: String) -> String { text(zh: "活跃 \(duration)", en: "Active for \(duration)") }
+  static func startTime(_ time: String) -> String { text(zh: "开始 \(time)", en: "started at \(time)") }
+  static func activeTime(_ duration: String) -> String { text(zh: "活跃 \(duration)", en: "active for \(duration)") }
 
   static func hourLabel(_ hour: Int, on day: Date, calendar: Calendar = .current) -> String {
     guard let date = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) else { return "" }
@@ -523,6 +522,14 @@ public extension L10n {
   private static let speakerPrefix = try! NSRegularExpression(
     pattern: #"(?m)^(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?(?:\[(我|AI)\]|(我|对方(?: *[0-9]+)?|其他人)[：:])"#
   )
+
+  /// 摘录是一行文字，把 AI 会话里的“[我]”写成“我：”。
+  static func inlineSpeakers(_ text: String, lang: AppLanguage = .current) -> String {
+    let colon = lang == .zh ? "：" : ": "
+    return ["我", "AI"].reduce(text) { text, name in
+      text.replacingOccurrences(of: "[\(name)] ", with: speaker(name, lang: lang) + colon)
+    }
+  }
 
   /// Localize stored speaker markers for display only and preserve the transcript text.
   static func transcript(_ original: String, lang: AppLanguage = .current) -> String {

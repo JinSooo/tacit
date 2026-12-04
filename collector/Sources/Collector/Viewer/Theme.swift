@@ -31,15 +31,17 @@ enum SourceInfo {
     if let tool = AgentTools.session(source: s) { return tool.label }
     return L10n.text(zh: names[s] ?? s, en: englishNames[s] ?? names[s] ?? s)
   }
-  static func searchSources(including additional: [String]) -> [String] {
-    let sources = Set(additional).subtracting([""])
-    return sources.sorted { filterName($0).localizedStandardCompare(filterName($1)) == .orderedAscending }
-  }
-
-  static func filterName(_ source: String) -> String {
-    let platform = source.hasPrefix("mac.") ? "Mac" : source.hasPrefix("windows.") ? "Windows" : nil
-    let label = source.hasSuffix(".audio") && platform != nil ? L10n.text(zh: "录音", en: "recording") : name(source)
-    return platform.map { "\($0) · \(label)" } ?? label
+  /// 筛选里的来源和显示名。Mac 和 Windows 都有同一种来源时才写是哪一种电脑。
+  static func searchSources(_ sources: [String]) -> [(source: String, name: String)] {
+    let all = Set(sources)
+    return all.map { source in
+      let platform = source.hasPrefix("mac.") ? "Mac" : source.hasPrefix("windows.") ? "Windows" : nil
+      let label = source.hasSuffix(".audio") && platform != nil ? L10n.text(zh: "录音", en: "Recording") : name(source)
+      let kind = source.drop { $0 != "." }
+      guard let platform, all.contains((platform == "Mac" ? "windows" : "mac") + kind) else { return (source, label) }
+      return (source, "\(platform) · \(label)")
+    }
+    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
 
   /// Phosphor 图标名（见 PhosphorGlyphs）。

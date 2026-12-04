@@ -126,6 +126,11 @@ import CollectorCore
       .separator(),
       item(L10n.text(zh: "关闭窗口（继续在后台记录）", en: "Close Window and Keep Recording"), #selector(closeWindow), "q", target: self),
     ])
+    submenu(L10n.text(zh: "文件", en: "File"), [
+      item(L10n.text(zh: "补写…", en: "Add Note…"), #selector(addNote), "n", target: self),
+      .separator(),
+      item(L10n.text(zh: "关闭", en: "Close"), #selector(NSWindow.performClose(_:)), "w"),
+    ])
     // AppKit rewrites standard undo/redo titles in English because the bundle has no zh-Hans localization.
     let undoItems = AppLanguage.current == .zh ? [
       item("撤销", #selector(undoInFocus(_:)), "z", target: self),
@@ -137,14 +142,19 @@ import CollectorCore
     submenu(L10n.text(zh: "编辑", en: "Edit"), undoItems + [.separator(),
       item(L10n.text(zh: "剪切", en: "Cut"), #selector(NSText.cut(_:)), "x"), item(L10n.text(zh: "复制", en: "Copy"), #selector(NSText.copy(_:)), "c"),
       item(L10n.text(zh: "粘贴", en: "Paste"), #selector(NSText.paste(_:)), "v"), item(L10n.text(zh: "全选", en: "Select All"), #selector(NSText.selectAll(_:)), "a"),
+      .separator(),
+      item(L10n.text(zh: "查找…", en: "Find…"), #selector(find), "f", target: self),
     ])
     submenu(L10n.text(zh: "前往", en: "Go"), [
       item(L10n.text(zh: "时间线", en: "Timeline"), #selector(go(_:)), "1", target: self, tag: 0),
       item(L10n.text(zh: "搜索", en: "Search"), #selector(go(_:)), "2", target: self, tag: 1),
+      .separator(),
+      item(L10n.text(zh: "前一天", en: "Previous Day"), #selector(turnDay(_:)), "[", target: self, tag: -1),
+      item(L10n.text(zh: "后一天", en: "Next Day"), #selector(turnDay(_:)), "]", target: self, tag: 1),
+      item(L10n.today, #selector(turnDay(_:)), "t", target: self),
     ])
     submenu(L10n.text(zh: "窗口", en: "Window"), [
       item(L10n.text(zh: "最小化", en: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"), item(L10n.text(zh: "缩放", en: "Zoom"), #selector(NSWindow.performZoom(_:))),
-      item(L10n.text(zh: "关闭", en: "Close"), #selector(NSWindow.performClose(_:)), "w"),
     ])
     return main
   }
@@ -158,6 +168,16 @@ import CollectorCore
     }
   }
   @objc func closeWindow() { window?.performClose(nil) }
+  @objc func addNote() { store.addingNote = true }
+  @objc func find() {
+    store.section = .search
+    store.wantsSearchFocus = true
+  }
+  @objc func turnDay(_ sender: NSMenuItem) {
+    let today = Calendar.current.startOfDay(for: .now)
+    let day = store.shownDay(today: today)
+    if sender.tag == 0 { day.wrappedValue = today } else { day.shiftDay(by: sender.tag, through: today) }
+  }
 
   /// AppKit 自己往编辑、窗口菜单里插的项按应用语言（英文）命名，打开菜单前改成中文。
   static let systemItemTitles: [String: String] = [
@@ -185,6 +205,11 @@ import CollectorCore
     switch item.action {
     case #selector(undoInFocus(_:)): return focusedUndoManager?.canUndo ?? false
     case #selector(redoInFocus(_:)): return focusedUndoManager?.canRedo ?? false
+    // 弹窗开着时不能在它下面换页、换天。
+    case #selector(addNote): return !store.settingsPresented && window?.attachedSheet == nil
+    case #selector(find), #selector(go(_:)): return window?.attachedSheet == nil
+    case #selector(turnDay(_:)):
+      return store.section == .review && store.path.isEmpty && window?.attachedSheet == nil && (item.tag < 0 || store.reviewDay != nil)
     default: return true
     }
   }

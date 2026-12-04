@@ -20,8 +20,8 @@ public enum JSONValue: Decodable, Hashable, Sendable {
     switch self {
     case .string(let s): return s.isEmpty ? nil : s
     case .number(let n): return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
-    case .bool(let b): return b ? "是" : "否"
-    case .array(let a): let parts = a.compactMap(\.text); return parts.isEmpty ? nil : parts.joined(separator: "、")
+    case .bool(let b): return b ? L10n.text(zh: "是", en: "Yes") : L10n.text(zh: "否", en: "No")
+    case .array(let a): let parts = a.compactMap(\.text); return parts.isEmpty ? nil : parts.joined(separator: L10n.listSeparator)
     case .object, .null: return nil
     }
   }

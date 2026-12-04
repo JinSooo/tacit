@@ -9,6 +9,17 @@ public enum HistoryDeviceFilter {
     guard let selection else { return true }
     return selection == "mac" ? group(device) == selection : device == selection
   }
+
+  /// 界面上的设备名：设置里登记的名字；没读到时按类型称呼，不露出内部编号。
+  public static func label(_ device: String, names: [String: String] = [:], lang: AppLanguage = .current) -> String {
+    if let name = names[device], !name.isEmpty { return name }
+    switch device.split(separator: "-").first {
+    case "mac": return "Mac"
+    case "win": return L10n.text(zh: "Windows 电脑", en: "Windows PC", lang: lang)
+    case "android": return L10n.text(zh: "手机", en: "Phone", lang: lang)
+    default: return device
+    }
+  }
 }
 
 /// 客户端展示用的纯逻辑：时间解析与格式、连续片段合并、泳道归类、日记章节排布。
@@ -41,7 +52,11 @@ public enum RecordTitles {
       if window.isEmpty { return head }
       return appShown ? window : head + colon + window
     case "mac.wechat", "windows.wechat":
-      if parts.count >= 3 { return parts[1] + colon + parts.dropFirst(2).joined(separator: comma) }
+      if parts.count >= 3 {
+        let speaker = parts.dropFirst(2).joined(separator: comma)
+        // 一对一聊天里对方的话，会话名和发言人是同一个。
+        return speaker == parts[1] ? speaker : parts[1] + colon + speaker
+      }
       return appShown ? rest : L10n.text(zh: "微信", en: "WeChat", lang: lang) + colon + rest
     default:
       return head + colon + rest
@@ -346,10 +361,20 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     // 摘录最多显示两行，留短前文让命中靠近行首。
     let lower = text.index(anchor.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
     let upper = text.index(anchor.upperBound, offsetBy: 112, limitedBy: text.endIndex) ?? text.endIndex
-    var matches = [anchor]
+    return fragments(text, in: lower..<upper, terms: terms, matches: [anchor])
+  }
+
+  /// 标题和描述整句显示，标出每个查询词。
+  public static func highlight(_ text: String, query: String) -> [Fragment] {
+    fragments(text, in: text.startIndex..<text.endIndex, terms: Set(query.split(whereSeparator: \.isWhitespace).map(String.init)), matches: [])
+  }
+
+  private static func fragments(_ text: String, in range: Range<String.Index>, terms: Set<String>, matches known: [Range<String.Index>]) -> [Fragment] {
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    var matches = known
     for term in terms {
-      var start = lower
-      while start < upper, let hit = text.range(of: term, options: options, range: start..<upper) {
+      var start = range.lowerBound
+      while start < range.upperBound, let hit = text.range(of: term, options: options, range: start..<range.upperBound) {
         let characters = text.rangeOfComposedCharacterSequences(for: hit)
         matches.append(characters)
         start = characters.upperBound
@@ -366,15 +391,15 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     }
 
     var fragments: [Fragment] = []
-    var cursor = lower
+    var cursor = range.lowerBound
     for hit in highlights {
-      let prefix = cursor == lower && lower > text.startIndex ? "…" : ""
+      let prefix = cursor == range.lowerBound && range.lowerBound > text.startIndex ? "…" : ""
       let context = prefix + text[cursor..<hit.lowerBound]
       if !context.isEmpty { fragments.append(Fragment(text: context, isMatch: false)) }
       fragments.append(Fragment(text: String(text[hit]), isMatch: true))
       cursor = hit.upperBound
     }
-    let tail = String(text[cursor..<upper]) + (upper < text.endIndex ? "…" : "")
+    let tail = String(text[cursor..<range.upperBound]) + (range.upperBound < text.endIndex ? "…" : "")
     if !tail.isEmpty { fragments.append(Fragment(text: tail, isMatch: false)) }
     return fragments
   }

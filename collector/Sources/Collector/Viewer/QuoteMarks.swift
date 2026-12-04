@@ -112,7 +112,7 @@ struct QuoteMarkAction: View {
 
 struct QuoteMarkSearchResults: View {
   let query: String
-  let filter: TimelineSearchReading.Filter?
+  let filter: TimelineSearchReading.Filter
   let binding: HubBinding.Route
   @Environment(ViewerStore.self) private var store
   @State private var result: QuoteMarkPage?
@@ -178,7 +178,7 @@ struct QuoteMarkSearchResults: View {
   private func load() async {
     let count = pages
     var bounds = HubAPI.RecordQuery()
-    filter?.apply(to: &bounds)
+    filter.apply(to: &bounds)
     do {
       var page = try await store.api.quoteMarks(query: query, bounds: bounds, cursor: nil, binding: binding)
       var marks = page.marks

@@ -49,6 +49,7 @@ struct RootView: View {
         }, finishInitial: app.finishInitialHistoryChoice)
       }
     }
+    .editSheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) { NoteSheet(onSaved: $0) }
     .toolbar(removing: .sidebarToggle)
     .alert(L10n.removeProjectPrompt(store.projectToRemove?.name ?? ""),
            isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
@@ -387,18 +388,23 @@ struct CaptureFooter: View {
   }
 }
 
-/// Preserve the principal layout slot so primary actions stay trailing, including macOS 14.
+/// Keep the principal slot filled so primary actions stay trailing, including macOS 14.
+struct PrincipalSlot<Content: View>: ToolbarContent {
+  @ViewBuilder let content: Content
+
+  var body: some ToolbarContent {
+    if #available(macOS 26.0, *) {
+      ToolbarItem(placement: .principal) { content }.sharedBackgroundVisibility(.hidden)
+    } else {
+      ToolbarItem(placement: .principal) { content }
+    }
+  }
+}
+
 struct QuietPageTitle: ViewModifier {
-  private var titleSlot: some View { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
   func body(content: Content) -> some View {
     content.navigationTitle("")
-      .toolbar {
-        if #available(macOS 26.0, *) {
-          ToolbarItem(placement: .principal) { titleSlot }.sharedBackgroundVisibility(.hidden)
-        } else {
-          ToolbarItem(placement: .principal) { titleSlot }
-        }
-      }
+      .toolbar { PrincipalSlot { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) } }
   }
 }
 

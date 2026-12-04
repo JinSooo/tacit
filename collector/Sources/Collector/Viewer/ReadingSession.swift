@@ -65,10 +65,21 @@ import enum CollectorCore.Lane
 }
 
 /// Use the clip view to store an exact reading offset on macOS 14 as well as newer systems.
-@MainActor final class ReadingPosition {
-  fileprivate(set) var offset: CGFloat?
+@MainActor @Observable final class ReadingPosition {
+  @ObservationIgnored fileprivate(set) var offset: CGFloat? {
+    didSet {
+      let past = Self.isPastTitle(offset)
+      if past != isPastTitle { isPastTitle = past }
+    }
+  }
+  /// 页首那行标题已经滚出去了。只在越过的那一刻变化，不随每一帧滚动重画。
+  private(set) var isPastTitle: Bool
+  private static func isPastTitle(_ offset: CGFloat?) -> Bool { (offset ?? 0) > 72 }
 
-  init(offset: CGFloat? = nil) { self.offset = offset }
+  init(offset: CGFloat? = nil) {
+    self.offset = offset
+    isPastTitle = Self.isPastTitle(offset)
+  }
   convenience init(at position: ReadingPosition) { self.init(offset: position.offset) }
 }
 
@@ -288,26 +299,29 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
 
 @MainActor @Observable final class TimelineSearchReading {
   struct Filter: Hashable {
-    var firstDay: Date
-    var lastDay: Date
-    var source = ""
-
-    init(day: Date = Date()) {
-      firstDay = Calendar.current.startOfDay(for: day)
-      lastDay = firstDay
-    }
+    /// 两端各是当天的起点，都算在内；nil 是不限日期。
+    var days: ClosedRange<Date>?
+    var source: String?
+    var isActive: Bool { days != nil || source != nil }
 
     func apply(to query: inout HubAPI.RecordQuery) {
-      query.from = ViewerTime.dayQuery(firstDay).from
-      query.to = ViewerTime.dayQuery(lastDay).to
-      query.source = source.isEmpty ? nil : source
+      query.from = days.map { ViewerTime.dayQuery($0.lowerBound).from }
+      query.to = days.map { ViewerTime.dayQuery($0.upperBound).to }
+      query.source = source
+    }
+
+    /// 活动段按开始的那天和引用到的来源筛。
+    func matches(_ item: DayDiary.Item, calendar: Calendar = .current) -> Bool {
+      if let source, !item.sources.contains(source) { return false }
+      guard let days else { return true }
+      return item.start.map { days.contains(calendar.startOfDay(for: $0)) } ?? false
     }
   }
 
-  var filter: Filter?
+  var filter = Filter()
   var markedOnly = false
   struct Results {
-    let filter: Filter?
+    let filter: Filter
     let query: String
     /// 读到这批结果时的数据版本；删除、修正之后旧结果不再显示。
     let revision: Int
@@ -379,18 +393,19 @@ extension ProjectReading: ReadingPlace {
   var device: String?
   fileprivate(set) var position = ReadingPosition()
   fileprivate(set) var inspector = ReadingSession()
+
+  init(device: String? = nil) { self.device = device }
 }
 
 extension HistoryPageReading: ReadingPlace {
   fileprivate func samePlace(keepingSelection: Bool) -> HistoryPageReading {
-    let next = HistoryPageReading()
+    let next = HistoryPageReading(device: device)
     next.position = .init(at: position)
     next.inspector = inspector.samePlace(keepingSelection: keepingSelection)
     next.selection = keepingSelection ? selection : nil
     next.expanded = expanded
     next.brush = brush
     next.lane = lane
-    next.device = device
     return next
   }
 }

@@ -15,8 +15,17 @@ import CollectorCore
     return TimelineSourceIdentity(source: app.source, app: app.app, name: name).label
   }
 
+  /// 聊天写会话名，补写写内容：来源已经有图标，再写一遍“微信”说明不了什么。
+  private static func topic(_ record: HistoryRecord) -> String? {
+    if let chat = ChatMessage.chat(record) { return chat }
+    return record.source == "manual.note" || record.source == "manual.agent" ? RecordText.title(record) : nil
+  }
+
   static func title(_ block: SegmentBlock) -> String {
     if let t = block.segment.thread, !t.title.isEmpty { return t.title }
+    var seen = Set<String>()
+    let topics = block.records.compactMap(topic).filter { seen.insert($0).inserted }
+    if !topics.isEmpty { return topics.prefix(3).joined(separator: L10n.listSeparator) + (topics.count > 3 ? L10n.andOthers : "") }
     if let lead = block.segment.apps.first { return appName(lead, in: block) }
     return block.records.first.map { TimelineSourceIdentity(record: $0).label } ?? ""
   }
@@ -25,7 +34,7 @@ import CollectorCore
   static func windows(_ block: SegmentBlock, limit: Int = 3) -> String? {
     // "无标题"和与应用名相同的窗口名（如"Claude · Claude"）不提供信息，不显示。
     var seen: Set<String> = ["无标题", "（无标题）", title(block)], out: [String] = []
-    for r in block.records where !AudioSource.isAudio(r.source) {
+    for r in block.records where !AudioSource.isAudio(r.source) && topic(r) == nil {
       guard RecordedApplication.usable(r.title) != nil else { continue }
       let title = RecordText.title(r, appShown: true)
       guard seen.insert(title).inserted else { continue }
@@ -84,7 +93,11 @@ struct SegmentRow: View {
           if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
             Text(w).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).lineLimit(1)
           }
-          if segment.thread != nil || segment.apps.count > 1 { apps }
+          if segment.apps.count > 1 { apps }
+          else if segment.thread != nil, let app = segment.apps.first {
+            // 只有一个应用时，图标在行首，时长在行尾。
+            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          }
         }
         Spacer(minLength: 8)
         // 右边：这段活跃了多久（记录时段的并集），有几条原始记录（点开就是这些）。
@@ -92,11 +105,15 @@ struct SegmentRow: View {
           if segment.activeSeconds >= 60 {
             Text(Fmt.duration(segment.activeSeconds)).monospacedDigit()
           }
+          // 只有一条时点开就是它，没有可展开的；位置留着，时长才对得齐。
           HStack(spacing: 4) {
-            Text(L10n.shortRecordCount(block.records.count, grouped: true)).monospacedDigit()
-            DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+            if block.records.count > 1 {
+              Text(L10n.shortRecordCount(block.records.count, grouped: true)).monospacedDigit()
+              DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+            }
           }
-          .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+          .frame(minWidth: AppLanguage.current == .zh ? 44 : 72, alignment: .trailing)
+          .help(block.records.count == 1 ? "" : expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
         }
         .font(.system(size: TextSize.caption))
         .foregroundStyle(Palette.muted)
@@ -144,9 +161,11 @@ struct SegmentRow: View {
   }
 }
 
-/// 右侧检查器：这段的概要（时间、应用、在做什么）。原始记录只在左侧列表里展开看，这里不再列一遍。
+/// 右侧检查器：这段在时间线里写成了什么、用了哪些应用。原始记录只在左侧列表里展开看，这里不再列一遍。
 struct SegmentInspector: View {
   let block: SegmentBlock
+  /// 时间线里用到这段记录的条目。
+  var items: [DayDiary.Item] = []
   @Environment(ViewerStore.self) private var store
 
   var segment: HistorySegment { block.segment }
@@ -155,12 +174,31 @@ struct SegmentInspector: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
         header
-        if segment.thread == nil { undistilled }
-        if !segment.apps.isEmpty { appList }
+        if !items.isEmpty {
+          VStack(alignment: .leading, spacing: 16) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
+        } else if segment.thread == nil, let windows = SegmentText.windows(block, limit: 6) {
+          text(windows)
+        }
+        if segment.apps.count > 1 { appList }
       }
       .padding(20)
     }
     .background(Palette.paper)
+  }
+
+  private func summary(_ item: DayDiary.Item) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if item.title != SegmentText.title(block) {
+        Text(item.title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink)
+          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      }
+      if !item.description.isEmpty { text(item.description) }
+    }
+  }
+
+  private func text(_ value: String) -> some View {
+    Text(value).font(.system(size: TextSize.body)).lineSpacing(TextSize.lineSpacing(TextSize.body)).foregroundStyle(Palette.readingBody)
+      .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
   }
 
   var header: some View {
@@ -197,17 +235,6 @@ struct SegmentInspector: View {
     return s
   }
 
-  /// 没提炼的段没有摘要，用窗口标题说明在看什么。
-  var undistilled: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if let w = SegmentText.windows(block, limit: 6) {
-        Text(w).font(.system(size: TextSize.body)).lineSpacing(TextSize.lineSpacing(TextSize.body)).foregroundStyle(Palette.ink)
-          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-      }
-      Text(L10n.unsummarizedActivity).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-    }
-  }
-
   var appList: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(L10n.app).sectionTitle()
@@ -222,6 +249,37 @@ struct SegmentInspector: View {
           }
         }
       }
+    }
+  }
+}
+
+/// 详细档展开的一段聊天。整天的列表不带正文，展开时再读。
+struct SegmentChat: View {
+  let records: [HistoryRecord]
+  let selected: String?
+  let open: (HistoryRecord) -> Void
+  @Environment(ViewerStore.self) private var store
+  @State private var messages: [HistoryRecord]?
+
+  var body: some View {
+    let entries = SegmentEntry.list(messages ?? [])
+    VStack(alignment: .leading, spacing: 0) {
+      if messages == nil { DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, RecordRow.timeWidth + 58) }
+      ForEach(entries) { entry in
+        switch entry {
+        case .record(let record):
+          RecordRow(record: record, run: nil, selected: record.id == selected, expanded: false, nested: true) { open(record) }
+        case .chat(let name, let messages):
+          ChatExcerpt(name: entries.count > 1 ? name : nil, messages: messages, selected: selected,
+                      timeWidth: RecordRow.timeWidth, gutter: 50, open: open)
+        }
+      }
+    }
+    .task(id: records.map(\.id)) {
+      // 读不到正文时仍列出每条消息。
+      let loaded = try? await store.dataSource.recordsByIDs(records.map(\.id))
+      guard !Task.isCancelled else { return }
+      messages = (loaded ?? records).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
   }
 }

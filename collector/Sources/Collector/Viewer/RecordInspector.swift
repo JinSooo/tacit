@@ -493,31 +493,34 @@ struct NoteSheet: View {
   @State private var text = ""
   @State private var busy = false
   @State private var error: String?
+  @FocusState private var titleFocused: Bool
 
   var trimmed: String { title.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text(L10n.addANote).font(.system(size: TextSize.title, weight: .semibold))
-      Form {
-        DatePicker(L10n.start, selection: $start, in: ...Date())
-        Toggle(L10n.setAnEndTime, isOn: $hasEnd.animation(Motion.standard))
-        if hasEnd { DatePicker(L10n.end, selection: $end, in: start...) }
-        TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
-      }
-      .formStyle(.columns)
+      TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
+        .textFieldStyle(.plain).font(.system(size: TextSize.body)).focused($titleFocused)
+        .padding(.horizontal, 13).padding(.vertical, 8).card(Radius.control)
       TextEditor(text: $text)
         .font(.system(size: TextSize.body))
         .scrollContentBackground(.hidden)
         .padding(8)
         .card(Radius.control)
-        .frame(minHeight: 180)
+        .frame(minHeight: 140)
         .overlay(alignment: .topLeading) {
           if text.isEmpty {
             Text(L10n.addMoreDetailHere).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
               .padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false)
           }
         }
+      Form {
+        DatePicker(L10n.start, selection: $start, in: ...Date())
+        Toggle(L10n.setAnEndTime, isOn: $hasEnd.animation(Motion.standard))
+        if hasEnd { DatePicker(L10n.end, selection: $end, in: start...) }
+      }
+      .formStyle(.columns)
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()
@@ -530,17 +533,46 @@ struct NoteSheet: View {
     }
     .padding(24)
     .frame(width: 520)
+    .onAppear {
+      titleFocused = true
+      // 在看以前的某天时补写的就是那天的事，时刻先取现在这个钟点。
+      let calendar = Calendar.current, clock = calendar.dateComponents([.hour, .minute], from: start)
+      if store.section == .review, let day = store.reviewDay,
+         let then = calendar.date(bySettingHour: clock.hour ?? 12, minute: clock.minute ?? 0, second: 0, of: day) { (start, end) = (then, then) }
+    }
   }
 
   func save() async {
     busy = true; defer { busy = false }
+    let id = ULID.make()
     var record: [String: Any] = [
-      "id": ULID.make(), "schema": 1, "device": store.device, "source": "manual.note", "kind": hasEnd ? "span" : "event",
+      "id": id, "schema": 1, "device": store.device, "source": "manual.note", "kind": hasEnd ? "span" : "event",
       "t_start": LocalTime.iso(start), "title": trimmed, "body": text, "capture": ["method": "manual"], "sensitivity": "normal",
     ]
     if hasEnd { record["t_end"] = LocalTime.iso(end) }
-    do { try await store.api.saveManual(record); onSaved(); dismiss() }
-    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+    do {
+      try await store.api.saveManual(record)
+      store.savedNote = .init(id: id, title: trimmed, start: start)
+      onSaved()
+      dismiss()
+    } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+struct SavedNoteLine: View {
+  @Environment(\.viewerAccent) private var accent
+  let note: ViewerStore.SavedNote
+  let show: () -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      PhIcon("note-pencil", size: 14)
+      Text(L10n.text(zh: "“\(note.title)”已保存，整理后写进这天的时间线", en: "“\(note.title)” is saved and joins this day’s timeline when it’s next summarized"))
+        .lineLimit(2)
+      Spacer(minLength: 8)
+      Button(L10n.text(zh: "查看", en: "View"), action: show).buttonStyle(.accentLink).fixedSize()
+    }
+    .font(.system(size: TextSize.body)).foregroundStyle(accent).padding(.vertical, 4)
   }
 }
 

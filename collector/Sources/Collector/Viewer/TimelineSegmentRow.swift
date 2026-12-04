@@ -29,6 +29,8 @@ struct TimelineSegmentRow: View {
   var isDraft = false
   var isOrganizing = false
   var location = ReadingSession.Location()
+  /// 搜索时在标题和描述里标出查询词。
+  var highlight = ""
   let expanded: Bool
   let onToggle: () -> Void
   @Environment(ViewerStore.self) private var store
@@ -51,7 +53,7 @@ struct TimelineSegmentRow: View {
           VStack(alignment: .leading, spacing: 8) {
             if showsTitle {
               // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
-              Text(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
+              marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
                 .contentTransition(.interpolate)
             }
             description
@@ -63,7 +65,7 @@ struct TimelineSegmentRow: View {
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
           if isOrganizing {
-            ProgressView().controlSize(.mini).accessibilityLabel(L10n.summarizing)
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
               .padding(.leading, 12).transition(.opacity)
           }
           DisclosureChevron(expanded: expanded)
@@ -78,7 +80,7 @@ struct TimelineSegmentRow: View {
       }
       .buttonStyle(TimelineRowStyle())
       .hoverState($hovering)
-      .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
+      .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
       if expanded {
         let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
@@ -108,9 +110,14 @@ struct TimelineSegmentRow: View {
     }
   }
 
+  private func marked(_ text: String) -> SwiftUI.Text {
+    guard !highlight.isEmpty else { return Text(text) }
+    return Text(SearchText.attributed(SearchSnippet.highlight(text, query: highlight), accent: accent))
+  }
+
   @ViewBuilder private var description: some View {
     if !item.description.isEmpty {
-      Text(item.description).font(.system(size: TextSize.body))
+      marked(item.description).font(.system(size: TextSize.body))
         .lineSpacing(TextSize.lineSpacing(TextSize.body) + 2)
         .foregroundStyle(Palette.readingBody)
         .contentTransition(.opacity)
@@ -205,7 +212,7 @@ struct TimelineSegmentRecords: View {
     VStack(alignment: .leading, spacing: 8) {
       if recordsState.loadedKey == loadKey, let rows = records.value {
         let groups = ReviewActivity.segmentRecords(rows)
-        recordRows(groups.visible, total: rows.count)
+        entryRows(SegmentEntry.list(groups.visible), total: rows.count)
         if !groups.collapsed.isEmpty {
           DisclosureGroup(L10n.backgroundRecordCount(groups.collapsed.count), isExpanded: $recordsState.showsBackgroundRecords) {
             recordRows(groups.collapsed, total: rows.count)
@@ -243,7 +250,7 @@ struct TimelineSegmentRecords: View {
           .disabled(deleting || item.recordIds?.isEmpty != false)
         }
       }
-      .padding(.leading, contentInset)
+      .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge)
       if let deleteError {
         Text(deleteError).padding(.leading, contentInset).foregroundStyle(Palette.attention)
       }
@@ -265,12 +272,29 @@ struct TimelineSegmentRecords: View {
     }
   }
 
-  private func recordRows(_ rows: [HistoryRecord], total: Int) -> some View {
-    ForEach(rows) { record in
-      RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
-                titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: alignsTimeLeading) {
-        store.path.append(.reviewRecord(record.id))
+  private func entryRows(_ entries: [SegmentEntry], total: Int) -> some View {
+    let chats = entries.count { if case .chat = $0 { true } else { false } }
+    return ForEach(entries) { entry in
+      switch entry {
+      case .record(let record): recordRow(record, total: total)
+      case .chat(let name, let messages):
+        // 一对一聊天里名字就是对方，行首已经写了。
+        ChatExcerpt(name: chats > 1 || messages.contains(where: ChatMessage.isGroup) ? name : nil, messages: messages,
+                    timeWidth: alignsTimeLeading ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth) { record in
+          store.path.append(.reviewRecord(record.id))
+        }
       }
+    }
+  }
+
+  private func recordRows(_ rows: [HistoryRecord], total: Int) -> some View {
+    ForEach(rows) { recordRow($0, total: total) }
+  }
+
+  private func recordRow(_ record: HistoryRecord, total: Int) -> some View {
+    RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
+              titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: alignsTimeLeading) {
+      store.path.append(.reviewRecord(record.id))
     }
   }
 
@@ -287,15 +311,17 @@ struct TimelineSegmentRecords: View {
       let rows: [HistoryRecord]
       if let dayRecords {
         let idSet = Set(ids)
-        let found = dayRecords.filter { idSet.contains($0.id) }
+        // 整天的列表不带正文，聊天要读到那句话，单独取。
+        let found = dayRecords.filter { idSet.contains($0.id) && ChatMessage.chat($0) == nil }
         let missing = try await store.dataSource.missingRecords(ids, from: found)
         rows = found + missing
       } else {
         rows = try await store.dataSource.recordsByIDs(ids)
       }
       try Task.checkCancellation()
+      // 一段之内按先后读。
       return rows.filter { !isDraft || $0.sensitivity != "private" }
-        .sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        .sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
     if !Task.isCancelled, records.error == nil { recordsState.loadedKey = key }
   }
@@ -324,6 +350,78 @@ struct TimelineSegmentRecords: View {
         UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       Motion.animate { deleteError = message }
     }
+  }
+}
+
+/// 一段聊天：每行是谁说了什么，点开看那条记录。
+struct ChatExcerpt: View {
+  let name: String?
+  let messages: [HistoryRecord]
+  var selected: String? = nil
+  let timeWidth: CGFloat
+  var gutter = TimelineReadingLayout.gutter
+  let open: (HistoryRecord) -> Void
+  @State private var showAll = false
+  private static let limit = 40
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let name {
+        Text(name).font(.system(size: TextSize.caption, weight: .medium)).foregroundStyle(Palette.muted)
+          .padding(.leading, contentInset).padding(.vertical, 4)
+          .accessibilityAddTraits(.isHeader)
+      }
+      let shown = showAll ? messages[...] : messages.prefix(Self.limit)
+      ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, message in
+        let time = ViewerFormat.clock(message.start)
+        let repeated = index > 0 && ViewerFormat.clock(messages[index - 1].start) == time
+        ChatLine(message: message, time: repeated ? nil : time, selected: message.id == selected,
+                 timeWidth: timeWidth, gutter: gutter) { open(message) }
+          .id(message.id)
+      }
+      if messages.count > Self.limit {
+        Button(showAll ? L10n.collapse : L10n.text(zh: "展开全部 \(messages.count) 条", en: "Show all \(messages.count) messages")) { showAll.toggle() }
+          .buttonStyle(.accentLink)
+          .padding(.leading, contentInset).padding(.vertical, 4)
+      }
+    }
+  }
+
+  private var contentInset: CGFloat { TimelineReadingLayout.edge + timeWidth + gutter }
+}
+
+private struct ChatLine: View {
+  @Environment(\.viewerAccent) private var accent
+  let message: HistoryRecord
+  let time: String?
+  let selected: Bool
+  let timeWidth: CGFloat
+  let gutter: CGFloat
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(alignment: .firstTextBaseline, spacing: gutter) {
+        Text(time ?? "").font(.system(size: TextSize.caption).monospacedDigit()).foregroundStyle(Palette.muted)
+          .fixedSize().frame(width: timeWidth, alignment: timeWidth == RecordRow.timeWidth ? .trailing : .leading)
+        (Text(ChatMessage.speaker(message).map { $0 + "　" } ?? "").foregroundStyle(Palette.muted)
+          + Text(message.body ?? "").foregroundStyle(Palette.readingBody))
+          .font(.system(size: TextSize.body)).lineSpacing(3).lineLimit(8)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        if message.sensitivity == "private" {
+          PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
+        }
+      }
+      .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 4)
+      .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
+                  in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .hoverState($hovering)
   }
 }
 
