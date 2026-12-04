@@ -17,7 +17,7 @@ export const conversationSchema = `
 CREATE TABLE IF NOT EXISTS conversation_summaries(id TEXT PRIMARY KEY,record_ids TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,points TEXT NOT NULL,created_at TEXT NOT NULL);
 PRAGMA user_version=7;
 `;
-/** 转写里每句是谁、是不是扬声器声音：采集端按新规则重认后另存，记录本身不改（AGENTS.md：归属关系另存一张表）。at 是正文里的 HH:MM:SS。 */
+/** 转写里每句是谁、是不是扬声器声音：采集端按新规则重认后另存，记录本身不改（docs/design.md 3.4：归属关系另存一张表）。at 是正文里的 HH:MM:SS。 */
 export const lineSchema = `
 CREATE TABLE IF NOT EXISTS conversation_lines(conversation_ref TEXT NOT NULL,at TEXT NOT NULL,speaker_id TEXT,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(conversation_ref,at));
 PRAGMA user_version=8;
