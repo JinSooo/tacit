@@ -59,12 +59,36 @@ describe("注入过滤列表", async () => {
     skill: "Base directory for this skill: /synthetic\n技能说明", summary: "This session is being continued from a previous conversation that ran out of context.",
     interrupted: "[Request interrupted by user]", automation: "You are running an automation. 继续任务",
     orchestrator: "Delegated task node:delegated-task:fixture (合成任务) in child thread fixture [completed]:\n合成结果",
+    resume: "Continue where you left off.", handoff: "Context handoff (manual_context):\n合成交接内容",
+    "task-control": "Note: Stop on this thread also stopped these delegated tasks: 合成任务", background: "Background command completed (exit code 0). 合成输出",
+    linked: "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to tools.",
+    recap: "The user stepped away and is coming back. Recap in under 40 words.", suggestion: "[SUGGESTION MODE: 合成建议请求]",
+    replay: "[Historical user; user_message; thread=synthetic] 合成旧消息", subagent: "Act as the implementation sub-agent for this task.\n合成任务说明",
+    "internal-context": '<codex_internal_context source="goal">\nContinue the synthetic task.\n</codex_internal_context>',
+    scheduled: "Automation: 合成检查\nAutomation ID: synthetic",
   };
   for (const rule of injectionRules) test(rule.name, () => expect(cleanUserText(samples[rule.name]!)).toBe(""));
   for (const rule of injectedBlockRules) test(rule.name, async () => {
     const tag = rule.tag.split("|")[0]!;
     expect(cleanUserText(`<${tag}>合成注入</${tag}>`)).toBe("");
     expect(cleanUserText(`<${tag}>合成注入</${tag}>\n请修正标题`)).toBe("请修正标题");
+  });
+  test("工具自动发的话只认消息开头的固定文案，正文里讨论它们照旧保留", () => {
+    for (const automatic of [
+      "Continue where you left off. Your last turn was cut short by a synthetic restart.",
+      "Context handoff (full_thread_summary):\n合成摘要", "Context handoff (delta_since_target_last_seen):\n合成增量",
+      "Context handoff (manual_context, synthetic-run):\n合成内容",
+      "Note: the T3 server restarted, and this background work was cancelled: 合成任务",
+      "The user linked 合成 工作机 with read-only access. Pass environmentId synthetic-env to tools.",
+      "The user linked synthetic-box with read-only-access access. Pass environmentId synthetic-env to tools.",
+      ...["review", "research", "test", "design", "general"].map(role => `Act as the ${role} sub-agent for this task.`),
+    ]) expect(cleanUserText(automatic), automatic).toBe("");
+    for (const mine of [
+      "Continue where you left off. 然后核对苗床编号", "为什么会出现 Continue where you left off. 这句话？",
+      "Context handoff (苗圃交接): 明天谁浇水", "把 Background command completed (exit code 1) 这条查一下",
+      "Note: 温室的门要换锁", "The user linked their account, 帮我核对", "Act as the gardener sub-agent for this task.",
+      "Automation: 浇水计划怎么排", "日志里有 [SUGGESTION MODE: 字样",
+    ]) expect(cleanUserText(mine), mine).toBe(mine);
   });
   test("相邻块、项目指令、未闭合块和普通引用", async () => {
     expect(cleanUserText("# AGENTS.md instructions for /synthetic\n\n<INSTRUCTIONS>合成规则</INSTRUCTIONS><environment_context>合成环境</environment_context>\n用户正文")).toBe("用户正文");

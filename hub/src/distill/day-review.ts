@@ -11,7 +11,7 @@ import type { HubDB } from "../db.ts";
 import { localDateString, localDayStartAt, type DayBounds } from "../local-date.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { dayDisplayName, readDayEvidence, sampleDayEvidence, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
+import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
@@ -41,6 +41,8 @@ type ReviewRecord = DayReference & {
   related?: ReviewRecord[]; app: string | null; name?: string; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
   /** AI 会话批次里一句“我”都没有：是上一条输入那一轮的回复，不是自动续跑。 */
   replyOnly?: boolean;
+  /** 记录标题里的首条输入不能用时，代替它的那一句。 */
+  opening?: string;
   batch?: Span;
   audioClaims?: Span[];
 };
@@ -340,6 +342,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     const evidence = readDayEvidence(reference, original,
       row.body, !!row.corrected, evidenceStart, end);
     if (!evidence) continue;
+    const opening = isSession && !row.corrected ? sessionOpening({ source: row.source, body: row.body ?? "", context }) : undefined;
     for (const [pieceStart, pieceEnd] of spans) {
       const entries = claims ? evidence.filter(entry => {
         const at = Date.parse(entry.at);
@@ -353,6 +356,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
         start: pieceStart, end: pieceEnd,
         key, lastActivity: to, thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, evidence: entries,
         replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
+        ...(opening ? { opening } : {}),
         ...(isSession ? { batch: batchClaim(row) } : {}),
         ...(claims && AUDIO_SOURCES.has(row.source) ? { audioClaims: claims } : {}),
         app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
@@ -908,9 +912,9 @@ function informative(quotes: string[]) {
   return quotes.filter(q => size(q) >= 5).reduce<string | undefined>((best, q) => best && size(best) >= size(q) ? best : q, undefined);
 }
 /** AI 会话记录标题是“工具 · 项目 · 首条输入”；工具已由图标表示、项目按当天项目数另标，草稿只用首条输入。 */
-function sessionTopic(title: string) {
+function sessionTopic({ title, opening }: ReviewRecord) {
   const parts = title.split(" · ");
-  const topic = parts.length >= 3 ? terse(firstSentence(parts.slice(2).join(" · ")), 60) : "";
+  const topic = parts.length >= 3 ? terse(firstSentence(opening?.replace(/\s+/g, " ") ?? parts.slice(2).join(" · ")), 60) : "";
   return topic || title;
 }
 
@@ -925,7 +929,7 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
   const threads = new Set(speaking.flatMap(({ record }) => record.thread ?? []));
   const conversation = AUDIO_SOURCES.has(primary.source);
   const title = conversation ? "一场对话"
-    : primary.chat || (AGENT_SESSION_SOURCES.has(primary.source) ? sessionTopic(primary.title) : primary.app || primary.title);
+    : primary.chat || (AGENT_SESSION_SOURCES.has(primary.source) ? sessionTopic(primary) : primary.app || primary.title);
   // 标题已经是某句原话（AI 会话标题就是首条输入）时换一句，没有别的就不重复。
   const usable = (list: UnnumberedEvidence[]) => list.map(e => terse(firstSentence(e.text), 60))
     .filter(q => comparable(q) && !repeats(comparable(q), comparable(title)));

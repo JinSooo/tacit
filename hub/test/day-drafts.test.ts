@@ -333,3 +333,26 @@ test("聊天早上回过话，下午只收到消息时仍不在 AI 会话旁另�
     expect(drafts(new DistillStore(ctx.db)).map(d => d.title)).toEqual(["苗圃群", "核对苗床编号。"]);
   } finally { ctx.cleanup(); }
 });
+
+test("自动续跑的话不出现在草稿标题和原话里，也不算用户在场（2026-12-04 用户反馈）", () => {
+  const ctx = setup();
+  try {
+    const resume = "Continue where you left off. Your last turn was cut short by a synthetic restart.";
+    const linked = "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to tools.";
+    const stored = (ref: string, minute: number, body: string, title: string) => fixture({
+      source: "claude_code.session", source_ref: ref, kind: "span", t_start: at(minute), t_end: at(minute + 3),
+      title: `Claude Code · 合成苗圃 · ${title}`, body,
+    });
+    const mixed = stored("synthetic-mixed#0", 600, `[我] ${linked}\n\n[AI] 已连接。\n\n[我] 把东侧苗床重新编号。\n\n[AI] 已编号。`, linked.slice(0, 40));
+    const automatic = [
+      stored("synthetic-auto#0", 700, `[我] ${resume}\n\n[AI] 接着做完了。`, resume.slice(0, 40)),
+      stored("synthetic-auto#1", 710, "[我] Background command completed (exit code 0).\n\n[AI] 合成构建通过。", "Background command completed (exit code "),
+    ];
+    expect(ctx.db.ingest([mixed, ...automatic]).accepted).toBe(3);
+    const result = drafts(new DistillStore(ctx.db));
+    expect(result.map(d => [d.title, d.excerpt, d.record_ids])).toEqual([["把东侧苗床重新编号。", "", [mixed.id]]]);
+    const segments = reviewPlan(ctx.db, midnight, now).segments;
+    expect(segments.map(s => s.seconds)).toEqual([180, 0, 0]);
+    expect(segments.flatMap(s => s.evidence).filter(e => e.role === "user").map(e => e.text)).toEqual(["把东侧苗床重新编号。"]);
+  } finally { ctx.cleanup(); }
+});

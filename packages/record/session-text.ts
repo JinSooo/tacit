@@ -9,6 +9,17 @@ export const injectionRules = [
   { name: "interrupted", pattern: /^(?:\[Request interrupted|<turn_aborted>)/, reason: "中断提示是客户端状态。" },
   { name: "automation", pattern: /^You are running an automation(?:\.|\s)/, reason: "自动化调度提示并非用户当次输入。" },
   { name: "orchestrator", pattern: /^(?:Delegated task node:|\[T3 Code: (?:scheduled task|the agent in T3 thread)|\[SYSTEM NOTIFICATION - NOT USER INPUT\])/, reason: "编排器转来的子任务结果、定时任务和系统通知不是用户亲自输入（2026-11-24 曾被当成用户原话出现在时间线草稿里）。" },
+  { name: "resume", pattern: /^Continue where you left off\.(?:$| Your last turn was cut short)/, reason: "中断后客户端自动发出的续跑指令。" },
+  { name: "handoff", pattern: /^Context handoff \([^)\n]*\b(?:manual_context|full_thread_summary|delta_since_target_last_seen)\b[^)\n]*\):/, reason: "换会话或换模型时自动转交的上下文。" },
+  { name: "task-control", pattern: /^Note: (?:Stop on this thread also stopped these delegated tasks|the T3 server restarted, and this background work was cancelled)/, reason: "停止或重启后系统补发的任务状态说明。" },
+  { name: "background", pattern: /^Background command completed \(exit /, reason: "后台命令结束通知。" },
+  { name: "linked", pattern: /^The user linked [^\n]+? with (?:full-access|read-only(?:-access)?) access\. Pass environmentId/, reason: "连接另一台机器后系统给 AI 的用法说明。" },
+  { name: "recap", pattern: /^The user stepped away and is coming back\. Recap in under/, reason: "客户端在用户离开后自动索要回顾。" },
+  { name: "suggestion", pattern: /^\[SUGGESTION MODE:/, reason: "客户端自动索要下一句输入建议。" },
+  { name: "replay", pattern: /^\[Historical user; user_message; thread=/, reason: "回放进新会话的历史消息。" },
+  { name: "subagent", pattern: /^Act as the (?:implementation|review|research|test|design|general) sub-agent for this task\./, reason: "主会话派给子 Agent 的任务说明。" },
+  { name: "internal-context", pattern: /^<codex_internal_context\s/, reason: "Codex 目标续跑时自带的内部上下文。" },
+  { name: "scheduled", pattern: /^Automation: [^\r\n]+\r?\nAutomation ID:/, reason: "定时任务的触发提示。" },
 ];
 
 /** 可与真正的用户正文共存的注入块，只剥去块本身。 */

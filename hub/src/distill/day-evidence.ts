@@ -27,22 +27,39 @@ export function dayDisplayName(value: unknown, maxChars = 80): string | undefine
   return name && !/[\r\n\u2028\u2029]/u.test(name) && Array.from(name).length <= maxChars ? name : undefined;
 }
 
+const sessionMessages = (body: string) => [...body.matchAll(/(?:^|\n\n)\[(我|AI)\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g)];
+/** 一条会话消息清掉包装后还剩的内容；整条是工具自动发的就为空。 */
+function messageText(record: Pick<RecordV1, "source" | "body" | "context">, role: string, value: string) {
+  const prefix = `[${role}] `, text = materialBody({ ...record, body: prefix + value });
+  return text.startsWith(prefix) ? text.slice(prefix.length) : "";
+}
+
+/**
+ * AI 会话记录标题里的首条输入是采集时从原文取的。存量记录的首条可能是工具自动发的话，
+ * 这时返回后面第一条亲自输入，代替标题里那一句。
+ */
+export function sessionOpening(record: Pick<RecordV1, "source" | "body" | "context">): string | undefined {
+  const [first, ...rest] = sessionMessages(record.body).filter(message => message[1] === "我");
+  if (!first || messageText(record, "我", first[2]!)) return undefined;
+  for (const message of rest) {
+    const text = messageText(record, "我", message[2]!).trim();
+    if (text) return text;
+  }
+}
+
 function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original: DayRecord, end: number): Spoken[] | null {
   const at = original.t_start;
   if (AGENT_SESSION_SOURCES.has(record.source)) {
     const finish = original.t_end ?? at;
-    const messages = [...record.body.matchAll(/(?:^|\n\n)\[(我|AI)\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g)];
+    const messages = sessionMessages(record.body);
 
     if (Date.parse(finish) >= end) return [];
     return messages.map((message, i) => {
       // 清理包装前记下首末位置。被清理掉的消息不能把批次时间借给下一条。
-      const prefix = `[${message[1]}] `;
-      // Only protocol prefixes are automatic; discussing them inside a message is still user input.
-      const automatic = message[1] === "我" && /^(?:<codex_internal_context\s|Context handoff \(manual_context\):|Automation: .+\nAutomation ID:)/.test(message[2]!.trim());
-      const text = automatic ? "" : materialBody({ ...record, body: prefix + message[2]! });
+      const text = messageText(record, message[1]!, message[2]!);
       const position = messages.length === 1 && at !== finish ? "within_batch"
         : i === 0 ? "first" : i === messages.length - 1 ? "last" : "within_batch";
-      return { role: message[1] === "我" ? "user" : "assistant", text: text.startsWith(prefix) ? text.slice(prefix.length) : "",
+      return { role: message[1] === "我" ? "user" : "assistant", text,
         at: position === "last" ? finish : at, position };
     });
   }
