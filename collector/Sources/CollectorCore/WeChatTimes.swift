@@ -61,17 +61,11 @@ public struct WeChatTimes {
       groups[i] = Group(separator: at, shown: rows[i].shownTime)
     }
 
-    // 第一个分隔之上的（或整屏都没有分隔）：中间没有分隔，所以和接得上的那条同属一组。
+    // 第一个分隔之上的（或整屏都没有分隔）：中间没有分隔，所以整段同属一组。
     var limit = now
     let top = rows.prefix { $0.shownTime.isEmpty }.count
-    let anchors = (0..<top).map { Self.anchor($0, top: top, same: same, long: keys[$0].count >= 4, known: known) }
-    if anchors.contains(where: { $0 != nil }) {
-      for i in 0..<top {
-        let above = anchors[...i].last { $0 != nil } ?? nil, below = anchors[i...].first { $0 != nil } ?? nil
-        guard let group = above ?? below, group.separator == (below ?? group).separator,
-              top == rows.count || group.separator < latest else { continue }
-        groups[i] = group
-      }
+    if let group = Self.continued(keys[..<top], same: same, known: known) {
+      if top == rows.count || group.separator < latest { for i in 0..<top { groups[i] = group } }
     } else if top == rows.count, let list, let last = rows.last, Self.previews(list.preview, last),
               let at = WeChatLayout.resolve(list.time, now: now, calendar: calendar) {
       groups = rows.map { _ in Group(separator: at, shown: list.time, listed: true) }
@@ -126,8 +120,8 @@ public struct WeChatTimes {
         let wanted = arrived || (i < top && i < first) ? now : group.separator.addingTimeInterval(Double(order[i]))
         let previous = out.last?.at
         let earliest = previous.map { max(wanted, $0.addingTimeInterval(1)) } ?? wanted
-        // 秒数不够分时和上一条同一秒，不倒过来。
-        at = max(min(earliest, upper[i]), previous ?? .distantPast)
+        // 秒数不够分时和上一条同一秒，不倒过来，也不早于自己的分隔（零点刚过时会变成昨天）。
+        at = max(min(earliest, upper[i]), previous ?? .distantPast, group.listed ? .distantPast : group.separator)
         fresh.append(Known(who: who(message), text: message.text, key: keys[i], group: group, at: at, seen: now))
       }
       out.append(WeChatDatedMessage(message: message, separator: group.separator, at: at))
@@ -156,24 +150,23 @@ public struct WeChatTimes {
     return min(known.key.count, key.count) >= 20 && WeChatLayout.sameText(known.key, key)
   }
 
-  /// 没有分隔的第 i 条能不能和记住的接上：相邻的一条也相同，或不少于 4 个字且只记得一条。几处都对得上时取连得最长的。
-  /// 往上翻旧消息时，“收到谢谢”这类常用句也会碰巧相同。只对上一两条、紧挨着的又对不上的，是碰巧。
-  private static func anchor(_ i: Int, top: Int, same: [[Bool]], long: Bool, known: [Known]) -> Group? {
-    func run(_ j: Int, _ step: Int) -> (length: Int, broken: Bool) {
-      var n = 0, i = i + step, j = j + step
-      func sameGroup() -> Bool { known.indices.contains(j) && known[j].group.separator == known[j - step].group.separator }
-      while (0..<top).contains(i), sameGroup(), same[i][j] { n += 1; i += step; j += step }
-      // 最上面一条可能只露出半截，对不上不算。
-      return (n, (1..<top).contains(i) && sameGroup())
+  /// 没有分隔的几条接在记住的哪一组后面：取连着对得上、字数最多的一段。“收到谢谢”这类常用句在旧消息里也会碰巧相同，
+  /// 所以合起来不到 5 个字不算；只对上一两条、紧挨着的又对不上的，也是碰巧。
+  private static func continued(_ keys: ArraySlice<String>, same: [[Bool]], known: [Known]) -> Group? {
+    func sameGroup(_ a: Int, _ b: Int) -> Bool { known.indices.contains(a) && known[a].group.separator == known[b].group.separator }
+    var best: (groups: [Group], count: Int) = ([], 5)
+    for i in keys.indices {
+      for j in known.indices where same[i][j] {
+        var n = 1
+        while i + n < keys.endIndex, sameGroup(j + n, j), same[i + n][j + n] { n += 1 }
+        // 最上面一条可能只露出半截，对不上不算。
+        let broken = i > 1 && sameGroup(j - 1, j) && !same[i - 1][j - 1] || i + n < keys.endIndex && sameGroup(j + n, j)
+        let count = keys[i..<i + n].reduce(0) { $0 + $1.count }
+        guard count >= best.count, n >= 3 || !broken else { continue }
+        best = (count > best.count ? [known[j].group] : best.groups + [known[j].group], count)
+      }
     }
-    let hits = known.indices.filter { same[i][$0] }
-    let runs = hits.compactMap { j -> (group: Group, length: Int)? in
-      let up = run(j, -1), down = run(j, 1), length = 1 + up.length + down.length
-      guard length >= 2 || hits.count == 1 && long, length >= 3 || !up.broken && !down.broken else { return nil }
-      return (known[j].group, length)
-    }
-    let best = runs.filter { $0.length == runs.map(\.length).max() }
-    return Set(best.map(\.group.separator)).count == 1 ? best[0].group : nil
+    return Set(best.groups.map(\.separator)).count == 1 ? best.groups[0] : nil
   }
 
   /// 同一组里按连续相同最长的一段对齐，再对齐它的上面和下面。一样长时取较晚的一段。
