@@ -175,7 +175,8 @@ internal suspend fun pairWithAvailableTransport(
     findMac: suspend () -> String,
     rateLimit: RelayRateLimit = RelayRateLimit(),
     pendingRelay: RelayPairRequest? = null,
-    relayRequest: () -> RelayPairRequest = { RelayPairRequest(invite, keys, phoneName) },
+    continuity: JSONObject? = null,
+    relayRequest: () -> RelayPairRequest = { RelayPairRequest(invite, keys, phoneName, continuity) },
     onRelayWaiting: suspend () -> Unit = {},
     relayHttp: RelayHttp = ::relayHttp,
     persist: (PairedDevice, String?) -> Unit,
@@ -189,14 +190,15 @@ internal suspend fun pairWithAvailableTransport(
         (pendingRelay ?: relayRequest()).pair(mailbox, onRelayWaiting = onRelayWaiting) { persist(it, null) }
     } else {
         val client = DeviceClient(invite.publicKey, keys, { deviceHttp(origin, it) })
-        persist(pairDevice(invite, keys, phoneName, client::send), origin)
+        persist(pairDevice(invite, keys, phoneName, client::send, continuity), origin)
     }
 }
 
 /** Retain the nonce and keys for the life of the invitation so a retry can read the original receipt. */
-internal class RelayPairRequest(private val invite: Invitation, keys: AsymmetricCipherKeyPair, phoneName: String) {
+internal class RelayPairRequest(private val invite: Invitation, keys: AsymmetricCipherKeyPair, phoneName: String,
+    continuity: JSONObject? = null) {
     private val protocol = DeviceMessages(invite.publicKey, keys)
-    private val request = protocol.request("pair", pairBody(invite, keys, phoneName))
+    private val request = protocol.request("pair", pairBody(invite, keys, phoneName, continuity))
     var submitted = false
         private set
 

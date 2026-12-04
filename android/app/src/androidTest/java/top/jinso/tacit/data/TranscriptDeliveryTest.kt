@@ -107,6 +107,48 @@ class TranscriptDeliveryTest {
         assertFalse(vault.saveOwnSummary(oldSummary))
     }
 
+    @Test fun excludedReplayStaysPendingOnOlderHubAndKeepsItsGuardAcrossRestart() = isolated {
+        val withdrawn = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        val private = transcript("Private exhibit", private = true)
+        pair(a)
+        val correction = correct(withdrawn)
+        assertEquals(listOf(withdrawn, control, correction), batch(a))
+        vault.applyUploadReceipt(a, listOf(withdrawn, control, correction), receipt(3))
+        vault.applyChanges(a, listOf(RecordChange.SummaryExclusion(withdrawn)))
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        val batch = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn, control, correction), batch.map { it.first })
+        assertEquals(setOf(withdrawn, correction), guardedUploadIds(batch))
+        assertFalse(vault.wire(withdrawn)!!.contains("distill_excluded"))
+        assertNotNull(vault.get(private))
+        // The old Hub's record-v1 validator rejects the guarded rows and accepts the control.
+        assertEquals(setOf(withdrawn, correction), vault.applyUploadReceipt(b, batch.map { it.first }, receipt(1, 0, 2), guardedUploadIds(batch)))
+        reopen()
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+        assertEquals(2, vault.pendingCount())
+        val retry = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn, correction), retry.map { it.first })
+        assertEquals(setOf(withdrawn, correction), guardedUploadIds(retry))
+        val confirmed = receipt(0).put("duplicates", 2).put("summary_exclusions", true)
+        assertTrue(vault.applyUploadReceipt(b, retry.map { it.first }, confirmed, guardedUploadIds(retry)).isEmpty())
+        assertTrue(vault.uploadBatch(b).isEmpty())
+        assertEquals(setOf(withdrawn), vault.summaryExclusions(listOf(withdrawn, control)))
+    }
+
+    @Test fun remembersLegacyPairingKeyAfterRemovalWithoutReusingItForAnotherHub() = isolated {
+        val legacy = connection(a).put("public", "fixture-public").put("private", "fixture-wrapped")
+        editDatabase { execSQL("INSERT INTO sync_connection VALUES(1,?)", arrayOf(legacy.toString())) }
+        vault.saveSyncConnection(JSONObject(legacy.toString()).put("removed", true).apply { remove("private") })
+        reopen()
+        assertEquals("fixture-public" to "fixture-wrapped", vault.pairingKey(a.hub))
+        assertNull(vault.pairingKey(b.hub))
+        pair(b)
+        assertEquals("fixture-public" to "fixture-wrapped", vault.pairingKey(a.hub))
+    }
+
     @Test fun resendsOnlyLocalTranscriptsAndWaitsForEveryReceiptBeforePushingTheSummary() = isolated {
         val first = transcript("first")
         val second = transcript("second")

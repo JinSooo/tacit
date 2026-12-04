@@ -29,7 +29,8 @@ import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdr
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
-import { summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
+import { androidAudioOwners, summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
+import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
@@ -37,7 +38,7 @@ import { operationSchema, pruneOperationLog } from "./operation-events.ts";
 import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
-export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; rejected: { index: number; errors: string[] }[] }
+export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; summary_exclusions?: true; rejected: { index: number; errors: string[] }[] }
 
 export { bigram, recordListCursor };
 
@@ -343,6 +344,8 @@ export class HubDB {
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
         WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
       if (matchingAudio) result.verified_duplicates = 0;
+      const excluded = new Set<string>();
+      const android = device !== undefined && platform === "android";
       const owner = this.db.prepare("SELECT 1 FROM records WHERE id=? AND device=?");
       const correction = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,created_at)
@@ -350,6 +353,16 @@ export class HubDB {
       `);
       let transcripts = 0;
       records.forEach((raw, i) => {
+        let carriedExclusion = false;
+        if (android && raw && typeof raw === "object" && Object.hasOwn(raw, "distill_excluded")) {
+          const { distill_excluded, ...wire } = raw as Record<string, unknown>;
+          result.summary_exclusions = true;
+          if (distill_excluded !== true) {
+            result.rejected.push({ index: i, errors: ["/distill_excluded 无效"] }); return;
+          }
+          raw = wire;
+          carriedExclusion = true;
+        }
         const validation = validateRecord(raw);
         if (!validation.ok) { result.rejected.push({ index: i, errors: validation.errors }); return; }
         const r = raw as RecordV1;
@@ -376,7 +389,23 @@ export class HubDB {
         if (!Number.isFinite(Date.parse(r.t_start))) {
           result.rejected.push({ index: i, errors: ["/t_start 无法转换为可排序的时间"] }); return;
         }
+        if (carriedExclusion) {
+          const root = r.corrects && this.rootId(r.corrects);
+          const supported = r.source === "android.audio" && !r.corrects && r.sensitivity !== "private" ||
+            r.source === "manual.correction" && root && this.stored(root)?.source === "android.audio" &&
+              (excluded.has(root) || excludedDistillRoot(this, root));
+          if (!supported) { result.rejected.push({ index: i, errors: ["/distill_excluded 需要已退出整理的录音原文"] }); return; }
+        }
         if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) {
+          if (carriedExclusion && r.source === "android.audio") {
+            const existing = this.stored(r.id);
+            if (existing) {
+              const copy = redactRecord(r);
+              if (sameRecording(existing, copy) && androidAudioOwners(this.db, device!).includes(existing.device)) {
+                excluded.add(r.id);
+              }
+            }
+          }
           result.duplicates++;
           if (matchingAudio && (r.source === "mac.audio" || r.source === "windows.audio") && r.source_ref) {
             const stored = redactRecord(r);
@@ -396,6 +425,7 @@ export class HubDB {
         }
         const record: StoredRecord = { ...redactRecord(r), t_received: new Date().toISOString() };
         this.insertStoredRecord(record);
+        if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
         if (record.source === "manual.correction" && record.corrects) {
           correction.run(record.id, record.t_received, record.corrects, this.rootId(record.id));
           projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
@@ -403,6 +433,7 @@ export class HubDB {
         if (AUDIO_SOURCES.has(record.source)) transcripts++;
         result.accepted++;
       });
+      if (excluded.size) projectionWithdrawal(this.db, () => markDistillExclusions(new DistillStore(this), excluded, Date.now()));
       const operation = currentOperation(this.db);
       if (transcripts && operation) {
         new OperationLog(this).start("audio.transcript.ingest", {audio_records:transcripts}, {parent:operation}).finish("succeeded");
@@ -594,10 +625,13 @@ export class HubDB {
         SELECT d.id,'delete',?,?,?,? FROM devices d
         WHERE d.id=? OR d.id IN (SELECT device FROM records WHERE id IN (?,?))
       `);
+      const rememberAudioDeletion = !this.frozen && this.db.prepare(
+        "INSERT OR IGNORE INTO android_audio_deletions(device,record_id) VALUES(?,?)");
       // 原记录仍在时查修正的接收方，批量删除的顺序不会影响下发。
       for (const r of rows) change.run(r.id, r.source, r.source_ref, at, r.device,
         r.source === "manual.correction" ? r.corrects : null, roots.get(r.id) ?? null);
       for (const r of rows) {
+        if (rememberAudioDeletion && r.source === "android.audio" && r.corrects === null) rememberAudioDeletion.run(r.device, r.id);
         const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
         tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
@@ -612,6 +646,12 @@ export class HubDB {
       return rows.length;
     });
   }
+}
+
+function sameRecording(original: RecordV1, replay: RecordV1) {
+  return original.source === replay.source && original.source_ref === replay.source_ref && !original.corrects &&
+    original.kind === replay.kind && original.t_start === replay.t_start && original.t_end === replay.t_end &&
+    original.title === replay.title && original.body === replay.body && original.sensitivity === replay.sensitivity;
 }
 
 // Keep the preview and the write in agreement about every dependent correction.

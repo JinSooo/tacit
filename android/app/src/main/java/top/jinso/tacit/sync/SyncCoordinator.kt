@@ -83,22 +83,26 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val manual = parseAddress(address)
             val last = previous?.takeIf { it.optString("hub") == invite.hubId }?.optionalString("last")
             val pending = pendingPair?.takeIf { it.invite == invite }
+            val previousKey = vault.pairingKey(invite.hubId)?.let { (public, wrapped) ->
+                runCatching { restoreKeys(public, wrapped) }.getOrNull()
+            }
             val keys = pending?.keys ?: DeviceEnvelope.generate()
             val public = DeviceEnvelope.public(keys).base64url()
+            val continuity = previousKey?.let { DeviceEnvelope.audioContinuity(invite, it, public) }
             val secret = DeviceEnvelope.secret(keys)
             val wrapped = try { Keys(app).wrapDeviceKey(secret, public).base64url() } finally { secret.fill(0) }
             val customName = runCatching { Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
             val phoneName = pairingDeviceName(customName, Build.MODEL, Build.BRAND, AppLocale.strings(app))
             pairWithAvailableTransport(invite, keys, phoneName, findMac = {
                 MacDiscovery(app).find(invite.hubId, last, invite.addresses, manual)
-            }, rateLimit = relayBackoff, pendingRelay = pending?.relay, relayRequest = {
-                RelayPairRequest(invite, keys, phoneName).also { pendingPair = PendingPair(invite, keys, it) }
+            }, rateLimit = relayBackoff, pendingRelay = pending?.relay, continuity = continuity, relayRequest = {
+                RelayPairRequest(invite, keys, phoneName, continuity).also { pendingPair = PendingPair(invite, keys, it) }
             }, onRelayWaiting = onRelayWaiting) { paired, origin ->
                 vault.pairSyncConnection(JSONObject().put("device", paired.id).put("hub", invite.hubId)
                     .put("name", invite.macName).put("hubKey", invite.publicKey).put("private", wrapped)
                     .put("public", public)
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
-                    .put("relay", paired.relay?.json()))
+                    .put("relay", paired.relay?.json()), replaceContinuityKey = previousKey == null)
                 app.captureState.sample()
                 pendingPair = null
                 app.prefs.hubLanguage = null
@@ -182,7 +186,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
             val protocol = DeviceMessages(hubKey, keys, device)
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
-                canResubmit = { it.op != "ingest" || it.ids.all { id -> vault.canRetryUpload(destination, id) } },
+                canResubmit = { it.op != "ingest" || it.ids.all { id ->
+                    vault.canRetryUpload(destination, id) && (id in it.guarded || !vault.carriesSummaryExclusion(id))
+                } },
                 onResubmit = { delivery ->
                     if (delivery.op == "ingest") vault.withOperationJournal(destination) {
                         uploadResubmitted(delivery.ids.filter { id ->
@@ -491,7 +497,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val destination = data.liveDestination() ?: return
         if (!vault.isActive(destination)) return
         when (delivery.op) {
-            "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply)
+            "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply, delivery.guarded)
             "delete" -> confirmDeletes(destination, delivery.ids, reply)
         }
         data.put("lastSync", System.currentTimeMillis())
@@ -518,9 +524,10 @@ internal class SyncCoordinator(private val app: TacitApp) {
         return { (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0).toInt() }
     }
 
-    private fun restoreKeys(data: JSONObject): AsymmetricCipherKeyPair {
-        val public = data.getString("public")
-        val secret = Keys(app).unwrapDeviceKey(data.getString("private").decode64(), public)
+    private fun restoreKeys(data: JSONObject) = restoreKeys(data.getString("public"), data.getString("private"))
+
+    private fun restoreKeys(public: String, wrapped: String): AsymmetricCipherKeyPair {
+        val secret = Keys(app).unwrapDeviceKey(wrapped.decode64(), public)
         return try { DeviceEnvelope.restore(secret, public.decode64(32)) } finally { secret.fill(0) }
     }
 
@@ -577,14 +584,15 @@ internal class SyncCoordinator(private val app: TacitApp) {
             if (ids.isEmpty()) break
             confirmDeletes(destination, ids, client.send("delete", deleteBody(ids)))
         }
+        val deferred = mutableSetOf<String>()
         while (true) {
-            val batch = vault.uploadBatch(destination, journal.inFlight("ingest"))
+            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + deferred)
             if (batch.isEmpty()) break
             val ids = batch.map { it.first }
             val body = JSONObject().put("records", JSONArray(batch.map { it.second }))
             attachUploadContexts(destination,batch,body)
             try {
-                vault.applyUploadReceipt(destination, ids, client.send("ingest", body))
+                deferred += vault.applyUploadReceipt(destination, ids, client.send("ingest", body), guardedUploadIds(batch))
             } catch (error: Exception) {
                 uploadFailed(destination, ids, error)
                 throw error
@@ -610,21 +618,23 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 }
             }
         }
-        val oversized = mutableSetOf<String>()
+        val deferred = mutableSetOf<String>()
         var messageLimit: Int? = null
         while (true) {
-            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + oversized)
+            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + deferred)
             if (batch.isEmpty()) break
             val limit = messageLimit ?: mailbox.messageBytes.also { messageLimit = it }
             val upload = relayUpload(protocol, batch, limit) { selected, body -> attachUploadContexts(destination,selected,body) }
             if (upload == null) {
                 // A record too large for this mailbox can still go directly to the Mac.
-                oversized += batch.first().first
+                deferred += batch.first().first
                 continue
             }
             val ids = batch.take(upload.count).map { it.first }
             try {
-                relay.sendWrite("ingest", upload.request, ids)
+                val guarded = guardedUploadIds(batch.take(upload.count))
+                val reply = relay.sendWrite("ingest", upload.request, ids, guarded)
+                if (!acceptsGuardedUpload(reply)) deferred += guarded
             } catch (error: Exception) {
                 uploadFailed(destination, ids, error)
                 if (error !is EnvelopeTooLarge) throw error
