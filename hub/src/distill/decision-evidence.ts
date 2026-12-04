@@ -6,7 +6,7 @@ import { redactString } from "../redact.ts";
 import { materialBody } from "./material.ts";
 import { excerpt } from "./prompts.ts";
 import { sessionDialogue } from "./quotes.ts";
-import { cleanUserText } from "../../../packages/record/session-text.ts";
+import { spokenByUser } from "../../../packages/record/session-text.ts";
 import type { DistillStore, Fact } from "./store.ts";
 import { excludedDistillRecord } from "./segment-exclusion.ts";
 
@@ -50,7 +50,7 @@ function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExce
     const turns = sessionDialogue(record.body);
     return turns.flatMap((turn, i) => {
       if (turn.role !== "我") return [];
-      const text = cleanUserText(turn.text);
+      const text = spokenByUser(turn.text);
       if (!text || !record.body.includes(text) || !Number.isFinite(start) || !(end >= start)) return [];
       const result: DecisionExcerpt = { text: redactString(text).text, start, end };
       if (agrees.test(text.replace(/[。.!！\s]+$/u, ""))) {

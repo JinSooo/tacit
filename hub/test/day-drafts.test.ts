@@ -281,6 +281,21 @@ test("手机对话里只有别人说话的小段不切碎同时进行的 AI 会�
   } finally { ctx.cleanup(); }
 });
 
+test("旁边的人聊天不切碎正在做的事，没有别的事时自己成段；会议里对方说话仍单独成段（2026-12-04）", () => {
+  const ctx = setup();
+  try {
+    const work = batch("synthetic-seedbed#0", 600, 625, "把东侧苗床重新编号。");
+    const nearby = [heard(608, 609, "对方 1", "中午去哪儿吃饭。"), heard(615, 616, "对方 1", "食堂今天有鱼。")];
+    const alone = heard(700, 701, "对方 1", "门口的车谁停的。");
+    const meeting = { ...heard(808, 812, "对方 1", "下周开始换新水泵。"), context: { app: "com.synthetic.meeting" } };
+    const during = batch("synthetic-label#0", 800, 825, "打印西侧苗床的育苗标签。");
+    expect(ctx.db.ingest([work, ...nearby, alone, during, meeting]).accepted).toBe(6);
+    expect(drafts(new DistillStore(ctx.db)).map(d => d.title)).toEqual([
+      "把东侧苗床重新编号。", "一场对话", "打印西侧苗床的育苗标签。", "一场对话", "打印西侧苗床的育苗标签。",
+    ]);
+  } finally { ctx.cleanup(); }
+});
+
 for (const [name, back] of [["覆盖过半", 15], ["覆盖不足六成", 9]] as const) {
   test(`被另一件事打断 5 分钟仍算同一段，记录不串到对方（${name}）`, () => {
     const ctx = setup();
@@ -371,6 +386,7 @@ test("草稿标题和原话里的引用标记只留名字，被截在半路的�
         "照着 [File: 苗床清单.md; ref=file_synthetic] 更新编号",
       ]),
       typed("synthetic-cut#0", 700, ["对照看看 [Thread: 示例标题;"]),
+      typed("synthetic-attached#0", 750, ['接着排苗床 [Image: shot.png; ref=image_synthetic]\n\n<t3_context version="1">\n<context kind="image" id="image_synthetic">\nname: shot.png\n</context>\n</t3_context>\n\n[Attached image "shot.png" is saved at: /synthetic/shot.png]']),
       // 标题和正文对不上时沿用标题，里面截在名字中间的标记同样处理。
       typed("synthetic-title#0", 800, ["核对东侧苗床的全部编号。"], "接着处理 [Thread: 示例标"),
     ];
@@ -378,6 +394,7 @@ test("草稿标题和原话里的引用标记只留名字，被截在半路的�
     expect(drafts(new DistillStore(ctx.db)).map(d => [d.title, d.excerpt])).toEqual([
       ["温室布局讨论 按这个排苗床", "照着 苗床清单.md 更新编号"],
       ["对照看看 示例标题…", ""],
+      ["接着排苗床", ""],
       ["接着处理 示例标…", "核对东侧苗床的全部编号。"],
     ]);
     const material = JSON.stringify(reviewPlan(ctx.db, midnight, now).segments.map(s => s.evidence.map(e => e.text)));
