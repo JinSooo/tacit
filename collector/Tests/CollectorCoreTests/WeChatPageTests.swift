@@ -118,10 +118,10 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
   // 截图时滚动过。
   let scrolled = try page(tree(chat: "示例同事", group: false, [bubble("下午三点前签收", -60), bubble("好的", 0)]))
   #expect(senders(after: scrolled, lines: [], live: true).isEmpty)
-  // 微信在别处时不一定重画：原位对得上的字够多才信这张图，“好的”到处都有，不够。
+  // 微信在别处时不一定重画：原位对得上的够多才信这张图，只有一句常用语碰巧一样不够。
   func line(_ text: String, _ y: Double) -> OCRLine { OCRLine(text, minX: 84, maxX: 180, y: y, height: 16) }
-  #expect(senders(after: before, lines: [line("下午三点前签收", 20)], live: false) == [false, true])
-  #expect(senders(after: before, lines: [line("好的", 80)], live: false).isEmpty)
+  #expect(senders(after: before, lines: [line("下午三点前签收", 20), line("好的", 80)], live: false) == [false, true])
+  #expect(senders(after: before, lines: [line("下午三点前签收", 20), line("行", 80)], live: false).isEmpty)
   // 图上是别的话，微信在最前面也不信。
   #expect(senders(after: before, lines: [line("另一句话", 20)], live: true).isEmpty)
 }

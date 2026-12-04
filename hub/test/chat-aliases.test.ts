@@ -46,6 +46,12 @@ test("直接从微信读到的两个名字即使只差一个字也是两个聊�
   ]);
   for (const name of ["合成产品一组", "合成产品二组"]) expect(aliases.name("com.tencent.xinWeChat", name)).toBe(name);
   expect(aliases.name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合成文科");
+  // 读错的名字挨着两个准的：归给共有消息多的那个，不随记录先后变。
+  const rows = [exact("合成产品一组", "今晚七点开评审会"), exact("合成产品二组", "今晚七点开评审会"), exact("合成产品二组", "投影仪要自己带"),
+    row("合成产品亠组", "今晚七点开评审会"), row("合成产品亠组", "投影仪要自己带")];
+  for (const order of [rows, rows.toReversed()]) {
+    expect(buildChatAliases(order).name("com.tencent.xinWeChat", "合成产品亠组")).toBe("合成产品二组");
+  }
 });
 
 test("时间线、事项分组和搜索把同一聊天的几种写法当成一个，重复存下的消息只算一条", () => {

@@ -114,6 +114,17 @@ private func view(_ chat: String, _ rows: [String], from: Int? = nil) -> WeChatV
   #expect(read(86_400, ["@14:31", "仓库在二楼", "钥匙在前台", ">下午去拿", "记得锁门"]).isEmpty)
 }
 
+// 微信重新加载列表后序号会变，碰巧对上一条“好的”，不能让今天这一屏沿用昨天的时间。
+@Test func weChatDoesNotDateAReloadedListByOneSharedReply() throws {
+  let reader = collector()
+  func read(_ now: String, _ rows: [String], from: Int) throws -> [Record] {
+    reader.records(view("示例同事", rows, from: from), now: try local(now), method: "ax")
+  }
+  _ = try read("2026-04-08T10:01:00", ["@10:00", "好的", "钥匙放在前台抽屉", ">我中午去拿"], from: 12)
+  let today = try read("2026-04-09T09:01:00", ["@09:00", "今天的快递到了吗", ">还没有看到", "好的"], from: 10)
+  #expect(today.map { String($0.t_start.prefix(16)) } == ["2026-04-09T09:00", "2026-04-09T09:00", "2026-04-09T09:00"])
+}
+
 // 直接读到的文字是准的，只差一个字也是两个聊天、两条消息。
 @Test func weChatTrustsTextItReadsDirectly() throws {
   let reader = collector()
