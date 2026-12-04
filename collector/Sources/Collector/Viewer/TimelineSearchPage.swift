@@ -219,8 +219,9 @@ struct TimelineSearchPage: View {
       openingRecord = nil
       return
     }
+    // 数据变了重读时（结果已清空）留着展开的那段；换了关键词或筛选才收起。
+    if result.map({ $0.query != key.text || $0.filter != key.filter }) ?? (key.text.isEmpty && key.filter == nil) { reading.expanded = nil }
     if result?.filter != key.filter || key.text.isEmpty && key.filter == nil || result?.revision != key.revision { reading.result = nil }
-    reading.expanded = nil
     loadError = nil
     openError = nil
     openingRecord = nil

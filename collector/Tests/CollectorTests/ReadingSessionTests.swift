@@ -122,6 +122,69 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(store.reading.state { ReviewDayReading(day: day) } !== nextDay)
 }
 
+@MainActor @Test func editingKeepsTheReadersPlaceWithoutTheOldContent() throws {
+  let suite = "test.tacit.reader-place.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = try #require(TimelineDay.date("2026-11-17"))
+  let before = store.reading.state { ReviewDayReading(day: day) }
+  before.expanded = "bottom-segment"
+  before.compactPosition = ReadingPosition(offset: 900)
+  before.records.value = []
+  before.detailed.selection = .record("edited")
+  before.detailed.lane = .agent
+
+  store.revision += 1
+  let edited = store.reading.state { ReviewDayReading(day: day) }
+  #expect(edited !== before)
+  #expect(edited.records.value == nil)
+  #expect(edited.expanded == "bottom-segment")
+  #expect(edited.compactPosition.offset == 900)
+  #expect(edited.detailed.selection == .record("edited"))
+  #expect(edited.detailed.lane == .agent)
+
+  // 别的设备同步来的改动可能已经删掉选中的那条。
+  store.applyRemoteSync(reloadViews: true)
+  let synced = store.reading.state { ReviewDayReading(day: day) }
+  #expect(synced.compactPosition.offset == 900)
+  #expect(synced.detailed.selection == nil)
+}
+
+@MainActor @Test func eachSidebarPageReopensWhereItWasLeft() throws {
+  let suite = "test.tacit.sidebar-place.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = try #require(TimelineDay.date("2026-11-17"))
+
+  store.section = .search
+  store.timelineSearch = "潮声"
+  let search = store.reading.state { TimelineSearchReading() }
+  search.expanded = "matching-segment"
+  store.path = [.reviewRecord("opened-from-search")]
+
+  // 点一条原文会换到时间线的详细档；这不是用户选的档位，搜索页也还在原处。
+  store.showDayRecords(day, record: "record-1")
+  #expect(store.timelineDensity == .detailed)
+  #expect(store.path.isEmpty)
+  store.section = .search
+  #expect(store.reading.state { TimelineSearchReading() } === search)
+  #expect(store.path == [.reviewRecord("opened-from-search")])
+
+  store.section = .review
+  #expect(store.reviewDay == day)
+  #expect(store.timelineDensity == .detailed)
+  store.showReview()
+  #expect(store.timelineDensity == .compact)
+  #expect(preferences.string(forKey: TimelineDensity.preferenceKey) == nil)
+
+  store.clearViewerCacheState()
+  store.section = .search
+  #expect(store.reading.state { TimelineSearchReading() } !== search)
+  #expect(store.path.isEmpty)
+}
+
 @MainActor @Test func macSettingsDetailStackDiscardsOnlyItsOwnStateUntilCacheOrBindingReset() throws {
   let suite = "test.tacit.settings-reads.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))

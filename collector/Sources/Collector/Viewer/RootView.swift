@@ -25,18 +25,18 @@ struct RootView: View {
             .toolbar { sidebarToggle; compactSettingsNavigation }
             .navigationDestination(for: Route.self) { route in
               destination(route, in: .settings)
-                .id(store.revision)
+                .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
                 .toolbar { sidebarToggle; compactSettingsNavigation }
             }
         }
       } else {
         NavigationStack(path: store.pathBinding(for: .reading)) {
           // Remount view-local loaders, sheets and inspectors with the new session.
-          page(store.readingPage).id(store.revision)
+          page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
             .toolbar { sidebarToggle; compactReadingNavigation }
             .navigationDestination(for: Route.self) { route in
               destination(route, in: .reading)
-                .id(store.revision)
+                .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
                 .toolbar { sidebarToggle; compactReadingNavigation }
             }
         }
@@ -157,6 +157,14 @@ struct RootView: View {
       .toolbar { BackButton() }
     case .runtime: RuntimePage().toolbar { BackButton() }
     }
+  }
+}
+
+private struct ReturnsInPlace: ViewModifier {
+  let stack: ViewerStack
+  @Environment(ViewerStore.self) private var store
+  func body(content: Content) -> some View {
+    content.transaction { if store.session(in: stack).isReturning { $0.animation = nil } }
   }
 }
 

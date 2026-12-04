@@ -111,6 +111,15 @@ struct HistoryRecordFocus: Equatable {
   private var settingsPath: [Route] = []
   private(set) var reading = ReadingSession()
   private var settingsReading = ReadingSession()
+  /// 侧栏每一页各留一份，切走再回来还在原来的位置（滚动、展开、筛选、打开的详情）。
+  /// 只留最近几页，看过的内容不一直占着内存。
+  private struct ParkedPage {
+    let page: Page
+    let path: [Route]
+    let session: ReadingSession
+  }
+  @ObservationIgnored private var parked: [ParkedPage] = []
+  private static let parkedLimit = 6
 
   var settingsGroup: SettingsGroup {
     didSet {
@@ -125,13 +134,19 @@ struct HistoryRecordFocus: Equatable {
     get { settingsPresented ? .settings : readingPage }
     set {
       if newValue == .settings { showSettings(); return }
-      if readingPage != newValue {
-        readingPage = newValue
-        readingPath = []
-        reading = ReadingSession()
-      }
+      openReading(newValue)
       closeSettings()
     }
+  }
+
+  private func openReading(_ page: Page) {
+    guard readingPage != page else { return }
+    parked.append(.init(page: readingPage, path: readingPath, session: reading))
+    let returning = parked.firstIndex { $0.page == page }.map { parked.remove(at: $0) }
+    if parked.count > Self.parkedLimit { parked.removeFirst() }
+    readingPage = page
+    readingPath = returning?.path ?? []
+    reading = returning?.session ?? ReadingSession()
   }
 
   private var activeStack: ViewerStack { settingsPresented ? .settings : .reading }
@@ -206,9 +221,17 @@ struct HistoryRecordFocus: Equatable {
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
+  /// 用户自己选的档位才记住；从搜索或页脚去看某天的原始记录时只是临时用详细档。
   var timelineDensity: TimelineDensity {
-    didSet { preferences.set(timelineDensity.rawValue, forKey: TimelineDensity.preferenceKey) }
+    get { showsDayRecords ? .detailed : chosenDensity }
+    set {
+      showsDayRecords = false
+      chosenDensity = newValue
+      preferences.set(newValue.rawValue, forKey: TimelineDensity.preferenceKey)
+    }
   }
+  private var chosenDensity: TimelineDensity
+  private var showsDayRecords = false
   var timelineSearch = ""
   var timelinePendingExpanded = false
   let update = UpdateNotice()
@@ -222,11 +245,14 @@ struct HistoryRecordFocus: Equatable {
   var historyFocus: HistoryRecordFocus?
   /// Cached content is valid only for this revision. Drop it synchronously,
   /// including the other stack, before a view can render or start its next read.
+  /// Only the reader's place survives (see `ReadingSession.samePlace`).
   var revision = 0 {
     didSet {
       guard revision != oldValue else { return }
-      reading = ReadingSession()
-      settingsReading = ReadingSession()
+      let own = !suppressRevisionCallback
+      reading = reading.samePlace(keepingSelection: own)
+      settingsReading = settingsReading.samePlace(keepingSelection: own)
+      parked = parked.map { .init(page: $0.page, path: $0.path, session: $0.session.samePlace(keepingSelection: false)) }
       historyFocus = nil
       if !suppressRevisionCallback { onRevision?() }
     }
@@ -253,7 +279,7 @@ struct HistoryRecordFocus: Equatable {
     self.preferences = preferences
     self.settingsGroup = preferences.string(forKey: SettingsGroup.preferenceKey)
       .flatMap(SettingsGroup.init(rawValue:)) ?? .general
-    self.timelineDensity = preferences.string(forKey: TimelineDensity.preferenceKey)
+    self.chosenDensity = preferences.string(forKey: TimelineDensity.preferenceKey)
       .flatMap(TimelineDensity.init(rawValue:)) ?? .compact
     self.api = api
     self.dataSource = dataSource ?? HTTPViewerDataSource(api: api)
@@ -378,17 +404,21 @@ struct HistoryRecordFocus: Equatable {
     if readingPage == .project(id) || readingPath.contains(.project(id)) {
       if settingsPresented {
         readingPage = .review
-        resetReading()
+        readingPath = []
+        reading = ReadingSession()
       } else { showReview() }
     }
+    parked.removeAll { $0.page == .project(id) || $0.path.contains(.project(id)) }
     revision += 1
     await refreshShared()
   }
 
   func showReview(_ day: Date? = nil) {
+    // 先换到时间线再收起详情：刚才那一页（比如搜索）打开的详情留在它自己那里。
+    section = .review
     reviewDay = day.flatMap { Calendar.current.isDateInToday($0) ? nil : Calendar.current.startOfDay(for: $0) }
     setPath([], in: .reading)
-    section = .review
+    showsDayRecords = false
     timelinePendingExpanded = false
     historyFocus = nil
   }
@@ -400,7 +430,7 @@ struct HistoryRecordFocus: Equatable {
 
   func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {
     showReview(day)
-    timelineDensity = .detailed
+    showsDayRecords = true
     historyFocus = record.map { HistoryRecordFocus(record: $0, search: search) }
   }
 
@@ -433,6 +463,7 @@ struct HistoryRecordFocus: Equatable {
   private func resetReading() {
     readingPath = []
     reading = ReadingSession()
+    parked = []
   }
 
   func showDeviceSettings() {

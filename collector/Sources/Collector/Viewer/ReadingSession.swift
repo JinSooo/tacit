@@ -44,6 +44,24 @@ import enum CollectorCore.Lane
   func discardDestinations(after path: [Route]) {
     states = states.filter { path.starts(with: $0.key.location.path) }
   }
+
+  /// 数据变了（修正、删除、别的设备同步来）时换成的新会话：正文一条不留，只带走看到哪、展开了哪几段、筛了什么，
+  /// 读者不会因为改了一句话就被扔回页首。
+  func samePlace(keepingSelection: Bool) -> ReadingSession {
+    let next = ReadingSession()
+    next.states = states.compactMapValues { ($0 as? any ReadingPlace)?.samePlace(keepingSelection: keepingSelection) }
+    next.isReturning = true
+    return next
+  }
+
+  /// 换成新会话后还没回到原处。这时内容一次换到位：一行行长出来的动画会让位置停不准。
+  fileprivate(set) var isReturning = false
+}
+
+/// 能在清空正文后保留阅读位置的页面状态。`keepingSelection` 只在自己改动时为真：
+/// 外面同步来的改动可能已经删掉了选中的那条。
+@MainActor private protocol ReadingPlace: AnyObject {
+  func samePlace(keepingSelection: Bool) -> Self
 }
 
 /// Use the clip view to store an exact reading offset on macOS 14 as well as newer systems.
@@ -51,32 +69,70 @@ import enum CollectorCore.Lane
   fileprivate(set) var offset: CGFloat?
 
   init(offset: CGFloat? = nil) { self.offset = offset }
+  convenience init(at position: ReadingPosition) { self.init(offset: position.offset) }
 }
 
 extension View {
+  /// `ready` 为真时内容已经读好，可以回到上次的位置。
   func rememberReadingPosition(_ position: ReadingPosition, ready: Bool = true) -> some View {
-    background(alignment: .topLeading) {
-      ReadingPositionProbe(position: position, ready: ready)
+    modifier(RememberedReadingPosition(position: position, ready: ready))
+  }
+}
+
+private struct RememberedReadingPosition: ViewModifier {
+  let position: ReadingPosition
+  let ready: Bool
+  /// 回到原处之前先不露出来，免得先闪一下页首再跳下去。
+  @State private var returning: Bool
+  @Environment(ViewerStore.self) private var store: ViewerStore?
+
+  init(position: ReadingPosition, ready: Bool) {
+    self.position = position
+    self.ready = ready
+    _returning = State(initialValue: (position.offset ?? 0) > 0)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(returning ? 0 : 1)
+      .animation(Motion.quick, value: returning)
+      .background(alignment: .topLeading) {
+        ReadingPositionProbe(position: position, ready: ready) {
+          returning = false
+          store?.reading.isReturning = false
+          store?.session(in: .settings).isReturning = false
+        }
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-    }
+      }
+      .task {
+        // 读得慢时不能一直空着，先让加载状态出来。
+        try? await Task.sleep(for: Motion.loadingDelay)
+        returning = false
+      }
   }
 }
 
 struct ReadingPositionProbe: NSViewRepresentable {
   let position: ReadingPosition
   let ready: Bool
+  var onSettled: () -> Void = {}
 
   func makeNSView(context: Context) -> Probe { Probe() }
-  func updateNSView(_ view: Probe, context: Context) { view.configure(position, ready: ready) }
+  func updateNSView(_ view: Probe, context: Context) {
+    view.onSettled = onSettled
+    view.configure(position, ready: ready)
+  }
   static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop() }
 
   final class Probe: NSView {
+    var onSettled: () -> Void = {}
     private var position: ReadingPosition?
     private var ready = false
     private var restoring: CGFloat?
-    private var restorationTimeout: Task<Void, Never>?
+    private var settling: Task<Void, Never>?
+    private var documentHeight: CGFloat = 0
     private var scheduled = false
     private weak var scrollView: NSScrollView?
     private var observations: [NSObjectProtocol] = []
@@ -101,8 +157,8 @@ struct ReadingPositionProbe: NSViewRepresentable {
       observations.forEach(NotificationCenter.default.removeObserver)
       observations = []
       scrollView = nil
-      restorationTimeout?.cancel()
-      restorationTimeout = nil
+      settling?.cancel()
+      settling = nil
     }
 
     private func schedule() {
@@ -143,14 +199,19 @@ struct ReadingPositionProbe: NSViewRepresentable {
     }
 
     private func boundsChanged() {
-      guard ready, let clip = scrollView?.contentView else { return }
-      if restoring == nil { position?.offset = clip.bounds.minY }
-      else { schedule() }
+      guard ready, let scroll = scrollView else { return }
+      guard restoring == nil else { schedule(); return }
+      // 离开页面时内容先变短，系统会把位置往上夹一截；那不是读者滚的，不记。
+      let clip = scroll.contentView.bounds, height = scroll.documentView?.frame.height ?? 0
+      let clamped = height < documentHeight && clip.maxY >= height - 1 && clip.minY < position?.offset ?? 0
+      documentHeight = height
+      if !clamped { position?.offset = clip.minY }
     }
 
     private func keepCurrentPosition() {
       stopRestoring()
       if let clip = scrollView?.contentView { position?.offset = clip.bounds.minY }
+      onSettled()
     }
 
     private func restore() {
@@ -158,33 +219,27 @@ struct ReadingPositionProbe: NSViewRepresentable {
       let clip = scroll.contentView
       var bounds = clip.bounds
       bounds.origin.y = target
-      let allowed = clip.constrainBoundsRect(bounds).origin
-      if abs(allowed.y - target) < 1 {
-        clip.scroll(to: allowed)
-        scroll.reflectScrolledClipView(clip)
-        if abs(clip.bounds.minY - target) < 1 {
-          position?.offset = clip.bounds.minY
-          stopRestoring()
-          return
-        }
+      clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+      scroll.reflectScrolledClipView(clip)
+      if abs(clip.bounds.minY - target) < 1 {
+        keepCurrentPosition()
+        return
       }
-
-      // Lazy content can briefly be too short. Wait for layout to make the
-      // target reachable without scrolling part-way or writing the clamp back.
-      // If the content really did shrink, keep the new position after it settles.
-      if restorationTimeout == nil {
-        restorationTimeout = Task { [weak self] in
-          do { try await Task.sleep(for: .seconds(2)) }
-          catch { return }
-          self?.keepCurrentPosition()
-        }
+      // A lazy list measures rows only when they come into view. Go as far as the
+      // content allows without writing the clamp back, then continue as it grows.
+      // If it stops growing, the content really did shrink: stay at the nearest point.
+      settling?.cancel()
+      settling = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(200)) }
+        catch { return }
+        self?.keepCurrentPosition()
       }
     }
 
     private func stopRestoring() {
       restoring = nil
-      restorationTimeout?.cancel()
-      restorationTimeout = nil
+      settling?.cancel()
+      settling = nil
     }
   }
 }
@@ -207,10 +262,28 @@ struct ReadingPositionProbe: NSViewRepresentable {
   init(day: Date) { self.day = day }
 }
 
+extension ReviewDayReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> ReviewDayReading {
+    let next = ReviewDayReading(day: day)
+    next.expanded = expanded
+    next.compactPosition = ReadingPosition(at: compactPosition)
+    next.detailed = detailed.samePlace(keepingSelection: keepingSelection)
+    return next
+  }
+}
+
 @MainActor @Observable final class TimelineSegmentRecordsReading {
   let records = Loader<[HistoryRecord]>(animated: true)
   var showsBackgroundRecords = false
   var loadedKey: TimelineSegmentRecords.LoadKey?
+}
+
+extension TimelineSegmentRecordsReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> TimelineSegmentRecordsReading {
+    let next = TimelineSegmentRecordsReading()
+    next.showsBackgroundRecords = showsBackgroundRecords
+    return next
+  }
 }
 
 @MainActor @Observable final class TimelineSearchReading {
@@ -248,7 +321,18 @@ struct ReadingPositionProbe: NSViewRepresentable {
 
   var result: Results?
   var expanded: String?
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
+}
+
+extension TimelineSearchReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> TimelineSearchReading {
+    let next = TimelineSearchReading()
+    next.position = .init(at: position)
+    next.filter = filter
+    next.markedOnly = markedOnly
+    next.expanded = expanded
+    return next
+  }
 }
 
 @MainActor @Observable final class ProjectReading {
@@ -260,7 +344,17 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var expandedSegment: String?
   var loadedRevision: Int?
   var contextRevision: Int?
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
+}
+
+extension ProjectReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> ProjectReading {
+    let next = ProjectReading()
+    next.position = .init(at: position)
+    next.expandedThread = expandedThread
+    next.expandedSegment = expandedSegment
+    return next
+  }
 }
 
 @MainActor @Observable final class HistoryPageReading {
@@ -283,8 +377,22 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var brush: ClosedRange<Date>?
   var lane: Lane?
   var device: String?
-  let position = ReadingPosition()
-  let inspector = ReadingSession()
+  fileprivate(set) var position = ReadingPosition()
+  fileprivate(set) var inspector = ReadingSession()
+}
+
+extension HistoryPageReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> HistoryPageReading {
+    let next = HistoryPageReading()
+    next.position = .init(at: position)
+    next.inspector = inspector.samePlace(keepingSelection: keepingSelection)
+    next.selection = keepingSelection ? selection : nil
+    next.expanded = expanded
+    next.brush = brush
+    next.lane = lane
+    next.device = device
+    return next
+  }
 }
 
 @MainActor @Observable final class RecordReading {
@@ -294,31 +402,73 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var error: String?
   var loadedRevision: Int?
   var showOriginal: Bool?
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
+}
+
+extension RecordReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> RecordReading {
+    let next = RecordReading()
+    next.position = .init(at: position)
+    next.showOriginal = showOriginal
+    return next
+  }
 }
 
 @MainActor @Observable final class ReviewItemReading {
   let item = Loader<DayDiary.Item?>()
   var loadedRevision: Int?
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
+}
+
+extension ReviewItemReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> ReviewItemReading {
+    let next = ReviewItemReading()
+    next.position = .init(at: position)
+    return next
+  }
 }
 
 @MainActor @Observable final class TaskReading {
   let detail = Loader<EntityDetail>()
   let evidence = Loader<[Evidence]>()
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
   var depth = 1
 }
 
+extension TaskReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> TaskReading {
+    let next = TaskReading()
+    next.position = .init(at: position)
+    next.depth = depth
+    return next
+  }
+}
+
 @MainActor @Observable final class StoryReading {
   let title = Loader<String>(animated: true)
-  let position = ReadingPosition()
+  fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
+}
+
+extension StoryReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> StoryReading {
+    let next = StoryReading()
+    next.position = .init(at: position)
+    return next
+  }
 }
 
 @MainActor @Observable final class StoryUpdatesReading {
   let story = Loader<[HubAPI.TimelineResult.Day]>(animated: true)
   var loadedRevision: Int?
   var expandedRecord: String?
+}
+
+extension StoryUpdatesReading: ReadingPlace {
+  fileprivate func samePlace(keepingSelection: Bool) -> StoryUpdatesReading {
+    let next = StoryUpdatesReading()
+    next.expandedRecord = expandedRecord
+    return next
+  }
 }
