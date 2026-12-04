@@ -41,6 +41,15 @@ test("当天未整理时也返回草稿，追加同活动记录后沿用整理�
   } finally { ctx.cleanup(); }
 });
 
+test("只写了标题的补写也出现在时间线上", () => {
+  const ctx = setup();
+  try {
+    const entry = { ...note(480, ""), title: "定了周六的骑行路线" };
+    expect(ctx.db.ingest([entry]).accepted).toBe(1);
+    expect(drafts(new DistillStore(ctx.db))).toMatchObject([{ id: entry.id, title: entry.title, record_ids: [entry.id], sources: ["manual.note"] }]);
+  } finally { ctx.cleanup(); }
+});
+
 test("截止时间只留下跨界录音的后半段，已整理的点记录不会再次出现", () => {
   const ctx = setup();
   try {
