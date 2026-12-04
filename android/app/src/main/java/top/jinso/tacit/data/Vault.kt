@@ -382,7 +382,7 @@ class Vault(
 
     /** Deletes every recording transcript that touches the period, with its corrections. Returns the deleted IDs. */
     @Synchronized internal fun deleteRecordings(from: Long, until: Long): Set<String> {
-        val ids = db.rawQuery("SELECT id FROM records WHERE source=? AND start<? AND coalesce(end,start)>?",
+        val ids = db.rawQuery("SELECT id FROM records WHERE source=? AND start<? AND coalesce(end,start)>CAST(? AS INTEGER)",
             arrayOf(Sources.AUDIO, until.toString(), from.toString())).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
