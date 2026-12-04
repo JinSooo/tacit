@@ -2,6 +2,12 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
+/// 阅读页的标题栏不写标题，旁白仍要念得出这是哪一页。
+private final class ReaderWindow: NSWindow {
+  var page: () -> String = { "" }
+  override func accessibilityTitle() -> String? { title.isEmpty ? page() : title }
+}
+
 /// 主窗口。采集端平时只在菜单栏；打开窗口时临时出现在 Dock 和 ⌘Tab 里，关掉窗口后退回菜单栏。
 @MainActor final class ViewerWindow: NSObject, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
   let store: ViewerStore
@@ -74,7 +80,8 @@ import CollectorCore
     // 窗口大小只由用户和上次保存的位置决定，不随 SwiftUI 内容的理想尺寸变化。
     hosting.sizingOptions = []
     self.hosting = hosting
-    let w = NSWindow(contentViewController: hosting)
+    let w = ReaderWindow(contentViewController: hosting)
+    w.page = { [store] in store.settingsReturnTitle }
     w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     w.toolbarStyle = .unified
     // 首次打开就可能落在无标题页面。后续页面标题由 SwiftUI 桥接到窗口。

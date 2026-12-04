@@ -266,7 +266,7 @@ private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
             Caption(format.clock(record.start.toEpochMilli()))
             // A session's stored title is "tool · project · first sentence", and the sentence opens the text below.
             val parts = record.title.split(" · ", limit = 3)
-            Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
+            Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).filter { it != "未知项目" }.joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
                 else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
         }
         if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
