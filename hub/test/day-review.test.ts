@@ -273,6 +273,21 @@ test("超过 50 个输入候选时为项目保留代表，余段按实际覆盖�
   } finally { ctx.cleanup(); }
 });
 
+test("超过上限时先裁掉只有别人发消息的段，不挤掉自己做的事", () => {
+  const ctx = setup();
+  try {
+    const work = Array.from({ length: 50 }, (_, i) => span(i && 20 + 6 * i, 22 + 6 * i, {
+      source: "codex.session", source_ref: "synthetic-own-" + i + "#0", body: "[我] 调整合成展板。",
+    }));
+    const notices = [340, 343, 346, 349].map(minute => fixture({ source: "mac.wechat", t_start: point(minute),
+      context: { chat: "合成展览群", extra: { from_me: 0 } }, body: `第 ${minute} 分钟的合成通知。` }));
+    expect(ctx.db.ingest([...work, ...notices]).accepted).toBe(54);
+    const plan = reviewPlan(ctx.db, base, base + 360 * min);
+    expect(plan.segments.map(s => s.id)).toEqual(work.map(r => r.id));
+    expect(plan.omittedRecordIds).toEqual(notices.map(r => r.id));
+  } finally { ctx.cleanup(); }
+});
+
 test("项目数在五十候选预算内时，保留最长单段和累计用时最长活动", () => {
   const ctx = setup(), store = new DistillStore(ctx.db);
   try {

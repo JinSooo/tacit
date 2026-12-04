@@ -352,6 +352,21 @@ test("停顿里有旁人说话、没回的消息，同一件事仍是一段（20
   }
 });
 
+test("归到同一件事的一条没回消息落在停顿里，不把这件事切成两段（2026-12-04 审查）", () => {
+  const ctx = setup();
+  try {
+    const rows = [batch("synthetic-trays#0", 600, 601, "核对东侧育苗盘数量。"), chat(608, "西侧的育苗盘下午到。", 0),
+      batch("synthetic-trays#1", 610, 611, "把缺的盘号补进清单。")];
+    expect(ctx.db.ingest(rows).accepted).toBe(3);
+    const store = new DistillStore(ctx.db);
+    store.upsertThread({ id: "trays", status: "active", title: "清点育苗盘" });
+    store.createFrame({ id: "trays-frame", key: "session:fixture", record_ids: rows.map(r => r.id), t_start_ms: midnight + 600 * min,
+      t_end_ms: midnight + 611 * min, chars: 30, private: 0, status: "new" });
+    store.assign("trays-frame", "trays", "rule", 1);
+    expect(spans(drafts(store))).toEqual([span(600, 611, rows)]);
+  } finally { ctx.cleanup(); }
+});
+
 test("断断续续用同一个会话一整天，到整点另起一段；补进更早的记录只影响第一段", () => {
   const ctx = setup();
   try {
