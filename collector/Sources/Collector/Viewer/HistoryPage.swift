@@ -149,7 +149,7 @@ struct HistoryPage<Header: View>: View {
       // 从段里点进来的记录可以回到那一段。
       let parent = blocks.first { $0.segment.recordIds.contains(id) && $0.records.count > 1 }
       let state = reading.inspector.state(.init(subpage: search.map { id + "/" + $0.version + "/" + $0.query } ?? id)) { RecordReading() }
-      RecordInspector(id: id, reading: state, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }, search: search) { _ in
+      RecordInspector(id: id, reading: state, docked: true, back: parent.map { b in .init(title: SegmentText.title(b)) { selection = .segment(b.id) } }, search: search) { _ in
         selection = nil
       }
       .id(selection)

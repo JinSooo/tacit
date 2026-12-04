@@ -4,13 +4,15 @@ import CollectorCore
 
 private enum RecordTextAnchor { case searchHit }
 
-/// 右侧检查器：一条记录的全部内容、上下文、修正和删除。
+/// 一条记录的全部内容、上下文、修正和删除。单独成页，也用在详细档的右侧栏。
 struct RecordInspector: View {
   @Environment(\.viewerAccent) private var accent
   /// 记录所在的活动段，点了回到那一段。
   struct Back { let title: String; let action: () -> Void }
   let id: String
   let reading: RecordReading
+  /// 在右侧栏里，不按整页的阅读栏排。
+  var docked = false
   var back: Back? = nil
   var search: RecordSearchFocus? = nil
   var pendingProject: String? = nil
@@ -139,11 +141,9 @@ struct RecordInspector: View {
           .buttonStyle(.accentLink).font(.system(size: TextSize.body))
           .padding(.bottom, -8)
         }
-        header(d)
-        if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
-          let preferred = version?.id ?? (id == r.id ? cur.id : id)
-          RecordLiveActions(detail: d, preferredVersion: preferred, project: pendingProject, binding: binding, initialRange: verifiedMark?.range)
-            .id([r.id, preferred, String(binding.generation), String(reload), String(store.revision)])
+        VStack(alignment: .leading, spacing: 8) {
+          header(d)
+          actions(d, quoting: version?.id ?? (id == r.id ? cur.id : id))
         }
         if cur.id != r.id {
           // cur.start 是修正记录写入的时间。
@@ -177,9 +177,12 @@ struct RecordInspector: View {
         }
         contextGrid(r)
       }
-      .modifier(ReviewWidth())
+      .frame(maxWidth: 680, alignment: .leading)
+      .padding(.horizontal, docked ? 0 : TimelineReadingLayout.edge)
+      .modifier(ReviewWidth(maxWidth: docked ? 680 : TimelineReadingLayout.width))
       .rememberReadingPosition(reading.position)
     }
+    .task(id: r.device) { if fromAnotherDevice(r) { await store.nameDevices([r.device]) } }
     .task(id: visibleMatch) {
       guard visibleMatch != nil else { return }
       await Task.yield()
@@ -192,15 +195,16 @@ struct RecordInspector: View {
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
     let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
+    let title = conversation.map { $0.title ?? SourceInfo.name(r.source) }
+      ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     return VStack(alignment: .leading, spacing: 8) {
-      Text(conversation.map { $0.title ?? SourceInfo.name(r.source) } ?? RecordText.title(r, appShown: false)).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
+      Text(title).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
         SourceGlyph(record: r, size: 20).accessibilityHidden(true)
         Text("\(SourceInfo.name(r.source)) · \(time)")
           .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
       }
-      actions(d)
     }
   }
 
@@ -251,9 +255,16 @@ struct RecordInspector: View {
     }
   }
 
+  private func fromAnotherDevice(_ r: HistoryRecord) -> Bool {
+    HistoryDeviceFilter.group(r.device) != HistoryDeviceFilter.group(store.device)
+  }
+
   func contextRows(_ r: HistoryRecord) -> [(key: String, label: String, value: String)] {
     var rows: [(key: String, label: String, value: String)] = []
-    if let name = TimelineSourceIdentity(record: r).appLabel { rows.append(("app", L10n.app, name)) }
+    // 标题下面已经写着来源；AI 会话的应用只是借用的图标（Codex 会读成 ChatGPT）。
+    if AgentTools.session(source: r.source) == nil, let name = TimelineSourceIdentity(record: r).appLabel, name != SourceInfo.name(r.source) {
+      rows.append(("app", L10n.app, name))
+    }
     for (key, label) in [("window", L10n.window), ("url", L10n.url), ("repo", L10n.repository), ("cwd", L10n.folder), ("chat", L10n.conversation), ("place", L10n.location)] {
       if let v = r.contextText(key) {
         let shown = key == "repo" || key == "cwd" ? (v as NSString).abbreviatingWithTildeInPath : v
@@ -278,52 +289,61 @@ struct RecordInspector: View {
     // confidence 是采集端给的识别置信度（OCR、转写），0–1。
     if let c = r.capture?.confidence { capture += L10n.comma + L10n.captureConfidence(Int((c * 100).rounded())) }
     if !capture.isEmpty { rows.append(("capture", L10n.captureMethod, capture)) }
-    rows.append(("device", L10n.device, r.device))
+    if fromAnotherDevice(r) { rows.append(("device", L10n.device, store.deviceName(r.device))) }
     if let n = r.redactions, n > 0 { rows.append(("redactions", L10n.redactedSecrets, L10n.redactionCount(n))) }
     return rows
   }
 
-  func actions(_ d: RecordDetail) -> some View {
+  func actions(_ d: RecordDetail, quoting version: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 16) {
-        if pendingProject == nil {
-          Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
-        }
-        Button {
-          NSPasteboard.general.clearContents()
-          let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
-          NSPasteboard.general.setString(original, forType: .string)
-          withAnimation(Motion.quick) { copied = true }
-          copyReset?.cancel()
-          copyReset = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { withAnimation(Motion.quick) { copied = false } }
-          }
-        } label: {
-          Label { Text(copied ? L10n.copied : L10n.copy) } icon: {
-            PhIcon(copied ? "check" : "copy", size: TextSize.body).id(copied).transition(.opacity)
-          }
-        }
-        Spacer()
-        if pendingProject == nil {
-          Button(L10n.delete) { confirmDelete = true }
-            .buttonStyle(RecordActionStyle(attention: true))
-            .disabled(busy)
-        }
+      if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
+        RecordLiveActions(detail: d, preferredVersion: version, project: pendingProject, binding: binding, initialRange: verifiedMark?.range) {
+          edits(d)
+        } trailing: { deletion }
+          .id([d.record.id, version, String(binding.generation), String(reload), String(store.revision)])
+      } else {
+        RecordActionRow { edits(d) } trailing: { deletion }
       }
-      .buttonStyle(RecordActionStyle())
       if let deleteError {
         Text(deleteError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention).textSelection(.enabled)
           .transition(.notice)
       }
     }
     .animation(Motion.standard, value: deleteError)
-    .controlSize(.small)
     .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete) {
       Button(L10n.delete, role: .destructive) { Task { await delete(d) } }
       Button(L10n.cancel, role: .cancel) {}
     } message: {
       Text(L10n.recordDeletionExplanation)
+    }
+  }
+
+  @ViewBuilder private func edits(_ d: RecordDetail) -> some View {
+    if pendingProject == nil {
+      Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+    }
+    Button {
+      NSPasteboard.general.clearContents()
+      let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
+      NSPasteboard.general.setString(original, forType: .string)
+      withAnimation(Motion.quick) { copied = true }
+      copyReset?.cancel()
+      copyReset = Task {
+        try? await Task.sleep(for: .seconds(1.5))
+        if !Task.isCancelled { withAnimation(Motion.quick) { copied = false } }
+      }
+    } label: {
+      Label { Text(copied ? L10n.copied : L10n.copy) } icon: {
+        PhIcon(copied ? "check" : "copy", size: TextSize.body).id(copied).transition(.opacity)
+      }
+    }
+  }
+
+  @ViewBuilder private var deletion: some View {
+    if pendingProject == nil {
+      Button(L10n.delete) { confirmDelete = true }
+        .buttonStyle(RecordActionStyle(attention: true))
+        .disabled(busy)
     }
   }
 
@@ -337,15 +357,32 @@ struct RecordInspector: View {
   }
 }
 
-private struct RecordActionStyle: ButtonStyle {
+/// 一条记录能做的事排成一行，放不下时整颗按钮换行，删除始终在最右边。
+struct RecordActionRow<Actions: View, Trailing: View>: View {
+  @ViewBuilder let actions: Actions
+  @ViewBuilder let trailing: Trailing
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 16) {
+      FlowLayout(spacing: 16, lineSpacing: 0) { actions }.frame(maxWidth: .infinity, alignment: .leading)
+      trailing
+    }
+    .buttonStyle(RecordActionStyle())
+  }
+}
+
+struct RecordActionStyle: ButtonStyle {
   var attention = false
+  /// 按钮下面的内容正展开着。
+  var open = false
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.viewerAccent) private var accent
   @State private var hovering = false
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: TextSize.body))
-      .foregroundStyle(attention ? Palette.attention : hovering ? Palette.ink : Palette.muted)
+      .foregroundStyle(attention ? Palette.attention : open ? accent : hovering ? Palette.ink : Palette.muted)
       .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
       .pressFeedback(configuration.isPressed)
       .frame(minHeight: 24)
@@ -360,28 +397,65 @@ private struct RecordBodyText: View {
   let source: String
   var searchRange: NSRange? = nil
   @State private var showAll = false
+  private let previewLimit = 40
 
   var body: some View {
-    if let searchRange {
-      searchText(searchRange)
+    if let tool = AgentTools.session(source: source), let turns = turns(around: searchRange) {
+      session(turns, tool: tool.label)
+    } else if let searchRange {
+      searchText(text, searchRange)
     } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       Text(L10n.thisRecordHasNoText).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
     } else {
-      let transcript = AudioSource.isAudio(source) || AgentTools.session(source: source) != nil
-      let lines = RecordReadingLines.display(transcript ? L10n.transcript(text) : text, source: source)
-      let previewLimit = 40
+      let lines = RecordReadingLines.display(AudioSource.isAudio(source) ? L10n.transcript(text) : text, source: source)
       VStack(alignment: .leading, spacing: 8) {
         Text(showAll ? lines.joined(separator: "\n") : lines.prefix(previewLimit).joined(separator: "\n"))
           .recordReadingStyle()
-        if lines.count > previewLimit {
-          Button(showAll ? L10n.collapse : L10n.showAll) { showAll.toggle() }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.body))
-        }
+        if lines.count > previewLimit { showAllButton }
       }
     }
   }
 
-  private func searchText(_ range: NSRange) -> some View {
+  private var showAllButton: some View {
+    Button(showAll ? L10n.collapse : L10n.showAll) { showAll.toggle() }
+      .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+  }
+
+  /// 命中的文字跨了两个人的发言（或就是标记本身）时不拆，照原文显示。
+  private func turns(around hit: NSRange?) -> [SessionDialogue.Turn]? {
+    let turns = SessionDialogue.turns(text)
+    guard !turns.isEmpty, hit.map({ hit in turns.contains { NSIntersectionRange($0.range, hit) == hit } }) ?? true else { return nil }
+    return turns
+  }
+
+  /// AI 会话和对话转写同一种排法：谁说的单独一行，同一方接着说的不重复写名字。
+  private func session(_ turns: [SessionDialogue.Turn], tool: String) -> some View {
+    let body = text as NSString
+    let lines = turns.map { body.substring(with: $0.range).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
+    var left = showAll || searchRange != nil ? Int.max : previewLimit
+    var shown: [(turn: SessionDialogue.Turn, text: String)] = []
+    for (turn, lines) in zip(turns, lines) where left > 0 {
+      shown.append((turn, lines.prefix(left).joined(separator: "\n")))
+      left -= lines.count
+    }
+    return VStack(alignment: .leading, spacing: 12) {
+      ForEach(Array(shown.enumerated()), id: \.offset) { index, part in
+        VStack(alignment: .leading, spacing: 2) {
+          if let speaker = part.turn.speaker, index == 0 || shown[index - 1].turn.speaker != speaker {
+            SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker))
+          }
+          if let hit = searchRange, NSIntersectionRange(part.turn.range, hit) == hit {
+            searchText(body.substring(with: part.turn.range), NSRange(location: hit.location - part.turn.range.location, length: hit.length))
+          } else {
+            Text(part.text).recordReadingStyle()
+          }
+        }
+      }
+      if searchRange == nil, lines.reduce(0, { $0 + $1.count }) > previewLimit { showAllButton }
+    }
+  }
+
+  private func searchText(_ text: String, _ range: NSRange) -> some View {
     // Keep the anchor close to the hit and preserve the original UTF-16 selection.
     let body = text as NSString
     let near = body.rangeOfComposedCharacterSequence(at: max(0, range.location - 80)).location
@@ -397,6 +471,13 @@ private struct RecordBodyText: View {
         .id(RecordTextAnchor.searchHit)
     }
   }
+}
+
+/// 正文里的说话人。
+private struct SpeakerName: View {
+  let name: String
+  init(_ name: String) { self.name = name }
+  var body: some View { Text(name).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink) }
 }
 
 private extension SwiftUI.Text {
@@ -640,7 +721,7 @@ struct ConversationBody: View {
   func turn(_ t: ConversationDetail.Turn) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(L10n.speaker(t.speaker)).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
+        SpeakerName(L10n.speaker(t.speaker))
         if let d = ViewerTime.parse(t.at) { Text(ViewerFormat.clock(d)).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted) }
       }
       Text(t.text).recordReadingStyle()

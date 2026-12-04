@@ -493,7 +493,7 @@ struct HistoryRecordFocus: Equatable {
 
   /// 出现没见过的设备时才去取名字。
   func nameDevices(_ ids: [String]) async {
-    guard ids.count > 1, ids.contains(where: { $0 != "mac" && deviceNames[$0] == nil }),
+    guard ids.contains(where: { $0 != "mac" && deviceNames[$0] == nil }),
           let settings = try? await api.deviceSettings() else { return }
     deviceNames = Dictionary(settings.devices.map { ($0.id, $0.name) }, uniquingKeysWith: { $1 })
   }

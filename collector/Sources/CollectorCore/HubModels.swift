@@ -128,6 +128,8 @@ public struct Fact: Decodable, Identifiable, Hashable, Sendable {
   public let origin: String?
   public let invalidAt: String?
   public let supersededBy: String?
+  /// 没作废，也没被后来的取代。
+  public var isLive: Bool { invalidAt == nil && supersededBy == nil }
 }
 
 public struct Evidence: Decodable, Identifiable, Hashable, Sendable {

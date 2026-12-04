@@ -125,7 +125,8 @@ private struct ReviewDayContent: View {
         }
       }
     }
-    .task(id: devices) { await store.nameDevices(devices) }
+    // 只有一台设备时没有筛选，用不着名字。
+    .task(id: devices) { if devices.count > 1 { await store.nameDevices(devices) } }
     // 页首的提示行进出时，下面的时间线一起顺滑让位，不整块跳（挂在整页上，下面的列表也在同一次动画里）。
     .animation(Motion.standard, value: securityEvents.events.first?.id)
     .animation(Motion.standard, value: securityEvents.error)

@@ -448,14 +448,14 @@ extension ReviewItemReading: ReadingPlace {
   let evidence = Loader<[Evidence]>()
   fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
-  var depth = 1
+  var showsEvidence = false
 }
 
 extension TaskReading: ReadingPlace {
   fileprivate func samePlace(keepingSelection: Bool) -> TaskReading {
     let next = TaskReading()
     next.position = .init(at: position)
-    next.depth = depth
+    next.showsEvidence = showsEvidence
     return next
   }
 }

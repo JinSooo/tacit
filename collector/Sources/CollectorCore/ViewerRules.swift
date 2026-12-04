@@ -29,6 +29,28 @@ public enum RecordReadingLines {
   }
 }
 
+/// AI 会话正文按发言拆开，标记的认法和后台的 `sessionDialogue` 一样。只用来排版，复制、引用和修正仍用原文。
+public enum SessionDialogue {
+  public struct Turn: Equatable, Sendable {
+    /// 第一个标记之前的文字没有发言人。
+    public let speaker: String?
+    public let range: NSRange
+  }
+
+  private static let marker = try! NSRegularExpression(pattern: #"(?:^|\n\n)\[(我|AI)\] "#)
+
+  public static func turns(_ body: String) -> [Turn] {
+    let text = body as NSString
+    let marks = marker.matches(in: body, range: NSRange(location: 0, length: text.length))
+    guard let first = marks.first?.range.location else { return [] }
+    let lead = first > 0 ? [Turn(speaker: nil, range: NSRange(location: 0, length: first))] : []
+    return lead + marks.enumerated().map { index, mark in
+      let start = NSMaxRange(mark.range), end = index + 1 < marks.count ? marks[index + 1].range.location : text.length
+      return Turn(speaker: text.substring(with: mark.range(at: 1)), range: NSRange(location: start, length: end - start))
+    }
+  }
+}
+
 /// 读取记录页的一行：相邻、完全相同的读取（同一工具、同一动作、同样参数、同样成败）合成一行。
 public struct AuditGroup: Identifiable, Hashable, Sendable {
   /// 按列表顺序（新的在前），第一条就是最近的一次。

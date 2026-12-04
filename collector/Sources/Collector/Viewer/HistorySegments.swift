@@ -223,7 +223,7 @@ struct SegmentInspector: View {
           Text(timeLine).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
         }
       }
-      Text(SegmentText.title(block)).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
+      Text(SegmentText.title(block)).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
   }
