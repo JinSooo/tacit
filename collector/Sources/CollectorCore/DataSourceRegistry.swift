@@ -1,6 +1,6 @@
 import Foundation
 
-/// 统一的数据源接口：屏幕、OCR、剪贴板、录音、文件、日历和各插件都按这个注册（AGENTS.md）。
+/// 统一的数据源接口：屏幕、OCR、剪贴板、录音、文件、日历和各插件都按这个注册（docs/rules/capture.md）。
 /// 停用的数据源不启动、不读取，也不申请它的权限。
 public protocol DataSource: AnyObject {
   var descriptor: DataSourceDescriptor { get }

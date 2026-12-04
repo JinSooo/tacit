@@ -1,7 +1,7 @@
 import SwiftUI
 import CollectorCore
 
-/// AI 模型：三档分别选提供方、模型、地址；API key 只写进钥匙串，界面只显示是否已设置（AGENTS.md 2026-11-10）。
+/// AI 模型：三档分别选提供方、模型、地址；API key 只写进钥匙串，界面只显示是否已设置（docs/rules/distill.md）。
 struct ModelSettingsView: View {
   @Environment(ViewerStore.self) private var store
   @State private var info: ModelSettingsInfo?

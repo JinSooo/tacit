@@ -7,7 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 // Fixtures use whole-conversation batch order. Android labels as speech arrives and never rewrites published text,
-// so arrival orders such as a short voice preceding a long one are outside this contract (AGENTS.md, 2026-11-23).
+// so arrival orders such as a short voice preceding a long one are outside this contract (docs/rules/android.md, 2026-11-23).
 class SpeakerContractTest {
     @Test fun participantLabelsMatchSharedFixtures() {
         val fixtures = JSONArray(File("../../schema/fixtures/speaker-consolidation.json").readText())

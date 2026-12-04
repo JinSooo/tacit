@@ -573,7 +573,7 @@ struct MaintenanceSettingsView: View {
     }
   }
 
-  /// AGENTS.md：每个维护操作写明做什么、读哪些来源、是否去重、是否整理。
+  /// docs/rules/settings-ui.md：每个维护操作写明做什么、读哪些来源、是否去重、是否整理。
   /// 一句做什么，下面一行写读哪些来源、是否去重、是否整理；四项都直接看得到，不用再点开。
   func facts(what: String, detail: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {

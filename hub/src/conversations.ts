@@ -10,7 +10,7 @@ import { anyExcludedRoots } from "./distill/segment-exclusion.ts";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；
- * 转写原文按人合并、去掉识别噪声；每组另存一段模型写的总结。记录本身不改（AGENTS.md）。
+ * 转写原文按人合并、去掉识别噪声；每组另存一段模型写的总结。记录本身不改（docs/rules/audio.md）。
  */
 
 export const conversationSchema = `
