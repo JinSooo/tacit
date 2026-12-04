@@ -141,7 +141,7 @@ test("Windows 本机历史库导出与远端 history.import 支持 win-* 身份�
     expect(batched.status).toBe(200);
     expect(batched.body.counts.added).toBe(2);
 
-    const finished = await client.send<{ finished_at: string }>("history.import.finish", { session_id });
+    const finished = await client.send<{ finished_at: string }>("history.import.finish", { session_id, distill_exclusions: true });
     expect(finished.status).toBe(200);
     expect(finished.body.finished_at).toBeTruthy();
     expect(remote.db.get(rec1.id)?.body).toBe("示例本地屏幕记录");

@@ -403,7 +403,7 @@ private final class FixtureKeys: @unchecked Sendable {
   let sourceRecord: DeviceJSON = .object([
     "id": .string(sourceID), "device": .string("mac"), "source": .string("manual.note"),
     "t_start": .string(DeviceProtocol.formatRFC3339(Date())), "schema": .int(1), "kind": .string("event"),
-    "title": .string("Synthetic backup"), "body": .string("Synthetic history"),
+    "title": .string("Synthetic backup"), "body": .string("Synthetic history"), "distill_excluded": .bool(false),
     "capture": .object(["method": .string("manual")]), "sensitivity": .string("normal"),
   ])
   let snapshot = String(repeating: "a", count: 64)
@@ -413,7 +413,7 @@ private final class FixtureKeys: @unchecked Sendable {
     ]),
   ])
   let sessionID = try #require(begin.body["session_id"]?.stringValue)
-  let sessionBody: [String: DeviceJSON] = ["session_id": .string(sessionID)]
+  let sessionBody: [String: DeviceJSON] = ["session_id": .string(sessionID), "distill_exclusions": .bool(true)]
   _ = try await connection.client.send(op: "history.import.batch",
     body: sessionBody.merging(["batch_number": .int(1), "records": .array([sourceRecord])]) { _, right in right })
   _ = try await connection.client.send(op: "history.import.finish", body: sessionBody)
@@ -421,7 +421,7 @@ private final class FixtureKeys: @unchecked Sendable {
   var importState = HistoryImportJournal(generation: committed.generation)
   importState.sourceCheckedGeneration = committed.generation
   importState.attempt = .init(snapshot: snapshot, total: 1, pageSize: 2, privateCount: 0,
-                             session: sessionID, pending: [sourceID])
+                             session: sessionID, pending: [sourceID], exclusionProtocol: true)
   importState.sessions[sessionID] = .init(cursor: 999999)
   try HistoryImportJournalFile.write(JSONEncoder().encode(importState), in: data, for: identity)
   try Data(sourceID.utf8).write(to: temporary.appendingPathComponent("withdraw"))

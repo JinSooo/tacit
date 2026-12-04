@@ -1,3 +1,4 @@
+import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./quoteMarks";
 import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -13,6 +14,7 @@ import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, Rec
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
+export interface RecentDeletionPreview { minutes: number; from: string; to: string; count: number; selection: string }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
 export interface AudioSelection { scope: string; files: string[] }
 export interface RecoveryClip {
@@ -26,6 +28,10 @@ export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boo
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
   | { status: "live_database" | "incomplete" | "not_history" | "missing_secrets" | "invalid_key" | "wrong_key" | "root_or_secrets" | "unreadable" | "unavailable" };
+export type IncrementalBackupState = {
+  path: string; last?: { created_at: string; records: number }; error?: string;
+};
+export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
@@ -116,6 +122,13 @@ export const api = {
   exportKeys: () => command<string>("settings_export_keys"),
   pickBackupDestination: () => command<string | null>("settings_pick_backup_destination"),
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
+  finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
+  incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
+  saveIncrementalBackup: (parent?: string) =>
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null }),
+  listBackupPoints: (folder: string) => command<BackupPoint[]>("settings_list_backup_points", { folder }),
+  restoreLocalBackup: (request: { folder: string; point: string | null; format: HistoryBackupKeyFormat; secret: string }) =>
+    command<{ database: { records: number } }>("settings_restore_local_backup", { request }),
   pickHistoryBackup: () => command<string | null>("settings_pick_history_backup"),
   verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
     command<HistoryBackupVerification>("settings_verify_history_backup", { request }),
@@ -137,6 +150,10 @@ export const api = {
     hubRequest<DistillRequest>("/v1/distill/requests", { method: "POST", body }),
   icon: (exe: string) => command<string | null>("app_icon", { exe }),
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
+  previewRecentDeletion: (minutes: number, generation: number) => hubRequest<RecentDeletionPreview>("/v1/privacy/forget/preview",
+    { method: "POST", query: { backend_generation: String(generation) }, body: { minutes } }),
+  forgetRecent: ({ minutes, to, selection }: RecentDeletionPreview, generation: number) => hubRequest<{ deleted: number }>("/v1/privacy/forget",
+    { method: "POST", query: { backend_generation: String(generation) }, body: { minutes, to, selection } }),
   projectContext: async (id: string) => (
     await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
   ).threads,
@@ -150,6 +167,20 @@ export const api = {
       backend_generation: String(generation), version_id: version, start: String(start), end: String(end),
       ...(project ? { project_id: project } : {}),
     } }),
+  listQuoteMarks: (filter: MarkFilter, generation: number, cursor?: string) =>
+    hubRequest<MarkPage>("/v1/quote-marks", { query: {
+      backend_generation: String(generation), ...filter, ...(cursor ? { cursor } : {}),
+    } }),
+  quoteMark: (id: string, generation: number) =>
+    hubRequest<QuoteMark>(entry("/v1/quote-marks", id), { query: { backend_generation: String(generation) } }),
+  quoteMarkSelection: ({ record_id, version_id, start, end }: QuoteSelection, generation: number) =>
+    hubRequest<{ marked: boolean; can_mark: boolean }>("/v1/quote-marks/selection", { query: {
+      backend_generation: String(generation), record_id, version_id, start: String(start), end: String(end),
+    } }),
+  setQuoteMark: (selection: QuoteSelection, marked: boolean, generation: number) =>
+    hubRequest<{ marked: boolean }>("/v1/quote-marks/selection", {
+      method: "PUT", query: { backend_generation: String(generation) }, body: { ...selection, marked },
+    }),
   recordAgentReads: (id: string, generation: number, cursor?: string) =>
     hubRequest<RecordAgentReadPage>(entry("/v1/records", id) + "/agent-reads", { query: {
       backend_generation: String(generation), ...(cursor ? { cursor } : {}),
@@ -250,6 +281,12 @@ export const api = {
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
   deleteSegment: (day: string, id: string, recordIds: string[]) =>
     hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
+  excludeSegment: async (day: string, id: string, start: string, recordIds: string[], generation: number) => {
+    const receipt = await hubRequest<{ excluded: number }>(entry("/v1/days/" + day + "/segments", id) + "/exclude", {
+      method: "POST", body: { t_start: start, record_ids: recordIds }, query: { backend_generation: String(generation) },
+    });
+    if (!Number.isInteger(receipt?.excluded) || receipt.excluded < 1) throw new RequestError(0);
+  },
   // Interconnection: remote backend, relay mailbox, paired devices, security events.
   remoteState: () => command<RemoteBackendSnapshot>("remote_state"),
   remoteParseInvite: (uri: string) => command<ParsedInvitation>("remote_parse_invite", { uri }),

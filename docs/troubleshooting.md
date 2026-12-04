@@ -30,6 +30,10 @@ For a gap earlier in the day, open **Settings › Maintenance › Diagnostics �
 
 Open **Settings › Sources** and select the missing source. Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). On both Mac and Windows, **WeChat conversations** is optional—if it isn't in the list yet, add it from **Add Source** (Mac) or **Add data source** (Windows). Include the source name and its status in your report.
 
+## An AI search missed a record
+
+In **Settings › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
+
 ## Summaries aren't updating
 
 1. Check the **Setup checklist** at the top of the Timeline. It opens automatically on first launch and shows what needs attention, such as neither Claude Code nor Codex being installed, an invalid key, or a usage limit. You can click **Test connection** right from the checklist.

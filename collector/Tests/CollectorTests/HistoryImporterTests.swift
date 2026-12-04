@@ -10,6 +10,7 @@ import Testing
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tacit-import-unit-" + UUID().uuidString)
   let gate = RemoteSwitchWriteGate()
   let remote: HubBinding.Remote
+  var supportsExclusions = true
   var binding: HubBinding
   var now = Date()
   var snapshot = String(repeating: "a", count: 64)
@@ -21,7 +22,6 @@ import Testing
   var failAfter: String?
   var beforeSend: ((String) async -> Void)?
   var offline = false
-  var invalidateCursor = false
   var unknownVerification = false
   var failApply = false
   var applyChangesSnapshot = false
@@ -45,7 +45,7 @@ import Testing
     let text = DeviceEnvelope.publicKeyBase64URL(key.publicKey)
     remote = try HubBinding.Remote(hubID: DeviceProtocol.hubID(forPublicKey: key.publicKey.rawRepresentation), hubPublicKey: text)
     binding = HubBinding(generation: 1, target: .remote, phase: .committed, remote: remote)
-    records = (0..<count).map { _ in .object(["id": .string(ULID.make()), "body": .string("synthetic record")]) }
+    records = (0..<count).map { _ in .object(["id": .string(ULID.make()), "body": .string("synthetic record"), "distill_excluded": .bool(false)]) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     try Data("dummy db".utf8).write(to: directory.appendingPathComponent("history.db"))
   }
@@ -92,7 +92,8 @@ import Testing
     } else { start = 0 }
     let end = min(start + limit, records.count)
     return try decode(["snapshot_id": snapshot, "identities": [], "records": records[start..<end].map { node in
-      var record = ["id": node["id"]!.stringValue!, "body": node["body"]!.stringValue!]
+      var record: [String: Any] = ["id": node["id"]!.stringValue!, "body": node["body"]!.stringValue!,
+        "distill_excluded": node["distill_excluded"]?.boolValue ?? false]
       record["corrects"] = node["corrects"]?.stringValue
       return record
     }, "next_cursor": end < records.count ? "\(snapshot):\(end)" as Any : NSNull(), "total": records.count, "private_count": privateCount])
@@ -116,7 +117,8 @@ import Testing
       }
       let totals = try JSONSerialization.jsonObject(with: JSONEncoder().encode(counts))
       return try JSONSerialization.data(withJSONObject: ["session_id": session, "hub_id": remote.hub_id, "snapshot_id": sessionSnapshots[session] ?? requestedSnapshot,
-        "next_batch_number": confirmed.count + 1, "counts": totals, "finished_at": finished ? "finished" as Any : NSNull()])
+        "next_batch_number": confirmed.count + 1, "counts": totals, "distill_exclusions": supportsExclusions,
+        "finished_at": finished ? "finished" as Any : NSNull()])
     }
     func reply(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
     let data: Data
@@ -165,7 +167,7 @@ import Testing
       data = try progress(true)
     case "changes":
       guard case .int(let after) = body["after"] else { throw Fault.unexpected }
-      if (invalidateCursor && after > 0) || Int(after) > events.count { throw DeviceClientError.operationError(op: operation, status: 409, message: "cursor_unknown") }
+      if Int(after) > events.count { throw DeviceClientError.operationError(op: operation, status: 409, message: "cursor_unknown") }
       guard sessionOwners[session] == deviceID || body["withdrawal_only"] == .bool(true) else {
         throw DeviceClientError.operationError(op: operation, status: 404, message: "session_unknown")
       }
@@ -176,10 +178,10 @@ import Testing
         throw DeviceClientError.operationError(op: operation, status: 409, message: "cursor_unknown")
       }
       data = try reply(["changes": changes.dropFirst(Int(after)).map { ["id": $0.id, "kind": $0.kind.rawValue] },
-        "cursor": changes.count, "more": false])
+        "cursor": changes.count, "more": false, "distill_exclusions": supportsExclusions, "withdrawal_head": events.count])
     case "verify":
       guard let ids = body["ids"]?.arrayValue?.compactMap(\.stringValue) else { throw Fault.unexpected }
-      data = try reply(["items": ids.map { id in
+      data = try reply(["distill_exclusions": supportsExclusions, "items": ids.map { id in
         let rejected = ["conflict", "rejected"].contains(outcomes[id] ?? "")
         return ["id": id, "status": unknownVerification || rejected ? "unknown" :
           events.first(where: { $0.id == id })?.kind.rawValue ?? "present"]
@@ -237,7 +239,7 @@ import Testing
   let f = try ImportFixture(4)
   defer { f.clean() }
   let ids = f.records.map { $0["id"]!.stringValue! }
-  f.budget = 110
+  f.budget = 140
   f.records[0] = .object(["id": .string(ids[0]), "body": .string(String(repeating: "x", count: 300))])
   f.outcomes[ids[1]] = "conflict"
   f.outcomes[ids[2]] = "rejected"
@@ -263,7 +265,6 @@ import Testing
   var reset = try f.journal()
   reset.sessions[session]?.cursor = 999
   try f.store(reset)
-  f.invalidateCursor = true
   f.events = [.init(id: ids[0], kind: .private), .init(id: ids[1], kind: .deleted)]
   f.failApply = true
   #expect(await app.reconcileForReturn(on: f.binding.route) == .incomplete)
@@ -340,8 +341,8 @@ import Testing
   var saved = try f.journal()
   saved.attempt?.pending = f.records.compactMap { $0["id"]?.stringValue }
   try f.store(saved)
-  f.sendBudget = 110
-  f.budget = 110
+  f.sendBudget = 140
+  f.budget = 140
   let restarted = f.make()
   await f.run(restarted, until: { f.progress?.isComplete == true }, max: 10)
   #expect(f.requested.contains("status"))
@@ -359,8 +360,8 @@ import Testing
   let app = f.make()
   await f.run(app, until: { f.progress?.hasPendingReceipt == true })
   let session = try #require(f.sessions[f.snapshot])
-  f.sendBudget = 110
-  f.budget = 110
+  f.sendBudget = 140
+  f.budget = 140
   let restarted = f.make()
   await f.run(restarted, until: { f.progress?.isComplete == true })
   #expect(f.requested.contains("status") && f.requested.contains("verify"))
@@ -377,7 +378,7 @@ import Testing
   var saved = try f.journal()
   saved.attempt?.pending = f.records.compactMap { $0["id"]?.stringValue }
   try f.store(saved)
-  f.budget = 110
+  f.budget = 140
   f.gate.setPaused(true)
   #expect(await app.reconcileForReturn(on: f.binding.route) == .incomplete)
   #expect(try f.journal().attempt?.pending == saved.attempt?.pending)
@@ -484,8 +485,8 @@ import Testing
   saved.attempt?.pending = ids
   saved.attempt?.pendingSent = true
   try f.store(saved)
-  f.sendBudget = 110
-  f.budget = 110
+  f.sendBudget = 140
+  f.budget = 140
   await app.tick()
   #expect(try f.journal().attempt?.pendingLimit == 1)
   f.sendBudget = nil
@@ -643,7 +644,7 @@ import Testing
   await f.run(app, until: { f.progress?.isComplete == true })
   try await app.retryIssue(id: ids[1])
   f.beforeSend = { op in
-    if op == "history.import.batch" { f.sendBudget = 110 }
+    if op == "history.import.batch" { f.sendBudget = 140 }
   }
   await app.tick()
   #expect(try f.journal().retry?.fencing == true)
@@ -675,4 +676,89 @@ import Testing
     #expect(f.progress?.isPaused == true)
   }
   await tick.value
+}
+
+@Test @MainActor func historyImportRequiresExclusionSupportAndChecksForChangesAfterApplyingTail() async throws {
+  let f = try ImportFixture(2)
+  defer { f.clean() }
+  let app = f.make()
+  f.supportsExclusions = false
+  await f.run(app, until: { f.beginCalls > 0 })
+  #expect(!f.requested.contains("batch"))
+  #expect(try f.journal().attempt?.session == nil)
+
+  f.supportsExclusions = true
+  await app.tick()
+  // An old hub in the fixture created a session even though the client could
+  // not use it. The supported retry restarts the same empty session.
+  await f.run(app, until: { f.progress?.isComplete == true })
+  let session = try #require(f.journal().attempt?.session)
+  let ids = try #require(f.journal().sessions[session]?.ids)
+  f.gate.setPaused(true)
+  let early = HistoryWithdrawal(id: ids[0], kind: .excluded)
+  let late = HistoryWithdrawal(id: ids[1], kind: .excluded)
+  f.events = [early]
+  f.supportsExclusions = false
+  #expect(await app.reconcileForReturn(on: f.binding.route) == .incomplete)
+  #expect(f.applied.isEmpty)
+
+  f.supportsExclusions = true
+  f.beforeSend = { op in
+    if op == "history.import.changes", f.applied == [early] { f.events = [early, late] }
+  }
+  #expect(await app.reconcileForReturn(on: f.binding.route) == .reconciled)
+  #expect(f.applied == [early, late])
+  #expect(try f.journal().sessions[session]?.cursor == 2)
+}
+
+@Test @MainActor func historyImportRechecksEarlierSessionsWhenWithdrawalHeadChanges() async throws {
+  let f = try ImportFixture(1)
+  defer { f.clean() }
+  let app = f.make()
+  await f.run(app, until: { f.progress?.isComplete == true })
+  f.binding = HubBinding(generation: 3, target: .remote, phase: .committed, remote: f.remote)
+  f.snapshot = String(repeating: "b", count: 64)
+  f.records = [.object(["id": .string(ULID.make()), "body": .string("synthetic second record")])]
+  await app.tick()
+  await f.run(app, until: { f.progress?.isComplete == true })
+  let state = try f.journal()
+  try #require(state.sessions.count == 2)
+  let first = try #require(state.sessions.keys.sorted().first)
+  let id = try #require(state.sessions[first]?.ids.first)
+  let late = HistoryWithdrawal(id: id, kind: .excluded)
+  var reads = 0
+  f.beforeSend = { op in
+    if op == "history.import.changes" {
+      reads += 1
+      if reads == 2 { f.events = [late] }
+    }
+  }
+  f.gate.setPaused(true)
+  #expect(await app.reconcileForReturn(on: f.binding.route) == .reconciled)
+  #expect(f.applied == [late])
+  #expect(reads >= 5)
+}
+
+@Test @MainActor func historyImportKeepsRetryMappingWhenFrozenSnapshotChanges() async throws {
+  let f = try ImportFixture(1)
+  defer { f.clean() }
+  let id = try #require(f.records.first?["id"]?.stringValue)
+  f.outcomes[id] = "conflict"
+  let app = f.make()
+  await f.run(app, until: { f.progress?.isComplete == true })
+  f.outcomes[id] = "added"
+  try await app.retryIssue(id: id)
+  f.failAfter = "batch"
+  await app.tick()
+  let staleSession = try #require(f.journal().retry?.session)
+
+  f.snapshot = String(repeating: "b", count: 64)
+  f.records = [.object(["id": .string(id), "body": .string("synthetic record"), "distill_excluded": .bool(true)])]
+  await app.tick()
+  let recovered = try f.journal()
+  #expect(recovered.retry == nil)
+  #expect(recovered.attempt == nil)
+  #expect(recovered.sessions[staleSession]?.ids == [id])
+  await f.run(app, until: { f.progress?.isComplete == true })
+  #expect(try f.journal().attempt?.snapshot == f.snapshot)
 }

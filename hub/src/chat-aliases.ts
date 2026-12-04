@@ -1,6 +1,7 @@
 import { chatKey } from "./chat.ts";
 import type { HubDB } from "./db.ts";
 import { WECHAT_SOURCES, sourceList } from "./record-sources.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 
 /**
  * 微信对话靠截图识字读聊天名，同一个聊天常被读错一两个字（“童文科”读成“重文科”），旧记录里就有好几种写法。
@@ -129,7 +130,8 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
 const chatRecord = (prefix = "") => `${prefix}source IN (${sourceList(WECHAT_SOURCES)}) AND json_type(${prefix}context,'$.chat')='text'`;
 type AliasStamp = { changed: string; reset: string };
 type IndexedChat = Row & { rowid: number; id: string };
-const cache = new WeakMap<HubDB, AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases }>();
+type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases };
+const caches = { raw: new WeakMap<HubDB, CachedAliases>(), distill: new WeakMap<HubDB, CachedAliases>() };
 
 export function ensureChatAliasState(sql: HubDB["db"]) {
   sql.exec(`
@@ -150,8 +152,9 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
 }
 
 /** An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid. */
-export function chatAliases(hub: HubDB): ChatAliases {
+export function chatAliases(hub: HubDB, scope: "raw" | "distill" = "raw"): ChatAliases {
   const sql = hub.db;
+  const cache = caches[scope];
   const hasState = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
   const marker = hasState && sql.prepare<[], AliasStamp>("SELECT changed,reset FROM chat_alias_state WHERE k=1");
   const stamp = marker ? marker.get() : undefined;
@@ -165,7 +168,7 @@ export function chatAliases(hub: HubDB): ChatAliases {
   const rows = sql.prepare<[number], IndexedChat>(`SELECT rowid,id,json_extract(context,'$.app') app,
     json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
     json_extract(context,'$.extra.chat_name_source')='selected_row' selected,body
-    FROM records WHERE ${chatRecord()} AND rowid>?`).iterate(last);
+    FROM records r WHERE ${chatRecord()} AND rowid>?${scope === "distill" ? ` AND ${eligibleDistillRoot}` : ""}`).iterate(last);
   for (const row of rows) {
     index.add(row);
     if (row.rowid > last) { last = row.rowid; id = row.id; }

@@ -113,6 +113,7 @@ class DeviceProtocolTest {
             for (change in changes) when (change) {
                 is RecordChange.Correction -> state[change.record.getString("id")] = change.record.getString("body")
                 is RecordChange.Delete -> { assertEquals("修正", state.remove("changed")); state.remove(change.id) }
+                is RecordChange.SummaryExclusion -> error("Unexpected summary exclusion")
             }
         }
         assertEquals(listOf("sync 0", "apply 0", "sync.ack 100", "sync 100", "apply 2", "sync.ack 102"), events)

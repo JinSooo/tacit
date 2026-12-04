@@ -33,7 +33,15 @@ Export a key backup from **Settings › Maintenance** on Mac or Windows and keep
 
 To check an existing backup, open **Settings › Maintenance › Verify text backup** and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
-## Full backup bundles and migration
+## Daily backups and moving to a new computer
+
+1. On the old Mac or Windows PC, open **Settings › Maintenance › Encrypted incremental backup** and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
+2. Save the old computer’s key separately. Back up original recordings from each recording device if you want to keep them.
+3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › Maintenance** while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
+
+A restore point contains the library as it was when saved, including quote marks, summary exclusions and deletion markers. An older point may still contain something you deleted later. Keep the whole **Tacit Backups** folder together because points share blocks. Tacit refuses to replace a destination that already has history, deletion markers or remote device pairings. A version 1 full backup bundle can also be selected for desktop restore.
+
+## Full backup bundles and command-line restore
 
 Use **Settings › Maintenance › Full data backup** to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
 
@@ -46,6 +54,8 @@ bun hub/src/cli.ts backup restore --bundle <backup-directory> --data-dir <empty-
 ```
 
 `verify` without a key checks the package files and checksum manifest. Supplying the current data directory or a key on standard input also decrypts and checks the history database. `restore` only accepts an empty target directory, verifies before writing, and is intended for moving the complete text history to another machine or a self-hosted server. It does not merge two data directories. Restore the Mac Keychain key, Windows root key, or the server’s external root key separately according to that platform’s instructions. Original audio must also be restored from the recording device’s own backup.
+
+Restoring a backup carries over a configured Hub timezone. If the old Hub followed system time, the restored Hub follows the new machine’s timezone. An explicit `TZ` on the new machine takes precedence.
 
 ## Built-in exclusions, Private records & secret blocking
 
@@ -76,12 +86,26 @@ In Settings, **Free up space** shows how much space you can reclaim from each of
 
 ### True deletion
 
+On the Mac or Windows timeline for today, a hub administrator can choose **Delete recent records** and select the last 15, 60 or 180 minutes. The preview shows the exact period and number of records across all devices, including corrections. Overlapping records are deleted in full. If the selection changes before confirmation, review the new preview. Records that have yet to sync can arrive later. Existing backup copies are separate.
+
 Deleting a record in Tacit permanently deletes its content from the database:
 
 - Only a content-free tombstone remains so re-importing history does not bring deleted items back.
 - Affected summaries, task details, and the **Now** cache are withdrawn immediately until regenerated from remaining records.
 - Deletions sync bidirectionally to paired devices; online devices clear pushed summaries immediately, while offline devices clear them the next time they connect.
 - To limit accidental mass deletion from remote devices, remote deletions of records created on *other* devices are capped at 200 per minute and 1,000 per 24 hours (deleting a device's own records or deleting locally on the Mac hosting the background service has no such limit).
+
+### Keep the original and exclude it from summaries
+
+On Mac or Windows, a Hub administrator can expand a timeline segment and exclude it from summarization. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
+
+Android also applies this choice to conversation summaries written on the phone. After syncing directly or through the mailbox, the phone removes summaries that used the excluded transcript and skips any conversation that contains it. A model response still in progress when the phone receives the change is discarded. Until an offline phone syncs, it may still show or create a summary. The original transcript keeps its existing access permissions.
+
+If the phone sends that transcript to a new Hub, the exclusion travels with it. An older Hub must be upgraded before it can receive the excluded transcript. Other eligible transcripts continue to sync.
+
+### Mark a passage you want to find again
+
+Select text in a public original on Mac or Windows and mark the passage. Open it from Search to read the selected version, including after a later correction changes the wording. The mark refers to that version and selection. Making the original private or deleting it removes the mark. Removing a mark keeps the original.
 
 ### Run log retention
 

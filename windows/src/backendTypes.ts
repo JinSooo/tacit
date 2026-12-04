@@ -84,7 +84,7 @@ export interface ConversationDetail {
   end: string;
   app: string | null;
   /** `ready`: a summary was written; `short`, `waiting`, `private`: none (yet). */
-  state: "ready" | "waiting" | "short" | "private";
+  state: "ready" | "waiting" | "short" | "private" | "excluded";
   title: string | null;
   summary: string | null;
   points: string[];
@@ -328,6 +328,7 @@ export interface RetainedRemoteSnapshot {
 export interface RemoteBackendSnapshot {
   mode: "local" | "remote";
   generation: number;
+  projection_generation?: number;
   binding_error: string | null;
   hub_id: string | null;
   hub_name: string | null;
@@ -389,6 +390,7 @@ export interface ExtensionSource extends SourceRun {
 }
 
 export interface StatusSnapshot {
+  initialHistoryChoice?: boolean;
   lang: string;
   paused: boolean;
   pausedUntil?: string | null;

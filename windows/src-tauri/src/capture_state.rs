@@ -175,6 +175,9 @@ fn microphone_permission() -> StateValue {
 }
 
 async fn sample(state: &AppState) {
+    if state.initial_history_choice.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let dir = &state.paths.data_dir;
     let Some(scope) = Scope::current(dir) else {
         return;

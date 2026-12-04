@@ -2,10 +2,13 @@ import { AGENT_SESSION_SOURCES, requiresSourceRef } from "../record-sources.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
 import type { HubDB } from "../db.ts";
+import { distillExclusionPrefix, eligibleDistillVersion, markDistillExclusions } from "../distill/segment-exclusion.ts";
+import { DistillStore } from "../distill/store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { redactString } from "../redact.ts";
 import { deviceID, object } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
+import { projectionWithdrawal } from "./projection-store.ts";
 
 const correctionSource = "manual.correction";
 const idPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -22,9 +25,15 @@ type Counts = Record<ItemStatus, number>;
 type SQL = HubDB["db"];
 type Session = { id: string; hub_id: string; snapshot_id: string; identities: string; expires_ms: number; finished_at: string | null; queued_days: number };
 export type HistoricalIdentity = { device: string; kind: "mac" | "windows" | "agent"; sources: string[] };
+export type HistoryChange = { id: string; kind: "deleted" | "private" | "excluded" };
 
-/** 所有记录删除和私密变更共用同一个持久水位。撤下事件只含来源 ID 和类型。 */
-export const historyImportSchema = `
+const changesTable = `CREATE TABLE history_import_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('deleted','private','excluded')), UNIQUE(session_id,id,kind)
+);`;
+
+/** 所有记录撤回变更共用同一个持久水位。事件只含来源 ID 和类型。 */
+const historyImportSchema = `
 CREATE TABLE IF NOT EXISTS history_import_sessions (
   id TEXT PRIMARY KEY, actor TEXT NOT NULL, hub_id TEXT NOT NULL, snapshot_id TEXT NOT NULL,
   identities TEXT NOT NULL, started_at TEXT NOT NULL, expires_ms INTEGER NOT NULL, finished_at TEXT,
@@ -40,10 +49,6 @@ CREATE TABLE IF NOT EXISTS history_import_ids (
   session_id TEXT NOT NULL, source_id TEXT NOT NULL, remote_id TEXT NOT NULL, PRIMARY KEY(session_id,source_id)
 );
 CREATE INDEX IF NOT EXISTS history_import_remote_id ON history_import_ids(remote_id);
-CREATE TABLE IF NOT EXISTS history_import_changes (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('deleted','private')), UNIQUE(session_id,id,kind)
-);
 CREATE INDEX IF NOT EXISTS history_import_change_cursor ON history_import_changes(session_id,seq);
 CREATE TABLE IF NOT EXISTS history_import_days (date TEXT PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS history_import_deleted AFTER DELETE ON records BEGIN
@@ -64,8 +69,49 @@ CREATE TRIGGER IF NOT EXISTS history_import_private_${i} AFTER ${event} ON recor
   )
   ON CONFLICT(session_id,id,kind) DO NOTHING;
 END;`).join("\n")}
-PRAGMA user_version=19;
 `;
+
+export function ensureHistoryExclusionChanges(sql: SQL) {
+  if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='history_import_excluded'").get()) return;
+  // Keep the v19 schema version and every committed cursor from older clients.
+  const old = sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_import_changes'").get();
+  if (old) sql.exec(`
+    DROP TRIGGER IF EXISTS history_import_deleted;
+    DROP TRIGGER IF EXISTS history_import_private_0;
+    DROP TRIGGER IF EXISTS history_import_private_1;
+    DROP INDEX IF EXISTS history_import_change_cursor;
+    ALTER TABLE history_import_changes RENAME TO old_history_import_changes;
+  `);
+  sql.exec(changesTable);
+  if (old) sql.exec(`
+    INSERT INTO history_import_changes SELECT * FROM old_history_import_changes ORDER BY seq;
+    DROP TABLE old_history_import_changes;
+  `);
+  sql.exec(historyImportSchema);
+  sql.exec(`
+    CREATE TRIGGER history_import_excluded AFTER INSERT ON distill_state
+    WHEN NEW.k GLOB '${distillExclusionPrefix}*' BEGIN
+      INSERT INTO history_import_changes(session_id,id,kind)
+      SELECT m.session_id,m.source_id,'excluded' FROM history_import_ids m
+      JOIN records r ON r.id=m.remote_id
+      WHERE m.remote_id=substr(NEW.k,${distillExclusionPrefix.length + 1})
+        AND r.source<>'manual.correction' AND r.corrects IS NULL
+      ON CONFLICT(session_id,id,kind) DO NOTHING;
+    END;
+    CREATE TRIGGER history_import_mapped_exclusion AFTER INSERT ON history_import_ids BEGIN
+      INSERT INTO history_import_changes(session_id,id,kind)
+      SELECT NEW.session_id,NEW.source_id,'excluded' FROM records r WHERE r.id=NEW.remote_id
+        AND r.source<>'manual.correction' AND r.corrects IS NULL AND NOT (${eligibleDistillVersion})
+      ON CONFLICT(session_id,id,kind) DO NOTHING;
+    END;
+    INSERT INTO history_import_changes(session_id,id,kind)
+    SELECT m.session_id,m.source_id,'excluded' FROM distill_state s
+    JOIN history_import_ids m ON m.remote_id=substr(s.k,${distillExclusionPrefix.length + 1})
+    JOIN records r ON r.id=m.remote_id
+    WHERE s.k GLOB '${distillExclusionPrefix}*' AND r.source<>'manual.correction' AND r.corrects IS NULL
+    ON CONFLICT(session_id,id,kind) DO NOTHING;
+  `);
+}
 
 export function historicalSource(kind: HistoricalIdentity["kind"], source: string, device: string) {
   if (source.length > 128) return false;
@@ -180,9 +226,9 @@ class HistoryImport {
     switch (op) {
       case "history.import.batch": return this.batch(session, body);
       case "history.import.status": return ok(this.progress(session));
-      case "history.import.finish": return this.finish(session);
-      case "history.import.changes": return this.changes(session.id, body.after);
-      case "history.import.verify": return this.verify(session.id, body.ids);
+      case "history.import.finish": return this.finish(session, body.distill_exclusions === true);
+      case "history.import.changes": return this.changes(session.id, body.after, body.distill_exclusions === true);
+      case "history.import.verify": return this.verify(session.id, body.ids, body.distill_exclusions === true);
       default: return fail(400, "invalid_operation");
     }
   }
@@ -196,7 +242,8 @@ class HistoryImport {
     const { confirmed_batches, confirmed_records, ...counts } = totals;
     return { session_id: session.id, hub_id: session.hub_id, snapshot_id: session.snapshot_id, confirmed_batches,
       confirmed_records, next_batch_number: confirmed_batches + 1, counts,
-      expires_at: new Date(session.expires_ms).toISOString(), finished_at: session.finished_at, queued_days: session.queued_days };
+      expires_at: new Date(session.expires_ms).toISOString(), finished_at: session.finished_at, queued_days: session.queued_days,
+      distill_exclusions: true };
   }
 
   private batch(session: Session, body: Record<string, unknown>) {
@@ -213,6 +260,10 @@ class HistoryImport {
     const existing = this.sql.prepare<[string, number], { fingerprint: string; receipt: string }>(
       "SELECT fingerprint,receipt FROM history_import_batches WHERE session_id=? AND batch_number=?").get(session.id, number);
     if (existing) return existing.fingerprint === fingerprint ? ok(JSON.parse(existing.receipt)) : fail(409, "batch_changed");
+    // Missing metadata can mean that a legacy exporter silently dropped a withdrawal.
+    if (records.some(raw => typeof object(raw)?.distill_excluded !== "boolean")) {
+      return fail(409, "history_exclusions_required");
+    }
     if (session.finished_at) return fail(409, "session_finished");
     if (session.expires_ms <= this.now) return fail(403, "authorization_expired");
     const last = this.sql.prepare<[string], { n: number }>(
@@ -252,13 +303,16 @@ class HistoryImport {
     const tombstone = this.sql.prepare<[string, string, string | null], { id: string }>(
       "SELECT id FROM tombstones WHERE id=? UNION ALL SELECT id FROM tombstones WHERE source=? AND source_ref=? LIMIT 1");
     const deleted = this.sql.prepare("INSERT OR IGNORE INTO history_import_changes(session_id,id,kind) VALUES(?,?,'deleted')");
+    const excluded = new Set<string>();
     const items = records.map((raw): Item => {
-      const inputId = object(raw)?.id;
+      const { distill_excluded, ...recordFields } = object(raw)!;
+      const input: unknown = recordFields;
+      const inputId = recordFields.id;
       const id = typeof inputId === "string" && idPattern.test(inputId) ? inputId : null;
       const reject = (code: ItemError): Item => ({ id, status: "rejected", code });
       const conflict = (): Item => ({ id, status: "conflict", code: "record_conflict" });
-      if (!validateRecord(raw).ok) return reject("invalid_record");
-      let record = raw as RecordV1;
+      if (!validateRecord(input).ok) return reject("invalid_record");
+      let record = input as RecordV1;
       if (!scope.get(record.device)?.includes(record.source)) return reject("out_of_scope");
       if (destinationIdentity(this.sql, record.device)) return reject("device_collision");
       if (privateIDs.has(record.id) || (record.corrects && privateIDs.has(record.corrects))) return reject("private_record");
@@ -279,7 +333,7 @@ class HistoryImport {
       if (record.source === correctionSource) {
         const target = record.corrects ? mapped.get(session.id, record.corrects) : undefined;
         const original = target && this.hub.get(target.remote_id);
-        if (!original || original.source === correctionSource || this.isPrivate(original.id)) return reject("correction_target");
+        if (distill_excluded || !original || original.source === correctionSource || this.isPrivate(original.id)) return reject("correction_target");
         record = { ...record, corrects: original.id };
       } else if (record.corrects) return reject("invalid_record");
 
@@ -294,12 +348,16 @@ class HistoryImport {
         const { corrections: _, t_received: __, ...stored } = this.hub.get(found)!;
         if (this.isPrivate(found) || comparable(stored) !== comparable(record)) return conflict();
         map.run(session.id, record.id, found);
+        if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
       if (this.hub.ingest([record]).accepted !== 1) throw new Error("history_import_insert_invariant");
       map.run(session.id, record.id, record.id);
+      if (distill_excluded) excluded.add(record.id);
       return { id, status: "added", remote_id: record.id };
     });
+    if (excluded.size) projectionWithdrawal(this.sql, () =>
+      markDistillExclusions(new DistillStore(this.hub), excluded, this.now));
     const counts = Object.fromEntries(statuses.map(status => [status, 0])) as Counts;
     for (const item of items) counts[item.status]++;
     const receipt = { session_id: session.id, batch_number: number, items, counts };
@@ -318,13 +376,15 @@ class HistoryImport {
       ) SELECT 1 FROM records r JOIN chain c ON c.id=r.id WHERE r.sensitivity='private' LIMIT 1`).get(id);
   }
 
-  private finish(session: Session) {
+  private finish(session: Session, supportsExclusions: boolean) {
     if (session.finished_at) return ok(this.progress(session));
+    if (!supportsExclusions) return fail(409, "history_exclusions_required");
     if (session.expires_ms <= this.now) return fail(403, "authorization_expired");
     const dates = new Set<string>();
     const records = this.sql.prepare<[string], { t_start_ms: number; t_end: string | null; target_ms: number | null; target_end: string | null }>(`
       SELECT DISTINCT r.t_start_ms,r.t_end,t.t_start_ms target_ms,t.t_end target_end FROM history_import_ids m JOIN records r ON r.id=m.remote_id
       LEFT JOIN records t ON t.id=r.corrects WHERE m.session_id=?
+         AND ${eligibleDistillVersion}
          AND NOT EXISTS(SELECT 1 FROM history_import_changes c WHERE c.session_id=m.session_id AND c.id=m.source_id)`).iterate(session.id);
     const addDates = (start: number, end: string | null) => {
       dates.add(localDateString(start));
@@ -349,31 +409,42 @@ class HistoryImport {
     return ok(this.progress(session));
   }
 
-  private changes(session: string, after: unknown) {
+  private changes(session: string, after: unknown, supportsExclusions: boolean) {
     if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) return fail(400, "invalid_cursor");
+    if (!supportsExclusions && this.sql.prepare(
+      "SELECT 1 FROM history_import_changes WHERE session_id=? AND kind='excluded' LIMIT 1").get(session)) {
+      return fail(409, "history_exclusions_required");
+    }
     const head = this.sql.prepare<[string], { n: number }>(
       "SELECT COALESCE(MAX(seq),0) n FROM history_import_changes WHERE session_id=?").get(session)!.n;
     if (after > head) return fail(409, "cursor_unknown");
-    const rows = this.sql.prepare<[string, number, number], { seq: number; id: string; kind: "deleted" | "private" }>(
+    const rows = this.sql.prepare<[string, number, number], HistoryChange & { seq: number }>(
       "SELECT seq,id,kind FROM history_import_changes WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?"
     ).all(session, after, pageSize + 1);
     const more = rows.length > pageSize;
     if (more) rows.pop();
-    return ok({ changes: rows.map(({ id, kind }) => ({ id, kind })), cursor: rows.at(-1)?.seq ?? after, more });
+    const withdrawal = supportsExclusions ? {
+      distill_exclusions: true,
+      withdrawal_head: this.sql.prepare<[], { n: number }>("SELECT COALESCE(MAX(seq),0) n FROM history_import_changes").get()!.n,
+    } : {};
+    return ok({ changes: rows.map(({ id, kind }) => ({ id, kind })), cursor: rows.at(-1)?.seq ?? after, more, ...withdrawal });
   }
 
-  private verify(session: string, ids: unknown) {
+  private verify(session: string, ids: unknown, supportsExclusions: boolean) {
     if (!Array.isArray(ids) || ids.length < 1 || ids.length > pageSize ||
         !ids.every(id => typeof id === "string" && idPattern.test(id))) return fail(400, "invalid_ids");
-    const find = this.sql.prepare<[string, string], { present: number; deleted: number; private: number }>(`
+    const find = this.sql.prepare<[string, string], { present: number; deleted: number; private: number; excluded: number }>(`
       SELECT r.id IS NOT NULL present,
         EXISTS(SELECT 1 FROM history_import_changes c WHERE c.session_id=m.session_id AND c.id=m.source_id AND c.kind='deleted') deleted,
-        EXISTS(SELECT 1 FROM history_import_changes c WHERE c.session_id=m.session_id AND c.id=m.source_id AND c.kind='private') private
+        EXISTS(SELECT 1 FROM history_import_changes c WHERE c.session_id=m.session_id AND c.id=m.source_id AND c.kind='private') private,
+        EXISTS(SELECT 1 FROM history_import_changes c WHERE c.session_id=m.session_id AND c.id=m.source_id AND c.kind='excluded') excluded
       FROM history_import_ids m LEFT JOIN records r ON r.id=m.remote_id WHERE m.session_id=? AND m.source_id=?`);
-    return ok({ items: ids.map((id: string) => {
+    const items = ids.map((id: string) => {
       const row = find.get(session, id);
-      return { id, status: row?.deleted ? "deleted" : row?.private ? "private" : row?.present ? "present" : "unknown" };
-    }) });
+      return { id, status: row?.deleted ? "deleted" : row?.private ? "private" : row?.excluded ? "excluded" : row?.present ? "present" : "unknown" };
+    });
+    if (!supportsExclusions && items.some(item => item.status === "excluded")) return fail(409, "history_exclusions_required");
+    return ok({ items, ...(supportsExclusions ? { distill_exclusions: true } : {}) });
   }
 }
 

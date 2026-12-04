@@ -7,11 +7,13 @@ import { base64url, object, WireError } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { deviceAccess } from "./store.ts";
 import { Projection } from "./projection.ts";
-import { projectionHead, pruneProjection, relayProjectionBytes, type ChangeRow } from "./projection-store.ts";
+import { projectionHead, projectionInvalidationSince, pruneProjection, relayProjectionBytes } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 
 const tickMs = 5_000;
+// A working relay on a slow link can take longer than one scheduler tick to reply.
+const controlTimeoutMs = 20_000;
 // 单条消息最大 1 MiB，经代理或慢网络时一次存取可能要十几秒（2026-11-23 线上实测 14–17 秒）。
 const messageTimeoutMs = 60_000;
 const pollMs = 60_000;
@@ -226,7 +228,7 @@ export class RelayService {
     }
   }
 
-  private async request(url: string, method: string, token?: string, body?: unknown, timeout = tickMs, space?: string) {
+  private async request(url: string, method: string, token?: string, body?: unknown, timeout = controlTimeoutMs, space?: string) {
     const init: RequestInit = {
       method, redirect: "error", signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeout)]),
       headers: {
@@ -316,7 +318,7 @@ export class RelayService {
     try {
       const response = await proxiedFetch(url, {
         method: "GET", redirect: "error", keepalive: false,
-        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(tickMs)]),
+        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(controlTimeoutMs)]),
       }, proxy);
       void response.body?.cancel().catch(() => {});
       return { ok: response.ok, code: response.ok ? undefined : `HTTP_${response.status}` };
@@ -386,7 +388,7 @@ export class RelayService {
     if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
     try {
-      const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : tickMs;
+      const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : controlTimeoutMs;
       const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout, space.space);
       this.connected.set(space.space, true);
       this.backoff.delete(space.space);
@@ -614,7 +616,7 @@ export class RelayService {
         this.networkFailed(space.space, "ETIMEDOUT");
         this.closeWatch(space.space);
       }
-    }, tickMs);
+    }, controlTimeoutMs);
     deadline.unref();
   }
 
@@ -765,12 +767,8 @@ export class RelayService {
 
       let payload: { kind: string } & Record<string, unknown>;
       if (reset) payload = { kind: "projection.reset", epoch: head.epoch };
-      else if (urgent) {
-        const rows = this.sql.prepare<[number], ChangeRow>(`SELECT kind,entity_id FROM projection_changes
-          WHERE urgent_seq>0 AND urgent_seq>? ORDER BY urgent_seq LIMIT 1001`).all(cursor);
-        payload = rows.length > 1000 ? { kind: "projection.reset", epoch: head.epoch } :
-          { kind: "projection.invalidate", epoch: head.epoch, to_seq: head.seq, items: rows.map(row => ({ kind: row.kind, id: row.entity_id })) };
-      } else {
+      else if (urgent) payload = projectionInvalidationSince(this.sql, cursor, head);
+      else {
         const hint = { kind: "projection.hint", epoch: head.epoch, latest_seq: head.seq };
         if (offline || cursor === 0) payload = hint;
         else {

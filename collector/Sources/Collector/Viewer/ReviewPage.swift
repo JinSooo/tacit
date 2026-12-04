@@ -49,6 +49,7 @@ private struct ReviewDayContent: View {
   let reading: ReviewDayReading
   @State private var picking = false
   @State private var hoveringDateTitle = false
+  @State private var deletionRequest: RecentDeletionSheet.Request?
   @Namespace private var densityPill
   private var securityEvents: TimelineSecurityEventState { reading.securityEvents }
   /// 日期栏上选中的那天；读取完成后才替换正在显示的内容。
@@ -74,6 +75,13 @@ private struct ReviewDayContent: View {
   }
 
   private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
+
+  private var recentDeletionBinding: HubBinding.Route? {
+    guard selectedDay == today, store.remoteBackend?.frozen != true,
+          store.remoteBackend?.recovering != true, let binding = store.api.currentBinding,
+          securityEvents.adminBinding == binding else { return nil }
+    return binding
+  }
 
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { store.timelineDensity }
@@ -115,6 +123,10 @@ private struct ReviewDayContent: View {
     .animation(Motion.standard, value: store.pending.isEmpty)
     .animation(Motion.standard, value: localSetup)
     .onChange(of: selectedDay) { old, new in dateEdge = new < old ? .leading : .trailing }
+    .onChange(of: recentDeletionBinding) { _, binding in
+      if deletionRequest?.binding != binding { deletionRequest = nil }
+    }
+    .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
     .onDisappear { staleTimer?.cancel() }
     .task(id: LoadKey(day: selectedDay, refresh: refresh, revision: store.revision, density: density, backendReady: localSetup == nil)) {
       repeat {
@@ -320,6 +332,10 @@ private struct ReviewDayContent: View {
 
   private var dateControls: some View {
     HStack(spacing: 16) {
+      if localSetup == nil, let binding = recentDeletionBinding {
+        Button(RecentDeletionSheet.title + "…") { deletionRequest = .init(binding: binding) }
+          .buttonStyle(ReviewDateButtonStyle()).font(.system(size: TextSize.body))
+      }
       HStack(spacing: 0) {
         Button { $selectedDay.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: 14) }
           .help(L10n.previousDay).accessibilityLabel(L10n.previousDay).keyboardShortcut("[", modifiers: .command)

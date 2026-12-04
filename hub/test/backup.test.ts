@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { createBackup, restoreBackup, verifyBackup } from "../src/backup.ts";
 import { HubDB } from "../src/db.ts";
+import { resolveTimezone } from "../src/hub-json.ts";
 import { sealedFileStore } from "../src/secrets/sealed-file.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -67,6 +68,33 @@ test("restores a verified bundle into an empty data directory and preserves reco
     finally { restored.close(); }
     expect(existsSync(join(target, "backup-manifest.json"))).toBe(true);
   } finally { ctx.cleanup(); }
+});
+
+test("restores a fixed Hub timezone and lets an unconfigured Hub follow the new machine", () => {
+  const ctx = setup();
+  const key = "0123456789abcdef0123456789abcdef";
+  const priorTZ = process.env.TZ;
+  try {
+    delete process.env.TZ;
+    ctx.db.close();
+    rmSync(ctx.file);
+    new HubDB(ctx.file, key).close();
+    const configFile = join(ctx.dir, "hub.json");
+    writeFileSync(configFile, JSON.stringify({ timezone: "Pacific/Auckland", port: 51234 }));
+    for (const timezone of ["Pacific/Auckland", null]) {
+      if (timezone === null) rmSync(configFile);
+      const name = timezone ? "fixed" : "automatic";
+      const bundle = join(ctx.dir, name + "-backup"), target = join(ctx.dir, name + "-restored");
+      createBackup(ctx.dir, bundle, key);
+      restoreBackup(bundle, target, key);
+      expect(resolveTimezone({}, target)).toEqual({ timezone, source: timezone ? "file" : "unset" });
+      if (timezone) expect(JSON.parse(readFileSync(join(target, "hub.json"), "utf8"))).toEqual({ timezone });
+    }
+  } finally {
+    if (priorTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = priorTZ;
+    ctx.cleanup();
+  }
 });
 
 test("keeps sealed server secrets in the bundle and verifies them with the separate root key", () => {

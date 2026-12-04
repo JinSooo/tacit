@@ -5,7 +5,7 @@ use crate::audio::{PendingSamples, SavedTranscript};
 use crate::config::{read_device_id, read_token};
 use crate::device::pairing::ParsedInvitation;
 use crate::device::projection::ProjectionCache;
-use crate::device::session::{DeviceError, DeviceSession, SessionChannel};
+use crate::device::session::{DeviceError, DeviceSession, ProjectionPush, SessionChannel};
 use crate::device::switch::{CheckedTarget, RemoteBackendSnapshot, SwitchPreview};
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
@@ -86,9 +86,12 @@ async fn request(
     }
     let bound_read = method == Method::GET && path.starts_with("/v1/records/")
         && matches!(path.rsplit('/').next(), Some("quote" | "agent-reads"));
+    let recent_deletion = method == Method::POST
+        && matches!(path, "/v1/privacy/forget/preview" | "/v1/privacy/forget");
+    let quote_marks = path == "/v1/quote-marks" || path.starts_with("/v1/quote-marks/");
     let diagnostic_case = (method == Method::POST && path == "/v1/diagnostic-cases")
         || (method == Method::GET && path.starts_with("/v1/diagnostic-cases/"));
-    if bound_read || diagnostic_case {
+    if bound_read || recent_deletion || quote_marks || diagnostic_case {
         let mut query = query.unwrap_or_default();
         let generation = query.remove("backend_generation")
             .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
@@ -104,6 +107,19 @@ async fn request(
                 return Err("background_unavailable".into());
             }
             reply
+        };
+        return (state.remote.live_read_binding().await == Some(binding))
+            .then_some(reply).ok_or_else(|| "background_unavailable".into());
+    }
+    if method == Method::POST && path.starts_with("/v1/days/") && path.ends_with("/exclude") {
+        let generation = query.as_ref().and_then(|fields| fields.get("backend_generation"))
+            .and_then(|value| value.parse::<u64>().ok()).ok_or("background_unavailable")?;
+        let binding = state.remote.live_read_binding().await
+            .filter(|&(current, _)| current == generation).ok_or("background_unavailable")?;
+        let reply = if binding.1 {
+            remote_request(state, method, path, None, body).await?
+        } else {
+            local_request(state, method, path, None, body).await?
         };
         return (state.remote.live_read_binding().await == Some(binding))
             .then_some(reply).ok_or_else(|| "background_unavailable".into());
@@ -461,6 +477,20 @@ async fn remote_request(
         (Method::GET, ["projects", project, "pending-evidence", id]) => {
             fetch_remote_record(&session, &proj, id, false, Some(project)).await
         }
+        (Method::GET, ["quote-marks"]) => {
+            let fields = query_map(query, &["q", "from", "to", "source", "cursor"], &[], &[]);
+            send_op(&session, "quote-marks.list", Value::Object(fields), timeout).await
+        }
+        (Method::GET, ["quote-marks", "selection"]) => {
+            let fields = query_map(query, &["record_id", "version_id"], &["start", "end"], &[]);
+            send_op(&session, "quote-marks.selection", Value::Object(fields), timeout).await
+        }
+        (Method::PUT, ["quote-marks", "selection"]) => {
+            send_op(&session, "quote-marks.set", body.unwrap_or_else(|| json!({})), timeout).await
+        }
+        (Method::GET, ["quote-marks", id]) => {
+            send_op(&session, "quote-marks.get", json!({ "id": id }), timeout).await
+        }
         (Method::GET, ["records", id, kind @ ("quote" | "agent-reads")]) => {
             let (op, mut fields) = if *kind == "quote" {
                 ("records.quote", query_map(query, &["version_id", "project_id"], &["start", "end"], &[]))
@@ -607,6 +637,16 @@ async fn remote_request(
         }
 
         // --- Timeline edits, pending, facts, distill ---
+        (Method::POST, ["privacy", "forget", "preview"]) =>
+            send_op(&session, "privacy.forget.preview", Value::Object(obj_body()), timeout).await,
+        (Method::POST, ["privacy", "forget"]) => {
+            let res = send_op(&session, "privacy.forget", Value::Object(obj_body()), timeout).await?;
+            if res.status == 200 {
+                proj.clear_memory().await;
+                proj.wake_sync();
+            }
+            Ok(res)
+        }
         (Method::PATCH, ["days", date, "segments", id]) => {
             let mut m = obj_body();
             m.insert("date".into(), Value::String((*date).to_string()));
@@ -625,6 +665,22 @@ async fn remote_request(
             if res.status == 200 {
                 proj.clear_memory().await;
                 proj.wake_sync();
+            }
+            Ok(res)
+        }
+        (Method::POST, ["days", date, "segments", id, "exclude"]) => {
+            let mut m = obj_body();
+            m.insert("date".into(), Value::String((*date).to_string()));
+            m.insert("id".into(), Value::String((*id).to_string()));
+            let res = send_op(&session, "segment.exclude", Value::Object(m), timeout).await?;
+            if res.status == 200 {
+                let invalidation = &res.body["invalidation"];
+                let push = match invalidation["kind"].as_str() {
+                    Some("projection.invalidate") => ProjectionPush::Invalidate(invalidation.clone()),
+                    Some("projection.reset") => ProjectionPush::Reset(invalidation.clone()),
+                    _ => return Err("background_unavailable".into()),
+                };
+                proj.handle_push(push).await;
             }
             Ok(res)
         }

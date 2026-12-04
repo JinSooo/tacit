@@ -49,7 +49,7 @@ struct HistoryExportPage: Decodable {
 }
 
 struct HistoryWithdrawal: Codable, Equatable, Sendable {
-  enum Kind: String, Codable, Sendable { case deleted, `private` }
+  enum Kind: String, Codable, Sendable { case deleted, `private`, excluded }
   let id: String
   let kind: Kind
 }
@@ -90,6 +90,7 @@ struct HistoryImportRemoteProgress: Decodable {
   let next_batch_number: Int
   let finished_at: String?
   let counts: HistoryImportCounts?
+  let distill_exclusions: Bool?
 }
 
 struct HistoryImportReceipt: Decodable {
@@ -154,6 +155,7 @@ struct HistoryImportJournal: Codable, Sendable {
     var pendingSent: Bool?
     var reachedEnd = false
     var finished = false
+    var exclusionProtocol: Bool?
   }
 
   struct Retry: Codable, Sendable {
@@ -164,6 +166,7 @@ struct HistoryImportJournal: Codable, Sendable {
     var fencing: Bool?
     var session: String?
     var received = false
+    var exclusionProtocol: Bool?
   }
 
   var retry: Retry?

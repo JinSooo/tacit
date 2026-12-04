@@ -14,11 +14,15 @@ import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStor
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
 import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
+import { acknowledgeDeviceChanges, androidAudioOwners, enqueueRepairedAndroidDeletions, enqueueSummaryExclusions, ownedSummaryExclusions,
+  registerAndroidPairingProof, verifyAndroidPairingProof } from "./summary-exclusions.ts";
+import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
 import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
 import { deleteTimelineSegment } from "../timeline.ts";
 import { DistillStore } from "../distill/store.ts";
+import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
 import { directProjectionBytes, flushProjectionDraft, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
@@ -51,6 +55,7 @@ type Invitation = { code: Buffer; expires: number; relay: RelayConfig | null; ro
 type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revision?: number; authenticating?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Result = { status: number; body: object };
 const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
+const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify"]);
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -297,6 +302,7 @@ export class DeviceService {
     this.sql.transaction(() => {
       if (this.boundHubID() !== identity.hubID) {
         this.sql.prepare("DELETE FROM device_changes").run();
+        this.sql.prepare("DELETE FROM android_audio_pairing_keys").run();
         this.relay.revokeDevice();
         for (const { id } of this.sql.prepare<[], { id: string }>("SELECT id FROM devices").all()) {
           auditSecurity(this.sql, "device.remove", { target: id, code: "hub_identity_changed", now: this.clock() });
@@ -624,11 +630,13 @@ export class DeviceService {
     const execute = async () => {
       if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
       if (device !== null) this.touch(device, registered!.public_key);
-      return await this.execute(input, nonce, device, pairKey, identity.hubID, envelope.ct.length - suite.aead.tagSize, context,
+      return await this.execute(input, nonce, device, pairKey, identity, envelope.ct.length - suite.aead.tagSize, context,
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"));
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
-    const reading = device !== null && (input?.op === "projection.pull" || typeof input?.op === "string" && (uncachedReads.has(input.op) || input.op === "diagnostic.case.create" || projectionReads.has(input.op)));
+    const reading = device !== null && typeof input?.op === "string" &&
+      (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
+        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op));
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
@@ -666,7 +674,9 @@ export class DeviceService {
   }
 
   private async execute(input: Record<string, unknown> | null, nonce: string, device: string | null,
-                        pairKey: Buffer | null, hubID: string, requestBytes: number, context?: RelayRequest, hash?: string): Promise<Result | null> {
+                        pairKey: Buffer | null, identity: Awaited<ReturnType<typeof identityFromRaw>>, requestBytes: number,
+                        context?: RelayRequest, hash?: string): Promise<Result | null> {
+    const { hubID } = identity;
     const space = context?.mailbox.space, up = context?.mailbox.up;
     let retryRead = false;
     if (context) {
@@ -699,7 +709,7 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
-      if (context && typeof input?.op === "string" && freshRecordReads.has(input.op)) {
+      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op))) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
@@ -721,7 +731,7 @@ export class DeviceService {
         .run(device ?? "", nonce, now).changes > 0;
       const replay = () => context ? null : fail(400, "请求 nonce 已使用");
       if (device === null && op === "pair") {
-        return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember);
+        return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember, identity.keys);
       }
       if (context?.mailbox.state === "pair_reply") return null;
       const memoryOnly = uncachedReads.has(op);
@@ -774,7 +784,7 @@ export class DeviceService {
   }
 
   private async pair(body: Record<string, unknown>, publicKey: Buffer, hubID: string, nonce: string, context: RelayRequest | undefined,
-                     claim: () => boolean, remember: (result: Result) => Result) {
+                     claim: () => boolean, remember: (result: Result) => Result, hubKeys: CryptoKeyPair) {
     const now = this.clock(), invite = this.currentInvite(now), code = base64url(body.code, 16);
     const key = code && pairReceiptKey(code);
     const platform = body.platform;
@@ -804,6 +814,8 @@ export class DeviceService {
     if (!valid) return commitError(fail(403, "配对邀请无效或已过期"), "invite_invalid");
     if (!validDevice) return commitError(fail(400, "设备名称或平台无效"), "platform_or_name_invalid");
     if (platform === "android" && invite.role === "admin") return commitError(fail(403, devicePermissionDenied), "platform_role");
+    const continuityKey = platform === "android"
+      ? await verifyAndroidPairingProof(body.audio_continuity, hubKeys, code.toString("base64url"), publicKey) ?? publicKey : null;
     const conflictingKey = () => this.sql.prepare("SELECT 1 FROM devices WHERE public_key=? AND (local_only=1 OR role='agent')").get(publicKey);
     if (conflictingKey()) return commitError(fail(409, "公钥已用于其他设备"), "key_conflict");
     const device_id = allocateDeviceID(this.sql, platform);
@@ -834,6 +846,7 @@ export class DeviceService {
         this.sql.prepare("DELETE FROM distill_state WHERE k=?").run(inviteKey);
         this.sql.prepare("INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role) VALUES(?,?,?,?,?,?,?)")
           .run(device_id, name, platform, publicKey, at, at, invite.role);
+        if (continuityKey) registerAndroidPairingProof(this.sql, device_id, continuityKey);
         auditSecurity(this.sql, "pair.complete", { actor: device_id, target: device_id, code: invite.role, now: this.clock() });
         if (projectionRoles(invite.role)) touchProjectionDay(this.sql, localDateString(this.clock()));
         if (provisioned) this.relay.setState(provisioned.box, "active");
@@ -891,11 +904,11 @@ export class DeviceService {
         const row = first.get(item.record_ids[0]!, device);
         const g = row && conversationsIn(this.hub, row.t_start_ms, row.t_start_ms, device).find(g => g.record_ids.includes(item.record_ids[0]!));
         const same = g && g.record_ids.length === item.record_ids.length && g.record_ids.every(id => item.record_ids.includes(id));
-        if (!g || !same || g.private) { stale.push(item.id); continue; }
-        saveSummary(this.hub, g, item);
+        if (!g || !same || g.private || !saveSummary(this.hub, g, item)) { stale.push(item.id); continue; }
         saved.push(item.id);
       }
-      return { saved, stale };
+      const excluded = ownedSummaryExclusions(this.sql, androidAudioOwners(this.sql, device), items.flatMap(item => item.record_ids));
+      return { saved, stale, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
     }).immediate();
   }
 
@@ -994,9 +1007,11 @@ export class DeviceService {
           !["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.locate", "days.active"].includes(op))) {
         throw new InputError("include_private 无效");
       }
+      if (op === "quote-marks.selection") return ok({ ...new QuoteMarks(this.hub).selection(body), can_mark: role === "admin" });
       return ok(projection.read(op, body, max, includePrivate));
     }
     const isDesktop = access.platform === "mac" || access.platform === "windows";
+    if (op === quoteMarkWrite) return ok(new QuoteMarks(this.hub).set(body));
     if (op === "agent.enroll") {
       if (!isDesktop || local_only) return this.denied(device, op);
       const device_id = enrollRemoteAgent(this.sql, device, body.agent_pk, this.clock());
@@ -1028,12 +1043,19 @@ export class DeviceService {
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");
         return ok({ deleted: remove(body.ids) });
+      case "privacy.forget.preview": return ok(this.hub.previewRecentDeletion(body.minutes, this.clock()));
+      case "privacy.forget": return ok(this.hub.forgetRecent(body, this.clock(), remove));
       case "segment.delete": {
         if (typeof body.date !== "string" || typeof body.id !== "string") throw new InputError("缺少日期或段编号");
         const deleted = deleteTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, remove);
         if (!deleted) return fail(404, "内容不存在");
         if (deleted.changed) return fail(409, "这段记录已更新，请刷新后再确认删除");
         return ok(deleted);
+      }
+      case "segment.exclude": {
+        if (!isDesktop) return this.denied(device, op);
+        if (typeof body.date !== "string" || typeof body.id !== "string") throw new InputError("缺少日期或段编号");
+        return ok(excludeTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, this.clock()));
       }
       case "devices.role.update":
         try { return ok(updateDeviceRole(this.sql, body.id, body.role, { actor: device, now: this.clock() })); }
@@ -1043,9 +1065,21 @@ export class DeviceService {
         }
       case "devices.remove": return ok(removeDevice(this.sql, body.id, { actor: device, now: this.clock() }));
       case "relay": return ok({ relay: this.relay.config(device), role });
-      case "sync": return ok({ ...this.hub.deviceChanges(device, cursorOf(body.cursor)), language: readGeneral(this.hub).language });
+      case "sync": {
+        const cursor = cursorOf(body.cursor);
+        const includeExclusions = access.platform === "android" && body.summary_exclusions === true;
+        if (includeExclusions && !this.hub.frozen) {
+          const owners = androidAudioOwners(this.sql, device);
+          this.sql.transaction(() => {
+            enqueueSummaryExclusions(this.hub, device, owners, this.clock());
+            enqueueRepairedAndroidDeletions(this.sql, device, owners);
+          }).immediate();
+        }
+        return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions), language: readGeneral(this.hub).language });
+      }
       case "sync.ack":
-        this.sql.prepare("DELETE FROM device_changes WHERE device=? AND seq<=?").run(device, cursorOf(body.cursor));
+        acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor),
+          access.platform === "android", access.platform === "android" && body.summary_exclusions === true);
         return ok({ ok: true });
       case "audio.sync": return ok(this.audio.sync(device));
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));

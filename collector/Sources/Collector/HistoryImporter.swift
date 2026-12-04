@@ -96,6 +96,14 @@ import Foundation
       return
     }
     guard state.backup == .available else { return }
+    if let retry = state.retry, retry.exclusionProtocol != true {
+      try await recoverStaleRetry(retry, state: &state, on: route)
+      try save(state, on: route)
+    }
+    if let attempt = state.attempt, attempt.exclusionProtocol != true {
+      try await restart(attempt, state: &state, on: route)
+      return
+    }
     let attempt = state.attempt
     if state.sourceCheckedGeneration != route.generation || attempt == nil {
       guard !state.paused, await operations.mayImport(route), !gate.isPaused else { return }
@@ -111,7 +119,10 @@ import Foundation
     if attempt?.pending != nil {
       guard await operations.mayImport(route), !gate.isPaused else { return }
       // Pausing cannot abandon a receipt in flight.
-      try await uploadPending(&state, on: route)
+      do { try await uploadPending(&state, on: route) }
+      catch FrozenHistoryCommands.Failure.snapshotChanged, Failure.changedSnapshot {
+        if let attempt = state.attempt { try await restart(attempt, state: &state, on: route) }
+      }
       return
     }
     if let attempt, attempt.reachedEnd, !attempt.finished {
@@ -119,10 +130,14 @@ import Foundation
       try await finish(attempt, state: &state, on: route)
       return
     }
-    if attempt?.finished == true {
-      if state.retry != nil {
+    if let attempt, attempt.finished {
+      if let retry = state.retry {
         guard await operations.mayImport(route), !gate.isPaused else { return }
-        try await processRetry(&state, on: route)
+        do { try await processRetry(&state, on: route) }
+        catch FrozenHistoryCommands.Failure.snapshotChanged, Failure.changedSnapshot {
+          try await recoverStaleRetry(retry, state: &state, on: route)
+          try await restart(attempt, state: &state, on: route)
+        }
         return
       }
       // Withdrawals change the frozen file's snapshot fingerprint. Wait until
@@ -169,7 +184,57 @@ import Foundation
 
   private func newAttempt(_ page: HistoryExportPage) throws -> HistoryImportJournal.Attempt {
     guard page.total >= 0, page.private_count >= 0 else { throw Failure.invalidReceipt }
-    return .init(snapshot: page.snapshot_id, total: page.total, pageSize: pageSize, privateCount: page.private_count)
+    return .init(snapshot: page.snapshot_id, total: page.total, pageSize: pageSize, privateCount: page.private_count, exclusionProtocol: true)
+  }
+
+  private func restart(_ attempt: HistoryImportJournal.Attempt, state: inout HistoryImportJournal,
+                       on route: HubBinding.Route) async throws {
+    if let session = attempt.session, let pending = attempt.pending, attempt.pendingSent != false {
+      let status: HistoryImportRemoteProgress = try await send("status", [
+        "session_id": .string(session), "read_nonce": .string(UUID().uuidString),
+      ], on: route)
+      guard status.distill_exclusions == true, status.session_id == session, status.snapshot_id == attempt.snapshot,
+            status.hub_id == route.remote?.hub_id else { throw Failure.invalidReceipt }
+      if status.next_batch_number == attempt.batch, attempt.exclusionProtocol == true {
+        // Fence a stale payload that may still be in transit. If it won the race,
+        // the next status request will find the receipt and retain its mapped IDs.
+        let empty: HistoryImportReceipt = try await send("batch", [
+          "session_id": .string(session), "batch_number": .int(Int64(attempt.batch)),
+          "records": .array([]), "seal_empty": .bool(true),
+        ], on: route)
+        try empty.validate(session: session, batch: attempt.batch, ids: [])
+      } else if status.next_batch_number == attempt.batch + 1 {
+        let mapped = try await verification(pending, session: session, route: route).filter { $0.status != .unknown }
+        state.sessions[session, default: .init()].ids.append(contentsOf: mapped.map(\.id))
+      } else if status.next_batch_number != attempt.batch {
+        throw Failure.unreconciled
+      }
+    }
+    state.attempt = nil
+    state.sourceCheckedGeneration = nil
+    try save(state, on: route)
+  }
+
+  private func recoverStaleRetry(_ retry: HistoryImportJournal.Retry, state: inout HistoryImportJournal,
+                                  on route: HubBinding.Route) async throws {
+    if let session = retry.session, !retry.received {
+      if retry.exclusionProtocol == true {
+        do {
+          let empty: HistoryImportReceipt = try await send("batch", [
+            "session_id": .string(session), "batch_number": .int(1), "records": .array([]), "seal_empty": .bool(true),
+          ], on: route)
+          try empty.validate(session: session, batch: 1, ids: [])
+        } catch DeviceClientError.operationError(_, 409, "batch_changed") {
+          // The earlier payload already committed. Its mapping is still needed for withdrawals.
+        }
+      }
+      let first = try await operations.export(nil, pageSize)
+      let record = try await findRetryRecord(retry.id, snapshot: first.snapshot_id, first: first)
+      let candidates = [record?["corrects"]?.stringValue, retry.id].compactMap { $0 }
+      let mapped = try await verification(candidates, session: session, route: route).filter { $0.status != .unknown }
+      state.sessions[session] = .init(ids: mapped.map(\.id))
+    }
+    state.retry = nil
   }
 
   private func readPage(_ attempt: HistoryImportJournal.Attempt) async throws -> HistoryExportPage {
@@ -183,7 +248,7 @@ import Foundation
 
   private func begin(_ page: HistoryExportPage, state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
     let reply: HistoryImportRemoteProgress = try await send("begin", beginBody(page, route: route), on: route)
-    guard reply.hub_id == route.remote?.hub_id, reply.snapshot_id == page.snapshot_id,
+    guard reply.distill_exclusions == true, reply.hub_id == route.remote?.hub_id, reply.snapshot_id == page.snapshot_id,
           UUID(uuidString: reply.session_id) != nil, reply.next_batch_number == 1, reply.finished_at == nil else {
       throw Failure.invalidReceipt
     }
@@ -247,7 +312,7 @@ import Foundation
     catch DeviceClientError.operationError(_, _, "authorization_expired") {
       guard !gate.isPaused else { throw Failure.busy }
       let renewal: HistoryImportRemoteProgress = try await send("begin", beginBody(source, route: route), on: route)
-      guard renewal.session_id == session, renewal.snapshot_id == source.snapshot_id, renewal.hub_id == route.remote?.hub_id else {
+      guard renewal.distill_exclusions == true, renewal.session_id == session, renewal.snapshot_id == source.snapshot_id, renewal.hub_id == route.remote?.hub_id else {
         throw Failure.invalidReceipt
       }
       guard !gate.isPaused else { throw Failure.busy }
@@ -260,7 +325,7 @@ import Foundation
                               on route: HubBinding.Route, definitivelyRejected: Bool = false) async throws {
     let body: [String: DeviceJSON] = ["session_id": .string(session), "read_nonce": .string(UUID().uuidString)]
     let remote: HistoryImportRemoteProgress = try await send("status", body, on: route)
-    guard remote.session_id == session, remote.snapshot_id == attempt.snapshot,
+    guard remote.distill_exclusions == true, remote.session_id == session, remote.snapshot_id == attempt.snapshot,
           remote.hub_id == route.remote?.hub_id else { throw Failure.invalidReceipt }
     if remote.next_batch_number == attempt.batch + 1 {
       // The previous transport committed the full batch. Reconcile it through
@@ -353,22 +418,20 @@ import Foundation
 
   private func finish(_ attempt: HistoryImportJournal.Attempt, state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
     guard let session = attempt.session else { throw Failure.invalidReceipt }
-    let body: [String: DeviceJSON] = ["session_id": .string(session)]
+    let page = try await operations.export(nil, 1)
+    guard page.snapshot_id == attempt.snapshot else {
+      try await restart(attempt, state: &state, on: route)
+      return
+    }
+    let body: [String: DeviceJSON] = ["session_id": .string(session), "distill_exclusions": .bool(true)]
     let reply: HistoryImportRemoteProgress
     do { reply = try await send("finish", body, on: route) }
     catch DeviceClientError.operationError(_, _, "authorization_expired") {
-      let page = try await operations.export(nil, attempt.pageSize)
-      guard page.snapshot_id == attempt.snapshot else {
-        state.attempt = try newAttempt(page)
-        state.backupPrivateCount = page.private_count
-        try save(state, on: route)
-        return
-      }
       let renewal: HistoryImportRemoteProgress = try await send("begin", beginBody(page, route: route), on: route)
-      guard renewal.session_id == session else { throw Failure.invalidReceipt }
+      guard renewal.distill_exclusions == true, renewal.session_id == session else { throw Failure.invalidReceipt }
       reply = try await send("finish", body, on: route)
     }
-    guard reply.session_id == session, reply.snapshot_id == attempt.snapshot, reply.finished_at != nil,
+    guard reply.distill_exclusions == true, reply.session_id == session, reply.snapshot_id == attempt.snapshot, reply.finished_at != nil,
           reply.hub_id == route.remote?.hub_id, reply.next_batch_number == attempt.batch else { throw Failure.invalidReceipt }
     state.attempt?.finished = true
     state.paused = false
@@ -381,7 +444,9 @@ import Foundation
     var ids: [String] = []
     var size = 0
     for record in records.prefix(200) {
-      guard let id = record["id"]?.stringValue, validID(id) else { throw Failure.invalidReceipt }
+      guard let id = record["id"]?.stringValue, validID(id), record["distill_excluded"]?.boolValue != nil else {
+        throw Failure.invalidReceipt
+      }
       size += try encoder.encode(record).count + 1
       if size > budget { break }
       ids.append(id)
@@ -476,52 +541,65 @@ import Foundation
     let changes: [HistoryWithdrawal]
     let cursor: Int
     let more: Bool
+    let distill_exclusions: Bool?
+    let withdrawal_head: Int?
   }
 
   private struct Verification: Decodable {
     struct Item: Decodable {
-      enum Status: String, Decodable { case present, deleted, `private`, unknown }
+      enum Status: String, Decodable { case present, deleted, `private`, excluded, unknown }
       let id: String
       let status: Status
     }
     let items: [Item]
+    let distill_exclusions: Bool?
   }
 
   private func reconcileSessions(_ state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
     var appliedChanges = false
-    for session in state.sessions.keys.sorted() {
-      guard let known = state.sessions[session] else { throw Failure.invalidReceipt }
-      if known.ids.isEmpty { continue }
-      let ids = Set(known.ids)
-      var body: [String: DeviceJSON] = ["session_id": .string(session)]
-      if known.withdrawalOnly == true { body["withdrawal_only"] = .bool(true) }
-      var cursor = known.cursor
-      var verified = false
-      while true {
-        try Task.checkCancellation()
-        let reply: Changes
-        do {
-          reply = try await send("changes", body.merging(["after": .int(Int64(cursor))]) { _, after in after }, on: route)
-        } catch DeviceClientError.operationError(_, _, "cursor_unknown") where !verified {
-          appliedChanges = try await verify(known.ids, session: session, state: &state, route: route) || appliedChanges
-          cursor = 0
-          verified = true
-          continue
+    // A change in an earlier session can arrive while reading a later session.
+    var heads = Set<Int>()
+    repeat {
+      heads.removeAll()
+      for session in state.sessions.keys.sorted() {
+        guard let known = state.sessions[session] else { throw Failure.invalidReceipt }
+        if known.ids.isEmpty { continue }
+        let ids = Set(known.ids)
+        var body: [String: DeviceJSON] = ["session_id": .string(session), "distill_exclusions": .bool(true)]
+        if known.withdrawalOnly == true { body["withdrawal_only"] = .bool(true) }
+        var cursor = known.cursor
+        var verified = false
+        while true {
+          try Task.checkCancellation()
+          let reply: Changes
+          do {
+            body["after"] = .int(Int64(cursor))
+            body["read_nonce"] = .string(UUID().uuidString)
+            reply = try await send("changes", body, on: route)
+          } catch DeviceClientError.operationError(_, _, "cursor_unknown") where !verified {
+            appliedChanges = try await verify(known.ids, session: session, state: &state, route: route) || appliedChanges
+            cursor = 0
+            verified = true
+            continue
+          }
+          guard reply.distill_exclusions == true, let head = reply.withdrawal_head, head >= reply.cursor, reply.cursor >= cursor, reply.changes.count <= 200,
+                reply.changes.allSatisfy({ ids.contains($0.id) }),
+                reply.changes.isEmpty == (reply.cursor == cursor),
+                !reply.more || !reply.changes.isEmpty else { throw Failure.invalidReceipt }
+          if !reply.changes.isEmpty {
+            try await applyWithdrawals(reply.changes, session: session, state: &state)
+            appliedChanges = true
+          }
+          state.sessions[session]?.cursor = reply.cursor
+          try save(state, on: route)
+          if reply.changes.isEmpty {
+            heads.insert(head)
+            break
+          }
+          cursor = reply.cursor
         }
-        guard reply.cursor >= cursor, reply.changes.count <= 200,
-              reply.changes.allSatisfy({ ids.contains($0.id) }),
-              reply.changes.isEmpty == (reply.cursor == cursor),
-              !reply.more || !reply.changes.isEmpty else { throw Failure.invalidReceipt }
-        if !reply.changes.isEmpty {
-          try await applyWithdrawals(reply.changes, session: session, state: &state)
-          appliedChanges = true
-        }
-        state.sessions[session]?.cursor = reply.cursor
-        try save(state, on: route)
-        if !reply.more { break }
-        cursor = reply.cursor
       }
-    }
+    } while heads.count > 1
     if appliedChanges {
       // Keep the import denominator tied to its original snapshot, while showing the
       // current private count in the backup after withdrawals.
@@ -544,6 +622,7 @@ import Foundation
         case .unknown: throw Failure.unreconciled
         case .deleted: withdrawals.append(.init(id: item.id, kind: .deleted))
         case .private: withdrawals.append(.init(id: item.id, kind: .private))
+        case .excluded: withdrawals.append(.init(id: item.id, kind: .excluded))
         }
       }
       if !withdrawals.isEmpty {
@@ -571,10 +650,11 @@ import Foundation
 
   private func verification(_ ids: [String], session: String, route: HubBinding.Route,
                             withdrawalOnly: Bool = false) async throws -> [Verification.Item] {
-    var body: [String: DeviceJSON] = ["session_id": .string(session), "ids": .array(ids.map(DeviceJSON.string))]
+    var body: [String: DeviceJSON] = ["session_id": .string(session), "ids": .array(ids.map(DeviceJSON.string)),
+      "distill_exclusions": .bool(true), "read_nonce": .string(UUID().uuidString)]
     if withdrawalOnly { body["withdrawal_only"] = .bool(true) }
     let reply: Verification = try await send("verify", body, on: route)
-    guard reply.items.map(\.id) == ids else { throw Failure.invalidReceipt }
+    guard reply.distill_exclusions == true, reply.items.map(\.id) == ids else { throw Failure.invalidReceipt }
     return reply.items
   }
 
@@ -587,8 +667,16 @@ import Foundation
       var state = try load(on: route)
       if state.backup == .deleted { return .emptyLocalBackend }
       guard state.backup == .available, FileManager.default.fileExists(atPath: files.database.path) else { return .incomplete }
+      if let retry = state.retry, retry.exclusionProtocol != true {
+        try await recoverStaleRetry(retry, state: &state, on: route)
+        try save(state, on: route)
+      }
       guard state.retry == nil else { throw Failure.unreconciled }
-      if state.attempt?.pending != nil { try await uploadPending(&state, on: route) }
+      if let attempt = state.attempt, attempt.exclusionProtocol != true {
+        try await restart(attempt, state: &state, on: route)
+      } else if state.attempt?.pending != nil {
+        try await uploadPending(&state, on: route)
+      }
       // A previously imported ID that conflicts under the new actor may be
       // private on the hub. Without a mapping we cannot safely reopen it.
       guard state.unverifiedPreviousIDs?.isEmpty != false else { throw Failure.unreconciled }
@@ -634,7 +722,7 @@ import Foundation
       let page = try await operations.export(nil, 1)
       let scope = SHA256.hash(data: Data((page.snapshot_id + UUID().uuidString).utf8))
         .map { String(format: "%02x", $0) }.joined()
-      state.retry = .init(id: id, snapshot: page.snapshot_id, requestSnapshot: scope, identities: page.identities)
+      state.retry = .init(id: id, snapshot: page.snapshot_id, requestSnapshot: scope, identities: page.identities, exclusionProtocol: true)
     } else {
       state.attempt?.issues[index] = .init(id: id, category: "kept_in_backup")
     }
@@ -661,9 +749,10 @@ import Foundation
 
   private func processRetry(_ state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
     guard var retry = state.retry, let identity = route.remote else { return }
+    let first = try await operations.export(nil, pageSize)
+    guard first.snapshot_id == retry.snapshot else { throw Failure.changedSnapshot }
     if !retry.received {
       var fencedEmpty = false
-      let first = try await operations.export(nil, pageSize)
       guard let record = try await findRetryRecord(retry.id, snapshot: retry.snapshot, first: first) else {
         state.retry = nil
         try save(state, on: route)
@@ -719,7 +808,7 @@ import Foundation
         let status: HistoryImportRemoteProgress = try await send("status", [
           "session_id": .string(remote.session_id), "read_nonce": .string(UUID().uuidString),
         ], on: route)
-        guard status.session_id == remote.session_id, status.snapshot_id == retry.requestSnapshot,
+        guard status.distill_exclusions == true, status.session_id == remote.session_id, status.snapshot_id == retry.requestSnapshot,
               status.hub_id == identity.hub_id, status.next_batch_number == 2,
               let count = status.counts?.total, count == 0 || count == ids.count else { throw Failure.invalidReceipt }
         fencedEmpty = count == 0
@@ -751,7 +840,7 @@ import Foundation
       try save(state, on: route)
     }
     guard let session = retry.session else { throw Failure.invalidReceipt }
-    let body: [String: DeviceJSON] = ["session_id": .string(session)]
+    let body: [String: DeviceJSON] = ["session_id": .string(session), "distill_exclusions": .bool(true)]
     let reply: HistoryImportRemoteProgress
     do { reply = try await send("finish", body, on: route) }
     catch DeviceClientError.operationError(_, _, "authorization_expired") {
@@ -761,7 +850,7 @@ import Foundation
       _ = try await renewRetry(retry, identities: identities, on: route)
       reply = try await send("finish", body, on: route)
     }
-    guard reply.session_id == session, reply.hub_id == identity.hub_id, reply.snapshot_id == retry.requestSnapshot,
+    guard reply.distill_exclusions == true, reply.session_id == session, reply.hub_id == identity.hub_id, reply.snapshot_id == retry.requestSnapshot,
           reply.next_batch_number == 2, reply.finished_at != nil else { throw Failure.invalidReceipt }
     state.retry = nil
     try save(state, on: route)
@@ -772,7 +861,7 @@ import Foundation
     let reply: HistoryImportRemoteProgress = try await send("begin", [
       "hub_id": .string(route.remote?.hub_id ?? ""), "snapshot_id": .string(retry.requestSnapshot), "identities": .array(identities),
     ], on: route)
-    guard reply.hub_id == route.remote?.hub_id, reply.snapshot_id == retry.requestSnapshot,
+    guard reply.distill_exclusions == true, reply.hub_id == route.remote?.hub_id, reply.snapshot_id == retry.requestSnapshot,
           UUID(uuidString: reply.session_id) != nil, retry.session == nil || retry.session == reply.session_id else {
       throw Failure.invalidReceipt
     }
@@ -918,7 +1007,7 @@ import Foundation
     case DeviceClientError.envelopeTooLarge: return "batch_requires_connection_with_more_capacity"
     case DeviceClientError.operationError(_, _, let category):
       let known = ["session_unknown", "scope_changed", "batch_changed", "batch_out_of_order", "hub_mismatch",
-                   "authorization_expired", "device_collision", "batch_too_large", "invalid_scope"]
+                   "authorization_expired", "device_collision", "batch_too_large", "invalid_scope", "history_exclusions_required"]
       return category.flatMap { known.contains($0) ? $0 : nil } ?? "remote_rejected"
     default: return "connection_or_storage_unavailable"
     }

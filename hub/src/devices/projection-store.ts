@@ -183,6 +183,13 @@ export function projectionHead(sql: SQL) {
     COALESCE(CAST((SELECT v FROM distill_state WHERE k='projection_floor_seq') AS INTEGER),0) AS floor`).get()!;
 }
 
+export function projectionInvalidationSince(sql: SQL, cursor: number, head = projectionHead(sql)) {
+  const items = sql.prepare<[number], { kind: ProjectionKind; id: string }>(`SELECT kind,entity_id AS id FROM projection_changes
+    WHERE urgent_seq>? ORDER BY urgent_seq LIMIT 1001`).all(cursor);
+  return items.length > 1000 ? { kind: "projection.reset" as const, epoch: head.epoch } :
+    { kind: "projection.invalidate" as const, epoch: head.epoch, to_seq: head.seq, items };
+}
+
 /** A restore/rebuild discards client cursors while retaining the current entity index. */
 export function resetProjection(sql: SQL, minimumEpoch = 1) {
   sql.transaction(() => {

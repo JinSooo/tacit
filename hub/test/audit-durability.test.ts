@@ -78,7 +78,7 @@ test("检索词横跨审计长度边界时，落盘前应先识别完整凭据",
     const q = prefix + syntheticToken + " 额外搜索文字";
     expect((await reads.handle("search", new URLSearchParams({ tool: "codex", q }))).status).toBe(200);
     const args = reads.audit(new URLSearchParams()).reads[0]!.args;
-    expect(args).toEqual({ q_length: q.length, q: prefix + "[已脱敏:Bearer]" });
+    expect(args).toEqual({ record_result_count: 0, q_length: q.length, q: prefix + "[已脱敏:Bearer]" });
   } finally { ctx.cleanup(); }
 });
 
@@ -101,9 +101,9 @@ test("审计接口到期即隐藏检索词，保留参数和未到期的检索�
       expect(response.status).toBe(200);
       const audit = (await response.json()).reads;
       expect(audit.find((row: { tool: string }) => row.tool === "old").args)
-        .toEqual({ q_length: 4, session: "synthetic-session" });
+        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session" });
       expect(audit.find((row: { tool: string }) => row.tool === "fresh").args)
-        .toEqual({ q_length: 4, session: "synthetic-session", q: "合成检索" });
+        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session", q: "合成检索" });
     } finally { time.mockRestore(); }
   } finally { ctx.cleanup(); }
 });
@@ -123,7 +123,7 @@ test("另一个后台连接重放已缓存的待写审计时，不恢复真删�
     ctx.db.db.exec("DROP TRIGGER reject_audit");
     const audit = new AgentReads(other).audit(new URLSearchParams()).reads;
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.args).toEqual({ q_length: 4, session: "synthetic-session" });
+    expect(audit[0]!.args).toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session" });
   } finally {
     other?.close();
     ctx.cleanup();

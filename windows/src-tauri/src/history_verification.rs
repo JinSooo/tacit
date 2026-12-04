@@ -2,7 +2,7 @@ use crate::config::AppPaths;
 use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, process::Stdio, sync::Arc};
+use std::{fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, atomic::Ordering}};
 use tauri::{State, WebviewWindow};
 use tokio::{io::AsyncWriteExt, process::Command, time::{timeout, Duration}};
 
@@ -67,6 +67,156 @@ pub(crate) async fn settings_pick_backup_destination(
     }
     #[cfg(not(windows))]
     Err("unavailable")
+}
+
+const INITIAL_HISTORY_MARKER: &str = ".initial-history-choice";
+
+pub(crate) fn await_initial_history_choice(data: &Path) -> bool {
+    use crate::device::binding::{read_hub_binding, BindingPhase};
+    if !read_hub_binding(data).is_ok_and(|binding| binding.phase == BindingPhase::Local) {
+        return false;
+    }
+    let marker = data.join(INITIAL_HISTORY_MARKER);
+    if marker.is_file() {
+        return true;
+    }
+    if ["history.db", "app-setup.json"].iter().any(|name| data.join(name).exists()) {
+        return false;
+    }
+    crate::config::atomic_write(&marker, b"pending\n").is_ok()
+}
+
+#[tauri::command]
+pub(crate) async fn settings_finish_initial_history_choice(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::StatusSnapshot, &'static str> {
+    if state.initial_history_choice.load(Ordering::SeqCst) {
+        match fs::remove_file(state.paths.data_dir.join(INITIAL_HISTORY_MARKER)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("backup_failed"),
+        }
+        state.recording_pause.observe(|paused| {
+            state.paused.store(paused, Ordering::SeqCst);
+            state.initial_history_choice.store(false, Ordering::SeqCst);
+            crate::notify_collectors_of_pause(&state, paused);
+        });
+        crate::emit_status_changed(&app);
+    }
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub(crate) async fn settings_incremental_backup_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    backup_command(&state.paths, "status", &[], None).await
+}
+
+#[tauri::command]
+pub(crate) async fn settings_save_incremental_backup(
+    state: State<'_, Arc<AppState>>,
+    parent: Option<String>,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    let args = parent.as_ref().map(|path| ["--output", path.as_str()]);
+    backup_command(&state.paths, "save", args.as_ref().map_or(&[], |args| args.as_slice()), None).await
+}
+
+#[tauri::command]
+pub(crate) async fn settings_list_backup_points(
+    state: State<'_, Arc<AppState>>,
+    folder: String,
+) -> Result<serde_json::Value, &'static str> {
+    backup_command(&state.paths, "points", &["--bundle", &folder], None).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RestoreRequest {
+    folder: String,
+    point: Option<String>,
+    format: BackupKeyFormat,
+    secret: String,
+}
+
+#[tauri::command]
+pub(crate) async fn settings_restore_local_backup(
+    state: State<'_, Arc<AppState>>,
+    request: RestoreRequest,
+) -> Result<serde_json::Value, &'static str> {
+    // Keep the switch and shutdown lifecycle under native control, even if the dialog is closed.
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+        let mut secret = request.secret.into_bytes();
+        if secret.is_empty() || secret.len() > 4096 {
+            secret.fill(0);
+            return Err("backup_key_invalid");
+        }
+        let kind = match request.format {
+            BackupKeyFormat::Database => "database",
+            BackupKeyFormat::Sealed => "sealed",
+        };
+        let mut args = vec!["--bundle", &request.folder, "--format", kind, "--key-stdin"];
+        if let Some(point) = &request.point {
+            args.extend(["--point", point.as_str()]);
+        }
+        state.hub.stop_for_remote().await;
+        let response = backup_command(&state.paths, "restore-local", &args, Some(secret)).await;
+        let mut ready = state.hub.ready_port_rx();
+        state.hub.resume_local().await;
+        let restarted = timeout(Duration::from_secs(60), ready.wait_for(|port| port.is_some())).await;
+        if response.is_ok() && !matches!(restarted, Ok(Ok(_))) {
+            return Err("backup_restart_failed");
+        }
+        response
+    })
+    .await
+    .map_err(|_| "backup_failed")?
+}
+
+async fn backup_command(
+    paths: &AppPaths,
+    action: &str,
+    args: &[&str],
+    secret: Option<Vec<u8>>,
+) -> Result<serde_json::Value, &'static str> {
+    let mut input = secret.unwrap_or_default();
+    let mut command = Command::new(&paths.bun_exe);
+    configure_no_window(&mut command);
+    command.arg("--no-install").arg(paths.hub_cli())
+        .args(["backup", action, "--data-dir"])
+        .arg(&paths.data_dir).args(args)
+        .current_dir(&paths.runtime_dir)
+        .stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn();
+    let Ok(mut child) = child else {
+        input.fill(0);
+        return Err("backup_failed");
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&input).await;
+    }
+    input.fill(0);
+    let result = child.wait_with_output().await.map_err(|_| "backup_failed")?;
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        for code in [
+            "backup_target_not_empty", "backup_key_invalid", "backup_database_in_use",
+            "backup_destination_unavailable", "backup_destination_other_library",
+            "backup_source_sidecar", "backup_file_changed", "backup_file_missing",
+            "backup_bundle_invalid", "backup_database_invalid", "backup_target_is_source",
+            "backup_not_configured", "backup_source_unsafe",
+        ] {
+            if stderr.contains(code) { return Err(code); }
+        }
+        return Err("backup_failed");
+    }
+    serde_json::from_slice(&result.stdout).map_err(|_| "backup_failed")
 }
 
 #[derive(Serialize)]
@@ -225,6 +375,21 @@ async fn verify(
 mod tests {
     use super::*;
     use std::{env, fs, path::PathBuf};
+
+    #[test]
+    fn first_history_choice_survives_preparation_and_skips_an_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("fresh");
+        assert!(await_initial_history_choice(&fresh));
+        fs::write(fresh.join("history.db"), b"").unwrap();
+        assert!(await_initial_history_choice(&fresh));
+        fs::remove_file(fresh.join(INITIAL_HISTORY_MARKER)).unwrap();
+        assert!(!await_initial_history_choice(&fresh));
+        let upgraded = root.path().join("upgraded");
+        fs::create_dir(&upgraded).unwrap();
+        fs::write(upgraded.join("app-setup.json"), b"{}").unwrap();
+        assert!(!await_initial_history_choice(&upgraded));
+    }
 
     #[tokio::test]
     async fn history_verification_through_windows_process_bridge() {

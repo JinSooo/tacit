@@ -1897,6 +1897,13 @@ private func locateBun() -> String? {
         let body = try JSONDecoder().decode([String: [String]].self, from: readBody(request))
         #expect(body["record_ids"] == ["other"])
         return (200, Data("{}".utf8))
+      case ("POST", "/v1/days/2026-12-03/segments/shared/exclude"):
+        let payload = try JSONDecoder().decode([String: DeviceJSON].self, from: readBody(request))
+        #expect(payload["record_ids"] == .array([.string("original")]))
+        #expect(payload["t_start"] == .string("2026-12-03T23:30:00+08:00"))
+        return (200, Data(#"{"excluded":1}"#.utf8))
+      case ("POST", "/v1/days/2026-12-04/segments/shared/exclude"):
+        return (200, Data("{}".utf8))
       default: return (404, Data(#"{"error":"fixture day missing"}"#.utf8))
       }
     }
@@ -1930,8 +1937,13 @@ private func locateBun() -> String? {
     #expect(try await source.timelineDay(for: original) == dec4)
     try await api.correctSegment(items[0], on: dec4, description: "Rechecked the first pier.")
     try await api.deleteSegment(items[1], on: dec4, recordIds: ["other"])
+    try await api.excludeSegment(items[0], on: dec4, recordIds: ["original"], binding: .local)
+    await #expect(throws: HubError.self) {
+      try await api.excludeSegment(items[1], on: dec4, recordIds: ["other"], binding: .local)
+    }
     #expect(sent.snapshot.contains("PATCH /v1/days/2026-12-03/segments/shared"))
     #expect(sent.snapshot.contains("DELETE /v1/days/2026-12-04/segments/shared"))
+    #expect(sent.snapshot.contains("POST /v1/days/2026-12-03/segments/shared/exclude"))
 
     #expect(try await source.activeDays(inMonth: "2026-11").dates == [])
     #expect(try await source.activeDays(inMonth: "2026-12").dates == ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"])

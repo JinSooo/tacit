@@ -546,7 +546,8 @@ private extension RelayFixture {
   }
 }
 
-@Test(arguments: ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads", "decision.history", "decision.history.get"])
+@Test(arguments: ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads", "decision.history", "decision.history.get",
+                  "quote-marks.list", "quote-marks.get", "quote-marks.selection"])
 func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws {
   let f = try RelayFixture()
   defer { f.remove() }
@@ -556,7 +557,9 @@ func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws 
   if op.hasPrefix("decision.") { body["thread_id"] = .string("garden") }
   if op == "decision.history.get" { body["fact_id"] = id }
   if op == "project.evidence.get" || op.hasPrefix("records.") { body["record_id"] = id }
-  if op == "records.quote" {
+  if op == "quote-marks.get" { body["id"] = id }
+  if op == "records.quote" || op == "quote-marks.selection" {
+    body["record_id"] = id
     body["version_id"] = id
     body["start"] = .int(0)
     body["end"] = .int(10)

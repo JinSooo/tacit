@@ -22,6 +22,7 @@ import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit,
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { summaryLength } from "./i18n/units.ts";
@@ -205,7 +206,7 @@ export class AgentReads {
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
       WHERE t.project_id=? AND t.domain='work'
         AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-        AND ${publicRecord}
+        AND ${publicRecord} AND ${eligibleDistillRoot}
         AND (r.source IN (${projectEvidenceSources})
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
             AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
@@ -495,8 +496,9 @@ export class AgentReads {
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
     // Search returns raw records last. Keep their count alongside the existing IDs so a
     // summary sharing a record's ID cannot be mistaken for a result containing that record.
-    if (status === 200 && kind === "search" && ids.length) {
+    if (status === 200 && kind === "search") {
       args.record_result_count = (value as Item).records.length;
+      if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
       const { project_id } = value as { project_id: string | null };

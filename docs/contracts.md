@@ -108,9 +108,14 @@ Mac 的微信读窗口来源使用 `mac.wechat` 和 `capture.method = "ocr"`。�
 |---|---|---|
 | GET | `/v1/records?from&to&device&source&q&limit&cursor` | 时间倒序；`q` 走全文检索；`cursor` 分页；默认不返回 `body`，`?body=1` 才返回 |
 | GET | `/v1/records/:id` | 单条，带 body，带挂在它上面的修正 |
+| GET | `/v1/quote-marks` | 可按 `q, from, to, source, cursor` 查公开重点原话。时间和来源取原始记录，关键词按空白拆分，全部匹配所标文字。返回 `{ marks, next_cursor }`，每页最多 20 条。 |
+| GET | `/v1/quote-marks/:id` | 重新核对可见性，返回原记录、所选版本、选区和原话。标记撤下后返回 404。 |
+| GET、PUT | `/v1/quote-marks/selection` | 用 `record_id, version_id, start, end` 查询选区状态。写入时在 JSON 中另传 `marked` 布尔值，同一选区重复提交结果相同。选区为原始正文 UTF-16 半开区间，沿用 `records.quote` 的长度和字符边界。 |
 | POST | `/v1/records` | 手动补写或修正（body 是一条 RecordV1，`source` 必须是 `manual.*`） |
 | DELETE | `/v1/records` | 管理令牌；`{ ids: [ULID] }`，每批 1–100 个；同一事务清理引用并连带删修正，返回 `{ deleted }`（含修正数量），不存在的 id 忽略 |
 | DELETE | `/v1/records/:id` | 真删：记录、全文索引一起删，留墓碑（只存 id、source、source_ref、内容哈希、删除时间） |
+| POST | `/v1/privacy/forget/preview` | 管理员提交 `{ minutes }`（1–1440 的整数），返回 `{ minutes, from, to, count, selection }`。以中枢当前时间为终点，按发生时间查所有设备已入库的原始记录，跨界整条计入，数量包含关联修正。恰在起点结束的早期时段排除。 |
+| POST | `/v1/privacy/forget` | 提交预览的 `{ minutes, to, selection }`。事务内再次核对完整记录集合，成功返回 `{ deleted }`。预览失效返回 409，客户端重新预览并请用户确认。 |
 | GET | `/v1/health` | 不需要 token |
 
 ### 网页
@@ -673,7 +678,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - `hub_id` 是当前中枢身份，尚未生成密钥时为 `null`。局域网监听开启时必须返回该身份，采集端启动或邀请用完后仍可登记 Bonjour。
 - 邀请 `uri` = `tacit://pair?d=<base64url(JSON)>`，JSON 为 `{ "v": 1, "hub_id", "name": "<Mac 电脑名>", "pk": "<中枢公钥 base64url>", "code": "<16 字节随机数 base64url>", "addrs": [...], "expires_at", "role" }`。Mac 设置页把它画成二维码；手机扫码或粘贴。
 - 手机发 op `pair`，`body` = `{ code, device_pk, name, platform: "android" }`。`code` 不对、过期或已用 → `status` 403。成功 → `{ device_id, hub_id, name, role, hub_name? }`，邀请作废，设备入库。`hub_name` 是中枢自身的服务名称（2026-11-24 起，供远端电脑显示已认证的后台名称；丢回执恢复的重放同样带上），旧中枢没有该字段时客户端用邀请里的 `name`。Mac 使用 `platform: "mac"`（分配 `mac-<8 位 base32>`），Windows 使用 `platform: "windows"`（分配 `win-<8 位 base32>`），均可用任一角色邀请。Android 可用 `collect` 或 `view` 邀请，不能用 `admin`（2026-11-24 起）。
-- 同一部手机重新配对算新设备（新 `device_id`），旧设备留在列表里由用户移除。
+- 同一部手机重新配对算新设备（新 `device_id`、新通信密钥，权限以新邀请为准），旧设备留在列表里由用户移除。Android 在加密库按中枢保留经 Keystore 包裹的首次配对密钥，之后配对请求可带 `audio_continuity: { pk, enc, ct }`。它是用首次配对密钥认证的 HPKE 空内容，接收方是当前中枢，`info` 为 `tacit-android-audio-continuity-v1`，AAD 为 `<邀请码>:<新公钥 base64url>`。验证成功只关联公钥哈希供录音通知使用。旧中枢忽略这个可选字段。移除设备时保留该哈希，中枢换身份时清除。旧通信密钥不能认证新设备请求。
 
 ### 6.5 操作
 
@@ -681,12 +686,12 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 | op | body | 返回 | 说明 |
 |---|---|---|---|
-| `ingest` | `{ records }` | 同 `/v1/ingest` | 额外规则：`record.device` 必须等于调用方；`source` 与修正范围按 6.10.1 检查，不符合的那一条进 `rejected` |
+| `ingest` | `{ records }` | 同 `/v1/ingest`，处理 Android 退出标记时另带 `summary_exclusions: true` | `record.device` 必须等于调用方，`source` 与修正范围按 6.10.1 检查。Android 可附带退出标记，见 6.7。 |
 | `delete` | `{ ids }`（1–100） | `{ deleted }` | `collect` 和 `view` 只删除本设备的记录，忽略已知属于其他设备的 id。中枢还没有的 id 留一个不含内容的墓碑，之后同 id 的记录到达时按重复处理。`admin` 可以删除任意已入库记录；远程设备删除其他设备的记录受 6.11.4 限额，删本设备记录不计入。所有路径走真删流程，连带删除目标的修正。 |
-| `sync` | `{ cursor }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
-| `sync.ack` | `{ cursor }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更 |
-| `conversations` | `{ from, to }`（毫秒，范围不超过 32 天） | `{ conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、还在等）不返回，手机照旧显示自己的原文。 |
-| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points ≤ 5 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ saved: [id], stale: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。手机只在这一场的记录都已被中枢确认接收后才发。 |
+| `sync` | `{ cursor, summary_exclusions? }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；Android 用 `summary_exclusions: true` 接收退出整理标记；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
+| `sync.ack` | `{ cursor, summary_exclusions? }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更。只有 Android 带 `summary_exclusions: true` 才确认并移除退出整理变更。 |
+| `conversations` | `{ from, to }`（毫秒，范围不超过 32 天） | `{ conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
+| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points ≤ 5 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
 | `audio.sync`、`audio.sync.ack`、`audio.embeddings`、`audio.skipped`（body 带 `conversation_ref`）、`audio.samples`、`audio.lines` | 同 5.4 对应接口 | 同 5.4 | `audio.lines` 对应本机 `POST /v1/audio/lines`（`{ conversation_ref, lines: [{ at, speaker_id, hidden }] }` → `{ stored }`）。设备只可上传分给自己的样本；对话键不能属于其他设备；上传 `audio.lines` 前须已上传该对话的记录或声纹。本机登记的 Mac（`platform=mac`、`local_only=1`）与历史 `device="mac"` 共享音频归属、清理与分场身份，远端设备按各自 `device_id` 隔离。 |
 | `collector.status` | `{ time, transcription: { pending, failed } \| null, outbox_bytes, outbox_dropped, outbox_degraded, hub_busy, queue_peak }` | `{ ok: true }` | 采集端每 60 秒或出错时上报本机健康状态；`time` 为带时区的 RFC 3339，`transcription` 为 `null` 表示录音关闭。中枢按 `device_id` 存进 `distill_state`（`collector_status:<device_id>`），状态接口优先读取已登记设备的上报（优先本机 Mac），无上报时回落到 `collector-status.json`。移除设备时清除其上报。 |
 
@@ -694,18 +699,21 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 ### 6.6 下发变更
 
-- 新表 `device_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, source TEXT, source_ref TEXT, created_at TEXT NOT NULL)`，与触发它的写入同一事务：
+- 待下发变更写入 `device_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, source TEXT, source_ref TEXT, created_at TEXT NOT NULL)`。删除和修正与触发变更的写入在同一事务：
   - `delete`：删除一条 `device` 是已配对设备的记录（不论删除由谁发起，包括这台设备自己，回声无害）。删除可同步的修正时也向其原记录所属设备下发删除。
   - `correction`：入库一条 `manual.correction`，其 `corrects` 指向已配对设备的记录（不论修正来自 Mac 还是手机）。
-- `sync` 返回的 `changes` 为 `{ seq, kind: "delete", id, source, source_ref }` 或 `{ seq, kind: "correction", record: RecordV1 }`；修正记录若已被删除则跳过这条变更。`cursor` 推进到本页最后一条已扫描的变更，`more` 按队列判断，`changes` 为空时也可能需要继续翻页或确认。修正里的 `record` 不含中枢字段 `t_received`。
-- 手机收到 `delete`：删本地记录、它的修正和待发送条目，写本地墓碑；收到 `correction`：按原样存入本地库（同 id 已存在就跳过）。处理完再 `sync.ack`。
+  - `summary_exclusion`：支持该变更的 Android 同步时，中枢把已退出整理且属于这台设备的录音原文补进队列，既有库里的标记也会下发。仅含 `{ seq, kind: "summary_exclusion", id }`，`id` 是 `android.audio` 原文根 ID，不含正文和修正。中枢按设备记录确认，直到确认前都可重放。
+- `sync` 的 `changes` 中，删除返回 `{ seq, kind: "delete", id, source, source_ref }`，修正返回 `{ seq, kind: "correction", record: RecordV1 }`。修正需仍可公开读取，`record` 不含中枢字段 `t_received`。`cursor` 推进到本页最后一条已扫描的变更，`more` 按队列判断，`changes` 为空时也可能需要继续翻页或确认。
+- 手机收到 `delete`：删本地记录、它的修正和待发送条目，写本地墓碑；收到 `correction`：按原样存入本地库（同 id 已存在就跳过）。收到 `summary_exclusion` 时在本地加密库保存标记，并在同一事务撤下引用该原文的手机总结和中枢总结缓存。任一成员退出整理，整场不再交给手机模型；存结果前重新检查。原文、修正、权限和同步状态照旧。真删仍走 `delete`，删除标记并保留墓碑。处理完再 `sync.ack`。直连和中转信箱沿用同一套操作。
 - 设备移除时删掉它全部待下发变更。
+- 同一中枢重配后，通过 `audio_continuity` 核对原设备归属的 Android 可收到自己每条旧录音的退出整理和真删通知。真删只对已留存归属的录音墓碑补送。两种通知按新设备确认，回执丢失时可重放。`conversations.put` 的退出回执沿用相同核对。原记录仍归原设备，读取、真删、修正、上传总结和其他操作的权限仍按新设备和现有规则判断。首次配对密钥已丢失、或旧中枢移除时还未保留校验材料的录音，无法验证旧归属。
 
 ### 6.7 手机上传
 
 - 本地加密库为每条记录维护发送状态：待发送 → 已确认（accepted 或 duplicate）/ 被拒（保留原因，设置页可见，不重试）。回执校验同“Mac 待发送记录”：计数之和等于批大小才更新状态，否则整批重试。每批最多 200 条、信封不超过 8 MiB。
 - Android 换电脑配对前说明同步范围。按中枢身份分别确认本机转写的送达。新后台可补收手机里仍可同步的旧转写和本机修正。重发前检查原文和整条修正链，含私密版本的旧转写不向新后台重发。手机写的单场总结等对应转写在当前后台都确认后再发送，发送时复核私密状态和修正来源。旧版回执没有记下接收方。升级时沿用当前配对的待发队列。用户明确重新配对后，如果这台后台还没有独立回执，手机会重发仍可同步的转写，后台按原记录 ID 去重。收到新回执后，再换回这台后台时跳过这些记录。
 - 手机断开配对后写入的修正跟随父记录的已知接收方，首次待发的新原文和修正一起归到新配对。另一台电脑有同一转写的私密版本时，当前后台仍可接收写给它的本机普通或私密修正，前提是它已确认收到这次修改所指的记录。后台按当前设备身份核验修改权限。重新配对取得新身份后，旧身份上传的原记录仍属于旧身份。电脑拒绝这类修正时，手机保留本地文字，并在连接页显示原因。
+- 手机重发已学到退出标记、仍可同步的录音时，在该条发送副本内写 `distill_excluded: true`，修正也带保护字段。中枢在认证的 Android 上传时识别该字段，原文和退出标记在同一事务写入。重复原文须核对内容和归属才合并标记。修正仍按原有权限校验，其原文必须已退出整理。旧中枢的记录校验会拒收带字段的记录，手机见不到支持该字段的回执时保留这些条目待发，其他记录照常同步。直连和信箱都保护原文，回执丢失后按原 ID 重试。手机首次学到某段的退出标记时，其他中枢已确认收到的同一段重新列为待发，下次连到那个中枢时带标记补发一次。字段只在上传使用。
 - 手机上删的记录先进本地删除队列，经 `delete` 发出、成功后出队；本地墓碑阻止同一条再次上传。
 - 触发：有新记录后 30 秒、打开应用、网络恢复，以及 WorkManager 每 15 分钟一次（要求有网络）。连不上就指数退避，最长 1 小时；手机可以攒几天数据。
 - `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，已起名的写名字，其余写「对方 N」。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
@@ -887,6 +895,8 @@ CREATE TABLE project_context_cache (
 | `records.list` | `{ from?, to?, device?, source?, q?, limit?, cursor?, body?, include_private? }` | 同 `GET /v1/records` | 详细档与原文搜索用；不含无权限查看的私密记录正文 |
 | `records.sources` | `{ from, to, include_private? }` | 同 `GET /v1/records/sources?from=…&to=…` | 返回日期范围内可检索记录的来源，沿用原文权限，包含已出现的插件来源 |
 | `records.quote` | `{ record_id, version_id, start, end, project_id? }` | 同 `GET /v1/records/:id/quote` | 当前可读的公开版本，按 UTF-16 起止位置核对原句及出处；项目待整理入口另核对项目归属 |
+| `quote-marks.list`、`quote-marks.get` | 筛选字段或 `{ id }` | 同对应的 HTTP 读取 | 查看及管理设备可在线读取。重点只保存定位，打开结果重新读取指定版本。 |
+| `quote-marks.selection`、`quote-marks.set` | 原记录、版本及选区，写入另带 `marked` | 读取返回 `{ marked, can_mark }`，写入返回 `{ marked }` | 仅管理设备可写。选中版本或原记录被删除、变为私密时撤下标记，旧链接随即失效。 |
 | `records.agent-reads` | `{ record_id, cursor?, limit? }` | 同 `GET /v1/records/:id/agent-reads` | 仅管理员，按时间分页返回工具、时间和读取类型。只列实际返回这条记录的搜索结果和请求原文的读取 |
 | `decision.history`、`decision.history.get` | `{ thread_id }`；详情另传 `fact_id`，续读时传 `record_id, offset` | 同 `GET /v1/threads/:id/decision-history[/:fact_id]` | 只读同项目明确替代的直接上一版和公开依据，每次读取重新核对 |
 | `history.segments` | `{ from, to, device?, include_private? }` | 同 `GET /v1/history/segments` | 详细档时间轴泳道与按小时列表 |
@@ -963,6 +973,12 @@ CREATE TABLE project_context_cache (
 
 ---
 
+#### 6.9.8 本机增量备份与桌面恢复
+
+- Mac、Windows 在本机绑定下通过本机命令管理备份。选好文件夹后，`backup save --data-dir <数据目录> --output <备份位置>` 创建首个恢复点。以后的 `save` 复用已保存的位置。中枢定时运行 `scheduled`，距离上次成功满一天时才保存。`status` 返回位置、最近成功时间或当前错误。
+- `Tacit Backups` 下的 `points` 保存每次恢复所需的完整索引，`blocks` 按密文哈希共享 256 KiB 数据块，最后一块可以更短。先取得一致的加密快照，剔除试听音频，再写数据块，最后发布经过认证的索引。密钥与原始录音另存。
+- `backup points --bundle <位置>` 可列出恢复点。桌面恢复使用 `restore-local --bundle <位置> --data-dir <目标> --point <恢复点> --format database|sealed --key-stdin`。源密钥从标准输入读取。旧版整库包省略 `--point`。在独占目标库后检查原文、墓碑和远端配对，核验备份并用目标本机保护的密钥存储。切换时保留本机身份，旧设备需重新配对。崩溃重启后按数据库更名的提交点完成或撤销未发布的步骤。
+
 ### 6.10 Mac 采集端和 AI 工具接入改走设备协议
 
 中枢已提供本机登记和设备接入，Claude Code / Codex 可经设备协议查询、追加与带入项目上下文。Mac 同机登记后，内建采集上传走设备协议。插件与音频代理、查看窗口和设置页的迁移见 6.10.3–6.10.4。Claude Desktop 沿用旧接入。
@@ -1018,6 +1034,9 @@ CREATE TABLE project_context_cache (
 | `delete` | DELETE `/v1/records` | `{ ids }`（1–100 个 ULID），兼容 6.5 的 `device?`，忽略其值 | `{ deleted }`，非管理设备只删自身记录 |
 | `segment.correct` | PATCH `/v1/days/:date/segments/:id` | `{ date, id, description }` | `{ item }` |
 | `segment.delete` | DELETE `/v1/days/:date/segments/:id` | `{ date, id, record_ids }`，完整段成员 | `{ deleted }` |
+| `segment.exclude` | POST `/v1/days/:date/segments/:id/exclude` | `{ date, id, t_start, record_ids }`，HTTP 请求体只需开始时刻与完整成员 | `{ excluded, invalidation }`，仅管理员 |
+| `privacy.forget.preview` | POST `/v1/privacy/forget/preview` | `{ minutes }`，仅管理员 | `{ minutes, from, to, count, selection }` |
+| `privacy.forget` | POST `/v1/privacy/forget` | `{ minutes, to, selection }`，仅管理员，沿用跨设备删除限额 | `{ deleted }` |
 | `project.remove` | DELETE `/v1/projects/:id` | `{ id }` | `{ removed: true }` |
 | `pending.list` | GET `/v1/pending` | — | `{ pending }` |
 | `pending.resolve` | POST `/v1/pending/:id` | `{ id, action, name?, target? }` | `{ resolved: true }` |
@@ -1167,6 +1186,7 @@ CREATE TABLE project_context_cache (
    - 远程设备（`local_only=0`）通过设备 op 真删**其他设备**的原始记录时共用全库滑动窗口，包括 `delete` 和 `segment.delete`。按实际删除的其他设备记录及其连带修正计数，同一条只计一次；删除本设备自己采集的记录不计入（密钥泄露也只波及这台设备自己的数据，手机等采集端的删除不会被共享额度拦下）。每分钟最多 **200 条**、每 24 小时最多 **1,000 条**，重启或更换设备不清零。超出时整批不删，返回加密 `429`（`{ "error": "远程删除达到安全上限，请在中枢本机执行或稍后再试" }`）。
    - 本机登记设备（`local_only=1`）和旧本机管理接口不占远程限额。本机登记设备与中枢同机，原本即可使用本机管理令牌操作。远程限额防的是远程设备密钥泄露。
    - `segment.delete { date, id, record_ids }` 沿用 4.5 的段删除，成员发生变化返回 `409`。 `project.remove` 只解除归属，保留原始记录，无删除计数。
+   - `segment.exclude` 按中枢日期、段 ID、绝对开始时刻和确认时的成员核对，草稿按当前切段结果核对。成员已变或无法唯一定位返回 `409`。确认后以原始记录根 ID 保存排除状态，同事务撤下相关日概述、事项、项目及录音总结，并发送派生缓存失效通知。后续修正继承排除状态。原有原文读取权限与用户手动标记的公开原话照旧。共用同一原文的其他段也受影响。
 2. **安全审计表（`security_audit`）**：
    - 新增持久化审计表 `security_audit(id TEXT PRIMARY KEY, at TEXT NOT NULL, actor_device TEXT, action TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL, detail_code TEXT)`（不含任何记录正文），定期清理超过 **90 天** 的事件。本机管理令牌可读 `GET /v1/settings/security-audit`，返回 `{ events }`（最近 200 条）。
    - 记录事件：`pair.create`、`pair.complete`、`device.local_register`、`device.remove`、`device.role_change`、`key.set`、`key.delete`、`relay.change`、`remote.delete`（仅记条数，用成功事件计算限额）、`local.delete`（仅记本机设备实际删除条数）、`auth.denied`（403 越权，记录已知操作名，未登记的名称记为 `unknown_op`）。事件不含原文、凭据、信箱 URL 或邀请内容。
@@ -1217,7 +1237,13 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 3. **去重和续传**：固定截止快照，用稳定键分页，先原记录后修正。每批最多 200 条，经信箱另受 6.12.4 限制。收据以导入会话 + 批编号 + 内容指纹持久化，与写入同事务；相同批重放返回同一回执，批编号重用但内容变化返回 409。逐项区分新增、同记录已存在、已删除、冲突和拒收，绝不复活、覆盖或静默合并不同内容。
 4. **整理**：新采集优先发，历史从冻结库分页读取，不挤占实时待发送队列。导入已确认的日期由远端按远端时区登记待整理范围，遵守每日模型用量上限。
 5. **本机备份**：已关闭的原加密库作为备份默认保留到用户手动删除；导入仍在进行、还有待决回执或正在切回时禁止删除。备份隔离于查看、AI 查询和常规自动整理。远端针对导入记录的真删或转私密保留可对照变更水位及导入 ID 映射，在线收到后同步到本机备份（真删走本机真删，转私密追加私密修正）。
-6. **切回**：「切回这台 Mac」先暂停远端新发送、导入和写操作，结清在途回执，并在线核对远端的删除与私密变更；若远端不可达或核对不完整，保留当前绑定，核对后再打开旧库。核对成功后启动本机后台并原子切回查看、采集和 AI 工具，清除远端缓存。已被远端确认的记录和整理结果留在远端，仍在队列中且确认从未提交的本机新记录转给本机。保留远端登记以便一键重新连接；若远端已移除这台 Mac、密钥失效或已非管理设备，则用同一后台的新管理邀请重新配对。
+6. **切回**：「切回这台 Mac」先暂停远端新发送、导入和写操作，结清在途回执，并在线核对远端的真删、转私密和退出整理；若远端不可达或核对不完整，保留当前绑定，核对后再打开旧库。核对成功后启动本机后台并原子切回查看、采集和 AI 工具，清除远端缓存。已被远端确认的记录和整理结果留在远端，仍在队列中且确认从未提交的本机新记录转给本机。保留远端登记以便一键重新连接；若远端已移除这台 Mac、密钥失效或已非管理设备，则用同一后台的新管理邀请重新配对。
+
+**退出整理**随上述范围内的原记录迁移。冻结导出的每条记录带布尔字段 `distill_excluded`，只有有权导出的根记录可为 `true`。修正随根记录退出，字段为 `false`。字段只用于导入传输和批指纹。目的中枢用已接受的 ID 映射（包括内容完全相同的去重记录）合并退出状态，写原文、退出标记、撤下已有整理及保存批回执在同一事务。等待整理的日期只从仍可整理的记录计算。已退出的原文及其版本沿用原有查阅权限。
+
+支持该字段的 `begin/status/finish` 回传 `distill_exclusions: true`。新写批缺字段或旧客户端未确认支持便尝试结束导入时，返回 `409 history_exclusions_required`。原有批回执可重读。升级后的桌面重新对照旧导入的冻结库，已知的旧会话仍用于查询撤回。桌面只向确认支持的中枢导入；字段也会被旧中枢的原始记录校验拒绝，以保护晚到的批次。
+
+切回用 `history.import.changes/verify` 携带 `distill_exclusions: true` 并校验回传。`excluded` 与真删、转私密共用持久水位，只返回本导入会话已映射的来源根 ID。旧客户端遇到含退出记录的会话须升级后切回。桌面逐页在冻结库内应用，成功后才推进游标。各会话读到同一 `withdrawal_head` 的空尾页后才能打开本机中枢。已打开的本机和远端中枢各自处理其后的新操作。
 
 #### 6.12.4 远端 Mac 经信箱上传
 
