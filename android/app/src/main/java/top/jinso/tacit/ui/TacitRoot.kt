@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -107,7 +108,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
             val store = vault
             // Only the page's kind and id decide the transition: a background sync that refreshes the record or
             // timeline data must never make the same page slide in again.
-            val page = when {
+            val current = when {
                 locked -> Page(PageKind.LOCKED)
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
@@ -117,8 +118,9 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 else -> Page(PageKind.SETTINGS)
                 }
             val reduceMotion = LocalReduceMotion.current
+            val places = rememberSaveableStateHolder()
             AnimatedContent(
-                page,
+                current,
                 transitionSpec = { pageTransform(initialState.kind.depth, targetState.kind.depth, reduceMotion) },
                 label = "page",
             ) { page ->
@@ -128,7 +130,10 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 val shownDetail = rememberLatest(detail?.takeIf { page.kind == PageKind.RECORD && it.id == page.id })
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
                 val shownItem = rememberLatest(timelineItem?.takeIf { page.kind == PageKind.TIMELINE && it.key == page.id })
-                ActiveScope(active) { Box(Modifier.fillMaxSize().background(tacitColors.paper)) {
+                // A page underneath keeps its place until you come back; a page you close starts from the top next time.
+                val place = "${page.kind}-${page.id}"
+                if (page.kind.depth > current.kind.depth) LaunchedEffect(place) { places.removeState(place) }
+                places.SaveableStateProvider(place) { ActiveScope(active) { Box(Modifier.fillMaxSize().background(tacitColors.paper)) {
                     when {
                         page.kind == PageKind.LOCKED -> EmptyState(
                             strings.text(R.string.vault_locked), strings.text(R.string.vault_locked_hint),
@@ -166,7 +171,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                             TimelineDetails(app, shownItem.item, timeline.invalidation, ::back) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
-                            app, resumed, ::notify, ::offerUndo, ::settings, { reading.conversation = it }, timelineDays,
+                            app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.conversation = it }, timelineDays,
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
                             { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() }, { selectedItem = it.key },
                             macRemoved = mac?.status?.removed == true, health = health,
@@ -181,7 +186,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                             while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                         }
                     })
-                } }
+                } } }
             }
         }
     }

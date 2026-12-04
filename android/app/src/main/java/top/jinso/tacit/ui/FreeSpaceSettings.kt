@@ -69,15 +69,17 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
         SettingsRow(strings.text(R.string.timeline_cache), status = strings.text(R.string.timeline_cache_cleanup_hint),
             value = cacheUsage?.bytes?.let(::size)) {
             if (cache?.isFailure == true) TextAction(strings.text(R.string.retry), { refresh++ }, enabled = !busy)
-            else TextAction(strings.text(R.string.clear_cache), { reclaim { app.sync.discardTimelineCache() } },
-                enabled = !busy && cacheUsage?.canClear == true)
+            else if (cacheUsage?.canClear == true) {
+                TextAction(strings.text(R.string.clear_cache), { reclaim { app.sync.discardTimelineCache() } }, enabled = !busy)
+            }
         }
         GroupDivider()
         SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
             value = audioPreview?.bytes?.let(::size)) {
             if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), { refresh++ }, enabled = !busy)
-            else TextAction(strings.text(R.string.delete), { confirm = audioPreview },
-                enabled = !busy && (audioPreview?.bytes ?: 0L) > 0L, color = tacitColors.attention)
+            else if ((audioPreview?.bytes ?: 0L) > 0L) {
+                TextAction(strings.text(R.string.delete), { confirm = audioPreview }, enabled = !busy, color = tacitColors.attention)
+            }
         }
         if (busy || cache == null || recordings == null) ProgressLine()
     }

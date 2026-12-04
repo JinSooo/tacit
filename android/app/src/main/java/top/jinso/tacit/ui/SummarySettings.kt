@@ -72,6 +72,9 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     var confirmDeleteKey by rememberSaveable { mutableStateOf(false) }
     val enabled = saved?.optBoolean("enabled") == true
     val hasKey = !savedModel?.key.isNullOrEmpty()
+    // The service comes first the first time: the switch opens the form, and its button saves and turns it on.
+    var setup by rememberSaveable { mutableStateOf(false) }
+    val configured = savedModel != null && savedModel.base.isNotBlank() && savedModel.model.isNotBlank()
 
     fun current() = SummaryModel(base.trim(), model.trim(), key.trim().ifBlank { savedModel?.key.orEmpty() })
 
@@ -119,7 +122,8 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
 
     GroupCard {
         SettingsRow(strings.text(R.string.ai_summaries), onClick = {
-            act {
+            if (!enabled && !configured) setup = !setup
+            else act {
                 if (enabled) {
                     withContext(Dispatchers.IO) {
                         val vault = app.vault
@@ -138,7 +142,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
         })
     }
     Caption(strings.text(R.string.ai_summary_hint))
-    GroupCard {
+    Reveal(enabled || setup) { GroupCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(base, { base = it.take(512) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                 label = { Text(strings.text(R.string.service_address)) }, placeholder = { Text("https://api.example.com/v1") },
@@ -159,7 +163,9 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                     }
                 }, enabled = !busy && base.isNotBlank() && model.isNotBlank())
                 if (testing) TextAction(strings.text(R.string.cancel), { task?.cancel() })
-                val changed = base != savedModel?.base.orEmpty() || model != savedModel?.model.orEmpty() || key.isNotBlank()
+                if (!enabled) PrimaryButton(strings.text(R.string.turn_on), { act { store(turnOn = true) } },
+                    enabled = !busy && base.isNotBlank() && model.isNotBlank())
+                val changed = enabled && (base != savedModel?.base.orEmpty() || model != savedModel?.model.orEmpty() || key.isNotBlank())
                 FadeVisibility(changed && !testing) {
                     TonalButton(strings.text(R.string.save), {
                         act {
@@ -170,7 +176,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                 }
             }
         }
-    }
+    } }
     val backgroundProblem = visibleSummaryProblem(saved)
     val result = message ?: if (testPassed) strings.text(R.string.connection_test_passed) else backgroundProblem
     val shownResult = rememberLatest(result?.let { it to (message != null || !testPassed) })

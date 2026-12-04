@@ -147,13 +147,12 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
         } else {
             Caption(strings.text(R.string.connection_hint))
         }
-        Caption(strings.text(R.string.pairing_transcript_scope))
         GroupCard {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 PrimaryButton(strings.text(R.string.connect_scan), {
                     if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
                     else permission.launch(Manifest.permission.CAMERA)
-                }, enabled = !busy)
+                }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                 val link = invite.trim()
                 val linkValid = link.startsWith("tacit://pair?d=") && link.length > "tacit://pair?d=".length
                 val linkInvalid = link.isNotEmpty() && !linkValid
@@ -163,9 +162,11 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
                     supportingText = if (linkInvalid) {{ Text(strings.text(R.string.invite_format_hint)) }} else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done,
                         autoCorrectEnabled = false))
-                TonalButton(strings.text(R.string.connect), { pair(link) }, enabled = linkValid && !busy)
+                if (linkValid) PrimaryButton(strings.text(R.string.connect), { pair(link) }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
             }
         }
+        Caption(strings.text(R.string.pairing_transcript_scope))
     }
 
     if (current != null) {

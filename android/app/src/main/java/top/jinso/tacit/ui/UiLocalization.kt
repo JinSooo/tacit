@@ -23,7 +23,8 @@ internal fun ProvideUiLocalization(zone: ZoneId = ZoneId.systemDefault(), conten
     val lang = AppLang.resolve(locale)
     val use24Hour = DateFormat.is24HourFormat(context)
     val strings = remember(context, configuration, lang) { AppLocale.strings(context, lang) }
-    val format = remember(strings, lang, use24Hour, zone) { UiFormat(strings, lang, use24Hour, zone) }
+    val fontScale = configuration.fontScale
+    val format = remember(strings, lang, use24Hour, zone, fontScale) { UiFormat(strings, lang, use24Hour, zone, fontScale) }
     CompositionLocalProvider(LocalUiStrings provides strings, LocalUiFormat provides format, content = content)
 }
 

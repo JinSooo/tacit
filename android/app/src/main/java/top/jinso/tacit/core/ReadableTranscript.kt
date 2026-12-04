@@ -42,6 +42,25 @@ internal fun localizeTranscriptLines(body: String, lang: AppLang, strings: UiStr
 
 internal data class TranscriptLine(val speaker: String, val text: String)
 
+private val sessionMarker = Regex("(?:^|\n\n)\\[($SPEAKER_ME|AI)] ")
+
+/** An AI session body split by speaker for display. Text before the first marker continues an earlier part and has no speaker. */
+internal fun sessionTurns(body: String): List<TranscriptLine> {
+    val marks = sessionMarker.findAll(body).toList()
+    val lead = marks.firstOrNull()?.let { body.substring(0, it.range.first).trim() }.orEmpty()
+    return listOf(TranscriptLine("", lead)).filter { it.text.isNotEmpty() } + marks.mapIndexed { index, mark ->
+        val end = marks.getOrNull(index + 1)?.range?.first ?: body.length
+        TranscriptLine(mark.groupValues[1], body.substring(mark.range.last + 1, end).trim())
+    }
+}
+
+/** WeChat keeps one message per record, titled "微信 · chat · speaker". The speaker of a [TranscriptLine] is the sender. */
+internal fun chatOf(source: String, title: String): Pair<String, String>? {
+    if (source != "mac.wechat" && source != "windows.wechat") return null
+    val parts = title.split(" · ", limit = 3)
+    return if (parts.size == 3) parts[1] to parts[2] else null
+}
+
 internal fun transcriptLine(line: String): TranscriptLine {
     val trimmed = line.trim()
     val payload = trimmed.replaceFirst(transcriptClockPrefix, "")

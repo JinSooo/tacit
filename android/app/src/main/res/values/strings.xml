@@ -10,11 +10,11 @@
     <string name="acceleration_validating">Checking hardware acceleration</string>
     <string name="activity_notifications">Background notifications</string>
     <string name="address_empty_hint">Leave blank for automatic discovery</string>
-    <string name="mac_address_tailscale_hint">If needed, enter the host’s Tailscale address and device port under Direct address, for example 100.101.102.103:47824.</string>
+    <string name="mac_address_tailscale_hint">If needed, enter the computer’s Tailscale address and device port under Direct address, for example 100.101.102.103:47824.</string>
     <string name="ai_summaries">Phone conversation summaries</string>
     <string name="ai_summary_disabled">AI summaries are off</string>
     <string name="ai_summary_enabled">AI summaries are on</string>
-    <string name="ai_summary_hint">This service receives non-private transcripts to summarize. You can use a local service.</string>
+    <string name="ai_summary_hint">Non-private transcripts go to the service you enter, which writes the summaries. A local service works too.</string>
     <string name="allow">Allow</string>
     <string name="android_phone">Android phone</string>
     <string name="api_key">API key</string>
@@ -24,9 +24,12 @@
     <string name="audio_retention">Audio retention</string>
     <string name="free_up_space">Free up space</string>
     <string name="timeline_cache">Timeline cache</string>
-    <string name="timeline_cache_cleanup_hint">Downloads again when this device syncs with the hub.</string>
+    <string name="timeline_cache_cleanup_hint">Downloads again the next time this phone syncs.</string>
     <string name="device_filter">Filter by device</string>
     <string name="all_devices">All devices</string>
+    <string name="device_other">Other devices</string>
+    <string name="device_phone">Phone</string>
+    <string name="device_windows">Windows PC</string>
     <string name="clear_cache">Clear</string>
     <string name="transcribed_recordings">Transcribed recordings</string>
     <string name="audio_cleanup_hint">Removes audio stored on this device and keeps the transcripts.</string>
@@ -53,8 +56,8 @@
     <string name="connect_mac">Connect to a computer</string>
     <string name="connect_scan">Scan to connect</string>
     <string name="connecting_mac">Connecting to computer…</string>
-    <string name="connection_hint">On your Mac or Windows PC, open Tacit Settings › Devices &amp; connections › Devices › Add device to get an invite.</string>
-    <string name="pairing_transcript_scope">New transcripts sync to this computer. When you switch computers, eligible past transcripts with no private versions also sync. Audio stays on the phone. Earlier computers keep their copies.</string>
+    <string name="connection_hint">In Tacit on your computer, open Settings › Devices &amp; connections › Devices › Add device, then scan the code there.</string>
+    <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
     <string name="conversation_no_transcript">There is no complete transcript for this conversation.</string>
@@ -67,9 +70,10 @@
     <string name="date_and_time">%1$s, %2$s</string>
     <string name="date_with_year">MMM d, yyyy</string>
     <string name="date_without_year">MMM d</string>
-    <string name="day_heading">MMMM d</string>
+    <string name="day_heading">MMM d</string>
     <string name="day_heading_note">%1$s, %2$s</string>
     <string name="day_heading_year">MMMM d, yyyy</string>
+    <string name="year_pattern">yyyy</string>
     <string name="delete">Delete</string>
     <string name="delete_api_key">Delete API key</string>
     <string name="delete_api_key_message">If the service requires an API key, summaries pause until you add one.</string>
@@ -169,7 +173,6 @@
     <string name="notifications_disabled">Notifications are off</string>
     <string name="open">Open</string>
     <string name="operation_failed">Couldn\'t complete the action. Try again later.</string>
-    <string name="original_records">Original records</string>
     <string name="originals_empty">No original text available</string>
     <string name="originals_unavailable">Couldn\'t load the original text</string>
     <string name="pending_upload">Pending upload</string>
@@ -212,7 +215,7 @@
     <string name="rejection_invalid_time">Invalid time</string>
     <string name="rejection_source">Unsupported source</string>
     <string name="rejection_too_long">Record too long</string>
-    <string name="relay_disabled">The mailbox settings will refresh when this phone can reach the host directly.</string>
+    <string name="relay_disabled">The mailbox settings will refresh when this phone can reach the computer directly.</string>
     <string name="relay_mailbox">Relay mailbox</string>
     <string name="relay_status_disabled">Needs direct sync</string>
     <string name="relay_status_enabled">Configured</string>
@@ -399,7 +402,7 @@
     <string name="acceleration_files_missing">Some acceleration model files are missing.</string>
     <string name="acceleration_unsupported">This phone doesn\'t support hardware acceleration.</string>
     <string name="acceleration_cleanup_failed">Couldn\'t clear the previous acceleration download.</string>
-    <string name="models_import_folder_hint">Choose the folder that contains these files: %1$s.</string>
+    <string name="models_import_folder_hint">Use a folder when this phone can’t download the models.</string>
     <string name="model_folder_duplicate">More than one file or folder is named %1$s.</string>
     <string name="go_to_system_settings">Go to system settings</string>
     <string name="permission_blocked_hint">Android won\'t ask again. Turn it on in system settings.</string>
@@ -427,7 +430,7 @@
     <string name="delete_recent_recordings">Delete recent recordings</string>
     <string name="delete_recent_recordings_message">This permanently deletes recordings and transcripts from %1$s until now.</string>
     <string name="delete_recent_recordings_connected">This permanently deletes recordings and transcripts from %1$s until now. The connected computer deletes them after the next sync.</string>
-    <string name="last_minutes">Last %1$s minutes</string>
+    <string name="last_duration">Last %1$s</string>
     <string name="deleting">Deleting…</string>
     <string name="delete_permanently">Delete permanently</string>
     <string name="exclude_from_summaries">Exclude from summaries</string>
