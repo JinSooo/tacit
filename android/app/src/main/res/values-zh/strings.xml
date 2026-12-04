@@ -413,7 +413,8 @@
     <string name="relay_after_pairing">配对后可用</string>
     <string name="relay_computer_hint">管理员在电脑的 Tacit 中设置信箱。无法直连时，信箱会暂存加密记录，等电脑上线后投递。</string>
     <string name="delete_recent_recordings">删除最近录音</string>
-    <string name="delete_recent_recordings_message">从 %1$s 到现在的录音和文字会永久删除，连接的电脑同步后也会删除。</string>
+    <string name="delete_recent_recordings_message">从 %1$s 到现在的录音和文字会永久删除。</string>
+    <string name="delete_recent_recordings_connected">从 %1$s 到现在的录音和文字会永久删除，连接的电脑同步后也会删除。</string>
     <string name="last_minutes">最近 %1$s 分钟</string>
     <string name="deleting">正在删除…</string>
     <string name="delete_permanently">永久删除</string>

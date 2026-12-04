@@ -425,7 +425,8 @@
     <string name="relay_after_pairing">After pairing</string>
     <string name="relay_computer_hint">An admin sets up the mailbox in Tacit on a computer. When a direct connection is unavailable, the mailbox holds encrypted records until delivery.</string>
     <string name="delete_recent_recordings">Delete recent recordings</string>
-    <string name="delete_recent_recordings_message">This permanently deletes recordings and transcripts from %1$s until now. The connected computer deletes them after the next sync.</string>
+    <string name="delete_recent_recordings_message">This permanently deletes recordings and transcripts from %1$s until now.</string>
+    <string name="delete_recent_recordings_connected">This permanently deletes recordings and transcripts from %1$s until now. The connected computer deletes them after the next sync.</string>
     <string name="last_minutes">Last %1$s minutes</string>
     <string name="deleting">Deleting…</string>
     <string name="delete_permanently">Delete permanently</string>

@@ -21,7 +21,7 @@ private val recentMinutes = listOf(15, 60, 180)
 
 /** Deletes what this phone just recorded. The period shown when confirming is the period that is deleted. */
 @Composable
-internal fun RecentRecordingDeletion(audio: AudioController, notify: (String) -> Unit) {
+internal fun RecentRecordingDeletion(audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
     val strings = uiStrings()
     val format = uiFormat()
     val scope = rememberCoroutineScope()
@@ -58,7 +58,7 @@ internal fun RecentRecordingDeletion(audio: AudioController, notify: (String) ->
                         }
                     }
                 }
-                Text(strings.text(R.string.delete_recent_recordings_message, format.clock(from)), Modifier.padding(top = 12.dp))
+                Text(strings.text(if (connected) R.string.delete_recent_recordings_connected else R.string.delete_recent_recordings_message, format.clock(from)), Modifier.padding(top = 12.dp))
             }
         },
         confirmButton = {
