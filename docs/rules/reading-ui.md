@@ -1,7 +1,4 @@
 ---
-description: 时间线、搜索、项目页的界面的已确认产品规则
-trigger: glob
-globs: "collector/Sources/Collector/Viewer/Timeline*.swift, collector/Sources/Collector/Viewer/Day*.swift, collector/Sources/Collector/Viewer/History*.swift, collector/Sources/Collector/Viewer/Review*.swift, collector/Sources/Collector/Viewer/Project*.swift, collector/Sources/Collector/Viewer/ThreadStory*.swift, collector/Sources/Collector/Viewer/Record*.swift, collector/Sources/Collector/Viewer/Reading*.swift, collector/Sources/Collector/Viewer/Distill*.swift, collector/Sources/Collector/Viewer/RootView.swift, collector/Sources/Collector/Viewer/PendingPage.swift, collector/Sources/Collector/Viewer/Strata*.swift, collector/Sources/CollectorCore/Timeline*.swift, collector/Sources/CollectorCore/SourcePresentation.swift, windows/src/Timeline*.tsx, windows/src/Day*.tsx, windows/src/DetailedDay*.tsx, windows/src/Project*.tsx, windows/src/TaskPage.tsx, windows/src/Record*.tsx, windows/src/Activity*.tsx, windows/src/SearchPage.tsx, windows/src/Sidebar.tsx, windows/src/Story*.tsx, windows/src/SourceIcons.tsx, windows/src/ConversationDetail.tsx, android/app/src/main/java/top/jinso/tacit/ui/Timeline*.kt, android/app/src/main/java/top/jinso/tacit/ui/components/SourceIcon.kt"
 paths:
   - "collector/Sources/Collector/Viewer/Timeline*.swift"
   - "collector/Sources/Collector/Viewer/Day*.swift"

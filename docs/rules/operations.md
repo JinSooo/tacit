@@ -1,7 +1,4 @@
 ---
-description: 删除最近记录、重点标记、备份、密钥、日志、诊断的已确认产品规则
-trigger: glob
-globs: "hub/src/backup.ts, hub/src/incremental-backup.ts, hub/src/history-*.ts, hub/src/operation-*.ts, hub/src/diagnostic*.ts, hub/src/runtime-log.ts, hub/src/log-*.ts, hub/src/status.ts, hub/src/security-audit.ts, hub/src/quote-marks.ts, hub/src/secrets/**, hub/src/net/**, hub/src/distill/segment-exclusion.ts, hub/src/devices/summary-exclusions.ts, collector/Sources/CollectorCore/SecurityCLI.swift, collector/Sources/CollectorCore/Diagnostic*.swift, collector/Sources/CollectorCore/OperationRecorder.swift, collector/Sources/Collector/Viewer/DataBackupSettings.swift, collector/Sources/Collector/Viewer/IncrementalBackupSettings.swift, collector/Sources/Collector/Viewer/HistoryVerificationSettings.swift, collector/Sources/Collector/Viewer/DiagnosticSettings.swift, collector/Sources/Collector/Viewer/OperationReportSheet.swift, collector/Sources/Collector/Viewer/RuntimePage.swift, collector/Sources/Collector/Viewer/RecentDeletionSheet.swift, collector/Sources/Collector/Viewer/QuoteMarks.swift, collector/Sources/Collector/Viewer/SpaceCleanupSettings.swift, windows/src/RecentDeletionButton.tsx, windows/src/QuoteMarkAction.tsx, windows/src/SettingsMaintenance.tsx, windows/src/SettingsIncrementalBackup.tsx, windows/src/SettingsHistoryBackup.tsx, windows/src/SettingsRunLog.tsx, web/src/status-view.tsx"
 paths:
   - "hub/src/backup.ts"
   - "hub/src/incremental-backup.ts"

@@ -1,7 +1,4 @@
 ---
-description: 时间线切段、草稿、当天概述、跨时区归日的已确认产品规则
-trigger: glob
-globs: "hub/src/distill/**, hub/src/timeline.ts, hub/src/local-date.ts, hub/src/durations.ts, packages/record/session-text.ts, packages/record/context-framing.ts, packages/record/timeline-apps.json"
 paths:
   - "hub/src/distill/**"
   - "hub/src/timeline.ts"
