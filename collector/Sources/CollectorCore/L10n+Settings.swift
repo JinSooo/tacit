@@ -111,7 +111,7 @@ public extension L10n {
     public static var screenSourceNote: String { L10n.text(zh: "正在用的窗口：应用、标题、网址，以及窗口里新出现的文字。", en: "Records the app, title, URL, and new text in the active window.") }
     public static var screenTextSourceNote: String { L10n.text(zh: "读不到文字的应用在本机截图识别，截图只在内存里，识别完就丢掉。", en: "Recognizes on-screen text locally and discards each screenshot after use.") }
     public static var audioSourceNote: String { L10n.text(zh: "有你说话的对话在本机转成文字，音频加密留在本机，当面聊天前请先告诉对方。", en: "Transcribes conversations you took part in locally and keeps the encrypted audio on this Mac. Tell people before recording in-person conversations.") }
-    public static var wechatSourceNote: String { L10n.text(zh: "微信在最前面时按会话记下看得到的消息；打开后“截图识字”不再重复读微信。", en: "Records visible messages by conversation when WeChat is active and excludes them from Screen text when enabled.") }
+    public static var wechatSourceNote: String { L10n.text(zh: "记下微信里正打开的聊天，切到别的应用时也记；没点开的聊天不记。", en: "Records the conversation open in WeChat, even while you use other apps. Conversations you haven’t opened are not recorded.") }
     public static var aiSessionSourceNote: String { L10n.text(zh: "记录 AI 会话里你说的话和 AI 工具的最终回复。", en: "Records your messages and the AI tool’s final replies.") }
     public static var browserSourceNote: String { L10n.text(zh: "Chrome、Arc、Safari 等浏览器的访问记录。", en: "Records visits in Chrome, Arc, Safari, and other supported browsers.") }
     public static var grantPermission: String { L10n.text(zh: "授权…", en: "Grant permission…") }
