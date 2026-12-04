@@ -162,14 +162,6 @@ struct RootView: View {
   }
 }
 
-private struct ReturnsInPlace: ViewModifier {
-  let stack: ViewerStack
-  @Environment(ViewerStore.self) private var store
-  func body(content: Content) -> some View {
-    content.transaction { if store.session(in: stack).isReturning { $0.animation = nil } }
-  }
-}
-
 struct Sidebar: View {
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.projectsExpanded") private var projectsExpanded = true

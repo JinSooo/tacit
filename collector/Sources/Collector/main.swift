@@ -281,10 +281,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     let window = ViewerWindow(store: store)
     window.onClose = { [weak self] in
-      self?.viewerDataSource.clearMemory()
+      self?.clearReadingMemory()
       self?.updateSyncForeground()
     }
     return window
+  }
+  /// 关窗、锁屏、休眠时，除了正开着的那一页，内存里不留看过的原文。
+  @MainActor private func clearReadingMemory() {
+    viewerDataSource.clearMemory()
+    viewer.store.forgetParkedContent()
   }
   @MainActor private func resetViewerForBindingChange() {
     guard !terminating else { return }
@@ -348,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let p = StatusPanel(store: viewer.store) { [weak self] page in self?.viewer.show(page) }
     p.onVisibilityChange = { [weak self] visible in
       guard let self else { return }
-      if !visible && !WindowVisibility.visible { self.viewerDataSource.clearMemory() }
+      if !visible && !WindowVisibility.visible { self.clearReadingMemory() }
       self.updateSyncForeground()
     }
     loadedPanel = p
@@ -508,12 +513,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
       ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         self?.closeSegment()
-        self?.viewerDataSource.clearMemory()
+        MainActor.assumeIsolated { self?.clearReadingMemory() }
       }
     }
     DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
       self?.closeSegment()
-      self?.viewerDataSource.clearMemory()
+      MainActor.assumeIsolated { self?.clearReadingMemory() }
     }
     DistributedNotificationCenter.default().addObserver(forName: .init(Self.showWindowNotification), object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.viewer.show() }

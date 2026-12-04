@@ -179,6 +179,16 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(store.timelineDensity == .compact)
   #expect(preferences.string(forKey: TimelineDensity.preferenceKey) == nil)
 
+  // 关窗、锁屏后，没开着的页面只留看到哪，正文重新读。
+  search.result = .init(filter: .init(), query: "潮声", revision: 0, segments: [], labeledProjectDays: [], records: [],
+                        segmentCursor: nil, recordCursor: nil)
+  store.forgetParkedContent()
+  store.section = .search
+  let reopened = store.reading.state { TimelineSearchReading() }
+  #expect(reopened.result == nil)
+  #expect(reopened.expanded == "matching-segment")
+  store.section = .review
+
   store.clearViewerCacheState()
   store.section = .search
   #expect(store.reading.state { TimelineSearchReading() } !== search)
