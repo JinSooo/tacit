@@ -92,7 +92,8 @@ private struct ReviewDayContent: View {
   private var isToday: Bool { day == today }
   private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday, now: now) }
   private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
-  private var compactDevice: String? { timelineDevice.flatMap { compactDevices.contains($0) ? $0 : nil } }
+  /// 只有一台设备的日子没有筛选图标，之前选的也不生效。
+  private var compactDevice: String? { compactDevices.count > 1 ? compactDevices.first { $0 == timelineDevice } : nil }
   private var compactRows: [(key: String, item: DayDiary.Item, isDraft: Bool)] {
     let drafts = selection.drafts.map { (key: segmentKey($0), item: $0, isDraft: true) }
     let polished = compactItems.map { (key: segmentKey($0), item: $0, isDraft: false) }
@@ -245,13 +246,9 @@ private struct ReviewDayContent: View {
       }
       .pickerStyle(.inline).labelsHidden()
     } label: {
-      HStack(spacing: 4) {
-        PhIcon("funnel-simple", size: 14)
-        if let compactDevice { Text(compactDevice).lineLimit(1) }
-      }
-      .foregroundStyle(compactDevice == nil ? Palette.muted : accent)
+      PhIcon("funnel-simple", fill: compactDevice != nil, size: 14).foregroundStyle(compactDevice == nil ? Palette.muted : accent)
     }
-    .help(L10n.device).accessibilityLabel(L10n.device).accessibilityValue(compactDevice ?? L10n.allDevices)
+    .help(compactDevice ?? L10n.device).accessibilityLabel(L10n.device).accessibilityValue(compactDevice ?? L10n.allDevices)
   }
 
   private func moreMenu(_ binding: HubBinding.Route) -> some View {
@@ -259,8 +256,6 @@ private struct ReviewDayContent: View {
       Button(RecentDeletionSheet.title + "…", role: .destructive) { deletionRequest = .init(binding: binding) }
     } label: { PhIcon("dots-three", size: PhIcon.toolbar) }
       .help(L10n.more).accessibilityLabel(L10n.more)
-      // 图标在按钮里居中，往外挪到和下面每段的展开箭头右对齐。
-      .padding(.trailing, -14)
   }
 
   private var dateLine: some View {
@@ -337,6 +332,8 @@ private struct ReviewDayContent: View {
   private var dateControls: some View {
     HStack(spacing: 8) {
       HStack(spacing: 0) {
+        // 只在部分日子出现的放最左，换天时箭头留在原地。
+        if localSetup == nil, let recentDeletionBinding { moreMenu(recentDeletionBinding) }
         if density == .compact, compactDevices.count > 1 { deviceFilter }
         Button { $selectedDay.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: 14) }
           .help(L10n.previousDay).accessibilityLabel(L10n.previousDay).keyboardShortcut("[", modifiers: .command)
@@ -350,12 +347,11 @@ private struct ReviewDayContent: View {
       }
       .padding(2)
       .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.control))
-      if localSetup == nil, let recentDeletionBinding { moreMenu(recentDeletionBinding) }
     }
     .menuStyle(.button).menuIndicator(.hidden)
     .buttonStyle(ReviewDateButtonStyle())
     .font(.system(size: TextSize.body)).fixedSize()
-    // 右侧控件统一按“今天”的文字基线对齐日期，不随设备筛选显隐或文字出现而上下跳动。
+    // 右侧控件统一按“今天”的文字基线对齐日期，不随设备筛选显隐上下跳动。
     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
   }
 
