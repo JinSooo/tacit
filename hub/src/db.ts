@@ -4,8 +4,8 @@ import { InputError } from "./input-error.ts";
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
 import { createRequire } from "node:module";
 const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sqlite3-multiple-ciphers");
-import { copyFileSync, constants, chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
-import { replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
+import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
+import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
@@ -105,7 +105,7 @@ function ensureMigrationBackup(file: string, key: string, version: number): void
     return;
   }
   try {
-    retryFileOperation(() => copyFileSync(file, temp, constants.COPYFILE_EXCL));
+    retryFileOperation(() => copyLockedHistory(file, temp));
     if (process.platform !== "win32") chmodSync(temp, 0o600);
     const fd = openSync(temp, process.platform === "win32" ? "r+" : "r");
     try { fsyncSync(fd); } finally { closeSync(fd); }

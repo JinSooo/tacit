@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, constants, copyFileSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, readSync, realpathSync, writeFileSync, writeSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile, readStdinSecret, resolveBackupDbKey, verifyBackup } from "./backup.ts";
 import { loadConfig } from "./config.ts";
 import { HubDB, openExistingHistory, openHistoryReadOnly, rekeyHistory } from "./db.ts";
-import { removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
+import { copyLockedHistory, removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
 import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBackupWork, reapBackupWork, restoreDirectory } from "./history-access.ts";
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
@@ -18,7 +18,6 @@ import { SECRETS_FILE } from "./secrets/index.ts";
 
 const format = "tacit-incremental";
 const blockSize = 256 * 1024;
-const sqliteLockStart = 1024 ** 3;
 const storeName = "Tacit Backups";
 const day = 86_400_000;
 const hashPattern = /^[a-f0-9]{64}$/;
@@ -201,35 +200,12 @@ function readMetadata(point: StoredPoint, key: string): Metadata {
   } catch (error) { throw backupError("backup_file_changed", error); }
 }
 
-function writeAll(fd: number, bytes: Buffer, position?: number): void {
+function writeAll(fd: number, bytes: Buffer): void {
   for (let offset = 0; offset < bytes.length;) {
-    const written = writeSync(fd, bytes, offset, bytes.length - offset, position === undefined ? null : position + offset);
+    const written = writeSync(fd, bytes, offset, bytes.length - offset, null);
     if (!written) throw backupError("backup_file_changed");
     offset += written;
   }
-}
-
-// Windows enforces SQLite's byte-range locks even on raw reads. SQLite reserves
-// the 512 lock bytes at 1 GiB outside its usable pages, so leave those bytes zero.
-function copyWindowsSnapshot(source: string, target: string, size: number): void {
-  const lockEnd = sqliteLockStart + 512;
-  const input = openSync(source, "r");
-  try {
-    const output = openSync(target, "wx", 0o600);
-    try {
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
-      for (let offset = 0; offset < size;) {
-        if (offset === sqliteLockStart) offset = lockEnd;
-        if (offset >= size) break;
-        const end = offset < sqliteLockStart ? sqliteLockStart : size;
-        const count = readSync(input, buffer, 0, Math.min(buffer.length, end - offset), offset);
-        if (!count) throw backupError("backup_file_changed");
-        writeAll(output, buffer.subarray(0, count), offset);
-        offset += count;
-      }
-      ftruncateSync(output, size);
-    } finally { closeSync(output); }
-  } finally { closeSync(input); }
 }
 
 function stableSnapshot(dataDir: string, target: string, key: string): void {
@@ -246,9 +222,7 @@ function stableSnapshot(dataDir: string, target: string, key: string): void {
       db.transaction(() => {
         db.pragma("user_version");
         if (sidecars(path)) throw backupError("backup_source_sidecar");
-        const size = process.platform === "win32" ? lstatSync(path).size : 0;
-        if (size > sqliteLockStart) copyWindowsSnapshot(path, target, size);
-        else copyFileSync(path, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        copyLockedHistory(path, target, constants.COPYFILE_FICLONE);
       }).immediate();
     } finally { db.close(); }
   } finally { release(); }
