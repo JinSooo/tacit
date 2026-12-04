@@ -1,15 +1,17 @@
 import AppKit
 import CollectorCore
 
-/// 微信对话（默认关闭）：微信在前台时定期截它的窗口，只读聊天区，按版面拆成一条条消息。
-/// 截图只在内存里，识别完就丢。每条消息按（会话、发送人、内容、所属的时间分隔）算指纹作 source_ref，
+/// 微信对话（默认关闭）：读微信提供给读屏软件的文字，按行拆成一条条消息，后台也能读；读不到时，
+/// 微信在最前面就截图识字。截图只在内存里，用完就丢。每条消息按（会话、发送人、内容、所属的时间分隔）算指纹作 source_ref，
 /// 中枢按 (source, source_ref) 去重；这里再留一份最近的指纹，避免同一屏反复发送。
-/// 只记屏幕上看过的消息；没打开的会话、没往上翻的历史记不到。
+/// 只记正打开的聊天；没打开的会话、没往上翻的历史记不到。
 final class WeChatCollector {
   static let bundleID = "com.tencent.xinWeChat"
   static let source = "mac.wechat"
-  /// 同一窗口至少隔这么久才再截一次。
-  static let interval: TimeInterval = 8
+  /// 截图识字至少隔这么久。
+  private static let ocrInterval: TimeInterval = 8
+  /// 微信不在最前面时，至少隔这么久才再读一次。
+  private static let backgroundInterval: TimeInterval = 15
 
   private let device: String
   private let ocr: OCRReader
@@ -27,8 +29,13 @@ final class WeChatCollector {
   /// 同一个聊天名的几种读法合成一个（见 ChatNameResolver）。
   private var names = ChatNameResolver()
   private var times = WeChatTimes()
+  private var speakers = WeChatSpeakers()
   private var running = false
-  private var lastRun = Date.distantPast
+  private var lastRead = Date.distantPast
+  private var lastOCR = Date.distantPast
+  private var frontSince: Date?
+  /// 还分不清谁说的这一页截过几次图。画面没变就不一直截。
+  private var looked: (rows: [WeChatPage.Row], front: Bool, count: Int)?
   // 只在主线程读写，给"上次运行"用。
   private(set) var last: Date?
   private(set) var lastSummary = ""
@@ -49,44 +56,92 @@ final class WeChatCollector {
     }
   }
 
-  /// 在主线程调用（采集节拍里，微信在前台时）。
-  func poll(pid: pid_t, frame: CGRect?) {
+  /// 在主线程调用（采集节拍里）。
+  func poll(pid: pid_t, front: Bool) {
     let generation = activityLock.withLock { self.generation }
     queue.async { [self] in
-      activityLock.lock()
-      defer { activityLock.unlock() }
-      guard active, self.generation == generation, !running,
-            Date().timeIntervalSince(lastRun) >= Self.interval, ocr.granted else { return }
-      running = true; lastRun = Date()
-      captureTask = ocr.recognizeLines(pid: pid, frame: frame, windowRank: WeChatLayout.windowRank) { [self] lines, size, _, image in
-        queue.async { [self] in
-          defer { running = false }
-          guard activityLock.withLock({ active && self.generation == generation }) else { return }
-          let now = Date()
-          let complete = image.map { WeChatShortBubbleOCR.supplement(lines, image: $0, size: size) } ?? lines
-          let view = size.width > 0 ? WeChatLayout.parse(complete, width: size.width, height: size.height, image: image) : nil
-          // 停用或暂停后丢弃仍在识字的帧，重开也不会把上一轮补发。
-          activityLock.lock()
-          defer { activityLock.unlock() }
-          guard active, self.generation == generation else { return }
-          captureTask = nil
-          let fresh = view.map { records($0, now: now) } ?? []
-          if !fresh.isEmpty { send(fresh) }
-          DispatchQueue.main.async {
-            self.activityLock.withLock {
-              guard self.active, self.generation == generation else { return }
-              self.last = now
-              if let view, !fresh.isEmpty { self.lastSummary = "“\(view.chat)”新增 \(fresh.count) 条" }
-              else { self.lastSummary = "" }
-            }
-          }
+      let now = Date()
+      frontSince = front ? frontSince ?? now : nil
+      guard isCurrent(generation), !running, front || now.timeIntervalSince(lastRead) >= Self.backgroundInterval else { return }
+      lastRead = now
+      switch WeChatAXElement.read(pid: pid) {
+      case .idle: break
+      case .page(let page):
+        // 刚切到最前面，或者被看图窗口盖住时，聊天画面可能还没重画。
+        let live = page.isMain && frontSince.map { now.timeIntervalSince($0) >= 2 } ?? false
+        follow(page, pid: pid, front: front, live: live, generation: generation)
+      case .shell:
+        guard front, ocr.granted, now.timeIntervalSince(lastOCR) >= Self.ocrInterval else { return }
+        lastOCR = now
+        recognize(pid: pid, generation: generation)
+      }
+    }
+  }
+
+  private func isCurrent(_ generation: Int) -> Bool { activityLock.withLock { active && self.generation == generation } }
+
+  /// 有分不清谁说的消息才截一次图。
+  private func follow(_ page: WeChatPage, pid: pid_t, front: Bool, live: Bool, generation: Int) {
+    let (view, complete) = speakers.view(page)
+    let tries = looked.map { $0.rows == page.rows && $0.front == front ? $0.count : 0 } ?? 0
+    guard !complete, tries < 3, ocr.granted else { return deliver(view, list: page.list, method: "ax", generation: generation) }
+    looked = (page.rows, front, tries + 1)
+    running = true
+    hold(ocr.capture(pid: pid, frame: page.window) { [self] shot in
+      queue.async { [self] in
+        defer { running = false }
+        guard isCurrent(generation) else { return }
+        guard let shot, shot.window.integral == page.window.integral, let image = page.crop(shot.image),
+              case .page(let after) = WeChatAXElement.read(pid: pid) else {
+          return deliver(view, list: page.list, method: "ax", generation: generation)
         }
+        let lines = live && !page.isGroup ? [] : (try? OCRReader.lines(in: image, size: page.area.size)) ?? []
+        speakers.learn(page, after: after, image: image, lines: lines, live: live)
+        deliver(speakers.view(after).view, list: after.list, method: "ax", generation: generation)
+      }
+    }, generation: generation)
+  }
+
+  /// 读不到文字时截图识字。
+  private func recognize(pid: pid_t, generation: Int) {
+    running = true
+    hold(ocr.recognizeLines(pid: pid, frame: nil, windowRank: WeChatLayout.windowRank) { [self] lines, size, _, image in
+      queue.async { [self] in
+        defer { running = false }
+        guard isCurrent(generation) else { return }
+        let complete = image.map { WeChatShortBubbleOCR.supplement(lines, image: $0, size: size) } ?? lines
+        let view = size.width > 0 ? WeChatLayout.parse(complete, width: size.width, height: size.height, image: image) : nil
+        deliver(view, list: nil, method: "ocr", generation: generation)
+      }
+    }, generation: generation)
+  }
+
+  /// 停用时取消还没截完的图。
+  private func hold(_ task: Task<Void, Never>, generation: Int) {
+    activityLock.withLock {
+      if active, self.generation == generation { captureTask = task } else { task.cancel() }
+    }
+  }
+
+  private func deliver(_ view: WeChatView?, list: WeChatListRow?, method: String, generation: Int) {
+    let now = Date()
+    // 停用或暂停后丢弃还没处理完的一页，重开也不会把上一轮补发。
+    activityLock.lock()
+    defer { activityLock.unlock() }
+    guard active, self.generation == generation else { return }
+    let fresh = view.map { records($0, now: now, list: list, method: method) } ?? []
+    if !fresh.isEmpty { send(fresh) }
+    DispatchQueue.main.async { [self] in
+      activityLock.withLock {
+        guard active, self.generation == generation else { return }
+        last = now
+        if let view, !fresh.isEmpty { lastSummary = "“\(view.chat)”新增 \(fresh.count) 条" } else { lastSummary = "" }
       }
     }
   }
 
   /// 只在 queue 上调用。
-  func records(_ read: WeChatView, now: Date, list: WeChatListRow? = nil) -> [Record] {
+  func records(_ read: WeChatView, now: Date, list: WeChatListRow? = nil, method: String = "ocr") -> [Record] {
     let (chat, cluster) = names.resolve(read)
     var view = read
     if chat != read.chat {
@@ -116,7 +171,7 @@ final class WeChatCollector {
       var record = Record(device: device, source: Self.source, kind: "event", start: dated.at,
                           context: RecordContext(app: Self.bundleID, chat: view.chat, extra: extra),
                           title: Text.clamp("微信 · \(view.chat) · \(who)", 200), body: m.text,
-                          capture: Capture(method: "ocr", confidence: 0.7), sourceRef: "fp:" + fp)
+                          capture: Capture(method: method, confidence: method == "ocr" ? 0.7 : nil), sourceRef: "fp:" + fp)
       let count = RecordRedaction.screenMarkerCount(m.text)
       if count > 0 { record.redactions = count; record.sensitivity = "redacted" }
       out.append(record)

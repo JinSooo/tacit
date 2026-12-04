@@ -639,11 +639,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func tick() {
     guard !terminating else { return }
-    // 微信对话不依赖屏幕文字和辅助功能：只要开着、微信在前台就截图拆消息。
-    if !paused, enabled("wechat"), !IsSecureEventInputEnabled(),
-       let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == WeChatCollector.bundleID,
-       !CapturePolicy.shouldSkip(bundleID: WeChatCollector.bundleID, window: "") {
-      wechat.poll(pid: front.processIdentifier, frame: nil)
+    // 微信对话不依赖屏幕文字：只要开着、没锁屏就读正打开的聊天，微信不在最前面时也读。
+    if !paused, enabled("wechat"), !IsSecureEventInputEnabled(), WeChatAXElement.sessionIsActive,
+       !CapturePolicy.shouldSkip(bundleID: WeChatCollector.bundleID, window: ""),
+       let app = NSRunningApplication.runningApplications(withBundleIdentifier: WeChatCollector.bundleID).first {
+      wechat.poll(pid: app.processIdentifier, front: app.isActive)
     }
     guard !paused, enabled("screen"), AXIsProcessTrusted() else { closeSegment(); updateIcon(); return }
     let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
