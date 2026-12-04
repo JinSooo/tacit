@@ -8,7 +8,6 @@ internal data class AudioCleanupProtection(
     val activeSince: Long? = null,
     val playingClip: String? = null,
     val busyConversations: Set<String> = emptySet(),
-    val setAside: Set<String> = emptySet(),
 ) {
     fun blocks(clip: JSONObject): Boolean = clip.optString("id") == playingClip ||
         clip.optString("conversation") in busyConversations || activeSince?.let {
@@ -17,13 +16,13 @@ internal data class AudioCleanupProtection(
 }
 
 /**
- * Whether audio without a published transcript still needs the user's voice in the rest of its conversation. Noise and
- * other people's distant talk do not: counting them left 240 MB of some 3 GB of transcribed audio reclaimable.
+ * Whether audio without a published transcript still needs the user's voice in the rest of its conversation. Noise that
+ * has been transcribed does not: counting it left 240 MB of some 3 GB of transcribed audio reclaimable.
  */
 internal fun awaitsTranscript(clip: JSONObject, protection: AudioCleanupProtection): Boolean {
     if (protection.blocks(clip)) return true
     val utterances = clip.optJSONArray("utterances")?.objects().orEmpty()
-    return clip.getString("id") !in protection.setAside && (utterances.isEmpty() || utterances.any { !it.optBoolean("done") })
+    return utterances.isEmpty() || utterances.any { !it.optBoolean("done") }
 }
 
 internal fun JSONObject.audioEnd() = getLong("start") + getInt("samples") * 1000L / SAMPLE_RATE

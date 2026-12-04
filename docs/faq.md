@@ -73,7 +73,7 @@ No by default. Each device transcribes its own audio locally using on-device spe
 Tacit filters out audio that does not involve you:
 
 - **On Mac and Windows**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. Outside meetings, system audio is only used to cancel echo from speakers so music or video playback is not transcribed.
-- **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and a conversation is only transcribed and uploaded when your confirmed voice totals at least 20 seconds, up to half an hour before and after you speak.
+- **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and a conversation is only transcribed and uploaded when your confirmed voice totals at least 20 seconds.
 
 See [Sources & recording](sources-and-recording.md) for the full list of meeting apps and voice confirmation rules.
 

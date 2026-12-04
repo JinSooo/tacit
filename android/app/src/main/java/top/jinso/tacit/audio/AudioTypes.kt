@@ -90,14 +90,6 @@ internal object AudioPolicy {
      */
     fun mePresent(meSeconds: Double) = meSeconds >= ME_PRESENT_SECONDS
     const val ME_PRESENT_SECONDS = 20.0
-    /**
-     * People nearby keep talking long before the user joins in and after they leave: on 2026-12-04 that put 54 minutes
-     * of other people's talk into History. The user's real meetings had up to 43 minutes of listening between two
-     * remarks, so half an hour on each side keeps those whole.
-     */
-    fun nearMe(start: Long, end: Long, meSpeech: List<LongRange>) =
-        meSpeech.any { start <= it.last + ME_NEARBY_MS && end >= it.first - ME_NEARBY_MS }
-    const val ME_NEARBY_MS = 1_800_000L
     fun conversationAllowed(
         meMarked: Boolean,
         mePresentInRetainedAudio: Boolean,
