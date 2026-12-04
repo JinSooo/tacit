@@ -32,7 +32,7 @@ struct DayWidgetView: View {
 
   /// 大号分三块：日期和概述、活动条、最近几段，块间留白比块内大，读起来不挤。
   private func contents(recentCount: Int) -> some View {
-    VStack(alignment: .leading, spacing: large ? 16 : 4) {
+    VStack(alignment: .leading, spacing: large ? 16 : 6) {
       VStack(alignment: .leading, spacing: large ? 6 : 4) {
         Text(L10n.dayHeader(date, lang: language))
           .font(.system(size: TextSize.title, weight: .semibold, design: .serif))
