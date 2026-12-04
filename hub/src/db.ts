@@ -649,9 +649,9 @@ export class HubDB {
 }
 
 function sameRecording(original: RecordV1, replay: RecordV1) {
-  return original.source === replay.source && original.source_ref === replay.source_ref && !original.corrects &&
-    original.kind === replay.kind && original.t_start === replay.t_start && original.t_end === replay.t_end &&
-    original.title === replay.title && original.body === replay.body && original.sensitivity === replay.sensitivity;
+  // Stored rows return null for optional fields that the wire omits.
+  const same = (field: keyof RecordV1) => (original[field] ?? null) === (replay[field] ?? null);
+  return !original.corrects && (["source", "source_ref", "kind", "t_start", "t_end", "title", "body", "sensitivity"] as const).every(same);
 }
 
 // Keep the preview and the write in agreement about every dependent correction.

@@ -754,6 +754,10 @@ class Vault(
                 is RecordChange.Correction -> insertRemoteCorrection(destination, change.record)
                 is RecordChange.SummaryExclusion -> {
                     if (!hasTombstone("id:${change.id}")) {
+                        // Other hubs already holding this recording still need to learn about a new exclusion.
+                        db.execSQL("""UPDATE record_deliveries SET state='sending' WHERE id=? AND hub<>? AND state='confirmed'
+                            AND NOT EXISTS (SELECT 1 FROM summary_exclusions e WHERE e.id=record_deliveries.id)""",
+                            arrayOf(change.id, destination.hub))
                         db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(change.id))
                         deleteSummariesForRecord(change.id)
                     }

@@ -970,6 +970,10 @@ test("fresh Android identity can recover old audio notices only with authenticat
     expect((await other.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
     expect((await repaired.send("records.get", { id: withdrawn.id })).status).toBe(403);
     expect(hub.db.stored(withdrawn.id)?.device).toBe(phone.device!);
+    // An exclusion learned from another hub merges into the copy this phone sent under its first identity.
+    const replay = { ...control, device: repaired.device, distill_excluded: true };
+    expect((await repaired.send("ingest", { records: [replay] })).body).toMatchObject({ duplicates: 1, summary_exclusions: true });
+    expect(excludedDistillRoot(hub.db, control.id)).toBe(true);
   } finally { await hub.dispose(); }
 });
 
