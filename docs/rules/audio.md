@@ -1,7 +1,4 @@
 ---
-description: 录音、转写、单场对话总结的已确认产品规则
-trigger: glob
-globs: "collector/Sources/AudioWorker/**, collector/Sources/AudioStore/**, collector/Sources/Collector/Audio*.swift, collector/Sources/Collector/Microphone*.swift, collector/Sources/CollectorCore/Audio*.swift, collector/Sources/CollectorCore/Meeting*.swift, collector/Sources/CollectorCore/MicrophoneSelection.swift, collector/Sources/CollectorCore/WhisperLibrary.swift, hub/src/audio*.ts, hub/src/conversations.ts, android/app/src/main/java/top/jinso/tacit/audio/**, android/app/src/main/java/top/jinso/tacit/summary/**, windows/src-tauri/src/audio/**, windows/src-tauri/src/transcribe/**, windows/src-tauri/src/recording_pause.rs, native/whisper/**, scripts/build-whisper.ts, scripts/fetch-audio-lib.sh"
 paths:
   - "collector/Sources/AudioWorker/**"
   - "collector/Sources/AudioStore/**"

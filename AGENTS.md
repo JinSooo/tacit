@@ -6,7 +6,7 @@
 
 ## 规则在哪
 
-本文件只放每次对话都用得上的规则，其余按主题放在 `docs/rules/`，效力相同。Claude Code 和 Antigravity 打开对应代码时会自动读到；其他工具动手前自己读。搜规则用 `rg 关键词 AGENTS.md docs/rules`。
+本文件只放每次对话都用得上的规则，其余按主题放在 `docs/rules/`，效力相同。Claude Code 打开对应代码时会自动读到；其他工具动手前先读对应文件。搜规则用 `grep -rn 关键词 AGENTS.md docs/rules`。
 
 | 动到什么 | 规则 |
 | --- | --- |

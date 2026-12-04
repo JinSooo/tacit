@@ -1,7 +1,4 @@
 ---
-description: 屏幕、微信、AI 会话和插件采集的已确认产品规则
-trigger: glob
-globs: "collector/Sources/Collector/AXReader.swift, collector/Sources/Collector/OCRReader.swift, collector/Sources/Collector/DataSource.swift, collector/Sources/Collector/WeChat*.swift, collector/Sources/Collector/CollectorUpload.swift, collector/Sources/Collector/CaptureStatePublishing.swift, collector/Sources/CollectorCore/DataSource*.swift, collector/Sources/CollectorCore/Segmenter.swift, collector/Sources/CollectorCore/Policy.swift, collector/Sources/CollectorCore/RecordRedaction.swift, collector/Sources/CollectorCore/WeChat*.swift, collector/Sources/CollectorCore/ChatName*.swift, collector/Sources/AudioStore/OutboxStore.swift, plugins/**, hub/src/plugin*.ts, hub/src/run-plugin.ts, hub/src/redact.ts, hub/src/chat*.ts, examples/**, windows/src-tauri/src/capture*.rs, windows/src-tauri/src/segmenter.rs, windows/src-tauri/src/policy.rs, windows/src-tauri/src/redaction.rs, windows/src-tauri/src/screen_text/**, windows/src-tauri/src/wechat/**, windows/src-tauri/src/outbox.rs, windows/src-tauri/src/plugins.rs, windows/src-tauri/src/plugin_io.rs, windows/src-tauri/src/extension_sources.rs"
 paths:
   - "collector/Sources/Collector/AXReader.swift"
   - "collector/Sources/Collector/OCRReader.swift"

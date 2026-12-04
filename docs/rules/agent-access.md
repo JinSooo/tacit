@@ -1,7 +1,4 @@
 ---
-description: AI 工具接入、MCP、搜索、Agent 验收的已确认产品规则
-trigger: glob
-globs: "hub/src/agent*.ts, hub/src/agent-cli/**, hub/src/record-search.ts, hub/src/record-fts.ts, hub/src/record-quote.ts, hub/src/summary-search.ts, plugins/agent-sessions/**, packages/record/agent-tools.ts, packages/record/generate-agent-tools.ts, scripts/agent-*.ts, scripts/accuracy-evidence*.ts, scripts/performance-*, collector/Sources/Collector/Viewer/AuditPage.swift, collector/Sources/CollectorCore/AgentTools*.swift, windows/src/SearchPage.tsx"
 paths:
   - "hub/src/agent*.ts"
   - "hub/src/agent-cli/**"

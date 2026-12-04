@@ -1,7 +1,4 @@
 ---
-description: 整理、事项、模型配置与冷却的已确认产品规则
-trigger: glob
-globs: "hub/src/distill/**, hub/src/llm/**, hub/src/general-settings.ts, hub/src/model-usage.ts, packages/model-settings/**, collector/Sources/Collector/Viewer/SettingsModels.swift, collector/Sources/Collector/Viewer/Distill*.swift, collector/Sources/CollectorCore/ModelUsage.swift, windows/src/SettingsModels.tsx, windows/src/model*.ts"
 paths:
   - "hub/src/distill/**"
   - "hub/src/llm/**"

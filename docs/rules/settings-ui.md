@@ -1,7 +1,4 @@
 ---
-description: 设置页、菜单栏、图标、小组件的已确认产品规则
-trigger: glob
-globs: "collector/Sources/Collector/Viewer/Settings*.swift, collector/Sources/Collector/Viewer/DeviceSettings.swift, collector/Sources/Collector/Viewer/RelaySettingsSection.swift, collector/Sources/Collector/Viewer/RemoteBackendSettings*.swift, collector/Sources/Collector/Viewer/SetupViews.swift, collector/Sources/Collector/Viewer/MenuBarPanel.swift, collector/Sources/Collector/Viewer/IconArt.swift, collector/Sources/Collector/Viewer/Theme.swift, collector/Sources/Collector/Viewer/Palette.swift, collector/Sources/Collector/Viewer/ViewerAppearance.swift, collector/Widget/**, collector/Sources/CollectorCore/Widget*.swift, collector/Sources/Collector/WidgetSnapshotPublisher.swift, windows/src/Settings*.tsx, windows/src/appearance.ts, assets/icons/**, scripts/export-icons.*, scripts/export-widget-previews.*"
 paths:
   - "collector/Sources/Collector/Viewer/Settings*.swift"
   - "collector/Sources/Collector/Viewer/DeviceSettings.swift"

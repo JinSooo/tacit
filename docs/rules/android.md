@@ -1,7 +1,4 @@
 ---
-description: Android 界面与权限的已确认产品规则
-trigger: glob
-globs: "android/**"
 paths:
   - "android/**"
 ---

@@ -1,7 +1,4 @@
 ---
-description: Windows 端的已确认产品规则
-trigger: glob
-globs: "windows/**, hub/src/windows-*.ts, packages/platform/windows-env.ts"
 paths:
   - "windows/**"
   - "hub/src/windows-*.ts"

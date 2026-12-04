@@ -1,7 +1,4 @@
 ---
-description: 配对、同步、中转信箱、远端后台的已确认产品规则
-trigger: glob
-globs: "hub/src/devices/**, relay/**, hub/src/hub-binding.ts, hub/Dockerfile, collector/Sources/CollectorCore/Device*.swift, collector/Sources/CollectorCore/Remote*.swift, collector/Sources/CollectorCore/Relay*.swift, collector/Sources/CollectorCore/Projection*.swift, collector/Sources/CollectorCore/HubBinding.swift, collector/Sources/CollectorCore/LocalDeviceLink.swift, collector/Sources/CollectorCore/HostDeviceSession.swift, collector/Sources/Collector/Device*.swift, collector/Sources/Collector/RemoteSwitch*.swift, collector/Sources/Collector/Viewer/DeviceSettings.swift, collector/Sources/Collector/Viewer/RelaySettingsSection.swift, collector/Sources/Collector/Viewer/RemoteBackendSettings*.swift, android/app/src/main/java/top/jinso/tacit/sync/**, windows/src-tauri/src/device/**, windows/src/SettingsDevices.tsx, windows/src/SettingsRelay.tsx, windows/src/SettingsRemoteBackend.tsx"
 paths:
   - "hub/src/devices/**"
   - "relay/**"

@@ -1,7 +1,4 @@
 ---
-description: 安装、首次打开、更新、发版、官网的已确认产品规则
-trigger: glob
-globs: "install.sh, uninstall.sh, scripts/release-*, scripts/publish-*, scripts/mac-app.sh, scripts/dmg-*, scripts/dev-cert.sh, scripts/latest-json.ts, scripts/fetch-sparkle.sh, scripts/sparkle-public-key.ts, scripts/stage-runtime.ts, scripts/windows-release.ts, site/**, .github/workflows/**, hub/src/setup.ts, hub/src/supervisor.ts, hub/src/relocate-install.ts, hub/Dockerfile, collector/Sources/Collector/AppSetup.swift, collector/Sources/Collector/Viewer/SetupViews.swift, collector/Sources/Collector/Viewer/UpdateNotice.swift, collector/Sources/CollectorCore/AppPlacement.swift, collector/Sources/CollectorCore/LoginStartup.swift, collector/Sources/CollectorCore/InstanceLock.swift, collector/Sources/CollectorCore/LaunchWindowPolicy.swift, collector/Sources/CollectorCore/LegacyMigration.swift, collector/Sources/CollectorCore/LocalServiceStartupPolicy.swift, collector/Sources/CollectorCore/UpdateManifest.swift, docs/installation.md, docs/zh/installation.md, docs/server-deployment.md, android/app/build.gradle.kts, android/app/src/main/java/top/jinso/tacit/data/UpdateCheck.kt, windows/src-tauri/tauri.conf.json, windows/src-tauri/windows/**, windows/src-tauri/src/updater.rs, windows/src-tauri/src/autostart.rs"
 paths:
   - "install.sh"
   - "uninstall.sh"
