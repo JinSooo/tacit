@@ -32,7 +32,7 @@ Open **Settings › Sources** and select the missing source. Check whether it's 
 
 ## An AI search missed a record
 
-In **Settings › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
+In **Settings › Maintenance › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
 
 ## Summaries aren't updating
 

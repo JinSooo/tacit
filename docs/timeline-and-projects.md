@@ -6,7 +6,7 @@ Tacit turns raw records from across your day into a readable Timeline and per-pr
 
 ## Simple and Detailed views
 
-At the top right of the Timeline date header, switch between **Simple** (default) and **Detailed**. Tacit remembers your choice.
+Switch between **Simple** (default) and **Detailed** at the top right of the window on Mac, or next to the date on Windows. Tacit remembers your choice.
 
 ### Simple view
 
@@ -14,7 +14,7 @@ Simple view is a chronological reading list of your day:
 
 - **Date and Day overview**: At the top, click the date to open a month calendar (days with records have a dot underneath). Below the date is a 2–4 sentence **Day overview** covering up to four main threads across work, chats, and conversations.
 - **Activities along the timeline**: Each row represents one continuous activity with its start time, title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
-- **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first; screen, screen text, and browser records fold into a single expandable row at the bottom.
+- **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit polishes its title and summary in place once and replaces the hollow dot with a solid dot.
 
 ### Detailed view
@@ -70,9 +70,9 @@ For a decision that replaced an earlier one in the same project, open **Previous
 Open **Search** in the sidebar to find past activities, tasks, projects, and raw records (including screen text and browser pages):
 
 - Keywords separated by spaces must all match; characters inside a single term match as a phrase.
-- Results are grouped by day, with matching activities shown before raw records.
-- If you remember when something happened, choose **Filter by date and source** and set the first and last day. Leave the search box empty to browse the original records. The source menu lists sources you can read for those dates. For example, choose a single Thursday and its recording source to find a conversation even if you have forgotten the wording.
-- Open a matching record to read the original in context. For a specific device, use the device filter in the day's Detailed view.
+- Results are grouped by day, with matching activities first. On Mac, matching records appear under the activity they belong to.
+- If you remember when something happened, filter by date and source below the search box. Leave the search box empty to browse the original records. The source menu lists sources you can read for those dates. For example, choose a single Thursday and its recording source to find a conversation even if you have forgotten the wording.
+- Open a matching record to read the original in context. For a specific device, use the device filter on that day's Timeline.
 
 In a public record, choose **Select a quote**, select the version and highlight the sentence you need. **Copy quote with source** copies the words, source, time, record ID and version ID after the background service verifies access. An AI tool connected to the same service can use the IDs to check the quote.
 
