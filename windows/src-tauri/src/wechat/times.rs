@@ -89,23 +89,10 @@ impl WeChatTimes {
         }
 
         // Messages above the first visible separator (or when the whole screen has none):
-        // there is no separator between them, so they share the group of any anchored message.
+        // there is no separator between them, so they all share one group.
         let top = rows.iter().take_while(|r| r.shown_time.is_empty()).count();
-        let anchors: Vec<_> = (0..top)
-            .map(|i| anchor(i, top, &same, key_lens[i] >= 4, &known))
-            .collect();
-        if anchors.iter().any(Option::is_some) {
-            for (i, slot) in groups[..top].iter_mut().enumerate() {
-                let above = anchors[..=i].iter().rev().find_map(Option::as_ref);
-                let below = anchors[i..].iter().find_map(Option::as_ref);
-                let Some(group) = above.or(below) else { continue };
-                if below.is_some_and(|b| b.separator != group.separator)
-                    || (top < rows.len() && group.separator >= latest)
-                {
-                    continue;
-                }
-                *slot = Some(group.clone());
-            }
+        if let Some(group) = continued(&key_lens[..top], &same, &known) {
+            if top == rows.len() || group.separator < latest { groups[..top].fill(Some(group)); }
         }
 
         // Align against remembered messages per separator group; known messages keep their time.
@@ -171,8 +158,9 @@ impl WeChatTimes {
                 };
                 let previous = out.last().map(|d: &DatedMessage| d.at);
                 let earliest = previous.map_or(wanted, |p| wanted.max(p + 1));
-                // When seconds run out, share the previous second instead of going backwards.
-                let at = earliest.min(upper[i]).max(previous.unwrap_or(i64::MIN));
+                // When seconds run out, share the previous second instead of going backwards, and
+                // never precede the separator (just after midnight that would be yesterday).
+                let at = earliest.min(upper[i]).max(previous.unwrap_or(i64::MIN)).max(group.separator);
                 fresh.push(Known {
                     who: who(view.is_group, &message).to_owned(),
                     text: message.pass1_text.clone(),
@@ -267,42 +255,30 @@ fn same_message(known: &Known, text: &str, key: &str, key_len: usize) -> bool {
     known.key_len.min(key_len) >= 20 && names::same_text(&known.key, key)
 }
 
-/// Check whether an undated row `i` connects to remembered history: either an adjacent row also
-/// matches, or it has >= 4 graphemes and matches uniquely. Rejects short coincidences whose
-/// neighbors in the same separator group disagree.
-fn anchor(i: usize, top: usize, same: &[Vec<bool>], long: bool, known: &[Known]) -> Option<Group> {
-    let run = |j: usize, step: isize| -> (usize, bool) {
-        let (mut n, mut ri, mut rj) = (0usize, i as isize + step, j as isize + step);
-        let same_group = |cur_j: isize| -> bool {
-            cur_j >= 0
-                && (cur_j as usize) < known.len()
-                && known[cur_j as usize].group.separator == known[(cur_j - step) as usize].group.separator
-        };
-        while ri >= 0 && (ri as usize) < top && same_group(rj) && same[ri as usize][rj as usize] {
-            n += 1;
-            ri += step;
-            rj += step;
-        }
-        // The top bubble may be half visible, so a mismatch at row 0 does not break the run.
-        (n, ri >= 1 && (ri as usize) < top && same_group(rj))
+/// Find the remembered group that undated rows continue: the contiguous match with the most text.
+/// Common replies also recur in old messages, so matches under 5 characters do not count, and
+/// neither do one or two matching rows whose neighbors disagree.
+fn continued(key_lens: &[usize], same: &[Vec<bool>], known: &[Known]) -> Option<Group> {
+    let top = key_lens.len();
+    let same_group = |a: Option<usize>, b: usize| {
+        a.and_then(|a| known.get(a)).is_some_and(|k| k.group.separator == known[b].group.separator)
     };
-
-    let hits: Vec<_> = same[i].iter().enumerate().filter_map(|(j, &eq)| eq.then_some(j)).collect();
-    let runs: Vec<_> = hits
-        .iter()
-        .filter_map(|&j| {
-            let (up_len, up_broken) = run(j, -1);
-            let (down_len, down_broken) = run(j, 1);
-            let length = 1 + up_len + down_len;
-            let ok = (length >= 2 || (hits.len() == 1 && long))
-                && (length >= 3 || (!up_broken && !down_broken));
-            ok.then_some((&known[j].group, length))
-        })
-        .collect();
-    let max_len = runs.iter().map(|&(_, len)| len).max()?;
-    let mut best = runs.into_iter().filter(|&(_, len)| len == max_len).map(|(g, _)| g);
-    let first = best.next()?;
-    best.all(|g| g.separator == first.separator).then(|| first.clone())
+    let mut best: (Vec<&Group>, usize) = (Vec::new(), 5);
+    for i in 0..top {
+        for j in (0..known.len()).filter(|&j| same[i][j]) {
+            let mut n = 1;
+            while i + n < top && same_group(Some(j + n), j) && same[i + n][j + n] { n += 1; }
+            // The top bubble may be half visible, so a mismatch at row 0 does not count.
+            let broken = (i > 1 && same_group(j.checked_sub(1), j) && !same[i - 1][j - 1])
+                || (i + n < top && same_group(Some(j + n), j));
+            let len: usize = key_lens[i..i + n].iter().sum();
+            if len < best.1 || (n < 3 && broken) { continue; }
+            if len > best.1 { best = (Vec::new(), len); }
+            best.0.push(&known[j].group);
+        }
+    }
+    let first = *best.0.first()?;
+    best.0.iter().all(|g| g.separator == first.separator).then(|| first.clone())
 }
 
 /// Align one group on its longest contiguous matching run (ties go to the later known run),

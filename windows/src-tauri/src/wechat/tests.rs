@@ -1034,7 +1034,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
             is_group: false,
             messages: vec![
                 message(Some("示例同事"), "好的", "14:31"),
-                message(None, "收到", "14:31"),
+                message(None, "收到了", "14:31"),
             ],
         },
         "win-test",
@@ -1042,7 +1042,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
     );
     assert_eq!(r1.len(), 2);
 
-    // Two adjacent short messages connect even though neither alone is >= 4 graphemes.
+    // Adjacent short messages connect once they add up to 5 characters.
     let t2 = at_sec(2026, 4, 8, 14, 32, 18);
     let r2 = builder.records(
         ChatView {
@@ -1050,7 +1050,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
             is_group: false,
             messages: vec![
                 message(Some("示例同事"), "好的", ""),
-                message(None, "收到", ""),
+                message(None, "收到了", ""),
                 message(Some("示例同事"), "马上出发", ""),
                 message(Some("示例同事"), long, ""),
             ],

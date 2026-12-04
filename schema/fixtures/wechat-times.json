@@ -189,6 +189,60 @@
       ]
     },
     {
+      "name": "a common phrase alone in its group does not connect an old screen",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:00",
+          "rows": [{ "time": "14:31" }, { "me": true, "text": "收到谢谢" }],
+          "new": [{ "text": "收到谢谢", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:00" }]
+        },
+        {
+          "now": "2026-04-08T14:32:08",
+          "rows": [{ "text": "上个月的场地合同找到了" }, { "me": true, "text": "收到谢谢" }, { "text": "押金条放在抽屉里" }, { "me": true, "text": "我周末去取" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "two short replies in a row do not connect an old screen",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:00",
+          "rows": [{ "time": "14:31" }, { "text": "好的" }, { "me": true, "text": "嗯" }],
+          "new": [
+            { "text": "好的", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:00" },
+            { "text": "嗯", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:00" }
+          ]
+        },
+        {
+          "now": "2026-04-08T14:32:08",
+          "rows": [{ "text": "上周那批货少了两箱" }, { "text": "好的" }, { "me": true, "text": "嗯" }, { "text": "周末前给你答复" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "a message just after midnight is never dated before its separator",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T00:00:30",
+          "rows": [{ "time": "00:00" }, { "me": true, "text": "生日快乐呀朋友" }, { "text": "谢谢你还记得" }],
+          "new": [
+            { "text": "生日快乐呀朋友", "from": "2026-04-08T00:00:00", "to": "2026-04-08T00:00:30" },
+            { "text": "谢谢你还记得", "from": "2026-04-08T00:00:00", "to": "2026-04-08T00:00:30" }
+          ]
+        },
+        {
+          "now": "2026-04-08T00:00:38",
+          "rows": [{ "time": "00:00" }, { "text": "零点一到就发给你" }, { "me": true, "text": "生日快乐呀朋友" }, { "text": "谢谢你还记得" }],
+          "new": [{ "text": "零点一到就发给你", "from": "2026-04-08T00:00:00", "to": "2026-04-08T00:00:38" }]
+        }
+      ]
+    },
+    {
       "name": "a short preview in the chat list does not date an old screen",
       "chat": "示例同事",
       "needs": "chat-list",
