@@ -196,7 +196,7 @@ private fun SettingsHome(
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
         GroupDivider()
-        RecentRecordingDeletion(audio, notify)
+        RecentRecordingDeletion(audio, connected = mac?.name != null && !mac.removed, notify)
     }
     GroupCard {
         val macValue = when {
