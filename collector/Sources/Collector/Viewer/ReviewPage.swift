@@ -49,8 +49,6 @@ private struct ReviewDayContent: View {
   let reading: ReviewDayReading
   @State private var picking = false
   @State private var hoveringDateTitle = false
-  @State private var hoveringDeviceFilter = false
-  @State private var hoveringMoreMenu = false
   @State private var deletionRequest: RecentDeletionSheet.Request?
   @Namespace private var densityPill
   private var securityEvents: TimelineSecurityEventState { reading.securityEvents }
@@ -94,7 +92,7 @@ private struct ReviewDayContent: View {
   private var isToday: Bool { day == today }
   private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday, now: now) }
   private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
-  private var compactDevice: String? { ReviewHeaderControls.activeDevice(selected: timelineDevice, in: compactDevices) }
+  private var compactDevice: String? { timelineDevice.flatMap { compactDevices.contains($0) ? $0 : nil } }
   private var compactRows: [(key: String, item: DayDiary.Item, isDraft: Bool)] {
     let drafts = selection.drafts.map { (key: segmentKey($0), item: $0, isDraft: true) }
     let polished = compactItems.map { (key: segmentKey($0), item: $0, isDraft: false) }
@@ -229,6 +227,7 @@ private struct ReviewDayContent: View {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
+        if density == .detailed { recoveryLine }
       }
       SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
                      health: localSetup == nil ? reading.setup?.readiness.health : nil,
@@ -238,66 +237,30 @@ private struct ReviewDayContent: View {
     }
   }
 
-  private var deviceFilterMenu: some View {
-    let selected = compactDevice
-    let selection = Binding<String?>(get: { compactDevice }, set: { timelineDevice = $0 })
-    return Menu {
-      Picker(L10n.device, selection: selection) {
+  private var deviceFilter: some View {
+    Menu {
+      Picker(L10n.device, selection: $timelineDevice) {
         Text(L10n.allDevices).tag(String?.none)
-        ForEach(compactDevices, id: \.self) { device in
-          Text(device).tag(String?.some(device))
-        }
+        ForEach(compactDevices, id: \.self) { Text($0).tag(String?.some($0)) }
       }
-      .pickerStyle(.inline)
-      .labelsHidden()
+      .pickerStyle(.inline).labelsHidden()
     } label: {
       HStack(spacing: 4) {
-        PhIcon("funnel-simple", fill: selected != nil, size: 14)
-        if let selected {
-          Text(selected).font(.system(size: TextSize.body)).lineLimit(1)
-        }
+        PhIcon("funnel-simple", size: 14)
+        if let compactDevice { Text(compactDevice).lineLimit(1) }
       }
-      .foregroundStyle(selected != nil ? accent : Palette.muted)
-      .padding(.horizontal, selected != nil ? 8 : 0)
-      .frame(minWidth: 28, minHeight: 28)
-      .background(hoveringDeviceFilter ? Palette.fill : Color.clear,
-                  in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-      .contentShape(Rectangle())
+      .foregroundStyle(compactDevice == nil ? Palette.muted : accent)
     }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .foregroundStyle(selected != nil ? accent : Palette.muted)
-    .hoverState($hoveringDeviceFilter)
-    .help(L10n.device)
-    .accessibilityLabel(L10n.device)
-    .accessibilityValue(selected ?? L10n.allDevices)
+    .help(L10n.device).accessibilityLabel(L10n.device).accessibilityValue(compactDevice ?? L10n.allDevices)
   }
 
-  @ViewBuilder private var moreMenu: some View {
-    if ReviewHeaderControls.showsMoreMenu(localSetup: localSetup, recentDeletionBinding: recentDeletionBinding),
-       let binding = recentDeletionBinding {
-      Menu {
-        Button(ReviewHeaderControls.recentDeletionMenuTitle, role: .destructive) {
-          deletionRequest = .init(binding: binding)
-        }
-      } label: {
-        PhIcon("dots-three", size: PhIcon.toolbar)
-          .foregroundStyle(Palette.muted)
-          .frame(width: 28, height: 28)
-          .background(hoveringMoreMenu ? Palette.fill : Color.clear,
-                      in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-          .contentShape(Rectangle())
-      }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .foregroundStyle(Palette.muted)
-      .hoverState($hoveringMoreMenu)
-      .help(L10n.more)
-      .accessibilityLabel(L10n.more)
-    }
+  private func moreMenu(_ binding: HubBinding.Route) -> some View {
+    Menu {
+      Button(RecentDeletionSheet.title + "…", role: .destructive) { deletionRequest = .init(binding: binding) }
+    } label: { PhIcon("dots-three", size: PhIcon.toolbar) }
+      .help(L10n.more).accessibilityLabel(L10n.more)
+      // 图标在按钮里居中，往外挪到和下面每段的展开箭头右对齐。
+      .padding(.trailing, -14)
   }
 
   private var dateLine: some View {
@@ -372,28 +335,26 @@ private struct ReviewDayContent: View {
   }
 
   private var dateControls: some View {
-    HStack(spacing: 12) {
-      if ReviewHeaderControls.showsDeviceFilter(density: density, devices: compactDevices) {
-        deviceFilterMenu
-      }
+    HStack(spacing: 8) {
       HStack(spacing: 0) {
+        if density == .compact, compactDevices.count > 1 { deviceFilter }
         Button { $selectedDay.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: 14) }
           .help(L10n.previousDay).accessibilityLabel(L10n.previousDay).keyboardShortcut("[", modifiers: .command)
         Button(L10n.today) { selectedDay = today }.disabled(selectedDay >= today).keyboardShortcut("t", modifiers: .command)
         Button { $selectedDay.shiftDay(by: 1, through: today) } label: { PhIcon("caret-right", size: 14) }
           .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).keyboardShortcut("]", modifiers: .command).disabled(selectedDay >= today)
       }
-      .buttonStyle(ReviewDateButtonStyle())
-      .font(.system(size: TextSize.body)).fixedSize()
       HStack(spacing: 2) {
         densityButton(.compact, title: L10n.simple)
         densityButton(.detailed, title: L10n.detailed)
       }
       .padding(2)
       .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.control))
-      .fixedSize()
-      moreMenu
+      if localSetup == nil, let recentDeletionBinding { moreMenu(recentDeletionBinding) }
     }
+    .menuStyle(.button).menuIndicator(.hidden)
+    .buttonStyle(ReviewDateButtonStyle())
+    .font(.system(size: TextSize.body)).fixedSize()
     // 右侧控件统一按“今天”的文字基线对齐日期，不随设备筛选显隐或文字出现而上下跳动。
     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
   }
@@ -461,7 +422,7 @@ private struct ReviewDayContent: View {
 
   private var footer: some View {
     let selection = self.selection
-    return VStack(alignment: .leading, spacing: 0) {
+    return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
         if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
           // 一段都还没有时截止时间没有意义：新装好时显示“内容截至 00:00”像是出了错（2026-11-25 虚拟机实测）。
@@ -478,10 +439,14 @@ private struct ReviewDayContent: View {
         }
       }
       .font(.system(size: TextSize.caption))
-      if localSetup == nil, let delegate = store.controls as? AppDelegate {
-        RecordingRecoveryLine(audio: delegate.audio, day: day, refresh: refresh) { reading.refresh += 1 }
-          .id(day)
-      }
+      if localSetup == nil { recoveryLine }
+    }
+  }
+
+  @ViewBuilder private var recoveryLine: some View {
+    if let delegate = store.controls as? AppDelegate {
+      RecordingRecoveryLine(audio: delegate.audio, day: day, refresh: refresh) { reading.refresh += 1 }
+        .id(day)
     }
   }
 
@@ -642,22 +607,6 @@ private struct ReviewDateButtonStyle: ButtonStyle {
       .pressFeedback(configuration.isPressed)
       .animation(Motion.quick, value: enabled)
   }
-}
-
-enum ReviewHeaderControls {
-  static func showsDeviceFilter(density: TimelineDensity, devices: [String]) -> Bool {
-    density == .compact && devices.count > 1
-  }
-
-  static func activeDevice(selected: String?, in devices: [String]) -> String? {
-    selected.flatMap { devices.contains($0) ? $0 : nil }
-  }
-
-  static func showsMoreMenu(localSetup: AppSetup.ChecklistStep?, recentDeletionBinding: HubBinding.Route?) -> Bool {
-    localSetup == nil && recentDeletionBinding != nil
-  }
-
-  static var recentDeletionMenuTitle: String { RecentDeletionSheet.title + "…" }
 }
 
 enum ReviewDateStamp {
