@@ -15,6 +15,7 @@ public extension L10n {
   static var timeline: String { text(zh: "时间线", en: "Timeline") }
   static var search: String { text(zh: "搜索", en: "Search") }
   static var project: String { text(zh: "项目", en: "Project") }
+  static var projects: String { text(zh: "项目", en: "Projects") }
   static var earlier: String { text(zh: "更早", en: "Earlier") }
   static var removeProject: String { text(zh: "移除项目…", en: "Remove project…") }
   static var pauseRecording: String { text(zh: "暂停记录", en: "Pause recording") }

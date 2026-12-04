@@ -412,15 +412,21 @@ struct SetupChecklist: View {
     }
   }
 
-  /// 一次只给下一步：等第一次整理时可以先试连接，没连上或整理失败时去设置里看。
+  /// 等第一次整理时只要试连接；没连上或整理失败才需要去设置里看。
   @ViewBuilder private func modelAction(_ state: DistillHealth.State) -> some View {
     if modelMissing {
       Button(L10n.Settings.goToModelSettings) { store.showSettings(.models) }
-    } else if state == .waiting, testResult == nil, let minuteModel, store.canManageBackend {
-      Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(minuteModel) } }
-        .disabled(testing)
-    } else if state != .waiting || testResult?.ok != true {
-      Button(L10n.Settings.checkModels) { store.showSettings(.models) }
+    } else {
+      let model = store.canManageBackend ? minuteModel : nil
+      HStack(spacing: 8) {
+        if model == nil || testResult.map({ !$0.ok }) ?? (state != .waiting) {
+          Button(L10n.Settings.checkModels) { store.showSettings(.models) }
+        }
+        if let model, testResult?.ok != true {
+          Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(model) } }
+            .disabled(testing)
+        }
+      }
     }
   }
 

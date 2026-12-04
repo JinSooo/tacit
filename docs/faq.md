@@ -79,7 +79,7 @@ See [Sources & recording](sources-and-recording.md) for the full list of meeting
 
 ### Can I disable specific sources like recording, WeChat, or browser history?
 
-Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is optional and only appears in the list after you add it via **Add Source** (Mac) or **Add data source** (Windows); once added, you can turn it off while keeping it in the list. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
+Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is optional and only appears in the list after you add it via **Add source** (Mac) or **Add data source** (Windows); once added, you can turn it off while keeping it in the list. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
 
 ### Why does recording download ~270 MB of models on first use?
 

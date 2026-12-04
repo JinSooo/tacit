@@ -213,7 +213,7 @@ struct Sidebar: View {
         SidebarLabel(title: L10n.search, icon: "magnifying-glass").tag(Page.search)
       }
       if !store.projects.isEmpty {
-        Section(L10n.project, isExpanded: $projectsExpanded) {
+        Section(L10n.projects, isExpanded: $projectsExpanded) {
           ForEach(recent) { projectRow($0) }
           if !older.isEmpty {
             // 一周没有活动的收进“更早”，有新活动自动回到上面；选中的项目在里面时保持展开。
