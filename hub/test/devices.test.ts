@@ -8,11 +8,13 @@ import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } f
 import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
-import { conversationStep } from "../src/distill/run.ts";
-import { identityFromRaw, openRequest, readEnvelope, suite } from "../src/devices/envelope.ts";
+import { assignStep, conversationStep, sliceStep, type LLM } from "../src/distill/run.ts";
+import { excludedDistillRoot, markDistillExclusions } from "../src/distill/segment-exclusion.ts";
+import { projectionWithdrawal } from "../src/devices/projection-store.ts";
+import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/devices/envelope.ts";
 import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
-import { ulid, validateRecord } from "../../packages/record/index.ts";
+import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
@@ -764,6 +766,245 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
   } finally { await hub.dispose(); }
 });
 
+test("desktop admin exclusion withdraws the viewer's older projection and rejects an uploaded conversation summary replay", async () => {
+  const hub = await runningHub();
+  try {
+    const admin = await hub.pair("admin", "windows"), viewer = await hub.pair("view"), phone = await hub.pair(), other = await hub.pair();
+    const { agent } = await localClients(hub);
+    const begin = hub.time() - 10 * 24 * 60 * minute;
+    const date = localDateString(begin);
+    const original = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:seed-notes", kind: "span",
+      t_start: new Date(begin).toISOString(), t_end: new Date(begin + minute).toISOString(), body: "我：核对种子入库标签。", capture: { method: "asr" } });
+    const neighbor = fixture({ ...original, id: ulid(), source_ref: "audio:seed-notes-part-two",
+      t_start: new Date(begin + 2 * minute).toISOString(), t_end: new Date(begin + 3 * minute).toISOString() });
+    const control = fixture({ ...original, id: ulid(), source_ref: "audio:unrelated-topic",
+      t_start: new Date(begin + 60 * minute).toISOString(), t_end: new Date(begin + 61 * minute).toISOString() });
+    expect((await phone.send("ingest", { records: [original, neighbor, control] })).body).toMatchObject({ accepted: 3 });
+    const id = "inventory:seed";
+    const saved = { title: "Seed inventory summary", summary: "Checked the seed inventory labels.", points: [], id: original.id, record_ids: [original.id, neighbor.id] };
+    const upload = () => phone.send("conversations.put", { summarizing: true, summaries: [saved] });
+    expect((await upload()).body).toEqual({ saved: [original.id], stale: [] });
+    new DistillStore(hub.db).upsertDay({ date, detail: { summary: saved.summary, record_ids: [original.id], items: [{
+      id, title: saved.title, description: saved.summary, t_start: original.t_start, t_end: original.t_end, active_seconds: 60,
+      sources: [original.source], apps: [], project_id: null, record_ids: [original.id],
+      evidence: [{ id: original.id, source: original.source, title: original.title, at: original.t_start }],
+    }] } });
+    const initial = await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 });
+    expect(initial.status).toBe(200);
+    expect(JSON.stringify(initial.body.changes)).toContain(saved.summary);
+    await viewer.send("projection.ack", { cursor: initial.body.cursor, epoch: initial.body.epoch });
+    const detail = () => viewer.send("conversations.detail", { record_id: original.id });
+    expect((await detail()).body).toMatchObject({ summary: saved.summary });
+    const selection = { date, id, record_ids: [original.id], t_start: original.t_start };
+    for (const denied of [viewer, phone, agent]) expect((await denied.send("segment.exclude", selection)).status).toBe(403);
+    expect(await admin.send("segment.exclude", selection)).toMatchObject({ status: 200, body: { excluded: 1, invalidation: {
+      kind: "projection.invalidate", items: expect.arrayContaining([{ kind: "day", id: date }, { kind: "record_gone", id: original.id }]),
+    } } });
+    const reconnect = await viewer.send<ProjectionPage>("projection.pull", { cursor: initial.body.cursor, epoch: initial.body.epoch });
+    expect(reconnect.body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "day", id: date, data: expect.objectContaining({ detail: null }) }),
+      expect.objectContaining({ kind: "record_gone", id: original.id, op: "delete" }),
+    ]));
+    expect(JSON.stringify(reconnect.body)).not.toContain(saved.summary);
+    expect((await upload()).body).toEqual({ saved: [], stale: [original.id], excluded_record_ids: [original.id] });
+    const partial = { ...saved, id: neighbor.id, record_ids: [neighbor.id] };
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
+      .toEqual({ saved: [], stale: [neighbor.id] });
+    expect((await detail()).body).toMatchObject({ state: "excluded", summary: null,
+      records: [{ body: original.body, id: original.id }, { id: neighbor.id }] });
+    const pull = (receiver = phone, supports = true) =>
+      receiver.send<ReturnType<HubDB["deviceChanges"]>>(
+        "sync", { cursor: 0, summary_exclusions: supports, device: phone.device });
+    const pending = await pull();
+    expect(pending.body).toMatchObject({ changes: [{ id: original.id, seq: pending.body.cursor, kind: "summary_exclusion" }], more: false });
+    for (const receiver of [other, viewer, admin]) expect((await pull(receiver)).body.changes).toEqual([]);
+    expect((await pull(phone, false)).body.changes).toEqual([]);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor })).status).toBe(200);
+    await hub.restart(); // Committed on the Hub while the phone was away, then replayed after a lost acknowledgment.
+    expect((await pull()).body).toEqual(pending.body);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor, summary_exclusions: true })).status).toBe(200);
+    expect((await phone.send("sync.ack", { cursor: pending.body.cursor, summary_exclusions: true })).status).toBe(200);
+    expect((await pull()).body.changes).toEqual([]);
+    const controlSummary = { ...saved, id: control.id, record_ids: [control.id] };
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
+      .toEqual({ saved: [control.id], stale: [] });
+    const privateCorrection = fixture({ device: admin.device!, source: "manual.correction", corrects: control.id,
+      t_start: new Date(hub.time()).toISOString(), body: "Private fixture text", sensitivity: "private", capture: { method: "manual" } });
+    expect(hub.db.ingest([privateCorrection]).accepted).toBe(1);
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
+      .toEqual({ saved: [], stale: [control.id] });
+    expect((await pull()).body.changes).toEqual([]);
+    expect(await hub.admin("/v1/records/" + original.id, "DELETE")).toMatchObject({ status: 200 });
+    expect((await pull()).body.changes).toEqual([{ seq: expect.any(Number), id: original.id, kind: "delete",
+      source: original.source, source_ref: original.source_ref ?? null }]);
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
+      .toEqual({ saved: [neighbor.id], stale: [] });
+  } finally { await hub.dispose(); }
+});
+
+test("Android replay carries an exclusion between live hubs before either model path can read the recording", async () => {
+  const a = await runningHub(), b = await runningHub();
+  try {
+    const old = await a.pair(), phone = await b.pair();
+    const audio = (topic: string, offset: number) => {
+      const at = new Date(a.time() - offset * minute).toISOString();
+      return fixture({ device: old.device!, source: "android.audio", source_ref: `audio:${topic}`, kind: "span",
+        t_start: at, t_end: new Date(Date.parse(at) + minute).toISOString(), title: topic,
+        body: `[${at.slice(11, 19)}] 我：${`${topic}，今天核对完了展览出库清单，明天一起交给罗老师。`.repeat(20)}`, capture: { method: "asr" } });
+    };
+    const withdrawn = audio("南瓜展品", 135), control = audio("玉米展品", 65);
+    expect((await old.send("ingest", { records: [withdrawn, control] })).body.accepted).toBe(2);
+    const source = new DistillStore(a.db);
+    projectionWithdrawal(a.db.db, () => markDistillExclusions(source, new Set([withdrawn.id]), a.time()));
+    const { body: page } = await old.send<ReturnType<HubDB["deviceChanges"]>>("sync", { cursor: 0, summary_exclusions: true });
+    expect(page.changes).toMatchObject([{ id: withdrawn.id, kind: "summary_exclusion" }]);
+    const records = [{ ...withdrawn, device: phone.device, distill_excluded: true }, { ...control, device: phone.device }];
+    const correction = fixture({ device: phone.device!, source: "manual.correction", capture: { method: "manual" },
+      corrects: withdrawn.id, t_start: new Date(b.time() - minute).toISOString(), body: "南瓜修正原文" });
+    // Dispose of the first receipt. The first commit must already be safe before the retry.
+    await phone.send("ingest", { records: [...records, { ...correction, distill_excluded: true }] });
+    expect(excludedDistillRoot(b.db, withdrawn.id)).toBe(true);
+    expect(b.db.stored(correction.id)?.body).toBe(correction.body);
+    expect((await phone.send("ingest", { records })).body).toEqual({
+      accepted: 0, duplicates: 2, summary_exclusions: true, rejected: [],
+    });
+    const prompts: Record<string, string[]> = {};
+    const llm: LLM = { async complete<T>(request: Parameters<LLM["complete"]>[0]) {
+      (prompts[request.task ?? "unknown"] ??= []).push(request.prompt);
+      const data = request.task === "conversation_summary"
+        ? { title: "Exhibit inventory", summary: "Checked the inventory.", points: [] }
+        : { items: [] };
+      return { ok: true, ms: 1, data: data as T };
+    } };
+    const now = b.time();
+    const store = new DistillStore(b.db);
+    store.setState("cursor_ms", now - 180 * minute);
+    sliceStep(b.db, false, now, now - 180 * minute);
+    await assignStep({ db: b.db, llm }, store, now);
+    await conversationStep({ db: b.db, llm }, now);
+    for (const task of ["assign", "conversation_summary"]) {
+      expect(prompts[task]?.join("\n")).toContain("玉米展品");
+      expect(prompts[task]?.join("\n")).not.toContain("南瓜");
+    }
+    expect(await (await b.admin(`/v1/records/${withdrawn.id}`)).json()).toMatchObject({
+      id: withdrawn.id, sensitivity: "normal",
+    });
+    expect(b.db.stored(withdrawn.id)?.body).toBe(withdrawn.body);
+
+    const inFlight = { ...audio("番茄展品", 200), device: phone.device };
+    expect((await phone.send("ingest", { records: [inFlight] })).body.accepted).toBe(1);
+    const raced: LLM = { async complete<T>(request: Parameters<LLM["complete"]>[0]) {
+      expect(request.prompt).toContain("番茄展品");
+      expect((await phone.send("ingest", { records: [{ ...inFlight, distill_excluded: true }] })).body.duplicates).toBe(1);
+      return { ok: true, ms: 1, data: { title: "Late result", summary: "Old model result.", points: [] } as T };
+    } };
+    expect(await conversationStep({ db: b.db, llm: raced }, now)).toMatchObject({ calls: 1, done: 0 });
+    expect(excludedDistillRoot(b.db, inFlight.id)).toBe(true);
+    expect((await conversationStep({ db: b.db, llm }, now)).calls).toBe(0);
+  } finally { await b.dispose(); await a.dispose(); }
+});
+
+test("fresh Android identity can recover old audio notices only with authenticated per-hub key continuity", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), other = await hub.pair("view", "android");
+    const audio = (device: string, name: string) => fixture({ device, source: "android.audio", source_ref: `audio:${name}`,
+      t_start: new Date(hub.time() - minute).toISOString(), body: name, capture: { method: "asr" } });
+    const withdrawn = audio(phone.device!, "Greenhouse log"), deleted = audio(phone.device!, "Wetland log");
+    const otherAudio = audio(other.device!, "Forest log"), control = audio(phone.device!, "Museum log");
+    expect((await phone.send("ingest", { records: [withdrawn, deleted, control] })).body.accepted).toBe(3);
+    expect((await other.send("ingest", { records: [otherAudio] })).body.accepted).toBe(1);
+    expect((await hub.settings("/" + phone.device, "DELETE")).status).toBe(200);
+    expect((await hub.admin(`/v1/records/${deleted.id}`, "DELETE")).status).toBe(200);
+    await hub.restart();
+    const invite = await hub.invite("collect");
+    const repaired = await DeviceClient.fromInvite(invite, hub.lan);
+    const pairing = await repaired.pairingBody(invite);
+    const proofContext = await suite.createSenderContext({ recipientPublicKey: repaired.hub, senderKey: phone.keys,
+      info: utf8("tacit-android-audio-continuity-v1") });
+    const proof = {
+      v: 1,
+      pk: Buffer.from(await suite.kem.serializePublicKey(phone.keys.publicKey)).toString("base64url"),
+      enc: Buffer.from(proofContext.enc).toString("base64url"),
+      ct: Buffer.from(await proofContext.seal(new Uint8Array(), utf8(invite.code + ":" + pairing.device_pk))).toString("base64url"),
+    };
+    const joined = await repaired.send<{ device_id: string }>("pair", { ...pairing, audio_continuity: proof });
+    expect(joined).toMatchObject({ status: 200, body: { role: "collect" } });
+    repaired.device = joined.body.device_id;
+    expect(repaired.device).not.toBe(phone.device);
+    await expect(phone.send("sync", { cursor: 0 })).rejects.toMatchObject({ status: 401 });
+    const retiredCredential = new DeviceClient(repaired.hub, phone.keys, hub.lan);
+    retiredCredential.device = repaired.device;
+    await expect(retiredCredential.send("sync", { cursor: 0 })).rejects.toMatchObject({ status: 401 });
+    const unrelatedInvite = await hub.invite("collect");
+    const unrelated = await DeviceClient.fromInvite(unrelatedInvite, hub.lan);
+    const copied = await unrelated.send<{ device_id: string }>("pair", {
+      ...await unrelated.pairingBody(unrelatedInvite), audio_continuity: proof,
+    });
+    expect(copied.status).toBe(200);
+    unrelated.device = copied.body.device_id;
+    expect((await repaired.send("ingest", { records: [{ ...withdrawn, device: repaired.device }] })).body.duplicates).toBe(1);
+    await other.send("ingest", { records: [{ ...control, device: other.device, distill_excluded: true }] });
+    expect(excludedDistillRoot(hub.db, control.id)).toBe(false);
+
+    const store = new DistillStore(hub.db);
+    projectionWithdrawal(hub.db.db, () => markDistillExclusions(store, new Set([withdrawn.id, otherAudio.id]), hub.time()));
+    const summary = { id: withdrawn.id, record_ids: [withdrawn.id], title: "Greenhouse", summary: "Greenhouse log.", points: [] };
+    const read = (client: DeviceClient) => client.send("conversations.put", { summarizing: false, summaries: [summary], device: phone.device });
+    expect((await read(repaired)).body).toEqual({ saved: [], stale: [withdrawn.id], excluded_record_ids: [withdrawn.id] });
+    expect((await read(other)).body).toEqual({ saved: [], stale: [withdrawn.id] });
+    const pull = (client: DeviceClient) => client.send<ReturnType<HubDB["deviceChanges"]>>("sync", {
+      cursor: 0, summary_exclusions: true, device: phone.device,
+    });
+    const page = (await pull(repaired)).body;
+    expect(page.changes).toMatchObject([{ id: withdrawn.id, kind: "summary_exclusion" }, { id: deleted.id, kind: "delete" }]);
+    expect((await pull(repaired)).body).toEqual(page);
+    const ack = { cursor: page.cursor, summary_exclusions: true };
+    await repaired.send("sync.ack", ack);
+    await repaired.send("sync.ack", ack);
+    expect((await pull(repaired)).body.changes).toEqual([]);
+    expect((await pull(other)).body.changes).toMatchObject([{ id: otherAudio.id, kind: "summary_exclusion" }]);
+    expect((await pull(unrelated)).body.changes).toEqual([]);
+    expect((await read(unrelated)).body).toEqual({ saved: [], stale: [withdrawn.id] });
+    expect((await repaired.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
+    expect((await other.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
+    expect((await repaired.send("records.get", { id: withdrawn.id })).status).toBe(403);
+    expect(hub.db.stored(withdrawn.id)?.device).toBe(phone.device!);
+    // An exclusion learned from another hub merges into the copy this phone sent under its first identity.
+    const replay = { ...control, device: repaired.device, distill_excluded: true };
+    expect((await repaired.send("ingest", { records: [replay] })).body).toMatchObject({ duplicates: 1, summary_exclusions: true });
+    expect(excludedDistillRoot(hub.db, control.id)).toBe(true);
+  } finally { await hub.dispose(); }
+});
+
+test("capable Android sync pages preexisting exclusion marks and finds new marks after acknowledgment", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair(), other = await hub.pair();
+    const recording = (device: string, i: number) => fixture({ device, source: "android.audio", source_ref: `audio:archive:${i}`,
+      body: "我：夹具原话。", capture: { method: "asr" } });
+    const archived = Array.from({ length: 202 }, (_, i) => recording(phone.device!, i));
+    const later = recording(phone.device!, 202), unrelated = recording(other.device!, 203);
+    expect(hub.db.ingest([...archived, later, unrelated]).accepted).toBe(204);
+    const store = new DistillStore(hub.db);
+    for (const r of [...archived, unrelated]) store.setState("distill_excluded:" + r.id, true);
+    const pull = (cursor: number) => phone.send<{ changes: { kind: string; id: string }[]; cursor: number; more: boolean }>(
+      "sync", { cursor, summary_exclusions: true });
+    const ack = (cursor: number) => phone.send("sync.ack", { cursor, summary_exclusions: true });
+    const first = (await pull(0)).body;
+    expect(first.more).toBe(true);
+    expect(first.changes).toHaveLength(200);
+    expect((await ack(first.cursor)).status).toBe(200);
+    const second = (await pull(first.cursor)).body;
+    expect(second.more).toBe(false);
+    expect([...first.changes, ...second.changes].every(change => change.kind === "summary_exclusion")).toBe(true);
+    expect([...first.changes, ...second.changes].map(change => change.id).sort()).toEqual(archived.map(r => r.id).sort());
+    expect((await ack(second.cursor)).status).toBe(200);
+    store.setState("distill_excluded:" + later.id, true);
+    expect((await pull(0)).body.changes).toMatchObject([{ kind: "summary_exclusion", id: later.id }]);
+  } finally { await hub.dispose(); }
+});
+
 test("v15 升级 v16，旧查看设备迁为 view、Android 保持 collect，验证后移除备份", () => {
   const hub = setup();
   try {
@@ -796,7 +1037,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
     [["agent.now", "agent.get", "agent.search", "agent.append", "agent.audit_sync"], ["admin", "agent"]],
     [["status.get", "diagnostics.get"], ["view", "admin"]],
     [["records.create", "segment.correct", "facts.update", "pending.resolve", "distill.request"], ["admin"]],
-    [["segment.delete", "project.remove"], ["admin"]],
+    [["segment.delete", "project.remove", "privacy.forget.preview", "privacy.forget"], ["admin"]],
     [["history.import.begin", "history.import.batch", "history.import.status", "history.import.finish", "history.import.changes", "history.import.verify"], ["admin"]],
     [["agent.enroll", "devices.role.update", "settings.models", "runtime.calls", "audit.list", "audio.settings.put"], ["admin"]],
   ];
@@ -1068,6 +1309,33 @@ test("Agent 项目投影和查看端缓存按原文读取权限隔离", async ()
     expect(refreshed.changes).toContainEqual(expect.objectContaining({ kind: "project_context" }));
     expect(JSON.stringify(refreshed.changes)).not.toContain(evidence.id);
     expect(JSON.stringify(refreshed.changes)).not.toContain(correction.id);
+  } finally { await hub.dispose(); }
+});
+
+test("最近范围删除经设备协议核对时间边界、权限和跨设备额度", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), admin = await hub.pair("admin");
+    hub.advance((1000 - hub.time() % 1000) % 1000);
+    const start = hub.time() - 15 * minute;
+    const rows = Array.from({ length: 200 }, () => fixture({ device: viewer.device!, t_start: toLocalIso(start) }));
+    const endsAtStart = fixture({ kind: "span", t_start: toLocalIso(start - minute), t_end: toLocalIso(start) });
+    const correction = fixture({ source: "manual.correction", corrects: rows[0]!.id });
+    expect(hub.db.ingest([...rows, endsAtStart, correction]).accepted).toBe(202);
+    expect((await viewer.send("privacy.forget.preview", { minutes: 15 })).status).toBe(403);
+    const first = await admin.send("privacy.forget.preview", { minutes: 15 });
+    expect(first.status).toBe(200);
+    expect(first.body.count).toBe(201);
+    const { to, selection } = first.body;
+    const body = { minutes: 15, to, selection };
+    expect((await viewer.send("privacy.forget", body)).status).toBe(403);
+    expect((await admin.send("privacy.forget", body)).status).toBe(429);
+    expect(hub.db.get(rows[0]!.id)).not.toBeNull();
+    const { admin: local } = await localClients(hub);
+    expect(await local.send("privacy.forget", body)).toEqual({ status: 200, body: { deleted: 201 } });
+    expect(hub.db.get(endsAtStart.id)).not.toBeNull();
+    const sync = await viewer.send("sync", { cursor: 0 });
+    expect(sync.body.changes).toContainEqual(expect.objectContaining({ kind: "delete", id: rows[0]!.id }));
   } finally { await hub.dispose(); }
 });
 
@@ -1815,7 +2083,7 @@ test("历史导入仅远端管理 Mac 可用，拒绝冒充现有或导入授权
     expect(started.status).toBe(200);
     hub.db.db.prepare("INSERT INTO issued_device_ids VALUES(?)").run(futureIdentity);
     const record = fixture({ device: futureIdentity });
-    expect(await admin.send("history.import.batch", { session_id: started.body.session_id, batch_number: 1, records: [record] }))
+    expect(await admin.send("history.import.batch", { session_id: started.body.session_id, batch_number: 1, records: [{ ...record, distill_excluded: true }] }))
       .toMatchObject({ status: 200, body: { items: [{ id: record.id, status: "rejected", code: "device_collision" }] } });
     expect(hub.db.get(record.id)).toBeNull();
   } finally { await hub.dispose(); }

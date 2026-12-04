@@ -54,6 +54,7 @@ test("standalone verifier accepts the exported Mac command and preserves the liv
   copyFileSync(live, file);
   if (process.platform !== "win32") chmodSync(file, 0o400);
   const statBefore = statSync(file);
+  const liveEntries = readdirSync(liveDirectory).sort();
   const before = readFileSync(file);
   const exportText = exportKeys(() => ({ status: 0, value: key })).text;
   expect(verify(exportText)).toEqual({ status: "ok", count: 2, first, last });
@@ -64,7 +65,7 @@ test("standalone verifier accepts the exported Mac command and preserves the liv
   expect(readFileSync(file).equals(before)).toBe(true);
   const statAfter = statSync(file);
   expect([statAfter.mode, statAfter.mtimeMs, statAfter.ctimeMs]).toEqual([statBefore.mode, statBefore.mtimeMs, statBefore.ctimeMs]);
-  expect(readdirSync(liveDirectory)).toEqual(["history.db"]);
+  expect(readdirSync(liveDirectory).sort()).toEqual(liveEntries);
   expect(readdirSync(backupDirectory)).toEqual(["history.db"]);
   const alias = join(backupDirectory, "aliased.db");
   linkSync(live, alias);
@@ -73,6 +74,7 @@ test("standalone verifier accepts the exported Mac command and preserves the liv
 
 test("empty history, truncated or damaged pages, unrelated files and rollback sidecars cannot be confused", () => {
   new HubDB(file, key).close();
+  const backupEntries = readdirSync(backupDirectory).sort();
   expect(verify(key)).toEqual({ status: "ok", count: 0, first: null, last: null });
   const original = readFileSync(file);
   for (const cut of [2, 4096]) {
@@ -99,9 +101,9 @@ test("empty history, truncated or damaged pages, unrelated files and rollback si
     rmSync(file + "-wal");
     pending.db.pragma("journal_mode=WAL");
   } finally { pending.close(); }
-  expect(readdirSync(backupDirectory)).toEqual(["history.db"]);
+  expect(readdirSync(backupDirectory).sort()).toEqual(backupEntries);
   expect(verify(key)).toEqual({ status: "incomplete" });
-  expect(readdirSync(backupDirectory)).toEqual(["history.db"]);
+  expect(readdirSync(backupDirectory).sort()).toEqual(backupEntries);
   writeFileSync(file, "RIFF synthetic audio");
   expect(verify(key)).toEqual({ status: "not_history" });
 }, 30_000);
@@ -112,6 +114,7 @@ test("a sealed Windows copy uses the exported master key without restoring DPAPI
   const secretsPath = join(backupDirectory, SECRETS_FILE);
   expect(verify(root.toString("hex"), "sealed")).toEqual({ status: "missing_secrets" });
   sealedFileStore({ dataDir: backupDirectory }, root).write("db-key", key);
+  const backupEntries = readdirSync(backupDirectory).sort();
   if (process.platform !== "win32") chmodSync(secretsPath, 0o400);
   const secrets = readFileSync(secretsPath), statBefore = statSync(secretsPath);
   const before = readFileSync(file);
@@ -127,6 +130,6 @@ test("a sealed Windows copy uses the exported master key without restoring DPAPI
   expect([statAfter.mode, statAfter.mtimeMs, statAfter.ctimeMs]).toEqual([statBefore.mode, statBefore.mtimeMs, statBefore.ctimeMs]);
   expect(readFileSync(file).equals(before)).toBe(true);
   expect(readdirSync(liveDirectory)).toEqual([]);
-  expect(readdirSync(backupDirectory).sort()).toEqual(["history.db", SECRETS_FILE]);
+  expect(readdirSync(backupDirectory).sort()).toEqual(backupEntries);
   expect(readdirSync(backupDirectory)).not.toContain(DPAPI_FILE);
 }, 30_000);

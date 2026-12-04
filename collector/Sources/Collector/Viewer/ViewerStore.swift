@@ -76,6 +76,7 @@ enum Route: Hashable {
   case threadStory(String)
   case reviewItem(Date, String, canonicalDate: String? = nil)
   case reviewRecord(String)
+  case markedQuote(record: String, link: QuoteMarkLink)
   case projectEvidenceRecord(project: String, record: String)
   case runtime
 }
@@ -103,6 +104,7 @@ struct HistoryRecordFocus: Equatable {
   weak var controls: CaptureControlling?
 
   var focusDeviceList = false
+  var awaitingHistoryChoice = false
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []
@@ -178,7 +180,7 @@ struct HistoryRecordFocus: Equatable {
   var settingsReturnTitle: String {
     switch readingPath.last {
     case .threadStory: return L10n.taskHistory
-    case .reviewRecord, .projectEvidenceRecord: return L10n.original
+    case .reviewRecord, .projectEvidenceRecord, .markedQuote: return L10n.original
     case .project(let id): return project(id)?.name ?? L10n.project
     case .thread: return L10n.task
     case .reviewItem: return L10n.timeline

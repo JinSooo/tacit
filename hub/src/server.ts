@@ -1,3 +1,4 @@
+import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
 import { object, WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
@@ -27,6 +28,7 @@ import { currentOperation, inOperation, OperationLog } from "./operation-log.ts"
 import { DiagnosticCases } from "./diagnostic-cases.ts";
 import { acceptsOperationContext, journalPublisher, publishOperations, takeOperationContext } from "./devices/operation-publisher.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
+import { excludeTimelineSegment } from "./distill/segment-exclusion.ts";
 
 const defaultWebDir = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'";
@@ -238,6 +240,12 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname === "/v1/days/active") return Response.json(activeDaysInMonth(db, url.searchParams.get("month") ?? "", {}, url.searchParams.get("time_zone") ?? undefined));
       const day = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
       if (method === "GET" && day) return respond(store.dayView(day[1]!));
+      const exclusion = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})\/exclude$/.exec(url.pathname);
+      if (method === "POST" && exclusion) {
+        let id: string;
+        try { id = decodeURIComponent(exclusion[2]!); } catch { throw new InputError("段编号无效"); }
+        return Response.json(excludeTimelineSegment(store, exclusion[1]!, id, await readJSON()));
+      }
       const segment = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})$/.exec(url.pathname);
       if (segment && (method === "PATCH" || method === "DELETE")) {
         let id: string;
@@ -281,6 +289,11 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         currentOperation(db.db)?.finishResponse(200,result);
         return Response.json(result);
       }
+      if (method === "POST" && (url.pathname === "/v1/privacy/forget/preview" || url.pathname === "/v1/privacy/forget")) {
+        const body = await readJSON() as { minutes?: unknown; to?: unknown; selection?: unknown } | null;
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("需要删除范围");
+        return Response.json(url.pathname.endsWith("/preview") ? db.previewRecentDeletion(body.minutes) : db.forgetRecent(body));
+      }
       if (method === "DELETE" && url.pathname === "/v1/records") {
         const body = await readJSON() as { ids?: unknown };
         if (!body || !Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100
@@ -301,6 +314,24 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         const result = db.ingest([record]);
         currentOperation(db.db)?.finishResponse(200,result);
         return Response.json(result);
+      }
+      if (url.pathname === "/v1/quote-marks" && method === "GET") {
+        return Response.json(new QuoteMarks(db).list(quoteMarkQuery(url.searchParams)), { headers: { "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/v1/quote-marks/selection") {
+        const marks = new QuoteMarks(db);
+        if (method === "GET") {
+          return Response.json({ ...marks.selection(quoteMarkQuery(url.searchParams)), can_mark: true }, { headers: { "cache-control": "no-store" } });
+        }
+        if (method === "PUT") {
+          const body = await readJSON();
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("重点参数无效");
+          return Response.json(marks.set(body as Record<string, unknown>));
+        }
+      }
+      const quoteMark = /^\/v1\/quote-marks\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
+      if (quoteMark && method === "GET") {
+        return Response.json(new QuoteMarks(db).get(quoteMark[1]), { headers: { "cache-control": "no-store" } });
       }
       const recordRead = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})\/(quote|agent-reads)$/.exec(url.pathname);
       if (recordRead && method === "GET") {

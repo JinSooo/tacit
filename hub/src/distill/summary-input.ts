@@ -4,6 +4,7 @@ import { timelineCorrectionKey } from "./store.ts";
 import { readGeneral } from "../general-settings.ts";
 import { localMacDeviceIds } from "../record-sources.ts";
 import { reviewAttribution, reviewWindowArgs, reviewWindowFilter } from "./day-review.ts";
+import { eligibleDistillRoot } from "./segment-exclusion.ts";
 
 // These snapshots are compared under the write lock. Assignment membership can
 // change without either the record receipt time or the thread's last_ms changing.
@@ -49,7 +50,7 @@ export function daySummaryInput(store: DistillStore, date: string, start: number
     LEFT JOIN frame_records fr ON fr.record_id=r.id LEFT JOIN frames f ON f.id=fr.frame_id
     LEFT JOIN assignments a ON a.frame_id=f.id LEFT JOIN threads t ON t.id=a.thread_id
     LEFT JOIN projects p ON p.id=t.project_id
-    WHERE ${reviewWindowFilter} AND ${publicRecord}
+    WHERE ${reviewWindowFilter} AND ${publicRecord} AND ${eligibleDistillRoot}
     ORDER BY r.t_start_ms,r.id`).all(...reviewWindowArgs(start, end));
   return JSON.stringify([
     records, [...ownership], day, store.getState(timelineCorrectionKey(date)), store.timelineCorrections(date, day?.detail?.items ?? []),

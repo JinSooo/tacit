@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, fsyncSync, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 const delay = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -25,6 +25,43 @@ export function syncDirectory(path: string, platform = process.platform, fs = { 
 export const replaceFile = (from: string, to: string) => retryFileOperation(() => renameSync(from, to));
 export const removeFile = (path: string, options?: Parameters<typeof rmSync>[1]) => retryFileOperation(() => rmSync(path, options));
 export const unlinkFile = (path: string) => retryFileOperation(() => unlinkSync(path));
+
+/** Copy before changing any pages, while the caller holds SQLite's writer reservation. */
+export function copyLockedHistory(source: string, target: string, flags = 0): void {
+  const lockStart = 1024 ** 3;
+  const size = process.platform === "win32" ? lstatSync(source).size : 0;
+  if (size <= lockStart) {
+    copyFileSync(source, target, flags | constants.COPYFILE_EXCL);
+    return;
+  }
+
+  const input = openSync(source, "r");
+  let created = false;
+  try {
+    const output = openSync(target, "wx", 0o600);
+    created = true;
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      for (let offset = 0; offset < size;) {
+        if (offset === lockStart) {
+          // SQLite reserves these bytes for locks. Windows prevents raw reads across them.
+          const length = Math.min(512, size - offset);
+          writeFileSync(output, Buffer.alloc(length));
+          offset += length;
+          continue;
+        }
+        const end = offset < lockStart ? lockStart : size;
+        const count = readSync(input, buffer, 0, Math.min(buffer.length, end - offset), offset);
+        if (!count) throw Object.assign(new Error("backup_file_changed"), { code: "backup_file_changed" });
+        writeFileSync(output, buffer.subarray(0, count));
+        offset += count;
+      }
+    } finally { closeSync(output); }
+  } catch (error) {
+    if (created) removeFile(target, { force: true });
+    throw error;
+  } finally { closeSync(input); }
+}
 
 /**
  * Verify on Windows that `child` is a direct, non-symlink/non-reparse-point child of `parent`

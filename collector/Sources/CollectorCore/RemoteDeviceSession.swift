@@ -808,13 +808,14 @@ public actor RemoteDeviceSession {
 
   private static func isLiveRead(_ op: String) -> Bool {
     ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads",
-     "decision.history", "decision.history.get", "operations.list", "operations.trace", "diagnostic.case.get"].contains(op)
+     "decision.history", "decision.history.get", "quote-marks.list", "quote-marks.get", "quote-marks.selection",
+     "operations.list", "operations.trace", "diagnostic.case.get"].contains(op)
   }
 
   private static func relayAllowed(_ op: String) -> Bool {
     ["ingest", OperationRecorder.publishOp, "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
-     "conversations.detail", "timeline.query", "timeline.locate", "diagnostic.case.create"].contains(op)
+     "conversations.detail", "timeline.query", "timeline.locate", "quote-marks.set", "diagnostic.case.create"].contains(op)
       || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 

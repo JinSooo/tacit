@@ -87,6 +87,7 @@ struct RecordLiveActions: View {
   let preferredVersion: String
   let project: String?
   let binding: HubBinding.Route
+  var initialRange: NSRange? = nil
   @Environment(ViewerStore.self) private var store
   @State private var quoteOpen = false
   @State private var pickedVersion: String?
@@ -117,7 +118,11 @@ struct RecordLiveActions: View {
           if version != nil {
             Button(quoteOpen ? L10n.text(zh: "关闭原话选择", en: "Close quote selection")
                     : L10n.text(zh: "选一句原话", en: "Select a quote")) {
-              if quoteOpen { closeQuote() } else { quoteOpen = true }
+              if quoteOpen { closeQuote() }
+              else {
+                if version?.id == preferredVersion, let initialRange { selection = initialRange }
+                quoteOpen = true
+              }
             }
             .buttonStyle(.accentLink)
           }
@@ -169,6 +174,10 @@ struct RecordLiveActions: View {
           .id(version.id)
           .frame(height: 170)
         HStack(spacing: 8) {
+          if markable(selection, in: version) {
+            QuoteMarkAction(record: detail.record.id, version: version.id, range: selection, binding: binding)
+              .id([version.id, String(selection.location), String(selection.length)])
+          }
           Button(L10n.text(zh: "复制原话与出处", en: "Copy quote with source")) { copy(selection, version: version) }
             .disabled(selection.length == 0 || selection.length > 4096 || quoteTask != nil)
           if quoteTask != nil { ProgressView().controlSize(.small) }
@@ -180,6 +189,12 @@ struct RecordLiveActions: View {
       if quoteError || versionUnavailable { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
         .foregroundStyle(Palette.attention) }
     }
+  }
+
+  private func markable(_ range: NSRange, in version: HistoryRecord) -> Bool {
+    let body = (version.body ?? "") as NSString
+    guard range.location >= 0, range.length > 0, range.length <= 4096, range.location <= body.length - range.length else { return false }
+    return body.substring(with: range).unicodeScalars.contains { $0.value != 0xFEFF && (!$0.properties.isWhitespace || $0.value == 0x0085) }
   }
 
   private var readHistory: some View {
@@ -340,6 +355,13 @@ struct RecordQuoteField: NSViewRepresentable {
     context.coordinator.field = self
     editor.onCopy = copy
     editor.setAccessibilityLabel(label)
-    if !editor.string.utf8.elementsEqual(text.utf8) { editor.string = text }
+    if !editor.string.utf8.elementsEqual(text.utf8) {
+      let initial = selection
+      editor.string = text
+      if initial.length > 0, NSMaxRange(initial) <= (text as NSString).length {
+        editor.setSelectedRange(initial)
+        editor.scrollRangeToVisible(initial)
+      }
+    }
   }
 }

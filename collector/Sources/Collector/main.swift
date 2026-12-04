@@ -367,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var captureInFlight = false
   private var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
   var pausedUntil: Date?
+  private var awaitingHistoryChoice = false
   private var captureStateReady = false
   lazy var captureStatePublishing = CaptureStatePublishing(config: config)
   var ocrSchedule = OCRSchedule()
@@ -408,6 +409,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @MainActor private func finishLaunchingAfterRecovery(recoveryMessage: String?) {
     let firstPreparedAt = AppSetup.firstPreparationDate(in: config.dataDir)
+    awaitingHistoryChoice = (try? AppSetup.awaitInitialHistoryChoice(in: config.dataDir)) == true
+    viewer.store.awaitingHistoryChoice = awaitingHistoryChoice
     AppSetup.start(config: config, startup: loginStartup, writeGate: switchWriteGate, standby: launchSource != .launchd)
     viewer.store.remoteBackend?.refreshContext()
     if let recoveryMessage { viewer.store.remoteBackend?.error = recoveryMessage }
@@ -441,8 +444,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     syncLanguageIfNeeded()
     // 上次开启录音时崩溃：先关掉录音开关，再启动各数据源。
     if audio.initiallyBlocked { toggles.setEnabled("audio", false) }
-    sources.launch(paused: paused)
-    startRecordingCaptureState()
+    if awaitingHistoryChoice {
+      sources.applyAll(paused: true)
+    } else {
+      sources.launch(paused: paused)
+      startRecordingCaptureState()
+    }
     updateIcon()
     MainActor.assumeIsolated {
       if config.allowsLocalHub { deviceDiscovery.refreshIfDue(api: api) }
@@ -492,8 +499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if let day = pendingTimelineDay {
       pendingTimelineDay = nil
       MainActor.assumeIsolated { viewer.show(.timelineDay(day)) }
-    } else if LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
-                                             firstPreparedAt: firstPreparedAt) {
+    } else if awaitingHistoryChoice || LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
+                                                                     firstPreparedAt: firstPreparedAt) {
       viewer.show()
     }
     ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.updateAudio() }
@@ -609,6 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // MARK: 屏幕
 
   var paused: Bool {
+    if awaitingHistoryChoice { return true }
     let now = pauseClock()
     if let until = pausedUntil, until <= now { applyPause(until: nil, observedAt: now) }
     return pausedUntil != nil
@@ -756,7 +764,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     updateIcon()
     let state: String
     // 和主窗口底部一致：暂停优先，其次缺权限，数据源全关时写“未在记录”。
-    if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
+    if awaitingHistoryChoice { state = L10n.text(zh: "等待选择历史库", en: "Choose how to start your library") }
+    else if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
     else if missingAX { state = L10n.text(zh: "需要辅助功能权限", en: "Accessibility permission required") }
     else if !sources.sources.contains(where: { enabled($0.descriptor.id) }) { state = L10n.text(zh: "未在记录", en: "Not recording") }
     else { state = L10n.text(zh: "正在记录", en: "Recording") }
@@ -866,7 +875,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pause(until: ViewerTime.dayBounds(pauseClock(), calendar: pauseCalendar).end)
   }
   func pause(until: Date) { applyPause(until: until, observedAt: pauseClock()); updateIcon() }
-  @objc func resume() { applyPause(until: nil, observedAt: pauseClock()); updateIcon() }
+  @objc func resume() {
+    if awaitingHistoryChoice {
+      MainActor.assumeIsolated { viewer.show() }
+      return
+    }
+    applyPause(until: nil, observedAt: pauseClock())
+    updateIcon()
+  }
+
+  @MainActor func finishInitialHistoryChoice() throws {
+    try AppSetup.finishInitialHistoryChoice(in: config.dataDir)
+    awaitingHistoryChoice = false
+    viewer.store.awaitingHistoryChoice = false
+    sources.launch(paused: paused)
+    startRecordingCaptureState()
+    updateIcon()
+  }
+
+  @MainActor func restoreHistory(
+    _ folder: URL, _ point: IncrementalBackup.Point, _ format: HistoryVerification.Format, _ key: String
+  ) async throws -> Int {
+    try await remoteSwitch.withClosedLocalHistory {
+      var arguments = ["--bundle", folder.path, "--format", format.rawValue, "--key-stdin"]
+      if let id = point.id { arguments += ["--point", id] }
+      let response: IncrementalBackup.Restored = try await IncrementalBackup.command(
+        config: config, action: "restore-local", arguments: arguments, secret: key)
+      return response.database.records
+    }
+  }
 
   private func applyPause(until: Date?, observedAt: Date) {
     let wasPaused = pausedUntil != nil

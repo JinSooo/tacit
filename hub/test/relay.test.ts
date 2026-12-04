@@ -3,10 +3,11 @@ import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
-import { defaultLimits, RelayError } from "../../relay/src/core.ts";
+import { defaultLimits, hello, RelayError } from "../../relay/src/core.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
 import { localDateString } from "../src/local-date.ts";
 import { projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
 import type { ProjectionPage } from "../src/devices/projection.ts";
@@ -326,6 +327,51 @@ test("回执写入失败后重启可补发原结果，已执行的请求不再�
   } finally { await hub.dispose(); relay.stop(true); }
 });
 
+test("an offline guarded Android upload stays excluded when the mailbox loses its receipt", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ limits: { ...defaultLimits } });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url);
+    const box = await deviceConfig(phone);
+    const record = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:guarded-offline",
+      t_start: hub.time(), body: "I checked the museum inventory.", capture: { method: "asr" } });
+    const upload = { records: [{ ...record, distill_excluded: true }] };
+    await hub.stop();
+    const nonce = await submit(box, phone, "ingest", upload, hub.time());
+    expect(hub.db.stored(record.id)).toBeNull();
+
+    const restoreEnvelope = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
+    expect(hub.db.stored(record.id)?.body).toBe(record.body);
+    expect(excludedDistillRoot(hub.db, record.id)).toBe(true);
+    await hub.stop();
+    restoreEnvelope();
+    expect(await list(box)).toEqual([]);
+    hub.start();
+    expect(await reply(phone, box, nonce)).toEqual({
+      status: 200, body: { accepted: 1, duplicates: 0, summary_exclusions: true, rejected: [] },
+    });
+    const retry = await submit(box, phone, "ingest", upload, hub.time());
+    expect(await reply(phone, box, retry)).toEqual({
+      status: 200, body: { accepted: 0, duplicates: 1, summary_exclusions: true, rejected: [] },
+    });
+    expect(excludedDistillRoot(hub.db, record.id)).toBe(true);
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("a reachable relay can answer its connection check after one scheduler tick", async () => {
+  const hub = await hubFixture();
+  const relay = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname !== "/v1/hello") return new Response(null, { status: 404 });
+    await Bun.sleep(5_300);
+    return hello(defaultLimits);
+  } });
+  try {
+    const response = await hub.admin(path + "/test", "POST", { url: relay.url.origin });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ tacit_relay: 1 });
+  } finally { await relay.stop(true); await hub.dispose(); }
+}, 15_000);
+
 test("能连上但不是信箱的地址提示“不是 Tacit 信箱”，不当成连不上", async () => {
   const hub = await hubFixture();
   const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not found", { status: 404 }) });
@@ -438,6 +484,47 @@ function projectionThread(store: DistillStore, id: string, rows: ReturnType<type
     chars: 10, private: Number(rows.some(r => r.sensitivity === "private")), status: "new" });
   store.assign(frame, id, "rule", 1);
 }
+
+test("segment exclusion purges an old mailbox projection reply and lets the viewer reread the original", async () => {
+  const relay = relayFixture(), hub = await hubFixture();
+  try {
+    await configure(hub, relay.url);
+    const { pairing, phone: viewer } = await hub.invite(true);
+    const inviteBox = pairing.relay!;
+    const pairId = await submit(inviteBox, viewer, "pair", { ...await viewer.pairingBody(pairing), platform: "mac" }, hub.time());
+    const paired = await reply<{ device_id: string; relay: RelayConfig }>(viewer, inviteBox, pairId);
+    expect(paired.status).toBe(200);
+    viewer.device = paired.body.device_id;
+    const box = paired.body.relay;
+    const before = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    await viewer.send("projection.ack", { cursor: before.cursor, epoch: before.epoch });
+    const date = localDateString(Date.parse(hub.time()) - 2 * dayMs);
+    const record = fixture({ source: "manual.note", t_start: date + "T08:00:00Z", body: "The greenhouse tags were sorted." });
+    expect(hub.db.ingest([record]).accepted).toBe(1);
+    projectionDay(new DistillStore(hub.db), date, [record]);
+    const cursor = { cursor: before.cursor, epoch: before.epoch };
+    const oldReply = await submit(box, viewer, "projection.pull", cursor, hub.time());
+    expect(JSON.stringify((await reply(viewer, box, oldReply)).body)).toContain(record.body);
+
+    expect((await hub.admin(`/v1/days/${date}/segments/${record.id}/exclude`, "POST", {
+      t_start: record.t_start, record_ids: [record.id],
+    })).status).toBe(200);
+    const withdrawal = await eventually(async () => {
+      for (const { id } of await list(box)) {
+        const response = await remote(box, box.down, "GET", id);
+        if (response.status !== 200) continue;
+        const value = await viewer.openPayload<Record<string, unknown>>(await response.json() as ResponseEnvelope, id);
+        if (value.kind === "projection.invalidate") return value;
+      }
+    });
+    expect(withdrawal.items).toContainEqual({ kind: "day", id: date });
+    expect((await remote(box, box.down, "GET", oldReply)).status).toBe(404);
+    const fresh = await submit(box, viewer, "projection.pull", cursor, hub.time());
+    expect(JSON.stringify((await reply(viewer, box, fresh)).body)).not.toContain(record.body);
+    const raw = await submit(box, viewer, "records.get", { ids: [record.id] }, hub.time());
+    expect((await reply(viewer, box, raw)).body).toMatchObject({ records: [{ id: record.id, body: record.body }] });
+  } finally { relay.stop(true); await hub.dispose(); }
+});
 
 test("查看邀请限定 Mac；Android 和伪装请求无权读取，WebSocket 只发鉴权后的删除序号", async () => {
   const hub = await hubFixture();
@@ -873,7 +960,7 @@ test("历史导入经真实信箱在同一事务留下上行收据，换 nonce �
       identities: [{ device: "mac", kind: "mac", sources: ["mac.screen"] }] });
     expect(started.status).toBe(200);
     const record = fixture({ body: "虚构的信箱导入正文" });
-    const batch = { session_id: started.body.session_id, batch_number: 1, records: [record] };
+    const batch = { session_id: started.body.session_id, batch_number: 1, records: [{ ...record, distill_excluded: false }] };
     await hub.stop();
     const nonce = await submit(box, admin, "history.import.batch", batch, hub.time());
     const restoreRequest = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
@@ -992,7 +1079,7 @@ test("别的进程不停写库时不去信箱查信，只有命令行改了设�
   } finally { other.close(); await hub.dispose(); relay.stop(true); }
 }, 20_000);
 
-test("record reads through the relay recheck repeated delivery without keeping a quote or audit reply in receipts", async () => {
+test("record reads through the relay recheck repeated delivery without keeping quotes, marks or audit in receipts", async () => {
   const limits = { ...defaultLimits };
   const hub = await hubFixture(), relay = relayFixture({ limits });
   try {
@@ -1030,8 +1117,22 @@ test("record reads through the relay recheck repeated delivery without keeping a
     });
     expect((await reply(admin, box, await submit(box, admin, "records.quote", quote, hub.time()))).status).toBe(404);
     expect((await remote(box, box.down, "GET", withdrawn)).status).toBe(404);
+
+    const marked = fixture({ source: "manual.note", body: "Synthetic iris label." });
+    expect(hub.db.ingest([marked]).accepted).toBe(1);
+    const selection = { record_id: marked.id, version_id: marked.id, start: 0, end: marked.body.length };
+    expect((await reply(admin, box, await submit(box, admin, "quote-marks.set", { ...selection, marked: true }, hub.time()))).body)
+      .toEqual({ marked: true });
+    const list = await reply(admin, box, await submit(box, admin, "quote-marks.list", { q: "iris" }, hub.time()));
+    expect(list.body).toMatchObject({ marks: [{ text: marked.body, version_id: marked.id }] });
+    const markID = (list.body as { marks: { id: string }[] }).marks[0]!.id;
+    const privateReply = await redeliver("quote-marks.get", { id: markID }, async () => {
+      expect(hub.db.ingest([fixture({ source: "manual.correction", corrects: marked.id, sensitivity: "private" })]).accepted).toBe(1);
+    });
+    expect((await reply(admin, box, await submit(box, admin, "quote-marks.get", { id: markID }, hub.time()))).status).toBe(404);
+    expect((await remote(box, box.down, "GET", privateReply)).status).toBe(404);
   } finally { await hub.dispose(); await relay.stop(); }
-}, 15_000);
+}, 20_000);
 
 test("an encrypted mailbox delivers offline capture events after the Hub restarts, with a durable receipt", async () => {
   const hub = await hubFixture(), relay = relayFixture();

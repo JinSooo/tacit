@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { TimelineItem, HistoryRecord } from "./backendTypes";
 import { localDayBounds, shiftDay, toDayKey } from "./dates";
@@ -21,8 +21,13 @@ if (process.env.RA_WINDOWS_READER_TEST === "1") {
 
 async function registerNavigationTests() {
   const { byText, click, deferred, installDom, removeDom, render, settle } = await import("./testing");
+  // Give the Tokyo cases a concrete zone to restore. On Bun, deleting TZ can leave Date in the last selected zone.
+  process.env.TZ ??= Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // The demo and the reader must also keep the same date throughout the suite.
+  setSystemTime(new Date(2026, 5, 18, 18));
+  afterAll(() => setSystemTime());
   const { default: App } = await import("./App");
-  const { api } = await import("./api");
+  const { api, RequestError } = await import("./api");
   await import("./mock");
 
   beforeAll(installDom);
@@ -133,6 +138,45 @@ async function registerNavigationTests() {
     } finally {
       await unmount();
       for (const spy of [days, records, correct, remove]) spy.mockRestore();
+      if (oldZone === undefined) delete process.env.TZ;
+      else process.env.TZ = oldZone;
+    }
+  });
+
+  test("confirming exclusion on a draft sends its canonical selection and waits for the Hub receipt", async () => {
+    const oldZone = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    const displayed = toDayKey(), canonical = shiftDay(displayed, -1);
+    const draft: TimelineItem = { id: "seed-draft", title: "Checked the garden gate", t_start: `${canonical}T23:30:00+08:00`,
+      t_end: `${displayed}T00:00:00+08:00`, active_seconds: 1800, sources: ["manual.note"], record_ids: ["garden-original"] };
+    await expect(api.excludeSegment(canonical, draft.id, draft.t_start, draft.record_ids!, 0)).rejects.toThrow(RequestError);
+    const clock = spyOn(Date, "now").mockReturnValue(Date.parse(`${displayed}T00:45:00+09:00`));
+    let withdrawn = false;
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date, day_start: date + "T00:00:00+08:00", day_end: shiftDay(date, 1) + "T00:00:00+08:00",
+      detail: null, drafts: date === canonical && !withdrawn ? [draft] : [],
+    }));
+    const records = spyOn(api, "record").mockResolvedValue({ id: "garden-original", title: "Garden gate", t_start: draft.t_start,
+      source: "manual.note", body: "Checked that the north garden gate was locked." });
+    const exclude = spyOn(api, "excludeSegment").mockRejectedValueOnce(new RequestError(409)).mockImplementation(async () => { withdrawn = true; });
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".activity-button", draft.title));
+      await click(byText(container, ".activity-actions button", "Exclude from summaries"));
+      expect(document.querySelector("dialog")?.textContent).toContain("other activities that share the records");
+      await click(document.querySelector("dialog button[type=submit]"));
+      expect(exclude).toHaveBeenCalledWith(canonical, draft.id, draft.t_start, draft.record_ids, 0);
+      expect(document.querySelector("dialog [role=alert]")?.textContent).toContain("This activity changed");
+      expect(container.querySelector(".activity-button")?.textContent).toContain(draft.title);
+      await click(byText(document, "dialog button", "Cancel"));
+      await click(byText(container, ".activity-actions button", "Exclude from summaries"));
+      await click(document.querySelector("dialog button[type=submit]"));
+      await settle();
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(container.querySelector(".activity-button")).toBeNull();
+    } finally {
+      await unmount();
+      for (const spy of [days, records, exclude, clock]) spy.mockRestore();
       if (oldZone === undefined) delete process.env.TZ;
       else process.env.TZ = oldZone;
     }

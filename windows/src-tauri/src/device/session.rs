@@ -823,6 +823,7 @@ impl DeviceSession {
 
 fn is_live_record_read(op: &str) -> bool {
     matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get"
+        | "quote-marks.list" | "quote-marks.get" | "quote-marks.selection"
         | "diagnostic.case.get" | "operations.list" | "operations.trace")
 }
 

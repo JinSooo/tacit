@@ -15,6 +15,8 @@ import org.junit.runner.RunWith
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.summary.WrittenSummary
+import top.jinso.tacit.summary.writePhoneSummary
 import top.jinso.tacit.sync.*
 import java.io.File
 import java.util.UUID
@@ -24,6 +26,162 @@ class TranscriptDeliveryTest {
     private val a = SyncDestination("fixture-hub-a", "android-aebagbaf")
     private val b = SyncDestination("fixture-hub-b", "android-bebagbaf")
     private val aNew = a.copy(device = "android-cebagbaf")
+
+    @Test fun exclusionWithdrawsCachedAndLocalSummariesAcrossUpgradeAndReplay() = isolated {
+        pair(a)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val withdrawn = transcript("Marsh label")
+        val otherPart = transcript("Bottle label")
+        val control = transcript("Museum roof")
+        val private = transcript("Private recording", private = true)
+        val original = vault.wire(withdrawn)
+        val oldSummary = summary(withdrawn, otherPart)
+        val independent = summary(control)
+        vault.saveOwnSummary(oldSummary)
+        vault.saveOwnSummary(independent)
+        val oldCache = macSummaries(withdrawn)
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        val uploaded = batch(a)
+        assertTrue(uploaded.containsAll(listOf(withdrawn, otherPart, control)))
+        vault.applyUploadReceipt(a, uploaded, receipt(uploaded.size))
+        editDatabase { execSQL("DROP TABLE summary_exclusions") }
+        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+
+        val change = RecordChange.SummaryExclusion(withdrawn)
+        vault.applyChanges(b, listOf(change))
+        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+        val result = WrittenSummary("Late result", "This should be discarded", emptyList())
+        var calls = 0
+        runBlocking {
+            assertFalse(writePhoneSummary(vault, { vault.summaryExclusions(oldSummary.recordIds).isNotEmpty() }, {
+                calls++
+                vault.applyChanges(a, listOf(change))
+                result
+            }) { error("The model completed after the exclusion was applied") })
+        }
+        assertEquals(listOf(independent), vault.summaries())
+        assertTrue(vault.macSummaries().isEmpty())
+        assertEquals(original, vault.wire(withdrawn))
+        assertEquals("normal", vault.get(withdrawn)?.sensitivity)
+        assertEquals("private", vault.get(private)?.sensitivity)
+        assertEquals(listOf(independent), vault.unsentSummaries(a))
+
+        reopen()
+        vault.applyChanges(a, listOf(change, change))
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        assertFalse(vault.saveOwnSummary(oldSummary))
+        runBlocking {
+            assertFalse(writePhoneSummary(vault, { vault.summaryExclusions(oldSummary.recordIds).isNotEmpty() }, {
+                calls++
+                result
+            }) { error("An excluded group must not regenerate") })
+            // A plain stale response keeps the phone's summary and does not exclude a record.
+            vault.pushOwnSummaries(a) { _, _ ->
+                JSONObject().put("saved", JSONArray()).put("stale", JSONArray(listOf(independent.id)))
+            }
+        }
+        assertEquals(1, calls)
+        assertEquals(setOf(withdrawn), vault.summaryExclusions(oldSummary.recordIds + control))
+        assertEquals(listOf(independent), vault.summaries())
+        assertTrue(vault.unsentSummaries(a).isEmpty())
+
+        // An exclusion that happened after the pull can arrive in the upload response.
+        val uploadRace = transcript("Late withdrawal")
+        val queued = summary(uploadRace)
+        assertTrue(vault.saveOwnSummary(queued))
+        assertEquals(listOf(uploadRace), batch(a))
+        vault.applyUploadReceipt(a, listOf(uploadRace), receipt(1))
+        runBlocking {
+            vault.pushOwnSummaries(a) { _, body ->
+                assertEquals(queued.id, body.getJSONArray("summaries").getJSONObject(0).getString("id"))
+                JSONObject().put("saved", JSONArray()).put("stale", JSONArray(listOf(queued.id)))
+                    .put("excluded_record_ids", JSONArray(listOf(uploadRace)))
+            }
+        }
+        assertEquals(setOf(uploadRace), vault.summaryExclusions(listOf(uploadRace)))
+        assertEquals(listOf(independent), vault.summaries())
+
+        vault.applyChanges(a, listOf(RecordChange.Delete(withdrawn, Sources.AUDIO, null), change))
+        vault.saveMacSummaries(a, 0, 100, oldCache)
+        assertNull(vault.get(withdrawn))
+        assertNotNull(vault.get(otherPart))
+        assertTrue(vault.summaryExclusions(listOf(withdrawn)).isEmpty())
+        assertTrue(vault.macSummaries().isEmpty())
+        assertFalse(vault.saveOwnSummary(oldSummary))
+    }
+
+    @Test fun excludedReplayStaysPendingOnOlderHubAndKeepsItsGuardAcrossRestart() = isolated {
+        val withdrawn = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        val private = transcript("Private exhibit", private = true)
+        pair(a)
+        val correction = correct(withdrawn)
+        // The private original belongs to its first hub and must not follow the phone to another one.
+        val original = listOf(withdrawn, control, private, correction)
+        assertEquals(original, batch(a))
+        vault.applyUploadReceipt(a, original, receipt(original.size))
+        vault.applyChanges(a, listOf(RecordChange.SummaryExclusion(withdrawn)))
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        val batch = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn, control, correction), batch.map { it.first })
+        assertEquals(setOf(withdrawn, correction), guardedUploadIds(batch))
+        assertFalse(vault.wire(withdrawn)!!.contains("distill_excluded"))
+        assertNotNull(vault.get(private))
+        // The old Hub's record-v1 validator rejects the guarded rows and accepts the control.
+        assertEquals(setOf(withdrawn, correction), vault.applyUploadReceipt(b, batch.map { it.first }, receipt(1, 0, 2), guardedUploadIds(batch)))
+        reopen()
+        assertTrue(vault.rejectedReasons(true).isEmpty())
+        assertEquals(2, vault.pendingCount())
+        val retry = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn, correction), retry.map { it.first })
+        assertEquals(setOf(withdrawn, correction), guardedUploadIds(retry))
+        val confirmed = receipt(0).put("duplicates", 2).put("summary_exclusions", true)
+        assertTrue(vault.applyUploadReceipt(b, retry.map { it.first }, confirmed, guardedUploadIds(retry)).isEmpty())
+        assertTrue(vault.uploadBatch(b).isEmpty())
+        assertEquals(setOf(withdrawn), vault.summaryExclusions(listOf(withdrawn, control)))
+    }
+
+    @Test fun exclusionLearnedElsewhereReachesAHubThatAlreadyHasTheRecording() = isolated {
+        val withdrawn = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        pair(b)
+        assertEquals(listOf(withdrawn, control), batch(b))
+        vault.applyUploadReceipt(b, listOf(withdrawn, control), receipt(2))
+        vault.saveSyncConnection(null)
+        pair(a)
+        assertEquals(listOf(withdrawn, control), batch(a))
+        vault.applyUploadReceipt(a, listOf(withdrawn, control), receipt(2))
+        vault.applyChanges(a, listOf(RecordChange.SummaryExclusion(withdrawn)))
+        assertTrue(batch(a).isEmpty())
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        reopen()
+        val retry = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn), retry.map { it.first })
+        assertEquals(setOf(withdrawn), guardedUploadIds(retry))
+        val merged = receipt(0).put("duplicates", 1).put("summary_exclusions", true)
+        assertTrue(vault.applyUploadReceipt(b, listOf(withdrawn), merged, guardedUploadIds(retry)).isEmpty())
+        // The hub echoes its new mark. That must not queue the recording for the first hub again.
+        vault.applyChanges(b, listOf(RecordChange.SummaryExclusion(withdrawn)))
+        assertTrue(batch(b).isEmpty())
+        vault.saveSyncConnection(null)
+        pair(a)
+        assertTrue(batch(a).isEmpty())
+    }
+
+    @Test fun remembersLegacyPairingKeyAfterRemovalWithoutReusingItForAnotherHub() = isolated {
+        val legacy = connection(a).put("public", "fixture-public").put("private", "fixture-wrapped")
+        editDatabase { execSQL("INSERT INTO sync_connection VALUES(1,?)", arrayOf(legacy.toString())) }
+        vault.saveSyncConnection(JSONObject(legacy.toString()).put("removed", true).apply { remove("private") })
+        reopen()
+        assertEquals("fixture-public" to "fixture-wrapped", vault.pairingKey(a.hub))
+        assertNull(vault.pairingKey(b.hub))
+        pair(b)
+        assertEquals("fixture-public" to "fixture-wrapped", vault.pairingKey(a.hub))
+    }
 
     @Test fun resendsOnlyLocalTranscriptsAndWaitsForEveryReceiptBeforePushingTheSummary() = isolated {
         val first = transcript("first")
@@ -430,14 +588,20 @@ class TranscriptDeliveryTest {
         }
 
         fun oldSchema(change: SQLiteDatabase.() -> Unit) {
+            editDatabase {
+                execSQL("ALTER TABLE records DROP COLUMN sync_replay")
+                execSQL("ALTER TABLE records DROP COLUMN sync_hub")
+                execSQL("DROP TABLE record_deliveries")
+                execSQL("DROP TABLE summary_deliveries")
+                change()
+            }
+        }
+
+        fun editDatabase(change: SQLiteDatabase.() -> Unit) {
             vault.close()
             val key = Keys(context).databaseKey(true)
             try {
                 SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "history.db"), key, null, null).use { db ->
-                    db.execSQL("ALTER TABLE records DROP COLUMN sync_replay")
-                    db.execSQL("ALTER TABLE records DROP COLUMN sync_hub")
-                    db.execSQL("DROP TABLE record_deliveries")
-                    db.execSQL("DROP TABLE summary_deliveries")
                     db.change()
                 }
             } finally { key.fill(0) }

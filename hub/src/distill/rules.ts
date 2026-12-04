@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { ulid, type RecordV1 } from "../../../packages/record/index.ts";
 import { DistillStore, type Project, type ProjectKeys } from "./store.ts";
 import type { Frame } from "./frames.ts";
+import { excludedDistillRoot } from "./segment-exclusion.ts";
 
 import { repositoryPathKey } from "../repo-identity.ts";
 import { projectForRemote, repoContainsPath, repositoryRemote, resolveRepository } from "./repos.ts";
@@ -90,6 +91,7 @@ export class DistillRules {
   }
   private publicRecords(frame: Frame) {
     return frame.record_ids.flatMap(id => {
+      if (excludedDistillRoot(this.store.hub, id)) return [];
       const record = this.store.hub.stored(id);
       const version = record && this.store.hub.effective(id);
       return record && version && version.sensitivity !== "private" ? [record] : [];
@@ -99,7 +101,7 @@ export class DistillRules {
     if (frame.key.startsWith("repo:") && ignoredRepo(frame.key.slice(5), ignored.repos)) return true;
     if (frame.key.startsWith("chat:") && ignoredChat(frame.key.slice(5), ignored.chats)) return true;
     if (frame.key.startsWith("host:") && ignoredHost(frame.key.slice(5), ignored.hosts)) return true;
-    const aliases = chatAliases(this.store.hub);
+    const aliases = chatAliases(this.store.hub, "distill");
     return this.publicRecords(frame).some(record => {
       const path = recordRepo(record), context = record.context;
       const read = recordChat(record), name = read && aliases.name(chatApp(record), read);

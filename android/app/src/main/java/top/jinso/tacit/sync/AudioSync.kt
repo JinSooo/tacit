@@ -39,5 +39,8 @@ internal suspend fun Vault.pushOwnSummaries(destination: SyncDestination, send: 
             .put("summary", summary.summary).put("points", JSONArray(summary.points))
     })))
     val processed = (reply.getJSONArray("saved").strings() + reply.getJSONArray("stale").strings()).toSet()
+    reply.optJSONArray("excluded_record_ids")?.let { ids ->
+        applyChanges(destination, ids.strings().map(::summaryExclusion))
+    }
     markSummariesSent(destination, unsent, processed)
 }

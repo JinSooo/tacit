@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { LockSimpleIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { ActivityRow, DayHeading } from "./ActivityList";
 import { ActivityRecords, durationText, recordDuration, type OpenRecord } from "./ActivityRecords";
@@ -8,6 +8,8 @@ import { localDayBounds, toDayKey } from "./dates";
 import { DelayedMessage } from "./DelayedMessage";
 import { formatTime, type Lang } from "./i18n";
 import { activityKey, groupTimelineDays, readLocalTimeline, recordTimelineFocus, type LocatedItem } from "./localTimeline";
+import { useQuoteMarkVisibility, type QuoteMark, type QuoteMarkLink } from "./quoteMarks";
+import { RecordLiveAccess } from "./RecordLiveActions";
 import { useReaderVersion } from "./ReaderState";
 import { searchSnippet } from "./searchSnippet";
 import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel } from "./SourceIcons";
@@ -62,13 +64,16 @@ interface SearchResults {
 
 type SearchRecord = RecordSummary & { snippet: ReturnType<typeof searchSnippet> };
 
-export function SearchPage({ lang, projects, open, openTask, openRecord, query, setQuery, ready }: {
+export function SearchPage({ lang, projects, open, openTask, openRecord, query, setQuery, ready, openMarked, marksActive = true }: {
   lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   query: string; setQuery: (query: string) => void; ready: boolean;
+  openMarked?: (record: string, mark: QuoteMarkLink) => void;
+  marksActive?: boolean;
 }) {
   const t = words(lang);
   const normalized = query.trim();
   const [filter, setFilter] = useState<SearchFilter>();
+  const [markedOnly, setMarkedOnly] = useState(false);
   const zh = lang === "zh";
   const firstDay = filter?.firstDay, lastDay = filter?.lastDay;
   const fetchSources = useCallback(() => firstDay && lastDay
@@ -108,6 +113,8 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
       </button>}
     </form>
     <div className="record-search-filters">
+      {openMarked && <label className="search-marks-toggle"><input type="checkbox" checked={markedOnly}
+        onChange={event => setMarkedOnly(event.target.checked)} />{zh ? "只看重点" : "Marked quotes only"}</label>}
       <button type="button" className="text-button" aria-expanded={!!filter}
         onClick={() => setFilter(filter ? undefined : { firstDay: toDayKey(), lastDay: toDayKey(), source: "" })}>
         {filter ? (zh ? "清除筛选" : "Clear filters") : (zh ? "按日期和来源查找" : "Filter by date and source")}
@@ -129,11 +136,57 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
         {Boolean(sourceError) && <span role="status" className="muted">{zh ? "来源列表暂时读不到" : "Source list unavailable"}</span>}
       </div>}
     </div>
-    {!ready && (normalized || filter) && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
-    {ready && (submitted || filter) && submitted === normalized &&
+    {!ready && (normalized || filter || markedOnly) && <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>}
+    {ready && markedOnly && marksActive && openMarked && submitted === normalized && <MarkedMatches
+      key={JSON.stringify([submitted, filter, revision])} query={submitted} filter={filter} lang={lang} open={openMarked} />}
+    {ready && !markedOnly && (submitted || filter) && submitted === normalized &&
       <SearchMatches key={JSON.stringify([submitted, filter, revision])} query={submitted} filter={filter} lang={lang} projects={projects}
         open={open} openTask={openTask} openRecord={openRecord} refresh={() => setRevision(n => n + 1)} />}
   </section>;
+}
+
+function MarkedMatches({ query, filter, lang, open }: {
+  query: string; filter?: SearchFilter; lang: Lang; open: NonNullable<Parameters<typeof SearchPage>[0]["openMarked"]>;
+}) {
+  const access = useContext(RecordLiveAccess);
+  const visibility = useQuoteMarkVisibility(true);
+  const [pages, setPages] = useState(1);
+  const generation = access?.generation ?? 0;
+  const load = useCallback(async (signal: AbortSignal) => {
+    const params = { q: query, ...(filter && { ...dayBounds(filter.firstDay, filter.lastDay), source: filter.source }) };
+    let page = await api.listQuoteMarks(params, generation);
+    const marks = new Map(page.marks.map(mark => [mark.id, mark]));
+    for (let i = 1; i < pages && page.next_cursor && !signal.aborted; i++) {
+      page = await api.listQuoteMarks(params, generation, page.next_cursor);
+      for (const mark of page.marks) marks.set(mark.id, mark);
+    }
+    return { marks: [...marks.values()], next_cursor: page.next_cursor, pages };
+  }, [filter, query, generation, pages]);
+  const { data, error } = useResource(JSON.stringify([generation, visibility.revision, access?.revision]), load, 30_000,
+    Boolean(access?.quote && visibility.visible));
+  const t = words(lang);
+  const zh = lang === "zh";
+  if (!access?.quote || error) return <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>;
+  if (!visibility.visible) return null;
+  if (!data) return <DelayedMessage text={t.readingRecords} />;
+  if (!data.marks.length) return <p className="timeline-message muted">{zh ? "没有符合条件的重点原话" : "No matching marked quotes"}</p>;
+  const byDay = new Map<string, QuoteMark[]>();
+  for (const mark of data.marks) {
+    const date = toDayKey(new Date(mark.t_start));
+    const day = byDay.get(date);
+    if (day) day.push(mark);
+    else byDay.set(date, [mark]);
+  }
+  return <div className="search-results">
+    {[...byDay].map(([date, marks]) => <section key={date}>
+      <DayHeading day={date} lang={lang} />
+      {marks.map(mark => <SearchRecordRow key={mark.id} record={{
+        ...mark, snippet: query ? searchSnippet(mark.text, query) : [{ text: mark.text.trim().replace(/\s+/gu, " "), isMatch: false }],
+      }} lang={lang} opening={false} disabled={false} reveal={() => open(mark.record_id, { id: mark.id, generation })}
+        hint={t.raw} />)}
+    </section>)}
+    {data.next_cursor && <button className="text-button" disabled={data.pages !== pages} onClick={() => setPages(value => value + 1)}>{t.loadMore}</button>}
+  </div>;
 }
 
 function SearchMatches({ query, filter, lang, projects, open, openTask, openRecord, refresh }: {
@@ -247,8 +300,8 @@ function SearchMatches({ query, filter, lang, projects, open, openTask, openReco
   </div>;
 }
 
-function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
-  record: SearchRecord; lang: Lang; opening: boolean; disabled: boolean; reveal: () => void;
+function SearchRecordRow({ record, lang, opening, disabled, reveal, hint }: {
+  record: SearchRecord; lang: Lang; opening: boolean; disabled: boolean; reveal: () => void; hint?: string;
 }) {
   const t = words(lang);
   const app = recordSourceApp(record);
@@ -261,7 +314,7 @@ function SearchRecordRow({ record, lang, opening, disabled, reveal }: {
   const url = address && URL.canParse(address) ? new URL(address) : undefined;
   const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
 
-  return <button type="button" className="search-record" aria-description={t.openTimeline} aria-busy={opening} disabled={disabled} onClick={reveal}>
+  return <button type="button" className="search-record" aria-description={hint ?? t.openTimeline} aria-busy={opening} disabled={disabled} onClick={reveal}>
     <span className="search-record-time mono-numbers">
       <span>{start}</span>
       {end && end !== start && <span>{t.rangeEnd(end)}</span>}

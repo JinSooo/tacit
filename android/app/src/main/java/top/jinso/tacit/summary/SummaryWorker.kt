@@ -54,21 +54,24 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         for ((group, turns) in pending) {
             currentCoroutineContext().ensureActive()
             if (!vault.usesSummaryModel(model)) break
-            val summary = try {
-                client.summarize(group.start, group.end, summaryTranscript(turns, lang = lang))
-            } catch (e: SummaryFailure) {
-                fail(model, e)
+            try {
+                val saved = writePhoneSummary(vault,
+                    excluded = { vault.summaryExclusions(group.recordIds).isNotEmpty() },
+                    generate = { client.summarize(group.start, group.end, summaryTranscript(turns, lang = lang)) },
+                ) { summary ->
+                    if (!vault.usesSummaryModel(model)) return@writePhoneSummary false
+                    vault.clearSummaryFailure(model, requireEnabled = true)
+                    // Deletions and corrections can change the group while the model is writing.
+                    val current = groups(now).firstOrNull { it.id == group.id }
+                    if (current?.recordIds != group.recordIds || current.private) return@writePhoneSummary false
+                    vault.saveOwnSummary(ConversationSummary(group.id, group.recordIds, group.start, group.end,
+                        summary.title, summary.summary, summary.points))
+                }
+                if (saved) written++
+            } catch (error: SummaryFailure) {
+                if (vault.summaryExclusions(group.recordIds).isNotEmpty()) continue
+                fail(model, error)
                 break
-            }
-            currentCoroutineContext().ensureActive()
-            synchronized(vault) {
-                if (!vault.usesSummaryModel(model)) return@synchronized
-                vault.clearSummaryFailure(model, requireEnabled = true)
-                // A deletion can change the group while the model is writing.
-                val current = groups(now).firstOrNull { it.id == group.id }
-                if (current?.recordIds != group.recordIds || current.private) return@synchronized
-                vault.saveOwnSummary(ConversationSummary(group.id, group.recordIds, group.start, group.end, summary.title, summary.summary, summary.points))
-                written++
             }
         }
         written
@@ -76,7 +79,9 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
     private fun groups(now: Long): List<SummaryGroup> {
         val records = vault.list(source = Sources.AUDIO, limit = 20_000, from = now - SummaryRules.WINDOW_MS - SummaryRules.GAP_MS)
-        return groupConversations(records) { r -> latestCorrection(r.id)?.sensitivity ?: r.sensitivity }
+        return groupConversations(records) { r ->
+            if (r.sensitivity == "private") r.sensitivity else latestCorrection(r.id)?.sensitivity ?: r.sensitivity
+        }
     }
 
     private fun latestCorrection(id: String) = vault.corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
@@ -84,9 +89,11 @@ internal class PhoneSummarizer(private val app: TacitApp) {
     private fun todo(now: Long, audio: AudioController): List<Pair<SummaryGroup, List<SummaryTurn>>> {
         val own = vault.ownSummaries().map { it.recordIds.toSet() }.toSet()
         val mac = vault.macSummaries().map { it.recordIds.toSet() }.toSet()
-        return groups(now).filter { g ->
+        val groups = groups(now)
+        val excluded = vault.summaryExclusions(groups.flatMap { it.recordIds })
+        return groups.filter { g ->
             now - g.end >= SummaryRules.GAP_MS && now - g.end <= SummaryRules.WINDOW_MS && !g.private &&
-                g.recordIds.toSet().let { it !in own && it !in mac }
+                g.recordIds.none(excluded::contains) && g.recordIds.toSet().let { it !in own && it !in mac }
         // Lazy: rendering a long conversation takes seconds, so only the ones this round will write.
         }.sortedByDescending { it.start }.asSequence().mapNotNull { g ->
             val turns = g.recordIds.mapNotNull(vault::get).sortedBy { it.start }.flatMap { r ->
@@ -109,6 +116,16 @@ internal class PhoneSummarizer(private val app: TacitApp) {
     }
 
     companion object { private val lock = Mutex() }
+}
+
+/** Check again under the lock that applies incoming exclusions before committing the model result. */
+internal suspend fun writePhoneSummary(
+    lock: Any, excluded: () -> Boolean, generate: suspend () -> WrittenSummary, save: (WrittenSummary) -> Boolean,
+): Boolean {
+    if (excluded()) return false
+    val result = generate()
+    currentCoroutineContext().ensureActive()
+    return synchronized(lock) { !excluded() && save(result) }
 }
 
 internal class SummaryWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

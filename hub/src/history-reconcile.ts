@@ -2,29 +2,31 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DistillStore } from "./distill/store.ts";
+import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { HubDB } from "./db.ts";
+import type { HistoryChange } from "./devices/history-import.ts";
+import { projectionWithdrawal } from "./devices/projection-store.ts";
 import { openSecretStore } from "./secrets/index.ts";
 
-type Change = { id: string; kind: "deleted" | "private" };
 type Item = { id: string; status: "applied" | "already" | "missing" };
 const idPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 class ReconcileError extends Error {}
 
-function page(input: string): Change[] {
+function page(input: string): HistoryChange[] {
   try {
     const value = JSON.parse(input);
     if (Object.keys(value).length === 1 && Array.isArray(value.changes) &&
         value.changes.length >= 1 && value.changes.length <= 200 &&
-        value.changes.every((row: Change) => row != null && Object.keys(row).length === 2 &&
-          typeof row.id === "string" && idPattern.test(row.id) && (row.kind === "deleted" || row.kind === "private"))) {
+        value.changes.every((row: HistoryChange) => row != null && Object.keys(row).length === 2 &&
+          typeof row.id === "string" && idPattern.test(row.id) && ["deleted", "private", "excluded"].includes(row.kind))) {
       return value.changes;
     }
   } catch { /* Invalid JSON and malformed pages share one error category. */ }
   throw new ReconcileError("invalid_changes");
 }
 
-export function reconcileHistory(file: string, key: string, changes: Change[]): { items: Item[] } {
+export function reconcileHistory(file: string, key: string, changes: HistoryChange[]): { items: Item[] } {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new ReconcileError("history_reconcile_missing");
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     if (lstatSync(file + suffix, { throwIfNoEntry: false })) throw new ReconcileError("snapshot_not_frozen");
@@ -56,12 +58,14 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
         AND copy.context IS NULL AND copy.people IS NULL AND copy.media IS NULL
         AND copy.t_start_ms>old.t_start_ms
         AND copy.title=substr(old.title,1,200) AND copy.body=substr(old.body,1,200000)`);
+    const store = new DistillStore(hub);
     let ready = false;
     const prepareWithdrawal = () => {
-      if (!ready) { new DistillStore(hub).prepareFrozenWithdrawal(); ready = true; }
+      if (!ready) { store.prepareFrozenWithdrawal(); ready = true; }
     };
-    return hub.db.transaction(() => ({
-      items: changes.map(({ id, kind }): Item => {
+    return hub.db.transaction(() => {
+      const excluded = new Set<string>();
+      const items = changes.map(({ id, kind }): Item => {
         if (kind === "deleted") {
           if (present.get(id)) {
             prepareWithdrawal();
@@ -78,12 +82,24 @@ export function reconcileHistory(file: string, key: string, changes: Change[]): 
         const original = hub.rootId(id);
         const current = original ? hub.effective(original) : null;
         if (!current) return { id, status: "missing" };
+        if (kind === "excluded") {
+          if (original !== id) throw new ReconcileError("invalid_changes");
+          if (excluded.has(id) || excludedDistillRoot(hub, id)) return { id, status: "already" };
+          excluded.add(id);
+          return { id, status: "applied" };
+        }
         if (current.sensitivity === "private") return { id, status: "already" };
         prepareWithdrawal();
         hub.withdrawHistoryPrivacy(original!, current);
         return { id, status: "applied" };
-      }),
-    })).immediate();
+      });
+      for (const id of excluded) if (!present.get(id)) excluded.delete(id);
+      if (excluded.size) {
+        prepareWithdrawal();
+        projectionWithdrawal(hub.db, () => markDistillExclusions(store, excluded, Date.now()));
+      }
+      return { items };
+    }).immediate();
   } finally {
     hub.close();
   }

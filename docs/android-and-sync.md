@@ -36,6 +36,8 @@ Admins can view mailbox usage, change the mailbox, or turn it off on the compute
 
 Change a phone’s permission or remove it in **Settings › Devices & connections › Devices**. Removing the phone stops future sync. Records already delivered stay on the host. The phone can then clear the old connection and keep recording locally.
 
+Pairing the same phone with the same host again uses the permissions on the new invite. If the phone and host can verify the earlier pairing, the phone still receives deletion and summary-exclusion notices for its earlier transcripts.
+
 ## Use Android on its own
 
 Recording, transcription and keys stay on the phone. For optional summaries, open **Settings › Phone conversation summaries** and choose an OpenAI-compatible service. Enabling it sends non-private transcripts to that service. Public endpoints require HTTPS. Local and LAN endpoints can use HTTP.
@@ -62,4 +64,4 @@ If you want a 24/7 background service on a Linux server or Windows PC with Docke
 2. On Mac, open **Settings › Devices & connections › Connect to a remote service** and paste the invite link.
 3. Tacit imports your Mac's non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
 
-You can switch back to local mode or reconnect to the saved remote service from the same page. Deletions and Private changes made on the remote server stay synchronized with your local backup while online.
+You can switch back to local mode or reconnect to the saved remote service from the same page. Before reopening local history, Tacit checks the remote service for imported records you deleted, made Private, or excluded from summaries. If the remote service is too old to confirm exclusions, update it first, then retry the import or switch back.

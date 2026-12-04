@@ -42,6 +42,13 @@ struct RootView: View {
         }
       }
     }
+    .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in })) {
+      if let app = store.controls as? AppDelegate {
+        RestoreBackupSheet(config: app.config, restore: app.restoreHistory, completed: {
+          store.clearViewerCacheState()
+        }, finishInitial: app.finishInitialHistoryChoice)
+      }
+    }
     .toolbar(removing: .sidebarToggle)
     .alert(L10n.removeProjectPrompt(store.projectToRemove?.name ?? ""),
            isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
@@ -131,6 +138,13 @@ struct RootView: View {
     case .reviewRecord(let id):
       let state = store.session(in: stack).state(location) { RecordReading() }
       RecordInspector(id: id, reading: state) { _ in
+        store.closeDestination(at: location)
+      }
+      .navigationTitle("")
+      .toolbar { BackButton() }
+    case .markedQuote(let id, let link):
+      let state = store.session(in: stack).state(location) { RecordReading() }
+      RecordInspector(id: id, reading: state, marked: link) { _ in
         store.closeDestination(at: location)
       }
       .navigationTitle("")

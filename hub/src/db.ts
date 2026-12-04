@@ -1,17 +1,19 @@
+import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
 import { InputError } from "./input-error.ts";
 // 依赖包的 exports 漏了 types 条目；仅类型走文件路径，运行时仍按包名加载。
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
 import { createRequire } from "node:module";
 const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sqlite3-multiple-ciphers");
-import { copyFileSync, constants, chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
-import { replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
+import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
+import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
 import { conversationSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { WireError } from "./devices/envelope.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
@@ -19,13 +21,16 @@ import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type R
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
+import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
 import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
-import { historyImportSchema } from "./devices/history-import.ts";
+import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
+import { androidAudioOwners, summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
+import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
@@ -33,7 +38,7 @@ import { operationSchema, pruneOperationLog } from "./operation-events.ts";
 import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
-export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; rejected: { index: number; errors: string[] }[] }
+export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; summary_exclusions?: true; rejected: { index: number; errors: string[] }[] }
 
 export { bigram, recordListCursor };
 
@@ -44,11 +49,23 @@ function setCipher(db: DatabaseTypes.Database, key: string): void {
 }
 
 /** 打开已有加密库，不改动文件、不触发迁移。 */
-export function openHistoryReadOnly(file: string, key: string) {
+export function openExistingHistory(file: string, key: string, readonly: boolean) {
   if (!key) throw new Error("数据库密钥不能为空");
-  const db = new Database(file, { readonly: true, fileMustExist: true });
+  const db = new Database(file, { readonly, fileMustExist: true });
   try { setCipher(db, key); return db; }
   catch (error) { db.close(); throw error; }
+}
+
+export const openHistoryReadOnly = (file: string, key: string) => openExistingHistory(file, key, true);
+
+/** A restored file retains its encryption while adopting the destination's key. */
+export function rekeyHistory(file: string, source: string, target: string): void {
+  if (source === target) return;
+  const db = new Database(file, { fileMustExist: true });
+  try {
+    setCipher(db, source);
+    db.pragma(`rekey='${target.replaceAll("'", "''")}'`);
+  } finally { db.close(); }
 }
 
 export function verifyDbKey(file: string, key: string): boolean {
@@ -89,7 +106,7 @@ function ensureMigrationBackup(file: string, key: string, version: number): void
     return;
   }
   try {
-    retryFileOperation(() => copyFileSync(file, temp, constants.COPYFILE_EXCL));
+    retryFileOperation(() => copyLockedHistory(file, temp));
     if (process.platform !== "win32") chmodSync(temp, 0o600);
     const fd = openSync(temp, process.platform === "win32" ? "r+" : "r");
     try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -116,7 +133,9 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
 
 export class HubDB {
   readonly db: DatabaseTypes.Database;
-  private readonly frozen: boolean;
+  private readonly deletionPreviewKey = randomBytes(32);
+  readonly frozen: boolean;
+  private releaseHistoryAccess?: () => void;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
   private recordRootStmt?: DatabaseTypes.Statement<[string], { id: string | null }>;
@@ -128,7 +147,13 @@ export class HubDB {
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   constructor(file: string, key: string, { frozen = false, ...options }: { fileMustExist?: boolean; frozen?: boolean } = {}) {
     if (!key) throw new Error("数据库密钥不能为空");
-    this.db = new Database(file, options);
+    if (!frozen && basename(file).toLowerCase() === "history.db") {
+      const dir = dirname(file);
+      recoverHistoryRestore(dir);
+      this.releaseHistoryAccess = acquireHistoryAccess(dir);
+    }
+    try { this.db = new Database(file, options); }
+    catch (error) { this.releaseHistoryAccess?.(); throw error; }
     this.frozen = frozen;
     let migrating = false;
     try {
@@ -219,13 +244,18 @@ export class HubDB {
             PRAGMA user_version=17;`);
         }
         if (version < 18) this.db.exec(securityEventsSchema);
-        if (version < 19) this.db.exec(historyImportSchema);
+        ensureHistoryExclusionChanges(this.db);
+        if (version < 19) this.db.pragma("user_version=19");
+        this.db.exec(summaryExclusionSyncSchema);
         ensureTimelineCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
+        this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
+          WHERE t_end IS NOT NULL AND source != 'manual.correction'`);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
         initializeGeneralLanguage(this, version > 0);
         this.db.exec(operationSchema);
         ensureRecordCatalog(this.db);
+        ensureQuoteMarks(this.db);
         ensureChatAliasState(this.db);
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
@@ -270,6 +300,7 @@ export class HubDB {
       this.recordFtsMaintenance = startRecordFtsMaintenance(this);
     } catch (e) {
       this.db.close();
+      this.releaseHistoryAccess?.();
       if (migrating) throw Object.assign(new Error("数据库迁移失败，已保留可用的备份", { cause: e }), { code: "db_migration_failed" });
       throw e;
     }
@@ -277,7 +308,12 @@ export class HubDB {
   close(): void {
     clearInterval(this.snapshotTimer);
     this.recordFtsMaintenance?.close();
-    if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
+    try {
+      if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }
+    } finally {
+      this.releaseHistoryAccess?.();
+      this.releaseHistoryAccess = undefined;
+    }
   }
 
   /** Older v19 writers withdrew only the immediate target's derived text. */
@@ -308,6 +344,8 @@ export class HubDB {
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
         WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
       if (matchingAudio) result.verified_duplicates = 0;
+      const excluded = new Set<string>();
+      const android = device !== undefined && platform === "android";
       const owner = this.db.prepare("SELECT 1 FROM records WHERE id=? AND device=?");
       const correction = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,created_at)
@@ -315,6 +353,16 @@ export class HubDB {
       `);
       let transcripts = 0;
       records.forEach((raw, i) => {
+        let carriedExclusion = false;
+        if (android && raw && typeof raw === "object" && Object.hasOwn(raw, "distill_excluded")) {
+          const { distill_excluded, ...wire } = raw as Record<string, unknown>;
+          result.summary_exclusions = true;
+          if (distill_excluded !== true) {
+            result.rejected.push({ index: i, errors: ["/distill_excluded 无效"] }); return;
+          }
+          raw = wire;
+          carriedExclusion = true;
+        }
         const validation = validateRecord(raw);
         if (!validation.ok) { result.rejected.push({ index: i, errors: validation.errors }); return; }
         const r = raw as RecordV1;
@@ -341,7 +389,23 @@ export class HubDB {
         if (!Number.isFinite(Date.parse(r.t_start))) {
           result.rejected.push({ index: i, errors: ["/t_start 无法转换为可排序的时间"] }); return;
         }
+        if (carriedExclusion) {
+          const root = r.corrects && this.rootId(r.corrects);
+          const supported = r.source === "android.audio" && !r.corrects && r.sensitivity !== "private" ||
+            r.source === "manual.correction" && root && this.stored(root)?.source === "android.audio" &&
+              (excluded.has(root) || excludedDistillRoot(this, root));
+          if (!supported) { result.rejected.push({ index: i, errors: ["/distill_excluded 需要已退出整理的录音原文"] }); return; }
+        }
         if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) {
+          if (carriedExclusion && r.source === "android.audio") {
+            const existing = this.stored(r.id);
+            if (existing) {
+              const copy = redactRecord(r);
+              if (sameRecording(existing, copy) && androidAudioOwners(this.db, device!).includes(existing.device)) {
+                excluded.add(r.id);
+              }
+            }
+          }
           result.duplicates++;
           if (matchingAudio && (r.source === "mac.audio" || r.source === "windows.audio") && r.source_ref) {
             const stored = redactRecord(r);
@@ -361,6 +425,7 @@ export class HubDB {
         }
         const record: StoredRecord = { ...redactRecord(r), t_received: new Date().toISOString() };
         this.insertStoredRecord(record);
+        if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
         if (record.source === "manual.correction" && record.corrects) {
           correction.run(record.id, record.t_received, record.corrects, this.rootId(record.id));
           projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
@@ -368,6 +433,7 @@ export class HubDB {
         if (AUDIO_SOURCES.has(record.source)) transcripts++;
         result.accepted++;
       });
+      if (excluded.size) projectionWithdrawal(this.db, () => markDistillExclusions(new DistillStore(this), excluded, Date.now()));
       const operation = currentOperation(this.db);
       if (transcripts && operation) {
         new OperationLog(this).start("audio.transcript.ingest", {audio_records:transcripts}, {parent:operation}).finish("succeeded");
@@ -456,24 +522,26 @@ export class HubDB {
       sensitivity: row.inherited_private ? "private" : row.sensitivity }) : null;
   }
 
-  deviceChanges(device: string, cursor: number) {
+  deviceChanges(device: string, cursor: number, includeExclusions = false) {
     const pageSize = 200;
-    const rows = this.db.prepare<[string, number, number], Row & {
-      seq: number; change_kind: "delete" | "correction"; record_id: string; change_source: string; change_ref: string | null;
+    const rows = this.db.prepare<[string, number, number, number], Row & {
+      seq: number; change_kind: "delete" | "correction" | "summary_exclusion"; record_id: string; change_source: string; change_ref: string | null;
     }>(`
       SELECT r.*, c.seq, c.kind AS change_kind, c.record_id, c.source AS change_source, c.source_ref AS change_ref
       FROM device_changes c LEFT JOIN records r ON c.kind='correction' AND r.id=c.record_id AND ${publicRecord}
-      WHERE c.device=? AND c.seq>? ORDER BY c.seq LIMIT ?
-    `).all(device, cursor, pageSize + 1);
+      WHERE c.device=? AND c.seq>? AND (? OR c.kind<>'summary_exclusion') ORDER BY c.seq LIMIT ?
+    `).all(device, cursor, Number(includeExclusions), pageSize + 1);
     const more = rows.length > pageSize;
     if (more) rows.pop();
     type Change =
       | { seq: number; kind: "delete"; id: string; source: string; source_ref: string | null }
+      | { seq: number; kind: "summary_exclusion"; id: string }
       | { seq: number; kind: "correction"; record: RecordV1 };
     const changes = rows.flatMap<Change>(row => {
       if (row.change_kind === "delete") {
         return [{ seq: row.seq, kind: row.change_kind, id: row.record_id, source: row.change_source, source_ref: row.change_ref }];
       }
+      if (row.change_kind === "summary_exclusion") return [{ seq: row.seq, kind: row.change_kind, id: row.record_id }];
       if (!row.id) return [];
       return [{ seq: row.seq, kind: row.change_kind, record: decode(row, true, false) }];
     });
@@ -482,20 +550,48 @@ export class HubDB {
 
   delete(id: string): boolean { return this.deleteMany([id]) > 0; }
 
+  private recentDeletion(minutes: unknown, end: number) {
+    if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      throw new InputError("minutes 必须是 1–1440 的整数");
+    }
+    const start = end - minutes * 60_000;
+    const from = new Date(start).toISOString(), to = new Date(end).toISOString();
+    const roots = this.db.prepare<[number, number, string, number], { id: string }>(`
+      SELECT id FROM records WHERE source != 'manual.correction' AND t_start_ms BETWEEN ? AND ?
+      UNION ALL
+      SELECT id FROM records WHERE source != 'manual.correction' AND t_end IS NOT NULL
+        AND julianday(t_end) > julianday(?) AND t_start_ms < ?`).all(start, end, from, start).map(row => row.id);
+    const affected = this.db.prepare<[string, null, null], { id: string }>(
+      `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null);
+    const signature = createHmac("sha256", this.deletionPreviewKey).update(from).update(to);
+    for (const { id } of affected) signature.update(id);
+    return { roots, preview: { minutes, from, to, count: affected.length, selection: signature.digest("hex") } };
+  }
+
+  previewRecentDeletion(minutes: unknown, now = Date.now()) {
+    return this.db.transaction(() => this.recentDeletion(minutes, now).preview)();
+  }
+
+  forgetRecent(request: { minutes?: unknown; to?: unknown; selection?: unknown }, now = Date.now(),
+               remove: (ids: string[]) => number = ids => this.deleteMany(ids)) {
+    const { minutes, to, selection } = request;
+    const end = typeof to === "string" ? Date.parse(to) : NaN;
+    if (!Number.isFinite(end) || end < 0 || end > now || typeof selection !== "string" || !/^[0-9a-f]{64}$/.test(selection)) {
+      throw new InputError("需要先预览删除范围");
+    }
+    return this.db.transaction(() => {
+      const { roots, preview } = this.recentDeletion(minutes, end);
+      if (selection !== preview.selection) throw new WireError(409, "预览已失效，请重新核对删除范围");
+      return { deleted: roots.length ? remove(roots) : 0 };
+    }).immediate();
+  }
+
   /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
   deleteMany(ids: string[], device?: string, authorize?: (rows: { device: string; corrects: string | null; id: string }[]) => void): number {
     return projectionWithdrawal(this.db, () => {
       const input = JSON.stringify([...new Set(ids)]);
       const rows = this.db.prepare<[string, string | null, string | null], Row & { device: string; corrects: string | null; id: string }>(`
-        WITH RECURSIVE targets(id) AS (
-          SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
-          UNION
-          SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
-          UNION
-          SELECT r.id FROM records r JOIN targets t
-            ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'
-            WHERE r.source='manual.correction'
-        )
+        ${deletionTargets}
         SELECT rowid,* FROM records WHERE id IN targets
       `).all(input, device ?? null, device ?? null);
       authorize?.(rows);
@@ -529,14 +625,20 @@ export class HubDB {
         SELECT d.id,'delete',?,?,?,? FROM devices d
         WHERE d.id=? OR d.id IN (SELECT device FROM records WHERE id IN (?,?))
       `);
+      const rememberAudioDeletion = !this.frozen && this.db.prepare(
+        "INSERT OR IGNORE INTO android_audio_deletions(device,record_id) VALUES(?,?)");
       // 原记录仍在时查修正的接收方，批量删除的顺序不会影响下发。
       for (const r of rows) change.run(r.id, r.source, r.source_ref, at, r.device,
         r.source === "manual.correction" ? r.corrects : null, roots.get(r.id) ?? null);
       for (const r of rows) {
+        if (rememberAudioDeletion && r.source === "android.audio" && r.corrects === null) rememberAudioDeletion.run(r.device, r.id);
         const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
         tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
+      const hasQuoteMarks = !this.frozen || !!this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quote_marks'").get();
       for (const id of corrected) {
+        if (hasQuoteMarks) withdrawPrivateQuoteMarks(this.db, id);
         const remaining = privateRoots.has(id) ? this.effective(id) : null;
         if (remaining && remaining.sensitivity !== "private") this.withdrawHistoryPrivacy(id, remaining);
         else store.correctRecord(id);
@@ -545,3 +647,20 @@ export class HubDB {
     });
   }
 }
+
+function sameRecording(original: RecordV1, replay: RecordV1) {
+  // Stored rows return null for optional fields that the wire omits.
+  const same = (field: keyof RecordV1) => (original[field] ?? null) === (replay[field] ?? null);
+  return !original.corrects && (["source", "source_ref", "kind", "t_start", "t_end", "title", "body", "sensitivity"] as const).every(same);
+}
+
+// Keep the preview and the write in agreement about every dependent correction.
+const deletionTargets = `WITH RECURSIVE targets(id) AS (
+  SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
+  UNION
+  SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
+  UNION
+  SELECT r.id FROM records r JOIN targets t
+    ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'
+    WHERE r.source='manual.correction'
+)`;

@@ -27,6 +27,19 @@ function recordAt(ms: number) {
   expect(ctx.db.ingest([fixture({ t_start: new Date(ms).toISOString() })]).accepted).toBe(1);
 }
 
+test("an old withdrawn thread without any remaining evidence leaves active work on the next round", () => {
+  store.upsertThread({ id: "withdrawn", title: "正在重新整理", status: "active", sessions: 0, active_minutes: 0, needs_regen: 0 });
+  store.upsertThread({ id: "independent", title: "正在重新整理", status: "active", sessions: 0, active_minutes: 0 });
+  const supporting = fixture({ body: "Keep the two blue trays." });
+  expect(ctx.db.ingest([supporting]).accepted).toBe(1);
+  store.writeFact({ id: "surviving-decision", kind: "decision", text: "Keep the two blue trays.", origin: "user",
+    thread_id: "independent", valid_at: supporting.t_start, created_at: supporting.t_start, evidence: [supporting.id] });
+  store.upsertThread({ id: "new", title: "New seed trays", status: "active" });
+  expect(lifecycleStep(store, now).archived).toBe(1);
+  expect(store.thread("withdrawn")?.status).toBe("archived");
+  for (const id of ["independent", "new"]) expect(store.thread(id)?.status).toBe("active");
+});
+
 function dailyRecords() {
   for (let days = 0; days < 7; days++) recordAt(now - days * DAY);
 }

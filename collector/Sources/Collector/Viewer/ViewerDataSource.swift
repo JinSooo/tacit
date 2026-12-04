@@ -1013,7 +1013,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     }
     do {
       let reply: DeviceResponsePayload
-      if op == "records.quote" || op == "records.agent-reads" {
+      if op == "records.quote" || op == "records.agent-reads" || op.hasPrefix("quote-marks.") && op != "quote-marks.set" {
         reply = try await session.sync.liveRecordRead(op, body: body, timeout: timeout)
       } else {
         reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
@@ -1021,6 +1021,11 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       if op == "records.create", body["source"] == .string("manual.correction"),
          reply.body["accepted"] == .int(1), let originalID = body["corrects"]?.stringValue {
         await session.sync.recordWasCorrected(originalID)
+      }
+      if op == "segment.exclude", let invalidation = reply.body["invalidation"],
+         let push = try? RelayPushMessage.decode(from: JSONEncoder().encode(invalidation)) {
+        // Apply the committed withdrawal before reloading the reader. A failed follow-up pull can retry normally.
+        _ = try? await session.sync.handleRelayPush(push)
       }
       try check(route)
       guard await isCurrent(session.id, route: route) else { throw CancellationError() }
