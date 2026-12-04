@@ -95,19 +95,6 @@ struct AgentSettingsView: View {
   var body: some View {
     SettingsForm {
       Section {
-        Text(readers.map(\.label).joined(separator: L10n.listSeparator))
-          .fixedSize(horizontal: false, vertical: true)
-        SettingsRow {
-          Button(L10n.Settings.configureSessionRecording) { store.settingsGroup = .sources }
-        } label: {
-          Text(L10n.Settings.sessionRecordingNote)
-            .foregroundStyle(Palette.muted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      } header: {
-        Text(L10n.Settings.sessionRecording(readers.count))
-      }
-      Section {
         if !store.canManageBackend {
           SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)
           Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
@@ -124,6 +111,17 @@ struct AgentSettingsView: View {
         HStack(spacing: 4) {
           Text(L10n.Settings.connectAIQueries)
           SettingsHelp(topic: L10n.Settings.connectAIQueries, text: L10n.Settings.toolsNote)
+        }
+      }
+      Section(L10n.Settings.sessionRecording) {
+        Text(readers.map(\.label).joined(separator: L10n.listSeparator))
+          .fixedSize(horizontal: false, vertical: true)
+        if let sessions = store.capture.source("agent-sessions"), !sessions.enabled {
+          SettingsRow {
+            Button(L10n.Settings.turnOn) { store.perform(.setSource(sessions.id, true)) }.disabled(store.extensions.busy)
+          } label: {
+            Text(L10n.Settings.sessionRecordingOff).foregroundStyle(Palette.muted)
+          }
         }
       }
     }

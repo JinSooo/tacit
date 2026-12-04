@@ -157,6 +157,7 @@ struct RootView: View {
       .navigationTitle("")
       .toolbar { BackButton() }
     case .runtime: RuntimePage().toolbar { BackButton() }
+    case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
     }
   }
 }

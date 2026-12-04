@@ -140,7 +140,7 @@ struct Note: View {
   let text: String
   init(_ text: String) { self.text = text }
   var body: some View {
-    Text(text).foregroundStyle(Palette.muted).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
+    Text(text).foregroundStyle(Palette.muted).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -472,36 +472,18 @@ struct MaintenanceSettingsView: View {
       if let delegate = store.controls as? AppDelegate {
         SpaceCleanupSettings(delegate: delegate, route: store.remoteBackend?.context.binding.route)
       }
-      Section {
-        SettingsRow(L10n.Settings.runLog) {
-          Button(L10n.Settings.open) { store.path.append(.runtime) }
-        }
-        DiagnosticSettingsRow()
-      }
-      if !c.pluginsAvailable {
-        Section {
-          SettingsMessage(text: L10n.Settings.missingSources)
-        }
-      }
-      operation(.syncAll, verb: L10n.Settings.sync, job: c.jobs[.syncAll], extra: latest("round")?.statusText,
-                what: L10n.Settings.syncAllWhat,
-                detail: L10n.Settings.syncAllDetail) {
-        store.perform(.maintenance(.syncAll))
-      }
-      operation(.reimportRecent, verb: L10n.Settings.importRecords, job: c.jobs[.reimportRecent],
-                what: L10n.Settings.reimportWhat,
-                detail: L10n.Settings.reimportDetail) {
-        store.perform(.maintenance(.reimportRecent))
-      }
-      operation(.importAll, verb: L10n.Settings.importRecords, job: c.jobs[.importAll],
-                what: L10n.Settings.importAllWhat,
-                detail: L10n.Settings.importAllDetail) {
-        store.perform(.maintenance(.importAll))
-      }
-      Section {
-        SettingsRow(MaintenanceTask.backfill.title) {
+      // 每项写明做什么、读哪些来源、是否去重、是否整理（docs/rules/settings-ui.md）。
+      Section(L10n.Settings.catchUp) {
+        if !c.pluginsAvailable { SettingsMessage(text: L10n.Settings.missingSources) }
+        operation(.syncAll, L10n.Settings.sync, note: L10n.Settings.syncAllNote, summary: latest("round")?.statusText)
+        operation(.reimportRecent, L10n.Settings.importRecords, note: L10n.Settings.reimportNote)
+        operation(.importAll, L10n.Settings.importRecords, note: L10n.Settings.importAllNote)
+        SettingsRow {
           Button(L10n.Settings.summarize) { Task { await requestBackfill() } }
             .disabled(!store.canManageBackend || latest("backfill").map { !$0.finished } == true)
+        } label: {
+          Text(MaintenanceTask.backfill.title)
+          caption(L10n.Settings.backfillNote)
         }
         SettingsRow(L10n.Settings.dateRange) {
           HStack {
@@ -517,11 +499,9 @@ struct MaintenanceSettingsView: View {
         } else {
           SettingsMessage(text: L10n.Settings.backfillDirectNotice, warning: false)
         }
-        facts(what: L10n.Settings.backfillWhat,
-              detail: L10n.Settings.backfillDetail)
       }
-      Section {
-        SettingsRow(L10n.Settings.keyBackup(onThisMac: remote)) {
+      Section(L10n.Settings.dataAndBackups) {
+        SettingsRow {
           // 同其他复制按钮：复制后按钮写“已复制”，1.5 秒后复原（docs/ui.md）。
           Button(keys == .running ? L10n.Settings.loading : keys == .copied ? L10n.Settings.copied : L10n.Settings.copy) {
             Task {
@@ -530,6 +510,9 @@ struct MaintenanceSettingsView: View {
               if keys == .copied { try? await Task.sleep(for: .seconds(1.5)); if keys == .copied { keys = .idle } }
             }
           }.disabled(keys == .running)
+        } label: {
+          Text(L10n.Settings.keyBackup(onThisMac: remote))
+          caption(L10n.Settings.keyBackupNote)
         }
         if case .failed(let message) = keys { SettingsMessage(text: message) }
         if !remote, let app = store.controls as? AppDelegate {
@@ -541,8 +524,12 @@ struct MaintenanceSettingsView: View {
         SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
         }
-      } header: { Text(L10n.Settings.dataAndBackups) } footer: {
-        Note(L10n.Settings.keyBackupNote)
+      }
+      Section(L10n.Settings.troubleshooting) {
+        SettingsRow(L10n.Settings.runLog) {
+          Button(L10n.Settings.open) { store.path.append(.runtime) }
+        }
+        DiagnosticSettingsRow()
       }
     }
     .task(id: store.canManageBackend) {
@@ -559,31 +546,20 @@ struct MaintenanceSettingsView: View {
     }
   }
 
-  func operation(_ task: MaintenanceTask, verb: String, job: CaptureSnapshot.Job?, extra: String? = nil,
-                 what: String, detail: String, action: @escaping () -> Void) -> some View {
-    Section {
-      SettingsRow {
-        Button(job?.running == true ? L10n.Settings.inProgress : verb, action: action).disabled(job?.running == true)
-      } label: {
-        Text(task.title)
-        if let text = job?.text, !text.isEmpty { Text(L10n.Settings.operationStatus(text)) }
-        if let extra { Text(L10n.Settings.summaryStatus(extra)) }
-      }
-      facts(what: what, detail: detail)
+  private func operation(_ task: MaintenanceTask, _ verb: String, note: String, summary: String? = nil) -> some View {
+    let job = store.capture.jobs[task]
+    return SettingsRow {
+      Button(job?.running == true ? L10n.Settings.inProgress : verb) { store.perform(.maintenance(task)) }.disabled(job?.running == true)
+    } label: {
+      Text(task.title)
+      caption(note)
+      if let text = job?.text, !text.isEmpty { Text(L10n.Settings.operationStatus(text)).font(.system(size: TextSize.caption)) }
+      if let summary { Text(L10n.Settings.summaryStatus(summary)).font(.system(size: TextSize.caption)) }
     }
   }
 
-  /// docs/rules/settings-ui.md：每个维护操作写明做什么、读哪些来源、是否去重、是否整理。
-  /// 一句做什么，下面一行写读哪些来源、是否去重、是否整理；四项都直接看得到，不用再点开。
-  func facts(what: String, detail: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(what)
-      Text(detail).font(.system(size: TextSize.caption))
-    }
-    .foregroundStyle(Palette.muted)
-    .multilineTextAlignment(.leading)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.vertical, 4)
+  private func caption(_ text: String) -> some View {
+    Text(text).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
   }
 
   func latest(_ kind: String) -> DistillRequestInfo? { requests.first { $0.kind == kind } }

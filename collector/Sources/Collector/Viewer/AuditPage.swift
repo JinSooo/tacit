@@ -16,8 +16,16 @@ struct AuditPage: View {
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
-        Text(L10n.auditExplanation).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-          .padding(.bottom, 24)
+        RuntimeHeader(note: L10n.auditExplanation) {
+          if observedTools.count > 1 {
+            Picker(L10n.tool, selection: $tool) {
+              Text(L10n.all).tag("")
+              ForEach(observedTools.map(AgentTools.auditTool).sorted { $0.label < $1.label }, id: \.id) { entry in
+                Text(entry.label).tag(entry.id)
+              }
+            }
+          }
+        }
         if reads.isEmpty {
           if loading { Placeholder(kind: .loading).frame(height: 240) }
           else if let error { Placeholder(kind: .error(error) { Task { await load(reset: true) } }).frame(height: 240) }
@@ -25,7 +33,7 @@ struct AuditPage: View {
         }
         let days = Dictionary(grouping: reads) { Calendar.current.startOfDay(for: $0.date ?? .distantPast) }.sorted { $0.key > $1.key }
         ForEach(days, id: \.key) { day, rows in
-          Text(ViewerFormat.dayTitle(day)).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink).padding(.top, 16).padding(.bottom, 8)
+          Text(ViewerFormat.dayTitle(day)).sectionTitle().accessibilityAddTraits(.isHeader).padding(.top, 16).padding(.bottom, 8)
           let groups = AuditGrouping.group(rows)
           VStack(spacing: 0) {
             ForEach(Array(groups.enumerated()), id: \.element.id) { i, g in
@@ -43,31 +51,14 @@ struct AuditPage: View {
               if i < groups.count - 1 { Divider().padding(.leading, 52) }
             }
           }
-          .card()
+          .settingsGroup()
         }
         if cursor != nil {
           ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(24)
             .onAppear { Task { await load(reset: false) } }
         }
       }
-      .frame(maxWidth: 1080, alignment: .leading)
-      .padding(.horizontal, 40).padding(.vertical, 32)
-      .frame(maxWidth: .infinity)
-    }
-    .background(Palette.paper)
-    .navigationTitle(L10n.runLog)
-    .toolbar {
-      if observedTools.count > 1 {
-        ToolbarItem(placement: .principal) {
-          Picker(L10n.tool, selection: $tool) {
-            Text(L10n.all).tag("")
-            ForEach(observedTools.map(AgentTools.auditTool).sorted { $0.label < $1.label }, id: \.id) { entry in
-              Text(entry.label).tag(entry.id)
-            }
-          }
-          .pickerStyle(.menu).labelsHidden()
-        }
-      }
+      .modifier(RuntimeColumn())
     }
     .task(id: tool) { await load(reset: true) }
   }
