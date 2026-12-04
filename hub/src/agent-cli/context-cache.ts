@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { backgroundGitReady } from "../git-ready.ts";
 import { normalizeGitRemote, originArgs } from "../repo-identity.ts";
 import type { DeviceClient } from "../devices/client.ts";
 import type { RemoteHubBinding } from "../hub-binding.ts";
@@ -12,7 +13,7 @@ const maxQueue = 500;
 const filename = /^[0-9A-HJKMNP-TV-Z]{26}\.enc$/;
 
 function gitOutput(args: string[], signal: AbortSignal): Promise<string | null> {
-  if (signal.aborted) return Promise.resolve(null);
+  if (signal.aborted || !backgroundGitReady()) return Promise.resolve(null);
   return new Promise(resolve => {
     execFile("git", args, { encoding: "utf8", signal, timeout: 200, maxBuffer: 8192, killSignal: "SIGKILL", windowsHide: true },
       (error, stdout) => resolve(error ? null : stdout.trim()));

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
+import { backgroundGitReady } from "../git-ready.ts";
 import { normalizeGitRemote, originArgs, projectForPath, repositoryPath, repositoryPathKey, repositoryRoot } from "../repo-identity.ts";
 
 export { projectForPath, projectForRemote, repoContainsPath } from "../repo-identity.ts";
@@ -14,9 +15,9 @@ export function resolveRepository(path: string, projects: { keys: { repos: strin
   if (!cached || now - cached.at >= 60_000) {
     const git = (flag: string) => spawnSync("git", ["-C", absolute, "rev-parse", "--path-format=absolute", flag],
       { encoding: "utf8", timeout: 500, windowsHide: true });
-    const common = git("--git-common-dir");
+    const common = backgroundGitReady() ? git("--git-common-dir") : null;
     let value: Repository | null = null;
-    if (common.status === 0) {
+    if (common?.status === 0) {
       const top = git("--show-toplevel");
       if (top.status === 0) {
         const worktree = repositoryPath(top.stdout.trim());
@@ -45,8 +46,8 @@ export function repositoryRemote(cwd: string): string | null {
   const key = process.platform === "win32" ? repositoryPathKey(cwd) : cwd;
   const cached = remoteCache.get(key);
   if (cached && now - cached.at < 60_000) return cached.value;
-  const git = spawnSync("git", originArgs(cwd), { encoding: "utf8", timeout: 250, maxBuffer: 8192, windowsHide: true });
-  const value = git.status === 0 ? normalizeGitRemote(git.stdout.trim()) : null;
+  const git = backgroundGitReady() ? spawnSync("git", originArgs(cwd), { encoding: "utf8", timeout: 250, maxBuffer: 8192, windowsHide: true }) : null;
+  const value = git?.status === 0 ? normalizeGitRemote(git.stdout.trim()) : null;
   if (remoteCache.size >= 2048) remoteCache.delete(remoteCache.keys().next().value!);
   remoteCache.set(key, { value, at: now });
   return value;
