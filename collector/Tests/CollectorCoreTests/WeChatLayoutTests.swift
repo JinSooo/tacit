@@ -35,6 +35,7 @@ private let sidebar: [OCRLine] = [
   #expect(view.chat == "合成项目群")
   #expect(view.isGroup)
   #expect(view.messages == [
+    WeChatMessage(sender: "合成甲", fromMe: false, text: "上面这条在第一个时间分隔之前", shownTime: ""),
     WeChatMessage(sender: "合成乙", fromMe: false, text: "第一行\n第二行", shownTime: "17:00"),
     WeChatMessage(sender: "合成甲", fromMe: false, text: "工具栏收起后和菜单栏融合", shownTime: "17:00"),
     WeChatMessage(sender: nil, fromMe: true, text: "我发的消息", shownTime: "17:00"),
@@ -65,10 +66,13 @@ private let sidebar: [OCRLine] = [
 @Test func weChatNotAChatViewAndFingerprintStability() {
   #expect(WeChatLayout.parse(sidebar, width: W, height: H) == nil)
   let m = WeChatMessage(sender: "合成乙", fromMe: false, text: "好的", shownTime: "17:00")
-  #expect(WeChatLayout.fingerprint(chat: "群", message: m) == WeChatLayout.fingerprint(chat: "群", message: m))
-  #expect(WeChatLayout.fingerprint(chat: "群", message: m) != WeChatLayout.fingerprint(chat: "别的群", message: m))
+  func ref(_ chat: String, _ message: WeChatMessage) -> String {
+    WeChatLayout.fingerprint(chat: chat, message: message, separator: "2026-11-10 17:00")
+  }
+  #expect(ref("群", m) == ref("群", m))
+  #expect(ref("群", m) != ref("别的群", m))
   var mine = m; mine.fromMe = true; mine.sender = nil
-  #expect(WeChatLayout.fingerprint(chat: "群", message: m) != WeChatLayout.fingerprint(chat: "群", message: mine))
+  #expect(ref("群", m) != ref("群", mine))
 }
 
 @Test func weChatShownTimeResolvesToDates() {
@@ -92,7 +96,8 @@ private let sidebar: [OCRLine] = [
 @Test func weChatOCRJitterIsTreatedAsTheSameMessage() {
   let a = WeChatMessage(sender: "合成乙", fromMe: false, text: "合成的一段长消息，内容大约一百字。第二行 v3.6.beta", shownTime: "11:11")
   var b = a; b.text = "合成的一段长消息，内容大约一百字第二行 v3.6.beta"
-  #expect(WeChatLayout.fingerprint(chat: "群", message: a) == WeChatLayout.fingerprint(chat: "群", message: b))
+  let minute = "2026-11-10 11:11"
+  #expect(WeChatLayout.fingerprint(chat: "群", message: a, separator: minute) == WeChatLayout.fingerprint(chat: "群", message: b, separator: minute))
   let long = String(repeating: "合成文字", count: 25)
   #expect(WeChatLayout.sameText(long + "字", long + "子"))
   #expect(WeChatLayout.sameText(long, long + "多"))
