@@ -172,6 +172,75 @@ class TranscriptDeliveryTest {
         assertTrue(batch(a).isEmpty())
     }
 
+    @Test fun exclusionChosenOnThePhoneReachesEveryHubThatHasTheRecording() = isolated {
+        val withdrawn = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        for (hub in listOf(b, a)) {
+            vault.saveSyncConnection(null)
+            pair(hub)
+            assertEquals(listOf(withdrawn, control), batch(hub))
+            vault.applyUploadReceipt(hub, listOf(withdrawn, control), receipt(2))
+        }
+        val original = vault.wire(withdrawn)
+        vault.saveOwnSummary(summary(withdrawn, control))
+        vault.excludeFromSummaries(listOf(withdrawn))
+        assertTrue(vault.summaries().isEmpty())
+        assertEquals(original, vault.wire(withdrawn))
+
+        for (hub in listOf(a, b)) {
+            if (hub == b) { vault.saveSyncConnection(null); pair(b) }
+            reopen()
+            val retry = vault.uploadBatch(hub)
+            assertEquals(listOf(withdrawn), retry.map { it.first })
+            assertEquals(setOf(withdrawn), guardedUploadIds(retry))
+            val merged = receipt(0).put("duplicates", 1).put("summary_exclusions", true)
+            assertTrue(vault.applyUploadReceipt(hub, listOf(withdrawn), merged, guardedUploadIds(retry)).isEmpty())
+            vault.excludeFromSummaries(listOf(withdrawn))
+            vault.applyChanges(hub, listOf(RecordChange.SummaryExclusion(withdrawn)))
+            assertTrue(batch(hub).isEmpty())
+        }
+    }
+
+    @Test fun exclusionReachesTheHubThatReceivedTheRecordingBeforeDeliveryTracking() = isolated {
+        pair(a)
+        val old = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        val connection = JSONObject().put("hub", a.hub).put("device", a.device)
+        oldSchema {
+            for (id in listOf(old, control)) execSQL("INSERT INTO sync_records VALUES(?,'confirmed',NULL)", arrayOf(id))
+            execSQL("UPDATE sync_connection SET data=? WHERE slot=1", arrayOf(connection.toString()))
+        }
+        assertTrue(batch(a).isEmpty())
+        vault.excludeFromSummaries(listOf(old))
+        val retry = vault.uploadBatch(a)
+        assertEquals(listOf(old), retry.map { it.first })
+        assertEquals(setOf(old), guardedUploadIds(retry))
+    }
+
+    @Test fun deletingAPeriodRemovesItsTranscriptsEditsAndSummariesHereAndOnTheHub() = isolated {
+        fun at(label: String, start: Long, end: Long) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", label,
+            start = start, end = end, sourceRef = "audio:$label", method = "asr")))
+        pair(a)
+        val before = at("Before", 0, 1_000)
+        val across = at("Across the start", 500, 1_500)
+        val inside = at("Inside", 2_000, 3_000)
+        val after = at("After", 4_000, 5_000)
+        val edit = correct(inside)
+        val ids = listOf(before, across, inside, after, edit)
+        assertEquals(ids, batch(a))
+        vault.applyUploadReceipt(a, ids, receipt(ids.size))
+        vault.saveOwnSummary(summary(before, inside))
+
+        val gone = setOf(across, inside, edit)
+        assertEquals(gone, vault.deleteRecordings(1_000, 4_000))
+        assertEquals(setOf(before, after), vault.list().map { it.id }.toSet())
+        assertEquals(gone, vault.pendingDeletes(a).toSet())
+        assertTrue(vault.summaries().isEmpty())
+        // A late transcription of the same clip cannot bring the text back.
+        assertNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", "Inside", start = 2_000, end = 3_000, sourceRef = "audio:Inside", method = "asr")))
+        assertTrue(vault.deleteRecordings(1_000, 4_000).isEmpty())
+    }
+
     @Test fun remembersLegacyPairingKeyAfterRemovalWithoutReusingItForAnotherHub() = isolated {
         val legacy = connection(a).put("public", "fixture-public").put("private", "fixture-wrapped")
         editDatabase { execSQL("INSERT INTO sync_connection VALUES(1,?)", arrayOf(legacy.toString())) }

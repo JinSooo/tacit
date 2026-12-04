@@ -147,6 +147,27 @@ class Vault(
             arrayOf(JSONArray(ids).toString()),
         ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
 
+    /** Keeps these recordings as they are, withdraws summaries that used them, and tells every computer that has them. */
+    @Synchronized internal fun excludeFromSummaries(ids: Collection<String>) {
+        val connection = syncConnection()
+        val destination = connection.liveDestination()
+        transaction {
+            for (id in ids.toSet() - summaryExclusions(ids)) {
+                if (get(id)?.source != Sources.AUDIO) continue
+                db.execSQL("UPDATE record_deliveries SET state='sending' WHERE id=? AND state='confirmed'", arrayOf(id))
+                // Uploads from before delivery tracking carry no destination. The current pairing gets the mark again.
+                if (destination != null && connection?.optBoolean("replayLegacy") == false && syncState(id) == "confirmed") {
+                    db.delete("sync_records", "id=?", arrayOf(id))
+                    trackRecordAttempt(destination, id)
+                }
+                db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(id))
+                deleteSummariesForRecord(id)
+            }
+        }
+        changes.value++
+        if (destination != null) onSendableChange()
+    }
+
     /** Own summaries the Mac has not adopted yet, once every record in them has reached the Mac. */
     @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
@@ -357,11 +378,25 @@ class Vault(
         arrayOf(id, hub),
     ).use { it.moveToFirst() }
 
-    @Synchronized fun delete(id: String): Int {
+    @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id))
+
+    /** Deletes every recording transcript that touches the period, with its corrections. Returns the deleted IDs. */
+    @Synchronized internal fun deleteRecordings(from: Long, until: Long): Set<String> {
+        val ids = db.rawQuery("SELECT id FROM records WHERE source=? AND start<? AND coalesce(end,start)>?",
+            arrayOf(Sources.AUDIO, until.toString(), from.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        if (ids.isEmpty()) return emptySet()
+        val removed = ids.toSet() + ids.flatMap { corrections(it) }.map { it.id }
+        deleteRecords(ids)
+        return removed
+    }
+
+    private fun deleteRecords(ids: List<String>): Int {
         val connection = syncConnection()
         val destination = connection.liveDestination()
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
-        val count = transaction { deleteTree(id, destination, legacyPairing) }
+        val count = transaction { ids.sumOf { deleteTree(it, destination, legacyPairing) } }
         db.execSQL("VACUUM")
         changes.value++
         if (destination != null && count != 0) onSendableChange()

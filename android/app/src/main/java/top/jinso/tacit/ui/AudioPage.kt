@@ -256,7 +256,7 @@ import java.util.concurrent.CompletableFuture
                     Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
                 val route = notice.route
                 when {
-                    notice.start -> NoticeAction(notice.text, strings.text(R.string.turn_on), !busy, startRecording)
+                    notice.start -> NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null }, strings.text(R.string.turn_on), !busy, startRecording)
                     route != null -> NoticeRow(notice.text) { onOpenSettings(route) }
                     notice.openNotifications -> NoticeRow(notice.text) { openSystemPage(activity, SystemPage.NOTIFICATIONS, notify) }
                     else -> NoticeText(notice.text)
@@ -574,11 +574,14 @@ internal fun recordingNotice(
 }
 
 @Composable
-private fun NoticeAction(text: String, action: String, enabled: Boolean, onClick: () -> Unit) {
+private fun NoticeAction(text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(text, Modifier.weight(1f), color = tacitColors.ink)
+            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(text, color = tacitColors.ink)
+                if (hint != null) Caption(hint)
+            }
             PrimaryButton(action, onClick, enabled)
         }
     }

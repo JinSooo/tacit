@@ -191,10 +191,12 @@ private fun SettingsHome(
     val start = rememberRecordingStarter(app, audio, notify) { on = app.prefs.audioCaptureWanted || audio.state().recording }
     GroupCard {
         // The whole row is the switch, so it is one large target and reads as one control.
-        SettingsRow(strings.text(R.string.recording), onClick = { if (on) { audio.stop(); on = false } else start() }, trailing = {
+        SettingsRow(strings.text(R.string.recording), status = strings.text(R.string.recording_consent).takeUnless { on }, onClick = { if (on) { audio.stop(); on = false } else start() }, trailing = {
             Switch(on, null, Modifier.semantics { contentDescription = if (on) strings.text(R.string.recording_enabled) else strings.text(R.string.recording_disabled) },
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
+        GroupDivider()
+        RecentRecordingDeletion(audio, notify)
     }
     GroupCard {
         val macValue = when {

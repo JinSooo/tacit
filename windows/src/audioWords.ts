@@ -80,7 +80,7 @@ export function audioWords(lang: Lang) {
     l,
     voice,
     title: l("录音", "Recording"),
-    note: l("有你说话的对话在本机转成文字，原始音频加密留在这台电脑上。", "Transcribes conversations you took part in locally and keeps the encrypted audio on this PC."),
+    note: l("有你说话的对话在本机转成文字，音频加密留在这台电脑上，当面聊天前请先告诉对方。", "Transcribes conversations you took part in locally and keeps the encrypted audio on this PC. Tell people before recording in-person conversations."),
     inputDevice: l("输入设备", "Input device"),
     microphone: l("麦克风", "Microphone"),
     automatic: l("自动（默认）", "Automatic (default)"),

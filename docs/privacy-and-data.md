@@ -88,6 +88,8 @@ In Settings, **Free up space** shows how much space you can reclaim from each of
 
 On the Mac or Windows timeline for today, a hub administrator can choose **Delete recent records** and select the last 15, 60 or 180 minutes. The preview shows the exact period and number of records across all devices, including corrections. Overlapping records are deleted in full. If the selection changes before confirmation, review the new preview. Records that have yet to sync can arrive later. Existing backup copies are separate.
 
+On an Android phone, **Delete recent recordings** in Settings removes the last 15, 60 or 180 minutes of that phone's recordings and transcripts, including audio waiting to be transcribed and the part being recorded now. The connected computer deletes its copy at the next sync. Computers the phone was paired with before keep theirs.
+
 Deleting a record in Tacit permanently deletes its content from the database:
 
 - Only a content-free tombstone remains so re-importing history does not bring deleted items back.
@@ -98,6 +100,8 @@ Deleting a record in Tacit permanently deletes its content from the database:
 ### Keep the original and exclude it from summaries
 
 On Mac or Windows, a Hub administrator can expand a timeline segment and exclude it from summarization. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
+
+You can also exclude one of the phone's own recordings on Android: open the conversation and choose **Exclude from summaries** at the end. Connected computers learn about it after the next sync.
 
 Android also applies this choice to conversation summaries written on the phone. After syncing directly or through the mailbox, the phone removes summaries that used the excluded transcript and skips any conversation that contains it. A model response still in progress when the phone receives the change is discarded. Until an offline phone syncs, it may still show or create a summary. The original transcript keeps its existing access permissions.
 

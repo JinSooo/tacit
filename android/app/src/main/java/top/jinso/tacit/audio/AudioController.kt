@@ -109,6 +109,8 @@ class AudioController internal constructor(
         runtime.retryConversation(conversationId)
     fun deleteConversationAudio(conversationId: String): CompletableFuture<DeleteConversationAudioResult> =
         runtime.deleteConversationAudio(conversationId)
+    /** Permanently deletes this phone's recordings and their text from [from] until now. */
+    fun deleteSince(from: Long): CompletableFuture<Unit> = runtime.deleteSince(from)
     fun restoreIgnoredCandidates(): CompletableFuture<Int> =
         runtime.restoreIgnoredCandidates()
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
@@ -327,6 +329,22 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
     }
 
+    fun deleteSince(from: Long): CompletableFuture<Unit> {
+        val until = System.currentTimeMillis()
+        // Set first: audio still held by the microphone thread or queued for saving must not come back afterwards.
+        forgotten = from..until
+        playback.stop()
+        invalidatePolicy()
+        return change {
+            synchronized(lock) {
+                playback.stopTranscript { true }
+                store.deleteBetween(from, until)
+                reconcileManualStatusesLocked()
+            }
+            app.sync.withdrawTimelineRecords(app.vault.deleteRecordings(from, until))
+        }
+    }
+
     fun confirmConversation(conversationId: String, clipIds: Set<String>): CompletableFuture<Unit> {
         invalidatePolicy()
         return change {
@@ -459,6 +477,9 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     private val queued = AtomicBoolean(false)
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var forgotten: LongRange? = null
+    /** Whether audio from this period was deleted by the user while it was still being captured or saved. */
+    fun isForgotten(start: Long, end: Long) = forgotten?.let { start < it.last && end > it.first } == true
     @Volatile var requested = false
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())
@@ -496,7 +517,9 @@ internal class AudioRuntime private constructor(val context: Context) {
                 val scope = destination?.let(::operationScope)
                 // A discard (generation bump) or pause queued after capture still wins.
                 val clip = synchronized(lock) {
-                    if (token == generation && allowed()) store.add(copy, start, scope) else null
+                    if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
+                        store.add(copy, start, scope)
+                    } else null
                 }
                 if (clip != null && destination != null && scope != null) {
                     app.vault.withOperationJournal(destination) {

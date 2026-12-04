@@ -6,16 +6,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
@@ -66,6 +71,32 @@ internal fun ConversationDetail(
         }
     }
     var expanded by rememberSaveable(ordered.first().id) { mutableStateOf(false) }
+    var excluding by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val scope = rememberCoroutineScope()
+    if (excluding.isNotEmpty()) AlertDialog(
+        onDismissRequest = { excluding = emptySet() },
+        title = { Text(strings.text(R.string.exclude_from_summaries_title)) },
+        text = { Text(strings.text(R.string.exclude_from_summaries_message)) },
+        confirmButton = {
+            TextAction(strings.text(R.string.exclude_from_summaries), {
+                val ids = excluding
+                excluding = emptySet()
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            vault.excludeFromSummaries(ids)
+                            app.sync.withdrawTimelineRecords(ids)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        notify(strings.text(R.string.exclude_from_summaries_failed))
+                    }
+                }
+            })
+        },
+        dismissButton = { TextAction(strings.text(R.string.cancel), { excluding = emptySet() }) },
+    )
     val context = LocalContext.current
     val wholeText = remember(parts) { parts.orEmpty().joinToString("\n\n") { it.original } }
     val details = remember(parts) { parts.orEmpty().map { it.transcript } }
@@ -93,10 +124,11 @@ internal fun ConversationDetail(
                 val end = current.maxOf { (record, _) -> record.end ?: record.start }
                 val private = current.any { it.sensitive }
                 DetailInfo(Sources.AUDIO, start, end, private)
+                val ids = remember(current) { current.map { it.record.id }.toSet() }
+                val excluded = remember(ids, changes) { vault.summaryExclusions(ids) }
                 // Like the Mac: what the conversation was about first, then the cleaned-up transcript.
                 val summary = remember(current, changes) {
-                    val ids = current.map { it.record.id }.toSet()
-                    if (private || vault.summaryExclusions(ids).isNotEmpty()) null
+                    if (private || excluded.isNotEmpty()) null
                     else vault.summaries().firstOrNull { m -> m.recordIds.any(ids::contains) }
                 }
                 DetailTitle(summary?.title ?: format.conversationTitle(private))
@@ -122,6 +154,10 @@ internal fun ConversationDetail(
                         EvidenceRow(format.clock(record.start, seconds = true), firstSentence(record.body).ifBlank { recordTitle(record.title, record.source, strings) },
                             record.sensitivity == "private", onClick = { onSelect(record) })
                     }
+                }
+                if (!private) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
+                    if (excluded.containsAll(ids)) Caption(strings.text(R.string.excluded_from_summaries))
+                    else TextAction(strings.text(R.string.exclude_from_summaries), { excluding = ids })
                 }
             }
         }

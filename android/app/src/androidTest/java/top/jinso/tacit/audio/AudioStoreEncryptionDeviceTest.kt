@@ -57,6 +57,35 @@ class AudioStoreEncryptionDeviceTest {
         assertTrue(File(dir, "data-key.wrap").isFile)
     }
 
+    @Test fun deletingAPeriodRemovesItsAudioTextAndVoicesForGood() = isolated { context, dir ->
+        val now = System.currentTimeMillis()
+        val store = EncryptedAudioStore(context)
+        fun clip(start: Long, conversation: String, voice: String): String {
+            val id = store.add(ShortArray(SAMPLE_RATE) { 3 }, start)
+            store.saveClip(store.clips().first { it.getString("id") == id }.put("conversation", conversation).put("analyzed", true)
+                .put("utterances", JSONArray(listOf(JSONObject().put("speaker", voice)))))
+            return id
+        }
+        fun transcript(clip: String, start: Long, conversation: String) = JSONObject().put("recordId", "record-$clip").put("clipId", clip)
+            .put("conversationId", conversation).put("start", start).put("end", start + 1_000)
+        val kept = clip(now - 60_000, "kept", "voice-kept")
+        val across = clip(now - 30_500, "kept", "voice-kept")
+        val gone = clip(now - 10_000, "gone", "voice-gone")
+        for (voice in listOf("voice-kept", "voice-gone")) store.index.getJSONArray("speakers").put(JSONObject().put("id", voice))
+        store.index.put("conversations", JSONArray(listOf("kept", "gone").map { JSONObject().put("id", it) }))
+            .put("transcripts", JSONArray(listOf(transcript(kept, now - 60_000, "kept"), transcript(gone, now - 10_000, "gone"))))
+        store.commit(speakers = store.speakers())
+
+        store.deleteBetween(now - 30_000, now)
+        for (view in listOf(store, EncryptedAudioStore(context))) {
+            assertEquals(listOf(kept), view.clips().map { it.getString("id") })
+            assertEquals(listOf(kept), view.transcripts().map { it.getString("clipId") })
+            assertEquals(listOf("voice-kept"), view.speakers().map { it.getString("id") })
+            assertEquals(listOf("kept"), view.index.getJSONArray("conversations").objects().map { it.getString("id") })
+        }
+        assertTrue(dir.list().orEmpty().none { across in it || gone in it || "voice-gone" in it })
+    }
+
     @Test fun lostWrappedKeyNeverMintsAReplacement() = isolated { context, dir ->
         val store = EncryptedAudioStore(context)
         val id = store.add(ShortArray(1600) { 1 }, System.currentTimeMillis())

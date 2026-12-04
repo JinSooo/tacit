@@ -154,6 +154,11 @@ class AudioRecorderService : Service() {
                     block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
                     continue
                 }
+                if (!needsTimestamp && runtime.isForgotten(start, System.currentTimeMillis())) {
+                    // The user just deleted this period; what is still in memory belongs to it.
+                    block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
+                    continue
+                }
                 if (needsTimestamp) {
                     start = System.currentTimeMillis() - n * 1000L / SAMPLE_RATE
                     needsTimestamp = false
