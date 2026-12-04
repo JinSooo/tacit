@@ -11,7 +11,7 @@ import type { HubDB } from "../db.ts";
 import { localDateString, localDayStartAt, type DayBounds } from "../local-date.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
+import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, showTitleReferences, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
 import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
@@ -21,6 +21,8 @@ import { timelineApps, type TimelineApp } from "./timeline-apps.ts";
 import { eligibleDistillRoot } from "./segment-exclusion.ts";
 
 const MINUTE = 60_000;
+// 和 store.ts 撤下事项派生文字时写入的占位标题一致。
+const WITHDRAWN_THREAD_TITLE = "正在重新整理";
 const MISC_SECONDS = 5 * 60;
 /** 停顿或被另一件事打断不到这么久，仍算同一段（2026-12-04 决定）。 */
 const PAUSE = 10 * MINUTE;
@@ -34,14 +36,19 @@ export const reviewWindowFilter = `r.t_start_ms>=? AND r.t_start_ms<? AND (r.t_s
 export const reviewWindowArgs = (start: number, end: number): [number, number, number, string] =>
   [start - LONGEST_RECORD, end, start, new Date(start).toISOString()];
 const terse = (text: string, max: number) => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, max).join("");
+/** 标题放不下时截断并以“…”结尾。 */
+const clipTitle = (text: string) => {
+  const line = text.replace(/\s+/g, " ").trim(), cut = terse(line, 60);
+  return cut === line ? line : `${cut.trimEnd()}…`;
+};
 
 type ReviewRecord = DayReference & {
   start: number; end: number; lastActivity: number; key: string; thread: string | null; projectId: string | null; session: string | null;
-  projectName: string | null;
+  projectName: string | null; threadTitle?: string;
   related?: ReviewRecord[]; app: string | null; name?: string; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
   /** AI 会话批次里一句“我”都没有：是上一条输入那一轮的回复，不是自动续跑。 */
   replyOnly?: boolean;
-  /** 记录标题里的首条输入不能用时，代替它的那一句。 */
+  /** 对照原文改过的首条输入，代替记录标题里的那一句。 */
   opening?: string;
   batch?: Span;
   audioClaims?: Span[];
@@ -290,12 +297,12 @@ type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelat
 function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow): ReviewRecord[] {
   type RawRow = {
     id: string; source: string; source_ref: string | null; title: string; effective_title: string; t_start: string; t_start_ms: number; t_end: string | null;
-    context: string | null; key: string | null; thread_id: string | null; project_id: string | null; project_name: string | null; device: string;
+    context: string | null; key: string | null; thread_id: string | null; thread_title: string | null; project_id: string | null; project_name: string | null; device: string;
     body: string | null; corrected: number;
   };
   const cutoff = draft?.cutoff;
   const queryStart = cutoff === undefined ? start : Math.max(start, cutoff);
-  const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,COALESCE(c.title,r.title) AS effective_title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.project_id,p.name AS project_name,
+  const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,COALESCE(c.title,r.title) AS effective_title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.title AS thread_title,t.project_id,p.name AS project_name,
     CASE WHEN r.source IN (${sourceList(SKELETON_SOURCES)}) THEN NULL ELSE COALESCE(c.body,r.body) END AS body,
     c.id IS NOT NULL AS corrected
     FROM records r
@@ -342,7 +349,10 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     const evidence = readDayEvidence(reference, original,
       row.body, !!row.corrected, evidenceStart, end);
     if (!evidence) continue;
-    const opening = isSession && !row.corrected ? sessionOpening({ source: row.source, body: row.body ?? "", context }) : undefined;
+    const opening = isSession && !row.corrected ? sessionOpening({ source: row.source, title: row.title, body: row.body ?? "", context }) : undefined;
+    // 依据被撤下、等重新整理的事项只剩占位标题，不能拿来当草稿标题。
+    const threadTitle = row.thread_title && row.thread_title !== WITHDRAWN_THREAD_TITLE
+      ? clipTitle(showTitleReferences(redactString(row.thread_title).text)) : "";
     for (const [pieceStart, pieceEnd] of spans) {
       const entries = claims ? evidence.filter(entry => {
         const at = Date.parse(entry.at);
@@ -356,7 +366,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
         start: pieceStart, end: pieceEnd,
         key, lastActivity: to, thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, evidence: entries,
         replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
-        ...(opening ? { opening } : {}),
+        ...(opening ? { opening } : {}), ...(threadTitle ? { threadTitle } : {}),
         ...(isSession ? { batch: batchClaim(row) } : {}),
         ...(claims && AUDIO_SOURCES.has(row.source) ? { audioClaims: claims } : {}),
         app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
@@ -911,11 +921,16 @@ function informative(quotes: string[]) {
   const size = (q: string) => speechUnits(comparable(q));
   return quotes.filter(q => size(q) >= 5).reduce<string | undefined>((best, q) => best && size(best) >= size(q) ? best : q, undefined);
 }
-/** AI 会话记录标题是“工具 · 项目 · 首条输入”；工具已由图标表示、项目按当天项目数另标，草稿只用首条输入。 */
-function sessionTopic({ title, opening }: ReviewRecord) {
+/**
+ * AI 会话记录标题是“工具 · 项目 · 首条输入”；工具已由图标表示、项目按当天项目数另标，草稿只用首条输入。
+ * 首条输入短得看不出在做什么时改用事项标题。
+ */
+function sessionTopic({ title, opening }: ReviewRecord, threadTitle: string | undefined) {
   const parts = title.split(" · ");
-  const topic = parts.length >= 3 ? terse(firstSentence(opening?.replace(/\s+/g, " ") ?? parts.slice(2).join(" · ")), 60) : "";
-  return topic || title;
+  if (parts.length < 3) return title;
+  const topic = clipTitle(firstSentence(opening ?? showTitleReferences(parts.slice(2).join(" · "))));
+  const bare = comparable(topic);
+  return (requestOnly(bare) || speechUnits(bare) < 5 ? threadTitle : undefined) ?? (topic || title);
 }
 
 function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
@@ -928,8 +943,9 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
   const apps = timelineApps(speaking.map(({ record }) => record));
   const threads = new Set(speaking.flatMap(({ record }) => record.thread ?? []));
   const conversation = AUDIO_SOURCES.has(primary.source);
+  const threadTitle = threads.size === 1 ? speaking.find(({ record }) => record.threadTitle)?.record.threadTitle : undefined;
   const title = conversation ? "一场对话"
-    : primary.chat || (AGENT_SESSION_SOURCES.has(primary.source) ? sessionTopic(primary) : primary.app || primary.title);
+    : primary.chat || (AGENT_SESSION_SOURCES.has(primary.source) ? sessionTopic(primary, threadTitle) : primary.app || primary.title);
   // 标题已经是某句原话（AI 会话标题就是首条输入）时换一句，没有别的就不重复。
   const usable = (list: UnnumberedEvidence[]) => list.map(e => terse(firstSentence(e.text), 60))
     .filter(q => comparable(q) && !repeats(comparable(q), comparable(title)));
