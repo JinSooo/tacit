@@ -249,7 +249,7 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(runs[0].start == rows[1].start)
 }
 
-// 用户报告：一场面试被静音切成五条"对话：未知说话人、我、说话人 OK…"，中间还夹着别的记录。
+// 用户报告：一场会议被静音切成五条"对话：未知说话人、我、说话人 OK…"，中间还夹着别的记录。
 @Test func conversationRecordsCollapseIntoOneRowEvenWhenInterleaved() throws {
   let rows = try [
     record("a3", "mac.audio", "对话 · 11:22–11:44 · 说话人 MY、我", "2026-11-11T11:22:00+09:00", "2026-11-11T11:44:00+09:00"),
@@ -258,19 +258,19 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
     record("a1", "mac.audio", "对话 · 10:26–10:34 · 我", "2026-11-11T10:26:00+09:00", "2026-11-11T10:34:00+09:00"),
     record("x1", "mac.audio", "对话 · 09:00–09:05 · 我", "2026-11-11T09:00:00+09:00", "2026-11-11T09:05:00+09:00"),
   ]
-  let c = ConversationRef(id: "a1", recordIds: ["a1", "a2", "a3"], startMs: 0, endMs: 0, title: "中铁二十三局三公司线上面试")
+  let c = ConversationRef(id: "a1", recordIds: ["a1", "a2", "a3"], startMs: 0, endMs: 0, title: "示例公司年度方案线上评审")
   let runs = RecordRuns.collapse(rows, conversations: [c])
   #expect(runs.map { $0.records.map(\.id) } == [["a3", "a2", "a1"], ["s2"], ["x1"]])
   #expect(runs[0].conversation == c && runs[1].conversation == nil)
   #expect(runs[0].start == rows[3].start && runs[0].end == rows[0].end)
 }
 
-// 用户报告：标题用"·"连接（"Zen · Google Search""C童文科 · C童文科"），对话标题里一串说话人编号。
+// 用户报告：标题用"·"连接（"Zen · Google Search""C童小禾 · C童小禾"），对话标题里一串说话人编号。
 @Test(ChineseUITrait()) func recordTitlesUseColonsInsteadOfMiddleDots() {
   #expect(RecordTitles.display("Zen · Google Search", source: "mac.screen") == "Zen：Google Search")
   #expect(RecordTitles.display("Zen · Google Search", source: "mac.screen", appShown: true) == "Google Search")
   #expect(RecordTitles.display("Claude · Claude", source: "mac.screen") == "Claude")
-  #expect(RecordTitles.display("微信 · C童文科 · 我", source: "mac.wechat") == "C童文科：我")
+  #expect(RecordTitles.display("微信 · C童小禾 · 我", source: "mac.wechat") == "C童小禾：我")
   #expect(RecordTitles.display("复制 · 部门定位与规划", source: "mac.clipboard") == "复制：部门定位与规划")
   #expect(RecordTitles.display("对话 · 16:46–17:17 · 未知说话人、说话人 OK", source: "mac.audio") == "对话")
   #expect(RecordTitles.display("   ", source: "mac.screen") == nil)
@@ -521,8 +521,8 @@ private enum InstanceLockUnavailableCheck {
   let wx = "com.tencent.xinWeChat"
   let rows = [
     try r("a", "mac.wps", "Home", "2026-11-12T01:28:00+09:00", app: "wps"),
-    try r("b", "mac.wechat", "微信 · F吴广雷 · 我", "2026-11-12T01:24:46+09:00", app: wx, chat: "F吴广雷"),
-    try r("c", "mac.wechat", "微信 · F吴广雷 · F吴广雷", "2026-11-12T01:24:46+09:00", app: wx, chat: "F吴广雷"),
+    try r("b", "mac.wechat", "微信 · F吴小川 · 我", "2026-11-12T01:24:46+09:00", app: wx, chat: "F吴小川"),
+    try r("c", "mac.wechat", "微信 · F吴小川 · F吴小川", "2026-11-12T01:24:46+09:00", app: wx, chat: "F吴小川"),
     try r("d", "mac.screen", "WeChat · Weixin", "2026-11-12T01:24:37+09:00", "2026-11-12T01:24:49+09:00", app: wx),
     try r("e", "mac.wechat", "微信 · 张三 · 张三", "2026-11-12T01:20:00+09:00", app: wx, chat: "张三"),
     try r("f", "mac.screen", "Ghostty · 任务 A", "2026-11-12T01:10:00+09:00", app: "ghostty"),
@@ -532,10 +532,10 @@ private enum InstanceLockUnavailableCheck {
   let runs = RecentRuns.group(rows)
   // 换了聊天另起一行；同一应用里的窗口标题变化仍合并。
   #expect(runs.map { $0.map(\.id) } == [["a"], ["b", "c", "d"], ["e"], ["f", "g", "h"]])
-  #expect(RecentRuns.chat(runs[1]) == "F吴广雷")
+  #expect(RecentRuns.chat(runs[1]) == "F吴小川")
   #expect(RecentRuns.group(rows, limit: 2).count == 2)
   // 隔了 5 分钟以上不算同一段。
-  let far = [rows[1], try r("x", "mac.wechat", "微信 · F吴广雷 · 我", "2026-11-12T01:10:00+09:00", app: wx, chat: "F吴广雷")]
+  let far = [rows[1], try r("x", "mac.wechat", "微信 · F吴小川 · 我", "2026-11-12T01:10:00+09:00", app: wx, chat: "F吴小川")]
   #expect(RecentRuns.group(far).count == 2)
 }
 
@@ -570,12 +570,12 @@ private func recentRecord(_ id: String, _ source: String = "mac.screen", _ title
 
 @Test func recentRunsIgnoreChatWhitespaceButKeepOtherSourceRules() throws {
   let chats = [
-    try recentRecord("a", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 60, chat: "C 王家琪"),
-    try recentRecord("b", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 30, chat: "C王家琪"),
-    try recentRecord("c", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 0, chat: "C\t王\n家\u{3000}琪"),
+    try recentRecord("a", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 60, chat: "C 王小棠"),
+    try recentRecord("b", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 30, chat: "C王小棠"),
+    try recentRecord("c", "mac.wechat", "微信", app: "com.tencent.xinWeChat", seconds: 0, chat: "C\t王\n小\u{3000}棠"),
   ]
   #expect(RecentRuns.group(chats).map { $0.map(\.id) } == [["a", "b", "c"]])
-  #expect(RecentRuns.chat(chats) == "C 王家琪")
+  #expect(RecentRuns.chat(chats) == "C 王小棠")
   for source in ["mac.audio", "mac.file", "mac.shell", "agent.session"] {
     let a = try recentRecord("a", source, "任务 A", seconds: 60)
     let b = try recentRecord("b", source, "任务 B", seconds: 30)

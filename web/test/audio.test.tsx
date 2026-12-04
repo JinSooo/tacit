@@ -90,10 +90,10 @@ test("新声音显示标签、统计、待取状态和四个操作；设置有�
 
 test("同名的人只列一次；只出现一两次的片段不列进“其实是”；填的名字已有主时并过去", () => {
   const mk = (id: string, name: string | null, confirmed: boolean, conversations: number, seconds: number) => ({ id, label: `说话人 ${id.toUpperCase()}`, name, is_me: 0, confirmed: confirmed ? 1 : 0, conversations, seconds }) as Speaker;
-  const all = [mk("a", "刘朝刚", true, 20, 889), mk("b", "刘朝刚", true, 4, 95), mk("me", "我", true, 11, 65),
+  const all = [mk("a", "刘小河", true, 20, 889), mk("b", "刘小河", true, 4, 95), mk("me", "我", true, 11, 65),
     mk("noise", null, false, 1, 2), mk("busy", null, false, 9, 155), mk("long", null, false, 1, 120)];
-  expect(knownSpeakers(all).map(s => s.name)).toEqual(["刘朝刚", "我"]);
+  expect(knownSpeakers(all).map(s => s.name)).toEqual(["刘小河", "我"]);
   expect(unknownSpeakers(all).map(s => s.id)).toEqual(["busy", "long"]);
-  expect(sameNamedSpeaker(all, " 刘朝刚 ")?.id).toBe("a");
+  expect(sameNamedSpeaker(all, " 刘小河 ")?.id).toBe("a");
   expect(sameNamedSpeaker(all, "新的人")).toBeUndefined();
 });

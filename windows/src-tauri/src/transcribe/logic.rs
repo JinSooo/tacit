@@ -730,13 +730,13 @@ mod tests {
 
     #[test]
     fn meeting_bleed_requires_text_coverage() {
-        let question = timed(Track::Mic, "16:22:43", "16:22:55", "呃，这个chat指的是是图表是吗？图表对图表呃，那我们就先从phone开始，就先后开图表。");
-        let question_sys = timed(Track::Sys, "16:22:45", "16:22:55", "那我们就先从洞开始，就先抛开口掉。");
-        let analysis = timed(Track::Mic, "16:30:42", "16:30:57", "可能前期就是不管是项目还是产品，就是确认好，就是和客户去沟通，就是对确O我直接都说了嗯，就是需求分析对吧？嗯，呃总体设计");
-        let analysis_sys = timed(Track::Sys, "16:30:45", "16:30:55", "这些都说了，就是需求分析，对吧？");
-        let echo = timed(Track::Mic, "16:34:30", "16:34:34", "有些我们可能需要在手机上进行操作。");
+        let question = timed(Track::Mic, "16:22:43", "16:22:55", "呃，这个card指的是是卡片是吗？卡片对卡片呃，那大家就先从panel开始，就先后开卡片。");
+        let question_sys = timed(Track::Sys, "16:22:45", "16:22:55", "那大家就先从灯开始，就先摆开盒掉。");
+        let analysis = timed(Track::Mic, "16:30:42", "16:30:57", "可能开头就是不管是货架还是箱子，就是数清楚，就是和库房去核对，就是对准O我全部都写了嗯，就是样品登记对吧？嗯，呃入库顺序");
+        let analysis_sys = timed(Track::Sys, "16:30:45", "16:30:55", "这些都写了，就是样品登记，对吧？");
+        let echo = timed(Track::Mic, "16:34:30", "16:34:34", "有些标签可能需要在平板上重新打印。");
         // The system segment was cut early and ends a second before the mic one: still inside 3 s either side.
-        let echo_sys = timed(Track::Sys, "16:34:21", "16:34:29", "还有，有些我们可能需要在手机上进行操作。");
+        let echo_sys = timed(Track::Sys, "16:34:21", "16:34:29", "还有，有些标签可能需要在平板上重新打印。");
         let candidates: BTreeSet<usize> = BTreeSet::from([0]);
         assert!(is_bleed(&[1.0, 0.1], &[vec![1.0, 0.0]]));
         for (mic, sys, hidden) in [(&question, &question_sys, false), (&analysis, &analysis_sys, false), (&echo, &echo_sys, true)] {
@@ -747,8 +747,8 @@ mod tests {
             assert!(confirmed_bleed(&candidates, &segments, std::slice::from_ref(mic), true).is_empty());
             assert!(confirmed_bleed(&BTreeSet::new(), &segments, &[mic.clone(), sys.clone()], true).is_empty());
         }
-        let before = timed(Track::Sys, "16:34:20", "16:34:28", "有些我们可能需要");
-        let after = timed(Track::Sys, "16:34:36", "16:34:40", "在手机上进行操作。");
+        let before = timed(Track::Sys, "16:34:20", "16:34:28", "有些标签可能需要");
+        let after = timed(Track::Sys, "16:34:36", "16:34:40", "在平板上重新打印。");
         assert_eq!(confirmed_bleed(&candidates, std::slice::from_ref(&echo.segment), &[after, echo.clone(), before], true), candidates);
         let distant = timed(Track::Sys, "16:33:00", "16:33:10", &echo.text);
         assert!(confirmed_bleed(&candidates, std::slice::from_ref(&echo.segment), &[echo.clone(), distant], true).is_empty());

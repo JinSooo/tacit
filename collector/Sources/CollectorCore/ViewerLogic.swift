@@ -194,7 +194,7 @@ public struct RecordRun: Identifiable, Hashable, Sendable {
 
 public enum RecordRuns {
   /// records 需按开始时间从新到旧排列。相邻两条间隔不超过 gap 秒才合并。
-  /// 属于同一场对话的 mac.audio 记录不管中间夹着什么，都并进这场对话第一次出现的那一行（用户报告：一场面试被切成五条）。
+  /// 属于同一场对话的 mac.audio 记录不管中间夹着什么，都并进这场对话第一次出现的那一行（用户报告：一场会议被切成五条）。
   public static func collapse(_ records: [HistoryRecord], gap: TimeInterval = 300, conversations: [ConversationRef] = []) -> [RecordRun] {
     let owner = Dictionary(conversations.flatMap { c in c.recordIds.map { ($0, c) } }, uniquingKeysWith: { a, _ in a })
     var runs: [[HistoryRecord]] = [], owners: [ConversationRef?] = [], placed: [String: Int] = [:]

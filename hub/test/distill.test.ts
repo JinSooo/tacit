@@ -391,20 +391,20 @@ test("事实不属于这条线程：证据所在片段退回未分配并记下�
 
 test("微信旧聊天名空白差异合并切片，项目匹配兼容旧键且原记录不改", () => {
   const app = "com.tencent.xinWeChat";
-  const names = ["C 王家琪", "C王家琪", "C童文科", "C 童文科", "File Transfer", "FileTransfer"];
+  const names = ["C 王小棠", "C王小棠", "C童小禾", "C 童小禾", "File Transfer", "FileTransfer"];
   const records = names.map((chat, i) => fixture({ source: "mac.wechat", t_start: new Date(base + i * 60000).toISOString(), context: { app, chat } }));
   ctx.db.ingest(records);
   const result = sliceFrames(records, base - 1, base + 3600000);
   expect(result.frames.map(f => f.record_ids)).toEqual([records.slice(0, 2).map(r => r.id), records.slice(2, 4).map(r => r.id), records.slice(4, 6).map(r => r.id)]);
   expect(records.map(r => ctx.db.get(r.id)?.context?.chat)).toEqual(names);
-  store.upsertProject({ id: "p", name: "项目", keys: { repos: [], hosts: [], chats: [`${app}:C 王家琪`] } });
+  store.upsertProject({ id: "p", name: "项目", keys: { repos: [], hosts: [], chats: [`${app}:C 王小棠`] } });
   thread();
   const f = { ...result.frames[0]!, id: ulid() };
   store.createFrame(f);
   expect(new DistillRules(store).assign(f)).toEqual({ status: "assigned", thread_id: "t", project_id: "p" });
   const other = { ...result.frames[1]!, id: ulid() };
-  expect(frameView(store, other, { maxRecords: 10, excerpt: () => 100 }).key).toBe(`chat:${app}:C 童文科`);
+  expect(frameView(store, other, { maxRecords: 10, excerpt: () => 100 }).key).toBe(`chat:${app}:C 童小禾`);
   // 已持久化、带空格的旧片段同样能匹配不带空格的项目键。
-  store.upsertProject({ id: "p", name: "项目", keys: { repos: [], hosts: [], chats: [`${app}:C王家琪`] } });
-  expect(new DistillRules(store).assign({ ...f, key: `chat:${app}:C 王家琪` }).status).toBe("assigned");
+  store.upsertProject({ id: "p", name: "项目", keys: { repos: [], hosts: [], chats: [`${app}:C王小棠`] } });
+  expect(new DistillRules(store).assign({ ...f, key: `chat:${app}:C 王小棠` }).status).toBe("assigned");
 });

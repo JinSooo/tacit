@@ -509,8 +509,8 @@ func clusterProbe() throws {
 
 // 两处生产路径都必须用文字确认：首次转写不跳过混合段，旧录音重认上传 visible。
 @Test func workerMeetingBleedAndRelabelPreserveMixedSpeech() async throws {
-  let question = "呃，这个chat指的是是图表是吗？图表对图表呃，那我们就先从phone开始，就先后开图表。"
-  let system = "那我们就先从洞开始，就先抛开口掉。"
+  let question = "呃，这个card指的是是卡片是吗？卡片对卡片呃，那大家就先从panel开始，就先后开卡片。"
+  let system = "那大家就先从灯开始，就先摆开盒掉。"
   let micAudio = [Float](repeating: 0.1, count: 48000), sysAudio = [Float](repeating: 0.2, count: 48000)
   for (meetings, micText, hidden) in [(["com.tencent.meeting"], question, false), (["com.tencent.meeting"], system, true), ([], question, true)] {
     let (root, store, original) = try fixture([micAudio, sysAudio], meetings: meetings, encode: { Data([$0[0] < 0.15 ? 1 : 2]) })

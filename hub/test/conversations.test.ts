@@ -20,9 +20,9 @@ const at = (hhmmss: string) => `2026-11-11T${hhmmss}+09:00`;
 function talk(start: string, end: string, body: string, extra: Partial<RecordV1> = {}): RecordV1 {
   return fixture({ source: "mac.audio", source_ref: `c-${start}`, kind: "span", t_start: at(start), t_end: at(end), title: `对话 · ${start.slice(0, 5)}`, body, capture: { method: "asr" }, context: { app: null }, ...extra });
 }
-const long = (who: string, clock: string) => `[${clock}] ${who}：${"这一段在说面试准备和薪资结构的事情，内容足够长。".repeat(11)}`;
+const long = (who: string, clock: string) => `[${clock}] ${who}：${"这一段在说样品准备和入库顺序的事情，内容足够长。".repeat(11)}`;
 
-// 用户报告：一场面试被静音切成五条记录，开会和会后聊天又混在一起。
+// 用户报告：一场会议被静音切成五条记录，开会和会后聊天又混在一起。
 test("一场对话按会议软件和间隔合并，开会和不开会的不连在一起", () => {
   const row = (id: string, s: string, e: string, app: string | null) => ({ id, start_ms: Date.parse(at(s)), end_ms: Date.parse(at(e)), app, private: false });
   const groups = groupConversations([
@@ -37,16 +37,16 @@ test("一场对话按会议软件和间隔合并，开会和不开会的不连�
 test("转写去掉语气词、假名碎片和两路录到的同一句，同一个人接着说的合成一段", () => {
   expect(["Yeah.", "The.", "うん。", "嗯嗯。", "あ。", "被から？", "好。", "对对"].every(text => isNoise(text))).toBe(true);
   expect(isNoise("React 组件")).toBe(false);
-  expect(["可以听到我们说话吗？", "目前的月薪是17000"].some(text => isNoise(text))).toBe(false);
+  expect(["能看到共享的画面吗？", "这批样品有17000件"].some(text => isNoise(text))).toBe(false);
   const lines = parseTranscript([
-    "[16:03:31] 未知说话人：哎，你好。", "[16:03:31] 说话人 NR：哎，你好。", "[16:03:38] 说话人 NR：可以听到我们说话吗",
-    "[16:03:41] 我：这个老师的麦好像没有声音。", "[16:03:43] 未知说话人：Yeah.", "[16:03:45] 我：稍等一下", "[16:05:30] 我：好了",
-    "[16:05:31] 我：现在可以了吧", "不是转写行",
+    "[16:03:31] 未知说话人：哎，你好。", "[16:03:31] 说话人 NR：哎，你好。", "[16:03:38] 说话人 NR：能看到共享的画面吗",
+    "[16:03:41] 我：投影上的画面好像没有出来。", "[16:03:43] 未知说话人：Yeah.", "[16:03:45] 我：稍等一下", "[16:05:30] 我：好了",
+    "[16:05:31] 我：现在能看到吧", "不是转写行",
   ].join("\n"), at("16:03:27"));
   expect(lines).toHaveLength(8);
   const turns = readableTurns(lines, l => l === "我" ? "我" : l === "说话人 NR" ? "对方 1" : "其他人");
   expect(turns.map(t => [t.speaker, t.text])).toEqual([
-    ["其他人", "哎，你好。"], ["对方 1", "可以听到我们说话吗"], ["我", "这个老师的麦好像没有声音。稍等一下"], ["我", "现在可以了吧"],
+    ["其他人", "哎，你好。"], ["对方 1", "能看到共享的画面吗"], ["我", "投影上的画面好像没有出来。稍等一下"], ["我", "现在能看到吧"],
   ]);
 });
 
@@ -90,15 +90,15 @@ test("说话人按现在的状态叫：确认的写名字，并走的跟过去�
     speakers: [0, 1, 2, 3].map(i => ({ local: `S${i}`, track: "mic", seconds: 120, centroid: v(i) })) }).speakers.map(s => s.speaker_id);
   const label = (id: string) => audio.speaker(id)!.label;
   const [a, b, c, d] = ids as [string, string, string, string];
-  audio.resolve(a, "rename", "李家辰");
+  audio.resolve(a, "rename", "李小舟");
   audio.sync("mac");
   audio.resolve(b, "merge_into", undefined, a);
   const name = speakerNamer(ctx.db)();
-  expect([label(a), label(b), label(d), label(c), "我", "未知说话人", "刘朝刚"].map(l => name(l))).toEqual(["李家辰", "李家辰", "对方 1", "对方 2", "我", "其他人", "刘朝刚"]);
+  expect([label(a), label(b), label(d), label(c), "我", "未知说话人", "刘小河"].map(l => name(l))).toEqual(["李小舟", "李小舟", "对方 1", "对方 2", "我", "其他人", "刘小河"]);
   expect(speakerNamer(ctx.db)()(label(c))).toBe("对方 1");
 });
 
-function fakeLLM(out: { title: string; summary: string; points: string[] } | null = { title: "线上面试复盘", summary: "我和同事复盘了刚结束的面试。", points: ["等对方反馈"] }) {
+function fakeLLM(out: { title: string; summary: string; points: string[] } | null = { title: "线上评审复盘", summary: "我和同事复盘了刚结束的评审。", points: ["等对方反馈"] }) {
   const calls: LLMRequest[] = [];
   const llm: LLM = { async complete<T>(req: LLMRequest) { calls.push(req); return out ? { ok: true as const, data: out as T, ms: 1 } : { ok: false as const, error: "模型不可用", ms: 1 }; } };
   return { llm, calls };
@@ -121,7 +121,7 @@ test("对话结束 10 分钟后才写总结；太短、私密的不写；写完�
   expect(calls.some(c => c.prompt.includes("13:00"))).toBe(false);
   const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
   const detail = conversationDetail(ctx.db, first.id, now);
-  expect(detail).toMatchObject({ id: first.id, state: "ready", title: "线上面试复盘", points: ["等对方反馈"] });
+  expect(detail).toMatchObject({ id: first.id, state: "ready", title: "线上评审复盘", points: ["等对方反馈"] });
   expect(detail.record_ids).toHaveLength(2);
   expect(detail.records.map(r => r.body.slice(0, 12))).toEqual([long("我", "10:00:05").slice(0, 12), long("我", "10:25:05").slice(0, 12)]);
   const short = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("12:00:00")) as { id: string };
@@ -129,7 +129,7 @@ test("对话结束 10 分钟后才写总结；太短、私密的不写；写完�
   const priv = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("13:00:00")) as { id: string };
   expect(conversationDetail(ctx.db, priv.id, now).state).toBe("private");
   const list = historySegments(ctx.db, new URLSearchParams({ from: at("00:00:00"), to: at("23:59:00") })).conversations;
-  expect(list.map(c => c.title)).toEqual(["线上面试复盘", null, null]);
+  expect(list.map(c => c.title)).toEqual(["线上评审复盘", null, null]);
   // 已有总结的不再调用。
   expect((await conversationStep({ db: ctx.db, llm }, now)).calls).toBe(0);
 });
@@ -146,7 +146,7 @@ test("对话一满 10 分钟就在两轮之间写总结，不等下一个常规�
   expect(await tick("10:31:00")).toBe("round");
   expect(calls.map(c => c.task)).toEqual(["conversation_summary"]);
   const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
-  expect(conversationDetail(ctx.db, first.id, Date.parse(at("10:31:00"))).title).toBe("线上面试复盘");
+  expect(conversationDetail(ctx.db, first.id, Date.parse(at("10:31:00"))).title).toBe("线上评审复盘");
   expect(await tick("10:33:00")).toBe("idle");
   expect(calls).toHaveLength(1);
   expect(lines.some(line => line.includes('"conversations"'))).toBe(true);
@@ -190,7 +190,7 @@ test("原文超出预算时留头尾", () => {
   expect(Array.from(full.replace("\n（中间省略）\n", ""))).toHaveLength(24_000);
 });
 
-// 2026-11-11 实测：和李家辰的面试复盘先被移出面试事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。
+// 2026-11-11 实测：一场复盘先被移出原来的事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。
 test("归线程时对话片段给的是总结；没有事实可挂时也能把一条对话移出线程，且不能再分回去", async () => {
   const { DistillStore } = await import("../src/distill/store.ts");
   const { frameView, loadFrames, sliceStep } = await import("../src/distill/run.ts");
@@ -205,8 +205,8 @@ test("归线程时对话片段给的是总结；没有事实可挂时也能把�
   expect(frameView(store, load(), opts).records[0]!.title).toBe("对话 · 10:00");
   await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now);
   const view = frameView(store, load(), opts).records[0]!;
-  expect(view.title).toBe("对话：线上面试复盘");
-  expect(view.conversation_summary?.summary).toBe("我和同事复盘了刚结束的面试。");
+  expect(view.title).toBe("对话：线上评审复盘");
+  expect(view.conversation_summary?.summary).toBe("我和同事复盘了刚结束的评审。");
   expect(view.excerpt.startsWith("[10:00:01] 未知说话人：Yeah.")).toBe(true);
 
   store.upsertThread({ id: "t-dev", status: "active", title: "开发对话功能" });
@@ -224,17 +224,17 @@ test("采集端重认的每句说话人优先于正文里的叫法，扬声器�
   const audio = new AudioStore(ctx.db);
   const v = (axis: number) => { const a = Array<number>(512).fill(0); a[axis] = 1; return a; };
   const [li] = audio.embeddings({ device: "mac", conversation_ref: "c-10:00:00", t_start: at("10:00:00"), t_end: at("10:20:00"), speakers: [{ local: "S1", track: "mic", seconds: 200, centroid: v(1) }] }).speakers;
-  ctx.db.ingest([talk("10:00:00", "10:20:00", [long("我", "10:00:05"), "[10:01:00] 未知说话人：好，给我看懵了，几个人啊", "[10:02:00] 说话人 E：在清晨把自己踩进了你"].join("\n"))]);
+  ctx.db.ingest([talk("10:00:00", "10:20:00", [long("我", "10:00:05"), "[10:01:00] 未知说话人：好，这里有点乱，几张表啊", "[10:02:00] 说话人 E：在清晨把影子叠进了风"].join("\n"))]);
   const record = (ctx.db.db.prepare("SELECT id FROM records").get() as { id: string }).id;
   const now = Date.parse(at("15:00:00"));
   await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now);
   expect(conversationDetail(ctx.db, record, now).state).toBe("ready");
-  await new DistillStoreForTest(ctx.db).resolve(li!.speaker_id, "李家辰");
+  await new DistillStoreForTest(ctx.db).resolve(li!.speaker_id, "李小舟");
   expect(audio.lines({ device: "mac", conversation_ref: "c-10:00:00", lines: [
     { at: "10:01:00", speaker_id: li!.speaker_id, hidden: false }, { at: "10:02:00", speaker_id: null, hidden: true },
   ] })).toEqual({ stored: 2 });
   const d = conversationDetail(ctx.db, record, now);
-  expect(d.turns.map(t => t.speaker)).toEqual(["我", "李家辰"]);
+  expect(d.turns.map(t => t.speaker)).toEqual(["我", "李小舟"]);
   expect(d.turns.some(t => t.text.includes("清晨"))).toBe(false);
   expect(d.state).toBe("waiting");
   expect(() => audio.lines({ device: "ipad", conversation_ref: "c-10:00:00", lines: [] })).toThrow();
@@ -297,7 +297,7 @@ test("windows.audio 对话：整理过的原文用“我 / 对方”，英文界
   expect(calls.some(c => c.prompt.includes("13:00"))).toBe(false);
   const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
   const zh = conversationDetail(ctx.db, first.id, now, "zh");
-  expect(zh).toMatchObject({ state: "ready", title: "线上面试复盘", app: "zoom.exe" });
+  expect(zh).toMatchObject({ state: "ready", title: "线上评审复盘", app: "zoom.exe" });
   expect(zh.turns.map(t => t.speaker)).toEqual(["我", "对方"]);
   const en = conversationDetail(ctx.db, first.id, now, "en");
   expect(en.turns.map(t => t.speaker)).toEqual(["Me", "Speaker"]);

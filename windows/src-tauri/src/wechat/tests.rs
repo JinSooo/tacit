@@ -240,8 +240,8 @@ fn rejects_noise_without_falling_back_to_another_title() {
 #[test]
 fn file_previews_are_not_chats() {
     for name in [
-        "2026111116361055124.pdf",
-        "合成小甲-简历-定稿V2-20261026（1）.pdf",
+        "2026010112000000001.pdf",
+        "合成小甲-简历-定稿V2-20260102（1）.pdf",
         "报告.PDF",
         "表格.xlsx",
         "归档.ZIP",
@@ -362,8 +362,8 @@ fn different_chats_are_not_merged_on_names_or_short_messages_alone() {
     assert_ne!(e.1, f.1);
     assert!(names::near("AlTeam", "AITeam"));
     assert!(names::near(
-        "定制开发—桥梁健康检测系统",
-        "定制开发一桥梁健康检测系统"
+        "定制开发—示例设备检测系统",
+        "定制开发一示例设备检测系统"
     ));
 }
 

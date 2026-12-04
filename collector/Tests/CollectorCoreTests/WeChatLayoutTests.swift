@@ -106,10 +106,10 @@ private let sidebar: [OCRLine] = [
 }
 
 @Test func weChatChatNameNormalizationAndComparison() {
-  for (raw, expected) in [(" C 王家琪 \n", "C王家琪"), ("C 童文科", "C童文科"), ("中 交 三航局 星云测试", "中交三航局星云测试"), ("群 123 A", "群123 A"), (" File   Transfer ", "File Transfer"), ("C王家琪", "C王家琪")] {
+  for (raw, expected) in [(" C 王小棠 \n", "C王小棠"), ("C 童小禾", "C童小禾"), ("示 例 一分部 晨星测试", "示例一分部晨星测试"), ("群 123 A", "群123 A"), (" File   Transfer ", "File Transfer"), ("C王小棠", "C王小棠")] {
     #expect(ChatNames.normalize(raw) == expected)
   }
-  #expect(ChatNames.key("C 王家琪") == ChatNames.key("C王家琪"))
+  #expect(ChatNames.key("C 王小棠") == ChatNames.key("C王小棠"))
   #expect(ChatNames.key("File Transfer") == ChatNames.key("FileTransfer"))
 }
 
@@ -120,7 +120,7 @@ private let sidebar: [OCRLine] = [
     let lines = [line(name, 304, 400, 19, h: 18), line("真实会话", 500, 600, 19, h: 18), line("正文", 370, 470, 100)]
     #expect(WeChatLayout.parse(lines, width: W, height: H) == nil)
   }
-  for name in ["File Transfer", "中交三航局星云测试", "C王家琪"] {
+  for name in ["File Transfer", "示例一分部晨星测试", "C王小棠"] {
     #expect(ChatNames.isValid(name))
     let view = try #require(WeChatLayout.parse([line(name, 304, 500, 19, h: 18), line("正文", 370, 470, 100)], width: W, height: H))
     #expect(view.chat == name)
@@ -135,18 +135,18 @@ private let sidebar: [OCRLine] = [
     let view = try #require(WeChatLayout.parse(listed + [line(name, 304, 500, 19, h: 18), line("正文", 370, 470, 100)], width: W, height: H))
     #expect(view.chat == name)
   }
-  let view = try #require(WeChatLayout.parse([line("C 王家琪（19）", 304, 600, 19, h: 18)], width: W, height: H))
-  #expect(view.chat == "C王家琪")
+  let view = try #require(WeChatLayout.parse([line("C 王小棠（19）", 304, 600, 19, h: 18)], width: W, height: H))
+  #expect(view.chat == "C王小棠")
   #expect(view.isGroup)
 }
 
 @Test func weChatFilePreviewsAreNotChats() {
-  for name in ["2026111116361055124.pdf", "金凡-简历-定稿V2-20261026（1）.pdf", "报告.PDF", "表格.xlsx", "归档.ZIP", "照片.JPEG", "视频.MOV", "文档.docx", "演示.pptx", "说明.txt", "归档.rar", "照片.png", "照片.jpg", "视频.mp4", "旧文档.doc", "旧表格.xls", "旧演示.ppt"] {
+  for name in ["2026010112000000001.pdf", "合成小甲-简历-定稿V2-20260102（1）.pdf", "报告.PDF", "表格.xlsx", "归档.ZIP", "照片.JPEG", "视频.MOV", "文档.docx", "演示.pptx", "说明.txt", "归档.rar", "照片.png", "照片.jpg", "视频.mp4", "旧文档.doc", "旧表格.xls", "旧演示.ppt"] {
     #expect(ChatNames.isFilePreview(name))
     #expect(!ChatNames.isValid(name))
     #expect(WeChatLayout.parse([line(name, 304, 800, 19, h: 18), line("文件内容", 370, 470, 100)], width: W, height: H) == nil)
   }
-  for name in ["File Transfer", "中交三航局星云测试", "C王家琪", "pdf讨论群", "文档.pdf讨论"] {
+  for name in ["File Transfer", "示例一分部晨星测试", "C王小棠", "pdf讨论群", "文档.pdf讨论"] {
     #expect(!ChatNames.isFilePreview(name))
   }
 }
@@ -194,7 +194,7 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   let f = names.resolve(view("合成乙组", ["展板明天上午送到"], time: ""))
   #expect(e.cluster != f.cluster)
   #expect(ChatNameResolver.near("AlTeam", "AITeam"))
-  #expect(ChatNameResolver.near("定制开发—桥梁健康检测系统", "定制开发一桥梁健康检测系统"))
+  #expect(ChatNameResolver.near("定制开发—示例设备检测系统", "定制开发一示例设备检测系统"))
 }
 
 @Test func weChatRedactsWholeOCRFrameBeforeDroppingSmallPrivateKeyFooter() throws {

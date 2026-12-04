@@ -23,13 +23,13 @@ import Foundation
     TranscriptLine(segment: AudioSegment(file: "\(track.rawValue)-\(start).enc", track: track,
       start: AudioPolicy.date("2026-11-11T\(start)+08:00")!, end: AudioPolicy.date("2026-11-11T\(end)+08:00")!, dbfs: -20), local: "S1", text: text)
   }
-  let question = line(.mic, "16:22:43", "16:22:55", "呃，这个chat指的是是图表是吗？图表对图表呃，那我们就先从phone开始，就先后开图表。")
-  let questionSys = line(.sys, "16:22:45", "16:22:55", "那我们就先从洞开始，就先抛开口掉。")
-  let analysis = line(.mic, "16:30:42", "16:30:57", "可能前期就是不管是项目还是产品，就是确认好，就是和客户去沟通，就是对确O我直接都说了嗯，就是需求分析对吧？嗯，呃总体设计")
-  let analysisSys = line(.sys, "16:30:45", "16:30:55", "这些都说了，就是需求分析，对吧？")
-  let echo = line(.mic, "16:34:30", "16:34:34", "有些我们可能需要在手机上进行操作。")
+  let question = line(.mic, "16:22:43", "16:22:55", "呃，这个card指的是是卡片是吗？卡片对卡片呃，那大家就先从panel开始，就先后开卡片。")
+  let questionSys = line(.sys, "16:22:45", "16:22:55", "那大家就先从灯开始，就先摆开盒掉。")
+  let analysis = line(.mic, "16:30:42", "16:30:57", "可能开头就是不管是货架还是箱子，就是数清楚，就是和库房去核对，就是对准O我全部都写了嗯，就是样品登记对吧？嗯，呃入库顺序")
+  let analysisSys = line(.sys, "16:30:45", "16:30:55", "这些都写了，就是样品登记，对吧？")
+  let echo = line(.mic, "16:34:30", "16:34:34", "有些标签可能需要在平板上重新打印。")
   // 系统声音早切段，末尾与 mic 相差一秒：仍在前后各三秒的范围内。
-  let echoSys = line(.sys, "16:34:21", "16:34:29", "还有，有些我们可能需要在手机上进行操作。")
+  let echoSys = line(.sys, "16:34:21", "16:34:29", "还有，有些标签可能需要在平板上重新打印。")
   for (mic, sys, hidden) in [(question, questionSys, false), (analysis, analysisSys, false), (echo, echoSys, true)] {
     let segments = [mic.segment, sys.segment]
     let candidates: Set<Int> = WorkerLogic.isBleed(mic: [1, 0.1], sys: [[1, 0]]) ? [0] : []
@@ -40,8 +40,8 @@ import Foundation
     #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic], meeting: true).isEmpty)
     #expect(WorkerLogic.confirmedBleed([], segments: segments, lines: [mic, sys], meeting: true).isEmpty)
   }
-  let before = line(.sys, "16:34:20", "16:34:28", "有些我们可能需要")
-  let after = line(.sys, "16:34:36", "16:34:40", "在手机上进行操作。")
+  let before = line(.sys, "16:34:20", "16:34:28", "有些标签可能需要")
+  let after = line(.sys, "16:34:36", "16:34:40", "在平板上重新打印。")
   #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [after, echo, before], meeting: true) == [0])
   let distant = line(.sys, "16:33:00", "16:33:10", echo.text)
   #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: true).isEmpty)

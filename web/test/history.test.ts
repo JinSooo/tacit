@@ -90,9 +90,9 @@ test("记录标题不用中间点：应用加冒号，微信写会话和发言�
   expect(recordTitle({ source: "mac.screen", title: "Zen · Google Search" }, true)).toBe("Google Search");
   expect(recordTitle({ source: "mac.screen", title: "Claude · Claude" })).toBe("Claude");
   expect(recordTitle({ source: "mac.screen", title: "Typora · 无标题" })).toBe("Typora");
-  expect(recordTitle({ source: "mac.wechat", title: "微信 · C童文科 · 我" })).toBe("C童文科：我");
+  expect(recordTitle({ source: "mac.wechat", title: "微信 · C童小禾 · 我" })).toBe("C童小禾：我");
   expect(recordTitle({ source: "mac.clipboard", title: "复制 · 部门定位与规划" })).toBe("复制：部门定位与规划");
-  expect(recordTitle({ source: "mac.browser", title: "中铁二十三局集团有限公司-招聘主页-国聘" })).toBe("中铁二十三局集团有限公司-招聘主页-国聘");
+  expect(recordTitle({ source: "mac.browser", title: "示例集团有限公司-招聘主页-示例招聘网" })).toBe("示例集团有限公司-招聘主页-示例招聘网");
   expect(recordTitle({ source: "mac.screen", title: "  " })).toBe("屏幕");
 });
 

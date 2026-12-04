@@ -230,7 +230,7 @@ test("样本带上录到的时间和这个人当时说的话", async () => {
   expect(sample.at).toBe(sampleStart);
   expect(sample.said).toBe("这个方案下周再定，我先把数据补齐");
   // 对话记录里的说话人写法是转写当时的标签，填了名字后也认得出来。
-  audio.resolve(s.speaker_id, "rename", "刘朝刚");
+  audio.resolve(s.speaker_id, "rename", "刘小河");
   expect(pending()).toHaveLength(0);
 });
 
@@ -395,24 +395,24 @@ test("零秒声纹可归类并标我，下发仍是归一化向量", () => {
   expect(Math.hypot(...voiceprint.vector)).toBeCloseTo(1,6);
 });
 
-// 2026-11-11 实测：和李家辰两个人的对话被拆成 70 个"说话人"，界面上出现一串"对方 1""对方 2"。
+// 2026-11-11 实测：两个人的对话被拆成 70 个"说话人"，界面上出现一串"对方 1""对方 2"。
 test("一段对话里拆碎的说话人并回确认过的人；确认过的不同人不并；在别的对话出现过的要整体像才并", () => {
   const v = (x: number, y = 0, z = 0) => { const a = Array<number>(512).fill(0); a[0] = x; a[1] = y; a[2] = z; return a; };
   const conv = (ref: string, speakers: { local: string; seconds: number; centroid: number[] }[]) =>
     audio.embeddings({ device: "mac", conversation_ref: ref, t_start: "2026-11-11T07:46:00Z", t_end: "2026-11-11T08:17:00Z", speakers: speakers.map(s => ({ ...s, track: "mic" })) }).speakers;
   // 先有两个确认过的人
   const [me, li] = conv("seed", [{ local: "S1", seconds: 200, centroid: v(1) }, { local: "S2", seconds: 200, centroid: v(0, 1) }]);
-  for (const [s, name] of [[me!, "我"], [li!, "李家辰"]] as const) {
+  for (const [s, name] of [[me!, "我"], [li!, "李小舟"]] as const) {
     new DistillStore(ctx.db).resolvePending(legacyQuestion(s.speaker_id), name === "我" ? "me" : "rename", name === "我" ? undefined : name);
   }
-  // 新的一段：一个长的"我"、一个长的李家辰（中心偏一点，没对上），加几个短窗口
+  // 新的一段：一个长的"我"、一个长的李小舟（中心偏一点，没对上），加几个短窗口
   const out = conv("talk", [
     { local: "S1", seconds: 120, centroid: v(1, 0.1) }, { local: "S2", seconds: 90, centroid: v(0.2, 1, 0.9) },
     { local: "S3", seconds: 3, centroid: v(0.8, 0.5) }, { local: "S4", seconds: 2, centroid: v(0.3, 1, 0.6) }, { local: "S5", seconds: 2, centroid: v(0, 0, -1) },
   ]);
   const names = Object.fromEntries(out.map(s => [s.local, s.is_me ? "我" : s.label]));
   expect(names.S1).toBe("我"); expect(names.S3).toBe("我");
-  // S2 那个长的没对上李家辰（相似度不到 0.5）时自成一个人，短的 S4 跟它走；S5 谁都不像，留着。
+  // S2 那个长的没对上李小舟（相似度不到 0.5）时自成一个人，短的 S4 跟它走；S5 谁都不像，留着。
   expect(names.S4).toBe(names.S2);
   expect(names.S5).not.toBe(names.S2);
   // 已确认的人不会被并走
@@ -424,12 +424,12 @@ test("同名的已确认说话人并成一个，“我”按 is_me 并", () => {
   const vec = (axis: number) => { const a = Array<number>(512).fill(0); a[axis] = 1; return a; };
   const ids = [3, 4, 5, 6].map(axis => audio.embeddings({ device: "mac", conversation_ref: `n${axis}`, t_start: "2026-11-11T01:00:00Z", t_end: "2026-11-11T01:10:00Z", speakers: [{ local: "S1", track: "mic", seconds: 60 * axis, centroid: vec(axis) }] }).speakers[0]!.speaker_id);
   const decide = (id: string, action: string, name?: string) => new DistillStore(ctx.db).resolvePending(legacyQuestion(id), action, name);
-  decide(ids[0]!, "rename", "刘朝刚"); decide(ids[1]!, "rename", " 刘朝刚 "); decide(ids[2]!, "me"); decide(ids[3]!, "me");
+  decide(ids[0]!, "rename", "刘小河"); decide(ids[1]!, "rename", " 刘小河 "); decide(ids[2]!, "me"); decide(ids[3]!, "me");
   // 确认时就已并好，再整理一遍没有可并的。
   expect(audio.mergeSameNames()).toBe(0);
   const active = audio.speakers().speakers.filter(s => s.confirmed);
-  expect(active.map(s => s.name).sort()).toEqual(["刘朝刚", "我"].sort());
-  expect(active.find(s => s.name === "刘朝刚")!.seconds).toBe(60 * 3 + 60 * 4);
+  expect(active.map(s => s.name).sort()).toEqual(["刘小河", "我"].sort());
+  expect(active.find(s => s.name === "刘小河")!.seconds).toBe(60 * 3 + 60 * 4);
 });
 
 test("录音过了保留期的试听请求删掉，不再显示还在路上", () => {
@@ -459,7 +459,7 @@ test("没有逐条声纹的未确认碎片和过了保留期的空壳删掉，�
 test("再标一次我、或起了已有的名字，并到已确认的那个人", () => {
   const first = resolve("me",0), second = resolve("me",2);
   expect(audio.speaker(second.speaker_id)).toMatchObject({ status: "merged", merged_into: first.speaker_id });
-  const a = resolve("rename",3,"李家辰"), b = resolve("rename",4,"李家辰");
+  const a = resolve("rename",3,"李小舟"), b = resolve("rename",4,"李小舟");
   expect([audio.speaker(a.speaker_id)!.status, audio.speaker(b.speaker_id)!.status].sort()).toEqual(["confirmed","merged"]);
   expect(audio.speakers().speakers.filter(s => s.is_me)).toHaveLength(1);
 });

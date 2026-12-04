@@ -156,21 +156,21 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
 }
 
 @Test func weChatGroupNicknamesPreferTheSessionListSpelling() throws {
-  let session = Element("session_item_示例小组", "示例小组\n童文科: 样品已送达\n14:31")
+  let session = Element("session_item_示例小组", "示例小组\n童小禾: 样品已送达\n14:31")
   let first = try page(tree(sessions: [session], [bubble("仓库在二楼", 0), bubble("我去拿", 60), bubble("没有昵称的话", 120), bubble("样品已送达", 180)]))
   let shot = try image(dark: true, [(0, true, false), (60, false, true), (120, true, false), (180, true, false)])
   let lines = [
-    OCRLine("重文科", minX: 71, maxX: 110, y: 4, height: 13), OCRLine("仓库在二楼", minX: 84, maxX: 160, y: 24, height: 16),
+    OCRLine("重小禾", minX: 71, maxX: 110, y: 4, height: 13), OCRLine("仓库在二楼", minX: 84, maxX: 160, y: 24, height: 16),
     OCRLine("我去拿", minX: 560, maxX: 620, y: 80, height: 16),
     OCRLine("没有昵称的话", minX: 84, maxX: 180, y: 144, height: 16),
-    OCRLine("重文科", minX: 71, maxX: 110, y: 184, height: 13), OCRLine("样品已送达", minX: 84, maxX: 160, y: 204, height: 16),
+    OCRLine("重小禾", minX: 71, maxX: 110, y: 184, height: 13), OCRLine("样品已送达", minX: 84, maxX: 160, y: 204, height: 16),
   ]
   var speakers = WeChatSpeakers()
   // 不截图也能从会话列表知道最后一条是谁说的。
-  #expect(speakers.view(first).view.messages.map(\.sender) == ["童文科"])
+  #expect(speakers.view(first).view.messages.map(\.sender) == ["童小禾"])
   speakers.learn(first, after: first, image: shot, lines: lines, live: false)
   let view = speakers.view(first)
-  #expect(view.view.messages.map(\.sender) == ["童文科", nil, "童文科"])
+  #expect(view.view.messages.map(\.sender) == ["童小禾", nil, "童小禾"])
   #expect(view.view.messages.map(\.fromMe) == [false, true, false])
   #expect(!view.complete)
 }
