@@ -458,7 +458,7 @@ test("a second crash while discarding an uncommitted restore never applies its s
 
 // Set TACIT_TEST_LARGE_BACKUP=1 on Windows for the real disk-heavy SQLCipher regression.
 test.skipIf(process.platform !== "win32" || process.env.TACIT_TEST_LARGE_BACKUP !== "1")(
-  "Windows backs up and restores encrypted pages on both sides of SQLite's 1 GiB lock",
+  "Windows upgrades, backs up and restores encrypted pages on both sides of SQLite's 1 GiB lock",
   () => {
     const temp = temporary();
     try {
@@ -477,9 +477,22 @@ test.skipIf(process.platform !== "win32" || process.env.TACIT_TEST_LARGE_BACKUP 
           for (let i = 1; i <= 260; i++) add.run(i, 4 * 1024 * 1024);
           db.db.prepare("INSERT INTO synthetic_payload VALUES (261, ?)").run(Buffer.from(tail));
         }).immediate();
+        db.db.exec(`
+          DROP TRIGGER history_import_excluded; DROP TRIGGER history_import_mapped_exclusion;
+          DROP TRIGGER history_import_deleted; DROP TRIGGER history_import_private_0; DROP TRIGGER history_import_private_1;
+          DROP TABLE history_import_sessions; DROP TABLE history_import_batches; DROP TABLE history_import_ids;
+          DROP TABLE history_import_changes; DROP TABLE history_import_days; PRAGMA user_version=18;
+        `);
       } finally { db.close(); }
+      expect(statSync(source.file).size).toBeGreaterThan(1024 ** 3);
+      const upgraded = new HubDB(source.file, sourceKey);
+      try {
+        expect(upgraded.db.pragma("user_version", { simple: true })).toBe(19);
+        expect(upgraded.get(note.id)?.body).toBe(note.body);
+        expect(upgraded.db.prepare("SELECT CAST(payload AS TEXT) FROM synthetic_payload WHERE id=261").pluck().get()).toBe(tail);
+      } finally { upgraded.close(); }
+      expect(existsSync(source.file + ".migration-v18.bak")).toBe(false);
       const size = statSync(source.file).size;
-      expect(size).toBeGreaterThan(1024 ** 3);
       const state = source.run("save", ["--output", external]);
       expect(state.error).toBeUndefined();
       expect(state.last.written_bytes).toBe(size);
