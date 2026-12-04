@@ -116,8 +116,10 @@ class TranscriptDeliveryTest {
         val private = transcript("Private exhibit", private = true)
         pair(a)
         val correction = correct(withdrawn)
-        assertEquals(listOf(withdrawn, control, correction), batch(a))
-        vault.applyUploadReceipt(a, listOf(withdrawn, control, correction), receipt(3))
+        // The private original belongs to its first hub and must not follow the phone to another one.
+        val original = listOf(withdrawn, control, private, correction)
+        assertEquals(original, batch(a))
+        vault.applyUploadReceipt(a, original, receipt(original.size))
         vault.applyChanges(a, listOf(RecordChange.SummaryExclusion(withdrawn)))
 
         vault.saveSyncConnection(null)
