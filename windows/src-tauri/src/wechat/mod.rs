@@ -12,6 +12,7 @@ mod layout;
 mod names;
 mod records;
 mod time;
+mod times;
 
 pub use layout::{chat_area_lines, parse, window_rank, OcrLine};
 pub use records::{fingerprint, RecordBuilder};
