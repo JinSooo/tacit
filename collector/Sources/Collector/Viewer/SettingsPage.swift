@@ -430,8 +430,7 @@ struct PrivacySettingsView: View {
           SettingsRow(L10n.Settings.pausedUntil(ViewerFormat.clock(until))) { Button(L10n.Settings.resumeRecording) { store.perform(.resume) } }
         default:
           SettingsRow(c.statusTitle) {
-            // 数据源全关时本来就没在记录，暂停按钮没有用处。
-            if c.sources.contains(where: \.enabled) {
+            if c.hasEnabledSource {
               HStack {
                 Button(L10n.Settings.pauseOneHour) { store.perform(.pauseHour) }
                 Button(L10n.Settings.pauseUntilTomorrow) { store.perform(.pauseTomorrow) }

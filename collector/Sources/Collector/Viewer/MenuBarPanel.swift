@@ -109,7 +109,7 @@ struct MenuBarPanel: View {
       Divider()
       VStack(alignment: .leading, spacing: 16) {
         nowText
-        hourStrip
+        if model.snapshot.hour?.isEmpty != true { hourStrip }
       }
       .padding(16)
       Divider()
@@ -148,7 +148,7 @@ struct MenuBarPanel: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
         if let subtitle {
-          Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.attention))
+          Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             .help(c.hubError ?? "")
         }
@@ -156,13 +156,15 @@ struct MenuBarPanel: View {
       Spacer(minLength: 8)
       switch c.state {
       case .recording:
-        Menu {
-          Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
-          Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
-        } label: {
-          Text(L10n.Menu.pause)
+        if c.hasEnabledSource {
+          Menu {
+            Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
+            Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
+          } label: {
+            Text(L10n.Menu.pause)
+          }
+          .menuStyle(.borderedButton).fixedSize().controlSize(.small)
         }
-        .menuStyle(.borderedButton).fixedSize().controlSize(.small)
       case .paused:
         Button(L10n.Menu.resume) { store.perform(.resume) }.controlSize(.small)
       case .noPermission:
@@ -173,7 +175,7 @@ struct MenuBarPanel: View {
   }
 
   var dot: Color {
-    if store.capture.sources.allSatisfy({ !$0.enabled }) { return Palette.faint }
+    if !store.capture.hasEnabledSource { return Palette.faint }
     switch store.capture.state {
     case .recording: return Palette.attention
     case .paused: return Color(nsColor: .tertiaryLabelColor)
@@ -203,14 +205,14 @@ struct MenuBarPanel: View {
               .lineLimit(4).multilineTextAlignment(.leading)
               .fixedSize(horizontal: false, vertical: true)
           } else {
-            Text(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while.")).font(.system(size: TextSize.body)).foregroundStyle(.secondary)
+            Text(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while.")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
               .fixedSize(horizontal: false, vertical: true)
           }
           if let at = state?.updatedAt.flatMap(ViewerTime.parse) {
-            Text(Fmt.updated(at)).font(.system(size: TextSize.caption)).foregroundStyle(.secondary)
+            Text(Fmt.updated(at)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
         } else if model.snapshot.nowError != nil {
-          Text(L10n.text(zh: "连不上后台服务，暂时看不到此刻在做什么。", en: "Can't reach the background service to show your current activity.")).font(.system(size: TextSize.body)).foregroundStyle(.secondary)
+          Text(L10n.text(zh: "连不上后台服务，暂时看不到此刻在做什么。", en: "Can't reach the background service to show your current activity.")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
         } else {
           RoundedRectangle(cornerRadius: Radius.control).fill(.quaternary).frame(height: 40)
@@ -230,17 +232,14 @@ struct MenuBarPanel: View {
       let rows = model.snapshot.hour ?? []
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline) {
-          Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(.secondary)
+          Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.muted)
           Spacer()
           if model.snapshot.hour != nil {
-            // rows：结束（没有结束时间的按开始）落在这一小时里的记录条数。
-            // 活跃：这些记录时段的并集落在这一小时内的长度，重叠只算一次。
+            // 记录时段的并集落在这一小时内的长度，重叠只算一次。
             let activity = Fmt.duration(ActiveTime.seconds(rows, within: range))
-            let summary = rows.isEmpty ? L10n.text(zh: "没有记录", en: "No records") :
-              L10n.count(rows.count, one: "%@ record, \(activity) active", other: "%@ records, \(activity) active",
-                         zh: "%@ 条记录，活跃 \(activity)")
+            let summary = L10n.text(zh: "活跃 \(activity)", en: "\(activity) active")
             Text(summary)
-              .font(.system(size: TextSize.caption)).foregroundStyle(.secondary)
+              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
               .rollingNumber(summary)
           }
         }
@@ -254,7 +253,7 @@ struct MenuBarPanel: View {
   @ViewBuilder var recentList: some View {
     if let rows = model.snapshot.recent {
       if rows.isEmpty {
-        Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(.secondary)
+        Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, minHeight: 60)
       } else {
         let runs = RecentRuns.group(rows)
@@ -268,7 +267,7 @@ struct MenuBarPanel: View {
         .padding(.horizontal, 6)
       }
     } else if let e = model.snapshot.recentError {
-      Text(L10n.text(zh: "读不到最近的记录", en: "Couldn't load recent records")).font(.system(size: TextSize.body)).foregroundStyle(.secondary).help(e).padding(.horizontal, 16).padding(.vertical, 12)
+      Text(L10n.text(zh: "读不到最近的记录", en: "Couldn't load recent records")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).help(e).padding(.horizontal, 16).padding(.vertical, 12)
     } else {
       // 占住大致高度，读完后面板不会突然变高一大截。
       Color.clear.frame(height: 5 * RecentRow.height)
@@ -301,7 +300,7 @@ struct MenuBarPanel: View {
         .buttonStyle(PanelButtonStyle()).keyboardShortcut("o").help(L10n.Menu.open).accessibilityLabel(L10n.Menu.open)
     }
     .font(.system(size: TextSize.body))
-    .foregroundStyle(.secondary)
+    .foregroundStyle(Palette.muted)
     .animation(Motion.standard, value: store.pending.isEmpty)
   }
 }
@@ -334,7 +333,7 @@ struct RecentRow: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
             .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-          if let line = snippet, line != title {
+          if let line = detail, line != title {
             Text(line).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
           }
         }
@@ -385,16 +384,18 @@ struct RecentRow: View {
     return RecordText.title(record)
   }
 
-  /// 正文压成一行；没有正文时用网址的域名或所在目录。
-  var snippet: String? {
-    if chat != nil, case .object(let extra)? = record.context?["extra"], let sender = extra["sender"]?.text, let body = record.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-      return "\(sender)：\(body.split(whereSeparator: \.isNewline).joined(separator: " "))"
-    }
-    let text = (record.body ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { !$0.isEmpty }.joined(separator: " ")
-    if !text.isEmpty { return text }
+  /// 标题已经说了内容的，这里写从哪来：工具和项目、应用、网站。聊天写最新一句，其他记录写正文。
+  var detail: String? {
+    if let origin = RecordText.origin(record) { return origin }
     if let url = record.contextText("url").flatMap(URL.init(string:)), let host = url.host() { return host }
-    return (record.contextText("repo") ?? record.contextText("cwd")).map { ($0 as NSString).abbreviatingWithTildeInPath }
+    let identity = TimelineSourceIdentity(record: record)
+    if chat == nil, identity.isDesktopWindow { return identity.appLabel }
+    let text = L10n.transcript(record.body ?? "").replacingOccurrences(of: #"(?m)^\[\d{2}:\d{2}:\d{2}\]\s*"#, with: "", options: .regularExpression)
+      .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+    guard !text.isEmpty else { return nil }
+    // 一对一聊天里对方的话，名字就是标题。
+    guard let chat, let speaker = ChatMessage.speaker(record), speaker != chat else { return text }
+    return L10n.text(zh: "\(speaker)：\(text)", en: "\(speaker): \(text)")
   }
 }
 
@@ -406,36 +407,26 @@ struct HourBar: View {
 
   var body: some View {
     let span = range.upperBound.timeIntervalSince(range.lowerBound)
-    VStack(spacing: 3) {
-      Canvas { context, size in
-        guard span > 0 else { return }
-        let position = { (date: Date) in
-          CGFloat(min(max(date.timeIntervalSince(range.lowerBound) / span, 0), 1)) * size.width
-        }
-        for record in records {
-          let end = record.end ?? record.start
-          guard end >= range.lowerBound, record.start <= range.upperBound else { continue }
-          let startX = position(record.start)
-          let width = position(end) - startX
-          let inset = min(1, max(0, width) / 4)
-          let markWidth = max(1.5, width - 2 * inset)
-          let x = max(0, min(startX + inset, size.width - markWidth))
-          let rect = CGRect(x: x, y: 0, width: markWidth, height: size.height)
-          context.fill(Capsule().path(in: rect), with: .color(accent))
-        }
+    Canvas { context, size in
+      guard span > 0 else { return }
+      let position = { (date: Date) in
+        CGFloat(min(max(date.timeIntervalSince(range.lowerBound) / span, 0), 1)) * size.width
       }
-      .frame(height: 6)
-      .background(.quaternary, in: Capsule())
-      .accessibilityHidden(true)
-      HStack {
-        Text(ViewerFormat.clock(range.lowerBound))
-        Spacer()
-        Text(ViewerFormat.clock(range.lowerBound.addingTimeInterval(span / 2)))
-        Spacer()
-        Text(L10n.text(zh: "现在", en: "Now"))
+      for record in records {
+        let end = record.end ?? record.start
+        guard end >= range.lowerBound, record.start <= range.upperBound else { continue }
+        let startX = position(record.start)
+        let width = position(end) - startX
+        let inset = min(1, max(0, width) / 4)
+        let markWidth = max(1.5, width - 2 * inset)
+        let x = max(0, min(startX + inset, size.width - markWidth))
+        let rect = CGRect(x: x, y: 0, width: markWidth, height: size.height)
+        context.fill(Capsule().path(in: rect), with: .color(accent))
       }
-      .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(.secondary)
     }
+    .frame(height: 6)
+    .background(.quaternary, in: Capsule())
+    .accessibilityHidden(true)
   }
 }
 

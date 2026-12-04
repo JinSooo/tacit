@@ -68,6 +68,13 @@ enum ConversationText {
   static func title(_ raw: String, source: String, appShown: Bool = false) -> String {
     RecordTitles.display(raw, source: source, appShown: appShown) ?? SourceInfo.name(source)
   }
+
+  /// AI 会话的标题就是第一句话，另起一行写工具和项目。
+  static func origin(_ r: HistoryRecord) -> String? {
+    guard let tool = AgentTools.session(source: r.source) else { return nil }
+    let place = (r.contextText("repo") ?? r.contextText("cwd")).map { ($0 as NSString).lastPathComponent }
+    return [tool.label, place].compactMap { $0 }.joined(separator: L10n.comma)
+  }
 }
 
 extension Lane {
