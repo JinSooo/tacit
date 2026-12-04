@@ -165,10 +165,10 @@ class HubE2eTest {
         assertEquals(purge, audio.purgeBefore)
         assertTrue(phone.send("audio.sync.ack", audio.ack()).getBoolean("acknowledged"))
         assertNull(AudioSync.parse(phone.send("audio.sync")).purgeBefore)
+        val directExcluded = recording(device, "fixture:direct-exit", Instant.now().minusSeconds(10))
         runBlocking {
-            val record = recording(device, "fixture:direct-exit", Instant.now().minusSeconds(10))
-            assertEquals(1, phone.send("ingest", JSONObject().put("records", JSONArray(listOf(record)))).getInt("accepted"))
-            excludeWhileWriting(record, phone::send)
+            assertEquals(1, phone.send("ingest", JSONObject().put("records", JSONArray(listOf(directExcluded)))).getInt("accepted"))
+            excludeWhileWriting(directExcluded, phone::send)
         }
 
         // Keep the LAN listener active after removal so the authenticated client sees plain 401.
@@ -183,12 +183,13 @@ class HubE2eTest {
             .put("addrs", JSONArray(listOf(relayUrl)))
         val relayInvite = Invitation.parse("tacit://pair?d=${invitationData.toString().toByteArray().base64url()}")
         val relayKeys = DeviceEnvelope.generate()
+        val continuity = DeviceEnvelope.audioContinuity(relayInvite, keys, DeviceEnvelope.public(relayKeys).base64url())
         runBlocking {
             lateinit var paired: PairedDevice
             pairWithAvailableTransport(relayInvite, relayKeys, "信箱测试手机", findMac = {
                 relayInvite.addresses.firstOrNull { matchesHub(it, relayInvite.hubId) }
                     ?: throw MacUnavailable(false)
-            }) { pairedDevice, directOrigin ->
+            }, continuity = continuity) { pairedDevice, directOrigin ->
                 assertNull(directOrigin)
                 paired = pairedDevice
             }
@@ -207,12 +208,19 @@ class HubE2eTest {
                 attachRecordContexts(body,ids,mobile.uploadAttempts(ids))
             })
             var confirmed = false
+            val expectedIds = mutableListOf(id)
+            var expectedGuard = emptySet<String>()
             val exchange = RelayExchange(protocol, journal, mailbox, { delivery, receipt ->
-                assertEquals(listOf(id), delivery.ids)
+                assertEquals(expectedIds, delivery.ids)
+                assertEquals(expectedGuard, delivery.guarded)
                 assertTrue(uploadReceipt(receipt, delivery.ids.size).isEmpty())
                 confirmed = true
             })
             exchange.drain()
+            val earlierNotices = mutableListOf<RecordChange>()
+            pullChanges({ op, body -> exchange.send(op, body) }) { earlierNotices += it }
+            assertEquals(listOf(RecordChange.SummaryExclusion(directExcluded.getString("id"))), earlierNotices)
+            journal.finishRound()
             val receipt = exchange.sendWrite("ingest", upload.request, listOf(id))
             assertEquals(1, receipt.getInt("accepted"))
             assertTrue(confirmed)
@@ -240,6 +248,28 @@ class HubE2eTest {
                 .getJSONArray("saved").length())
             journal.finishRound()
             excludeWhileWriting(record, exchange::send)
+
+            val replay = recording(paired.id, "fixture:excluded-replay", Instant.now().minusSeconds(900))
+                .put("distill_excluded", true)
+            val replayId = replay.getString("id")
+            val guardedBatch = listOf(replayId to replay)
+            expectedIds.clear()
+            expectedIds += replayId
+            expectedGuard = guardedUploadIds(guardedBatch)
+            val guarded = requireNotNull(relayUpload(protocol, guardedBatch, mailbox.messageBytes))
+            val guardedReceipt = exchange.sendWrite("ingest", guarded.request, expectedIds, expectedGuard)
+            assertTrue(acceptsGuardedUpload(guardedReceipt))
+            assertEquals(1, guardedReceipt.getInt("accepted"))
+            // A second encrypted upload uses a new nonce after a lost receipt.
+            val retry = requireNotNull(relayUpload(protocol, guardedBatch, mailbox.messageBytes))
+            val retried = exchange.sendWrite("ingest", retry.request, expectedIds, expectedGuard)
+            assertTrue(acceptsGuardedUpload(retried))
+            assertEquals(1, retried.getInt("duplicates"))
+            assertEquals(replay.getString("body"), request("/v1/records/$replayId", "GET").getString("body"))
+            journal.finishRound()
+            val changes = mutableListOf<RecordChange>()
+            pullChanges({ op, body -> exchange.send(op, body) }) { changes += it }
+            assertEquals(listOf(RecordChange.SummaryExclusion(replayId)), changes)
         }
     }
 }

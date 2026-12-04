@@ -5,6 +5,7 @@ import { base32, base64url, deviceID, WireError } from "./envelope.ts";
 import { devicePermissionDenied, isPairingRole, projectionRoles, type DeviceRole } from "./permissions.ts";
 import { touchProjectionDay } from "./projection-store.ts";
 import { localDateString } from "../local-date.ts";
+import { rememberAndroidPairing } from "./summary-exclusions.ts";
 
 type SQL = HubDB["db"];
 type Actor = { actor?: string; force?: boolean; now?: number };
@@ -156,6 +157,7 @@ export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: 
 }
 
 function deleteDevice(sql: SQL, id: string, options: Actor, code?: string) {
+  rememberAndroidPairing(sql, id);
   sql.prepare("DELETE FROM device_changes WHERE device=?").run(id);
   clearDeviceReceipts(sql, id, false);
   sql.prepare(`UPDATE relay_mailboxes SET state='revoked', token=NULL, move_body=NULL, move_id=NULL WHERE device=?`).run(id);

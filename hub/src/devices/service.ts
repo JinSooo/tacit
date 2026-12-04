@@ -14,7 +14,8 @@ import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStor
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
 import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
-import { acknowledgeDeviceChanges, enqueueSummaryExclusions, ownedSummaryExclusions } from "./summary-exclusions.ts";
+import { acknowledgeDeviceChanges, androidAudioOwners, enqueueRepairedAndroidDeletions, enqueueSummaryExclusions, ownedSummaryExclusions,
+  registerAndroidPairingProof, verifyAndroidPairingProof } from "./summary-exclusions.ts";
 import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
 import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
@@ -301,6 +302,7 @@ export class DeviceService {
     this.sql.transaction(() => {
       if (this.boundHubID() !== identity.hubID) {
         this.sql.prepare("DELETE FROM device_changes").run();
+        this.sql.prepare("DELETE FROM android_audio_pairing_keys").run();
         this.relay.revokeDevice();
         for (const { id } of this.sql.prepare<[], { id: string }>("SELECT id FROM devices").all()) {
           auditSecurity(this.sql, "device.remove", { target: id, code: "hub_identity_changed", now: this.clock() });
@@ -628,7 +630,7 @@ export class DeviceService {
     const execute = async () => {
       if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
       if (device !== null) this.touch(device, registered!.public_key);
-      return await this.execute(input, nonce, device, pairKey, identity.hubID, envelope.ct.length - suite.aead.tagSize, context,
+      return await this.execute(input, nonce, device, pairKey, identity, envelope.ct.length - suite.aead.tagSize, context,
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"));
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
@@ -672,7 +674,9 @@ export class DeviceService {
   }
 
   private async execute(input: Record<string, unknown> | null, nonce: string, device: string | null,
-                        pairKey: Buffer | null, hubID: string, requestBytes: number, context?: RelayRequest, hash?: string): Promise<Result | null> {
+                        pairKey: Buffer | null, identity: Awaited<ReturnType<typeof identityFromRaw>>, requestBytes: number,
+                        context?: RelayRequest, hash?: string): Promise<Result | null> {
+    const { hubID } = identity;
     const space = context?.mailbox.space, up = context?.mailbox.up;
     let retryRead = false;
     if (context) {
@@ -727,7 +731,7 @@ export class DeviceService {
         .run(device ?? "", nonce, now).changes > 0;
       const replay = () => context ? null : fail(400, "请求 nonce 已使用");
       if (device === null && op === "pair") {
-        return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember);
+        return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember, identity.keys);
       }
       if (context?.mailbox.state === "pair_reply") return null;
       const memoryOnly = uncachedReads.has(op);
@@ -780,7 +784,7 @@ export class DeviceService {
   }
 
   private async pair(body: Record<string, unknown>, publicKey: Buffer, hubID: string, nonce: string, context: RelayRequest | undefined,
-                     claim: () => boolean, remember: (result: Result) => Result) {
+                     claim: () => boolean, remember: (result: Result) => Result, hubKeys: CryptoKeyPair) {
     const now = this.clock(), invite = this.currentInvite(now), code = base64url(body.code, 16);
     const key = code && pairReceiptKey(code);
     const platform = body.platform;
@@ -810,6 +814,8 @@ export class DeviceService {
     if (!valid) return commitError(fail(403, "配对邀请无效或已过期"), "invite_invalid");
     if (!validDevice) return commitError(fail(400, "设备名称或平台无效"), "platform_or_name_invalid");
     if (platform === "android" && invite.role === "admin") return commitError(fail(403, devicePermissionDenied), "platform_role");
+    const continuityKey = platform === "android"
+      ? await verifyAndroidPairingProof(body.audio_continuity, hubKeys, code.toString("base64url"), publicKey) ?? publicKey : null;
     const conflictingKey = () => this.sql.prepare("SELECT 1 FROM devices WHERE public_key=? AND (local_only=1 OR role='agent')").get(publicKey);
     if (conflictingKey()) return commitError(fail(409, "公钥已用于其他设备"), "key_conflict");
     const device_id = allocateDeviceID(this.sql, platform);
@@ -840,6 +846,7 @@ export class DeviceService {
         this.sql.prepare("DELETE FROM distill_state WHERE k=?").run(inviteKey);
         this.sql.prepare("INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role) VALUES(?,?,?,?,?,?,?)")
           .run(device_id, name, platform, publicKey, at, at, invite.role);
+        if (continuityKey) registerAndroidPairingProof(this.sql, device_id, continuityKey);
         auditSecurity(this.sql, "pair.complete", { actor: device_id, target: device_id, code: invite.role, now: this.clock() });
         if (projectionRoles(invite.role)) touchProjectionDay(this.sql, localDateString(this.clock()));
         if (provisioned) this.relay.setState(provisioned.box, "active");
@@ -900,7 +907,7 @@ export class DeviceService {
         if (!g || !same || g.private || !saveSummary(this.hub, g, item)) { stale.push(item.id); continue; }
         saved.push(item.id);
       }
-      const excluded = ownedSummaryExclusions(this.sql, device, items.flatMap(item => item.record_ids));
+      const excluded = ownedSummaryExclusions(this.sql, androidAudioOwners(this.sql, device), items.flatMap(item => item.record_ids));
       return { saved, stale, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
     }).immediate();
   }
@@ -1061,11 +1068,18 @@ export class DeviceService {
       case "sync": {
         const cursor = cursorOf(body.cursor);
         const includeExclusions = access.platform === "android" && body.summary_exclusions === true;
-        if (includeExclusions && !this.hub.frozen) enqueueSummaryExclusions(this.hub, device, this.clock());
+        if (includeExclusions && !this.hub.frozen) {
+          const owners = androidAudioOwners(this.sql, device);
+          this.sql.transaction(() => {
+            enqueueSummaryExclusions(this.hub, device, owners, this.clock());
+            enqueueRepairedAndroidDeletions(this.sql, device, owners);
+          }).immediate();
+        }
         return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions), language: readGeneral(this.hub).language });
       }
       case "sync.ack":
-        acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor), access.platform === "android" && body.summary_exclusions === true);
+        acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor),
+          access.platform === "android", access.platform === "android" && body.summary_exclusions === true);
         return ok({ ok: true });
       case "audio.sync": return ok(this.audio.sync(device));
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));
