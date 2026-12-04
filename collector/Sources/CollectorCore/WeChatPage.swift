@@ -42,11 +42,8 @@ public struct WeChatPage: Equatable, Sendable {
   private static let sessionPrefix = "session_item_"
   private static let maxElements = 3000
   private static let maxDepth = 60
-  /// 图片、视频、表情和语音没有文字，微信给的是这些占位字。
-  private static let placeholders: Set<String> = [
-    "图片", "视频", "表情", "动画表情", "自定义表情", "语音",
-    "Photo", "Image", "Video", "Sticker", "Animated Stickers", "Custom Stickers", "Audio", "Voice",
-  ]
+  /// 图片、视频、表情和语音没有文字，微信给的是这些占位字；表情后面可能带“ [名字]”。
+  private static let placeholder = #"^(图片|视频|语音|Photo|Image|Video|Audio|Voice|(表情|动画表情|自定义表情|Stickers?|Animated Stickers|Custom Stickers)( \[.*\])?)$"#
 
   /// `windows` 第一个是当前的主窗口。
   public static func read<E: WeChatElement>(_ windows: [E], deadline: Date) -> Read {
@@ -109,7 +106,7 @@ public struct WeChatPage: Equatable, Sendable {
   private static func ownText(_ title: String) -> String {
     let text = title.replacingOccurrences(of: #"\n(引用 .+ 的[消訊]息|Quote .+'s message) ?: [\s\S]*$"#, with: "", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return placeholders.contains(text) ? "" : text
+    return text.range(of: placeholder, options: .regularExpression) == nil ? text : ""
   }
 
   /// 一行会话是“名字、[未读数]、最后一句、时间、免打扰”，未读数也可能写在最后一句开头。

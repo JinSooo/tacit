@@ -63,7 +63,7 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
   let current = Element("session_item_示例小组", "示例小组\n[2] \n示例同事: 样品已送达\n14:31\n")
   let root = tree(sessions: [other, current], [
     Element("virtual_cell"), bubble("早先的话", -20), Element("", "14:20"), Element("", "示例同事加入了群聊"),
-    bubble("Photo", 60), bubble("收到\n引用 示例同事 的消息 : 样品什么时候到", 120), bubble("样品已送达", 200),
+    bubble("Photo", 60), bubble("Animated Stickers [加油]", 60), bubble("收到\n引用 示例同事 的消息 : 样品什么时候到", 120), bubble("样品已送达", 200),
   ])
   let result = try page(root)
   #expect(result.chat == "示例小组")
