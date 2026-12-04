@@ -8,8 +8,12 @@ struct DataBackupSettingsRow: View {
   @State private var showing = false
 
   var body: some View {
-    SettingsRow(L10n.text(zh: "整库备份", en: "Full data backup")) {
+    SettingsRow {
       Button(L10n.text(zh: "备份…", en: "Back up…")) { showing = true }
+    } label: {
+      Text(L10n.text(zh: "整库备份", en: "Full data backup"))
+      Text(L10n.text(zh: "另存完整的一份，搬到服务器时用。", en: "Saves one complete copy, for moving to a server."))
+        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     .sheet(isPresented: $showing) { DataBackupSheet(config: config) }
   }

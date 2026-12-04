@@ -41,7 +41,11 @@ public enum RecordTitles {
     if source == "mac.audio" || source == "windows.audio" { return L10n.text(zh: "对话", en: "Conversation", lang: lang) }
     if source == "android.audio" { return L10n.text(zh: "手机录音", en: "Phone recording", lang: lang) }
     if source == "android.notification" || source == "android.usage" { return t }
-    let parts = t.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    var parts = t.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // 会话没有项目或没有用户的话时，采集端固定存这两个词。
+    if lang == .en, AgentTools.session(source: source) != nil {
+      parts = parts.map { ["未知项目": "Unknown project", "AI 回复": "AI reply"][$0] ?? $0 }
+    }
     guard parts.count > 1 else { return parts.first ?? t }
     let comma = lang == .zh ? "，" : ", "
     let colon = lang == .zh ? "：" : ": "
