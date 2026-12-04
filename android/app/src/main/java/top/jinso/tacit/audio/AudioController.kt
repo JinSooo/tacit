@@ -259,6 +259,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         } else null,
         playingClip = playback.playingClip(includeTranscript = false),
         busyConversations = manualTranscriptions.value.keys + pendingDeletes,
+        setAside = ledger.setAside(macVoiceprint()),
     )
     private fun macPolicy() = app.vault.macAudioPolicy()
     /** Caller holds [lock]. */

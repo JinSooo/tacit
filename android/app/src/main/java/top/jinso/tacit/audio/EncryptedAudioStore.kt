@@ -180,7 +180,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         // Transcription of adjacent clips may still depend on the user's voice in earlier retained PCM.
         val retainedUnfinished = clips.values.filter { clip ->
             val id = clip.getString("id")
-            id !in published && atomicCopyPaths(file(id)).any { it.isFile }
+            id !in published && awaitsTranscript(clip, protection) && atomicCopyPaths(file(id)).any { it.isFile }
         }
         val unfinished = retainedUnfinished.mapTo(HashSet()) { it.optString("conversation") }
         // A captured clip still waiting for analysis may join an existing conversation on its next worker run.

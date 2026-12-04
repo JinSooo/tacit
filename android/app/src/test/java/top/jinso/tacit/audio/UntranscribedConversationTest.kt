@@ -435,6 +435,7 @@ class UntranscribedConversationTest {
         assertEquals((35..60 step 5) + 62 + (65..90 step 5), publishedMinutes())
         val partial = AudioLedger(store).listConversations().single()
         assertEquals((0..30 step 5) + (95..120 step 5), partial.untranscribedClipIds.map(minutes::getValue))
+        assertEquals(partial.untranscribedClipIds.toSet(), AudioLedger(store).setAside())
 
         // The user was still there, only listening: speaking again brings in the half hour before it.
         published.clear()
@@ -457,6 +458,17 @@ class UntranscribedConversationTest {
         val conversation = AudioLedger(store).listConversations().single()
         assertEquals(listOf("rec:$mine"), conversation.recordIds)
         assertFalse(conversation.hasUntranscribedClips)
+        assertFalse(awaitsTranscript(store.clips().last(), AudioCleanupProtection()))
+    }
+
+    @Test fun onlySpeechThatMayStillBeTranscribedHoldsBackCleanup() {
+        val clip = JSONObject().put("id", "c").put("conversation", "conv").put("start", 1_000L).put("samples", SAMPLE_RATE)
+        fun heard(vararg done: Boolean) = clip.put("utterances", JSONArray(done.map { JSONObject().put("done", it) }))
+        assertTrue(awaitsTranscript(clip, AudioCleanupProtection()))
+        assertTrue(awaitsTranscript(heard(true, false), AudioCleanupProtection()))
+        assertFalse(awaitsTranscript(heard(true, false), AudioCleanupProtection(setAside = setOf("c"))))
+        assertFalse(awaitsTranscript(heard(true, true), AudioCleanupProtection()))
+        assertTrue(awaitsTranscript(heard(true, true), AudioCleanupProtection(busyConversations = setOf("conv"))))
     }
 
     @Test fun restoreIgnoredCandidatesReEnablesSkippedPlayableVoices() {

@@ -355,6 +355,17 @@ internal class AudioLedger(private val store: AudioStore) {
             voice != null, present, allowed, isClipConfirmed(clip))
     }
 
+    /**
+     * Analyzed clips nothing will transcribe on its own: other people talking, too far from the user's words.
+     * Until the user's voice is known, any of them may still turn out to matter.
+     */
+    fun setAside(mac: MacVoiceprint? = null): Set<String> {
+        val voice = meVoice(mac) ?: return emptySet()
+        val speech = meSpeech(mac)
+        return store.clips().filter { it.getBoolean("analyzed") && !eligible(it, allowed = true, mac, voice, speech) }
+            .mapTo(HashSet()) { it.getString("id") }
+    }
+
     fun rename(id: String, name: String?) {
         val clean = name?.trim()?.takeIf(String::isNotEmpty)
         require(clean == null || (clean.length <= 80 && clean.none(Char::isISOControl))) { "姓名需在 80 字以内" }
