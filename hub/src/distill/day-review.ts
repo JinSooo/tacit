@@ -22,6 +22,8 @@ import { eligibleDistillRoot } from "./segment-exclusion.ts";
 
 const MINUTE = 60_000;
 const MISC_SECONDS = 5 * 60;
+/** 停顿或被另一件事打断不到这么久，仍算同一段（2026-12-04 决定）。 */
+const PAUSE = 10 * MINUTE;
 const EVIDENCE_WINDOW = 2 * MINUTE;
 // 跨进窗口的记录最早从窗口前多久开始：录音、AI 会话批次都不超过 24 小时，留一倍余量；否则按结束时间找跨界记录要扫全部历史。
 const LONGEST_RECORD = 48 * 60 * MINUTE;
@@ -47,6 +49,8 @@ type Span = [number, number];
 type Activity = {
   key: string; kind: Kind; projectId: string | null;
   start: number; end: number; records: ReviewRecord[]; audioClaims?: Span[];
+  /** 用户在这场对话里说过话：断开的小组里只有别人说话，也算用户参与。 */
+  userSpoke?: true;
 };
 type Piece = { activity: Activity; start: number; end: number };
 /** peers：同一时间各自成段的其他活动的记录，不算进这一段。 */
@@ -429,12 +433,13 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
   const recordings = new Map(rows.filter(r => AUDIO_SOURCES.has(r.source)).map(r => [`${r.id}:${r.start}`, r]));
   const audio = groupConversations([...recordings].map(([id, r]) =>
     ({ id, source: r.source, device: r.device, start_ms: r.start, end_ms: r.end, app: r.app, private: false })), normalizeDevice);
-  const voices = new Map<ReviewRecord, { id: string; thread: string | null }>();
+  const voices = new Map<ReviewRecord, { id: string; thread: string | null; userSpoke: boolean }>();
   for (const conversation of audio) {
     const members = conversation.record_ids.map(id => recordings.get(id)!);
     const threads = new Set(members.flatMap(record => record.thread ?? []));
     const thread = threads.size === 1 ? [...threads][0]! : null;
-    for (const record of members) voices.set(record, { id: conversation.id, thread });
+    const userSpoke = members.some(record => record.evidence.some(e => e.role === "user"));
+    for (const record of members) voices.set(record, { id: conversation.id, thread, userSpoke });
   }
   const projects = new Map(rows.flatMap(r => r.thread ? [[r.thread, r.projectId] as const] : []));
   const groups: Activity[] = [], open = new Map<string, Activity>();
@@ -453,6 +458,7 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
       open.set(key, group); groups.push(group);
     }
     group.records.push(row);
+    if (voice?.userSpoke) group.userSpoke = true;
     if (row.audioClaims) (group.audioClaims ??= []).push(...row.audioClaims);
     group.end = Math.max(group.end, row.end);
   }
@@ -611,8 +617,9 @@ function splitOverlaps(activities: Activity[], accepts = eligible): Candidate[] 
     if (piece.activity !== concurrent) return candidatesIn(piece).filter(accepted);
     const whole = members.filter(a => a.start < piece.end && a.end > piece.start)
       .flatMap(activity => candidatesIn({ activity, start: piece.start, end: piece.end })).filter(accepted);
-    const shown = whole.flatMap(c => splitAtSwitches(c, whole.filter(o => o.activity !== c.activity))).filter(accepted);
-    return shown.map(c => ({ ...c, peers: new Set(shown.filter(o => o.activity !== c.activity).flatMap(o => o.activity.records)) }));
+    // 按 key 认“另一件事”：同一场对话、同一会话断开的小组随后可能接回一段，彼此的记录不能互相排除。
+    const shown = whole.flatMap(c => splitAtSwitches(c, whole.filter(o => o.activity.key !== c.activity.key))).filter(accepted);
+    return shown.map(c => ({ ...c, peers: new Set(shown.filter(o => o.activity.key !== c.activity.key).flatMap(o => o.activity.records)) }));
   });
   // 瞬时事件落在可见段内时作为来源和原文归入该段，否则同一时刻保留意图最强的事件。
   points.sort((a, b) => a.start - b.start || eventRank(b.records[0]!) - eventRank(a.records[0]!) || a.key.localeCompare(b.key));
@@ -626,13 +633,13 @@ function splitOverlaps(activities: Activity[], accepts = eligible): Candidate[] 
   return candidates.sort((a, b) => a.start - b.start || a.activity.key.localeCompare(b.activity.key));
 }
 
-/** 另一件事整个落在这段自己的记录空档里，是中途换了事：在那里断开，回来另起一段。 */
+/** 另一件事整个落在这段自己不短于 PAUSE 的记录空档里，是中途换了事：在那里断开，回来另起一段。 */
 function splitAtSwitches(candidate: Candidate, others: Candidate[]): Candidate[] {
   const spans = [...candidate.spans].sort((x, y) => x[0] - y[0]);
   const groups: Span[] = [];
   for (const [from, to] of spans) {
     const last = groups.at(-1);
-    if (last && !others.some(o => o.start >= last[1] && o.end <= from)) last[1] = Math.max(last[1], to);
+    if (last && (from - last[1] < PAUSE || !others.some(o => o.start >= last[1] && o.end <= from))) last[1] = Math.max(last[1], to);
     else groups.push([from, to]);
   }
   if (groups.length < 2) return [candidate];
@@ -645,23 +652,24 @@ const CONCURRENT_KINDS = new Set<Kind>(["thread", "speech", "session", "chat"]);
  * 只有别人说话或只有时间骨架的仍按证据区间让位，原文留在同时进行的那一段里。
  */
 function concurrentActivity(a: Activity) {
-  return CONCURRENT_KINDS.has(a.kind) && a.records.some(r => !SKELETON_SOURCES.has(r.source) && r.evidence.some(e => e.role === "user"));
+  return CONCURRENT_KINDS.has(a.kind) && (a.userSpoke ||
+    a.records.some(r => !SKELETON_SOURCES.has(r.source) && r.evidence.some(e => e.role === "user")));
 }
 const concurrent: Activity = { key: "", kind: "misc", projectId: null, start: 0, end: 0, records: [] };
 
 function sameActivity(a: Candidate, b: Candidate) {
-  return a.activity.key === b.activity.key && ["thread", "session", "chat"].includes(a.activity.kind);
+  return a.activity.key === b.activity.key && CONCURRENT_KINDS.has(a.activity.kind);
 }
 
 function canMerge(a: Candidate, b: Candidate, gap: number) {
   return sameActivity(a, b) && b.start - a.end <= gap &&
     ![...a.primary, ...b.primary].some(record => crossesOwnedAudio(record.audioClaims, a.start, Math.max(a.end, b.end))) &&
-    unionSeconds([...a.spans, ...b.spans]) * 1000 >= 0.6 * (b.end - a.start);
+    (b.start - a.end < PAUSE || unionSeconds([...a.spans, ...b.spans]) * 1000 >= 0.6 * (b.end - a.start));
 }
 
 /**
  * 排在 i 后面、可与它接续的同活动段。和它同时进行的其他段不算隔开；
- * 完全落在两段空档里的段说明中途换了事，照旧挡在中间。
+ * 完全落在两段不短于 PAUSE 的空档里的段说明中途换了事，照旧挡在中间。
  */
 function nextNeighbor<T>(list: T[], i: number, candidate: (item: T) => Candidate) {
   const a = candidate(list[i]!);
@@ -670,7 +678,8 @@ function nextNeighbor<T>(list: T[], i: number, candidate: (item: T) => Candidate
   const b = candidate(list[j]!);
   for (let k = i + 1; k < j; k++) {
     const c = candidate(list[k]!);
-    if (!concurrentActivity(a.activity) || !concurrentActivity(c.activity) || (c.start >= a.end && c.end <= b.start)) return -1;
+    if (!concurrentActivity(a.activity) || !concurrentActivity(c.activity) ||
+      (b.start - a.end >= PAUSE && c.start >= a.end && c.end <= b.start)) return -1;
   }
   return j;
 }
@@ -679,7 +688,7 @@ function mergedCandidate(a: Candidate, b: Candidate): Candidate {
   const primary = [...new Set([...a.primary, ...b.primary])], spans = [...a.spans, ...b.spans];
   const peers = a.peers || b.peers ? new Set([...a.peers ?? [], ...b.peers ?? []]) : undefined;
   return { ...a, end: b.end, primary, spans, seconds: unionSeconds(spans), ...(peers ? { peers } : {}),
-    activity: { ...a.activity, start: a.start, end: b.end, records: primary } };
+    activity: { ...a.activity, ...(b.activity.userSpoke ? { userSpoke: true } : {}), start: a.start, end: b.end, records: primary } };
 }
 
 function mergeAdjacent(candidates: Candidate[], gap: number) {
@@ -697,7 +706,27 @@ function mergeAdjacent(candidates: Candidate[], gap: number) {
     candidates[merge] = mergedCandidate(candidates[merge]!, candidates[partner]!);
     candidates.splice(partner, 1);
   }
-  return candidates;
+  return separatePeers(candidates);
+}
+
+/** 接续跨过打断后，两件同时进行的事时间上叠在一起：各自的记录仍只归自己那一段。candidates 按开始时间排列。 */
+function separatePeers(candidates: Candidate[]) {
+  const concurrentOnes = candidates.filter(c => concurrentActivity(c.activity));
+  const added = new Map<Candidate, ReviewRecord[]>();
+  const exclude = (c: Candidate, other: Candidate) => {
+    const records = added.get(c) ?? [];
+    records.push(...other.primary);
+    added.set(c, records);
+  };
+  for (const [i, a] of concurrentOnes.entries()) {
+    for (let j = i + 1; j < concurrentOnes.length && concurrentOnes[j]!.start < a.end; j++) {
+      const b = concurrentOnes[j]!;
+      if (a.activity.key === b.activity.key || b.end <= a.start) continue;
+      exclude(a, b);
+      exclude(b, a);
+    }
+  }
+  return candidates.map(c => added.has(c) ? { ...c, peers: new Set([...c.peers ?? [], ...added.get(c)!]) } : c);
 }
 
 function mergedDescription(preferred: string, other: string, lang: Lang) {
@@ -834,20 +863,20 @@ export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 
   const activitySeconds = new Map<string, number>();
   for (const c of candidates) activitySeconds.set(c.activity.key, (activitySeconds.get(c.activity.key) ?? 0) + c.seconds);
   const leadingActivity = [...activitySeconds.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  mergeAdjacent(candidates, gap);
-  const selected = limitCandidates(candidates, leadingActivity);
+  const merged = mergeAdjacent(candidates, gap);
+  const selected = limitCandidates(merged, leadingActivity);
   const segments = reviewSegments(rows, selected);
   const dependencyRecordIds = new Set(segments.flatMap(segment => segment.dependencies));
   const selectedSet = new Set(selected), visibleIds = new Set(segments.flatMap(s => s.records.map(r => r.id)));
   const withoutEvidence = allCandidates.filter(a => !a.primary.some(r =>
     r.evidence.some(entry => evidenceInPiece(entry, r, a))));
-  const omitted = [...withoutEvidence, ...candidates.filter(a => !selectedSet.has(a))]
+  const omitted = [...withoutEvidence, ...merged.filter(a => !selectedSet.has(a))]
     .sort((a, b) => a.start - b.start);
   const omittedRecordIds = [...new Set([...rows.filter(r => !visibleIds.has(r.id)).map(r => r.id), ...omitted.flatMap(a => recordMembership(a, rows.filter(r => inPiece(r, a)))
     .flatMap(r => visibleIds.has(r.id) ? [] : [r.id]))])];
   return {
     segments, omittedRecordIds, dependencyRecordIds: [...dependencyRecordIds],
-    diagnostics: { candidateCount, mergedCount: evidenceCount - candidates.length, omittedCount: omitted.length,
+    diagnostics: { candidateCount, mergedCount: evidenceCount - merged.length, omittedCount: omitted.length,
       longestActivityRetained: !leadingActivity || selected.some(c => c.activity.key === leadingActivity),
       fallbackCount: segments.filter(s => !s.evidence.length).length },
   };

@@ -249,3 +249,87 @@ test("OpenCode follows the same import and draft rules as other AI sessions", ()
     }]);
   } finally { ctx.cleanup(); }
 });
+
+const batch = (ref: string, from: number, to: number, text: string) => fixture({
+  source: "codex.session", source_ref: ref, title: text, kind: "span", t_start: at(from), t_end: at(to),
+  body: `[我] ${text}\n\n[AI] 已处理。`,
+});
+const clock = (minute: number) => at(minute).slice(11, 19);
+const heard = (from: number, to: number, label: string, text: string) => fixture({
+  source: "android.audio", device: "android-test", kind: "span", t_start: at(from), t_end: at(to), title: "合成录音",
+  body: `[${clock(from)}] ${label}：${text}`,
+});
+const spans = (items: DraftItem[]) => items.map(d => [Date.parse(d.t_start), Date.parse(d.t_end), d.record_ids]);
+const span = (from: number, to: number, records: { id: string }[]) =>
+  [midnight + from * min, midnight + to * min, records.map(r => r.id)];
+
+test("手机对话里只有别人说话的小段不切碎同时进行的 AI 会话，两件事各一行（2026-12-04 用户反馈切成十几行）", () => {
+  const ctx = setup();
+  try {
+    const work = [0, 5, 10, 15].map((m, i) => batch(`synthetic-seedbed#${i}`, 900 + m, 904 + m, `调整第 ${i + 1} 排苗床。`));
+    const talk = [
+      heard(901, 902, "我", "东边的苗床今天先浇水。"),
+      heard(906, 906.5, "对方 1", "水管放在门口了。"),
+      heard(911, 911.5, "对方 1", "下午可能会下雨。"),
+      heard(916, 917, "我", "那就把花苗搬进温室。"),
+      heard(919, 919.5, "对方 1", "我去拿推车。"),
+    ];
+    expect(ctx.db.ingest([...work, ...talk]).accepted).toBe(work.length + talk.length);
+    const result = drafts(new DistillStore(ctx.db));
+    expect(spans(result)).toEqual([span(900, 919, work), span(901, 919.5, talk)]);
+    expect(result.map(d => d.title)).toEqual(["调整第 1 排苗床。", "一场对话"]);
+  } finally { ctx.cleanup(); }
+});
+
+for (const [name, back] of [["覆盖过半", 15], ["覆盖不足六成", 9]] as const) {
+  test(`被另一件事打断 5 分钟仍算同一段，记录不串到对方（${name}）`, () => {
+    const ctx = setup();
+    try {
+      const first = batch("synthetic-seedbed#0", 600, back === 15 ? 605 : 602, "核对苗床编号。");
+      const other = batch("synthetic-label#0", back === 15 ? 606 : 603, back === 15 ? 609 : 606, "打印育苗标签。");
+      const again = batch("synthetic-seedbed#1", back === 15 ? 610 : 607, 600 + back, "把编号贴到托盘上。");
+      expect(ctx.db.ingest([first, other, again]).accepted).toBe(3);
+      const expected = [span(600, 600 + back, [first, again]), span(back === 15 ? 606 : 603, back === 15 ? 609 : 606, [other])];
+      expect(spans(drafts(new DistillStore(ctx.db)))).toEqual(expected);
+      const segments = reviewPlan(ctx.db, midnight, now).segments;
+      expect(segments.map(s => s.records.map(r => r.id))).toEqual([[first.id, again.id], [other.id]]);
+      expect(segments[0]!.evidence.some(e => e.text.includes("标签"))).toBe(false);
+    } finally { ctx.cleanup(); }
+  });
+}
+
+test("中途换事满 15 分钟，回来另起一段", () => {
+  const ctx = setup();
+  try {
+    const first = batch("synthetic-seedbed#0", 600, 610, "核对苗床编号。");
+    const other = batch("synthetic-label#0", 612, 622, "打印育苗标签。");
+    const again = batch("synthetic-seedbed#1", 625, 665, "把编号贴到托盘上。");
+    expect(ctx.db.ingest([first, other, again]).accepted).toBe(3);
+    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual([
+      span(600, 610, [first]), span(612, 622, [other]), span(625, 655, [again]),
+    ]);
+  } finally { ctx.cleanup(); }
+});
+
+test("同一会话停顿不到 10 分钟接成一段，停顿 12 分钟且覆盖不足六成仍是两段", () => {
+  const ctx = setup();
+  try {
+    const short = [batch("synthetic-seedbed#0", 600, 602, "核对苗床编号。"), batch("synthetic-seedbed#1", 610, 612, "补上缺的编号。")];
+    const long = [batch("synthetic-label#0", 700, 702, "打印育苗标签。"), batch("synthetic-label#1", 714, 716, "重印看不清的标签。")];
+    expect(ctx.db.ingest([...short, ...long]).accepted).toBe(4);
+    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual([
+      span(600, 612, short), span(700, 702, [long[0]!]), span(714, 716, [long[1]!]),
+    ]);
+  } finally { ctx.cleanup(); }
+});
+
+test("聊天早上回过话，下午只收到消息时仍不在 AI 会话旁另起一段", () => {
+  const ctx = setup();
+  try {
+    const replied = [chat(480, "早上先把水阀关了。"), chat(481, "收到，已经关好。", 0)];
+    const work = batch("synthetic-seedbed#0", 900, 920, "核对苗床编号。");
+    const unread = [chat(905, "园区下午停水一小时。", 0), chat(906, "请提前接好备用水。", 0)];
+    expect(ctx.db.ingest([...replied, work, ...unread]).accepted).toBe(5);
+    expect(drafts(new DistillStore(ctx.db)).map(d => d.title)).toEqual(["苗圃群", "核对苗床编号。"]);
+  } finally { ctx.cleanup(); }
+});
