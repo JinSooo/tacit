@@ -1,7 +1,12 @@
 package top.jinso.tacit.ui
 
 import top.jinso.tacit.R
-import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.chatOf
+import top.jinso.tacit.core.readableTranscript
+import top.jinso.tacit.core.sessionTurns
+import top.jinso.tacit.core.speakerDisplayName
+import top.jinso.tacit.i18n.AppLang
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.activity.compose.LocalActivity
@@ -9,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,8 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.Lifecycle
@@ -74,7 +81,7 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, onClic
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             CrossSwap(item.title to item.description) { (title, description) ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TimelineTitle(title)
+                    Text(title, style = MaterialTheme.typography.titleLarge)
                     if (description.isNotBlank()) Text(description, color = tacitColors.muted)
                 }
             }
@@ -85,12 +92,6 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, onClic
             }
         }
     }
-}
-
-@Composable
-private fun TimelineTitle(title: String) {
-    Text(title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal)
 }
 
 @Composable
@@ -164,16 +165,19 @@ internal fun TimelineDetails(
     }
     var showsBackdrop by remember(item.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        PageBar(strings.text(R.string.original_records), onBack)
-        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PageBar("", onBack)
+        LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 32.dp)) {
+            val gap = Modifier.padding(top = 20.dp)
             item(key = "head") {
-                TimelineTitle(item.title)
-                if (item.description.isNotBlank()) Text(item.description, color = tacitColors.muted)
+                Column {
+                    Caption(format.dateAndClock(item.start.toEpochMilli()))
+                    DetailTitle(item.title)
+                    if (item.description.isNotBlank()) ReadingBody(item.description)
+                }
             }
             local.orEmpty().forEach { row ->
                 item(key = row.key) {
-                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this)) {
+                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this).then(gap)) {
                         Text(if (local.orEmpty().size == 1) strings.text(R.string.phone_conversation)
                             else strings.text(R.string.phone_conversation_at, format.clock(row.start)))
                     }
@@ -182,27 +186,50 @@ internal fun TimelineDetails(
             // Keyed so the loading line fades out as the originals fade in.
             when {
                 remoteIds?.isEmpty() == true && local.orEmpty().isNotEmpty() -> Unit
-                remoteIds?.isEmpty() == true -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this)) }
+                remoteIds?.isEmpty() == true -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap)) }
                 offline -> item(key = "offline") {
-                    Row(Modifier.itemMotion(this), verticalAlignment = Alignment.CenterVertically,
+                    Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Caption(strings.text(R.string.originals_unavailable))
                         TextAction(strings.text(R.string.retry), { retries.trySend(Unit) })
                     }
                 }
-                originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).fillMaxWidth()) }
-                originals.isNullOrEmpty() -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this)) }
+                originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).then(gap).fillMaxWidth()) }
+                originals.isNullOrEmpty() -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap)) }
                 else -> {
                     val (main, backdrop) = splitBackdrop(originals, local.orEmpty().isNotEmpty()) { it.source }
-                    main.forEach { record -> item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this)) } }
+                    val chats = main.filter { it.body.isNotBlank() && chatOf(it.source, it.title) != null }
+                        .groupBy { chatOf(it.source, it.title)?.first }
+                    val listed = mutableSetOf<String?>()
+                    main.forEach { record ->
+                        val chat = chatOf(record.source, record.title)?.first
+                        val messages = chats[chat]
+                        if (messages == null || record !in messages) {
+                            item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this).then(gap)) }
+                        } else if (listed.add(chat)) {
+                            // One chat reads top to bottom, like in the chat app. A private chat needs no name: its people are named on each line.
+                            val group = messages.any { m -> chatOf(m.source, m.title)?.second.let { it != chat && it != SPEAKER_ME } }
+                            if (chats.size > 1 || group) item(key = "chat-$chat") {
+                                Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SourceIcon(record.source)
+                                    Caption(chat.orEmpty())
+                                }
+                            }
+                            messages.forEachIndexed { index, message ->
+                                val top = if (index == 0 && chats.size == 1 && !group) 20.dp else 8.dp
+                                item(key = "original-${message.id}") { ChatLine(message, Modifier.itemMotion(this).padding(top = top)) }
+                            }
+                        }
+                    }
                     if (backdrop.isNotEmpty()) {
                         item(key = "backdrop") {
-                            Box(Modifier.itemMotion(this)) {
+                            Box(Modifier.itemMotion(this).then(gap)) {
                                 DetailLink(strings.quantity(R.plurals.backdrop_count, backdrop.size, countLabel(backdrop.size)), showsBackdrop) { showsBackdrop = !showsBackdrop }
                             }
                         }
                         if (showsBackdrop) backdrop.forEach { record ->
-                            item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this)) }
+                            item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this).then(gap)) }
                         }
                     }
                 }
@@ -212,16 +239,44 @@ internal fun TimelineDetails(
 }
 
 @Composable
+private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
+    val format = uiFormat()
+    val speaker = chatOf(record.source, record.title)?.second.orEmpty()
+    val name = speakerDisplayName(speaker, format.lang, uiStrings())
+    Row(modifier.fillMaxWidth()) {
+        Caption(format.clock(record.start.toEpochMilli()), Modifier.width(format.timeColumnWidth.dp).alignByBaseline())
+        SelectionContainer(Modifier.weight(1f).alignByBaseline()) {
+            Text(buildAnnotatedString {
+                withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
+                append("　")
+                append(record.body)
+            }, color = tacitColors.readingBody)
+        }
+    }
+}
+
+@Composable
 private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val strings = uiStrings()
-    Column(modifier) {
+    val turns = if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty() && !isConversation(record.source)) 4.dp else 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SourceIcon(record.source)
             Caption(format.clock(record.start.toEpochMilli()))
-            Caption(recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
+            // A session's stored title is "tool · project · first sentence", and the sentence opens the text below.
+            val parts = record.title.split(" · ", limit = 3)
+            Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
+                else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
         }
-        val body = readingText(record.body, record.source)
-        ReadingBody(if (hasSpeakerMarkers(record.source)) localizeTranscriptLines(body, format.lang, strings) else body)
+        if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            turns.forEach { turn ->
+                Column {
+                    TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)
+                    ReadingBody(turn.text)
+                }
+            }
+        } else if (isConversation(record.source)) ReadingBody(readableTranscript(record.body), transcript = true)
+        else ReadingBody(readingText(record.body, record.source))
     }
 }

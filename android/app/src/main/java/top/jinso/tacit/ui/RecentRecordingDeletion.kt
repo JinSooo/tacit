@@ -54,7 +54,7 @@ internal fun RecentRecordingDeletion(audio: AudioController, connected: Boolean,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(choice == minutes, onClick = null)
-                            Text(strings.text(R.string.last_minutes, choice), color = tacitColors.ink)
+                            Text(strings.text(R.string.last_duration, format.durationLabel(choice * 60_000L)), color = tacitColors.ink)
                         }
                     }
                 }

@@ -179,18 +179,18 @@ internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolea
 @Composable
 internal fun DetailTitle(title: String) {
     Text(title, Modifier.padding(top = 12.dp, bottom = 20.dp),
-        style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
+        style = MaterialTheme.typography.headlineMedium)
 }
 
 @Composable
 internal fun ReadingBody(body: String, transcript: Boolean = false) {
     SelectionContainer {
         if (!transcript) Text(body, color = tacitColors.readingBody)
-        else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             body.split(Regex("\\r?\\n[ \\t]*\\r?\\n")).filter { it.isNotBlank() }.forEach { paragraph ->
                 val turn = transcriptLine(paragraph)
                 val speaker = turn.speaker
-                if (speaker.isNotEmpty() && speaker.length <= 80 && '\n' !in speaker) {
+                if (speaker.isNotEmpty() && speaker.length <= 80 && '\n' !in speaker) Column {
                     TranscriptSpeaker(speaker)
                     Text(turn.text, color = tacitColors.readingBody)
                 } else Text(paragraph, color = tacitColors.readingBody)

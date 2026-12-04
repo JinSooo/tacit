@@ -192,7 +192,7 @@ class TimelineSyncTest {
         assertEquals(listOf("earlier", "mac", "phone"), androidThird.entries.map { it.item.id })
         assertEquals("场地已定。整理海报。确认名单。", androidThird.overview)
         assertEquals(listOf("midnight"), androidDays.getValue(fourth).entries.map { it.item.id })
-        assertEquals(listOf("phone"), androidThird.entries.filter { it.item.matchesDevice("android-test") }.map { it.item.id })
+        assertEquals(listOf("phone"), androidThird.entries.filter { it.item.matchesDevice("android") }.map { it.item.id })
         val tokyoFourth = snapshot.localDays(now, tokyo).getValue(fourth)
         assertEquals(listOf("mac", "phone", "midnight"), tokyoFourth.entries.map { it.item.id })
         assertEquals("中枢第四日整天概述", tokyoFourth.overview)
@@ -423,9 +423,9 @@ class TimelineSyncTest {
         cache.apply(1, 1, JSONArray(listOf(change)))
         val projected = cache.snapshots.value.days.getValue(today).items.single()
         assertEquals(setOf("mac-test", "android-test"), projected.devices)
-        assertTrue(projected.matchesDevice("android-test"))
-        assertFalse(projected.matchesDevice("windows-test"))
-        assertTrue(TimelineItem("legacy", Instant.EPOCH, "", "", emptyList(), emptySet(), emptySet()).matchesDevice("windows-test"))
+        assertTrue(projected.matchesDevice("android"))
+        assertFalse(projected.matchesDevice("win"))
+        assertTrue(TimelineItem("legacy", Instant.EPOCH, "", "", emptyList(), emptySet(), emptySet()).matchesDevice("win"))
     }
 
     // 回归（2026-11-24 审查第 7 条）

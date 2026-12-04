@@ -59,6 +59,7 @@ import top.jinso.tacit.ui.onboarding.SystemPage
 import top.jinso.tacit.ui.onboarding.openSystemPage
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
+import top.jinso.tacit.sync.deviceKind
 import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
@@ -70,6 +71,7 @@ import java.util.concurrent.CompletableFuture
  */
 @Composable internal fun AudioPage(
     app: TacitApp,
+    reading: ReadingModel,
     resumed: Int,
     notify: (String) -> Unit,
     offerUndo: (String, suspend () -> Unit) -> Unit,
@@ -88,13 +90,16 @@ import java.util.concurrent.CompletableFuture
     val strings = uiStrings()
     val activity=LocalActivity.current ?: return
     val audio=remember{AudioController(app)};val scope=rememberCoroutineScope()
-    var state by remember{mutableStateOf(audio.state())};var speakers by remember{mutableStateOf(emptyList<AudioSpeaker>())}
+    var state by remember{mutableStateOf(audio.state())}
     var busy by remember { mutableStateOf(false) }
-    var rows by remember { mutableStateOf(emptyList<AudioConversationRow>()) }
-    var loaded by remember { mutableStateOf(false) }
-    var macVoice by remember { mutableStateOf(false) }
+    val recorded = reading.recorded
+    val loaded = recorded != null
+    val rows = recorded?.rows.orEmpty()
+    val speakers = recorded?.speakers.orEmpty()
+    fun updateSpeakers(change: (List<AudioSpeaker>) -> List<AudioSpeaker>) {
+        reading.recorded = reading.recorded?.let { it.copy(speakers = change(it.speakers)) }
+    }
     var loadFailed by remember { mutableStateOf(false) }
-    var summaries by remember { mutableStateOf(emptyMap<String, ConversationSummary>()) }
     val includeIgnored = false
     val update by app.updates.state.collectAsState()
     LaunchedEffect(resumed) {
@@ -131,7 +136,7 @@ import java.util.concurrent.CompletableFuture
         // A sync that brings new Mac summaries only touches the vault, so listen to both.
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { merge(audio.changes, app.vault.changes).collectLatest {
             state = audio.state()
-            val (voices, conversations, written) = retryAudioPageRead(onFailure = { loadFailed = true }) {
+            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }) {
                 withContext(Dispatchers.IO) {
                     val voices = audio.listSpeakers(includeIgnored).get()
                     val mac = audio.macVoiceKnown().get()
@@ -144,15 +149,10 @@ import java.util.concurrent.CompletableFuture
                         if (scene.private || scene.records.any { it.id in excluded }) null
                         else scene.records.firstNotNullOfOrNull { written[it.id] }?.let { scene.key to it }
                     }.toMap()
-                    Triple(voices to mac, rows, byScene)
+                    RecordedConversations(voices, mac, rows, byScene)
                 }
             }
-            speakers = voices.first
-            macVoice = voices.second
-            rows = conversations
-            summaries = written
             loadFailed = false
-            loaded = true
         } }
     }
     val playingSpeaker by audio.playingSpeaker.collectAsState()
@@ -174,7 +174,7 @@ import java.util.concurrent.CompletableFuture
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var showUntranscribed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
-    val candidate = myVoiceOverview(speakers, macVoice).candidate
+    val candidate = myVoiceOverview(speakers, recorded?.macVoice == true).candidate
     val today = clock.today
     val zone = clock.zone
     val local = remember(rows, timeline, zone) { localConversationDays(rows, timeline, zone) }
@@ -206,15 +206,16 @@ import java.util.concurrent.CompletableFuture
                     .padding(top = 8.dp, end = 4.dp, bottom = 4.dp),
             ) {
                 Crossfade(day, animationSpec = Motion.quick(), label = "day-title") {
-                    DayHeading(it, today, stacked = true, showPickerHint = true)
+                    DayHeading(it, today)
                 }
             }
             val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
             val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
+            // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
+            if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
             IconButton(onClick = { earlier?.let(onDay) }, enabled = earlier != null) {
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, strings.text(R.string.previous_day), tint = earlierTint)
             }
-            if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
             IconButton(onClick = { later?.let(onDay) }, enabled = later != null) {
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, strings.text(R.string.next_day), tint = laterTint)
             }
@@ -228,16 +229,22 @@ import java.util.concurrent.CompletableFuture
             val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
             val projected = dayTimeline?.entries.orEmpty()
-            val devices = (projected.flatMap { it.item.devices } +
-                scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(app.prefs.device) }.orEmpty())
+            val phone = deviceKind(app.prefs.device)
+            val devices = (projected.flatMap { it.item.devices.map(::deviceKind) } +
+                scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(phone) }.orEmpty())
                 .distinct().sorted()
             val visibleDevice = selectedDevice?.takeIf { it in devices }
             val entries = (projected.filter { it.item.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
-                scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == app.prefs.device) }
+                scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == phone) }
                     .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
-        if (devices.size > 1) item(key = "device-filter") {
-            TimelineDeviceFilterMenu(devices, visibleDevice, { selectedDevice = it }, Modifier.padding(top = 4.dp, bottom = 4.dp, end = 12.dp))
+        // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
+        item(key = "top") { Spacer(Modifier.height(1.dp)) }
+        if (visibleDevice != null && devices.size > 1) item(key = "device") {
+            TextButton({ selectedDevice = null }, Modifier.itemMotion(this).offset(x = (-12).dp)) {
+                Text(format.deviceName(visibleDevice))
+                Icon(Icons.Outlined.Close, strings.text(R.string.all_devices), Modifier.padding(start = 6.dp).size(16.dp))
+            }
         }
         if (visibleDevice == null) dayTimeline?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             item(key = "overview") {
@@ -283,7 +290,7 @@ import java.util.concurrent.CompletableFuture
                     mark = {
                         audio.stopPlayback()
                         work({ audio.markMe(candidate.id) }, strings.text(R.string.voice_marked_me)) {
-                            speakers = speakers.map { if (it.id == candidate.id) it.copy(isMe = true) else it }
+                            updateSpeakers { all -> all.map { if (it.id == candidate.id) it.copy(isMe = true) else it } }
                         }
                     },
                     ignore = {
@@ -292,7 +299,7 @@ import java.util.concurrent.CompletableFuture
                             busy = true
                             try {
                                 withContext(Dispatchers.IO) { audio.setIgnored(candidate.id, true).get() }
-                                speakers = speakers.filterNot { it.id == candidate.id }
+                                updateSpeakers { all -> all.filterNot { it.id == candidate.id } }
                                 offerUndo(strings.text(R.string.voice_try_another)) {
                                     withContext(Dispatchers.IO) { audio.setIgnored(candidate.id, false).get() }
                                 }
@@ -318,7 +325,7 @@ import java.util.concurrent.CompletableFuture
         }
         entries.forEachIndexed { index, entry ->
             item(key = entry.key) {
-                val summary = (entry as? TimelineEntry.Local)?.scene?.key?.let(summaries::get)
+                val summary = (entry as? TimelineEntry.Local)?.scene?.key?.let { recorded?.summaries?.get(it) }
                 // 还没整理的段（草稿、手机上还没写总结的对话）用空心点。
                 val draft = when (entry) {
                     is TimelineEntry.Local -> summary == null
@@ -360,6 +367,9 @@ import java.util.concurrent.CompletableFuture
                 )
                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = tacitColors.muted)
             }
+        }
+        if (devices.size > 1 && visibleDevice == null) item(key = "device-filter") {
+            DeviceFilter(devices, { selectedDevice = it }, Modifier.itemMotion(this).padding(start = (format.timeColumnWidth - 12).dp))
         }
         staleSync?.takeIf { day == today }?.let { instant ->
             val synced = if (instant.atZone(zone).toLocalDate() == day) format.clock(instant.toEpochMilli())
@@ -481,27 +491,14 @@ import java.util.concurrent.CompletableFuture
 }
 
 @Composable
-private fun TimelineDeviceFilterMenu(
-    devices: List<String>, value: String?, onChange: (String?) -> Unit, modifier: Modifier = Modifier,
-) {
-    val strings = uiStrings()
+private fun DeviceFilter(devices: List<String>, onChange: (String) -> Unit, modifier: Modifier) {
+    val format = uiFormat()
     var expanded by rememberSaveable { mutableStateOf(false) }
     Box(modifier) {
-        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Icon(Icons.Outlined.FilterList, strings.text(R.string.device_filter), Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(value ?: strings.text(R.string.all_devices), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        TextAction(uiStrings().text(R.string.device_filter), { expanded = true }, weight = FontWeight.Normal)
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text(strings.text(R.string.all_devices)) },
-                onClick = { onChange(null); expanded = false },
-            )
             devices.forEach { device ->
-                DropdownMenuItem(
-                    text = { Text(device, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    onClick = { onChange(device); expanded = false },
-                )
+                DropdownMenuItem(text = { Text(format.deviceName(device)) }, onClick = { onChange(device); expanded = false })
             }
         }
     }
@@ -577,7 +574,7 @@ internal fun recordingNotice(
 private fun NoticeAction(text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(text, color = tacitColors.ink)
                 if (hint != null) Caption(hint)
@@ -634,43 +631,25 @@ private fun NoticeText(text: String) {
     }
 }
 
-/** Serif date as the day's anchor; today also carries the weekday under it. */
+/** Serif date as the day's anchor, with the weekday (and an earlier year) under it, so the line above never wraps. */
 @Composable
-private fun DayHeading(
-    day: LocalDate,
-    today: LocalDate,
-    modifier: Modifier = Modifier,
-    stacked: Boolean = false,
-    showPickerHint: Boolean = false,
-) {
+private fun DayHeading(day: LocalDate, today: LocalDate) {
     val strings = uiStrings()
-    val relative = when (day) { today -> strings.text(R.string.today); today.minusDays(1) -> strings.text(R.string.yesterday); else -> null }
-    val lang = uiFormat().lang
-    val locale = if (lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
-    val titlePattern = strings.text(if (day.year == today.year) R.string.day_heading else R.string.day_heading_year)
-    val title = day.format(DateTimeFormatter.ofPattern(titlePattern, locale))
-    val weekday = day.format(DateTimeFormatter.ofPattern(strings.text(R.string.weekday_pattern), locale))
-    val note = relative?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
-    @Composable fun titleWithHint() = Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
-        if (showPickerHint) {
-            Icon(
-                Icons.Outlined.KeyboardArrowDown,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = tacitColors.muted,
-            )
-        }
+    val locale = if (uiFormat().lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+    fun date(pattern: Int) = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
+    val weekday = date(R.string.weekday_pattern)
+    val which = when {
+        day == today -> strings.text(R.string.today)
+        day == today.minusDays(1) -> strings.text(R.string.yesterday)
+        day.year != today.year -> date(R.string.year_pattern)
+        else -> null
     }
-    if (stacked) Column(modifier) {
-        titleWithHint()
-        if (note != null) Caption(note)
-    } else Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        titleWithHint()
-        if (note != null) Caption(note, Modifier.padding(bottom = 4.dp))
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(date(R.string.day_heading), style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp), tint = tacitColors.muted)
+        }
+        Caption(which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday)
     }
 }
 
@@ -751,9 +730,7 @@ private fun RecordedConversation(
             val text = summary?.summary ?: draftExcerpt.takeIf { showsSource && it.isNotBlank() }
             CrossSwap(title to text) { (title, text) ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title,
-                        style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }

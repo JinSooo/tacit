@@ -20,10 +20,10 @@ internal fun countLabel(n: Int): String = NumberFormat.getIntegerInstance(Locale
 
 internal class UiFormat(
     private val strings: UiStrings, val lang: AppLang, private val use24Hour: Boolean,
-    private val zone: ZoneId = ZoneId.systemDefault(),
+    private val zone: ZoneId = ZoneId.systemDefault(), private val fontScale: Float = 1f,
 ) {
     private val locale = if (lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
-    val timeColumnWidth get() = if (lang == AppLang.EN && !use24Hour) 76 else 56
+    val timeColumnWidth get() = ((if (lang == AppLang.EN && !use24Hour) 76 else 56) * fontScale.coerceIn(1f, 1.5f)).toInt()
 
     private fun date(time: Long, pattern: String): String = Instant.ofEpochMilli(time)
         .atZone(zone).format(DateTimeFormatter.ofPattern(pattern, locale))
@@ -83,6 +83,13 @@ internal class UiFormat(
         else -> R.string.source_other
     })
 
+    fun deviceName(kind: String): String = when (kind) {
+        "mac" -> "Mac"
+        "win" -> strings.text(R.string.device_windows)
+        "android" -> strings.text(R.string.device_phone)
+        else -> strings.text(R.string.device_other)
+    }
+
     fun lastHeardLabel(time: Long, now: Long = System.currentTimeMillis()): String {
         val day = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -119,11 +126,13 @@ internal class UiFormat(
         else strings.quantity(R.plurals.duration_days, days, countLabel(days))
 }
 
-internal fun hasSpeakerMarkers(source: String): Boolean =
-    source == "mac.audio" || source == Sources.AUDIO || source in agentSessionTools
+internal fun isConversation(source: String): Boolean = source in setOf("mac.audio", "windows.audio", Sources.AUDIO)
+
+internal fun hasSpeakerMarkers(source: String): Boolean = isConversation(source) || source in agentSessionTools
 
 // Same lanes the Mac folds when a segment opens: screen, browser and app usage are only the time skeleton.
-private val backdropSources = setOf("mac.screen", "mac.app", "mac.browser", Sources.USAGE)
+private val screenSources = setOf("mac.screen", "windows.screen", "mac.browser", "windows.browser")
+private val backdropSources = screenSources + setOf("mac.app", Sources.USAGE)
 
 /** Conversations come first and the skeleton folds into one line; a segment of only skeleton lists it plainly. */
 internal fun <T> splitBackdrop(items: List<T>, hasOtherMain: Boolean, source: (T) -> String): Pair<List<T>, List<T>> {
@@ -133,7 +142,7 @@ internal fun <T> splitBackdrop(items: List<T>, hasOtherMain: Boolean, source: (T
 
 /** Screen-read fragments (12 characters or fewer) join with " · " for display; stored text is unchanged. */
 internal fun readingText(text: String, source: String): String {
-    if (source != "mac.screen" && source != "mac.browser") return text
+    if (source !in screenSources) return text
     val result = mutableListOf<String>()
     val fragments = mutableListOf<String>()
     fun flush() {

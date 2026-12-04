@@ -1,6 +1,9 @@
 package top.jinso.tacit.core
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import top.jinso.tacit.sync.objects
 import top.jinso.tacit.ui.firstSentence
 import top.jinso.tacit.ui.telltaleSentence
 import top.jinso.tacit.i18n.AppLang
@@ -14,6 +17,17 @@ class ReadableTranscriptTest {
         assertEquals("我：We can ship. Run the checks before lunch.", readableTranscript(raw))
         assertEquals("We can ship.", firstSentence(raw))
         assertEquals("我：先检查。再交付。", readableTranscript("我：先检查。\n我：再交付。"))
+    }
+
+    @Test fun sessionsSplitBySpeakerLikeEveryOtherPlatform() {
+        val fixtures = JSONArray(File("../../schema/fixtures/session-dialogue.json").readText())
+        for (fixture in fixtures.objects()) {
+            val lead = fixture.optString("lead").takeIf { it.isNotEmpty() }?.let { listOf(TranscriptLine("", it)) }.orEmpty()
+            val turns = fixture.getJSONArray("turns").let { all ->
+                (0 until all.length()).map { all.getJSONArray(it).run { TranscriptLine(getString(0), getString(1)) } }
+            }
+            assertEquals(fixture.getString("name"), lead + turns, sessionTurns(fixture.getString("body")))
+        }
     }
 
     @Test fun speakerLabelsAreLocalizedOnlyForDisplay() {

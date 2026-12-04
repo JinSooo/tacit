@@ -11,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
@@ -61,8 +60,6 @@ internal fun UntranscribedAudioSheet(
                 Text(
                     strings.text(R.string.untranscribed_audio_title),
                     style = MaterialTheme.typography.titleLarge,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Normal,
                     color = tacitColors.ink,
                 )
                 Caption(strings.text(R.string.untranscribed_audio_hint))

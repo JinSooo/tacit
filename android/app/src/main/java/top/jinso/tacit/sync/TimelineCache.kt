@@ -33,8 +33,11 @@ internal data class TimelineItem(
     val draft: Boolean = false,
 )
 
-internal fun TimelineItem.matchesDevice(selection: String?): Boolean =
-    selection == null || devices.isEmpty() || selection in devices
+/** "android", "mac" or "win". The phone's own id differs from the one its computer gave it, so ids can't be compared. */
+internal fun deviceKind(id: String): String = id.substringBefore('-')
+
+internal fun TimelineItem.matchesDevice(kind: String?): Boolean =
+    kind == null || devices.isEmpty() || devices.any { deviceKind(it) == kind }
 
 internal data class TimelineDay(
     val overview: String?, val items: List<TimelineItem>, val drafts: List<TimelineItem>,

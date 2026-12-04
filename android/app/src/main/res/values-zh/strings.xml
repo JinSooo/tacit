@@ -10,11 +10,11 @@
     <string name="acceleration_validating">正在验证芯片加速转写</string>
     <string name="activity_notifications">运行通知</string>
     <string name="address_empty_hint">留空自动发现</string>
-    <string name="mac_address_tailscale_hint">连不上时，在「直连地址」填中枢的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
+    <string name="mac_address_tailscale_hint">连不上时，在「直连地址」填电脑的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
     <string name="ai_summaries">手机对话总结</string>
     <string name="ai_summary_disabled">AI 总结已关闭</string>
     <string name="ai_summary_enabled">AI 总结已开启</string>
-    <string name="ai_summary_hint">开启后，非私密对话的转写文字会发给此服务写总结，也可填本机或局域网服务。</string>
+    <string name="ai_summary_hint">开启后，非私密对话的转写文字会发给你填的服务来写总结，也可以填本机或局域网的服务。</string>
     <string name="allow">允许</string>
     <string name="android_phone">Android 手机</string>
     <string name="api_key">API key</string>
@@ -24,9 +24,12 @@
     <string name="audio_retention">录音保留</string>
     <string name="free_up_space">清理空间</string>
     <string name="timeline_cache">时间线缓存</string>
-    <string name="timeline_cache_cleanup_hint">下次与中枢同步时会重新下载。</string>
+    <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
     <string name="device_filter">按设备筛选</string>
     <string name="all_devices">全部设备</string>
+    <string name="device_other">其他设备</string>
+    <string name="device_phone">手机</string>
+    <string name="device_windows">Windows 电脑</string>
     <string name="clear_cache">清除</string>
     <string name="transcribed_recordings">已转写的录音</string>
     <string name="audio_cleanup_hint">删除这台设备上的原声，保留转写文字。</string>
@@ -53,8 +56,8 @@
     <string name="connect_mac">连接电脑</string>
     <string name="connect_scan">扫码连接</string>
     <string name="connecting_mac">正在连接电脑…</string>
-    <string name="connection_hint">在 Mac 或 Windows 的 Tacit 中打开「设置 › 设备与连接 › 设备 › 添加设备」，获取邀请。</string>
-    <string name="pairing_transcript_scope">新转写会同步到这台电脑。换电脑时也会补发可同步的非私密旧转写。原录音留在手机，之前的电脑保留已收到的转写。</string>
+    <string name="connection_hint">在电脑的 Tacit 里打开「设置 › 设备与连接 › 设备 › 添加设备」，扫那里的二维码。</string>
+    <string name="pairing_transcript_scope">连接后，手机上的转写会发到这台电脑，包括以前的非私密转写。录音留在手机，之前连过的电脑保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
     <string name="conversation_no_transcript">这场对话没有可显示的完整转写。</string>
@@ -70,6 +73,7 @@
     <string name="day_heading">M 月 d 日</string>
     <string name="day_heading_note">%1$s，%2$s</string>
     <string name="day_heading_year">yyyy 年 M 月 d 日</string>
+    <string name="year_pattern">yyyy 年</string>
     <string name="delete">删除</string>
     <string name="delete_api_key">删除 API key</string>
     <string name="delete_api_key_message">如果服务需要 API key，重新填写前将无法写总结。</string>
@@ -169,7 +173,6 @@
     <string name="notifications_disabled">通知未开启</string>
     <string name="open">打开</string>
     <string name="operation_failed">操作未完成，请稍后重试</string>
-    <string name="original_records">原始记录</string>
     <string name="originals_empty">没有可读取的原文</string>
     <string name="originals_unavailable">暂时无法读取原文</string>
     <string name="pending_upload">待发送</string>
@@ -212,7 +215,7 @@
     <string name="rejection_invalid_time">时间格式异常</string>
     <string name="rejection_source">来源不支持</string>
     <string name="rejection_too_long">单条内容过长</string>
-    <string name="relay_disabled">手机与中枢恢复直连后，会自动更新信箱设置。</string>
+    <string name="relay_disabled">手机恢复直连电脑后，会自动更新信箱设置。</string>
     <string name="relay_mailbox">中转信箱</string>
     <string name="relay_status_disabled">待直连更新</string>
     <string name="relay_status_enabled">已配置</string>
@@ -387,7 +390,7 @@
     <string name="acceleration_files_missing">加速模型缺少文件。</string>
     <string name="acceleration_unsupported">这台手机不支持本机加速。</string>
     <string name="acceleration_cleanup_failed">无法清理上次未完成的加速模型。</string>
-    <string name="models_import_folder_hint">请选择包含这些文件的文件夹：%1$s。</string>
+    <string name="models_import_folder_hint">手机不方便下载时，可以从文件夹导入。</string>
     <string name="model_folder_duplicate">文件夹里有多个同名项：%1$s。</string>
     <string name="go_to_system_settings">去系统设置</string>
     <string name="permission_blocked_hint">系统不会再弹出授权框，需要到系统设置里打开。</string>
@@ -415,7 +418,7 @@
     <string name="delete_recent_recordings">删除最近录音</string>
     <string name="delete_recent_recordings_message">从 %1$s 到现在的录音和文字会永久删除。</string>
     <string name="delete_recent_recordings_connected">从 %1$s 到现在的录音和文字会永久删除，连接的电脑同步后也会删除。</string>
-    <string name="last_minutes">最近 %1$s 分钟</string>
+    <string name="last_duration">最近 %1$s</string>
     <string name="deleting">正在删除…</string>
     <string name="delete_permanently">永久删除</string>
     <string name="exclude_from_summaries">退出整理</string>

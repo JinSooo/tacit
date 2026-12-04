@@ -37,6 +37,7 @@ internal fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = tacitColors.raised,
+        contentColor = tacitColors.ink,
         shape = MaterialTheme.shapes.medium,
         border = androidx.compose.foundation.BorderStroke(1.dp, tacitColors.line),
     ) { Column(content = content) }
@@ -86,7 +87,7 @@ internal fun SettingsRow(
             status?.let { Caption(it, color = if (problem) tacitColors.attention else tacitColors.muted) }
         }
         if (value != null) {
-            Text(value, Modifier.widthIn(max = 108.dp), style = MaterialTheme.typography.bodySmall,
+            Text(value, Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.bodySmall,
                 color = if (problem) tacitColors.attention else tacitColors.muted,
                 maxLines = if (english) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
         }
@@ -129,9 +130,9 @@ internal fun StatusMark(mark: Mark) = Crossfade(mark, animationSpec = Motion.qui
 }
 
 @Composable
-internal fun PrimaryButton(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun PrimaryButton(label: String, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
     Button(
-        onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+        onClick = onClick, modifier = modifier, enabled = enabled, shape = MaterialTheme.shapes.small,
         colors = ButtonDefaults.buttonColors(containerColor = tacitColors.accent, contentColor = tacitColors.onAccent),
     ) { Text(label) }
 }
