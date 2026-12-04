@@ -18,8 +18,6 @@ export const injectionRules = [
   { name: "suggestion", pattern: /^\[SUGGESTION MODE:/, reason: "客户端自动索要下一句输入建议。" },
   { name: "replay", pattern: /^\[Historical user; user_message; thread=/, reason: "回放进新会话的历史消息。" },
   { name: "subagent", pattern: /^Act as the (?:implementation|review|research|test|design|general) sub-agent for this task\./, reason: "主会话派给子 Agent 的任务说明。" },
-  { name: "internal-context", pattern: /^<codex_internal_context\s/, reason: "Codex 目标续跑时自带的内部上下文。" },
-  { name: "scheduled", pattern: /^Automation: [^\r\n]+\r?\nAutomation ID:/, reason: "定时任务的触发提示。" },
 ];
 
 /** 可与真正的用户正文共存的注入块，只剥去块本身。 */
@@ -37,6 +35,7 @@ export const injectedBlockRules = [
 /** 不整条丢弃的协议包装：保留其中或其后的真实用户文字。 */
 const textTransformRules = {
   image: { pattern: /^(?:\[Image:[^\]\n]*\]|<image\b[^>]*>)\s*/g, reason: "图片占位只有附件名字和路径，不属于文字对话。" },
+  note: { pattern: /^(?:Context handoff \(|Note: (?:Stop on this thread|the T3 server restarted)|The user linked |Background command completed \()[\s\S]*\n\nUser message:\n/, reason: "T3 把系统说明和用户这次说的话合成一条，原话在最后的 User message: 之后。" },
   reply: { pattern: /^<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>$/, reason: "澄清回答包装中只有 answer 是用户输入，问题和内部标识丢弃。" },
 };
 
@@ -48,6 +47,7 @@ export function cleanLegacyUserText(text: string): string {
     const marker = /^## My request:\s*$/m.exec(value);
     if (marker) value = value.slice(marker.index + marker[0].length).replace(/(?:\n\s*<\/image>)+\s*$/, "").trim();
   }
+  value = value.replace(textTransformRules.note.pattern, "").trim();
   const reply = value.match(textTransformRules.reply.pattern);
   if (reply) {
     try {
@@ -101,3 +101,7 @@ export function cleanUserText(text: string): string {
   }
   return value;
 }
+
+// 自动续跑和定时任务的提示照常采集，好让那一批的在场时长记 0；后台读记录时它们不算用户说的话。
+const scheduledPrompt = /^(?:<codex_internal_context\s|Automation: [^\r\n]+\r?\nAutomation ID:)/;
+export const spokenByUser = (text: string) => scheduledPrompt.test(text.trim()) ? "" : cleanUserText(text);

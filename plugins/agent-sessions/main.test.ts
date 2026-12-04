@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { collect, type State } from "./main.ts";
 import { sessionDirectories } from "./adapter-fixture.ts";
-import { cleanUserText, injectionRules, injectedBlockRules } from "../../packages/record/session-text.ts";
+import { cleanUserText, injectionRules, injectedBlockRules, spokenByUser } from "../../packages/record/session-text.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 
@@ -64,8 +64,6 @@ describe("注入过滤列表", async () => {
     linked: "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to tools.",
     recap: "The user stepped away and is coming back. Recap in under 40 words.", suggestion: "[SUGGESTION MODE: 合成建议请求]",
     replay: "[Historical user; user_message; thread=synthetic] 合成旧消息", subagent: "Act as the implementation sub-agent for this task.\n合成任务说明",
-    "internal-context": '<codex_internal_context source="goal">\nContinue the synthetic task.\n</codex_internal_context>',
-    scheduled: "Automation: 合成检查\nAutomation ID: synthetic",
   };
   for (const rule of injectionRules) test(rule.name, () => expect(cleanUserText(samples[rule.name]!)).toBe(""));
   for (const rule of injectedBlockRules) test(rule.name, async () => {
@@ -89,6 +87,20 @@ describe("注入过滤列表", async () => {
       "Note: 温室的门要换锁", "The user linked their account, 帮我核对", "Act as the gardener sub-agent for this task.",
       "Automation: 浇水计划怎么排", "日志里有 [SUGGESTION MODE: 字样",
     ]) expect(cleanUserText(mine), mine).toBe(mine);
+  });
+  test("系统说明后面夹带的原话要留下", () => {
+    for (const note of ["Context handoff (delta_since_target_last_seen):\n合成摘要", "Context handoff (manual_context):\n合成摘要",
+      "Note: Stop on this thread also stopped these delegated tasks: 合成任务"]) {
+      expect(cleanUserText(`${note}\n\nUser message:\n东侧苗床先别浇水`)).toBe("东侧苗床先别浇水");
+      expect(cleanUserText(`${note}\n\nUser message:\nContinue where you left off.`)).toBe("");
+    }
+  });
+  test("自动续跑和定时任务的提示照常采集，后台不当成用户说的话", () => {
+    for (const prompt of ['<codex_internal_context source="goal">\n合成目标\n</codex_internal_context>', "Automation: 合成检查\nAutomation ID: synthetic"]) {
+      expect(cleanUserText(prompt)).toBe(prompt);
+      expect(spokenByUser(prompt)).toBe("");
+    }
+    expect(spokenByUser("Automation: 浇水计划怎么排")).toBe("Automation: 浇水计划怎么排");
   });
   test("相邻块、项目指令、未闭合块和普通引用", async () => {
     expect(cleanUserText("# AGENTS.md instructions for /synthetic\n\n<INSTRUCTIONS>合成规则</INSTRUCTIONS><environment_context>合成环境</environment_context>\n用户正文")).toBe("用户正文");

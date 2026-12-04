@@ -538,7 +538,7 @@ const byImportance = (a: { seconds: number; start: number }, b: { seconds: numbe
 
 function rankWindows(r: ReviewRecord, activity: Activity): { span: Span; rank: number }[] {
   if (SKELETON_SOURCES.has(r.source)) return [{ span: [r.start, r.end], rank: 0 }];
-  // 用户参与的活动在其有效记录跨度内保底为 2：不被后台收到的未回复聊天（rank 1）切碎，但长 AI 会话中部仍让位给现场录音里对方说话（rank 3）。
+  // 用户参与的活动在其有效记录跨度内保底为 2：不被后台收到的未回复聊天、旁边的人聊天（rank 1）切碎，但长 AI 会话中部仍让位给会议里对方说话（rank 3）。
   const bodyRank = concurrentActivity(activity) ? 2 : 0;
   if (AGENT_SESSION_SOURCES.has(r.source)) {
     // r 已裁成用户在场窗口；机器产出只提供文字依据。
@@ -553,7 +553,7 @@ function rankWindows(r: ReviewRecord, activity: Activity): { span: Span; rank: n
   }
   const start = r.start === r.end ? activity.start : r.start;
   const end = r.start === r.end ? activity.end : r.end;
-  const otherRank = AUDIO_SOURCES.has(r.source) ? 3 : 1;
+  const otherRank = AUDIO_SOURCES.has(r.source) && r.app ? 3 : 1;
   return [{ span: [r.start, r.end], rank: bodyRank }, ...r.evidence.map(e => {
     const at = Date.parse(e.at);
     const span: Span = [Math.max(start, at - EVIDENCE_WINDOW), Math.min(end, at + EVIDENCE_WINDOW)];
