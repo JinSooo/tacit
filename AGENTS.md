@@ -28,9 +28,14 @@
 
 ## Git 提交约定
 
-- 所有提交的标题和正文统一用英文。标题用 `type: summary`，需要标明模块时用 `type(scope): summary`。类型用小写英文，半角冒号后留一个空格。新功能用 `feat`，修复用 `fix`，文档用 `docs`，重构用 `refactor`，测试用 `test`。
-- 摘要用动词写清改动对象和结果，例如 `feat: filter the timeline by project` 或 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
+- 提交标题和正文用英文，格式按 Conventional Commits，例如 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
 - 正文说明如何验证、如何回滚。
+- 仓库是公开的：推送前核对每个要公开的提交（含中间提交），里面不能有真实人名、群名和原话。
+
+## 真机与真实数据
+
+- 在用户的手机上跑 Android 测试只用 `android/scripts/verify-device.py`，不用 Gradle 的 connected 任务：它跑完会卸载应用，录音、配对和模型全部丢失（2026-11-22 发生过）。`adb uninstall`、`pm clear` 同样当作删除真实数据，先问。
+- 测微信时不用脚本打字或点按钮，会触发风控登出（2026-11-29 在 Windows 上实测）；测试消息由用户手动发，脚本只读。
 
 ## 产品规则（已和用户确认）
 
