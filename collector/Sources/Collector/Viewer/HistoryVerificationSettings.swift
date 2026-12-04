@@ -24,8 +24,8 @@ private struct HistoryVerificationSheet: View {
   @State private var result: HistoryVerification.Result?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.text(zh: "核验文字备份", en: "Verify text backup")).font(.headline)
+    VStack(alignment: .leading, spacing: 16) {
+      Text(L10n.text(zh: "核验文字备份", en: "Verify text backup")).font(.system(size: TextSize.title, weight: .semibold))
       Text(L10n.text(
         zh: "请选择停止旧后台后拷出的 history.db。只在本机核验库里的文字记录，原声文件需另外备份。",
         en: "Choose the history.db copy made after stopping the old background service. This checks the text records on this computer. Back up original audio separately."
@@ -47,7 +47,7 @@ private struct HistoryVerificationSheet: View {
            ? L10n.text(zh: "粘贴导出的 db-key 那一行，或其中的十六进制密钥。", en: "Paste the exported db-key line or its hexadecimal key.")
            : L10n.text(zh: "把同份备份的 secrets.enc 放在 history.db 旁，粘贴导出的 64 位十六进制根密钥。",
                        en: "Keep secrets.enc from the same backup beside history.db. Paste the exported 64-character hexadecimal master key."))
-        .font(.callout).foregroundStyle(Palette.muted)
+        .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       if busy {
         ProgressView(L10n.text(zh: "正在核验…", en: "Verifying…")).controlSize(.small)
       } else if let result {
@@ -60,8 +60,8 @@ private struct HistoryVerificationSheet: View {
           .keyboardShortcut(.defaultAction).disabled(busy || file == nil || secret.isEmpty)
       }
     }
-    .padding(20)
-    .frame(width: 470)
+    .padding(24)
+    .frame(width: 460)
   }
 
   private func pickFile() {
@@ -112,8 +112,7 @@ enum HistoryVerification {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let count, let first = first.flatMap(iso.date(from:)), let last = last.flatMap(iso.date(from:)) {
-          let start = first.formatted(date: .abbreviated, time: .omitted)
-          let end = last.formatted(date: .abbreviated, time: .omitted)
+          let start = Fmt.date(first), end = Fmt.date(last)
           return L10n.text(zh: "备份通过完整性检查。\(count) 条记录，最早 \(start)，最晚 \(end)。",
                            en: "The backup passed the integrity check. \(count) records, from \(start) to \(end).")
         }

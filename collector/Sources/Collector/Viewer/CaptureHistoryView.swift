@@ -54,7 +54,7 @@ struct CaptureHistoryView: View {
 
   private func rows(_ readings: [Reading]) -> some View {
     ForEach(readings, id: \.traceId) { item in
-      let time = Date(timeIntervalSince1970: item.atMs / 1000).formatted(date: .abbreviated, time: .standard)
+      let time = Fmt.dateTimeSeconds(Date(timeIntervalSince1970: item.atMs / 1000))
       Text(verbatim: [time, item.device, item.sourceTitle, item.valueTitle,
                       item.uncertain ? L10n.text(zh: "证据不完整", en: "Incomplete evidence") : nil].compactMap { $0 }.joined(separator: " · "))
     }

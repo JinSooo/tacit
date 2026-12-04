@@ -90,14 +90,14 @@ struct OperationReportSheet: View {
   @State private var task: Task<Void, Never>?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.text(zh: "报告问题", en: "Report a problem")).font(.headline)
+    VStack(alignment: .leading, spacing: 16) {
+      Text(L10n.text(zh: "报告问题", en: "Report a problem")).font(.system(size: TextSize.title, weight: .semibold))
       if let preview {
         Text(verbatim: preview.report.id).font(.caption.monospaced()).textSelection(.enabled)
           .accessibilityLabel(L10n.text(zh: "诊断编号 \(preview.report.id)", en: "Report ID \(preview.report.id)"))
         let captureCount = preview.summary.captureCount ?? 0
         if (category == "capture" || minutes == 0), let start = preview.report.from.flatMap(ViewerTime.parse), let end = preview.report.to.flatMap(ViewerTime.parse) {
-          Text(verbatim: "\(start.formatted(date: .abbreviated, time: .shortened)) – \(end.formatted(date: .abbreviated, time: .shortened))")
+          Text(verbatim: "\(Fmt.dateTime(start)) – \(Fmt.dateTime(end))")
         }
         if preview.summary.traceCount > 0 || captureCount == 0 {
           Text(L10n.text(zh: "\(preview.summary.traceCount) 次操作，共 \(preview.summary.eventCount) 条事件",
@@ -169,12 +169,9 @@ struct OperationReportSheet: View {
           Text(L10n.text(zh: "采集插件", en: "Capture plugins")).tag("plugin")
           Text(L10n.text(zh: "AI 工具", en: "AI tools")).tag("agent")
         }.disabled(busy)
-        Text(category == "all" || category == "capture" ?
-             L10n.text(zh: "诊断包包含设备采集状态，以及所选时段开始前的最后一次观测。生成后可预览并选择是否分享。",
-                       en: "The report includes capture settings and permissions, including the last observation before the range. Preview it before sharing.") :
-             L10n.text(zh: "诊断包包含操作时间、步骤、编号、计数和错误类别。生成后可以预览，再决定是否分享。",
-                       en: "The report includes times, steps, IDs, counts, and error categories. Preview it before sharing."))
-          .foregroundStyle(Palette.muted)
+        Text(L10n.text(zh: "诊断包里是操作时间、步骤、错误类别和设备状态，不含记录内容。生成后先预览，再决定要不要分享。",
+                       en: "The report has times, steps, error types, and device status. It has no record content. Preview it before sharing."))
+          .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       }
       if let error { Text(error).foregroundStyle(Palette.attention) }
       HStack {
@@ -204,6 +201,6 @@ struct OperationReportSheet: View {
           }.keyboardShortcut(.defaultAction).disabled(busy)
         }
       }
-    }.padding(20).frame(width: 520).onDisappear { task?.cancel() }
+    }.padding(24).frame(width: 520).onDisappear { task?.cancel() }
   }
 }

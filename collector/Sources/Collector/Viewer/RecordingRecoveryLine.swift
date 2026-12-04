@@ -87,7 +87,7 @@ struct RecordingRecoveryLine: View {
   private func text(_ zh: String, _ en: String) -> String { L10n.text(zh: zh, en: en) }
 
   private func date(_ raw: String) -> String {
-    AudioPolicy.date(raw)?.formatted(.dateTime.month().day().hour().minute().second()) ?? raw
+    AudioPolicy.date(raw).map(Fmt.dateTimeSeconds) ?? raw
   }
 
   private func clipLabel(_ clip: RecoverableRecording.Clip) -> String {

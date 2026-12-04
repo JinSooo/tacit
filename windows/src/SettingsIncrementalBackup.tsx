@@ -66,8 +66,8 @@ export function SettingsIncrementalBackup({ lang, completed }: { lang: Lang; com
   }
 
   return <>
-    <Row title={l("加密增量备份", "Encrypted incremental backup")} detail={<>
-      {l("Tacit 运行时每天备份。旧恢复点会保留，原始录音需要另行备份。", "Tacit backs up daily while running. Earlier restore points are kept. Back up original audio separately.")}
+    <Row title={l("自动备份", "Automatic backup")} detail={<>
+      {l("每天备份一次，已加密，旧的也留着。录音要另外备份。", "Backs up once a day, encrypted, and keeps earlier copies. Back up audio separately.")}
       {state && <><br /><span className="row-sub">{state.path}</span></>}
       {state?.last && <><br /><span className="row-sub">{l("最近备份", "Last backup")} {backupDate(state.last.created_at, lang)} · {state.last.records} {l("条记录", "records")}</span></>}
     </>}>

@@ -23,6 +23,11 @@ enum Fmt {
   /// "11 月 24 日 09:00"；不是今年的带上年份。
   static func dateTime(_ d: Date) -> String { "\(date(d)) \(ViewerFormat.clock(d))" }
 
+  /// 同一分钟里可能有好几个、要靠秒来分辨时用。跟随应用的语言，不跟随系统。
+  static func dateTimeSeconds(_ d: Date) -> String {
+    d.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: AppLanguage.current.locale()))
+  }
+
   static func range(_ a: Date, _ b: Date?) -> String {
     guard let b, ViewerFormat.clock(b) != ViewerFormat.clock(a) else { return ViewerFormat.clock(a) }
     return "\(ViewerFormat.clock(a))–\(ViewerFormat.clock(b))"

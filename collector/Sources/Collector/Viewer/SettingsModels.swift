@@ -630,11 +630,11 @@ private struct KeyEntrySheet: View {
   @State private var busy = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.Settings.setAPIKey(label)).font(.system(size: TextSize.body, weight: .semibold))
-      SecureField("API key", text: $key).frame(width: 360)
+    VStack(alignment: .leading, spacing: 16) {
+      Text(L10n.Settings.setAPIKey(label)).font(.system(size: TextSize.title, weight: .semibold))
+      SecureField("API key", text: $key)
       Text(store.isRemoteBackend ? L10n.Settings.remoteKeyNote : L10n.Settings.localKeyNote)
-        .foregroundStyle(Palette.muted)
+        .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       if let error { SettingsMessage(text: error) }
       HStack {
         Spacer()
@@ -643,7 +643,7 @@ private struct KeyEntrySheet: View {
           .keyboardShortcut(.defaultAction).disabled(busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
       }
     }
-    .padding(20)
+    .padding(24)
     .frame(width: 400)
     .fixedSize(horizontal: false, vertical: true)
   }

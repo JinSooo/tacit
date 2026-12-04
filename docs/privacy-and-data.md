@@ -35,7 +35,7 @@ To check an existing backup, open **Settings › Maintenance › Verify text bac
 
 ## Daily backups and moving to a new computer
 
-1. On the old Mac or Windows PC, open **Settings › Maintenance › Encrypted incremental backup** and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
+1. On the old Mac or Windows PC, open **Settings › Maintenance › Automatic backup** and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
 2. Save the old computer’s key separately. Back up original recordings from each recording device if you want to keep them.
 3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › Maintenance** while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
 
