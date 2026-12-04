@@ -327,8 +327,8 @@ struct TimelineSegmentRecords: View {
   }
 }
 
-private struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
-  let contentInset: CGFloat
+struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
+  var contentInset: CGFloat = 0
   func makeBody(configuration: Configuration) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
