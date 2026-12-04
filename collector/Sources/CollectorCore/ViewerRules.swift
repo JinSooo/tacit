@@ -113,3 +113,52 @@ public enum TimelineCatchUp {
     request?.status == "queued" || request?.status == "running"
   }
 }
+
+/// 展开一段活动后列出的内容：同一个聊天的消息合在一起，像在聊天窗口里那样从头读到尾；其他记录各占一行。
+public enum SegmentEntry: Identifiable, Equatable, Sendable {
+  case record(HistoryRecord)
+  case chat(name: String, messages: [HistoryRecord])
+
+  public var id: String {
+    switch self {
+    case .record(let record): record.id
+    case .chat(_, let messages): "chat/" + (messages.first?.id ?? "")
+    }
+  }
+
+  /// records 按时间从早到晚排列。读不到正文的消息（例如只有标题的列表）仍按普通记录显示。
+  public static func list(_ records: [HistoryRecord]) -> [SegmentEntry] {
+    var entries: [SegmentEntry] = [], places: [String: Int] = [:]
+    for record in records {
+      guard let name = ChatMessage.chat(record), record.body?.isEmpty == false else { entries.append(.record(record)); continue }
+      if let place = places[name], case .chat(_, let messages) = entries[place] {
+        entries[place] = .chat(name: name, messages: messages + [record])
+      } else {
+        places[name] = entries.count
+        entries.append(.chat(name: name, messages: [record]))
+      }
+    }
+    return entries
+  }
+}
+
+/// 微信每条消息一条记录，正文就是那句话。
+public enum ChatMessage {
+  public static func chat(_ record: HistoryRecord) -> String? {
+    guard record.source == "mac.wechat" || record.source == "windows.wechat" else { return nil }
+    return record.contextText("chat")
+  }
+
+  public static func isGroup(_ record: HistoryRecord) -> Bool { extra(record, "group") == "1" }
+
+  public static func speaker(_ record: HistoryRecord, lang: AppLanguage = .current) -> String? {
+    if extra(record, "from_me") == "1" { return L10n.speaker("我", lang: lang) }
+    guard let sender = extra(record, "sender"), !sender.isEmpty else { return nil }
+    return sender
+  }
+
+  private static func extra(_ record: HistoryRecord, _ key: String) -> String? {
+    guard case .object(let values)? = record.context?["extra"] else { return nil }
+    return values[key]?.text
+  }
+}

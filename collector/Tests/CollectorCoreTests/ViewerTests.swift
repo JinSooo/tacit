@@ -271,6 +271,7 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(RecordTitles.display("Zen · Google Search", source: "mac.screen", appShown: true) == "Google Search")
   #expect(RecordTitles.display("Claude · Claude", source: "mac.screen") == "Claude")
   #expect(RecordTitles.display("微信 · C童小禾 · 我", source: "mac.wechat") == "C童小禾：我")
+  #expect(RecordTitles.display("微信 · C童小禾 · C童小禾", source: "mac.wechat") == "C童小禾")
   #expect(RecordTitles.display("复制 · 部门定位与规划", source: "mac.clipboard") == "复制：部门定位与规划")
   #expect(RecordTitles.display("对话 · 16:46–17:17 · 未知说话人、说话人 OK", source: "mac.audio") == "对话")
   #expect(RecordTitles.display("   ", source: "mac.screen") == nil)
@@ -650,4 +651,22 @@ private func placeRecord(_ id: String, _ source: String, _ title: String, second
   #expect(!HistoryDeviceFilter.matches("mac-abcd0123", selection: "mac"))
   #expect(!HistoryDeviceFilter.matches("android-abcd2345", selection: "mac"))
   #expect(!HistoryDeviceFilter.matches("mac-bcde3456", selection: "mac-abcd2345"))
+  // 筛选和详情里不露出设备编号。
+  #expect(HistoryDeviceFilter.label("android-abcd2345", names: ["android-abcd2345": "书房的手机"]) == "书房的手机")
+  #expect(["mac", "android-abcd2345", "win-abcd2345"].map { HistoryDeviceFilter.label($0, lang: .zh) } == ["Mac", "手机", "Windows 电脑"])
+}
+
+@Test func anExpandedSegmentReadsEachChatFromTheStart() throws {
+  func message(_ id: String, _ chat: String, _ text: String, fromMe: Int = 0) throws -> HistoryRecord {
+    let json = """
+      {"id":"\(id)","source":"mac.wechat","t_start":"2026-12-01T10:0\(id):00Z","title":"微信 · \(chat) · 小满","body":"\(text)",
+       "context":{"chat":"\(chat)","extra":{"sender":"小满","from_me":\(fromMe)}}}
+      """
+    return try HubJSON.decoder().decode(HistoryRecord.self, from: Data(json.utf8))
+  }
+  let a = try message("1", "骑行群", "周六去吗"), other = try message("2", "小满", "到了"), b = try message("3", "骑行群", "去", fromMe: 1)
+  let titleOnly = try message("4", "骑行群", "")
+  #expect(SegmentEntry.list([a, other, b, titleOnly]) ==
+    [.chat(name: "骑行群", messages: [a, b]), .chat(name: "小满", messages: [other]), .record(titleOnly)])
+  #expect([a, b].map { ChatMessage.speaker($0, lang: .en) } == ["小满", "Me"])
 }

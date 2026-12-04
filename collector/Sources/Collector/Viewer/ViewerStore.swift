@@ -11,6 +11,7 @@ import struct CollectorCore.DataSourceStatus
 import enum CollectorCore.MaintenanceTask
 import struct CollectorCore.MicrophoneChoice
 import enum CollectorCore.UserFacingError
+import enum CollectorCore.HistoryDeviceFilter
 import enum CollectorCore.L10n
 
 /// 采集端自己的运行状态，由 AppDelegate 提供给窗口显示。只含计数和开关，不含内容。
@@ -105,6 +106,10 @@ struct HistoryRecordFocus: Equatable {
 
   var focusDeviceList = false
   var awaitingHistoryChoice = false
+  var addingNote = false
+  struct SavedNote: Equatable { let id: String; let title: String; let start: Date }
+  /// 刚补写的一条。往日的时间线要等下次整理才收进它，这之前由页首一行说明它在哪。
+  var savedNote: SavedNote?
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []
@@ -218,6 +223,7 @@ struct HistoryRecordFocus: Equatable {
   var sharedError: String?
   var capture = CaptureSnapshot()
   private(set) var extensions = ExtensionSettings()
+  private var deviceNames: [String: String] = [:]
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
@@ -233,6 +239,8 @@ struct HistoryRecordFocus: Equatable {
   private var chosenDensity: TimelineDensity
   private var showsDayRecords = false
   var timelineSearch = ""
+  /// ⌘F：切到搜索页并把光标放进搜索框。
+  var wantsSearchFocus = false
   var timelinePendingExpanded = false
   let update = UpdateNotice()
   let activeDaysCache = ActiveDaysCache()
@@ -316,6 +324,8 @@ struct HistoryRecordFocus: Equatable {
     projectRemovalError = nil
     pending = []
     speakers = []
+    deviceNames = [:]
+    savedNote = nil
     sharedError = nil
     extensions = ExtensionSettings()
     reviewDay = nil
@@ -413,6 +423,14 @@ struct HistoryRecordFocus: Equatable {
     await refreshShared()
   }
 
+  /// 时间线正在看的那天。选回今天就继续跟随今天。
+  func shownDay(today: Date) -> Binding<Date> {
+    Binding(get: { self.reviewDay ?? today }, set: {
+      self.reviewDay = $0 == today ? nil : $0
+      self.historyFocus = nil
+    })
+  }
+
   func showReview(_ day: Date? = nil) {
     // 先换到时间线再收起详情：刚才那一页（比如搜索）打开的详情留在它自己那里。
     section = .review
@@ -469,6 +487,15 @@ struct HistoryRecordFocus: Equatable {
   func showDeviceSettings() {
     showSettings(.hub)
     focusDeviceList = true
+  }
+
+  func deviceName(_ id: String) -> String { HistoryDeviceFilter.label(id, names: deviceNames) }
+
+  /// 出现没见过的设备时才去取名字。
+  func nameDevices(_ ids: [String]) async {
+    guard ids.count > 1, ids.contains(where: { $0 != "mac" && deviceNames[$0] == nil }),
+          let settings = try? await api.deviceSettings() else { return }
+    deviceNames = Dictionary(settings.devices.map { ($0.id, $0.name) }, uniquingKeysWith: { $1 })
   }
 
   func speakerNames(_ ids: [String]) -> [String] {

@@ -389,9 +389,7 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
 @Test @MainActor func searchFilterSendsInclusiveLocalDaysAndAnExactSourceWithoutKeywords() throws {
   let first = try #require(TimelineDay.date("2026-11-26"))
   let last = try #require(TimelineDay.date("2026-11-27"))
-  var filter = TimelineSearchReading.Filter(day: first)
-  filter.lastDay = last
-  filter.source = "mac.audio"
+  let filter = TimelineSearchReading.Filter(days: first...last, source: "mac.audio")
   var query = HubAPI.RecordQuery()
   filter.apply(to: &query)
   #expect(query.q == nil)
