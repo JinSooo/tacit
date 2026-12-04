@@ -429,13 +429,6 @@ struct RecordRow: View {
     .contentShape(Rectangle())
   }
 
-  /// AI 会话的标题就是第一句话，摘录里已经有了，只写工具和项目。
-  private var origin: String {
-    guard let tool = AgentTools.session(source: record.source) else { return title }
-    let place = (record.contextText("repo") ?? record.contextText("cwd")).map { ($0 as NSString).lastPathComponent }
-    return [tool.label, place].compactMap { $0 }.joined(separator: L10n.comma)
-  }
-
   private var timeColumn: some View {
     VStack(alignment: alignsTimeLeading || search ? .leading : .trailing, spacing: 2) {
       if compactTime {
@@ -465,7 +458,7 @@ struct RecordRow: View {
             .lineSpacing(3).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
-          Text(snippet == nil ? title : origin).lineLimit(1)
+          Text(snippet == nil ? title : RecordText.origin(record) ?? title).lineLimit(1)
             .font(.system(size: snippet == nil ? TextSize.body : TextSize.caption, weight: .medium))
             .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)
           Spacer(minLength: 0)

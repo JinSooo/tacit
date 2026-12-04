@@ -347,13 +347,15 @@ struct CaptureFooter: View {
   @ViewBuilder var control: some View {
     switch store.capture.state {
     case .recording:
-      Menu {
-        Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
-        Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
-      } label: { PhIcon("pause-circle", size: 18).frame(width: 28, height: 28).contentShape(Rectangle()) }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .foregroundStyle(Palette.muted)
-        .help(L10n.pauseRecording).accessibilityLabel(L10n.pauseRecording)
+      if store.capture.hasEnabledSource {
+        Menu {
+          Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
+          Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
+        } label: { PhIcon("pause-circle", size: 18).frame(width: 28, height: 28).contentShape(Rectangle()) }
+          .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+          .foregroundStyle(Palette.muted)
+          .help(L10n.pauseRecording).accessibilityLabel(L10n.pauseRecording)
+      }
     case .paused:
       Button { store.perform(.resume) } label: { PhIcon("play", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
         .buttonStyle(.plain).foregroundStyle(accent)
@@ -364,7 +366,7 @@ struct CaptureFooter: View {
   }
 
   var dot: Color {
-    if store.capture.sources.allSatisfy({ !$0.enabled }) { return Palette.faint }
+    if !store.capture.hasEnabledSource { return Palette.faint }
     switch store.capture.state {
     case .recording, .noPermission: return Palette.attention
     case .paused: return Palette.faint
@@ -374,7 +376,7 @@ struct CaptureFooter: View {
   /// 所以缺权限时标题只写“需要授权”，缺的是哪项放到下面一行。
   var title: String {
     let c = store.capture
-    if c.state == .noPermission && c.sources.contains(where: \.enabled) { return L10n.permissionNeeded }
+    if c.state == .noPermission && c.hasEnabledSource { return L10n.permissionNeeded }
     return c.statusTitle
   }
 
@@ -382,7 +384,7 @@ struct CaptureFooter: View {
     let c = store.capture
     if c.hubError != nil { return L10n.cantReachBackgroundService }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
-    if c.state == .noPermission && c.sources.contains(where: \.enabled) { return L10n.accessibilityPermission }
+    if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }
     let n = c.sources.filter(\.enabled).count
     return n == 0 ? L10n.allSourcesAreOff : L10n.sourceCount(n)

@@ -45,6 +45,8 @@ struct CaptureSnapshot: Equatable {
     return CaptureFooterStatus.title(state: displayState, enabledSources: sources.filter(\.enabled).count)
   }
   var recordingEnabled: Bool { source("audio")?.enabled ?? false }
+  /// 数据源全关时本来就没在记录，不给暂停。
+  var hasEnabledSource: Bool { sources.contains(where: \.enabled) }
 }
 
 enum CaptureAction {

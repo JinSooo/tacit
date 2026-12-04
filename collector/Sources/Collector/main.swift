@@ -781,7 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(.separator())
 
     if paused { menu.addItem(item(L10n.Menu.resume, #selector(resume))) }
-    else {
+    else if sources.sources.contains(where: { enabled($0.descriptor.id) }) {
       menu.addItem(item(L10n.Menu.pauseHour, #selector(pauseHour)))
       menu.addItem(item(L10n.Menu.pauseTomorrow, #selector(pauseTomorrow)))
     }
