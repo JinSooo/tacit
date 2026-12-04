@@ -58,6 +58,9 @@ public enum RecordTitles {
         return speaker == parts[1] ? speaker : parts[1] + colon + speaker
       }
       return appShown ? rest : L10n.text(zh: "微信", en: "WeChat", lang: lang) + colon + rest
+    case _ where appShown && parts.count > 2 && AgentTools.session(source: source) != nil:
+      // 存的是“工具 · 项目 · 第一句话”，工具和项目旁边都有。
+      return parts.dropFirst(2).joined(separator: " · ")
     default:
       return head + colon + rest
     }

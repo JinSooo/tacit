@@ -6,7 +6,6 @@ import Foundation
 public enum PhosphorGlyphs {
   public static let table: [(name: String, code: UInt32)] = [
     ("app-window", 0xE5DA),
-    ("arrow-circle-right", 0xE02E),
     ("arrow-clockwise", 0xE036),
     ("arrow-right", 0xE06C),
     ("arrow-up-right", 0xE092),
@@ -39,7 +38,6 @@ public enum PhosphorGlyphs {
     ("eye-slash", 0xE224),
     ("file", 0xE230),
     ("file-arrow-down", 0xE232),
-    ("file-magnifying-glass", 0xE238),
     ("file-text", 0xE23A),
     ("flag-checkered", 0xEA38),
     ("folder", 0xE24A),
@@ -51,7 +49,6 @@ public enum PhosphorGlyphs {
     ("globe", 0xE288),
     ("hourglass", 0xE2B2),
     ("info", 0xE2CE),
-    ("leaf", 0xE2DA),
     ("link", 0xE2E2),
     ("list-bullets", 0xE2F2),
     ("lock", 0xE2FA),
@@ -69,9 +66,8 @@ public enum PhosphorGlyphs {
     ("play", 0xE3D0),
     ("plugs-connected", 0xEB5A),
     ("plus", 0xE3D4),
-    ("question", 0xE3E8),
+    ("quotes", 0xE660),
     ("record", 0xE3EE),
-    ("seal-check", 0xE606),
     ("shield-check", 0xE40C),
     ("sidebar-simple", 0xEC24),
     ("sliders-horizontal", 0xE434),
@@ -87,7 +83,6 @@ public enum PhosphorGlyphs {
     ("waveform", 0xE802),
     ("wrench", 0xE5D4),
     ("x", 0xE4F6),
-    ("x-circle", 0xE4F8),
   ]
   private static let codes = Dictionary(table.map { ($0.name, $0.code) }, uniquingKeysWith: { a, _ in a })
 

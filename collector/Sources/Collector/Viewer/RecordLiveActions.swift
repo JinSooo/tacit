@@ -82,12 +82,15 @@ struct RecordAgentReadPage: Decodable {
   let nextCursor: String?
 }
 
-struct RecordLiveActions: View {
+/// 记录的操作行。公开的记录多两项：选一句原话、看 AI 读取历史，内容就在这一行下面展开。
+struct RecordLiveActions<Actions: View, Trailing: View>: View {
   let detail: RecordDetail
   let preferredVersion: String
   let project: String?
   let binding: HubBinding.Route
   var initialRange: NSRange? = nil
+  @ViewBuilder let actions: Actions
+  @ViewBuilder let trailing: Trailing
   @Environment(ViewerStore.self) private var store
   @State private var quoteOpen = false
   @State private var pickedVersion: String?
@@ -111,47 +114,52 @@ struct RecordLiveActions: View {
     versions.first { $0.id == (pickedVersion ?? preferredVersion) } ?? versions.last
   }
 
+  private var isPublic: Bool { detail.record.sensitivity != "private" && detail.current.sensitivity != "private" }
+
   var body: some View {
-    if detail.record.sensitivity != "private" && detail.current.sensitivity != "private" {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 16) {
+    VStack(alignment: .leading, spacing: 12) {
+      RecordActionRow {
+        actions
+        if isPublic {
           if version != nil {
-            Button(quoteOpen ? L10n.text(zh: "关闭原话选择", en: "Close quote selection")
-                    : L10n.text(zh: "选一句原话", en: "Select a quote")) {
+            toggle(L10n.text(zh: "选一句原话", en: "Select a quote"), icon: "quotes", open: quoteOpen) {
               if quoteOpen { closeQuote() }
               else {
                 if version?.id == preferredVersion, let initialRange { selection = initialRange }
                 quoteOpen = true
               }
             }
-            .buttonStyle(.accentLink)
           }
-          Button(readsOpen ? L10n.text(zh: "收起 AI 读取历史", en: "Hide AI read history")
-                  : L10n.text(zh: "AI 读取历史", en: "AI read history")) {
+          toggle(L10n.text(zh: "AI 读取历史", en: "AI read history"), icon: "eye", open: readsOpen) {
             if readsOpen { closeReads() } else { readsOpen = true; loadReads(nil) }
           }
-          .buttonStyle(.accentLink)
         }
-        if quoteOpen, let version {
-          quotePicker(version).task(id: version.id) { await verifyVersion(version) }
-        }
-        if readsOpen {
-          readHistory.task {
-            while !Task.isCancelled {
-              await WindowVisibility.pause(.seconds(30))
-              guard !Task.isCancelled, readsOpen else { return }
-              loadReads(readsCursor)
-            }
+      } trailing: { trailing }
+      if isPublic, quoteOpen, let version {
+        quotePicker(version).task(id: version.id) { await verifyVersion(version) }
+      }
+      if isPublic, readsOpen {
+        readHistory.task {
+          while !Task.isCancelled {
+            await WindowVisibility.pause(.seconds(30))
+            guard !Task.isCancelled, readsOpen else { return }
+            loadReads(readsCursor)
           }
         }
       }
-      .font(.system(size: TextSize.body))
-      .onDisappear { closeQuote(); closeReads() }
-      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-        closeQuote()
-        closeReads()
-      }
     }
+    .font(.system(size: TextSize.body))
+    .onDisappear { closeQuote(); closeReads() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+      closeQuote()
+      closeReads()
+    }
+  }
+
+  private func toggle(_ title: String, icon: String, open: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) { Label { Text(title) } icon: { PhIcon(icon, size: TextSize.body) } }
+      .buttonStyle(RecordActionStyle(open: open))
+      .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
   }
 
   private func quotePicker(_ version: HistoryRecord) -> some View {
@@ -173,6 +181,7 @@ struct RecordLiveActions: View {
         RecordQuoteField(text: version.body ?? "", label: label, selection: $selection) { copy($0, version: version) }
           .id(version.id)
           .frame(height: 170)
+          .card(Radius.control)
         HStack(spacing: 8) {
           if markable(selection, in: version) {
             QuoteMarkAction(record: detail.record.id, version: version.id, range: selection, binding: binding)
@@ -335,8 +344,10 @@ struct RecordQuoteField: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
-    scroll.borderType = .bezelBorder
+    scroll.drawsBackground = false
     let editor = TextView(frame: scroll.bounds)
+    editor.drawsBackground = false
+    editor.textColor = .labelColor
     editor.isEditable = false
     editor.isRichText = false
     editor.isHorizontallyResizable = false

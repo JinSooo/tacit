@@ -16,13 +16,14 @@ struct ThreadStoryPage: View {
         } else if reading.loadedRevision == store.revision, let name = title.value {
           Text(name)
             .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
+            .padding(.horizontal, TimelineReadingLayout.edge)
             .accessibilityAddTraits(.isHeader)
           StoryUpdates(threadId: id, location: location)
         } else {
           DelayedProgress(label: L10n.loadingTaskHistory)
         }
       }
-      .modifier(ReviewWidth())
+      .modifier(TimelineReadingWidth())
       .rememberReadingPosition(reading.position, ready: reading.loadedRevision == store.revision)
     }
     .background(Palette.paper)
@@ -91,7 +92,7 @@ struct StoryUpdates: View {
       ForEach(localTimelineGroups(days).reversed()) { group in
         if let day = TimelineDay.date(group.date) {
           VStack(alignment: .leading, spacing: 6) {
-            TimelineDayHeading(day: day)
+            TimelineDayHeading(day: day).padding(.horizontal, TimelineReadingLayout.edge)
             VStack(spacing: 0) {
               ForEach(group.items.reversed(), id: \.timelineRowKey) { item in
                 let key = item.timelineRowKey

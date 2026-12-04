@@ -121,14 +121,7 @@ public extension L10n {
   static var done: String { text(zh: "已完成", en: "Done") }
   static var dropped: String { text(zh: "不做了", en: "Dropped") }
   static var archived: String { text(zh: "已归档", en: "Archived") }
-  static var personal: String { text(zh: "生活", en: "Personal") }
-  static var taskSessionHelp: String { text(zh: "隔 30 分钟以上再回来做，算新的一次", en: "Returning after a break of more than 30 minutes counts as a new session") }
-  static var startedToday: String { text(zh: "今天开始", en: "Started today") }
   static var task: String { text(zh: "事项", en: "Task") }
-  static var level: String { text(zh: "层级", en: "Level") }
-  static var brief: String { text(zh: "简略", en: "Brief") }
-  static var basedOn: String { text(zh: "依据", en: "Based on") }
-  static var noBriefYet: String { text(zh: "还没有简略版", en: "No brief yet") }
   static var progress: String { text(zh: "进展", en: "Progress") }
   static var goal: String { text(zh: "目标", en: "Goal") }
   static var people: String { text(zh: "相关的人", en: "People") }
@@ -346,10 +339,6 @@ public extension L10n {
     count(n, one: "%@ record", other: "%@ records", zh: grouped ? "%@ 条" : "\(n) 条")
   }
 
-  static func originalRecordCount(_ n: Int) -> String {
-    count(n, one: "%@ original record", other: "%@ original records", zh: "%@ 条原始记录")
-  }
-
   static func groupedRecords(_ n: Int) -> String {
     text(zh: "连续 \(n) 条同样的记录合成一行", en: "\(number(n)) consecutive identical records grouped in one row")
   }
@@ -387,16 +376,6 @@ public extension L10n {
           other: "This permanently deletes all %@ records from the activity.", zh: "这段包含的 %@ 条记录会永久删除。")
   }
 
-  static func startedOn(_ date: String) -> String { text(zh: "\(date)开始", en: "Started on \(date)") }
-
-  static func sessionCount(_ n: Int) -> String {
-    count(n, one: "%@ session", other: "%@ sessions", zh: "前后 \(n) 次")
-  }
-
-  static func factCount(_ n: Int) -> String {
-    count(n, one: "%@ item", other: "%@ items", zh: "\(n) 条")
-  }
-
   static func showFacts(_ n: Int) -> String { text(zh: "展开全部 \(n) 条", en: "Show all \(number(n))") }
 
   static func basedOnRecordCount(_ n: Int) -> String {
@@ -407,11 +386,6 @@ public extension L10n {
     count(n, one: "This removes the item and the activity containing its %@ supporting record from this task. The next summary will reassign the activity.",
           other: "This removes the item and the activity containing its %@ supporting records from this task. The next summary will reassign the activity.",
           zh: "它和 \(n) 条依据所在的活动会从这件事项里移走，以后也不会再分回来。下次整理时会自动归到合适的地方。")
-  }
-
-  static func factKind(_ kind: String, chinese: String) -> String {
-    text(zh: chinese, en: ["next": "Next steps", "open": "Open questions", "decision": "Decisions",
-                          "inference": "Inferences", "rejected": "Rejected"][kind] ?? kind)
   }
 
   static func modelConfidence(_ percent: Int) -> String { text(zh: "把握 \(percent)%", en: "\(percent)% confidence") }

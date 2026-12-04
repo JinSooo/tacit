@@ -65,13 +65,13 @@ enum SourceInfo {
     default: return "circle-dashed"
     }
   }
-  static var factLabels: [(kind: String, label: String, symbol: String)] {
+  static var factLabels: [(kind: String, label: String)] {
     [
-      ("next", L10n.text(zh: "下一步", en: "Next"), "arrow-circle-right"),
-      ("open", L10n.text(zh: "未决", en: "Open"), "question"),
-      ("decision", L10n.text(zh: "已定", en: "Decided"), "seal-check"),
-      ("inference", L10n.text(zh: "推测", en: "Inferred"), "sparkle"),
-      ("rejected", L10n.text(zh: "否决", en: "Rejected"), "x-circle"),
+      ("next", L10n.text(zh: "下一步", en: "Next steps")),
+      ("open", L10n.text(zh: "未决", en: "Open questions")),
+      ("decision", L10n.text(zh: "已定", en: "Decisions")),
+      ("inference", L10n.text(zh: "推测", en: "Inferences")),
+      ("rejected", L10n.text(zh: "否决", en: "Rejected")),
     ]
   }
 }

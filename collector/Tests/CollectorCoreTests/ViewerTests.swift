@@ -277,6 +277,15 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(RecordTitles.display("   ", source: "mac.screen") == nil)
 }
 
+/// 排版只去掉发言标记，正文一个字都不能少。
+@Test func sessionDialogueKeepsEveryWord() {
+  let body = "接上一段\n\n[我] 查一下目录\n\n正文里的 [AI] 字样\n\n[AI] 查好了\n\n[AI] 另外补了测试"
+  let turns = SessionDialogue.turns(body)
+  #expect(turns.map(\.speaker) == [nil, "我", "AI", "AI"])
+  #expect(turns.map { (body as NSString).substring(with: $0.range) } == ["接上一段", "查一下目录\n\n正文里的 [AI] 字样", "查好了", "另外补了测试"])
+  #expect(SessionDialogue.turns("没有标记的旧记录").isEmpty)
+}
+
 @Test func lanesGroupSources() {
   #expect(Lane.of("codex.session") == .agent)
   #expect(Lane.of("mac.git") == .terminal)
