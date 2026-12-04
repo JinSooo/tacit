@@ -7,6 +7,7 @@ import { defaultLimits, hello, RelayError } from "../../relay/src/core.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
 import { localDateString } from "../src/local-date.ts";
 import { projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
 import type { ProjectionPage } from "../src/devices/projection.ts";
@@ -323,6 +324,37 @@ test("回执写入失败后重启可补发原结果，已执行的请求不再�
     hub.start();
     expect(await reply(phone, box, nonce)).toMatchObject({ status: 200, body: { accepted: 1, duplicates: 0 } });
     await eventually(async () => (await list(box, box.up, hub.credentials.get(box.space))).length === 0 || undefined);
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("an offline guarded Android upload stays excluded when the mailbox loses its receipt", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ limits: { ...defaultLimits } });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url);
+    const box = await deviceConfig(phone);
+    const record = fixture({ device: phone.device!, source: "android.audio", source_ref: "audio:guarded-offline",
+      t_start: hub.time(), body: "I checked the museum inventory.", capture: { method: "asr" } });
+    const upload = { records: [{ ...record, distill_excluded: true }] };
+    await hub.stop();
+    const nonce = await submit(box, phone, "ingest", upload, hub.time());
+    expect(hub.db.stored(record.id)).toBeNull();
+
+    const restoreEnvelope = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
+    expect(hub.db.stored(record.id)?.body).toBe(record.body);
+    expect(excludedDistillRoot(hub.db, record.id)).toBe(true);
+    await hub.stop();
+    restoreEnvelope();
+    expect(await list(box)).toEqual([]);
+    hub.start();
+    expect(await reply(phone, box, nonce)).toEqual({
+      status: 200, body: { accepted: 1, duplicates: 0, summary_exclusions: true, rejected: [] },
+    });
+    const retry = await submit(box, phone, "ingest", upload, hub.time());
+    expect(await reply(phone, box, retry)).toEqual({
+      status: 200, body: { accepted: 0, duplicates: 1, summary_exclusions: true, rejected: [] },
+    });
+    expect(excludedDistillRoot(hub.db, record.id)).toBe(true);
   } finally { await hub.dispose(); relay.stop(true); }
 });
 

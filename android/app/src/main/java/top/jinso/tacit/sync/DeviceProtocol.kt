@@ -177,14 +177,15 @@ internal fun pairDevice(
     keys: AsymmetricCipherKeyPair,
     phoneName: String,
     send: (String, JSONObject) -> JSONObject,
+    continuity: JSONObject? = null,
 ): PairedDevice {
     if (!invite.expiresAt.isAfter(Instant.now())) throw InviteExpired()
-    return pairedDevice(invite, send("pair", pairBody(invite, keys, phoneName)))
+    return pairedDevice(invite, send("pair", pairBody(invite, keys, phoneName, continuity)))
 }
 
-internal fun pairBody(invite: Invitation, keys: AsymmetricCipherKeyPair, phoneName: String): JSONObject =
+internal fun pairBody(invite: Invitation, keys: AsymmetricCipherKeyPair, phoneName: String, continuity: JSONObject? = null): JSONObject =
     JSONObject().put("code", invite.code).put("device_pk", DeviceEnvelope.public(keys).base64url())
-        .put("name", phoneName).put("platform", "android")
+        .put("name", phoneName).put("platform", "android").put("audio_continuity", continuity)
 
 internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevice {
     require(response.getString("hub_id") == invite.hubId)
@@ -200,12 +201,24 @@ internal fun Vault.uploadBatch(destination: SyncDestination, excluded: Set<Strin
     return buildUploadBatch(destination, excluded, bodyBudget) { wire -> sendingCopy(wire, destination.device) }
 }
 
-internal fun Vault.applyUploadReceipt(destination: SyncDestination, ids: List<String>, body: JSONObject) {
+internal fun guardedUploadIds(batch: List<Pair<String, JSONObject>>): Set<String> =
+    batch.filter { it.second.optBoolean("distill_excluded") }.mapTo(mutableSetOf()) { it.first }
+
+internal fun acceptsGuardedUpload(receipt: JSONObject): Boolean = receipt.opt("summary_exclusions") == true
+
+internal fun Vault.applyUploadReceipt(
+    destination: SyncDestination, ids: List<String>, body: JSONObject, guarded: Set<String> = emptySet(),
+): Set<String> {
     val rejected = uploadReceipt(body, ids.size)
-    applyReceipt(destination, ids, rejected)
-    withOperationJournal(destination) {
-        uploadReceipt(ids, rejected.keys, body.getInt("accepted"), body.getInt("duplicates"))
+    val deferred = if (acceptsGuardedUpload(body)) emptySet() else guarded
+    applyReceipt(destination, ids, rejected, deferred)
+    // An older hub rejects guarded records before storing any byte of their transcript.
+    val positions = ids.indices.filter { ids[it] !in deferred }
+    if (positions.isNotEmpty()) withOperationJournal(destination) {
+        val failures = positions.mapIndexedNotNull { index, position -> index.takeIf { position in rejected } }.toSet()
+        uploadReceipt(positions.map { ids[it] }, failures, body.getInt("accepted"), body.getInt("duplicates"))
     }
+    return deferred
 }
 
 internal fun uploadReceipt(json: JSONObject, count: Int): Map<Int, String> {

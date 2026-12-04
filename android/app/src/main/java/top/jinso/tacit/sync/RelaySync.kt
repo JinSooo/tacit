@@ -18,10 +18,11 @@ internal class RelayJournal(
     val active get() = data.optJSONObject("relay")?.let(RelayConfig::parse)
     val disabled get() = data.optBoolean("relayDisabled")
 
-    data class Delivery(val nonce: String, val box: String, val op: String, val ids: List<String>)
+    data class Delivery(val nonce: String, val box: String, val op: String, val ids: List<String>, val guarded: Set<String>)
 
     private fun delivery(nonce: String, entry: JSONObject) =
-        Delivery(nonce, entry.getString("box"), entry.getString("op"), entry.getJSONArray("ids").strings())
+        Delivery(nonce, entry.getString("box"), entry.getString("op"), entry.getJSONArray("ids").strings(),
+            entry.optJSONArray("guarded")?.strings()?.toSet().orEmpty())
 
     fun deliveries(): List<Delivery> = entries.keys().asSequence().map { delivery(it, entries.getJSONObject(it)) }.toList()
 
@@ -69,8 +70,10 @@ internal class RelayJournal(
         return retired.keys().asSequence().map { RelayConfig.parse(retired.getJSONObject(it)) }.toList()
     }
 
-    fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null) {
+    fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
+        guarded: Set<String> = emptySet()) {
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
+            .put("guarded", guarded.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
             .put("cursor", cursor).put("bodyHash", bodyHash).put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
         save()
     }
@@ -288,15 +291,16 @@ internal class RelayExchange(
         }
     }
 
-    suspend fun sendWrite(op: String, request: DeviceEnvelope.Request, ids: List<String>): JSONObject {
-        val id = submit(request, op, ids, null)
+    suspend fun sendWrite(op: String, request: DeviceEnvelope.Request, ids: List<String>, guarded: Set<String> = emptySet()): JSONObject {
+        val id = submit(request, op, ids, null, guarded = guarded)
         return protocol.response(op, receive(id))
     }
 
-    private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null): String {
+    private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
+        guarded: Set<String> = emptySet()): String {
         if (request.json.size > mailbox.messageBytes) throw EnvelopeTooLarge()
         // Record the nonce first so a crash or an ambiguous HTTP failure cannot cause immediate duplicate uploads.
-        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash)
+        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash, guarded)
         post(request, fresh = true)
         return request.nonce
     }
