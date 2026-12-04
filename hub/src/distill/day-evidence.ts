@@ -31,7 +31,7 @@ export function dayDisplayName(value: unknown, maxChars = 80): string | undefine
 const REFERENCE = /\[(Thread|File|Image): ((?:(?!\[(?:Thread|File|Image): )[^\n])*?)(; ?ref=(?:thread|file|image)_[^\]\n]*\]|; ?(?:r|re|ref|ref=[^\]\n]*)?$)([ \t]*)/g;
 const CUT_REFERENCE = /\[(Thread|File|Image): ([^\]\n]*?)…?$/;
 // 同一条消息末尾还附着引用清单和附件路径，只有编号和路径。
-const ATTACHED = /\s+(?:<t3_context version="[\s\S]*?(?:<\/t3_context>|$)|\[Attached (?:image|file) "[^\n]*)/g;
+const ATTACHED = /\s(?:<t3_context version="[^"\n]*">\s*(?:<[\s\S]*?(?:<\/t3_context>|$)|$)|\[Attached (?:image|file) "[^\n]*)/g;
 const referenceName = (kind: string, name: string, cut: boolean) => kind === "Image" ? "" : name + (cut ? "…" : "");
 export function showReferences(text: string): string {
   return text.replace(ATTACHED, "").replace(REFERENCE, (_all, kind: string, name: string, tail: string, space: string) =>

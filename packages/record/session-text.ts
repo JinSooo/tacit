@@ -9,15 +9,6 @@ export const injectionRules = [
   { name: "interrupted", pattern: /^(?:\[Request interrupted|<turn_aborted>)/, reason: "中断提示是客户端状态。" },
   { name: "automation", pattern: /^You are running an automation(?:\.|\s)/, reason: "自动化调度提示并非用户当次输入。" },
   { name: "orchestrator", pattern: /^(?:Delegated task node:|\[T3 Code: (?:scheduled task|the agent in T3 thread)|\[SYSTEM NOTIFICATION - NOT USER INPUT\])/, reason: "编排器转来的子任务结果、定时任务和系统通知不是用户亲自输入（2026-11-24 曾被当成用户原话出现在时间线草稿里）。" },
-  { name: "resume", pattern: /^Continue where you left off\.(?:$| Your last turn was cut short)/, reason: "中断后客户端自动发出的续跑指令。" },
-  { name: "handoff", pattern: /^Context handoff \([^)\n]*\b(?:manual_context|full_thread_summary|delta_since_target_last_seen)\b[^)\n]*\):/, reason: "换会话或换模型时自动转交的上下文。" },
-  { name: "task-control", pattern: /^Note: (?:Stop on this thread also stopped these delegated tasks|the T3 server restarted, and this background work was cancelled)/, reason: "停止或重启后系统补发的任务状态说明。" },
-  { name: "background", pattern: /^Background command completed \(exit /, reason: "后台命令结束通知。" },
-  { name: "linked", pattern: /^The user linked [^\n]+? with (?:full-access|read-only(?:-access)?) access\. Pass environmentId/, reason: "连接另一台机器后系统给 AI 的用法说明。" },
-  { name: "recap", pattern: /^The user stepped away and is coming back\. Recap in under/, reason: "客户端在用户离开后自动索要回顾。" },
-  { name: "suggestion", pattern: /^\[SUGGESTION MODE:/, reason: "客户端自动索要下一句输入建议。" },
-  { name: "replay", pattern: /^\[Historical user; user_message; thread=/, reason: "回放进新会话的历史消息。" },
-  { name: "subagent", pattern: /^Act as the (?:implementation|review|research|test|design|general) sub-agent for this task\./, reason: "主会话派给子 Agent 的任务说明。" },
 ];
 
 /** 可与真正的用户正文共存的注入块，只剥去块本身。 */
@@ -35,7 +26,6 @@ export const injectedBlockRules = [
 /** 不整条丢弃的协议包装：保留其中或其后的真实用户文字。 */
 const textTransformRules = {
   image: { pattern: /^(?:\[Image:[^\]\n]*\]|<image\b[^>]*>)\s*/g, reason: "图片占位只有附件名字和路径，不属于文字对话。" },
-  note: { pattern: /^(?:Context handoff \(|Note: (?:Stop on this thread|the T3 server restarted)|The user linked |Background command completed \()[\s\S]*\n\nUser message:\n/, reason: "T3 把系统说明和用户这次说的话合成一条，原话在最后的 User message: 之后。" },
   reply: { pattern: /^<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>$/, reason: "澄清回答包装中只有 answer 是用户输入，问题和内部标识丢弃。" },
 };
 
@@ -47,7 +37,6 @@ export function cleanLegacyUserText(text: string): string {
     const marker = /^## My request:\s*$/m.exec(value);
     if (marker) value = value.slice(marker.index + marker[0].length).replace(/(?:\n\s*<\/image>)+\s*$/, "").trim();
   }
-  value = value.replace(textTransformRules.note.pattern, "").trim();
   const reply = value.match(textTransformRules.reply.pattern);
   if (reply) {
     try {
@@ -102,6 +91,33 @@ export function cleanUserText(text: string): string {
   return value;
 }
 
-// 自动续跑和定时任务的提示照常采集，好让那一批的在场时长记 0；后台读记录时它们不算用户说的话。
-const scheduledPrompt = /^(?:<codex_internal_context\s|Automation: [^\r\n]+\r?\nAutomation ID:)/;
-export const spokenByUser = (text: string) => scheduledPrompt.test(text.trim()) ? "" : cleanUserText(text);
+/**
+ * 工具自动发的话，只认消息开头的固定文案（2026-12-04 按 T3 应用包和真实记录核对）。
+ * 只在后台读记录时用，采集照存原文：那一批的在场时长要据此记 0，认错了也能从原文找回。
+ */
+export const automaticRules = [
+  { name: "goal", pattern: /^<codex_internal_context\s[^>\n]*>(?:\r?\n|[\s\S]*<\/codex_internal_context>)/, reason: "Codex 按目标自动续跑。" },
+  { name: "schedule", pattern: /^Automation: [^\r\n]+\r?\nAutomation ID:/, reason: "Codex 定时任务。" },
+  { name: "resume", pattern: /^Continue where you left off\.(?:$| Your last turn was cut short)/, reason: "中断后自动发出的续跑指令。" },
+  { name: "handoff", pattern: /^Context handoff \([^)\n]*\b(?:manual_context|full_thread_summary|checkpoint_summary|fork_delta_summary|delta_since_target_last_seen)\b[^)\n]*\)[:.]/, reason: "换会话或换模型时自动转交的上下文。" },
+  { name: "side-chat", pattern: /^You are in a side chat beside the main thread\. /, reason: "旁聊开头附带的说明。" },
+  { name: "task-control", pattern: /^Note: (?:Stop on this thread also stopped these delegated tasks|(?:the T3 server restarted|the agent runtime process exited), and this background work was cancelled)/, reason: "停止或重启后补发的任务状态说明。" },
+  { name: "background", pattern: /^Background command completed(?: \(exit -?\d+\))?: /, reason: "后台命令结束通知。" },
+  { name: "linked", pattern: /^The user linked [^\n]+ with [\w-]+ access\. Pass environmentId \S+ to act there\./, reason: "连接另一台机器后给 AI 的用法说明。" },
+  { name: "tools", pattern: /^\[T3 Code: this message came through T3 Code's tools, not from the user/, reason: "别的 Agent 用 T3 工具发来的消息。" },
+  { name: "recap", pattern: /^The user stepped away and is coming back\. Recap in under/, reason: "用户离开后自动索要回顾。" },
+  { name: "suggestion", pattern: /^\[SUGGESTION MODE:/, reason: "自动索要下一句输入建议。" },
+  { name: "replay", pattern: /^\[Historical user; user_message; thread=/, reason: "回放进新会话的历史消息。" },
+  { name: "subagent", pattern: /^Act as the (?:implementation|review|research|test|design) sub-agent for this task\.\r?\n/, reason: "主会话派给子 Agent 的任务说明。" },
+];
+
+/** 一条会话消息里用户自己说的话；整条是工具自动发的就为空。 */
+export function spokenByUser(text: string): string {
+  let value = cleanUserText(text);
+  while (automaticRules.some(rule => rule.pattern.test(value))) {
+    // T3 把说明和用户这次说的话合成一条发出，原话在 User message: 之后。
+    const own = /\r?\n\r?\nUser message:\r?\n/.exec(value);
+    value = own ? cleanUserText(value.slice(own.index + own[0].length)) : "";
+  }
+  return value;
+}
