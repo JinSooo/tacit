@@ -27,6 +27,15 @@ class ConversationPolicyTest {
         assertFalse(AudioPolicy.mePresent(11.7))
         assertTrue(AudioPolicy.mePresent(20.0))
     }
+    @Test fun onlySpeechWithinHalfAnHourOfMeCounts() {
+        val minute = 60_000L
+        val me = listOf(100 * minute..101 * minute)
+        assertTrue(AudioPolicy.nearMe(69 * minute, 70 * minute, me))
+        assertFalse(AudioPolicy.nearMe(69 * minute, 70 * minute - 1, me))
+        assertTrue(AudioPolicy.nearMe(131 * minute, 132 * minute, me))
+        assertFalse(AudioPolicy.nearMe(131 * minute + 1, 132 * minute, me))
+        assertFalse(AudioPolicy.nearMe(100 * minute, 101 * minute, emptyList()))
+    }
     @Test fun silenceTransitionsInvalidateBufferedAudioIncludingQuickSilenceAndResume() {
         val gate = CaptureSilenceGate()
         assertFalse(gate.drop(0))

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Tacit records conversations that contain your voice when you're away from the computer. It transcribes them on the phone and syncs text to a Mac, Windows PC, or standalone Tacit Background service over an end-to-end encrypted connection. Pair with View permission to read the Timeline from all sources on the home screen. You can also enable AI summaries for individual conversations in Settings. Follow local recording laws and tell people before recording.
 
-Tacit keeps temporary audio in encrypted storage on the phone. It writes a transcript to your records only if it recognizes the voice you confirmed as Me in the retained audio for that conversation. The home screen lists the Timeline or local conversations by day. Open an entry to read, copy, or delete it.
+Tacit keeps temporary audio in encrypted storage on the phone. It writes a transcript to your records only if it recognizes the voice you confirmed as Me in the retained audio for that conversation, and only for the half hour before and after you speak. The home screen lists the Timeline or local conversations by day. Open an entry to read, copy, or delete it.
 
 On first launch, enable recording and grant microphone access. Recording resumes when you open Tacit again. You can turn it off from the first row in Settings or from the notification. Listen to a sample and confirm your voice once. Download speech models in recording settings or import them from a verified local model directory. Transcription uses SenseVoice on the CPU. Supported Snapdragon 8 Gen 3 phones can use optional QNN acceleration with CPU fallback. For systems such as HyperOS, see **Settings › Background operation** for autostart and battery management.
 
