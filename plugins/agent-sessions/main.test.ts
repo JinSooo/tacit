@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { collect, type State } from "./main.ts";
 import { sessionDirectories } from "./adapter-fixture.ts";
-import { cleanUserText, injectionRules, injectedBlockRules, spokenByUser } from "../../packages/record/session-text.ts";
+import { automaticRules, cleanUserText, injectionRules, injectedBlockRules, spokenByUser } from "../../packages/record/session-text.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 
@@ -59,11 +59,6 @@ describe("注入过滤列表", async () => {
     skill: "Base directory for this skill: /synthetic\n技能说明", summary: "This session is being continued from a previous conversation that ran out of context.",
     interrupted: "[Request interrupted by user]", automation: "You are running an automation. 继续任务",
     orchestrator: "Delegated task node:delegated-task:fixture (合成任务) in child thread fixture [completed]:\n合成结果",
-    resume: "Continue where you left off.", handoff: "Context handoff (manual_context):\n合成交接内容",
-    "task-control": "Note: Stop on this thread also stopped these delegated tasks: 合成任务", background: "Background command completed (exit code 0). 合成输出",
-    linked: "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to tools.",
-    recap: "The user stepped away and is coming back. Recap in under 40 words.", suggestion: "[SUGGESTION MODE: 合成建议请求]",
-    replay: "[Historical user; user_message; thread=synthetic] 合成旧消息", subagent: "Act as the implementation sub-agent for this task.\n合成任务说明",
   };
   for (const rule of injectionRules) test(rule.name, () => expect(cleanUserText(samples[rule.name]!)).toBe(""));
   for (const rule of injectedBlockRules) test(rule.name, async () => {
@@ -71,36 +66,37 @@ describe("注入过滤列表", async () => {
     expect(cleanUserText(`<${tag}>合成注入</${tag}>`)).toBe("");
     expect(cleanUserText(`<${tag}>合成注入</${tag}>\n请修正标题`)).toBe("请修正标题");
   });
-  test("工具自动发的话只认消息开头的固定文案，正文里讨论它们照旧保留", () => {
-    for (const automatic of [
-      "Continue where you left off. Your last turn was cut short by a synthetic restart.",
-      "Context handoff (full_thread_summary):\n合成摘要", "Context handoff (delta_since_target_last_seen):\n合成增量",
-      "Context handoff (manual_context, synthetic-run):\n合成内容",
-      "Note: the T3 server restarted, and this background work was cancelled: 合成任务",
-      "The user linked 合成 工作机 with read-only access. Pass environmentId synthetic-env to tools.",
-      "The user linked synthetic-box with read-only-access access. Pass environmentId synthetic-env to tools.",
-      ...["review", "research", "test", "design", "general"].map(role => `Act as the ${role} sub-agent for this task.`),
-    ]) expect(cleanUserText(automatic), automatic).toBe("");
+  // 2026-12-04：工具自动发的话被当成用户输入，出现在时间线草稿标题和原话里。
+  const automatic: Record<string, string> = {
+    goal: '<codex_internal_context source="goal">\n合成目标\n</codex_internal_context>',
+    schedule: "Automation: 合成检查\nAutomation ID: synthetic\nAutomation memory: 合成路径\n\n核对苗床",
+    resume: "Continue where you left off.", handoff: "Context handoff (manual_context):\n合成交接内容",
+    "side-chat": "You are in a side chat beside the main thread. 合成说明",
+    "task-control": "Note: the T3 server restarted, and this background work was cancelled before it finished. 合成任务",
+    background: "Background command completed (exit 0): synthetic-command", linked: "The user linked 合成 工作机 with full-access access. Pass environmentId synthetic-env to act there.",
+    tools: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n合成任务",
+    recap: "The user stepped away and is coming back. Recap in under 40 words.", suggestion: "[SUGGESTION MODE: 合成建议请求]",
+    replay: "[Historical user; user_message; thread=synthetic] 合成旧消息", subagent: "Act as the review sub-agent for this task.\n\n合成任务说明",
+  };
+  for (const { name } of automaticRules) test(`自动消息 ${name}：采集照存原文，后台不当成用户说的话`, () => {
+    const text = automatic[name]!;
+    expect(cleanUserText(text)).toBe(text);
+    expect(spokenByUser(text)).toBe("");
+  });
+  test("T3 把说明和用户这次说的话合成一条时，原话要留下", () => {
+    for (const note of [automatic.handoff!, automatic["side-chat"]!, automatic["task-control"]!, `<system-reminder>合成提醒</system-reminder>\n${automatic.handoff}`]) {
+      expect(spokenByUser(`${note}\n\nUser message:\n东侧苗床先别浇水`)).toBe("东侧苗床先别浇水");
+      expect(spokenByUser(`${note}\n\nUser message:\nContinue where you left off.`)).toBe("");
+    }
+  });
+  test("自己写的话开头像自动消息，照旧算用户说的", () => {
     for (const mine of [
-      "Continue where you left off. 然后核对苗床编号", "为什么会出现 Continue where you left off. 这句话？",
-      "Context handoff (苗圃交接): 明天谁浇水", "把 Background command completed (exit code 1) 这条查一下",
-      "Note: 温室的门要换锁", "The user linked their account, 帮我核对", "Act as the gardener sub-agent for this task.",
-      "Automation: 浇水计划怎么排", "日志里有 [SUGGESTION MODE: 字样",
-    ]) expect(cleanUserText(mine), mine).toBe(mine);
-  });
-  test("系统说明后面夹带的原话要留下", () => {
-    for (const note of ["Context handoff (delta_since_target_last_seen):\n合成摘要", "Context handoff (manual_context):\n合成摘要",
-      "Note: Stop on this thread also stopped these delegated tasks: 合成任务"]) {
-      expect(cleanUserText(`${note}\n\nUser message:\n东侧苗床先别浇水`)).toBe("东侧苗床先别浇水");
-      expect(cleanUserText(`${note}\n\nUser message:\nContinue where you left off.`)).toBe("");
-    }
-  });
-  test("自动续跑和定时任务的提示照常采集，后台不当成用户说的话", () => {
-    for (const prompt of ['<codex_internal_context source="goal">\n合成目标\n</codex_internal_context>', "Automation: 合成检查\nAutomation ID: synthetic"]) {
-      expect(cleanUserText(prompt)).toBe(prompt);
-      expect(spokenByUser(prompt)).toBe("");
-    }
-    expect(spokenByUser("Automation: 浇水计划怎么排")).toBe("Automation: 浇水计划怎么排");
+      "Continue where you left off. 然后核对苗床编号", "Context handoff (苗圃交接): 明天谁浇水",
+      "Background command completed (exit 1) 这条为什么失败？", "Note: 温室的门要换锁",
+      "The user linked 苗圃 with read-only access. Pass environmentId 这句是什么意思？",
+      "Act as the gardener sub-agent for this task.", "Automation: 浇水计划怎么排",
+      '<codex_internal_context source="goal"> 这个标签是什么意思？', "原因见日志：\n\nUser message:\n水阀报错",
+    ]) expect(spokenByUser(mine), mine).toBe(mine);
   });
   test("相邻块、项目指令、未闭合块和普通引用", async () => {
     expect(cleanUserText("# AGENTS.md instructions for /synthetic\n\n<INSTRUCTIONS>合成规则</INSTRUCTIONS><environment_context>合成环境</environment_context>\n用户正文")).toBe("用户正文");

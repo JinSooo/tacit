@@ -338,6 +338,41 @@ test("同一会话停顿不到 10 分钟接成一段，停顿 12 分钟且覆盖
   } finally { ctx.cleanup(); }
 });
 
+test("停顿里有旁人说话、没回的消息，同一件事仍是一段（2026-12-04 审查：一段变成 12 行）", () => {
+  for (const between of [(m: number) => heard(m, m + 1, "对方 1", "路过的人在聊天。"), (m: number) => chat(m, "园区下午停水一小时。", 0)]) {
+    const ctx = setup();
+    try {
+      const work = [0, 9, 18, 27].map((m, i) => batch(`synthetic-seedbed#${i}`, 600 + m, 602 + m, `核对第 ${i + 1} 排苗床。`));
+      const aside = [605, 614, 623].map(between);
+      expect(ctx.db.ingest([...work, ...aside]).accepted).toBe(7);
+      const expected = [[midnight + 600 * min, midnight + 629 * min]];
+      expect(drafts(new DistillStore(ctx.db)).map(d => [Date.parse(d.t_start), Date.parse(d.t_end)])).toEqual(expected);
+      expect(reviewPlan(ctx.db, midnight, now).segments.map(s => [s.start, s.end])).toEqual(expected);
+    } finally { ctx.cleanup(); }
+  }
+});
+
+test("断断续续用同一个会话一整天，每段最长 1 小时，不并成一行", () => {
+  const ctx = setup();
+  try {
+    const tasks = Array.from({ length: 20 }, (_, i) => batch(`synthetic-all-day#${i}`, 540 + i * 12, 543 + i * 12, `完成第 ${i} 件互不相关的事。`));
+    expect(ctx.db.ingest(tasks).accepted).toBe(20);
+    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual([0, 5, 10, 15].map(i => span(540 + i * 12, 591 + i * 12, tasks.slice(i, i + 5))));
+  } finally { ctx.cleanup(); }
+});
+
+test("自动续跑之后的回复不算用户在场", () => {
+  const ctx = setup();
+  try {
+    const reply = (ref: string, from: number, body: string) => fixture({
+      source: "codex.session", source_ref: ref, kind: "span", t_start: at(from), t_end: at(from + 1), title: "合成会话", body });
+    expect(ctx.db.ingest([batch("synthetic-resume#0", 600, 601, "把东侧苗床重新编号。"),
+      reply("synthetic-resume#1", 606, "[我] Continue where you left off.\n\n[AI] 接着编号。"), reply("synthetic-resume#2", 619, "[AI] 编完了。"),
+    ]).accepted).toBe(3);
+    expect(drafts(new DistillStore(ctx.db)).map(d => d.active_seconds)).toEqual([60]);
+  } finally { ctx.cleanup(); }
+});
+
 test("聊天早上回过话，下午只收到消息时仍不在 AI 会话旁另起一段", () => {
   const ctx = setup();
   try {
@@ -353,7 +388,7 @@ test("自动续跑的话不出现在草稿标题和原话里，也不算用户�
   const ctx = setup();
   try {
     const resume = "Continue where you left off. Your last turn was cut short by a synthetic restart.";
-    const linked = "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to tools.";
+    const linked = "The user linked synthetic-box with full-access access. Pass environmentId synthetic-env to act there.";
     const stored = (ref: string, minute: number, body: string, title: string) => fixture({
       source: "claude_code.session", source_ref: ref, kind: "span", t_start: at(minute), t_end: at(minute + 3),
       title: `Claude Code · 合成苗圃 · ${title}`, body,
@@ -361,7 +396,7 @@ test("自动续跑的话不出现在草稿标题和原话里，也不算用户�
     const mixed = stored("synthetic-mixed#0", 600, `[我] ${linked}\n\n[AI] 已连接。\n\n[我] 把东侧苗床重新编号。\n\n[AI] 已编号。`, linked.slice(0, 40));
     const automatic = [
       stored("synthetic-auto#0", 700, `[我] ${resume}\n\n[AI] 接着做完了。`, resume.slice(0, 40)),
-      stored("synthetic-auto#1", 710, "[我] Background command completed (exit code 0).\n\n[AI] 合成构建通过。", "Background command completed (exit code "),
+      stored("synthetic-auto#1", 710, "[我] Background command completed (exit 0): synthetic-build\n\n[AI] 合成构建通过。", "Background command completed (exit 0): "),
     ];
     expect(ctx.db.ingest([mixed, ...automatic]).accepted).toBe(3);
     const result = drafts(new DistillStore(ctx.db));
@@ -387,6 +422,8 @@ test("草稿标题和原话里的引用标记只留名字，被截在半路的�
       ]),
       typed("synthetic-cut#0", 700, ["对照看看 [Thread: 示例标题;"]),
       typed("synthetic-attached#0", 750, ['接着排苗床 [Image: shot.png; ref=image_synthetic]\n\n<t3_context version="1">\n<context kind="image" id="image_synthetic">\nname: shot.png\n</context>\n</t3_context>\n\n[Attached image "shot.png" is saved at: /synthetic/shot.png]']),
+      // 只是在正文里提到这个标签，后面的话要留下。
+      typed("synthetic-mention#0", 770, ['日志里的 <t3_context version="1"> 是什么意思？']),
       // 标题和正文对不上时沿用标题，里面截在名字中间的标记同样处理。
       typed("synthetic-title#0", 800, ["核对东侧苗床的全部编号。"], "接着处理 [Thread: 示例标"),
     ];
@@ -395,6 +432,7 @@ test("草稿标题和原话里的引用标记只留名字，被截在半路的�
       ["温室布局讨论 按这个排苗床", "照着 苗床清单.md 更新编号"],
       ["对照看看 示例标题…", ""],
       ["接着排苗床", ""],
+      ['日志里的 <t3_context version="1"> 是什么意思？', ""],
       ["接着处理 示例标…", "核对东侧苗床的全部编号。"],
     ]);
     const material = JSON.stringify(reviewPlan(ctx.db, midnight, now).segments.map(s => s.evidence.map(e => e.text)));
