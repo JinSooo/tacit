@@ -38,4 +38,5 @@ __pycache__/
 # 本地私有归档与内部工作目录（不推送）
 /.local-archive/
 /.codex-tasks/
-/.claude/
+/.claude/*
+!/.claude/rules/

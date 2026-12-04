@@ -1,4 +1,4 @@
-// macOS 钥匙串后端：只经 /usr/bin/security（AGENTS.md「安装与运维」：自签名应用每次重建都算新程序）。
+// macOS 钥匙串后端：只经 /usr/bin/security（docs/rules/operations.md：自签名应用每次重建都算新程序）。
 // 写入走 `security -i` 从标准输入读命令，密钥不出现在进程参数里；输出一律丢弃，不进日志。
 import { spawnSync } from "node:child_process";
 import { SecretError } from "./errors.ts";

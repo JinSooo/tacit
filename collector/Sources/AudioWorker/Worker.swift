@@ -227,7 +227,7 @@ final class Worker {
     return WorkerLogic.cleanTranscript(kept.filter { meeting || $0.segment.track == .mic })
   }
 
-  /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（AGENTS.md：归属关系另存一张表）。
+  /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
   func relabel(_ meta: AudioMetadata) async throws {
     var cache = try computeClusters(meta)
     let meeting = !meta.meeting_apps.isEmpty

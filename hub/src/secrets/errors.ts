@@ -1,5 +1,5 @@
 // 密钥存放层的错误：消息和 reason 都是固定类别，不含密钥、账号名、路径或系统返回的原文。
-// code 沿用启动诊断里已有的类别（AGENTS.md「故障与排障」）：根密钥与 secrets.enc 的问题一律 master_key_unreadable。
+// code 沿用启动诊断里已有的类别（docs/rules/operations.md「故障与排障」）：根密钥与 secrets.enc 的问题一律 master_key_unreadable。
 export type SecretReason =
   | "invalid_account" | "invalid_value" | "invalid_config" | "backend_unsupported"
   | "keychain_unavailable" | "keychain_read" | "keychain_write" | "keychain_delete"

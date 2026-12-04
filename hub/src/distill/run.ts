@@ -75,7 +75,7 @@ export const LIMITS = {
   // 最近确认完成的线程也给模型选：结束后又聊到它的零星跟进归回去，不再只进日记（2026-11-10 实测：九院线程已完成，后续对话无处可归）。
   // 自动归档（archived）的不放：用户没确认，按规则不再参与。
   assignDoneThreads: 10, assignDoneWindow: 14 * DAY,
-  // 门槛（AGENTS.md）：累计 15 分钟或跨两段活动才建线程，不够的只进日记。
+  // 门槛（docs/design.md 6.3）：累计 15 分钟或跨两段活动才建线程，不够的只进日记。
   threadMinutes: 15, threadFrames: 2,
   // 合并重复线程：每天看一次最近的线程，模型把握不低于 0.8 才并。
   dedupThreads: 60, dedupConfidence: 0.8, dedupEvery: DAY,

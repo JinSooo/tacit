@@ -223,7 +223,7 @@ llm_usage(id TEXT PRIMARY KEY, at TEXT, tier TEXT, task TEXT, provider TEXT, mod
 ```
 
 规则：
-- 记录本身不写归属（AGENTS.md）。一条记录只属于一个 frame。
+- 记录本身不写归属（`design.md` 3.4）。一条记录只属于一个 frame。
 - **删除联动**：删记录时，从所在 frame 的 `record_ids` 去掉它（空了就删 frame 和 assignment）；引用它的 facts 直接删除（facts 是关于它的派生内容）；相关 thread、project、day 置 `needs_regen=1`。和删除记录在同一个事务里。
 - facts 不修改原文：被推翻时写 `invalid_at`、`superseded_by`。`origin=user` 的 fact 不会被模型推翻。
 - 项目先自动聚类再问：自动建的项目 `confirmed=0`，同时进 `pending(kind=project)`；确认、改名、并入、忽略都通过 4.5 的接口回写。
@@ -241,7 +241,7 @@ llm_usage(id TEXT PRIMARY KEY, at TEXT, tier TEXT, task TEXT, provider TEXT, mod
   "quotes": [ { "text": "…", "record_id": "…" } ] }
 ```
 
-决定、否决、未决、下一步、推测存在 facts 表里，不放进 detail。`brief` 只能由 detail 和有效 facts 生成（AGENTS.md），一两句。项目的 detail 同理：`{ "goal", "status", "people" }` 加上项目下的 facts。
+决定、否决、未决、下一步、推测存在 facts 表里，不放进 detail。`brief` 只能由 detail 和有效 facts 生成（`docs/rules/distill.md`），一两句。项目的 detail 同理：`{ "goal", "status", "people" }` 加上项目下的 facts。
 
 项目详细版成功即保存，`needs_regen=0`，同时在 `distill_state` 写 `project_brief:<id>` 为 `true`。简略版失败后调度只补简略版；新的变化置 `needs_regen=1` 时先重做详细版。简略版成功后清掉待生成标记。每日时间线的当天概述（`detail.summary`）、活动段和依据在同一事务更新。
 
@@ -413,7 +413,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 
 ## 5. 音频（v2，Mac）
 
-规则见 AGENTS.md 和 design.md 第 5 节。本节是采集端、转写进程、hub、网页之间的硬边界。
+规则见 `docs/rules/audio.md` 和 design.md 第 5 节。本节是采集端、转写进程、hub、网页之间的硬边界。
 
 ### 5.1 进程分工
 
@@ -471,7 +471,7 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
   - `meta.json` 和 Mac 一样整份加密（`RAAE1` 头加 GCM，AAD 为 `meta.json`），读取时也认明文；
   - 音频密钥 32 字节随机，DPAPI（当前用户）封在 `<数据目录>/audio-key.dpapi`；
   - `meeting_apps` 存小写程序名（如 `zoom.exe`、`ms-teams.exe`），依据是系统的麦克风使用记录（`CapabilityAccessManager\ConsentStore\microphone`，`LastUsedTimeStop == 0` 且进程在跑）；
-  - 采集用 WASAPI：麦克风一路默认“自动”（见 AGENTS.md），系统声音一路是默认输出设备的 loopback；
+  - 采集用 WASAPI：麦克风一路默认“自动”（见 `docs/rules/windows.md`），系统声音一路是默认输出设备的 loopback；
   - 麦克风权限还要看系统隐私设置“允许桌面应用访问麦克风”，被关时顶部提示行给出打开系统设置的按钮。
 
 ### 5.4 hub 接口（都要 Bearer token 和 Host 校验）
@@ -724,7 +724,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 ### 6.8 中转信箱（2026-11-23 用户确认方向，本节含中枢与设备端约定）
 
-让设备在和 Mac 不在同一网络、或 Mac 合盖时也能上传，配对也不再要求同一网络。信箱只存放和转交 6.2 的加密信封，不解密、不参与处理；能直连时照旧直连。这是星形同步的第一步（见 `AGENTS.md`「设备与网络」）。中枢以后下推整理结果、Mac 采集端拆开后接入，都复用本节的信箱。
+让设备在和 Mac 不在同一网络、或 Mac 合盖时也能上传，配对也不再要求同一网络。信箱只存放和转交 6.2 的加密信封，不解密、不参与处理；能直连时照旧直连。这是星形同步的第一步（见 `docs/rules/devices-sync.md`）。中枢以后下推整理结果、Mac 采集端拆开后接入，都复用本节的信箱。
 
 #### 6.8.1 信箱服务和部署
 
