@@ -23,8 +23,10 @@ struct ModelSettingsView: View {
   @State private var health: DistillHealth?
   @State private var healthUnavailable = false
   @State private var summaryFailureDetail: String?
-  /// 三档用同一个模型时合成一组显示；用户点“按任务分别设置”后才展开三档。
+  /// 三档的提供商、地址和思考强度一样时合成一组显示；用户点“按任务分别设置”后才展开三档。
   @State private var splitTiers = false
+  /// 合成一组时各任务的模型名不同，每个任务占一行。只在读到设置或撤销时判断，打字时不会突然折起或展开。
+  @State private var modelPerTask = false
 
   enum TestState: Equatable { case running, ok(Double?), failed(String, detail: String?) }
 
@@ -53,7 +55,7 @@ struct ModelSettingsView: View {
         if info.configError != nil {
           SettingsMessage(text: store.isRemoteBackend ? L10n.Settings.remoteModelRequired : L10n.Settings.invalidModelSettings)
         }
-        if sharesOneModel {
+        if sharesConnection {
           tierSection(Self.tiers[0], info: info, together: true).disabled(saving)
         } else {
           ForEach(Self.tiers, id: \.self) { tier in tierSection(tier, info: info) }.disabled(saving)
@@ -63,7 +65,10 @@ struct ModelSettingsView: View {
         if draft != saved || timelineDraft != timelineSaved {
           HStack {
             Spacer()
-            Button(L10n.Settings.revertChanges) { draft = saved; timelineDraft = timelineSaved; splitTiers = !Self.same(saved) }.disabled(saving)
+            Button(L10n.Settings.revertChanges) {
+              draft = saved; timelineDraft = timelineSaved
+              splitTiers = !Self.sameConnection(saved); modelPerTask = !Self.sameModel(saved)
+            }.disabled(saving)
             Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }.keyboardShortcut(.defaultAction).disabled(saving || !canSaveModels)
           }
         }
@@ -113,12 +118,14 @@ struct ModelSettingsView: View {
   @ViewBuilder private var timelineSection: some View {
     Section {
       if let draft = Binding($timelineDraft) {
-        Picker(L10n.Settings.summarizeTimeline, selection: draft.polish) {
+        Picker(selection: draft.polish) {
           Text(L10n.Settings.afterActivity).tag(GeneralSettingsInfo.PolishTiming.afterSegment)
           Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.PolishTiming.hourly)
           Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.PolishTiming.nightly)
+        } label: {
+          Text(L10n.Settings.summarizeTimeline)
+          Text(L10n.Settings.timelinePolishNote)
         }.disabled(saving)
-        Text(L10n.Settings.timelinePolishNote).foregroundStyle(Palette.muted)
         Picker(L10n.Settings.dayOverview, selection: draft.overview) {
           Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.OverviewTiming.hourly)
           Text(L10n.Settings.everyThreeHours).tag(GeneralSettingsInfo.OverviewTiming.everyThreeHours)
@@ -132,7 +139,7 @@ struct ModelSettingsView: View {
           Text(L10n.Settings.custom).tag(true)
         }.disabled(saving)
         if draft.limitText.wrappedValue != nil {
-          SettingsRow(L10n.Settings.dailyMaximum) {
+          SettingsRow {
             HStack(spacing: 6) {
               TextField(L10n.Settings.dailyMaximum, text: Binding(
                 get: { draft.limitText.wrappedValue ?? "" },
@@ -141,8 +148,10 @@ struct ModelSettingsView: View {
                 .monospacedDigit().frame(width: 120).disabled(saving)
               Text(L10n.Settings.tenThousandTokens).foregroundStyle(Palette.muted)
             }
+          } label: {
+            Text(L10n.Settings.dailyMaximum)
+            caption(L10n.Settings.dailyUsageLimitNote)
           }
-          Text(L10n.Settings.dailyUsageLimitNote).foregroundStyle(Palette.muted)
         }
         if let timelineError { SettingsMessage(text: timelineError) }
       } else if let timelineError {
@@ -168,29 +177,28 @@ struct ModelSettingsView: View {
 
   // MARK: 每一档
 
-  /// 没有分开时只显示一组，改动同时写进三档。是否分开由 splitTiers 决定：读到的三档不一样时自动分开，
-  /// 只有点“全部任务都用这一组”才合回去，免得打字时三档草稿碰巧一样就突然折起来。
-  private var sharesOneModel: Bool {
-    guard !splitTiers, let editing = draft[Self.tiers[0]] else { return false }
-    return Self.tiers.allSatisfy { draft[$0] == editing }
+  /// 没有分开时只显示一组，提供商、地址和思考强度的改动同时写进三档。是否分开由 splitTiers 决定：
+  /// 读到的三档不一样时自动分开，只有点“全部任务都用这一组”才合回去。
+  private var sharesConnection: Bool { !splitTiers && Self.sameConnection(draft) }
+
+  private static func same<Value: Equatable>(_ tiers: [String: ModelTierConfig], _ value: (ModelTierConfig) -> Value) -> Bool {
+    let values = Self.tiers.compactMap { tiers[$0].map(value) }
+    return values.allSatisfy { $0 == values.first }
   }
-  private static func same(_ tiers: [String: ModelTierConfig]) -> Bool {
-    guard let first = tiers[Self.tiers[0]] else { return true }
-    return Self.tiers.allSatisfy { tiers[$0] == first }
+  private static func sameModel(_ tiers: [String: ModelTierConfig]) -> Bool { same(tiers, \.model) }
+  private static func sameConnection(_ tiers: [String: ModelTierConfig]) -> Bool {
+    same(tiers, \.provider) && same(tiers, \.baseUrl) && same(tiers, \.reasoningEffort)
   }
 
   @ViewBuilder func tierSection(_ tier: String, info: ModelSettingsInfo, together: Bool = false) -> some View {
     let remote = store.isRemoteBackend
-    let config = Binding(get: { draft[tier] ?? ModelTierConfig(provider: remote ? "" : "codex-cli", model: "") },
-                         set: { value in
-                           if together { for t in Self.tiers { draft[t] = value } } else { draft[tier] = value }
-                         })
-    let c = config.wrappedValue
+    let scope = together ? Self.tiers : [tier]
+    let c = tierConfig(tier)
     let provider = info.providers.first { $0.id == c.provider }
     let local = Self.isLoopback(c.baseUrl)
     let localOptions = !remote && Self.showsLocalModelOptions && local
     Section {
-      Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { apply($0, to: config, info: info) })) {
+      Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { id in update(scope) { apply(id, to: &$0, info: info) }; tests = [:] })) {
         if remote && c.provider.isEmpty { Text(L10n.Settings.selectProvider).tag("") }
         ForEach(info.availableProviders(remote: remote), id: \.id) { Text(L10n.Settings.providerName($0.id, fallback: $0.label)).tag($0.id) }
         if !remote && Self.showsLocalModelOptions {
@@ -198,20 +206,22 @@ struct ModelSettingsView: View {
           ForEach(Self.presets, id: \.id) { Text($0.label).tag($0.id) }
         }
       }
-      SettingsRow(L10n.Settings.model) {
-        HStack(spacing: 6) {
-          TextField(L10n.Settings.model, text: config.model, prompt: Text(placeholder(c.provider))).labelsHidden()
-          if localOptions, let models = localModels[c.baseUrl ?? ""], !models.isEmpty {
-            Menu(L10n.Settings.localModels) { ForEach(models, id: \.self) { m in Button(m) { config.wrappedValue.model = m } } }
-              .fixedSize()
+      if together, modelPerTask {
+        ForEach(Self.tiers, id: \.self) { task in
+          SettingsRow { modelField([task], localOptions: localOptions) } label: {
+            Text(taskName(task, info))
+            if let note = L10n.Settings.tierDescription(task, fallback: info.tierInfo[task]?.description) { caption(note) }
           }
         }
+      } else {
+        SettingsRow(L10n.Settings.model) { modelField(scope, localOptions: localOptions) }
       }
       if provider?.baseUrl == true {
         SettingsRow(L10n.Settings.address, alignment: .firstTextBaseline) {
-          VStack(alignment: .leading, spacing: 4) {
-            TextField(L10n.Settings.address, text: Binding(get: { c.baseUrl ?? "" }, set: { config.wrappedValue.baseUrl = $0.isEmpty ? nil : $0 }),
-                      prompt: Text(c.provider == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1")).labelsHidden()
+          VStack(alignment: .trailing, spacing: 4) {
+            TextField(L10n.Settings.address, text: Binding(get: { c.baseUrl ?? "" }, set: { url in update(scope) { $0.baseUrl = url.isEmpty ? nil : url } }),
+                      prompt: Text(c.provider == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"))
+              .labelsHidden().multilineTextAlignment(.trailing)
             if let note = addressNote(c.baseUrl, local: local, remote: remote) {
               Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -231,7 +241,7 @@ struct ModelSettingsView: View {
       // key 跟着用它的模型放：同一个提供商共用一个 key，分开设置时每一档都显示同一个。
       if let provider, provider.needsKey, !local { keyRow(provider, info: info) }
       if c.provider == "openai-compatible" {
-        Picker(L10n.Settings.thinkingEffort, selection: Binding(get: { c.reasoningEffort ?? "" }, set: { config.wrappedValue.reasoningEffort = $0.isEmpty ? nil : $0 })) {
+        Picker(L10n.Settings.thinkingEffort, selection: Binding(get: { c.reasoningEffort ?? "" }, set: { effort in update(scope) { $0.reasoningEffort = effort.isEmpty ? nil : effort } })) {
           Text(L10n.Settings.modelDefault).tag("")
           Text(L10n.Settings.off).tag("none")
           Text(L10n.Settings.low).tag("low")
@@ -239,15 +249,16 @@ struct ModelSettingsView: View {
           Text(L10n.Settings.high).tag("high")
         }
       }
-      statusRow(tier, config: c, first: together || tier == Self.tiers[0])
+      statusRow(scope, info: info, first: together || tier == Self.tiers[0])
     } header: {
-      Text(together ? L10n.Settings.summaryModel : L10n.Settings.tierName(tier, fallback: info.tierInfo[tier]?.label ?? tier))
+      Text(together ? L10n.Settings.summaryModel : taskName(tier, info))
     } footer: {
       if together {
         HStack(alignment: .firstTextBaseline) {
-          Note(L10n.Settings.sharedModelNote)
+          // 三行模型各自写着用在哪里，不再重复。
+          if !modelPerTask { Note(L10n.Settings.sharedModelNote) }
           Spacer()
-          Button(L10n.Settings.separateModels) { splitTiers = true }.buttonStyle(.accentLink)
+          Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { splitTiers = true }.buttonStyle(.accentLink)
         }
       } else if tier == Self.tiers[0] {
         HStack(alignment: .firstTextBaseline) {
@@ -256,14 +267,49 @@ struct ModelSettingsView: View {
           // 分开后能合回去：三个任务都改成这一组，没保存前可以撤销。
           Button(L10n.Settings.shareModel) {
             for t in Self.tiers { draft[t] = c }
-            tests = tests[Self.tiers[0]].map { [Self.tiers[0]: $0] } ?? [:]
+            tests = [:]
             splitTiers = false
+            modelPerTask = false
           }.buttonStyle(.accentLink)
         }
       } else if let detail = L10n.Settings.tierDescription(tier, fallback: info.tierInfo[tier]?.description) { Note(detail) }
     }
     .task(id: c.baseUrl) { if localOptions, c.provider == "openai-compatible", let url = c.baseUrl { await loadLocalModels(url) } }
-    .onChange(of: c) { _, _ in tests[tier] = nil }
+    .onChange(of: scope.map(tierConfig)) { for t in scope { tests[t] = nil } }
+  }
+
+  private func taskName(_ tier: String, _ info: ModelSettingsInfo) -> String {
+    L10n.Settings.tierName(tier, fallback: info.tierInfo[tier]?.label ?? tier)
+  }
+
+  private func tierConfig(_ tier: String) -> ModelTierConfig {
+    draft[tier] ?? ModelTierConfig(provider: store.isRemoteBackend ? "" : "codex-cli", model: "")
+  }
+
+  private func update(_ scope: [String], _ change: (inout ModelTierConfig) -> Void) {
+    for tier in scope {
+      var config = tierConfig(tier)
+      change(&config)
+      draft[tier] = config
+    }
+  }
+
+  private func modelField(_ scope: [String], localOptions: Bool) -> some View {
+    let c = tierConfig(scope[0])
+    return HStack(spacing: 6) {
+      TextField(L10n.Settings.model, text: Binding(get: { c.model }, set: { name in update(scope) { $0.model = name } }),
+                prompt: Text(placeholder(c.provider)))
+        .labelsHidden().multilineTextAlignment(.trailing)
+      if localOptions, let models = localModels[c.baseUrl ?? ""], !models.isEmpty {
+        Menu(L10n.Settings.localModels) { ForEach(models, id: \.self) { m in Button(m) { update(scope) { $0.model = m } } } }
+          .fixedSize()
+      }
+    }
+    .frame(maxWidth: 240)
+  }
+
+  private func caption(_ text: String) -> some View {
+    Text(text).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
   }
 
   private func addressNote(_ url: String?, local: Bool, remote: Bool) -> String? {
@@ -274,16 +320,16 @@ struct ModelSettingsView: View {
   }
 
   /// 卡片最后一行：最近整理时间（或出的问题）和测试连接。整理状态是整体的，只放在第一组；问题放在出问题的那一档。
-  @ViewBuilder private func statusRow(_ tier: String, config c: ModelTierConfig, first: Bool) -> some View {
+  @ViewBuilder private func statusRow(_ scope: [String], info: ModelSettingsInfo, first: Bool) -> some View {
     let state = health?.state
     let failingHere: String? = {
       guard case .failing(let reason)? = state else { return nil }
-      if sharesOneModel { return reason }
       let target = health?.failingTier.flatMap { Self.tiers.contains($0) ? $0 : nil } ?? Self.tiers[0]
-      return target == tier ? reason : nil
+      return scope.contains(target) ? reason : nil
     }()
-    let button = Button(tests[tier] == .running ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await test(tier) } }
-      .disabled(testingConnection || c.provider.isEmpty || c.model.isEmpty)
+    let testing = scope.contains { tests[$0] == .running }
+    let button = Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await test(scope) } }
+      .disabled(testingConnection || scope.map(tierConfig).contains { $0.provider.isEmpty || $0.model.isEmpty })
     if let failingHere {
       SettingsMessage(text: L10n.Settings.modelFailure(failingHere, fallback: L10n.Settings.summaryFailure))
       if let summaryFailureDetail { ModelFailureDetail(text: summaryFailureDetail).id(summaryFailureDetail) }
@@ -295,23 +341,35 @@ struct ModelSettingsView: View {
     } else if first, state == .waiting {
       SettingsRow(L10n.Settings.latestSummary) { HStack(spacing: 12) { Text(L10n.Settings.awaitingFirstSummary).foregroundStyle(Palette.muted); button } }
     } else {
-      SettingsRow { button } label: { EmptyView() }
+      SettingsRow(L10n.Settings.connection) { button }
     }
-    switch tests[tier] {
-    case .ok(let ms):
-      if sharesOneModel ? draft != saved : draft[tier] != saved[tier] {
+    testResult(scope, info: info, testing: testing)
+  }
+
+  /// 几个任务一起测时，没通过的写明是哪个任务。
+  @ViewBuilder private func testResult(_ scope: [String], info: ModelSettingsInfo, testing: Bool) -> some View {
+    let named = scope.count > 1 && modelPerTask
+    let failures: [(tier: String, message: String, detail: String?)] = scope.compactMap { tier in
+      guard case .failed(let message, let detail)? = tests[tier] else { return nil }
+      return (tier, message, detail)
+    }
+    let passed: [Double?] = scope.compactMap { if case .ok(let ms)? = tests[$0] { return .some(ms) }; return nil }
+    if testing {
+      Text(L10n.Settings.connectionTestNote).foregroundStyle(Palette.muted)
+    } else if !failures.isEmpty {
+      ForEach(named ? failures : Array(failures.prefix(1)), id: \.tier) { failure in
+        SettingsMessage(text: named ? L10n.Settings.taskConnection(taskName(failure.tier, info), failure.message) : failure.message)
+        if let detail = failure.detail { ModelFailureDetail(text: detail).id(detail) }
+      }
+    } else if passed.count == scope.count {
+      if scope.contains(where: { draft[$0] != saved[$0] }) {
         HStack(spacing: 12) {
           Text(L10n.Settings.connectionNeedsSave).foregroundStyle(Palette.muted)
           Button(L10n.Settings.save) { Task { await save() } }.disabled(saving || !canSaveModels)
         }
       } else {
-        Text(ms.map { L10n.Settings.connectionDuration($0 / 1000) } ?? L10n.Settings.connectionOK).foregroundStyle(Palette.muted)
+        Text(passed.compactMap { $0 }.max().map { L10n.Settings.connectionDuration($0 / 1000) } ?? L10n.Settings.connectionOK).foregroundStyle(Palette.muted)
       }
-    case .failed(let message, let detail):
-      SettingsMessage(text: message)
-      if let detail { ModelFailureDetail(text: detail).id(detail) }
-    case .running: Text(L10n.Settings.connectionTestNote).foregroundStyle(Palette.muted)
-    case nil: EmptyView()
     }
   }
 
@@ -378,16 +436,15 @@ struct ModelSettingsView: View {
     return c.provider
   }
 
-  func apply(_ id: String, to config: Binding<ModelTierConfig>, info: ModelSettingsInfo) {
+  func apply(_ id: String, to config: inout ModelTierConfig, info: ModelSettingsInfo) {
     if let p = Self.presets.first(where: { $0.id == id }) {
-      config.wrappedValue = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: p.url)
+      config = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: p.url)
     } else {
       let supportsURL = info.providers.first { $0.id == id }?.baseUrl == true
-      let keepURL = supportsURL && !Self.isLoopback(config.wrappedValue.baseUrl) ? config.wrappedValue.baseUrl : nil
-      let keepModel = config.wrappedValue.provider == id ? config.wrappedValue.model : ""
-      config.wrappedValue = ModelTierConfig(provider: id, model: keepModel, baseUrl: keepURL)
+      let keepURL = supportsURL && !Self.isLoopback(config.baseUrl) ? config.baseUrl : nil
+      let keepModel = config.provider == id ? config.model : ""
+      config = ModelTierConfig(provider: id, model: keepModel, baseUrl: keepURL)
     }
-    tests = [:]
   }
 
   func placeholder(_ provider: String) -> String {
@@ -409,7 +466,11 @@ struct ModelSettingsView: View {
       let i = try await store.api.modelSettings()
       info = i
       // 只在没有未保存改动时刷新草稿，免得设置 key 后把正在改的内容冲掉。
-      if draft == saved { draft = i.tiers; if !Self.same(i.tiers) { splitTiers = true } }
+      if draft == saved {
+        draft = i.tiers
+        if !Self.sameConnection(i.tiers) { splitTiers = true }
+        if !Self.sameModel(i.tiers) { modelPerTask = true }
+      }
       saved = i.tiers
       error = nil
     }
@@ -496,16 +557,26 @@ struct ModelSettingsView: View {
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 
-  func test(_ tier: String) async {
-    guard store.canManageBackend else { return }
-    // 远端后台同一时间只接受一次连接测试，本页也只放行一个。
-    guard let c = draft[tier], !testingConnection else { return }
+  /// 远端后台同一时间只接受一次连接测试，本页也只放行一个；几个任务用同一个模型时只测一次。
+  func test(_ scope: [String]) async {
+    guard store.canManageBackend, !testingConnection else { return }
     testingConnection = true
-    defer {
-      testingConnection = false
-      if tests[tier] == .running { tests[tier] = nil }
+    defer { testingConnection = false }
+    var tested: [(config: ModelTierConfig, tier: String)] = []
+    for tier in scope { tests[tier] = .running }
+    for tier in scope {
+      let config = tierConfig(tier)
+      if let same = tested.first(where: { $0.config == config }) { tests[tier] = tests[same.tier] }
+      else {
+        await test(tier)
+        tested.append((config, tier))
+      }
     }
-    tests[tier] = .running
+  }
+
+  private func test(_ tier: String) async {
+    guard let c = draft[tier] else { tests[tier] = nil; return }
+    defer { if tests[tier] == .running { tests[tier] = nil } }
     do {
       let r = try await store.api.call(ConnectionTestPayload.self, "POST", "/v1/settings/models/test",
         ["tier": tier, "config": HubAPI.tierJSON(c)], timeout: 75, device: .init("settings.models.test"))

@@ -78,15 +78,6 @@ struct DeviceSettingsSection: View {
             }
             .disabled(busy)
           }
-          SettingsRow {
-            Button(L10n.Settings.addDevice) {
-              step = .type
-              sheetOpen = true
-            }
-            .disabled(busy)
-          } label: {
-            SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
-          }
         }
         if let error {
           SettingsMessage(text: error)
@@ -96,7 +87,22 @@ struct DeviceSettingsSection: View {
         }
       }
     } header: {
-      Text(L10n.Settings.devices).id(Self.scrollAnchor)
+      HStack(spacing: 4) {
+        Text(L10n.Settings.devices)
+        SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
+      }
+      .id(Self.scrollAnchor)
+    } footer: {
+      if settings != nil, !needsUpdate {
+        HStack {
+          Spacer()
+          Button(L10n.Settings.addDevice) {
+            step = .type
+            sheetOpen = true
+          }
+          .disabled(busy)
+        }
+      }
     }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {

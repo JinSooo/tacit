@@ -119,7 +119,7 @@ struct IncrementalBackupSettingsRows: View {
   @State private var showingRestore = false
 
   var body: some View {
-    SettingsRow(L10n.text(zh: "加密增量备份", en: "Encrypted incremental backup")) {
+    SettingsRow {
       Button(L10n.text(zh: "选择位置…", en: "Choose location…")) {
         Task {
           guard !busy, let folder = await IncrementalBackup.pickFolder() else { return }
@@ -130,23 +130,27 @@ struct IncrementalBackupSettingsRows: View {
         Button(L10n.text(zh: "立即备份", en: "Back up now")) { Task { await save([]) } }
           .disabled(busy)
       }
-    }
-    if let state {
-      Text(state.path).font(.caption).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-      if let last = state.last {
-        SettingsMessage(text: L10n.text(
-          zh: "最近备份 \(last.createdAt.formatted())，\(last.records) 条记录。",
-          en: "Last backup \(last.createdAt.formatted()), \(last.records) records."
-        ), warning: false)
+    } label: {
+      Text(L10n.text(zh: "加密增量备份", en: "Encrypted incremental backup"))
+      Group {
+        Text(L10n.text(zh: "Tacit 运行时每天备份。旧恢复点会保留，原始录音需要另行备份。",
+                       en: "Tacit backs up daily while running. Earlier restore points are kept. Back up original audio separately."))
+          .fixedSize(horizontal: false, vertical: true)
+        if let state {
+          Text(state.path).lineLimit(1).truncationMode(.middle)
+          if let last = state.last {
+            Text(L10n.text(zh: "最近备份 \(last.createdAt.formatted())，\(last.records) 条记录。",
+                           en: "Last backup \(last.createdAt.formatted()), \(last.records) records."))
+          }
+        }
       }
+      .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     if busy {
       ProgressView(L10n.text(zh: "正在备份…", en: "Backing up…")).controlSize(.small)
     } else if let note = error ?? state?.error.map({ IncrementalBackup.Failure(code: $0).localizedDescription }) {
       SettingsMessage(text: note)
     }
-    Note(L10n.text(zh: "Tacit 运行时每天备份。旧恢复点会保留，原始录音需要另行备份。",
-                   en: "Tacit backs up daily while running. Earlier restore points are kept. Back up original audio separately."))
     SettingsRow(L10n.text(zh: "从备份恢复", en: "Restore from backup")) {
       Button(L10n.text(zh: "恢复…", en: "Restore…")) { showingRestore = true }.disabled(busy)
     }.sheet(isPresented: $showingRestore, onDismiss: {

@@ -80,20 +80,18 @@ public extension L10n {
     public static var open: String { L10n.text(zh: "打开", en: "Open") }
     public static var missingSources: String { L10n.text(zh: "安装不完整，AI 会话和浏览器等数据源暂时不能运行。重新安装 Tacit 就能修好。", en: "Reinstall Tacit to restore sources such as AI sessions and browser history.") }
     public static var sync: String { L10n.text(zh: "同步", en: "Sync") }
-    public static var syncAllWhat: String { L10n.text(zh: "把还没保存的记录送到后台服务，让开着的数据源读一次新内容，再整理一轮。", en: "Send pending records to the background service, read new content from enabled sources, and summarize.") }
-    public static var syncAllDetail: String { L10n.text(zh: "读取所有开着的数据源，已有的不会重复，随后整理一轮。", en: "Reads all enabled sources, skips duplicates, and summarizes afterward.") }
+    public static var syncAllNote: String { L10n.text(zh: "读一次所有开着的数据源，已有的不会重复，然后整理一轮。", en: "Reads every enabled source once, skips what’s already saved, then summarizes.") }
     public static var importRecords: String { L10n.text(zh: "导入", en: "Import") }
-    public static var reimportWhat: String { L10n.text(zh: "从 7 天前重新读一遍 AI 会话和浏览器，补上漏掉的记录。", en: "Reimport the last 7 days of AI sessions and browser history to fill gaps.") }
-    public static var reimportDetail: String { L10n.text(zh: "读取 AI 会话、浏览器，已有的不会重复，按平常的节奏整理。", en: "Reads AI sessions and browser history, skips duplicates, and summarizes on the usual schedule.") }
-    public static var importAllWhat: String { L10n.text(zh: "导入能读到的全部 AI 会话和浏览器历史，可能要几分钟，导入后能搜到、AI 工具也能查到。", en: "Import all available AI sessions and browser history so you and your AI tools can search them.") }
-    public static var importAllDetail: String { L10n.text(zh: "已有的不会重复，不自动整理，需要时用下面的“整理启用前的历史”。", en: "Skips duplicates. Use “Summarize earlier history” below when you want summaries.") }
+    public static var reimportNote: String { L10n.text(zh: "重新读一遍 7 天内的 AI 会话和浏览器，只补上漏掉的，按平常的节奏整理。", en: "Rereads the past 7 days of AI sessions and browser history and adds only what’s missing. Summarized on the usual schedule.") }
+    public static var importAllNote: String { L10n.text(zh: "导入能读到的全部 AI 会话和浏览器历史，可能要几分钟。已有的不会重复，也不会自动整理。", en: "Imports all available AI sessions and browser history, which can take a few minutes. Skips what’s already saved and doesn’t summarize.") }
     public static var summarize: String { L10n.text(zh: "整理", en: "Summarize") }
     public static var dateRange: String { L10n.text(zh: "日期范围", en: "Date range") }
     public static var from: String { L10n.text(zh: "从", en: "From") }
     public static var to: String { L10n.text(zh: "至", en: "To") }
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
-    public static var backfillWhat: String { L10n.text(zh: "把所选日期里还没整理的历史交给 AI，整理出事项、项目和每日时间线。", en: "Use AI to summarize records from the selected dates into tasks, projects, and daily timelines.") }
-    public static var backfillDetail: String { L10n.text(zh: "读已有记录，不重新采集；整理过的不重复；会调用 AI 模型。", en: "Reads existing records, skips previous summaries, and uses the configured AI models.") }
+    public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型，整理出事项、项目和每日时间线。", en: "Sends records from the selected dates that haven’t been summarized to your AI model to create tasks, projects, and timelines.") }
+    public static var catchUp: String { L10n.text(zh: "补记录", en: "Catch up") }
+    public static var troubleshooting: String { L10n.text(zh: "排查问题", en: "Troubleshooting") }
     public static var loading: String { L10n.text(zh: "正在读取…", en: "Loading…") }
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
     public static var copy: String { L10n.text(zh: "复制", en: "Copy") }
@@ -102,11 +100,10 @@ public extension L10n {
     public static var keyBackupNote: String { L10n.text(zh: "只含密钥，不含记录和录音；换电脑时要和数据目录一起带走才能打开。", en: "The backup contains keys only. Bring it with the data folder when you move to another Mac.") }
     public static var inProgress: String { L10n.text(zh: "进行中…", en: "In progress…") }
     public static var reinstallTacit: String { L10n.text(zh: "安装不完整，请重新安装 Tacit 再试。", en: "Reinstall Tacit and try again.") }
-    public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制；可以复制上面的诊断信息排查。", en: "Some keys couldn't be read, so the backup was cancelled. Copy diagnostics above to investigate.") }
+    public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制；可以复制下面的诊断信息排查。", en: "Some keys couldn't be read, so the backup was cancelled. Copy diagnostics below to investigate.") }
 
     // MARK: - Sources and recording
 
-    public static var allSources: String { L10n.text(zh: "全部数据源", en: "All sources") }
     public static var viewDetails: String { L10n.text(zh: "查看详情", en: "View details") }
     public static var screenSourceNote: String { L10n.text(zh: "正在用的窗口：应用、标题、网址，以及窗口里新出现的文字。", en: "Records the app, title, URL, and new text in the active window.") }
     public static var screenTextSourceNote: String { L10n.text(zh: "读不到文字的应用在本机截图识别，截图只在内存里，识别完就丢掉。", en: "Recognizes on-screen text locally and discards each screenshot after use.") }
@@ -119,7 +116,6 @@ public extension L10n {
     public static var running: String { L10n.text(zh: "正在运行…", en: "Running…") }
     public static var neverRun: String { L10n.text(zh: "还没运行过", en: "Never run") }
     public static var run: String { L10n.text(zh: "运行", en: "Run") }
-    public static var permissionGranted: String { L10n.text(zh: "已授权", en: "Granted") }
     public static var permissionMissing: String { L10n.text(zh: "未授权", en: "Not granted") }
     public static var inputDevice: String { L10n.text(zh: "输入设备", en: "Input device") }
     public static var microphone: String { L10n.text(zh: "麦克风", en: "Microphone") }
@@ -129,7 +125,7 @@ public extension L10n {
     public static var retentionDays: String { L10n.text(zh: "保留天数", en: "Days to keep") }
     public static var audioRetention: String { L10n.text(zh: "音频保留", en: "Audio retention") }
     public static var audioRetentionNote: String { L10n.text(zh: "只清原始音频，转好的文字一直保留。", en: "Transcripts are kept when original audio is cleared.") }
-    public static var deleteAudio: String { L10n.text(zh: "删除全部原始音频…", en: "Delete all original audio…") }
+    public static var allOriginalAudio: String { L10n.text(zh: "全部原始音频", en: "All original audio") }
     public static var confirmDeleteAudio: String { L10n.text(zh: "删除全部原始音频？", en: "Delete all original audio?") }
     public static var delete: String { L10n.text(zh: "删除", en: "Delete") }
     public static var cancel: String { L10n.text(zh: "取消", en: "Cancel") }
@@ -142,14 +138,9 @@ public extension L10n {
     public static var connecting: String { L10n.text(zh: "正在连接…", en: "Connecting…") }
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
-    public static func sessionRecording(_ count: Int) -> String {
-      L10n.count(count, one: "Record conversations (%@ tool)", other: "Record conversations (%@ tools)", zh: "记录会话（%@ 个）")
-    }
-    public static var sessionRecordingNote: String {
-      L10n.text(zh: "从本机工具读取会话。开启「数据源」中的「AI 会话」后才会记录。",
-                en: "Reads local conversations when AI sessions is enabled in Sources.")
-    }
-    public static var configureSessionRecording: String { L10n.text(zh: "打开数据源设置", en: "Open Sources settings") }
+    public static var sessionRecording: String { L10n.text(zh: "记录会话", en: "Recorded conversations") }
+    public static var sessionRecordingOff: String { L10n.text(zh: "“AI 会话”关着，现在不会记录。", en: "AI sessions is off, so conversations aren’t recorded.") }
+    public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
     public static var connectAIQueries: String { L10n.text(zh: "接入 AI 查询", en: "Connect AI queries") }
     public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolNotInstalled: String { L10n.text(zh: "这台 Mac 上没有安装", en: "Not installed on this Mac") }
@@ -244,11 +235,14 @@ public extension L10n {
     public static var summaryModel: String { L10n.text(zh: "整理模型", en: "Summary model") }
     public static var sharedModelNote: String { L10n.text(zh: "实时整理、每小时汇总和每日时间线都用它。", en: "Live, Hourly roundup, and Daily timeline all use this model.") }
     public static var separateModels: String { L10n.text(zh: "按任务分别设置", en: "Set up each task separately") }
+    public static var separateProviders: String { L10n.text(zh: "分别选提供商", en: "Use different providers") }
     public static var shareModel: String { L10n.text(zh: "全部任务都用这一组", en: "Use this setup for all tasks") }
     public static var remoteModelAddressNote: String { L10n.text(zh: "须能从远端后台访问；填本机地址时，指的是远端后台那台机器。", en: "The remote background service must be able to reach this address. A local address refers to the remote machine itself.") }
     public static var localModelAddressNote: String { L10n.text(zh: "本机地址也可能转发到云端，实际运行位置由模型服务决定。", en: "Your local model service may forward requests to a cloud service.") }
     public static var modelAddressNote: String { L10n.text(zh: "整理时，记录会发到这个地址。", en: "Records are sent to this address for summarization.") }
     public static var testing: String { L10n.text(zh: "正在测试…", en: "Testing…") }
+    public static var connection: String { L10n.text(zh: "连接", en: "Connection") }
+    public static func taskConnection(_ task: String, _ message: String) -> String { L10n.text(zh: "\(task)：\(message)", en: "\(task): \(message)") }
     public static var testConnection: String { L10n.text(zh: "测试连接", en: "Test connection") }
     public static var latestSummary: String { L10n.text(zh: "最近整理", en: "Last summary") }
     public static var currentlyUnavailable: String { L10n.text(zh: "暂时读不到", en: "Unavailable") }
@@ -337,7 +331,6 @@ public extension L10n {
     }
     public static var editRelay: String { L10n.text(zh: "编辑信箱", en: "Edit mailbox") }
     public static var relayConfigured: String { L10n.text(zh: "已配置", en: "Configured") }
-    public static var relayNotConfigured: String { L10n.text(zh: "未配置", en: "Not configured") }
     public static var relayMailbox: String { L10n.text(zh: "中转信箱", en: "Relay mailbox") }
     public static var currentAddress: String { L10n.text(zh: "当前地址", en: "Current address") }
     public static var lastMailboxFetch: String { L10n.text(zh: "上次取信", en: "Last retrieval") }
@@ -622,10 +615,6 @@ public extension L10n {
     }
 
     public static var listSeparator: String { L10n.text(zh: "，", en: ", ") }
-
-    public static func lastRunAt(_ time: String) -> String {
-      L10n.text(zh: "上次运行 \(time)", en: "Last run at \(time)")
-    }
 
     public static func enableSource(_ name: String) -> String {
       L10n.text(zh: "启用\(name)", en: "Enable \(name)")

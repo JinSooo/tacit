@@ -4,19 +4,43 @@ import CollectorCore
 struct RuntimePage: View {
   @State private var section = "models"
   var body: some View {
-    VStack(spacing: 0) {
-      Picker(L10n.runLogType, selection: $section) {
-        Text(L10n.modelSummaries).tag("models")
-        Text(L10n.aiToolReads).tag("reads")
-        Text(L10n.backgroundActivity).tag("background")
-      }.pickerStyle(.segmented).frame(maxWidth: 460).padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 8)
-      Group {
-        if section == "models" { ModelCallsPage() }
-        else if section == "reads" { AuditPage() }
-        else { BackgroundCallsPage() }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    Group {
+      if section == "models" { ModelCallsPage() }
+      else if section == "reads" { AuditPage() }
+      else { BackgroundCallsPage() }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.paper).navigationTitle(L10n.runLog)
+    .toolbar {
+      ToolbarItem(placement: .primaryAction) {
+        Picker(L10n.runLogType, selection: $section) {
+          Text(L10n.modelSummaries).tag("models")
+          Text(L10n.aiToolReads).tag("reads")
+          Text(L10n.backgroundActivity).tag("background")
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+      }
+    }
+  }
+}
+
+/// 一句说明在左，筛选在右。
+struct RuntimeHeader<Filter: View>: View {
+  let note: String
+  @ViewBuilder var filter: Filter
+  var body: some View {
+    HStack(spacing: 16) {
+      Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+      filter.pickerStyle(.menu).labelsHidden().fixedSize()
+    }
+  }
+}
+
+/// 运行记录的栏宽和设置页的卡片对齐。
+struct RuntimeColumn: ViewModifier {
+  func body(content: Content) -> some View {
+    content.frame(maxWidth: 704, alignment: .leading).padding(24).frame(maxWidth: .infinity)
   }
 }
 
@@ -30,8 +54,7 @@ private struct ModelCallsPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        Text(L10n.callRetentionExplanation)
-          .font(.system(size:TextSize.body)).foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
+        RuntimeHeader(note: L10n.callRetentionExplanation) { EmptyView() }
         if let error { Text(error).foregroundStyle(Palette.attention).textSelection(.enabled) }
         if calls.isEmpty && !busy && error == nil { Placeholder(kind:.empty("clock", L10n.noModelCallsYet)).frame(height:240) }
         LazyVStack(spacing:0) {
@@ -39,11 +62,11 @@ private struct ModelCallsPage: View {
             if call.id != calls.first?.id { Divider().padding(.horizontal,16) }
             ModelCallRow(call:call,expanded:selected == call.id) { selected = selected == call.id ? nil : call.id }
           }
-        }.card()
+        }.settingsGroup()
         if busy { ProgressView().frame(maxWidth:.infinity) }
         else if cursor != nil { Button(L10n.loadMore) { Task { await load(reset:false) } }.frame(maxWidth:.infinity) }
       }
-      .frame(maxWidth:1080,alignment:.leading).padding(.horizontal,32).padding(.vertical,24).frame(maxWidth:.infinity)
+      .modifier(RuntimeColumn())
     }.task {
       // 页面自己刷新；展开了某次调用或加载过更多时不重排列表。
       await load(reset:true)
@@ -72,19 +95,20 @@ private struct ModelCallRow: View {
   var body: some View {
     VStack(alignment:.leading,spacing:0) {
       Button { Motion.animate { toggle() } } label: {
-        HStack(alignment:.top,spacing:16) {
-          VStack(alignment:.leading,spacing:5) {
+        HStack(spacing:16) {
+          VStack(alignment:.leading,spacing:4) {
             Text(call.title).font(.system(size:TextSize.body,weight:.medium)).foregroundStyle(Palette.ink)
-            Text(call.model ?? L10n.modelUnknown).font(.system(size:TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
-            Text(call.status).font(.system(size:TextSize.body)).foregroundStyle(call.error == nil ? Palette.muted : Palette.attention)
+            Text("\(call.model ?? L10n.modelUnknown) · \(call.elapsed)")
+              .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
+            if !call.isRoutine {
+              Text(call.status).font(.system(size:TextSize.caption)).foregroundStyle(call.error == nil ? Palette.muted : Palette.attention)
+            }
           }
           Spacer(minLength:8)
-          VStack(alignment:.trailing,spacing:5) {
-            Text(call.date.map { ViewerFormat.dayTitle($0) + " " + ViewerFormat.clock($0) } ?? call.at)
-            Text(call.elapsed)
-          }.font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+          Text(call.date.map { ViewerFormat.dayTitle($0) + " " + ViewerFormat.clock($0) } ?? call.at)
+            .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
           DisclosureChevron(expanded: expanded, size: 12, sideways: true).foregroundStyle(Palette.muted)
-        }.padding(16).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+        }.padding(.horizontal,16).padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel([call.title, call.status].joined(separator: L10n.comma)).accessibilityValue(expanded ? L10n.expanded : L10n.closed)
       if expanded {
         VStack(alignment:.leading,spacing:12) {
@@ -155,20 +179,18 @@ private struct BackgroundCallsPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment:.leading,spacing:16) {
-        HStack {
-          Picker(L10n.source,selection:$source) { Text(L10n.backgroundService).tag("hub"); Text(L10n.summaries).tag("distill"); Text(L10n.activityCapture).tag("collector") }.frame(maxWidth:240)
-          Spacer()
+        RuntimeHeader(note: L10n.backgroundLogExplanation) {
+          Picker(L10n.source,selection:$source) { Text(L10n.backgroundService).tag("hub"); Text(L10n.summaries).tag("distill"); Text(L10n.activityCapture).tag("collector") }
         }
-        Text(L10n.backgroundLogExplanation).font(.system(size:TextSize.body)).foregroundStyle(Palette.muted)
         if let error { Text(error).foregroundStyle(Palette.attention) }
         else if let page {
           if page.events.isEmpty { Placeholder(kind:.empty("clock",L10n.emptyBackgroundLog)).frame(height:240) }
           ForEach(Array(page.events.enumerated()),id:\.offset) { _,event in
             Text(event.prettyJSON).font(.system(size:TextSize.caption,design:.monospaced)).textSelection(.enabled)
-              .frame(maxWidth:.infinity,alignment:.leading).padding(16).card()
+              .frame(maxWidth:.infinity,alignment:.leading).padding(16).settingsGroup()
           }
         } else { ProgressView().frame(maxWidth:.infinity) }
-      }.frame(maxWidth:1080,alignment:.leading).padding(32).frame(maxWidth:.infinity)
+      }.modifier(RuntimeColumn())
     }.task(id: source) {
       page = nil; error = nil
       // 运行状态自己刷新，不放刷新按钮。

@@ -160,6 +160,11 @@ extension View {
     modifier(CardModifier(radius: radius, hover: hover))
   }
 
+  /// 和设置页的分组同一种底色。
+  func settingsGroup() -> some View {
+    background(Color.primary.opacity(0.03)).clipShape(.rect(cornerRadius: Radius.group))
+  }
+
   func sectionTitle() -> some View {
     font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.muted)
   }

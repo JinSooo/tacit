@@ -100,6 +100,10 @@ public struct ModelCall: Decodable, Identifiable, Sendable {
     if providerState == "returned" { return L10n.text(zh: "已返回，校验未通过", en: "Response received, validation failed") }
     return L10n.text(zh: "准备发送", en: "Preparing to send")
   }
+  /// 结果正常用上的不再逐条说明。
+  public var isRoutine: Bool {
+    applicationState == "applied" || applicationState == "unknown" && error == nil && validationState == "passed"
+  }
   public var elapsed: String { ms.map { $0 < 1000 ? "\(Int($0)) ms" : String(format: L10n.text(zh: "%.1f 秒", en: "%.1f sec"), $0 / 1000) } ?? L10n.text(zh: "进行中", en: "In progress") }
 }
 

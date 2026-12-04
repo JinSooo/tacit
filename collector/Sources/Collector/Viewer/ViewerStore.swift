@@ -80,6 +80,7 @@ enum Route: Hashable {
   case markedQuote(record: String, link: QuoteMarkLink)
   case projectEvidenceRecord(project: String, record: String)
   case runtime
+  case source(String)
 }
 
 enum ViewerStack: Hashable {
@@ -205,6 +206,7 @@ struct HistoryRecordFocus: Equatable {
     case .thread: return L10n.task
     case .reviewItem: return L10n.timeline
     case .runtime: return L10n.runLog
+    case .source(let id): return capture.source(id)?.title ?? L10n.Settings.sources
     case nil: break
     }
     switch readingPage {

@@ -2,64 +2,61 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-/// 数据源：左边列表，右边详情（docs/rules/settings-ui.md：不平铺）。
+/// 数据源列表，点一行进它的设置（docs/rules/settings-ui.md：不平铺）。
 struct SourcesSettingsView: View {
   @Environment(ViewerStore.self) private var store
-  @State private var selected: String?
   @State private var installExtension = false
   private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
 
   var body: some View {
     let sources = store.capture.sources
-    VStack(alignment: .leading, spacing: 0) {
-      if let id = selected, let source = sources.first(where: { $0.id == id }) {
-        HStack {
-          Button { selected = nil } label: { Label(L10n.Settings.allSources, systemImage: "chevron.left") }
-          Text(source.title).font(.system(size: TextSize.title, weight: .semibold))
-          Spacer()
-        }.padding(20)
-        SourceDetail(source: source).id(source.id)
-      } else {
-        HStack {
-          Spacer()
-          Menu {
-            if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
-              Button(wechat.title) {
-                store.perform(.setSource(wechat.id, true))
-                selected = wechat.id
-              }
-            }
-            Button(L10n.Settings.addLocalPlugin) {
-              store.extensions.preview = nil
-              store.extensions.error = nil
-              installExtension = true
-            }.disabled(!store.capture.pluginsAvailable)
-          } label: {
-            Label(L10n.Settings.addSource, systemImage: "plus")
-          }.fixedSize().disabled(store.controls == nil || store.extensions.busy)
-        }.padding(.horizontal, 20).padding(.top, 16)
-        SettingsForm {
-          // 数据源只有几个，一眼能看完：不放计数和筛选，出问题的行自己标红。
-          ForEach(SourceCategory.allCases, id: \.self) { category in
-            let rows = sources.filter { $0.category == category }
-            if !rows.isEmpty {
-              Section(category.title) {
-                ForEach(rows) { source in sourceRow(source) }
-              }
-            }
-          }
+    let categories = SourceCategory.allCases.filter { category in sources.contains { $0.category == category } }
+    SettingsForm {
+      // 数据源只有几个，一眼能看完：不放计数和筛选，出问题的行自己标红。
+      ForEach(categories, id: \.self) { category in
+        Section {
+          ForEach(sources.filter { $0.category == category }) { source in sourceRow(source) }
+        } header: {
+          Text(category.title)
+        } footer: {
+          if category == categories.last { HStack { Spacer(); addSource } }
         }
       }
     }
     .onAppear { store.perform(.refreshExtensions) }
     .sheet(isPresented: $installExtension) {
-      ExtensionInstallView(updating: nil, onInstall: { selected = $0 }).environment(store)
+      ExtensionInstallView(updating: nil, onInstall: { store.path.append(.source($0)) }).environment(store)
     }
+  }
+
+  private var addSource: some View {
+    Group {
+      if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
+        Menu(L10n.Settings.addSource) {
+          Button(wechat.title) {
+            store.perform(.setSource(wechat.id, true))
+            store.path.append(.source(wechat.id))
+          }
+          addPlugin
+        }
+        .fixedSize()
+      } else { addPlugin }
+    }
+    .disabled(store.controls == nil || store.extensions.busy)
+  }
+
+  private var addPlugin: some View {
+    Button(L10n.Settings.addLocalPlugin) {
+      store.extensions.preview = nil
+      store.extensions.error = nil
+      installExtension = true
+    }
+    .disabled(!store.capture.pluginsAvailable)
   }
 
   func sourceRow(_ s: DataSourceStatus) -> some View {
     HStack(spacing: 16) {
-      Button { selected = s.id } label: {
+      Button { store.path.append(.source(s.id)) } label: {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
             Text(s.title).foregroundStyle(Palette.ink)
@@ -70,15 +67,30 @@ struct SourcesSettingsView: View {
             }
           }
           Spacer()
-          if let last = s.lastRun {
-            Text(ViewerFormat.clock(last)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-              .accessibilityLabel(L10n.Settings.lastRunAt(ViewerFormat.clock(last)))
-          }
           PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel([s.title, s.overviewStatus(paused: paused), L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
       Toggle(s.title, isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) }))
         .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(s.title)).disabled(store.extensions.busy)
+    }
+  }
+}
+
+struct SourceDetailPage: View {
+  let id: String
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    let source = store.capture.source(id)
+    Group {
+      if let source { SourceDetail(source: source) } else { DelayedProgress() }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.paper)
+    .navigationTitle(source?.title ?? L10n.Settings.sources)
+    // 卸载插件后没有可看的设置，回到列表。
+    .onChange(of: source == nil) { _, removed in
+      if removed, store.path.last == .source(id) { store.path.removeLast() }
     }
   }
 }
@@ -99,6 +111,7 @@ struct SourceDetail: View {
 
   var body: some View {
     let s = source
+    let ran = s.running || s.lastRun != nil || s.canRunNow
     SettingsForm {
       Section {
         Toggle(isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) })) {
@@ -107,13 +120,13 @@ struct SourceDetail: View {
         }
         .toggleStyle(.switch).disabled(store.extensions.busy)
       }
-      if s.enabled {
+      if s.enabled, !s.permission.satisfied || !s.detail.isEmpty || ran {
         Section {
-          // 用不到这项权限（例如没装 Safari 历史）时不显示，免得写成“已授权”。
-          if let name = s.permissionName, s.permission != .notNeeded {
+          // 有权限或用不到权限时不占一行。
+          if let name = s.permissionName, !s.permission.satisfied {
             SettingsRow(L10n.Settings.permissionLabel(name)) {
               HStack(spacing: 8) {
-                Text(permissionText(s.permission)).foregroundStyle(s.permission.satisfied ? Palette.muted : Palette.attention)
+                Text(L10n.Settings.permissionMissing).foregroundStyle(Palette.attention)
                 if s.needsPermission { Button(L10n.Settings.grantPermission) { store.perform(.requestPermission(s.id)) } }
               }
             }
@@ -121,7 +134,7 @@ struct SourceDetail: View {
           if !s.detail.isEmpty {
             SettingsRow(L10n.Settings.status) { Text(L10n.Settings.sourceStatus(s.detail, source: s.id, succeeded: s.ok)).foregroundStyle(s.ok ? Palette.muted : Palette.attention) }
           }
-          if s.running || s.lastRun != nil || s.canRunNow {
+          if ran {
             SettingsRow(L10n.Settings.lastRun) {
               HStack(spacing: 8) {
                 Text(s.running ? L10n.Settings.running : s.lastRun.map { ViewerFormat.clock($0) } ?? L10n.Settings.neverRun).foregroundStyle(Palette.muted)
@@ -134,13 +147,6 @@ struct SourceDetail: View {
       if let plugin = store.capture.installedExtensions.first(where: { $0.id == s.id }) { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。
       if s.id == "audio" { AudioSourceSettings() }
-    }
-  }
-
-  func permissionText(_ p: SourcePermission) -> String {
-    switch p {
-    case .granted, .notNeeded: return L10n.Settings.permissionGranted
-    case .notDetermined, .denied: return L10n.Settings.permissionMissing
     }
   }
 }
@@ -208,10 +214,9 @@ private struct AudioSourceSettings: View {
       Note(L10n.Settings.audioRetentionNote)
     }
     Section {
-      HStack {
-        Spacer()
-        // 会丢东西的操作单独放在最下面，只染胭脂色。
-        Button(L10n.Settings.deleteAudio, role: .destructive) { confirmPurge = true }
+      // 会丢东西的操作单独放在最下面，只染胭脂色。
+      SettingsRow(L10n.Settings.allOriginalAudio) {
+        Button(L10n.Settings.deleteEllipsis, role: .destructive) { confirmPurge = true }
           .buttonStyle(.borderless).foregroundStyle(Palette.attention)
       }
       if let status { SettingsMessage(text: status, warning: false) }
