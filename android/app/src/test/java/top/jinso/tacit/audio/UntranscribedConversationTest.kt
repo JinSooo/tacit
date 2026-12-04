@@ -411,38 +411,21 @@ class UntranscribedConversationTest {
         assertFalse(storeB.exists(clipB))
     }
 
-    /** 2026-12-04: an hour of colleagues talking was transcribed because the user spoke later without a pause between. */
-    @Test fun otherPeoplesTalkIsTranscribedOnlyWithinHalfAnHourOfTheUser() {
+    /** 2026-12-04: keeping only the half hour around the user's words was withdrawn; it drops a meeting they listen to. */
+    @Test fun aConversationTheUserSpeaksInIsTranscribedWhole() {
         val store = FakeAudioStore()
         val start = System.currentTimeMillis() - 5 * 3_600_000L
-        val minutes = HashMap<String, Int>()
-        fun talk(minute: Int, me: Boolean = false) = store.addClip(start + minute * 60_000L,
-            FloatArray(SAMPLE_RATE * if (me) 25 else 5) { if (me) .8f else .2f }).also { minutes[it] = minute }
-        val published = mutableListOf<AudioPublication>()
-        fun drain() = AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { published += it; "rec:${it.clipId}" }
-        fun publishedMinutes() = published.map { minutes.getValue(it.clipId) }
+        val clips = (0..120 step 5).map { minute ->
+            store.addClip(start + minute * 60_000L, FloatArray(SAMPLE_RATE * 25) { if (minute == 60) .8f else .2f })
+        }
+        AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("No voice confirmed yet") }
+        AudioLedger(store).markMe(store.clips().single { it.getString("id") == clips[12] }
+            .getJSONArray("utterances").getJSONObject(0).getString("speaker"))
+        val published = mutableListOf<String>()
+        AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { published += it.clipId; "rec:${it.clipId}" }
 
-        (0..60 step 5).forEach { talk(it) }
-        val mine = talk(62, me = true)
-        (65..120 step 5).forEach { talk(it) }
-        drain()
-        assertTrue(published.isEmpty())
-        val ledger = AudioLedger(store)
-        assertEquals(1, ledger.listConversations().size)
-        ledger.markMe(store.clips().single { it.getString("id") == mine }.getJSONArray("utterances").getJSONObject(0).getString("speaker"))
-
-        drain()
-        assertEquals((35..60 step 5) + 62 + (65..90 step 5), publishedMinutes())
-        val partial = AudioLedger(store).listConversations().single()
-        assertEquals((0..30 step 5) + (95..120 step 5), partial.untranscribedClipIds.map(minutes::getValue))
-        assertEquals(partial.untranscribedClipIds.toSet(), AudioLedger(store).setAside())
-
-        // The user was still there, only listening: speaking again brings in the half hour before it.
-        published.clear()
-        talk(125, me = true)
-        drain()
-        assertEquals((95..120 step 5) + 125, publishedMinutes())
-        assertEquals((0..30 step 5).toList(), AudioLedger(store).listConversations().single().untranscribedClipIds.map(minutes::getValue))
+        assertEquals(clips, published)
+        assertFalse(AudioLedger(store).listConversations().single().hasUntranscribedClips)
     }
 
     @Test fun noiseInATranscribedConversationIsNotListedAsUntranscribed() {
@@ -466,7 +449,6 @@ class UntranscribedConversationTest {
         fun heard(vararg done: Boolean) = clip.put("utterances", JSONArray(done.map { JSONObject().put("done", it) }))
         assertTrue(awaitsTranscript(clip, AudioCleanupProtection()))
         assertTrue(awaitsTranscript(heard(true, false), AudioCleanupProtection()))
-        assertFalse(awaitsTranscript(heard(true, false), AudioCleanupProtection(setAside = setOf("c"))))
         assertFalse(awaitsTranscript(heard(true, true), AudioCleanupProtection()))
         assertTrue(awaitsTranscript(heard(true, true), AudioCleanupProtection(busyConversations = setOf("conv"))))
     }

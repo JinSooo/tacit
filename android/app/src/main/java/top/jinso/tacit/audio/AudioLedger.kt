@@ -322,48 +322,27 @@ internal class AudioLedger(private val store: AudioStore) {
         pickConversationSample(store.clips(), conversationId, store::exists, untranscribedOnly = true) != null
 
     /**
-     * When the user speaks, for each conversation where they take part. Judge whole voices, as the Mac does: comparing
-     * each short utterance with a low threshold let hours of speaker playback through on a single chance match. Then
-     * require enough of "me" in this conversation: short lines from someone else's game or video still join a me voice
-     * at the .6 clustering bar.
-     */
-    fun meSpeech(mac: MacVoiceprint? = null): Map<String, List<LongRange>> {
-        val me = store.speakers().filter { isMeSpeaker(it, mac) }.mapTo(HashSet()) { it.getString("id") }
-        val speech = HashMap<String, MutableList<LongRange>>()
-        for (clip in store.clips()) {
-            val mine = utterances(clip).filter { it.getString("speaker") in me }
-            if (mine.isEmpty() || !store.exists(clip.getString("id"))) continue
-            mine.mapTo(speech.getOrPut(clip.optString("conversation")) { ArrayList() }) { u ->
-                val from = clip.getLong("start") + u.getInt("start") * 1000L / SAMPLE_RATE
-                from..from + u.getInt("length") * 1000L / SAMPLE_RATE
-            }
-        }
-        return speech.filter { (id, spans) ->
-            id.isNotEmpty() && AudioPolicy.mePresent(spans.sumOf { it.last - it.first } / 1000.0)
-        }
-    }
-
-    /**
-     * Pass one [speech] for a whole drain: any change that could flip the answer (me, deletion, pause) also ends that
-     * drain. A clip recorded before the user joins in becomes eligible once they speak.
+     * [presence] caches, per conversation, whether "me" speaks in retained audio. Pass one map for a whole
+     * drain: any change that could flip the answer (me, deletion, pause) also ends that drain.
      */
     fun eligible(clip: JSONObject, allowed: Boolean, mac: MacVoiceprint? = null,
-        voice: FloatArray? = meVoice(mac), speech: Map<String, List<LongRange>> = meSpeech(mac)): Boolean {
-        val present = AudioPolicy.nearMe(clip.getLong("start"), clip.audioEnd(),
-            speech[clip.optString("conversation")].orEmpty())
+        voice: FloatArray? = meVoice(mac), presence: MutableMap<String, Boolean> = mutableMapOf()): Boolean {
+        val conversation = clip.optString("conversation")
+        val confirmed = isClipConfirmed(clip)
+        // Judge whole voices, as the Mac does: comparing each short utterance with a low threshold let hours of
+        // speaker playback through on a single chance match. Then require enough of "me" in this conversation:
+        // short lines from someone else's game or video still join a me voice at the .6 clustering bar.
+        val present = !confirmed && voice != null && allowed && conversation.isNotEmpty() && presence.getOrPut(conversation) {
+            val speakers = store.speakers().associateBy { it.getString("id") }
+            AudioPolicy.mePresent(store.clips().filter { other ->
+                other.optString("conversation") == conversation && store.exists(other.getString("id"))
+            }.sumOf { other ->
+                utterances(other).filter { u -> isMeSpeaker(speakers[u.getString("speaker")], mac) }
+                    .sumOf { u -> u.getInt("length").toDouble() / SAMPLE_RATE }
+            })
+        }
         return store.exists(clip.getString("id")) && AudioPolicy.conversationAllowed(
-            voice != null, present, allowed, isClipConfirmed(clip))
-    }
-
-    /**
-     * Analyzed clips nothing will transcribe on its own: other people talking, too far from the user's words.
-     * Until the user's voice is known, any of them may still turn out to matter.
-     */
-    fun setAside(mac: MacVoiceprint? = null): Set<String> {
-        val voice = meVoice(mac) ?: return emptySet()
-        val speech = meSpeech(mac)
-        return store.clips().filter { it.getBoolean("analyzed") && !eligible(it, allowed = true, mac, voice, speech) }
-            .mapTo(HashSet()) { it.getString("id") }
+            voice != null, present, allowed, confirmed)
     }
 
     fun rename(id: String, name: String?) {
