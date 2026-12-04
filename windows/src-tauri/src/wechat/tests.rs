@@ -963,8 +963,8 @@ fn shared_wechat_times_fixture_fingerprints_and_cases() {
             }
         }
     }
-    assert_eq!(skipped_chat_list, 2);
-    assert!(ran_cases >= 7);
+    assert_eq!(skipped_chat_list, 3);
+    assert!(ran_cases >= 9);
 }
 
 #[test]
@@ -1035,13 +1035,12 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
             messages: vec![
                 message(Some("示例同事"), "好的", "14:31"),
                 message(None, "收到", "14:31"),
-                message(Some("示例同事"), long, "14:31"),
             ],
         },
         "win-test",
         &t1,
     );
-    assert_eq!(r1.len(), 3);
+    assert_eq!(r1.len(), 2);
 
     // Two adjacent short messages connect even though neither alone is >= 4 graphemes.
     let t2 = at_sec(2026, 4, 8, 14, 32, 18);
@@ -1053,13 +1052,15 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
                 message(Some("示例同事"), "好的", ""),
                 message(None, "收到", ""),
                 message(Some("示例同事"), "马上出发", ""),
+                message(Some("示例同事"), long, ""),
             ],
         },
         "win-test",
         &t2,
     );
-    assert_eq!(r2.len(), 1);
+    assert_eq!(r2.len(), 2);
     assert_eq!(r2[0].body, "马上出发");
+    assert_eq!(r2[1].body, long);
 
     // OCR jitter on pass1_text still connects via names::same_text.
     let t3 = at_sec(2026, 4, 8, 14, 32, 26);
@@ -1189,4 +1190,148 @@ fn remembered_history_is_bounded_per_chat() {
     );
     assert_eq!(r3.len(), 1);
     assert_eq!(r3[0].body, "新补充消息乙");
+}
+
+#[test]
+fn keeps_order_and_skips_cut_off_top_bubble_across_repeated_replies() {
+    let mut builder = RecordBuilder::default();
+    let now = at_sec(2026, 4, 8, 14, 33, 0);
+    let mut read = |secs: i64, messages: Vec<Message>| {
+        let t = now + chrono::TimeDelta::seconds(secs);
+        builder.records(
+            ChatView {
+                chat: "示例同事".into(),
+                is_group: false,
+                messages,
+            },
+            "win-test",
+            &t,
+        )
+    };
+    let first = read(
+        0,
+        vec![
+            message(Some("示例同事"), "送货单第一行\n送货单第二行", "14:31"),
+            message(None, "好的", "14:31"),
+            message(Some("示例同事"), "下午记得签收", "14:31"),
+            message(None, "好的", "14:31"),
+        ],
+    );
+    assert_eq!(first.len(), 3);
+
+    let next = read(
+        8,
+        vec![
+            message(Some("示例同事"), "送货单第二行", ""),
+            message(None, "好的", ""),
+            message(Some("示例同事"), "下午记得签收", ""),
+            message(None, "好的", ""),
+            message(Some("示例同事"), "仓库在二楼", ""),
+            message(None, "我去拿", ""),
+        ],
+    );
+    let bodies: Vec<&str> = next.iter().map(|r| r.body.as_str()).collect();
+    assert_eq!(bodies, ["仓库在二楼", "我去拿"]);
+    let starts: Vec<_> = next
+        .iter()
+        .map(|r| DateTime::parse_from_rfc3339(&r.t_start).unwrap())
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            now + chrono::TimeDelta::seconds(7),
+            now + chrono::TimeDelta::seconds(8),
+        ]
+    );
+    assert!(next.iter().all(|r| {
+        r.context.as_ref().unwrap().extra.as_ref().unwrap()["shown_time"] == json!("14:31")
+    }));
+
+    // After a 1-minute gap, a newly visible message is no longer treated as live,
+    // but still stays strictly after the previous message.
+    let later = read(
+        68,
+        vec![
+            message(Some("示例同事"), "仓库在二楼", ""),
+            message(None, "我去拿", ""),
+            message(Some("示例同事"), "门禁卡在前台", ""),
+        ],
+    );
+    assert_eq!(later.len(), 1);
+    assert_eq!(
+        DateTime::parse_from_rfc3339(&later[0].t_start).unwrap(),
+        now + chrono::TimeDelta::seconds(9)
+    );
+}
+
+#[test]
+fn different_emoji_only_messages_do_not_anchor_each_other() {
+    let mut builder = RecordBuilder::default();
+    let t1 = at_sec(2026, 4, 8, 14, 32, 0);
+    assert_eq!(
+        builder
+            .records(direct_view("示例同事", &["👍", "👍"], "14:31"), "win-test", &t1)
+            .len(),
+        1
+    );
+    let t2 = at_sec(2026, 4, 8, 14, 32, 8);
+    assert!(builder
+        .records(
+            direct_view("示例同事", &["😂", "😂", "旧消息不要记成今天"], ""),
+            "win-test",
+            &t2,
+        )
+        .is_empty());
+}
+
+#[test]
+fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
+    let mut builder = RecordBuilder::default();
+    let t1 = at_sec(2026, 4, 8, 14, 32, 0);
+    assert_eq!(
+        builder
+            .records(
+                direct_view("C合成文科", &["清单明天发你", "记得查收附件"], "14:31"),
+                "win-test",
+                &t1,
+            )
+            .len(),
+        2
+    );
+    // Misread spelling under a later separator initially gets its own cluster id.
+    let t2 = at_sec(2026, 4, 8, 14, 36, 0);
+    assert_eq!(
+        builder
+            .records(direct_view("C合戊文科", &["稍等我看一下"], "14:35"), "win-test", &t2)
+            .len(),
+        1
+    );
+    // A read sharing a timestamped message merges the first cluster into the second.
+    let t3 = at_sec(2026, 4, 8, 14, 36, 8);
+    let merge_view = ChatView {
+        chat: "C合戊文科".into(),
+        is_group: false,
+        messages: vec![
+            message(Some("C合戊文科"), "清单明天发你", "14:31"),
+            message(Some("C合戊文科"), "稍等我看一下", "14:35"),
+        ],
+    };
+    builder.records(merge_view, "win-test", &t3);
+
+    // An undated read anchored only by a message from the absorbed cluster still connects.
+    let t4 = at_sec(2026, 4, 8, 14, 36, 16);
+    let follow_up = builder.records(
+        direct_view("C合戊文科", &["记得查收附件", "附件我收到了"], ""),
+        "win-test",
+        &t4,
+    );
+    let bodies: Vec<&str> = follow_up.iter().map(|r| r.body.as_str()).collect();
+    assert_eq!(bodies, ["记得查收附件", "附件我收到了"]);
+    assert_eq!(
+        DateTime::parse_from_rfc3339(&follow_up[0].t_start).unwrap(),
+        at_sec(2026, 4, 8, 14, 31, 1)
+    );
+    assert!(follow_up.iter().all(|r| {
+        r.context.as_ref().unwrap().extra.as_ref().unwrap()["shown_time"] == json!("14:31")
+    }));
 }
