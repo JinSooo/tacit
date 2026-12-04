@@ -8,6 +8,7 @@ import { projectForPath, resolveRepoRoot } from "../src/distill/repos.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import type { Frame } from "../src/distill/frames.ts";
 import { AgentReads } from "../src/agent.ts";
+import { gitReady } from "../src/git-ready.ts";
 import { repoContainsPath, repositoryPath, repositoryRoot } from "../src/repo-identity.ts";
 import { frameKey } from "../src/distill/frames.ts";
 import { nominateByName, projectStep, sliceStep, type LLM } from "../src/distill/run.ts";
@@ -351,4 +352,10 @@ test("Windows 仓库别名按目录边界忽略大小写，并优先匹配最内
   expect(repositoryPath("d:/Projects/Pengzhou/src/..", "win32")).toBe("D:\\Projects\\Pengzhou");
   expect(repositoryRoot("d:/Projects/Pengzhou/.GIT", "C:\\Worktrees\\Test", "win32")).toBe("D:\\Projects\\Pengzhou");
   expect(repoContainsPath("/Fixture/Project", "/Fixture/project/src", "darwin")).toBe(false);
+});
+
+test("没装命令行开发者工具的 Mac 不运行系统占位的 git", () => {
+  expect(gitReady("darwin", "/usr/bin/git", () => false)).toBe(false);
+  expect(gitReady("darwin", "/usr/bin/git", () => true)).toBe(true);
+  expect(gitReady("darwin", "/opt/homebrew/bin/git", () => false)).toBe(true);
 });
