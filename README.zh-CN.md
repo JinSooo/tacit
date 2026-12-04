@@ -1,4 +1,4 @@
-<!-- source: README.md @ 7a5622936c6044cd64663f9fdad92fba81017c27 -->
+<!-- source: README.md @ 6439a320b4e0f8ae5edcc343bee130a754a0442b -->
 
 <p align="center">
   <picture>
@@ -90,7 +90,7 @@ Mac 提供中号和大号两种小组件，抬眼就能看到今天做了哪些�
 
 1. 从 [Releases](https://github.com/JinSooo/tacit/releases) 里最新的“Tacit v<版本号> - Mac”下载 `Tacit-<版本号>.dmg`，打开后把 Tacit 拖进“应用程序”。
 2. 从“应用程序”打开 Tacit。安装包没有经过 Apple 公证，第一次打开会被系统拦下：点“完成”，打开 **系统设置 › 隐私与安全性**，在页面下方的 Tacit 旁边点 **仍要打开**，输入密码。如果没有这个按钮，在终端运行 `xattr -dr com.apple.quarantine /Applications/Tacit.app` 后再打开。
-3. 主窗口会自己打开，后台服务也会自动准备好，不需要用命令行。之后关掉窗口，Tacit 留在菜单栏继续记录；再从“应用程序”打开一次，窗口就回来。
+3. 主窗口会自己打开，点 **开始记录**。后台服务会自动准备好，不需要用命令行。之后关掉窗口，Tacit 留在菜单栏继续记录；再从“应用程序”打开一次，窗口就回来。
 
 时间线顶部的“还差几步”首次打开会自动展开，列出还没完成的几步，做完一项就少一项：
 

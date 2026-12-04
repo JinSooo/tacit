@@ -96,9 +96,9 @@ Tacit requires an Apple silicon Mac running macOS 14 or later.
 
 1. Download `Tacit-<version>.dmg` from the latest `Tacit v<version> - Mac` entry in [Releases](https://github.com/JinSooo/tacit/releases). Open the disk image and drag Tacit to Applications.
 2. Open Tacit from Applications. macOS may block the first launch because the app is signed with a self-signed certificate and has no Apple notarization. Click **Done**, go to **System Settings › Privacy & Security**, then click **Open Anyway** next to Tacit and enter your password. If the button is missing, run `xattr -dr com.apple.quarantine /Applications/Tacit.app` in Terminal, then open Tacit again.
-3. The main window opens and the Background service sets itself up. Tacit keeps recording in the menu bar after you close the window. Open Tacit from Applications again to bring the window back.
+3. Click **Start recording** in the main window. The Background service sets itself up. Tacit keeps recording in the menu bar after you close the window. Open Tacit from Applications again to bring the window back.
 
-The **Setup checklist** at the top of the Timeline opens automatically on first launch and shows what's left to do.
+The **Setup checklist** at the top of the Timeline then opens automatically and shows what's left to do.
 
 - Grant the permissions you need from the checklist or under **Settings › Sources**.
 - Choose a Summary model in **Settings › AI models**, click **Test connection**, and click **Save**. Tacit uses your local Claude Code sign-in by default, or Codex automatically if only Codex is installed. You can also enter an API endpoint and key.

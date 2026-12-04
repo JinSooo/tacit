@@ -1,4 +1,4 @@
-<!-- source: docs/plugins.md @ e67918915ae0b8b36e0d4a9cb480ba9c3f64e6ab -->
+<!-- source: docs/plugins.md @ aa50210fe22dc2f307e052d3b23aa7c8f3eae8b3 -->
 
 [English](../plugins.md) | 简体中文
 
