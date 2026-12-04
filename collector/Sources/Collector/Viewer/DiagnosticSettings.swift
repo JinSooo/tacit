@@ -43,7 +43,7 @@ private struct DiagnosticPreview: View {
   let api: HubAPI
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 16) {
       Text(L10n.Settings.diagnostics).font(.system(size: TextSize.title, weight: .semibold))
         .accessibilityAddTraits(.isHeader)
       Group {
@@ -80,7 +80,7 @@ private struct DiagnosticPreview: View {
       }
     }
     .font(.system(size: TextSize.body))
-    .padding(20)
+    .padding(24)
     .frame(width: 540)
     .tint(accent)
     .task { await load() }

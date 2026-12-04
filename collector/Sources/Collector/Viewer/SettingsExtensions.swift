@@ -9,8 +9,9 @@ struct ExtensionInstallView: View {
   @State private var invalidNumbers = Set<String>()
   let updating: ExtensionPlugin?
   var onInstall: ((String) -> Void)? = nil
-  private var sheetHeight: CGFloat {
-    guard let preview = store.extensions.preview else { return 270 }
+  /// 看过清单之后内容可能很长，要滚动；在那之前弹窗跟着内容的高度。
+  private var sheetHeight: CGFloat? {
+    guard let preview = store.extensions.preview else { return nil }
     let fields = preview.manifest.config.count
     let permissions = preview.manifest.permissions.count
     return CGFloat(min(620, 360 + fields * 60 + permissions * 30))
@@ -34,11 +35,27 @@ struct ExtensionInstallView: View {
             Note(L10n.Settings.pluginPermissionNote)
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
-        HStack {
-          if updating == nil {
+      } else if let updating {
+        SettingsRow(L10n.Settings.installOrigin) { Text(updating.origin).textSelection(.enabled) }
+      } else {
+        Text(L10n.Settings.pluginManifestNote).foregroundStyle(Palette.muted)
+      }
+      if model.busy { ProgressView(L10n.Settings.processing).controlSize(.small) }
+      if let error = model.error { SettingsMessage(text: error) }
+      HStack {
+        if updating == nil {
+          if let preview = model.preview {
             Button(L10n.Settings.chooseAgain) { Task { _ = await model.send(PluginRequest(action: "discard", ticket: preview.ticket), store: store) } }.disabled(model.busy)
+          } else {
+            Link(L10n.text(zh: "插件开发文档", en: "Plugin developer guide"),
+                 destination: URL(string: "https://tacit.jinso.top/\(AppLanguage.current.rawValue)/docs/plugins/")!)
+              .buttonStyle(.accentLink)
           }
-          Spacer()
+        }
+        Spacer()
+        Button(L10n.Settings.cancel) { Task { if let p = model.preview { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) }; dismiss() } }
+          .keyboardShortcut(.cancelAction).disabled(model.busy)
+        if let preview = model.preview {
           Button(preview.updating ? L10n.Settings.confirmPluginUpdate : L10n.Settings.confirmPluginInstall) {
             Task {
               let request = PluginRequest(action: "install", id: preview.manifest.id, ticket: preview.ticket, values: values)
@@ -48,29 +65,17 @@ struct ExtensionInstallView: View {
               }
             }
           }.buttonStyle(.borderedProminent).disabled(model.busy || !invalidNumbers.isEmpty)
-        }
-      } else {
-        if let updating {
-          SettingsRow(L10n.Settings.installOrigin) { Text(updating.origin).textSelection(.enabled) }
+        } else if let updating {
           Button(L10n.Settings.previewPermissions) { prepare(updating.origin) }
             .buttonStyle(.borderedProminent).disabled(model.busy)
         } else {
-          Text(L10n.Settings.pluginManifestNote).foregroundStyle(Palette.muted)
-          HStack {
-            Button(L10n.Settings.chooseLocalFolder) {
-              PluginPathPicker.choose(directory: true) { prepare($0.path) }
-            }.buttonStyle(.borderedProminent).disabled(model.busy)
-            Spacer()
-            Link(L10n.text(zh: "插件开发文档", en: "Plugin developer guide"),
-                 destination: URL(string: "https://tacit.jinso.top/\(AppLanguage.current.rawValue)/docs/plugins/")!)
-          }
+          Button(L10n.Settings.chooseLocalFolder) {
+            PluginPathPicker.choose(directory: true) { prepare($0.path) }
+          }.buttonStyle(.borderedProminent).disabled(model.busy)
         }
       }
-      if model.busy { ProgressView(L10n.Settings.processing).controlSize(.small) }
-      if let error = model.error { SettingsMessage(text: error) }
-      HStack { Spacer(); Button(L10n.Settings.cancel) { Task { if let p = model.preview { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) }; dismiss() } }.disabled(model.busy) }
     }
-    .padding(24).frame(width: 560, height: sheetHeight)
+    .padding(24).frame(width: 520, height: sheetHeight)
     .interactiveDismissDisabled(model.busy)
     .onDisappear {
       if let p = model.preview, !model.busy { Task { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) } }

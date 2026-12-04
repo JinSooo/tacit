@@ -374,16 +374,17 @@ public extension L10n {
     }
     public static var updateBackendForDevices: String { L10n.text(zh: "需要更新后台服务才能管理设备。", en: "Update the background service to manage devices.") }
     public static var addDevice: String { L10n.text(zh: "添加设备", en: "Add device") }
-    public static var addDeviceNote: String { L10n.text(zh: "手机可同步转写并查看时间线。Mac 或 Windows 电脑可共用这个后台的记录。", en: "Add a phone to sync transcripts and view your timeline. Mac and Windows computers can share this background service.") }
-    public static var inviteRelayEnabledNote: String { L10n.text(zh: "已启用中转信箱，不在同一网络也能配对。", en: "The relay mailbox is on, so you can pair across networks.") }
-    public static var inviteDirectNote: String { L10n.text(zh: "未启用中转信箱。请使用同一局域网，或让两台设备在同一 Tailscale 网络内互访。", en: "The relay mailbox is off. Use the same local network, or allow both devices to reach each other over Tailscale.") }
+    public static var addPhoneNote: String { L10n.text(zh: "看时间线，手机录的对话也会同步过来", en: "View your timeline and sync conversations recorded on the phone") }
+    public static var addComputerNote: String { L10n.text(zh: "共用同一份记录", en: "Shares the same records") }
+    public static var inviteRelayEnabledNote: String { L10n.text(zh: "不在同一个网络也能连上。", en: "You can pair even when the devices are on different networks.") }
+    public static var inviteDirectNote: String { L10n.text(zh: "两台设备要连同一个 Wi-Fi，或在同一个 Tailscale 网络里。", en: "Both devices need to be on the same Wi-Fi or Tailscale network.") }
     public static var loadingDevices: String { L10n.text(zh: "正在读取设备…", en: "Loading devices…") }
     public static var demoteDeviceNote: String { L10n.text(zh: "这台设备将失去访问私密原文、管理设备和后台设置的权限。恢复管理权限需要用新邀请重新配对。", en: "This device will lose access to private originals, device management, and backend settings. Restoring management access requires pairing again with a new invite.") }
     public static var remove: String { L10n.text(zh: "移除", en: "Remove") }
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
     public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 或 Windows 的「设置 › 设备与连接 › 连接远端后台」里粘贴。", en: "Copy the invite and paste it under Settings › Devices & connections › Connect to a remote service on the other Mac or Windows computer.") }
-    public static var scanQRCode: String { L10n.text(zh: "在手机 Tacit 的“设置 → 连接电脑”里扫描二维码，或复制下方邀请链接。", en: "Scan this QR code in Tacit on your phone under Settings → Connect to a computer, or copy the invite link below.") }
+    public static var scanQRCode: String { L10n.text(zh: "在手机的 Tacit 里打开「设置 › 连接电脑」，扫这个二维码。", en: "In Tacit on your phone, open Settings › Connect to a computer and scan this code.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
     public static var copyInviteLink: String { L10n.text(zh: "复制邀请链接", en: "Copy invite link") }

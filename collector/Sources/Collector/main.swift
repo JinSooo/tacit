@@ -764,7 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     updateIcon()
     let state: String
     // 和主窗口底部一致：暂停优先，其次缺权限，数据源全关时写“未在记录”。
-    if awaitingHistoryChoice { state = L10n.text(zh: "等待选择历史库", en: "Choose how to start your library") }
+    if awaitingHistoryChoice { state = L10n.text(zh: "还没开始记录", en: "Not recording yet") }
     else if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
     else if missingAX { state = L10n.text(zh: "需要辅助功能权限", en: "Accessibility permission required") }
     else if !sources.sources.contains(where: { enabled($0.descriptor.id) }) { state = L10n.text(zh: "未在记录", en: "Not recording") }

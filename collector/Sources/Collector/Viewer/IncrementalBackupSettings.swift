@@ -131,16 +131,16 @@ struct IncrementalBackupSettingsRows: View {
           .disabled(busy)
       }
     } label: {
-      Text(L10n.text(zh: "加密增量备份", en: "Encrypted incremental backup"))
+      Text(L10n.text(zh: "自动备份", en: "Automatic backup"))
       Group {
-        Text(L10n.text(zh: "Tacit 运行时每天备份。旧恢复点会保留，原始录音需要另行备份。",
-                       en: "Tacit backs up daily while running. Earlier restore points are kept. Back up original audio separately."))
+        Text(L10n.text(zh: "每天备份一次，已加密，旧的也留着。录音要另外备份。",
+                       en: "Backs up once a day, encrypted, and keeps earlier copies. Back up audio separately."))
           .fixedSize(horizontal: false, vertical: true)
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
           if let last = state.last {
-            Text(L10n.text(zh: "最近备份 \(last.createdAt.formatted())，\(last.records) 条记录。",
-                           en: "Last backup \(last.createdAt.formatted()), \(last.records) records."))
+            Text(L10n.text(zh: "最近备份 \(Fmt.dateTime(last.createdAt))，\(last.records) 条记录。",
+                           en: "Last backup \(Fmt.dateTime(last.createdAt)), \(last.records) records."))
           }
         }
       }
@@ -198,30 +198,30 @@ struct RestoreBackupSheet: View {
   @State private var message: String?
   @State private var restored = false
 
+  /// 第一次打开应用：多数人直接开始，换电脑的人才要恢复。
+  private var welcoming: Bool { finishInitial != nil && points.isEmpty && !restored }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(finishInitial == nil
-           ? L10n.text(zh: "从备份恢复", en: "Restore from backup")
-           : L10n.text(zh: "准备历史库", en: "Set up your history")).font(.headline)
-      if finishInitial != nil && !restored {
-        Text(L10n.text(zh: "可以从旧设备恢复，或从空库开始记录。", en: "Restore your history from a previous device or start recording with an empty library."))
+    VStack(alignment: .leading, spacing: 16) {
+      Text(welcoming ? L10n.text(zh: "欢迎使用 Tacit", en: "Welcome to Tacit") : L10n.text(zh: "从备份恢复", en: "Restore from backup"))
+        .font(.system(size: TextSize.title, weight: .semibold))
+      if welcoming {
+        Text(L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
           .foregroundStyle(Palette.muted)
-      }
-      if finishInitial == nil || !points.isEmpty {
+      } else if !restored {
         Text(L10n.text(
-        zh: "只能恢复到空的本机历史库。选中的版本可能包含后来删除的原文。请准备从旧设备单独保存的密钥，原始录音另行恢复。",
-        en: "Restore into an empty local library. The selected point may contain records deleted afterward. Have the key you saved from the old device ready. Restore original audio separately."
-        )).foregroundStyle(Palette.muted)
-      }
-      HStack {
-        Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }
-          .disabled(busy || restored)
-        if let folder { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+          zh: "只能恢复到还没有记录的 Tacit。准备好旧电脑上单独保存的密钥。后来删掉的记录可能会跟着回来，录音要另外拷。",
+          en: "You can only restore into a Tacit with no records yet. Have the key you saved from the old computer ready. Records deleted later may come back, and audio is copied separately."
+        )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }.disabled(busy)
+          if let folder { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+        }
       }
       if !points.isEmpty {
         Picker(L10n.text(zh: "恢复点", en: "Restore point"), selection: $point) {
           ForEach(points, id: \.self) { saved in
-            Text(saved.createdAt.formatted(date: .abbreviated, time: .standard)).tag(Optional(saved))
+            Text(Fmt.dateTimeSeconds(saved.createdAt)).tag(Optional(saved))
           }
         }.disabled(busy || restored)
           .onChange(of: point, initial: true) { _, next in
@@ -245,15 +245,18 @@ struct RestoreBackupSheet: View {
         SettingsMessage(text: message, warning: !restored)
       }
       HStack {
+        if welcoming {
+          Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.disabled(busy)
+        }
         Spacer()
         if let finishInitial {
-          Button(restored ? L10n.text(zh: "开始记录", en: "Start recording")
-                 : L10n.text(zh: "从空库开始", en: "Start with an empty library")) {
+          Button(points.isEmpty || restored ? L10n.text(zh: "开始记录", en: "Start recording")
+                 : L10n.text(zh: "不恢复，直接开始", en: "Start without restoring")) {
             do {
               try finishInitial()
               if restored { completed() }
             } catch { message = error.localizedDescription }
-          }.disabled(busy)
+          }.keyboardShortcut(points.isEmpty || restored ? .defaultAction : nil).disabled(busy)
         } else {
           Button(L10n.text(zh: "关闭", en: "Close")) {
             secret = ""
@@ -261,12 +264,12 @@ struct RestoreBackupSheet: View {
             if restored { completed() }
           }.keyboardShortcut(.cancelAction).disabled(busy)
         }
-        if !restored {
+        if !restored && !welcoming {
           Button(L10n.text(zh: "恢复", en: "Restore")) { Task { await run() } }
             .keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
         }
       }
-    }.padding(20).frame(width: 500).interactiveDismissDisabled(busy || restored || finishInitial != nil)
+    }.padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
   }
 
   private func choose() async {

@@ -143,7 +143,7 @@ struct DeviceSettingsSection: View {
           .task(id: activeSession.id) { await waitForDevice(activeSession) }
           .interactiveDismissDisabled()
       } else {
-        DeviceInvitationChoices(step: step, busy: busy, error: sheetError, relayEnabled: relayEnabled) {
+        DeviceInvitationChoices(step: step, busy: busy, error: sheetError) {
           // 桌面端只接收管理邀请，配好后可以在列表里改为查看。
           step = .confirmAdmin
           sheetError = nil
@@ -493,7 +493,6 @@ struct DeviceInvitationChoices: View {
   let step: Step
   let busy: Bool
   let error: String?
-  var relayEnabled: Bool? = nil
   let selectMac: () -> Void
   let invite: (DeviceSettings.Role, String) -> Void
   let cancel: () -> Void
@@ -503,14 +502,12 @@ struct DeviceInvitationChoices: View {
     VStack(alignment: .leading, spacing: 16) {
       Text(title).font(.system(size: TextSize.title, weight: .semibold))
       if step == .type {
-        Text(L10n.Settings.addDeviceNote)
-          .fixedSize(horizontal: false, vertical: true)
-        if let relayEnabled {
-          Text(relayEnabled ? L10n.Settings.inviteRelayEnabledNote : L10n.Settings.inviteDirectNote)
-            .font(.system(size: TextSize.caption))
-            .foregroundStyle(Palette.muted)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+          choice("iphone", L10n.Settings.phone, L10n.Settings.addPhoneNote) { invite(.view, "android") }
+          Divider().padding(.horizontal, 12)
+          choice("laptopcomputer", L10n.Settings.anotherComputer, L10n.Settings.addComputerNote, action: selectMac)
         }
+        .settingsGroup().disabled(busy)
       } else if step == .confirmAdmin {
         Text(L10n.Settings.grantComputerAdminNote)
           .fixedSize(horizontal: false, vertical: true)
@@ -520,11 +517,7 @@ struct DeviceInvitationChoices: View {
         if step != .type { Button(L10n.Settings.back, action: back) }
         Spacer()
         Button(L10n.Settings.cancel, action: cancel).keyboardShortcut(.cancelAction)
-        switch step {
-        case .type:
-          Button(L10n.Settings.phone) { invite(.view, "android") }
-          Button(L10n.Settings.anotherComputer, action: selectMac)
-        case .confirmAdmin:
+        if step == .confirmAdmin {
           Button(L10n.Settings.generateInvite) { invite(.admin, "mac") }
             .buttonStyle(.accent).keyboardShortcut(.defaultAction)
         }
@@ -534,6 +527,22 @@ struct DeviceInvitationChoices: View {
     .font(.system(size: TextSize.body))
     .padding(24).frame(width: 380)
     .tint(accent)
+  }
+
+  private func choice(_ icon: String, _ title: String, _ note: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(systemName: icon).font(.system(size: 17)).foregroundStyle(Palette.muted).frame(width: 24)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+          Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        }
+        Spacer(minLength: 0)
+        PhIcon("caret-right", size: 12).foregroundStyle(Palette.muted)
+      }
+      .padding(12).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 
   static func countdown(_ remaining: Int) -> String {

@@ -23,26 +23,23 @@ private struct DataBackupSheet: View {
   @State private var result: DataBackup.Result?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.text(zh: "整库备份", en: "Full data backup")).font(.headline)
+    VStack(alignment: .leading, spacing: 16) {
+      Text(L10n.text(zh: "整库备份", en: "Full data backup")).font(.system(size: TextSize.title, weight: .semibold))
       Text(L10n.text(
-        zh: "备份会生成一个新的目录，包含加密文字库和整理配置。服务端模式下会带上加密的密钥文件。原始录音不放进包里，请另行备份。密钥仍应放在密码管理器里，与备份分开保存。",
-        en: "The backup creates a new folder with the encrypted text library and summarization settings. Server mode also includes its encrypted key file. Original audio is kept separate. Keep keys in a password manager, apart from this backup."
-      )).foregroundStyle(Palette.muted)
+        zh: "包含全部文字记录和整理设置，已加密。录音和密钥不在里面，请分开保存。",
+        en: "Includes all text records and summary settings, encrypted. Audio and keys aren’t included. Keep them separately."
+      )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       HStack {
         Button(L10n.text(zh: "选择保存位置…", en: "Choose save location…"), action: pickFolder)
           .disabled(busy)
         if let parent { Text(parent.lastPathComponent).lineLimit(1).truncationMode(.middle) }
       }
-      Text(L10n.text(zh: "请选择数据目录之外的已有文件夹。Tacit 会在里面创建带时间的备份目录，不会覆盖已有目录。",
-                      en: "Choose an existing folder outside Tacit’s data folder. Tacit creates a timestamped backup folder and never overwrites an existing one."))
-        .font(.callout).foregroundStyle(Palette.muted)
       if busy {
         ProgressView(L10n.text(zh: "正在备份…", en: "Backing up…")).controlSize(.small)
       } else if let result {
         SettingsMessage(text: result.message, warning: !result.isSuccess)
         if case let .success(path, _) = result {
-          Text(path).font(.caption).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+          Text(path).font(.system(size: TextSize.caption)).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
         }
       }
       HStack {
@@ -52,8 +49,8 @@ private struct DataBackupSheet: View {
           .keyboardShortcut(.defaultAction).disabled(busy || parent == nil)
       }
     }
-    .padding(20)
-    .frame(width: 500)
+    .padding(24)
+    .frame(width: 460)
   }
 
   private func pickFolder() {

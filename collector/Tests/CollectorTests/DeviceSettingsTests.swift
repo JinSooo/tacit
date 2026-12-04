@@ -145,7 +145,7 @@ private func fixture() -> DeviceSettings {
     }
 
     func invitation(_ step: DeviceInvitationChoices.Step) -> some View {
-      DeviceInvitationChoices(step: step, busy: false, error: nil, relayEnabled: true, selectMac: {},
+      DeviceInvitationChoices(step: step, busy: false, error: nil, selectMac: {},
                               invite: { _, _ in }, cancel: {}, back: {})
         .background(Palette.paperRaised)
     }
