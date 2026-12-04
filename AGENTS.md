@@ -28,7 +28,7 @@
 
 ## Git 提交约定
 
-- 提交标题和正文用英文，格式按 Conventional Commits，例如 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
+- 提交标题和正文用英文，格式按 Conventional Commits，摘要用动词写清改动对象和结果，例如 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
 - 正文说明如何验证、如何回滚。
 - 仓库是公开的：推送前核对每个要公开的提交（含中间提交），里面不能有真实人名、群名和原话。
 
