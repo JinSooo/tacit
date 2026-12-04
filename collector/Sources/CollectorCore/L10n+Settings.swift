@@ -87,7 +87,7 @@ public extension L10n {
     public static var summarize: String { L10n.text(zh: "整理", en: "Summarize") }
     public static var dateRange: String { L10n.text(zh: "日期范围", en: "Date range") }
     public static var from: String { L10n.text(zh: "从", en: "From") }
-    public static var to: String { L10n.text(zh: "至", en: "To") }
+    public static var to: String { L10n.text(zh: "至", en: "to") }
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
     public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型，整理出事项、项目和每日时间线。", en: "Sends records from the selected dates that haven’t been summarized to your AI model to create tasks, projects, and timelines.") }
     public static var catchUp: String { L10n.text(zh: "补记录", en: "Catch up") }
@@ -258,6 +258,7 @@ public extension L10n {
     public static var keychainUnavailable: String { L10n.text(zh: "读不到钥匙串", en: "Can't read the Keychain") }
     public static var replaceEllipsis: String { L10n.text(zh: "更换…", en: "Replace…") }
     public static var setEllipsis: String { L10n.text(zh: "设置…", en: "Set…") }
+    public static var setUpEllipsis: String { L10n.text(zh: "设置…", en: "Set up…") }
     public static var deleteEllipsis: String { L10n.text(zh: "删除…", en: "Delete…") }
     public static var otherAPIKeys: String { L10n.text(zh: "其他已保存的 API key", en: "Other saved API keys") }
     public static var anthropicModelExample: String { L10n.text(zh: "例如 claude-haiku-5-5", en: "For example, claude-haiku-5-5") }
@@ -271,8 +272,8 @@ public extension L10n {
 
     // MARK: - Source extensions
 
-    public static var addSource: String { L10n.text(zh: "添加数据源", en: "Add Source") }
-    public static var addLocalPlugin: String { L10n.text(zh: "从本地目录安装插件…", en: "Install Plugin from a Folder…") }
+    public static var addSource: String { L10n.text(zh: "添加数据源", en: "Add source") }
+    public static var addLocalPlugin: String { L10n.text(zh: "从本地目录安装插件…", en: "Install plugin from a folder…") }
     public static var installSource: String { L10n.text(zh: "安装数据源", en: "Install source") }
     public static var updateSource: String { L10n.text(zh: "更新数据源", en: "Update source") }
     public static var pluginPermissionNote: String { L10n.text(zh: "安装后默认停用。插件只能读取下列获准范围，不能联网、修改文件或启动其他程序；记录入库前仍会过滤黑名单与密钥。", en: "Plugins start disabled and can only read approved data. Tacit still filters blocked content and secrets before saving.") }
@@ -286,7 +287,7 @@ public extension L10n {
         return directory ? L10n.text(zh: "为\(label)选择文件夹", en: "Choose a folder for \(label)")
                          : L10n.text(zh: "为\(label)选择文件", en: "Choose a file for \(label)")
       }
-      return directory ? L10n.text(zh: "选择文件夹…", en: "Choose Folder…") : L10n.text(zh: "选择文件…", en: "Choose File…")
+      return directory ? L10n.text(zh: "选择文件夹…", en: "Choose folder…") : L10n.text(zh: "选择文件…", en: "Choose file…")
     }
     public static var previewPermissions: String { L10n.text(zh: "预览权限与配置", en: "Preview permissions and configuration") }
     public static var processing: String { L10n.text(zh: "正在处理…", en: "Processing…") }

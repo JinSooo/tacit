@@ -37,7 +37,7 @@ struct RelaySettingsSection: View {
             if let settings {
               let configured = settings.mode == .custom
               if configured { Text(L10n.Settings.relayConfigured).foregroundStyle(Palette.muted) }
-              Button(editing ? L10n.Settings.hideMailboxSettings : configured ? L10n.Settings.editRelay : L10n.Settings.setEllipsis) {
+              Button(editing ? L10n.Settings.hideMailboxSettings : configured ? L10n.Settings.editRelay : L10n.Settings.setUpEllipsis) {
                 editing.toggle()
               }
               .accessibilityValue(editing ? L10n.Settings.expanded : L10n.Settings.collapsed)

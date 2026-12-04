@@ -85,7 +85,7 @@ If you prefer a cloud transcription API instead of local models, you can configu
 
 ## WeChat conversations (Mac & Windows, optional)
 
-**WeChat conversations** is an optional source on Mac and Windows. It is not enabled by default—add it on demand from **Settings › Sources › Add Source › WeChat conversations** on Mac or **Settings › Sources › Add data source › WeChat conversations** on Windows:
+**WeChat conversations** is an optional source on Mac and Windows. It is not enabled by default—add it on demand from **Settings › Sources › Add source › WeChat conversations** on Mac or **Settings › Sources › Add data source › WeChat conversations** on Windows:
 
 - Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
 - Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
