@@ -52,12 +52,22 @@ struct RecordingRecoveryLine: View {
               Button(text("停止试听", "Stop playback")) { stop() }
             }
           }
+          .font(.system(size: TextSize.body))
+          .foregroundStyle(Palette.ink)
           .padding(.top, 6)
         } label: {
           Text(text("本机有可补转的录音", "Recordings available to transcribe on this Mac"))
+            .font(.system(size: TextSize.caption))
+            .foregroundStyle(Palette.muted)
         }
+        .padding(.top, 8)
       }
-      if let feedback { Text(feedback).foregroundStyle(Palette.muted) }
+      if let feedback {
+        Text(feedback)
+          .font(.system(size: TextSize.caption))
+          .foregroundStyle(Palette.muted)
+          .padding(.top, found?.recordings.isEmpty == false ? 0 : 8)
+      }
     }
     .font(.system(size: TextSize.body))
     .task(id: refresh) {
