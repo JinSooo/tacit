@@ -19,6 +19,8 @@ public struct WeChatPage: Equatable, Sendable {
     var shownTime: String
     /// 相对消息列表的可见范围。
     var frame: CGRect
+    /// 序号以外的内容和位置。
+    var placed: Row { var row = self; row.index = 0; return row }
   }
   public enum Read: Equatable, Sendable {
     case page(WeChatPage)
@@ -43,7 +45,7 @@ public struct WeChatPage: Equatable, Sendable {
   private static let maxElements = 3000
   private static let maxDepth = 60
   /// 图片、视频、表情和语音没有文字，微信给的是这些占位字；表情后面可能带“ [名字]”。
-  private static let placeholder = #"^(图片|视频|语音|Photo|Image|Video|Audio|Voice|(表情|动画表情|自定义表情|Stickers?|Animated Stickers|Custom Stickers)( \[.*\])?)$"#
+  private static let placeholder = #"^(图片|视频|Photo|Image|Video|(语音|Audio|Voice)([ ,，]*\d+ ?["″秒s]?)?|(表情|动画表情|自定义表情|Stickers?|Animated Stickers|Custom Stickers)( \[.*\])?)$"#
 
   /// `windows` 第一个是当前的主窗口。
   public static func read<E: WeChatElement>(_ windows: [E], deadline: Date) -> Read {
@@ -109,12 +111,12 @@ public struct WeChatPage: Equatable, Sendable {
     return text.range(of: placeholder, options: .regularExpression) == nil ? text : ""
   }
 
-  /// 一行会话是“名字、[未读数]、最后一句、时间、免打扰”，未读数也可能写在最后一句开头。
+  /// 一行会话是“名字、[未读数]、最后一句、时间、免打扰”，未读数和“[有人@我]”也可能写在最后一句开头。
   private static func listRow(_ title: String) -> WeChatListRow? {
     let lines = title.components(separatedBy: "\n")
     guard let time = lines.lastIndex(where: WeChatLayout.looksLikeTime), time > 1 else { return nil }
     let preview = lines[1..<time].joined(separator: " ")
-      .replacingOccurrences(of: #"^\[\d+[^\]]*\]\s*"#, with: "", options: .regularExpression)
+      .replacingOccurrences(of: #"^(\[(\d+[^\]]*|有人@我|[^\]]*[Mm]entioned[^\]]*)\]\s*)+"#, with: "", options: .regularExpression)
     guard !preview.isEmpty, !preview.hasPrefix("[草稿]"), !preview.hasPrefix("[Draft]") else { return nil }
     return WeChatListRow(time: lines[time], preview: preview)
   }
@@ -131,7 +133,7 @@ public struct WeChatPage: Equatable, Sendable {
 /// 辅助功能不说是谁发的，每一行都是整行宽。截图里头像在左是对方、在右是自己；分清的记住，滚动时不重复截图。
 public struct WeChatSpeakers {
   private enum Speaker: Equatable { case me, other(String) }
-  private var chat = ""
+  private var last: WeChatPage?
   private var known: [Int: (text: String, speaker: Speaker)] = [:]
   /// 识字读错的昵称对应的准确写法，按聊天分开。
   private var corrections: [[String]: String] = [:]
@@ -140,48 +142,59 @@ public struct WeChatSpeakers {
 
   /// 这一页里分得清是谁发的消息，以及还有没有分不清的。
   public mutating func view(_ page: WeChatPage) -> (view: WeChatView, complete: Bool) {
-    // 加载更早的消息会让序号整体后移，对不上就从头认。
-    if chat != page.chat || page.rows.contains(where: { row in known[row.index].map { $0.text != row.text } ?? false }) { known = [:] }
-    chat = page.chat
+    // 加载更早的消息会让序号整体后移：内容对不上，或者画面没动、序号却变了，就从头认。
+    if last?.chat != page.chat || last.map({ $0.rows != page.rows && $0.rows.map(\.placed) == page.rows.map(\.placed) }) ?? false
+      || page.rows.contains(where: { row in known[row.index].map { $0.text != row.text } ?? false }) { known = [:] }
+    last = page
     if let last = page.rows.last, known[last.index] == nil, let nickname = page.lastNickname { known[last.index] = (last.text, .other(nickname)) }
     let messages = page.rows.compactMap { row -> WeChatMessage? in
       guard let speaker = known[row.index]?.speaker else { return nil }
-      if case .other(let name) = speaker { return WeChatMessage(sender: name, fromMe: false, text: row.text, shownTime: row.shownTime) }
-      return WeChatMessage(sender: nil, fromMe: true, text: row.text, shownTime: row.shownTime)
+      var sender: String?
+      if case .other(let name) = speaker { sender = name }
+      return WeChatMessage(sender: sender, fromMe: speaker == .me, text: row.text, shownTime: row.shownTime, index: row.index)
     }
     return (WeChatView(chat: page.chat, isGroup: page.isGroup, messages: messages, sidebarName: true), messages.count == page.rows.count)
   }
 
-  /// `image` 只截消息列表的可见范围，`lines` 是从中识出的字。微信被挡住或在别的桌面时不重画，截图会停在旧画面，
-  /// 所以只有微信一直在最前面（`live`）或那一行识出的字和正文对得上，才相信头像的位置。
-  /// `after` 是截图之后再读的一页：截图时可能正在滚动，前后文字和位置都一样的行才算。
+  /// `image` 只截消息列表的可见范围，`lines` 是从中识出的字，`after` 是截图之后再读的一页。
+  /// 微信被挡住或在别的桌面时不重画，截图会停在旧画面；刚切聊天或来新消息时，画面也会慢一拍。所以先核对整页：
+  /// 图上同一位置也是这句话的，合起来至少 6 个字，并且比对不上的多；微信一直在最前面（`live`）时，没有对不上的也行。
   public mutating func learn(_ page: WeChatPage, after: WeChatPage, image: CGImage, lines: [OCRLine], live: Bool) {
+    guard page == after else { return }
     let lines = OCRLine.redactingPrivateKeys(in: lines).sorted { $0.y < $1.y }
-    // 从最后一条开始：它能核对出准确的昵称，上面几条跟着用。
-    for (row, mine) in zip(page.rows, Self.sides(page, image: image)).reversed() where page.chat == after.chat && after.rows.contains(row) {
-      guard let mine else { continue }
+    let sides = Self.sides(page, image: image)
+    var nicknames = [String?](repeating: nil, count: page.rows.count)
+    var agreed = 0, disagreed = 0
+    for (i, row) in page.rows.enumerated() {
       var found = lines.filter { (row.frame.minY..<row.frame.maxY).contains($0.y + $0.height / 2) }
-      var nickname: String?
       // 昵称在气泡上方，从气泡边缘开始；正文更靠右。
-      if page.isGroup, !mine, let first = found.first, (60..<76).contains(first.minX) {
-        nickname = first.text
+      if page.isGroup, sides[i] == false, let first = found.first, (60..<76).contains(first.minX) {
+        nicknames[i] = first.text
         found.removeFirst()
       }
-      guard live || found.contains(where: { Self.matches($0.text, row.text) }) else { continue }
-      if row == page.rows.last, let nickname, let exact = page.lastNickname, ChatNameResolver.near(nickname, exact) {
-        corrections[[page.chat, nickname]] = exact
-      }
-      guard known[row.index] == nil else { continue }
-      if mine { known[row.index] = (row.text, .me) }
-      else if !page.isGroup { known[row.index] = (row.text, .other(page.chat)) }
-      else if let nickname { known[row.index] = (row.text, .other(corrections[[page.chat, nickname]] ?? nickname)) }
+      guard row.frame.minY >= 0, row.frame.maxY <= page.area.height else { continue }
+      let seen = found.map(\.text).joined(), count = WeChatLayout.normalized(row.text).count
+      if WeChatLayout.sameText(seen, row.text) {
+        // 这一屏里重复的话，滚动一格照样对得上，不能当证据。
+        if page.rows.filter({ WeChatLayout.sameText($0.text, row.text) }).count == 1 { agreed += count }
+      } else if Self.differ(seen, row.text) { disagreed += count }
+    }
+    guard agreed >= 6 && agreed > disagreed || live && disagreed == 0 else { return }
+    if let seen = nicknames.last ?? nil, let exact = page.lastNickname, seen.count > 2, ChatNameResolver.near(seen, exact) {
+      corrections[[page.chat, seen]] = exact
+    }
+    for (i, row) in page.rows.enumerated() where known[row.index] == nil {
+      if sides[i] == true { known[row.index] = (row.text, .me) }
+      else if sides[i] == false, !page.isGroup { known[row.index] = (row.text, .other(page.chat)) }
+      else if let nickname = nicknames[i] { known[row.index] = (row.text, .other(corrections[[page.chat, nickname]] ?? nickname)) }
     }
   }
 
-  /// 识出的一行是不是这条消息里的字，容忍少量认错。
-  private static func matches(_ line: String, _ text: String) -> Bool {
-    let seen = WeChatLayout.normalized(line), text = WeChatLayout.normalized(text)
-    return !seen.isEmpty && (text.contains(seen) || seen.difference(from: text.prefix(seen.count)).count <= seen.count / 2)
+  /// 图上这一行明显是别的话。表情没有字，引用和链接会多出说明，短句容易认错，都不算。
+  private static func differ(_ line: String, _ text: String) -> Bool {
+    let seen = WeChatLayout.normalized(line).prefix(200), text = WeChatLayout.normalized(text).prefix(200)
+    let common = (seen.count + text.count - text.difference(from: seen).count) / 2
+    return max(seen.count, text.count) >= 4 && common * 2 < min(seen.count, text.count)
   }
 
   /// 每行左右两侧头像和气泡边缘那一窄列，恰好一侧有内容才算数：true 是自己，false 是对方。

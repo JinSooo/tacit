@@ -60,7 +60,7 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
 
 @Test func weChatPageReadsOnlyTheOpenChat() throws {
   let other = Element("session_item_别的聊天", "别的聊天\n不该读到\n09:30")
-  let current = Element("session_item_示例小组", "示例小组\n[2] \n示例同事: 样品已送达\n14:31\n")
+  let current = Element("session_item_示例小组", "示例小组\n[2] \n[有人@我] 示例同事: 样品已送达\n14:31\n")
   let root = tree(sessions: [other, current], [
     Element("virtual_cell"), bubble("早先的话", -20), Element("", "14:20"), Element("", "示例同事加入了群聊"),
     bubble("Photo", 60), bubble("Animated Stickers [加油]", 60), bubble("收到\n引用 示例同事 的消息 : 样品什么时候到", 120), bubble("样品已送达", 200),
@@ -106,7 +106,7 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
 }
 
 @Test func weChatDoesNotTrustAScreenshotThatNoLongerMatches() throws {
-  let before = try page(tree(chat: "示例同事", group: false, [bubble("下午签收", 0), bubble("好的", 60)]))
+  let before = try page(tree(chat: "示例同事", group: false, [bubble("下午三点前签收", 0), bubble("好的", 60)]))
   let shot = try image(dark: true, [(0, true, false), (60, false, true)])
   func senders(after: WeChatPage, lines: [OCRLine], live: Bool) -> [Bool] {
     var speakers = WeChatSpeakers()
@@ -116,11 +116,43 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
   }
   #expect(senders(after: before, lines: [], live: true) == [false, true])
   // 截图时滚动过。
-  let scrolled = try page(tree(chat: "示例同事", group: false, [bubble("下午签收", -60), bubble("好的", 0)]))
+  let scrolled = try page(tree(chat: "示例同事", group: false, [bubble("下午三点前签收", -60), bubble("好的", 0)]))
   #expect(senders(after: scrolled, lines: [], live: true).isEmpty)
-  // 微信在别处时不重画，图上这一行还是别的话。
-  let stale = [OCRLine("下午签收", minX: 84, maxX: 150, y: 20, height: 16), OCRLine("另一句话", minX: 560, maxX: 620, y: 80, height: 16)]
-  #expect(senders(after: before, lines: stale, live: false) == [false])
+  // 微信在别处时不一定重画：原位对得上的字够多才信这张图，“好的”到处都有，不够。
+  func line(_ text: String, _ y: Double) -> OCRLine { OCRLine(text, minX: 84, maxX: 180, y: y, height: 16) }
+  #expect(senders(after: before, lines: [line("下午三点前签收", 20)], live: false) == [false, true])
+  #expect(senders(after: before, lines: [line("好的", 80)], live: false).isEmpty)
+  // 图上是别的话，微信在最前面也不信。
+  #expect(senders(after: before, lines: [line("另一句话", 20)], live: true).isEmpty)
+}
+
+// 识字偶尔漏一个字，几条短消息都对得上也够；一屏都是同一句话时，滚动一格照样对得上，不算。
+@Test func weChatChecksTheWholeScreenshotInTheBackground() throws {
+  func recognized(_ texts: [String], seen: [String]) throws -> Int {
+    let result = try page(tree(chat: "示例同事", group: false, texts.enumerated().map { bubble($1, Double($0) * 60) }))
+    let shot = try image(dark: true, texts.indices.map { (Double($0) * 60, $0 % 2 == 0, $0 % 2 == 1) })
+    var speakers = WeChatSpeakers()
+    _ = speakers.view(result)
+    let lines = seen.enumerated().map { OCRLine($1, minX: 84, maxX: 180, y: Double($0) * 60 + 20, height: 16) }
+    speakers.learn(result, after: result, image: shot, lines: lines, live: false)
+    return speakers.view(result).view.messages.count
+  }
+  #expect(try recognized(["仓库换锁", "新的钥匙 A3 在前台", "我去拿"], seen: ["仓库换锁", "新的钥匙 A3在台", "我去拿"]) == 3)
+  #expect(try recognized(["收到，马上处理", "收到，马上处理"], seen: ["收到，马上处理", "收到，马上处理"]) == 0)
+}
+
+// 加载更早的消息后，微信的序号整体后移。画面没动，两条“好的”也不能对调成别人说的。
+@Test func weChatRelearnsSendersWhenTheListIsRenumbered() throws {
+  func page(_ earlier: Int) throws -> WeChatPage {
+    let items = (0..<earlier).map { _ in Element("virtual_cell") } + [bubble("好的", 0), bubble("好的", 60)]
+    return try CollectorCoreTests.page(tree(chat: "示例同事", group: false, items))
+  }
+  let first = try page(1), renumbered = try page(2)
+  var speakers = WeChatSpeakers()
+  _ = speakers.view(first)
+  speakers.learn(first, after: first, image: try image(dark: true, [(0, true, false), (60, false, true)]), lines: [], live: true)
+  #expect(speakers.view(first).view.messages.map(\.fromMe) == [false, true])
+  #expect(speakers.view(renumbered).view.messages.isEmpty)
 }
 
 @Test func weChatGroupNicknamesPreferTheSessionListSpelling() throws {
@@ -141,4 +173,18 @@ private func image(dark: Bool, _ rows: [(y: Double, left: Bool, right: Bool)]) t
   #expect(view.view.messages.map(\.sender) == ["童文科", nil, "童文科"])
   #expect(view.view.messages.map(\.fromMe) == [false, true, false])
   #expect(!view.complete)
+}
+
+// 两个字的名字只差一个字，可能就是两个人，不按会话列表的写法改。
+@Test func weChatDoesNotRenameAnotherMember() throws {
+  let session = Element("session_item_示例小组", "示例小组\n张玮: 样品已经送达\n14:31")
+  let result = try page(tree(sessions: [session], [bubble("仓库今天不开门", 0), bubble("样品已经送达", 60)]))
+  let lines = [
+    OCRLine("张伟", minX: 71, maxX: 100, y: 4, height: 13), OCRLine("仓库今天不开门", minX: 84, maxX: 190, y: 24, height: 16),
+    OCRLine("张伟", minX: 71, maxX: 100, y: 64, height: 13), OCRLine("样品已经送达", minX: 84, maxX: 180, y: 84, height: 16),
+  ]
+  var speakers = WeChatSpeakers()
+  _ = speakers.view(result)
+  speakers.learn(result, after: result, image: try image(dark: true, [(0, true, false), (60, true, false)]), lines: lines, live: true)
+  #expect(speakers.view(result).view.messages.map(\.sender) == ["张伟", "张玮"])
 }

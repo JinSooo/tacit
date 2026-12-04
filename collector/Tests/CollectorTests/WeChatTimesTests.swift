@@ -29,13 +29,16 @@ private func local(_ text: String) throws -> Date {
 
 private func collector() -> WeChatCollector { WeChatCollector(device: "mac-synthetic", ocr: OCRReader(), send: { _ in }) }
 
-/// 一行一条：`@14:31` 是时间分隔，`>` 开头是自己发的。
-private func view(_ chat: String, _ rows: [String]) -> WeChatView {
-  var shown = "", messages: [WeChatMessage] = []
+/// 一行一条：`@14:31` 是时间分隔，`>` 开头是自己发的。`from` 是第一条在微信列表里的序号，空行占着序号，是还没认出谁说的一条。
+private func view(_ chat: String, _ rows: [String], from: Int? = nil) -> WeChatView {
+  var shown = "", messages: [WeChatMessage] = [], count = 0
   for row in rows {
     if row.hasPrefix("@") { shown = String(row.dropFirst()); continue }
+    defer { count += 1 }
+    guard !row.isEmpty else { continue }
     let me = row.hasPrefix(">")
-    messages.append(WeChatMessage(sender: me ? nil : chat, fromMe: me, text: me ? String(row.dropFirst()) : row, shownTime: shown))
+    messages.append(WeChatMessage(sender: me ? nil : chat, fromMe: me, text: me ? String(row.dropFirst()) : row, shownTime: shown,
+                                  index: from.map { $0 + count }))
   }
   return WeChatView(chat: chat, isGroup: false, messages: messages)
 }
@@ -88,6 +91,7 @@ private func view(_ chat: String, _ rows: [String]) -> WeChatView {
 @Test func weChatListDatedMessagesAreNotRepeatedUnderTheirSeparator() throws {
   let reader = collector()
   let now = try local("2026-04-08T14:53:05")
+  _ = reader.records(view("另一位示例", []), now: now.addingTimeInterval(-900))
   let first = reader.records(view("示例同事", ["合同发我一份", ">稍等我找一下"]), now: now, list: WeChatListRow(time: "14:52", preview: "稍等我找一下"))
   #expect(first.count == 2)
   let scrolled = reader.records(view("示例同事", ["@14:50", "在忙吗", "合同发我一份", ">稍等我找一下"]), now: now.addingTimeInterval(8))
@@ -95,6 +99,29 @@ private func view(_ chat: String, _ rows: [String]) -> WeChatView {
   // 往回翻到旧消息，最下面恰好也是“好的”：不能按列表时间记成今天。
   let old = reader.records(view("另一位示例", ["旧方案先留着", ">好的"]), now: now, list: WeChatListRow(time: "14:52", preview: "好的"))
   #expect(old.isEmpty)
+}
+
+// 直接读微信文字时有序号：晚一步才认出是谁说的照样记下，隔夜没刷新的“14:31”也不会变成今天。
+@Test func weChatFollowsMessagesByTheirPlaceInTheList() throws {
+  let reader = collector()
+  let now = try local("2026-04-08T14:33:00")
+  func read(_ seconds: Double, _ rows: [String]) -> [String] {
+    reader.records(view("示例同事", rows, from: 5), now: now.addingTimeInterval(seconds), method: "ax").map(\.body)
+  }
+  #expect(read(0, ["@14:31", "仓库在二楼", "", ">下午去拿"]) == ["仓库在二楼", "下午去拿"])
+  #expect(read(8, ["仓库在二楼", "钥匙在前台", ">下午去拿"]) == ["钥匙在前台"])
+  #expect(read(16, ["仓库在二楼", "钥匙在前台", ">下午去拿", "记得锁门"]) == ["记得锁门"])
+  #expect(read(86_400, ["@14:31", "仓库在二楼", "钥匙在前台", ">下午去拿", "记得锁门"]).isEmpty)
+}
+
+// 直接读到的文字是准的，只差一个字也是两个聊天、两条消息。
+@Test func weChatTrustsTextItReadsDirectly() throws {
+  let reader = collector()
+  let now = try local("2026-04-08T14:33:00")
+  let notices = ["样品 A001 已经到前台，请本周五之前来领取", "样品 A002 已经到前台，请本周五之前来领取"]
+  let records = ["产品一组", "产品二组"].flatMap { reader.records(view($0, ["@14:31"] + notices, from: 0), now: now, method: "ax") }
+  #expect(records.map(\.context?.chat) == ["产品一组", "产品一组", "产品二组", "产品二组"])
+  #expect(records.map(\.body) == notices + notices)
 }
 
 // 翻到上周的内容，里面恰好也有一句今天说过的常用句：不能整屏跟着记成今天。

@@ -7,6 +7,7 @@ import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
  * 微信对话靠截图识字读聊天名，同一个聊天常被读错一两个字（“童文科”读成“重文科”），旧记录里就有好几种写法。
  * 同一条消息（是不是自己发的、规整后的内容、上方的时间分隔都相同）在两个只差一两个字的名字下都出现过，
  * 就认定是同一个聊天，优先用选中行核对过的写法，其次用记录最多的写法。规则和采集端 ChatNameResolver 一致；记录本身不改。
+ * Mac 直接从微信读到的名字是准的：两个都直接读到过就是两个聊天，合并时也优先用它。
  */
 export class ChatAliases {
   constructor(private readonly canonical: ReadonlyMap<string, string>, private readonly groups: readonly string[][]) {}
@@ -56,12 +57,13 @@ export function nearChatNames(a: string, b: string): boolean {
   return prev[y.length]! <= limit;
 }
 
-type Row = { app: string | null; chat: string; me: number | null; shown: string | null; selected?: number; body: string };
+type Row = { app: string | null; chat: string; me: number | null; shown: string | null; selected?: number; exact?: number; body: string };
 
 /** 记录按新增逐条加进来；聚类每次从内存里的计数重算，不再读库。 */
 class AliasIndex {
   private readonly spellings = new Map<string, Map<string, number>>();
   private readonly selectedCounts = new Map<string, number>();
+  private readonly exact = new Set<string>();
   private readonly messages = new Map<string, Set<string>>();
 
   add(row: Row) {
@@ -70,6 +72,7 @@ class AliasIndex {
     counts.set(row.chat, (counts.get(row.chat) ?? 0) + 1);
     this.spellings.set(id, counts);
     if (row.selected) this.selectedCounts.set(id, (this.selectedCounts.get(id) ?? 0) + 1);
+    if (row.exact) this.exact.add(id);
     // 没有时间分隔的消息不能当作“同一条”的证据：不同聊天里的同一句话太容易撞上。
     const text = normalized(row.body);
     if (!text || !row.shown) return;
@@ -90,7 +93,7 @@ class AliasIndex {
         shared.set(pair, { count: seen.count + 1, strong: seen.strong || strong });
       }
     }
-    const parent = new Map<string, string>();
+    const parent = new Map<string, string>(), exact = new Set(this.exact);
     const find = (id: string): string => {
       let root = id;
       while (parent.has(root)) root = parent.get(root)!;
@@ -101,7 +104,9 @@ class AliasIndex {
       const [appA, keyA] = a.split("\u0000") as [string, string], [appB, keyB] = b.split("\u0000") as [string, string];
       if (appA !== appB || !(strong || count >= 2) || !nearChatNames(keyA, keyB)) continue;
       const ra = find(a), rb = find(b);
-      if (ra !== rb) parent.set(rb, ra);
+      if (ra === rb || exact.has(ra) && exact.has(rb)) continue;
+      parent.set(rb, ra);
+      if (exact.has(rb)) exact.add(ra);
     }
     const clusters = new Map<string, string[]>();
     for (const id of spellings.keys()) {
@@ -113,7 +118,7 @@ class AliasIndex {
     const canonical = new Map<string, string>(), groups: string[][] = [];
     for (const ids of clusters.values()) {
       if (ids.length < 2) continue;
-      const main = display([...ids].sort((a, b) => (this.selectedCounts.get(b) ?? 0) - (this.selectedCounts.get(a) ?? 0) || total(b) - total(a) || a.localeCompare(b))[0]!);
+      const main = display(ids.find(id => this.exact.has(id)) ?? [...ids].sort((a, b) => (this.selectedCounts.get(b) ?? 0) - (this.selectedCounts.get(a) ?? 0) || total(b) - total(a) || a.localeCompare(b))[0]!);
       for (const id of ids) canonical.set(id, main);
       groups.push(ids.flatMap(id => [...spellings.get(id)!.keys()]));
     }
@@ -167,7 +172,7 @@ export function chatAliases(hub: HubDB, scope: "raw" | "distill" = "raw"): ChatA
   cache.delete(hub);
   const rows = sql.prepare<[number], IndexedChat>(`SELECT rowid,id,json_extract(context,'$.app') app,
     json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
-    json_extract(context,'$.extra.chat_name_source')='selected_row' selected,body
+    json_extract(context,'$.extra.chat_name_source')='selected_row' selected,json_extract(capture,'$.method')='ax' exact,body
     FROM records r WHERE ${chatRecord()} AND rowid>?${scope === "distill" ? ` AND ${eligibleDistillRoot}` : ""}`).iterate(last);
   for (const row of rows) {
     index.add(row);

@@ -963,7 +963,7 @@ fn shared_wechat_times_fixture_fingerprints_and_cases() {
             }
         }
     }
-    assert_eq!(skipped_chat_list, 3);
+    assert_eq!(skipped_chat_list, 4);
     assert!(ran_cases >= 9);
 }
 
@@ -1142,6 +1142,7 @@ fn live_burst_and_below_separator_keep_strict_increasing_order() {
             chat: "示例同事".into(),
             is_group: false,
             messages: vec![
+                message(None, "第二条新消息", ""),
                 message(None, "第三条新消息", ""),
                 message(Some("示例同事"), "第四条补发消息", ""),
             ],
@@ -1291,7 +1292,7 @@ fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
     assert_eq!(
         builder
             .records(
-                direct_view("C合成文科", &["清单明天发你", "记得查收附件"], "14:31"),
+                direct_view("C合成文科", &["清单明天发你", "记得查收邮件附件"], "14:31"),
                 "win-test",
                 &t1,
             )
@@ -1321,12 +1322,12 @@ fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
     // An undated read anchored only by a message from the absorbed cluster still connects.
     let t4 = at_sec(2026, 4, 8, 14, 36, 16);
     let follow_up = builder.records(
-        direct_view("C合戊文科", &["记得查收附件", "附件我收到了"], ""),
+        direct_view("C合戊文科", &["记得查收邮件附件", "附件我收到了"], ""),
         "win-test",
         &t4,
     );
     let bodies: Vec<&str> = follow_up.iter().map(|r| r.body.as_str()).collect();
-    assert_eq!(bodies, ["记得查收附件", "附件我收到了"]);
+    assert_eq!(bodies, ["记得查收邮件附件", "附件我收到了"]);
     assert_eq!(
         DateTime::parse_from_rfc3339(&follow_up[0].t_start).unwrap(),
         at_sec(2026, 4, 8, 14, 31, 1)

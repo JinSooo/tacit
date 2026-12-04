@@ -56,6 +56,15 @@ public struct ChatNameResolver {
     return (best ?? view.chat, id)
   }
 
+  /// 辅助功能给的聊天名是准的，各算各的，不和只差一两个字的合并。
+  public mutating func exact(_ chat: String) -> Int {
+    let key = ChatNames.key(chat)
+    if let id = clusterOfName[key] { return id }
+    votes.append([:]); spellings.append([])
+    clusterOfName[key] = votes.count - 1
+    return votes.count - 1
+  }
+
   /// 合并后旧编号只留一个指向，查的时候顺着找到现在的组。
   private var mergedInto: [Int: Int] = [:]
   private func find(_ id: Int) -> Int {
