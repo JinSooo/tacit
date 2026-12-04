@@ -666,17 +666,23 @@ public enum SpeakerMenu {
 
 
 /// 待确认操作按按钮的理想尺寸排版；中文标签不能为挤进同一行而被拆开。
-public enum PendingActionRows {
-  public static func arrange(_ sizes: [CGSize], width: CGFloat, gap: CGFloat = 8) -> (size: CGSize, points: [CGPoint]) {
+/// 放不下就把整个控件换到下一行，同一行上下居中。
+public enum FlowRows {
+  public static func arrange(_ sizes: [CGSize], width: CGFloat, gap: CGFloat = 8, lineGap: CGFloat? = nil) -> (size: CGSize, points: [CGPoint]) {
     var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
-    var points: [CGPoint] = []
+    var points: [CGPoint] = [], rowStart = 0
+    func center() { for i in rowStart..<points.count { points[i].y += (rowHeight - sizes[i].height) / 2 } }
     for size in sizes {
-      if x > 0 && x + size.width > width { x = 0; y += rowHeight + gap; rowHeight = 0 }
+      if x > 0 && x + size.width > width {
+        center()
+        rowStart = points.count; x = 0; y += rowHeight + (lineGap ?? gap); rowHeight = 0
+      }
       points.append(CGPoint(x: x, y: y))
       usedWidth = max(usedWidth, x + size.width)
       rowHeight = max(rowHeight, size.height)
       x += size.width + gap
     }
-    return (CGSize(width: width.isFinite ? width : usedWidth, height: y + rowHeight), points)
+    center()
+    return (CGSize(width: usedWidth, height: y + rowHeight), points)
   }
 }

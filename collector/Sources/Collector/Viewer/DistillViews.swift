@@ -443,25 +443,19 @@ struct FlowLayout: Layout {
   /// 不写时和横向间距一样。
   var lineSpacing: CGFloat? = nil
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? 600
-    var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, maxX: CGFloat = 0
-    for s in subviews {
-      let size = s.sizeThatFits(.unspecified)
-      let w = min(size.width, width)
-      if x > 0, x + w > width { x = 0; y += line + (lineSpacing ?? spacing); line = 0 }
-      x += w + spacing; line = max(line, size.height); maxX = max(maxX, x)
-    }
-    return CGSize(width: min(width, maxX), height: y + line)
+    rows(subviews, width: proposal.width ?? .infinity).size
   }
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
-    for s in subviews {
-      let size = s.sizeThatFits(.unspecified)
-      let w = min(size.width, bounds.width)
-      if x > bounds.minX, x + w > bounds.maxX { x = bounds.minX; y += line + (lineSpacing ?? spacing); line = 0 }
-      s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: size.height))
-      x += w + spacing; line = max(line, size.height)
+    let sizes = sizes(subviews, width: bounds.width)
+    for (index, point) in rows(subviews, width: bounds.width).points.enumerated() {
+      subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: ProposedViewSize(sizes[index]))
     }
+  }
+  private func sizes(_ subviews: Subviews, width: CGFloat) -> [CGSize] {
+    subviews.map { let size = $0.sizeThatFits(.unspecified); return CGSize(width: min(size.width, width), height: size.height) }
+  }
+  private func rows(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, points: [CGPoint]) {
+    FlowRows.arrange(sizes(subviews, width: width), width: width, gap: spacing, lineGap: lineSpacing)
   }
 }
 
