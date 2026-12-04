@@ -150,11 +150,11 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         // Without a "me" voice and without any pending user-confirmed clips nothing is eligible; skip the pass.
         val (voice, hasConfirmed) = synchronized(lock) { ledger.meVoice(macVoiceprint) to ledger.hasPendingConfirmedClips() }
         if (voice == null && !hasConfirmed) return
-        val presence = mutableMapOf<String, Boolean>()
+        val meSpeech by lazy(LazyThreadSafetyMode.NONE) { ledger.meSpeech(macVoiceprint) }
         fun eligible(clip: JSONObject): Boolean {
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) return false
-            return ledger.eligible(clip, allowed(), macVoiceprint, voice, presence)
+            return ledger.eligible(clip, allowed(), macVoiceprint, voice, meSpeech)
         }
         for (clip in clips) {
             if (!allowed()) return
