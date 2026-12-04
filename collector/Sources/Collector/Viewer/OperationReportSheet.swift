@@ -58,7 +58,7 @@ private func operationText(_ name: String) -> String {
   case "storage": L10n.text(zh: "存储失败", en: "Storage failed")
   case "storage_busy": L10n.text(zh: "存储正忙", en: "Storage busy")
   case "unknown": L10n.text(zh: "原因未知", en: "Unknown")
-  case "hub.start": L10n.text(zh: "启动中枢", en: "Start hub")
+  case "hub.start": L10n.text(zh: "启动后台服务", en: "Start background service")
   case "intent": L10n.text(zh: "发起", en: "Requested")
   case "accepted": L10n.text(zh: "已接收", en: "Accepted")
   case "attempt": L10n.text(zh: "尝试执行", en: "Attempt")
@@ -104,7 +104,7 @@ struct OperationReportSheet: View {
                          en: "\(preview.summary.traceCount) operations, \(preview.summary.eventCount) events"))
         }
         if preview.summary.traceCount == 0 && captureCount == 0 {
-          Text(L10n.text(zh: "这段时间内，中枢没有收到符合条件的操作，无法确认原因。", en: "The hub received no matching operations in this time range. The cause is unknown."))
+          Text(L10n.text(zh: "这段时间内，后台服务没有收到符合条件的操作，无法确认原因。", en: "The background service received no matching operations in this time range. The cause is unknown."))
             .foregroundStyle(Palette.attention)
         } else if preview.summary.truncated == true {
           Text(L10n.text(zh: "报告已达条数上限，部分记录未列出。", en: "The report reached its limit. Some records were omitted."))

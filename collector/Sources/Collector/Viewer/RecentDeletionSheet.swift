@@ -22,7 +22,7 @@ struct RecentDeletionSheet: View {
       Text(Self.title).font(.system(size: TextSize.title, weight: .semibold))
       Picker(L10n.text(zh: "最近", en: "Last"), selection: $minutes) {
         ForEach([15, 60, 180], id: \.self) { n in
-          Text(L10n.text(zh: "\(n) 分钟", en: "\(n) min")).tag(n)
+          Text(ViewerFormat.minutes(n)).tag(n)
         }
       }.pickerStyle(.segmented).disabled(busy)
       if let message {

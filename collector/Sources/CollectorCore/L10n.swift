@@ -28,7 +28,7 @@ public enum L10n {
 
   public static func englishDuration(minutes: Int) -> String {
     if minutes < 60 { return "\(number(minutes)) min" }
-    return "\(number(minutes / 60)) hr \(minutes % 60) min"
+    return "\(number(minutes / 60)) hr" + (minutes % 60 == 0 ? "" : " \(minutes % 60) min")
   }
 
   public static func clock(_ date: Date, lang: AppLanguage = .current, calendar: Calendar = .current,
