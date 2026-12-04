@@ -30,7 +30,7 @@ const PAUSE = 10 * MINUTE;
  * 断断续续的 AI 会话和聊天满 50 分钟后，到整点另起一段：再长，一两句话就说不清里面做了几件事。
  * 切点跟着钟面走，补进更早的记录时后面的段不用重做。录音按场算，不限。
  */
-const pausesUntil = (start: number) => Math.ceil((start + 50 * MINUTE) / (60 * MINUTE)) * 60 * MINUTE;
+const pausesUntil = (start: number) => new Date(start + 50 * MINUTE - 1).setMinutes(60, 0, 0);
 const EVIDENCE_WINDOW = 2 * MINUTE;
 // 跨进窗口的记录最早从窗口前多久开始：录音、AI 会话批次都不超过 24 小时，留一倍余量；否则按结束时间找跨界记录要扫全部历史。
 const LONGEST_RECORD = 48 * 60 * MINUTE;
@@ -509,7 +509,7 @@ function crossesOwnedAudio(claims: Span[] | undefined, start: number, end: numbe
 }
 
 function briefPause(kind: Kind, last: Pick<Activity, "start" | "end"> | undefined, next: ReviewRecord) {
-  return last && CONCURRENT_KINDS.has(kind) && next.start - last.end < PAUSE && (!isMessage(next) || next.answered) &&
+  return last && CONCURRENT_KINDS.has(kind) && next.start - last.end < PAUSE && (kind !== "chat" || next.answered) &&
     (AUDIO_SOURCES.has(next.source) || next.start < pausesUntil(last.start));
 }
 
@@ -776,7 +776,9 @@ function mergedDescription(preferred: string, other: string, lang: Lang) {
 
 function limitCandidates<T extends Candidate>(candidates: T[], leadingActivity: string | undefined, limit = MAX_REVIEW_CANDIDATES) {
   if (candidates.length <= limit) return candidates;
-  const ranked = [...candidates].sort(byImportance);
+  // 后台一直在读微信：只有别人发消息的段再长，也不挤掉用户自己的事。
+  const received = (c: Candidate) => Number(c.primary.every(r => isMessage(r) && !r.answered));
+  const ranked = [...candidates].sort((a, b) => received(a) - received(b) || byImportance(a, b));
   const projects = new Set<string>(), selected = new Set<T>();
   for (const seed of [ranked[0], ranked.find(c => c.activity.key === leadingActivity)]) {
     if (!seed) continue;

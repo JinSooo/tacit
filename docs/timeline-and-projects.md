@@ -28,7 +28,7 @@ Detailed view (also accessible via **All records for this day** at the bottom of
 ## How activities are grouped and updated
 
 - **Parallel work stays separate**: If you talk on a call while typing in two AI coding tools, each activity keeps its own overlapping time span instead of breaking one session into repeated slices. Unreplied incoming chat messages will not split an active session.
-- **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. On-and-off AI sessions and chats that last about an hour or more start a new activity on the hour. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.
+- **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. AI sessions and chats made of short bursts with long pauses start a new activity on the hour after about an hour; steady work stays in one. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.
 - **Update cadence**:
   - Fast steps run every 15 minutes (including on-demand updates for tasks you or an AI tool recently opened).
   - Full hourly passes update tasks, project overviews, and daily timelines.
