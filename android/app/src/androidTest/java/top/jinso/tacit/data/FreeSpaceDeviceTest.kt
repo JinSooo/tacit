@@ -110,6 +110,12 @@ class FreeSpaceDeviceTest {
                 assertNotNull(vault.get(id))
             }
             val needsMyVoice = clip(old + 9_000, "partial").also { publish(it) }
+            // Neither noise nor distant talk in a finished conversation keeps its transcribed audio, and both stay themselves.
+            val noise = clip(old + 9_100, "retry").also {
+                it.getJSONArray("utterances").objects().forEach { row -> row.put("done", true) }
+                store.save(it)
+            }
+            val distant = clip(old + 9_200, "complete-2").also { store.save(it) }
             val unproven = clip(old + 10_000, "no-history").also { publish(it, saveVault = false) }
             val workerStaged = clip(old + 11_000, "asr-staged").also {
                 it.put("textPrepared", true).getJSONArray("utterances").getJSONObject(0).put("text", "staged fixture")
@@ -132,7 +138,7 @@ class FreeSpaceDeviceTest {
             }
             val recentUnassigned = store.add(ShortArray(100) { 4 }, now - 1_000)
             val staleNewlyPublished = clip(old + 17_000, "just-published").also { store.save(it) }
-            val protected = listOf(played, protectedWorker, active, waiting, skipped, partial, needsMyVoice,
+            val protected = listOf(played, protectedWorker, active, waiting, skipped, partial, needsMyVoice, noise, distant,
                 unproven, workerStaged, wrongOwner, foreign, oldPending, lostAudioIndex, legacy).map { it.clipId() } + recentUnassigned
             val ownSummary = ConversationSummary("fixture-summary", listOf(record), old, old + 100,
                 "Fixture title", "Fixture summary", listOf("Fixture point"))
@@ -140,7 +146,7 @@ class FreeSpaceDeviceTest {
             val beforeWire = vault.wire(record)
             val beforeHistory = File(context.noBackupFilesDir, "history.db").readBytes()
             val protectedBefore = protected.associateWith { id -> files(id).associate { it.name to it.readBytes().toList() } }
-            val protection = AudioCleanupProtection(now - 60_000, played.clipId(), setOf("worker"))
+            val protection = AudioCleanupProtection(now - 60_000, played.clipId(), setOf("worker"), setOf(distant.clipId()))
             val beforePreview = footprint()
             // Use a cold store so a preview regression would trigger migration/sweeps and change the directory.
             val preview = EncryptedAudioStore(context).publishedAudioPreview(protection, vault::hasLocalAudioTranscript)
