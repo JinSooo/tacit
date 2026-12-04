@@ -74,14 +74,6 @@ public enum AuditGrouping {
   }
 }
 
-/// 使用天数由后台按所有设备的历史记录计算，客户端不按日历时间推算倒计时。
-public enum PendingArchive {
-  public static func notice(createdAt: String?) -> String? {
-    guard let createdAt, ViewerTime.parse(createdAt) != nil else { return nil }
-    return "继续使用后会自动归档"
-  }
-}
-
 /// 回顾的活动条跟随实时采集开关；历史记录仍显示已经采集的内容。
 public enum ReviewActivity {
   public static func segmentRecords(_ records: [HistoryRecord]) -> (visible: [HistoryRecord], collapsed: [HistoryRecord]) {

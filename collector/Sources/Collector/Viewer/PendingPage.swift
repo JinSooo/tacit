@@ -2,75 +2,6 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-struct PendingPage: View {
-  @Environment(ViewerStore.self) private var store
-  @State private var resolved: Set<String> = []
-
-  var items: [PendingItem] { store.pending.filter { !resolved.contains($0.id) } }
-
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 32) {
-        if !items.isEmpty {
-          Text(L10n.pendingExplanation)
-            .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-        }
-        if items.isEmpty, let error = store.sharedError {
-          Placeholder(kind: .error(error) { Task { await store.refreshShared() } })
-            .transition(.opacity)
-        } else if let error = store.sharedError {
-          // 刷新失败时下面是上一次读到的列表，可能已经过时。
-          HStack(spacing: 8) {
-            PhIcon("warning", size: 14).foregroundStyle(Palette.attention)
-            Text(L10n.showingCachedPending).help(error)
-            Button(L10n.retry) { Task { await store.refreshShared() } }.buttonStyle(.accentLink)
-          }
-          .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-        } else if items.isEmpty {
-          VStack(spacing: 12) {
-            PhIcon("check-circle", size: 32).foregroundStyle(Palette.faint)
-            VStack(spacing: 4) {
-              Text(L10n.nothingToConfirm).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink)
-              Text(L10n.pendingEmptyExplanation).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-            }
-          }
-          .frame(maxWidth: .infinity).padding(.vertical, 80)
-          .transition(.opacity)
-        }
-        ForEach(groups, id: \.kind) { g in
-          VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-              PhIcon(g.symbol, size: 14).foregroundStyle(Palette.muted)
-              Text(g.title).sectionTitle()
-              Text("\(g.items.count)").font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-                .rollingNumber(g.items.count)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 340, maximum: 560), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-              ForEach(g.items) { item in
-                PendingCard(item: item) { Motion.animate { _ = resolved.insert(item.id) }; Task { await store.refreshShared() } }
-                  .transition(.opacity)
-              }
-            }
-          }
-        }
-      }
-      .frame(maxWidth: 1080, alignment: .leading)
-      .padding(.horizontal, 40).padding(.vertical, 32)
-      .frame(maxWidth: .infinity)
-    }
-    .background(Palette.paper)
-    .navigationTitle(L10n.toConfirm)
-    .task { await store.refreshShared() }
-  }
-
-  var groups: [(kind: String, title: String, symbol: String, items: [PendingItem])] {
-    [("voice", L10n.whoseVoiceIsThis, "waveform"), ("project", L10n.newProject, "folder-dashed"),
-     ("merge", L10n.areTheseTheSameProject, "git-merge")]
-      .map { g in (g.0, g.1, g.2, items.filter { $0.kind == g.0 }) }
-      .filter { !$0.3.isEmpty }
-  }
-}
-
 struct TimelinePendingLine: View {
   @Environment(ViewerStore.self) private var store
 
@@ -142,17 +73,25 @@ struct PendingCard: View {
     }
   }
 
+  private var question: String {
+    let p = item.payload
+    switch item.kind {
+    case "voice": return L10n.whoseVoiceIsThis
+    case "project": return L10n.isThisAProject(p.name ?? L10n.unnamedProject)
+    default: return L10n.areTheseTheSameProject(p.aName ?? "?", p.bName ?? "?")
+    }
+  }
+
   @ViewBuilder var content: some View {
     let p = item.payload
+    Text(question).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
+      .fixedSize(horizontal: false, vertical: true)
     switch item.kind {
     case "voice":
       // conversations：这个声音出现过的对话数；seconds：它在这些对话里一共说了多久。
-      HStack(alignment: .firstTextBaseline) {
-        Text(p.label.map { L10n.speaker($0) } ?? L10n.newVoice).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
-        Spacer()
-        Text(L10n.spokeInConversations(p.conversations ?? 0, duration: Fmt.speech(p.seconds ?? 0)))
-          .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-      }
+      Text([p.label.map { L10n.speaker($0) }, L10n.spokeInConversations(p.conversations ?? 0, duration: Fmt.speech(p.seconds ?? 0))]
+        .compactMap { $0 }.joined(separator: L10n.comma))
+        .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
       VStack(spacing: 4) {
         ForEach(p.samples ?? [], id: \.id) { s in
           VStack(alignment: .leading, spacing: 2) {
@@ -172,44 +111,14 @@ struct PendingCard: View {
         }
       }
     case "project":
-      HStack(spacing: 8) {
-        PhIcon("folder-dashed", size: 16).foregroundStyle(Palette.muted)
-        Text(p.name ?? L10n.unnamedProject).font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
-      }
       VStack(alignment: .leading, spacing: 4) {
         ForEach(basis, id: \.1) { symbol, text in
           Label { Text(text).lineLimit(1).truncationMode(.middle) } icon: { PhIcon(symbol, size: 14).foregroundStyle(Palette.muted) }
             .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
         }
       }
-    case "thread_done":
-      if let t = p.threadId {
-        Button { store.path.append(.thread(t)) } label: {
-          Text(p.title ?? "").font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
-            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain).help(L10n.openTask)
-      } else {
-        Text(p.title ?? "").font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-      }
-      if let b = p.brief {
-        Text(b).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).lineSpacing(TextSize.lineSpacing(TextSize.body))
-          .fixedSize(horizontal: false, vertical: true)
-      }
     default:
-      HStack(spacing: 10) {
-        projectName(p.aName)
-        PhIcon("arrows-left-right", size: 17).foregroundStyle(.tertiary)
-        projectName(p.bName)
-      }
       if let r = p.reason { Text(r).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true) }
-    }
-  }
-
-  func projectName(_ n: String?) -> some View {
-    HStack(spacing: 8) {
-      PhIcon("folder", size: 16).foregroundStyle(Palette.muted)
-      Text(n ?? "?").font(.serif(TextSize.title, .semibold)).foregroundStyle(Palette.ink)
     }
   }
 
@@ -225,7 +134,7 @@ struct PendingCard: View {
   @ViewBuilder var actions: some View {
     let p = item.payload
     VStack(alignment: .leading, spacing: 8) {
-      PendingActionFlow {
+      FlowLayout(spacing: 8) {
         switch item.kind {
         case "voice":
           Button(L10n.itsMe) { resolve("me") }.buttonStyle(.accent)
@@ -256,18 +165,10 @@ struct PendingCard: View {
             Menu(L10n.mergeIntoExistingProject) { ForEach(others) { o in Button(o.name) { resolve("merge_into", target: o.id) } } }.fixedSize()
           }
           Button(L10n.dismissProject) { resolve("ignore") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
-        case "thread_done":
-          Button(L10n.markDone) { resolve("done") }.buttonStyle(.accent)
-          Button(L10n.keepInProgress) { resolve("continue") }
-          Button(L10n.dropped) { resolve("abandon") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
         default:
           Button(L10n.merge) { resolve("merge") }.buttonStyle(.accent)
           Button(L10n.keepSeparate) { resolve("keep") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
         }
-      }
-      if item.kind == "thread_done", let n = PendingArchive.notice(createdAt: item.createdAt) {
-        Text(n).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-          .fixedSize(horizontal: false, vertical: true)
       }
       if busy { DelayedProgress(label: L10n.loadingAccessibility) }
     }
@@ -366,23 +267,5 @@ struct WaveformShape: Shape {
                        cornerSize: CGSize(width: bar / 2, height: bar / 2))
     }
     return p
-  }
-}
-
-/// 操作按钮保持完整文字；空间不足时换整颗按钮，不把中文拆成竖排。
-struct PendingActionFlow: Layout {
-  private let gap: CGFloat = 8
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let result = positions(width: proposal.width ?? .infinity, subviews: subviews)
-    return result.size
-  }
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let result = positions(width: bounds.width, subviews: subviews)
-    for (index, subview) in subviews.enumerated() {
-      subview.place(at: CGPoint(x: bounds.minX + result.points[index].x, y: bounds.minY + result.points[index].y), anchor: .topLeading, proposal: .unspecified)
-    }
-  }
-  private func positions(width: CGFloat, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
-    PendingActionRows.arrange(subviews.map { $0.sizeThatFits(.unspecified) }, width: width, gap: gap)
   }
 }

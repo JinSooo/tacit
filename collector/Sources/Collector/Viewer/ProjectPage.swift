@@ -103,7 +103,7 @@ struct ProjectPage: View {
   }
 
   private func sectionTitle(_ title: String) -> some View {
-    Text(title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.readingBody)
+    Text(title).sectionTitle()
       .accessibilityAddTraits(.isHeader)
   }
 

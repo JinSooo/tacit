@@ -46,12 +46,6 @@ private func read(_ id: String, tool: String = "claude-code", kind: String = "co
   #expect(groups.count == 7)
 }
 
-@Test func threadDoneDoesNotInferArchiveDateFromCalendarDays() {
-  let created = "2026-11-03T12:00:00Z"
-  #expect(PendingArchive.notice(createdAt: created) == "继续使用后会自动归档")
-  #expect(PendingArchive.notice(createdAt: nil) == nil)
-}
-
 // 用户报告：数据源状态"成功 · 新增 0 · 0s"里的 0s 没有意义。
 @Test(ChineseUITrait()) func pluginOutcomeOmitsSubSecondDurationAndUsesChineseUnits() {
   #expect(PluginImport.outcomeText(ok: true, exitStatus: 0, accepted: 0, elapsed: 0.4) == "没有新记录")
@@ -110,14 +104,14 @@ private let builtin = MicrophoneDevice(uid: "builtin-uid", name: "MacBook Pro Mi
 
 @Test func pendingButtonsWrapWholeControlsWithoutOverlapping() {
   let sizes = [CGSize(width: 66, height: 24), CGSize(width: 52, height: 24), CGSize(width: 126, height: 24), CGSize(width: 62, height: 24)]
-  let narrow = PendingActionRows.arrange(sizes, width: 308)
+  let narrow = FlowRows.arrange(sizes, width: 308)
   #expect(narrow.points == [CGPoint(x: 0, y: 0), CGPoint(x: 74, y: 0), CGPoint(x: 134, y: 0), CGPoint(x: 0, y: 32)])
   #expect(narrow.size.height == 56)
   for (index, point) in narrow.points.enumerated() { #expect(point.x + sizes[index].width <= 308) }
-  let wide = PendingActionRows.arrange(sizes, width: 528)
+  let wide = FlowRows.arrange(sizes, width: 528)
   #expect(wide.points.allSatisfy { $0.y == 0 })
   #expect(wide.size.height == 24)
-  #expect(PendingActionRows.arrange([], width: 308).size.height == 0)
+  #expect(FlowRows.arrange([], width: 308).size.height == 0)
 }
 
 @Test(ChineseUITrait(), arguments: [

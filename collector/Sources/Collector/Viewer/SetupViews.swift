@@ -300,7 +300,7 @@ struct SetupChecklist: View {
   @State private var retrying = false
   @State private var retryError: String?
   @State private var testing = false
-  @State private var testResult: String?
+  @State private var testResult: (ok: Bool, text: String)?
 
   private var permissions: (required: [DataSourceStatus], optionalSafari: DataSourceStatus?) {
     TimelineSetup.missingPermissions(in: store.capture.sources)
@@ -400,14 +400,7 @@ struct SetupChecklist: View {
     if let health {
       Divider()
       step(done: health.state == .working, title: L10n.Settings.setupModels, detail: modelDetail(health.state)) {
-        VStack(alignment: .trailing, spacing: 4) {
-          Button(modelMissing ? L10n.Settings.goToModelSettings : L10n.Settings.checkModels) { store.showSettings(.models) }
-          if !modelMissing, let minuteModel, store.canManageBackend {
-            Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) {
-              Task { await testConnection(minuteModel) }
-            }.disabled(testing)
-          }
-        }.fixedSize()
+        modelAction(health.state).fixedSize()
       }
     }
     if let tools {
@@ -416,6 +409,18 @@ struct SetupChecklist: View {
       step(done: ready, title: L10n.Settings.setupTools, detail: ready ? nil : agentDetail(tools)) {
         if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.agents) } }
       }
+    }
+  }
+
+  /// 一次只给下一步：等第一次整理时可以先试连接，没连上或整理失败时去设置里看。
+  @ViewBuilder private func modelAction(_ state: DistillHealth.State) -> some View {
+    if modelMissing {
+      Button(L10n.Settings.goToModelSettings) { store.showSettings(.models) }
+    } else if state == .waiting, testResult == nil, let minuteModel, store.canManageBackend {
+      Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(minuteModel) } }
+        .disabled(testing)
+    } else if state != .waiting || testResult?.ok != true {
+      Button(L10n.Settings.checkModels) { store.showSettings(.models) }
     }
   }
 
@@ -433,12 +438,12 @@ struct SetupChecklist: View {
     testing = true
     testResult = nil
     defer { testing = false }
-    let result: String
+    let result: (ok: Bool, text: String)
     do {
       let response = try await store.api.testModel(tier: "minute", config: model)
-      result = response.ok ? L10n.Settings.connectionOK : response.error.map { L10n.Settings.modelFailure($0, fallback: L10n.Settings.connectionFailed) } ?? L10n.Settings.connectionFailed
+      result = (response.ok, response.ok ? L10n.Settings.connectionOK : response.error.map { L10n.Settings.modelFailure($0, fallback: L10n.Settings.connectionFailed) } ?? L10n.Settings.connectionFailed)
     } catch {
-      result = UserFacingError.message(for: error, fallback: L10n.Settings.connectionFailed)
+      result = (false, UserFacingError.message(for: error, fallback: L10n.Settings.connectionFailed))
     }
     if minuteModel == model { testResult = result }
   }
@@ -451,7 +456,9 @@ struct SetupChecklist: View {
 
   func modelDetail(_ s: DistillHealth.State) -> String? {
     if modelMissing { return L10n.Settings.noAvailableLocalModel }
-    if let testResult { return testResult }
+    if let testResult {
+      return testResult.ok && s == .waiting ? testResult.text + L10n.text(zh: "", en: " ") + L10n.Settings.firstSummaryNote : testResult.text
+    }
     switch s {
     case .waiting: return L10n.Settings.firstSummaryNote
     case .failing(let reason): return L10n.Settings.modelFailure(reason, fallback: L10n.Settings.summaryFailure)
@@ -460,9 +467,9 @@ struct SetupChecklist: View {
   }
 
   func step<Action: View>(done: Bool, title: String, detail: String?, @ViewBuilder action: () -> Action) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
       // 完成的一步：虚线圈淡换成铜绿勾。
-      PhIcon(done ? "check-circle" : "circle-dashed", fill: done, size: 16)
+      PhIcon(done ? "check-circle" : "circle-dashed", fill: done, size: 14)
         .foregroundStyle(done ? accent : Palette.faint)
         .id(done).transition(.opacity)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }

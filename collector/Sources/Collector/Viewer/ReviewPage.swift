@@ -230,6 +230,13 @@ private struct ReviewDayContent: View {
           .transition(.notice)
           if let error = securityEvents.error { SettingsMessage(text: error).transition(.notice) }
         }
+      }
+      SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
+                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
+                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
+                     minuteModel: reading.setup?.minuteModel)
+        .transition(.notice)
+      if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
@@ -239,11 +246,6 @@ private struct ReviewDayContent: View {
         }
         if density == .detailed { recoveryLine }
       }
-      SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
-                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
-                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
-                     minuteModel: reading.setup?.minuteModel)
-        .transition(.notice)
     }
   }
 

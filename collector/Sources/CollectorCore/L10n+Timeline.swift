@@ -201,24 +201,19 @@ public extension L10n {
   static var showOriginalTranscript: String { text(zh: "查看转写原文", en: "Show original transcript") }
   static var theSummaryWillAppearLater: String { text(zh: "总结稍后生成", en: "The summary will appear later") }
   static var privateConversation: String { text(zh: "私密内容不生成总结", en: "Private content is excluded from summaries") }
-  static var pendingExplanation: String { text(zh: "这些是需要你确认的事。不处理也没关系，记录和整理照常进行。", en: "Recording and summaries continue while these items await confirmation.") }
-  static var showingCachedPending: String { text(zh: "连不上后台服务，下面是上次读到的内容。", en: "Can't reach the background service. Showing the last available data.") }
-  static var nothingToConfirm: String { text(zh: "没有要确认的事", en: "Nothing to confirm") }
-  static var pendingEmptyExplanation: String { text(zh: "拿不准的事会放在这里问你。", en: "Items that need your confirmation will appear here.") }
-  static var toConfirm: String { text(zh: "待确认", en: "To confirm") }
-  static var whoseVoiceIsThis: String { text(zh: "这是谁的声音", en: "Whose voice is this?") }
-  static var newProject: String { text(zh: "新项目", en: "New project") }
-  static var areTheseTheSameProject: String { text(zh: "是同一个项目吗", en: "Are these the same project?") }
+  static var whoseVoiceIsThis: String { text(zh: "这是谁的声音？", en: "Whose voice is this?") }
+  static func isThisAProject(_ name: String) -> String { text(zh: "“\(name)”是个项目吗？", en: "Is “\(name)” a project?") }
+  static func areTheseTheSameProject(_ a: String, _ b: String) -> String {
+    text(zh: "“\(a)”和“\(b)”是同一个项目吗？", en: "Are “\(a)” and “\(b)” the same project?")
+  }
   static var whoIsThis: String { text(zh: "这是谁？", en: "Who is this?") }
   static var whatsTheProjectCalled: String { text(zh: "项目叫什么？", en: "What's the project called?") }
   static var name: String { text(zh: "名字", en: "Name") }
   static var projectName: String { text(zh: "项目名", en: "Project name") }
   static var confirm: String { text(zh: "确定", en: "Confirm") }
-  static var newVoice: String { text(zh: "新的声音", en: "New voice") }
   static var samplePending: String { text(zh: "试听片段还在路上，录到它的设备连上后就能听。", en: "The sample will be available when the device that recorded it connects.") }
   static var sampleExpired: String { text(zh: "录音已经过了保留期，听不到了。", en: "The recording expired and can no longer be played.") }
   static var unnamedProject: String { text(zh: "未命名项目", en: "Unnamed project") }
-  static var openTask: String { text(zh: "打开这件事项", en: "Open task") }
   static var itsMe: String { text(zh: "是我", en: "It's me") }
   static var enterAName: String { text(zh: "填名字", en: "Enter a name") }
   static var enterThisPersonsName: String { text(zh: "这是别人，填上他的名字", en: "Enter this person's name") }
@@ -231,8 +226,6 @@ public extension L10n {
   static var rename: String { text(zh: "改名…", en: "Rename…") }
   static var mergeIntoExistingProject: String { text(zh: "并入已有项目", en: "Merge into existing project") }
   static var dismissProject: String { text(zh: "不是项目", en: "Dismiss project") }
-  static var markDone: String { text(zh: "做完了", en: "Mark done") }
-  static var keepInProgress: String { text(zh: "还在做", en: "Keep in progress") }
   static var merge: String { text(zh: "合并", en: "Merge") }
   static var keepSeparate: String { text(zh: "保持分开", en: "Keep separate") }
   static var playSample: String { text(zh: "试听", en: "Play sample") }
