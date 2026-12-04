@@ -1,0 +1,187 @@
+{
+  "fingerprints": [
+    {
+      "chat": "示例 同事",
+      "sender": "示例同事",
+      "text": "样品明天送到吗？",
+      "separator": "2026-04-08 14:31",
+      "ref": "fp:e26f6895c7d6c26dfcc1ec45"
+    },
+    {
+      "chat": "示例 同事",
+      "me": true,
+      "text": "好的",
+      "separator": "2026-04-08 14:31",
+      "ref": "fp:f8f3b2cf4792526fafbc35f3"
+    },
+    {
+      "chat": "示例 同事",
+      "me": true,
+      "text": "好的",
+      "separator": "2026-04-09 14:31",
+      "ref": "fp:fe1c28294713f10e87ab3755"
+    }
+  ],
+  "cases": [
+    {
+      "name": "new messages are still dated after the separator scrolls away",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:10",
+          "rows": [{ "time": "14:31" }, { "text": "样品明天送到吗" }, { "me": true, "text": "上午送到" }],
+          "new": [
+            { "text": "样品明天送到吗", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" },
+            { "text": "上午送到", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }
+          ]
+        },
+        {
+          "now": "2026-04-08T14:32:18",
+          "rows": [{ "time": "14:31" }, { "text": "样品明天送到吗" }, { "me": true, "text": "上午送到" }, { "text": "几点方便收货" }],
+          "new": [{ "text": "几点方便收货", "from": "2026-04-08T14:32:10", "to": "2026-04-08T14:32:18" }]
+        },
+        {
+          "now": "2026-04-08T14:32:26",
+          "rows": [{ "me": true, "text": "上午送到" }, { "text": "几点方便收货" }, { "me": true, "text": "十点以后" }],
+          "new": [{ "text": "十点以后", "from": "2026-04-08T14:32:18", "to": "2026-04-08T14:32:26" }]
+        }
+      ]
+    },
+    {
+      "name": "a message squeezed above the next separator keeps its own group",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:35:50",
+          "rows": [{ "time": "14:31" }, { "text": "清单我发过去了" }],
+          "new": [{ "text": "清单我发过去了", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:35:50" }]
+        },
+        {
+          "now": "2026-04-08T14:36:20",
+          "rows": [{ "text": "清单我发过去了" }, { "text": "第三行改成蓝色" }, { "time": "14:36" }, { "me": true, "text": "改好了" }],
+          "new": [
+            { "text": "第三行改成蓝色", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:36:00" },
+            { "text": "改好了", "from": "2026-04-08T14:36:00", "to": "2026-04-08T14:36:20" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a chat opened without any separator waits until one appears",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T15:01:30",
+          "rows": [{ "text": "门口的快递是谁的" }, { "me": true, "text": "应该是我的" }],
+          "new": []
+        },
+        {
+          "now": "2026-04-08T15:02:40",
+          "rows": [{ "text": "门口的快递是谁的" }, { "me": true, "text": "应该是我的" }, { "time": "15:02" }, { "text": "那我帮你收着" }],
+          "new": [{ "text": "那我帮你收着", "from": "2026-04-08T15:02:00", "to": "2026-04-08T15:02:40" }]
+        }
+      ]
+    },
+    {
+      "name": "the chat list dates the last message when no separator is visible",
+      "chat": "示例同事",
+      "needs": "chat-list",
+      "reads": [
+        {
+          "now": "2026-04-08T14:53:05",
+          "list": { "time": "14:52", "preview": "稍等我找一下" },
+          "rows": [{ "text": "合同发我一份" }, { "me": true, "text": "稍等我找一下" }],
+          "new": [
+            { "text": "合同发我一份", "from": "2026-04-08T14:47:00", "to": "2026-04-08T14:53:05" },
+            { "text": "稍等我找一下", "from": "2026-04-08T14:52:00", "to": "2026-04-08T14:53:05" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the chat list does not date older messages the user scrolled back to",
+      "chat": "示例同事",
+      "needs": "chat-list",
+      "reads": [
+        {
+          "now": "2026-04-08T14:53:05",
+          "list": { "time": "14:52", "preview": "稍等我找一下" },
+          "rows": [{ "text": "上个月的报价还有效吗" }, { "me": true, "text": "要重新确认" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "scrolling through yesterday's chat never dates it today",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-09T09:00:00",
+          "rows": [{ "time": "昨天 15:33" }, { "text": "会议室订在三楼" }, { "text": "投影仪要自己带" }],
+          "new": [
+            { "text": "会议室订在三楼", "from": "2026-04-08T15:33:00", "to": "2026-04-08T15:38:00" },
+            { "text": "投影仪要自己带", "from": "2026-04-08T15:33:00", "to": "2026-04-08T15:38:00" }
+          ]
+        },
+        {
+          "now": "2026-04-09T09:00:08",
+          "rows": [{ "text": "投影仪要自己带" }, { "me": true, "text": "我带转接头" }],
+          "new": [{ "text": "我带转接头", "from": "2026-04-08T15:33:00", "to": "2026-04-08T15:38:00" }]
+        }
+      ]
+    },
+    {
+      "name": "a short reply alone cannot connect two reads",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T10:06:00",
+          "rows": [{ "time": "10:05" }, { "text": "周五前给我" }, { "me": true, "text": "好的" }],
+          "new": [
+            { "text": "周五前给我", "from": "2026-04-08T10:05:00", "to": "2026-04-08T10:06:00" },
+            { "text": "好的", "from": "2026-04-08T10:05:00", "to": "2026-04-08T10:06:00" }
+          ]
+        },
+        {
+          "now": "2026-04-08T10:06:08",
+          "rows": [{ "me": true, "text": "好的" }, { "text": "那个旧方案先别删" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "another chat does not inherit the separator",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T11:01:00",
+          "rows": [{ "time": "11:00" }, { "text": "文档链接失效了" }],
+          "new": [{ "text": "文档链接失效了", "from": "2026-04-08T11:00:00", "to": "2026-04-08T11:01:00" }]
+        },
+        {
+          "now": "2026-04-08T11:01:08",
+          "chat": "另一位示例",
+          "rows": [{ "text": "文档链接失效了" }, { "text": "重新发一个吧" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "a message seen again the next day is the same record",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:10",
+          "rows": [{ "time": "14:31" }, { "text": "样品明天送到吗" }],
+          "new": [{ "text": "样品明天送到吗", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }]
+        },
+        {
+          "now": "2026-04-09T09:00:00",
+          "restart": true,
+          "rows": [{ "time": "昨天 14:31" }, { "text": "样品明天送到吗" }],
+          "new": [{ "text": "样品明天送到吗", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:36:00", "sameRefAsBefore": true }]
+        }
+      ]
+    }
+  ]
+}
