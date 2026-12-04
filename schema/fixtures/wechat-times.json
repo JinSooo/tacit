@@ -150,6 +150,58 @@
       ]
     },
     {
+      "name": "a half-hidden message at the top is not recorded again",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:10",
+          "rows": [{ "time": "14:31" }, { "text": "第一箱放在门口\n第二箱放进仓库\n第三箱先留在车上" }, { "me": true, "text": "我去拿推车" }],
+          "new": [
+            { "text": "第一箱放在门口\n第二箱放进仓库\n第三箱先留在车上", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" },
+            { "text": "我去拿推车", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }
+          ]
+        },
+        {
+          "now": "2026-04-08T14:32:18",
+          "rows": [{ "text": "第三箱先留在车上" }, { "me": true, "text": "我去拿推车" }, { "text": "推车在二楼" }],
+          "new": [{ "text": "推车在二楼", "from": "2026-04-08T14:32:10", "to": "2026-04-08T14:32:18" }]
+        }
+      ]
+    },
+    {
+      "name": "a common phrase does not connect an old screen to today",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:10",
+          "rows": [{ "time": "14:31" }, { "text": "报价单发你了" }, { "me": true, "text": "收到谢谢" }, { "text": "那就这么定" }],
+          "new": [
+            { "text": "报价单发你了", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" },
+            { "text": "收到谢谢", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" },
+            { "text": "那就这么定", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }
+          ]
+        },
+        {
+          "now": "2026-04-08T14:32:18",
+          "rows": [{ "text": "门锁的钥匙换过了" }, { "text": "新钥匙放在前台" }, { "me": true, "text": "收到谢谢" }, { "text": "记得登记一下" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "a short preview in the chat list does not date an old screen",
+      "chat": "示例同事",
+      "needs": "chat-list",
+      "reads": [
+        {
+          "now": "2026-04-08T14:53:05",
+          "list": { "time": "14:52", "preview": "好的" },
+          "rows": [{ "text": "门锁的钥匙换过了" }, { "me": true, "text": "好的" }],
+          "new": []
+        }
+      ]
+    },
+    {
       "name": "another chat does not inherit the separator",
       "chat": "示例同事",
       "reads": [
