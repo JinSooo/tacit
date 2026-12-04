@@ -183,7 +183,7 @@ test("AI 会话草稿标题只留首条输入，描述不重复标题", () => {
   expect(drafts.map((item: { title: string; excerpt: string }) => [item.title, item.excerpt])).toEqual([
     ["核对东边苗床。", ""],
     ["核对东边苗床。", "那就把花苗移过去。"],
-    ["把东边苗床的花苗、豆苗和春苗都重新排", ""],
+    ["把东边苗床的花苗、豆苗和春苗都重新排…", ""],
   ]);
 });
 

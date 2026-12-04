@@ -27,23 +27,42 @@ export function dayDisplayName(value: unknown, maxChars = 80): string | undefine
   return name && !/[\r\n\u2028\u2029]/u.test(name) && Array.from(name).length <= maxChars ? name : undefined;
 }
 
+// T3 等客户端把引用的事项、文件、图片写成带内部编号的标记，展示和给模型的依据只留名字。标记可能被长度上限截在半路。
+const REFERENCE = /\[(Thread|File|Image): ((?:(?!\[(?:Thread|File|Image): )[^\n])*?)(; ?ref=(?:thread|file|image)_[^\]\n]*\]|; ?(?:r|re|ref|ref=[^\]\n]*)?$)([ \t]*)/g;
+const CUT_REFERENCE = /\[(Thread|File|Image): ([^\]\n]*?)…?$/;
+const referenceName = (kind: string, name: string, cut: boolean) => kind === "Image" ? "" : name + (cut ? "…" : "");
+export function showReferences(text: string): string {
+  return text.replace(REFERENCE, (_all, kind: string, name: string, tail: string, space: string) =>
+    referenceName(kind, name, !tail.endsWith("]")) + (kind === "Image" ? "" : space)).trim();
+}
+/** 记录标题有长度上限，标记可能连分号之前就断了。 */
+export function showTitleReferences(title: string): string {
+  return showReferences(title).replace(CUT_REFERENCE, (_all, kind: string, name: string) => referenceName(kind, name, true)).trim();
+}
+
+const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 const sessionMessages = (body: string) => [...body.matchAll(/(?:^|\n\n)\[(我|AI)\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g)];
 /** 一条会话消息清掉包装后还剩的内容；整条是工具自动发的就为空。 */
 function messageText(record: Pick<RecordV1, "source" | "body" | "context">, role: string, value: string) {
   const prefix = `[${role}] `, text = materialBody({ ...record, body: prefix + value });
-  return text.startsWith(prefix) ? text.slice(prefix.length) : "";
+  return text.startsWith(prefix) ? showReferences(text.slice(prefix.length)) : "";
 }
 
 /**
- * AI 会话记录标题里的首条输入是采集时从原文取的。存量记录的首条可能是工具自动发的话，
- * 这时返回后面第一条亲自输入，代替标题里那一句。
+ * AI 会话记录标题是“工具 · 项目 · 首条输入”，最后一截是采集时从原文开头截的。对照原文返回草稿该用的那一截：
+ * 存量记录的首条可能是工具自动发的话，换成后面第一条亲自输入；开头带引用标记等包装时从原文重取；
+ * 只是截短了就补“…”。原标题可以照用，或和原文对不上时返回空。
  */
-export function sessionOpening(record: Pick<RecordV1, "source" | "body" | "context">): string | undefined {
-  const [first, ...rest] = sessionMessages(record.body).filter(message => message[1] === "我");
-  if (!first || messageText(record, "我", first[2]!)) return undefined;
-  for (const message of rest) {
-    const text = messageText(record, "我", message[2]!).trim();
-    if (text) return text;
+export function sessionOpening(record: Pick<RecordV1, "source" | "title" | "body" | "context">): string | undefined {
+  const parts = record.title.split(" · ");
+  if (parts.length < 3) return;
+  const topic = collapse(parts.slice(2).join(" · ")).replace(/…$/, "");
+  for (const [i, message] of sessionMessages(record.body).filter(message => message[1] === "我").entries()) {
+    const shown = collapse(messageText(record, "我", message[2]!));
+    if (!shown) continue;
+    if (!i && !collapse(message[2]!).startsWith(topic)) return;
+    if (i || !shown.startsWith(topic)) return shown;
+    return shown.length > topic.length ? `${topic}…` : undefined;
   }
 }
 

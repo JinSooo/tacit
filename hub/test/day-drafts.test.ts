@@ -356,3 +356,69 @@ test("自动续跑的话不出现在草稿标题和原话里，也不算用户�
     expect(segments.flatMap(s => s.evidence).filter(e => e.role === "user").map(e => e.text)).toEqual(["把东侧苗床重新编号。"]);
   } finally { ctx.cleanup(); }
 });
+
+const typed = (ref: string, minute: number, inputs: string[], titled = inputs[0]!.slice(0, 40)) => fixture({
+  source: "claude_code.session", source_ref: ref, kind: "span", t_start: at(minute), t_end: at(minute + 3),
+  title: `Claude Code · 合成苗圃 · ${titled}`, body: inputs.map(text => `[我] ${text}\n\n[AI] 已处理。`).join("\n\n"),
+});
+
+test("草稿标题和原话里的引用标记只留名字，被截在半路的也一样（2026-12-04 用户反馈）", () => {
+  const ctx = setup();
+  try {
+    const records = [
+      typed("synthetic-refs#0", 600, [
+        "[Thread: 温室布局讨论; ref=thread_00000000-synthetic] 按这个排苗床 [Image: shot.png; ref=image_synthetic]",
+        "照着 [File: 苗床清单.md; ref=file_synthetic] 更新编号",
+      ]),
+      typed("synthetic-cut#0", 700, ["对照看看 [Thread: 示例标题;"]),
+      // 标题和正文对不上时沿用标题，里面截在名字中间的标记同样处理。
+      typed("synthetic-title#0", 800, ["核对东侧苗床的全部编号。"], "接着处理 [Thread: 示例标"),
+    ];
+    expect(ctx.db.ingest(records).accepted).toBe(records.length);
+    expect(drafts(new DistillStore(ctx.db)).map(d => [d.title, d.excerpt])).toEqual([
+      ["温室布局讨论 按这个排苗床", "照着 苗床清单.md 更新编号"],
+      ["对照看看 示例标题…", ""],
+      ["接着处理 示例标…", "核对东侧苗床的全部编号。"],
+    ]);
+    const material = JSON.stringify(reviewPlan(ctx.db, midnight, now).segments.map(s => s.evidence.map(e => e.text)));
+    expect(material).not.toContain("ref=");
+    expect(ctx.db.get(records[0]!.id)?.body).toContain("ref=thread_00000000-synthetic");
+  } finally { ctx.cleanup(); }
+});
+
+test("草稿标题放不下时以省略号结尾，引用标记不占掉整个标题", () => {
+  const ctx = setup();
+  try {
+    const long = "把东侧苗床按品种重新分区并给每个托盘补贴编号标签".repeat(3);
+    const cut = (length: number) => `${Array.from(long).slice(0, length).join("")}…`;
+    const marked = `[Thread: 温室布局讨论; ref=thread_${"0".repeat(32)}] 接着排苗床`;
+    const records = [typed("synthetic-long#0", 600, [long]), typed("synthetic-marked#0", 700, [marked]),
+      // 引用标记之后的原话很长时，从原文重取的标题也按长度截断。
+      typed("synthetic-both#0", 800, [`[File: 清单.md; ref=file_synthetic] ${long}`])];
+    expect(ctx.db.ingest(records).accepted).toBe(records.length);
+    expect(drafts(new DistillStore(ctx.db)).map(d => d.title)).toEqual([
+      cut(40), "温室布局讨论 接着排苗床", `清单.md ${cut(54)}`,
+    ]);
+  } finally { ctx.cleanup(); }
+});
+
+test("首条输入看不出在做什么时草稿用事项标题，没有可用事项保持原样", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const records = ["继续吧", "改一下", "继续吧", "改一下"].map((first, i) =>
+      typed(`synthetic-short#${i}`, 600 + i * 60, [first, "把东侧苗床重新编号。"]));
+    const clear = typed("synthetic-clear#0", 900, ["打印西侧苗床的育苗标签。"]);
+    expect(ctx.db.ingest([...records, clear]).accepted).toBe(5);
+    for (const [i, [record, title]] of ([[records[0]!, "东侧苗床编号"], [records[1]!, "育苗盘盘点"],
+      [records[2]!, "正在重新整理"], [clear, "西侧标签"]] as const).entries()) {
+      store.upsertThread({ id: `thread-${i}`, status: "active", title });
+      store.createFrame({ id: `frame-${i}`, key: `synthetic:${i}`, record_ids: [record.id], t_start_ms: Date.parse(record.t_start),
+        t_end_ms: Date.parse(record.t_end!), chars: record.body.length, private: 0, status: "new" });
+      store.assign(`frame-${i}`, `thread-${i}`, "rule", 1);
+    }
+    expect(drafts(store).map(d => d.title)).toEqual([
+      "东侧苗床编号", "育苗盘盘点", "继续吧", "改一下", "打印西侧苗床的育苗标签。",
+    ]);
+  } finally { ctx.cleanup(); }
+});
