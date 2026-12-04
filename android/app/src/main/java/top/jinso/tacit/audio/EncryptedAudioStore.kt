@@ -277,6 +277,19 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         erase(selected) { it.getString("recordId") == recordId }
     }
 
+    /** Removes every recording and published text that touches the period, with voices and groups only they had. */
+    fun deleteBetween(from: Long, until: Long) {
+        fun inside(start: Long, end: Long) = start < until && end > from
+        val (goneClips, keptClips) = clips().partition { inside(it.getLong("start"), it.audioEnd()) }
+        val (goneText, keptText) = transcripts().partition { inside(it.getLong("start"), it.getLong("end")) }
+        val emptied = (goneClips.map { it.optString("conversation") } + goneText.map { it.getString("conversationId") }).toSet() -
+            keptClips.map { it.optString("conversation") }.toSet() - keptText.map { it.getString("conversationId") }.toSet()
+        erase(goneClips.mapTo(HashSet()) { it.getString("id") }, { it.getString("id") in emptied }) {
+            inside(it.getLong("start"), it.getLong("end"))
+        }
+        dropUnusedSpeakers()
+    }
+
     fun applyRemoteCleanup(days: Int, before: Long?, refs: Set<String>, wireRef: (String) -> String) {
         fun matches(row: JSONObject, clipId: String, conversation: String): Boolean =
             refs.isNotEmpty() && (row.optString(conversation) in refs || wireRef(clipId) in refs)

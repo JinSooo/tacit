@@ -412,4 +412,15 @@
     <string name="tailscale_setup">让手机和运行 Tacit 后台的电脑加入同一个 Tailscale 网络。电脑在线时，手机用流量也能同步。</string>
     <string name="relay_after_pairing">配对后可用</string>
     <string name="relay_computer_hint">管理员在电脑的 Tacit 中设置信箱。无法直连时，信箱会暂存加密记录，等电脑上线后投递。</string>
+    <string name="delete_recent_recordings">删除最近录音</string>
+    <string name="delete_recent_recordings_message">从 %1$s 到现在的录音和文字会永久删除，连接的电脑同步后也会删除。</string>
+    <string name="last_minutes">最近 %1$s 分钟</string>
+    <string name="deleting">正在删除…</string>
+    <string name="delete_permanently">永久删除</string>
+    <string name="exclude_from_summaries">退出整理</string>
+    <string name="exclude_from_summaries_title">让这段退出整理？</string>
+    <string name="exclude_from_summaries_message">原文和读取权限会保留，以后不再参与整理，用过它的摘要会撤下。</string>
+    <string name="exclude_from_summaries_failed">退出整理未完成，请重试</string>
+    <string name="excluded_from_summaries">已退出整理</string>
+    <string name="recording_consent">当面聊天前，请先告诉对方你在录音。</string>
 </resources>
