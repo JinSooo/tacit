@@ -215,7 +215,7 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   #expect(r.contextText("repo") == "/r")
   guard case .object(let extra)? = r.context?["extra"] else { Issue.record("extra 不是对象"); return }
   #expect(extra["files"]?.text == "5")
-  #expect(extra["merged"]?.text == "是")
+  AppLanguage.$scopedLanguage.withValue(.zh) { #expect(extra["merged"]?.text == "是") }
   #expect(!r.isSpan && r.end == nil)
 
   // hub 的 confirmed 有时是 1，有时是 true。
