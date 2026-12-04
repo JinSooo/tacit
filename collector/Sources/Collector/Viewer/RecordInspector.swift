@@ -65,13 +65,8 @@ struct RecordInspector: View {
         await WindowVisibility.pause(.seconds(30))
       }
     }
-    .sheet(isPresented: $correcting) {
-      if let detail {
-        CorrectionSheet(original: detail.current, originalID: detail.record.id) {
-          reload += 1
-          store.revision += 1
-        }
-      }
+    .editSheet(isPresented: $correcting) { saved in
+      if let detail { CorrectionSheet(original: detail.current, originalID: detail.record.id, onSaved: saved) }
     }
   }
 
@@ -416,6 +411,28 @@ private extension SwiftUI.Text {
 }
 
 // MARK: 修正与补写
+
+extension View {
+  /// 修正和补写的弹窗。保存后等它收起再让页面重读，后面的内容不会在弹窗还没关上时先变空。
+  func editSheet<Sheet: View>(isPresented: Binding<Bool>, @ViewBuilder sheet: @escaping (_ saved: @escaping () -> Void) -> Sheet) -> some View {
+    modifier(EditSheet(isPresented: isPresented, sheet: sheet))
+  }
+}
+
+private struct EditSheet<Sheet: View>: ViewModifier {
+  @Binding var isPresented: Bool
+  let sheet: (_ saved: @escaping () -> Void) -> Sheet
+  @Environment(ViewerStore.self) private var store
+  @State private var saved = false
+
+  func body(content: Content) -> some View {
+    content.sheet(isPresented: $isPresented, onDismiss: {
+      guard saved else { return }
+      saved = false
+      store.revision += 1
+    }, content: { sheet { saved = true } })
+  }
+}
 
 struct CorrectionSheet: View {
   let original: HistoryRecord

@@ -250,7 +250,7 @@ struct TimelineSegmentRecords: View {
     }
     .font(.system(size: TextSize.caption))
     .task(id: loadKey) { if recordsState.loadedKey != loadKey { await load() } }
-    .sheet(isPresented: $correcting) { SegmentCorrectionSheet(day: day, item: item) }
+    .editSheet(isPresented: $correcting) { SegmentCorrectionSheet(day: day, item: item, onSaved: $0) }
     .confirmationDialog(L10n.deleteThisActivitysRecords, isPresented: $confirmsDeletion, titleVisibility: .visible, presenting: deletionMembers) { members in
       Button(L10n.delete, role: .destructive) { Task { await delete(recordIds: members) } }
       Button(L10n.cancel, role: .cancel) {}
@@ -353,6 +353,7 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
 private struct SegmentCorrectionSheet: View {
   let day: Date
   let item: DayDiary.Item
+  let onSaved: () -> Void
 
   @Environment(\.dismiss) private var dismiss
   @Environment(ViewerStore.self) private var store
@@ -389,7 +390,7 @@ private struct SegmentCorrectionSheet: View {
     defer { busy = false }
     do {
       try await store.api.correctSegment(item, on: day, description: trimmed)
-      store.revision += 1
+      onSaved()
       dismiss()
     } catch {
       self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)

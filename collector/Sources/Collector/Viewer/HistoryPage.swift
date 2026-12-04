@@ -102,7 +102,7 @@ struct HistoryPage<Header: View>: View {
           }
         }
     }
-    .sheet(isPresented: $note) { NoteSheet { store.revision += 1 } }
+    .editSheet(isPresented: $note) { NoteSheet(onSaved: $0) }
     .task(id: dayRecords == nil ? nil : loadKey) {
       guard dayRecords != nil, loadKey != loadedKey else { return }
       await loadActivity(loadKey)
