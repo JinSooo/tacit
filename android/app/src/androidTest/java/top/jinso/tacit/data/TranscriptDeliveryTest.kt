@@ -141,6 +141,35 @@ class TranscriptDeliveryTest {
         assertEquals(setOf(withdrawn), vault.summaryExclusions(listOf(withdrawn, control)))
     }
 
+    @Test fun exclusionLearnedElsewhereReachesAHubThatAlreadyHasTheRecording() = isolated {
+        val withdrawn = transcript("Closed exhibit")
+        val control = transcript("Open exhibit")
+        pair(b)
+        assertEquals(listOf(withdrawn, control), batch(b))
+        vault.applyUploadReceipt(b, listOf(withdrawn, control), receipt(2))
+        vault.saveSyncConnection(null)
+        pair(a)
+        assertEquals(listOf(withdrawn, control), batch(a))
+        vault.applyUploadReceipt(a, listOf(withdrawn, control), receipt(2))
+        vault.applyChanges(a, listOf(RecordChange.SummaryExclusion(withdrawn)))
+        assertTrue(batch(a).isEmpty())
+
+        vault.saveSyncConnection(null)
+        pair(b)
+        reopen()
+        val retry = vault.uploadBatch(b)
+        assertEquals(listOf(withdrawn), retry.map { it.first })
+        assertEquals(setOf(withdrawn), guardedUploadIds(retry))
+        val merged = receipt(0).put("duplicates", 1).put("summary_exclusions", true)
+        assertTrue(vault.applyUploadReceipt(b, listOf(withdrawn), merged, guardedUploadIds(retry)).isEmpty())
+        // The hub echoes its new mark. That must not queue the recording for the first hub again.
+        vault.applyChanges(b, listOf(RecordChange.SummaryExclusion(withdrawn)))
+        assertTrue(batch(b).isEmpty())
+        vault.saveSyncConnection(null)
+        pair(a)
+        assertTrue(batch(a).isEmpty())
+    }
+
     @Test fun remembersLegacyPairingKeyAfterRemovalWithoutReusingItForAnotherHub() = isolated {
         val legacy = connection(a).put("public", "fixture-public").put("private", "fixture-wrapped")
         editDatabase { execSQL("INSERT INTO sync_connection VALUES(1,?)", arrayOf(legacy.toString())) }
