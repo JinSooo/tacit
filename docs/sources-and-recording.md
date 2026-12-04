@@ -90,6 +90,7 @@ If you prefer a cloud transcription API instead of local models, you can configu
 - Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
 - Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
 - On Mac, Tacit reads the conversation that is open in WeChat, including most messages that arrive while you use other apps. If WeChat is on another desktop, some messages wait until you return to it. On Windows, Tacit reads the open conversation while WeChat is active. It never decrypts WeChat's local database.
+- Group messages appear on your timeline when you take part in the conversation or when they belong to one of your tasks. Other group messages stay searchable.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 

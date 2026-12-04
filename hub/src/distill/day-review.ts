@@ -26,8 +26,11 @@ const WITHDRAWN_THREAD_TITLE = "正在重新整理";
 const MISC_SECONDS = 5 * 60;
 /** 停顿或被另一件事打断不到这么久，仍算同一段（2026-12-04 决定）。 */
 const PAUSE = 10 * MINUTE;
-/** 断断续续的 AI 会话和聊天最多这样接到多长：再长，一两句话就说不清里面做了几件事。录音按场算，不限。 */
-const PAUSED_SEGMENT = 60 * MINUTE;
+/**
+ * 断断续续的 AI 会话和聊天满 50 分钟后，到整点另起一段：再长，一两句话就说不清里面做了几件事。
+ * 切点跟着钟面走，补进更早的记录时后面的段不用重做。录音按场算，不限。
+ */
+const pausesUntil = (start: number) => Math.ceil((start + 50 * MINUTE) / (60 * MINUTE)) * 60 * MINUTE;
 const EVIDENCE_WINDOW = 2 * MINUTE;
 // 跨进窗口的记录最早从窗口前多久开始：录音、AI 会话批次都不超过 24 小时，留一倍余量；否则按结束时间找跨界记录要扫全部历史。
 const LONGEST_RECORD = 48 * 60 * MINUTE;
@@ -56,6 +59,10 @@ type ReviewRecord = DayReference & {
   audioClaims?: Span[];
   /** 用户在这场录音里说过话，不一定在这一条里：整场都算用户参与。 */
   userSpoke?: boolean;
+  /** 群聊消息。 */
+  group?: boolean;
+  /** 聊天消息前后不久用户也在这个聊天里说过话：对话还在继续，不只是收到。 */
+  answered?: boolean;
 };
 type Kind = "thread" | "speech" | "chat" | "session" | "misc";
 type Span = [number, number];
@@ -373,7 +380,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
         ...(claims && AUDIO_SOURCES.has(row.source) ? { audioClaims: claims } : {}),
         app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
         name: recordedAppName(row.source, context?.app, title),
-        chatApp: row.source, device: row.device,
+        chatApp: row.source, device: row.device, ...(context?.extra?.group === 1 ? { group: true } : {}),
       };
       // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
       const first = copyKey === undefined ? undefined : firstCopy.get(copyKey);
@@ -399,17 +406,30 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
   return draft?.includeRelated ? present.filter(record => !record.key.startsWith("autonomous:")) : present;
 }
 
+/** 聊天消息。录音和时间骨架也带聊天名，不算。 */
+const isMessage = (r: ReviewRecord) => !!r.chat && !SKELETON_SOURCES.has(r.source) && !AUDIO_SOURCES.has(r.source);
+const chatOf = (r: ReviewRecord) => `${r.chatApp}:${chatKey(r.chat!)}`;
+/** 群里用户没说话、也没归到哪件事的消息：不成段，也不混进同时在做的事。后台也在读微信，热闹的群会刷满时间线。 */
+const overheard = (r: ReviewRecord) => r.group && !r.thread && !r.answered;
+
 /** 批次只有首末时刻：按实际跨度计，每条真实输入最多支持 30 分钟。 */
 function presenceRecords(records: ReviewRecord[], dayStart: number, dayEnd: number): ReviewRecord[] {
   const result: ReviewRecord[] = [];
+  // 聊天里用户说话的时刻。前后短停顿以内的消息算用户在聊，其余只是收到。
+  const spoke = new Map<string, number[]>();
+  for (const r of records) if (isMessage(r) && r.evidence.some(e => e.role === "user")) {
+    const times = spoke.get(chatOf(r));
+    if (times) times.push(r.start); else spoke.set(chatOf(r), [r.start]);
+  }
   // 每个在场区间还能延到哪：区间内每条输入最多 30 分钟。只有 AI 回复的后续批次是上一条输入那一轮的回复，在这之内接着计时。
   const reach = new Map<ReviewRecord, number>();
   for (const record of records) {
     if (!AGENT_SESSION_SOURCES.has(record.source)) {
       // 聊天点先扩为在场窗口，统一用于裁决、覆盖率、排序与最终计时。
-      const point = record.chat && !SKELETON_SOURCES.has(record.source) && !AUDIO_SOURCES.has(record.source) && record.start === record.end;
+      const point = isMessage(record) && record.start === record.end;
       result.push(point ? { ...record, start: Math.max(dayStart, record.start - EVIDENCE_WINDOW),
-        end: Math.min(dayEnd, record.end + EVIDENCE_WINDOW) } : record);
+        end: Math.min(dayEnd, record.end + EVIDENCE_WINDOW),
+        answered: spoke.get(chatOf(record))?.some(at => Math.abs(at - record.start) < PAUSE + 2 * EVIDENCE_WINDOW) } : record);
       continue;
     }
     const users = record.evidence.filter(e => e.role === "user");
@@ -464,9 +484,9 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
   for (const row of rows) {
     const voice = voices.get(row), thread = voice ? voice.thread : row.thread;
     const kind = thread ? "thread" : voice ? "speech" : AGENT_SESSION_SOURCES.has(row.source) ? "session"
-      : row.chat && !SKELETON_SOURCES.has(row.source) ? "chat" : "misc";
+      : isMessage(row) ? "chat" : "misc";
     const key = row.key.startsWith("autonomous:") ? row.key : thread ? `thread:${thread}` : voice ? `speech:${voice.id}`
-      : kind === "chat" ? `${row.chatApp}:${chatKey(row.chat!)}`
+      : kind === "chat" ? chatOf(row)
       : kind === "session" ? (row.session ? `session:${row.session}` : `record:${row.id}`) : row.key;
     let group = open.get(key);
     const end = Math.max(row.end, group?.end ?? row.end);
@@ -489,8 +509,8 @@ function crossesOwnedAudio(claims: Span[] | undefined, start: number, end: numbe
 }
 
 function briefPause(kind: Kind, last: Pick<Activity, "start" | "end"> | undefined, next: ReviewRecord) {
-  return last && CONCURRENT_KINDS.has(kind) && next.start - last.end < PAUSE &&
-    (AUDIO_SOURCES.has(next.source) || next.end - last.start <= PAUSED_SEGMENT);
+  return last && CONCURRENT_KINDS.has(kind) && next.start - last.end < PAUSE && (!isMessage(next) || next.answered) &&
+    (AUDIO_SOURCES.has(next.source) || next.start < pausesUntil(last.start));
 }
 
 function hasCoverage(records: ReviewRecord[], start: number, end: number) {
@@ -802,8 +822,8 @@ function longerConversationBudget(segments: Candidate[]) {
 
 function cutCandidates(rows: ReviewRecord[], gap: number, accepts = eligible, normalizeDevice?: (device: string | undefined) => string | undefined) {
   const sessionThreads = new Set(rows.filter(r => AGENT_SESSION_SOURCES.has(r.source)).flatMap(r => r.thread ?? []));
-  return splitOverlaps(groupRecords(rows.filter(r =>
-    !SKELETON_SOURCES.has(r.source) || !r.thread || !sessionThreads.has(r.thread)), gap, normalizeDevice), accepts);
+  return splitOverlaps(groupRecords(rows.filter(r => !overheard(r) &&
+    (!SKELETON_SOURCES.has(r.source) || !r.thread || !sessionThreads.has(r.thread))), gap, normalizeDevice), accepts);
 }
 
 function segmentId(a: Candidate) {
@@ -817,7 +837,7 @@ function recordMembership(a: Candidate, overlapping: ReviewRecord[]) {
 
 function recordsInPiece(rows: ReviewRecord[], candidate: Candidate) {
   // 同时进行的其他活动有自己的段，它们的记录不算进这一段的记录和依据。
-  return rows.filter(r => inPiece(r, candidate) && !candidate.peers?.has(r))
+  return rows.filter(r => inPiece(r, candidate) && !candidate.peers?.has(r) && !overheard(r))
     .flatMap(r => [r, ...(r.related ?? [])]);
 }
 

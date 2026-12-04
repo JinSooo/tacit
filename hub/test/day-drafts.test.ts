@@ -352,12 +352,48 @@ test("停顿里有旁人说话、没回的消息，同一件事仍是一段（20
   }
 });
 
-test("断断续续用同一个会话一整天，每段最长 1 小时，不并成一行", () => {
+test("断断续续用同一个会话一整天，到整点另起一段；补进更早的记录只影响第一段", () => {
   const ctx = setup();
   try {
     const tasks = Array.from({ length: 20 }, (_, i) => batch(`synthetic-all-day#${i}`, 540 + i * 12, 543 + i * 12, `完成第 ${i} 件互不相关的事。`));
     expect(ctx.db.ingest(tasks).accepted).toBe(20);
-    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual([0, 5, 10, 15].map(i => span(540 + i * 12, 591 + i * 12, tasks.slice(i, i + 5))));
+    const hours = [0, 5, 10, 15].map(i => span(540 + i * 12, 591 + i * 12, tasks.slice(i, i + 5)));
+    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual(hours);
+    const late = batch("synthetic-all-day#early", 528, 531, "补传的一件事。");
+    expect(ctx.db.ingest([late]).accepted).toBe(1);
+    expect(spans(drafts(new DistillStore(ctx.db)))).toEqual([span(528, 591, [late, ...tasks.slice(0, 5)]), ...hours.slice(1)]);
+  } finally { ctx.cleanup(); }
+});
+
+test("没回过的消息不当成用户在场：隔十几分钟一条也不接起来", () => {
+  const ctx = setup();
+  try {
+    const unread = [0, 13, 26, 39].map(m => chat(600 + m, `第 ${m} 分钟的园区通知。`, 0));
+    const work = batch("synthetic-seedbed#0", 700, 704, "核对苗床编号。");
+    expect(ctx.db.ingest([...unread, work]).accepted).toBe(5);
+    expect(reviewPlan(ctx.db, midnight, now).segments.map(s => s.records.map(r => r.id))).toEqual([[work.id]]);
+  } finally { ctx.cleanup(); }
+});
+
+test("热闹的群后台一直开着，不占行也不混进同时在做的事；自己说过话或归到某件事时照常成段", () => {
+  const ctx = setup();
+  try {
+    const group = (minute: number, body: string, fromMe: 0 | 1 = 0, name = "合成热闹群") => fixture({ source: "mac.wechat", t_start: at(minute), body,
+      context: { app: "com.example.Chat", chat: name, extra: { from_me: fromMe, group: 1 } } });
+    const chatter = [500, 505, 513, 526].map(m => group(m, `第 ${m} 分钟和苗圃无关的闲聊。`));
+    const asked = [group(700, "东侧水阀谁在管？", 1), group(711, "我在管，下午去修。")];
+    const work = batch("synthetic-seedbed#0", 755, 765, "核对苗床编号。"), later = group(760, "今天食堂换菜单了。");
+    const matter = group(800, "西侧的育苗盘到货了。", 0, "合成苗圃群");
+    expect(ctx.db.ingest([...chatter, ...asked, work, later, matter]).accepted).toBe(9);
+    const store = new DistillStore(ctx.db);
+    store.upsertThread({ id: "trays", status: "active", title: "清点育苗盘" });
+    store.createFrame({ id: "trays-frame", key: "chat:fixture", record_ids: [matter.id], t_start_ms: Date.parse(matter.t_start),
+      t_end_ms: Date.parse(matter.t_start), chars: matter.body.length, private: 0, status: "new" });
+    store.assign("trays-frame", "trays", "rule", 1);
+    expect(spans(drafts(store))).toEqual([span(698, 713, asked), span(755, 765, [work]), span(798, 802, [matter])]);
+    const plan = reviewPlan(ctx.db, midnight, now);
+    expect(plan.segments.find(s => s.records.some(r => r.id === work.id))?.evidence.map(e => e.role)).not.toContain("other");
+    expect(plan.omittedRecordIds).toEqual(expect.arrayContaining([...chatter, later].map(r => r.id)));
   } finally { ctx.cleanup(); }
 });
 
