@@ -415,9 +415,7 @@ pub(super) fn parse_with_sidebar_hint(
         messages.push(message);
     }
     messages.retain(|message| {
-        (shown_time.is_empty() || !message.shown_time.is_empty())
-            && (message.from_me || message.sender.is_some())
-            && has_message_text(&message.text)
+        (message.from_me || message.sender.is_some()) && has_message_text(&message.text)
     });
     Some(ChatView {
         chat,
