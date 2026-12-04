@@ -88,7 +88,8 @@ function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original:
   const context = original.context;
   const chat = dayDisplayName(recordChat(original));
   if (record.source === "manual.correction") return [{ role: "user", text: body, at, chat }];
-  if (original.source === "manual.note") return [{ role: "user", text: body, at }];
+  // 补写常常只有一句标题，标题和正文都是用户自己写的。
+  if (original.source === "manual.note") return [redactString(original.title).text, body].map(text => ({ role: "user" as const, text, at }));
   if (AUDIO_SOURCES.has(original.source)) return parseTranscript(body, at, original.source).map(line => ({
     role: line.label === "我" ? "user" : "other", text: line.text, at: toLocalIso(line.at_ms),
     speaker: (original.source === "android.audio" ? line.label === "我"
