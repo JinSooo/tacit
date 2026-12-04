@@ -11,6 +11,7 @@ const base = Date.parse("2026-11-16T10:00:00"), min = 60_000;
 const message = (minute: number, chat: string, body: string, fromMe: 0 | 1 = 0, shown = "10:00") => fixture({
   source: "mac.wechat", t_start: toLocalIso(base + minute * min), body, title: `微信 · ${chat}`,
   context: { app: "com.tencent.xinWeChat", chat, extra: { from_me: fromMe, sender: fromMe ? "我" : chat, group: 0, shown_time: shown } },
+  capture: { method: "ocr", confidence: 0.7 },
 });
 const row = (chat: string, body: string, me = 0, shown = "10:00") => ({ app: "com.tencent.xinWeChat", chat, me, shown, body });
 
@@ -35,6 +36,16 @@ test("名字相近但只共有一句很短的话、或共有消息但名字差�
     row("合成甲组", "展板明天上午送到", 0, ""), row("合成乙组", "展板明天上午送到", 0, ""),
   ]);
   for (const name of ["合成张玮群", "另一个讨论组", "国", "合成项目10群", "合成乙组"]) expect(aliases.name("com.tencent.xinWeChat", name)).toBe(name);
+});
+
+test("直接从微信读到的两个名字即使只差一个字也是两个聊天，识字读错的写法跟着准的走", () => {
+  const exact = (chat: string, body: string) => ({ ...row(chat, body), exact: 1 });
+  const aliases = buildChatAliases([
+    row("合成产品亠组", "今晚七点开评审会"), exact("合成产品一组", "今晚七点开评审会"), exact("合成产品二组", "今晚七点开评审会"),
+    row("C合戊文科", "展板明天上午送到"), row("C合戊文科", "入口那块也换掉"), exact("C合成文科", "展板明天上午送到"),
+  ]);
+  for (const name of ["合成产品一组", "合成产品二组"]) expect(aliases.name("com.tencent.xinWeChat", name)).toBe(name);
+  expect(aliases.name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合成文科");
 });
 
 test("时间线、事项分组和搜索把同一聊天的几种写法当成一个，重复存下的消息只算一条", () => {

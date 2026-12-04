@@ -87,6 +87,7 @@
       "chat": "示例同事",
       "needs": "chat-list",
       "reads": [
+        { "now": "2026-04-08T14:40:00", "chat": "另一位示例", "rows": [], "new": [] },
         {
           "now": "2026-04-08T14:53:05",
           "list": { "time": "14:52", "preview": "稍等我找一下" },
@@ -99,10 +100,24 @@
       ]
     },
     {
+      "name": "the chat list does not date messages from before the app started",
+      "chat": "示例同事",
+      "needs": "chat-list",
+      "reads": [
+        {
+          "now": "2026-04-08T14:53:05",
+          "list": { "time": "14:52", "preview": "稍等我找一下" },
+          "rows": [{ "text": "合同发我一份" }, { "me": true, "text": "稍等我找一下" }],
+          "new": []
+        }
+      ]
+    },
+    {
       "name": "the chat list does not date older messages the user scrolled back to",
       "chat": "示例同事",
       "needs": "chat-list",
       "reads": [
+        { "now": "2026-04-08T14:40:00", "chat": "另一位示例", "rows": [], "new": [] },
         {
           "now": "2026-04-08T14:53:05",
           "list": { "time": "14:52", "preview": "稍等我找一下" },
@@ -155,15 +170,15 @@
       "reads": [
         {
           "now": "2026-04-08T14:32:10",
-          "rows": [{ "time": "14:31" }, { "text": "第一箱放在门口\n第二箱放进仓库\n第三箱先留在车上" }, { "me": true, "text": "我去拿推车" }],
+          "rows": [{ "time": "14:31" }, { "text": "第一箱放在门口\n第二箱放进仓库\n第三箱先留在车上" }, { "me": true, "text": "我去楼下找辆推车" }],
           "new": [
             { "text": "第一箱放在门口\n第二箱放进仓库\n第三箱先留在车上", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" },
-            { "text": "我去拿推车", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }
+            { "text": "我去楼下找辆推车", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:10" }
           ]
         },
         {
           "now": "2026-04-08T14:32:18",
-          "rows": [{ "text": "第三箱先留在车上" }, { "me": true, "text": "我去拿推车" }, { "text": "推车在二楼" }],
+          "rows": [{ "text": "第三箱先留在车上" }, { "me": true, "text": "我去楼下找辆推车" }, { "text": "推车在二楼" }],
           "new": [{ "text": "推车在二楼", "from": "2026-04-08T14:32:10", "to": "2026-04-08T14:32:18" }]
         }
       ]
@@ -200,6 +215,22 @@
         {
           "now": "2026-04-08T14:32:08",
           "rows": [{ "text": "上个月的场地合同找到了" }, { "me": true, "text": "收到谢谢" }, { "text": "押金条放在抽屉里" }, { "me": true, "text": "我周末去取" }],
+          "new": []
+        }
+      ]
+    },
+    {
+      "name": "a longer common phrase at the bottom does not connect an old screen",
+      "chat": "示例同事",
+      "reads": [
+        {
+          "now": "2026-04-08T14:32:00",
+          "rows": [{ "time": "14:31" }, { "me": true, "text": "没问题，谢谢" }],
+          "new": [{ "text": "没问题，谢谢", "from": "2026-04-08T14:31:00", "to": "2026-04-08T14:32:00" }]
+        },
+        {
+          "now": "2026-04-08T14:32:08",
+          "rows": [{ "text": "上个月的场地合同找到了" }, { "text": "押金条放在抽屉里" }, { "me": true, "text": "没问题，谢谢" }],
           "new": []
         }
       ]
@@ -247,6 +278,7 @@
       "chat": "示例同事",
       "needs": "chat-list",
       "reads": [
+        { "now": "2026-04-08T14:40:00", "chat": "另一位示例", "rows": [], "new": [] },
         {
           "now": "2026-04-08T14:53:05",
           "list": { "time": "14:52", "preview": "好的" },

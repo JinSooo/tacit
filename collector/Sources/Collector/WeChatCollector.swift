@@ -24,12 +24,14 @@ final class WeChatCollector {
   // 以下只在 queue 上读写。
   private var seen: [String] = []
   private var seenSet: Set<String> = []
-  /// 最近记下的消息，按（会话、发送人、时间分隔）分组，指纹没对上时比内容是否只差一两个字。
+  /// 最近记下的消息，按（会话、发送人、时间分隔）分组。识字的指纹没对上时，比内容是否只差一两个字。
   private var recent: [String: [(chat: String, text: String)]] = [:]
   /// 同一个聊天名的几种读法合成一个（见 ChatNameResolver）。
   private var names = ChatNameResolver()
   private var times = WeChatTimes()
   private var speakers = WeChatSpeakers()
+  private var lastPage: (pid: pid_t, page: WeChatPage)?
+  /// 正在截图，这时不再截第二张。
   private var running = false
   private var lastRead = Date.distantPast
   private var lastOCR = Date.distantPast
@@ -62,29 +64,42 @@ final class WeChatCollector {
     queue.async { [self] in
       let now = Date()
       frontSince = front ? frontSince ?? now : nil
-      guard isCurrent(generation), !running, front || now.timeIntervalSince(lastRead) >= Self.backgroundInterval else { return }
+      guard isCurrent(generation), front || now.timeIntervalSince(lastRead) >= Self.backgroundInterval else { return }
       lastRead = now
-      switch WeChatAXElement.read(pid: pid) {
+      switch settled(pid: pid) {
       case .idle: break
       case .page(let page):
         // 刚切到最前面，或者被看图窗口盖住时，聊天画面可能还没重画。
         let live = page.isMain && frontSince.map { now.timeIntervalSince($0) >= 2 } ?? false
         follow(page, pid: pid, front: front, live: live, generation: generation)
       case .shell:
-        guard front, ocr.granted, now.timeIntervalSince(lastOCR) >= Self.ocrInterval else { return }
+        guard front, !running, ocr.granted, now.timeIntervalSince(lastOCR) >= Self.ocrInterval else { return }
         lastOCR = now
         recognize(pid: pid, generation: generation)
       }
     }
   }
 
+  /// 内容变了就隔一会儿再读一次，两次一样才用：来新消息时，气泡、会话行和画面不是同时更新的。
+  private func settled(pid: pid_t) -> WeChatPage.Read {
+    let read = WeChatAXElement.read(pid: pid)
+    guard case .page(let page) = read, lastPage?.pid != pid || lastPage?.page != page else { return read }
+    Thread.sleep(forTimeInterval: 0.3)
+    guard WeChatAXElement.read(pid: pid) == read else { return .idle }
+    // 微信重开过，列表的序号从头算。
+    if lastPage?.pid != pid { speakers = WeChatSpeakers() }
+    lastPage = (pid, page)
+    return read
+  }
+
   private func isCurrent(_ generation: Int) -> Bool { activityLock.withLock { active && self.generation == generation } }
 
-  /// 有分不清谁说的消息才截一次图。
+  /// 分得清的先记下，有分不清谁说的才截一次图。
   private func follow(_ page: WeChatPage, pid: pid_t, front: Bool, live: Bool, generation: Int) {
     let (view, complete) = speakers.view(page)
+    deliver(view, list: page.list, method: "ax", generation: generation)
     let tries = looked.map { $0.rows == page.rows && $0.front == front ? $0.count : 0 } ?? 0
-    guard !complete, tries < 3, ocr.granted else { return deliver(view, list: page.list, method: "ax", generation: generation) }
+    guard !complete, !running, tries < 3, ocr.granted else { return }
     looked = (page.rows, front, tries + 1)
     running = true
     hold(ocr.capture(pid: pid, frame: page.window) { [self] shot in
@@ -92,10 +107,8 @@ final class WeChatCollector {
         defer { running = false }
         guard isCurrent(generation) else { return }
         guard let shot, shot.window.integral == page.window.integral, let image = page.crop(shot.image),
-              case .page(let after) = WeChatAXElement.read(pid: pid) else {
-          return deliver(view, list: page.list, method: "ax", generation: generation)
-        }
-        let lines = live && !page.isGroup ? [] : (try? OCRReader.lines(in: image, size: page.area.size)) ?? []
+              case .page(let after) = WeChatAXElement.read(pid: pid), after == page,
+              let lines = try? OCRReader.lines(in: image, size: page.area.size) else { return }
         speakers.learn(page, after: after, image: image, lines: lines, live: live)
         deliver(speakers.view(after).view, list: after.list, method: "ax", generation: generation)
       }
@@ -142,7 +155,7 @@ final class WeChatCollector {
 
   /// 只在 queue 上调用。
   func records(_ read: WeChatView, now: Date, list: WeChatListRow? = nil, method: String = "ocr") -> [Record] {
-    let (chat, cluster) = names.resolve(read)
+    let (chat, cluster) = method == "ax" ? (read.chat, names.exact(read.chat)) : names.resolve(read)
     var view = read
     if chat != read.chat {
       // 单聊里对方就是会话名，跟着一起改。
@@ -159,7 +172,7 @@ final class WeChatCollector {
       guard !seenSet.contains(fp), selected || !seenSet.contains(local) else { continue }
       remember(local); remember(fp)
       let group = ["#\(cluster)", m.fromMe ? "\u{1}me" : (m.sender ?? ""), separator].joined(separator: "\u{0}")
-      if recent[group, default: []].contains(where: { previous in
+      if method == "ocr", recent[group, default: []].contains(where: { previous in
         (!selected || previous.chat == view.chat) && WeChatLayout.sameText(previous.text, m.text)
       }) { continue }
       recent[group, default: []].append((view.chat, m.text))

@@ -32,6 +32,8 @@ public struct WeChatMessage: Equatable, Sendable {
   public var text: String
   /// 这条消息上方最近的时间分隔（界面原文，例如"昨天 15:33"）。分隔不在这一屏里时为空。
   public var shownTime: String
+  /// 在微信消息列表里的序号，只有辅助功能读得到。
+  public var index: Int?
 }
 
 public struct WeChatView: Equatable, Sendable {

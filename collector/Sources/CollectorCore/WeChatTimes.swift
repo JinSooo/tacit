@@ -30,6 +30,7 @@ public struct WeChatTimes {
     var text: String
     /// 规整后的内容，逐条比对时不用反复算。
     var key: String
+    var index: Int?
     var group: Group
     var at: Date
     var seen: Date
@@ -39,6 +40,8 @@ public struct WeChatTimes {
   private static let chatLimit = 50
   /// 按聊天编号（ChatNameResolver）分开，每个聊天里从早到晚排。
   private var chats: [Int: [Known]] = [:]
+  /// 第一次读的时刻。更早的消息上次运行可能已经记过，不按会话列表的时间再记。
+  private var started: Date?
 
   public init() {}
 
@@ -47,10 +50,25 @@ public struct WeChatTimes {
                             calendar: Calendar = .current) -> [WeChatDatedMessage] {
     let rows = view.messages
     let now = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
+    let started = started ?? now
+    self.started = started
+    guard !rows.isEmpty else { return [] }
     var known = chats[chat] ?? []
     func who(_ m: WeChatMessage) -> String { m.fromMe ? "\u{1}me" : view.isGroup ? (m.sender ?? "") : "" }
     let keys = rows.map { WeChatLayout.normalized($0.text) }
-    let same = rows.indices.map { i in known.map { $0.who == who(rows[i]) && Self.sameMessage($0, rows[i].text, key: keys[i]) } }
+    // 有序号时，序号和内容都没变就是同一条，不用猜。都没对上，或者有一条内容变了，说明列表重新加载过，序号作废。
+    var numbered = rows.map { row in row.index.flatMap { n in known.firstIndex { $0.index == n } } }
+    if numbered.allSatisfy({ $0 == nil })
+      || rows.indices.contains(where: { i in numbered[i].map { !Self.sameMessage(known[$0], rows[i].text, key: keys[i]) } ?? false }) {
+      for j in known.indices { known[j].index = nil }
+      numbered = rows.map { _ in nil }
+    }
+    let same = rows.indices.map { i in
+      known.map { item in
+        if rows[i].index != nil, item.index != nil { return item.index == rows[i].index }
+        return item.who == who(rows[i]) && Self.sameMessage(item, rows[i].text, key: keys[i])
+      }
+    }
 
     // 看得见分隔的。微信从上到下按时间排：漏了“昨天”的旧标签，即使下午再读，也不能晚于下方早晨的消息。
     var groups = [Group?](repeating: nil, count: rows.count)
@@ -60,16 +78,27 @@ public struct WeChatTimes {
       latest = at
       groups[i] = Group(separator: at, shown: rows[i].shownTime)
     }
+    // 同一个分隔下有一条认得的，整组沿用它的时间：微信隔夜没刷新的“14:31”不能变成今天。
+    var section = 0
+    while section < rows.count {
+      let shown = rows[section].shownTime, end = rows[section...].firstIndex { $0.shownTime != shown } ?? rows.count
+      if let j = numbered[section..<end].lazy.compactMap({ $0 }).last, shown.isEmpty || !known[j].group.listed {
+        for i in section..<end { groups[i] = known[j].group }
+      }
+      section = end
+    }
 
     // 第一个分隔之上的（或整屏都没有分隔）：中间没有分隔，所以整段同属一组。
     var limit = now
     let top = rows.prefix { $0.shownTime.isEmpty }.count
-    if let group = Self.continued(keys[..<top], same: same, known: known) {
-      if top == rows.count || group.separator < latest { for i in 0..<top { groups[i] = group } }
-    } else if top == rows.count, let list, let last = rows.last, Self.previews(list.preview, last),
-              let at = WeChatLayout.resolve(list.time, now: now, calendar: calendar) {
-      groups = rows.map { _ in Group(separator: at, shown: list.time, listed: true) }
-      limit = min(now, at)
+    if top > 0, groups[0] == nil {
+      if let group = Self.continued(keys[..<top], same: same, known: known) {
+        if top == rows.count || group.separator < latest { for i in 0..<top { groups[i] = group } }
+      } else if top == rows.count, let list, let last = rows.last, Self.previews(list.preview, last),
+                let at = WeChatLayout.resolve(list.time, now: now, calendar: calendar), at.addingTimeInterval(-Self.span) > started {
+        groups = rows.map { _ in Group(separator: at, shown: list.time, listed: true) }
+        limit = min(now, at)
+      }
     }
 
     // 和记住的逐条对上，已经记过的沿用原来的时间。
@@ -81,17 +110,17 @@ public struct WeChatTimes {
       let end = rows[start...].indices.first { groups[$0]?.separator != group.separator } ?? rows.count
       for i in start..<end { order[i] = i - start }
       let candidates = known.indices.filter { j in
-        let other = known[j].group
-        return other.separator == group.separator
-          || other.listed && !group.listed && (0...Self.span + 60).contains(other.separator.timeIntervalSince(group.separator))
+        let other = known[j].group, later = other.separator.timeIntervalSince(group.separator)
+        return later == 0 || other.listed && !group.listed && (0...Self.span + 60).contains(later)
+          || group.listed && (0...Self.span + 60).contains(-later)
       }
       Self.align(start..<end, candidates[...], same: same, into: &match)
       for i in start..<end { if let j = match[i] { groups[i] = known[j].group } }
       start = end
     }
     let first = match.firstIndex { $0 != nil } ?? rows.count, last = match.lastIndex { $0 != nil } ?? -1
-    // 屏幕最上面一条可能只露出半截。没和记住的对上就等它完整露出来。
-    if top > 0, match[0] == nil, first < rows.count { groups[0] = nil }
+    // 识字时，屏幕最上面一条可能只露出半截。没和记住的对上就等它完整露出来。
+    if top > 0, rows[0].index == nil, match[0] == nil, first < rows.count { groups[0] = nil }
 
     // 每条最晚的时刻：不晚于现在和下方的分隔，比下一条早。
     var upper = [Date](repeating: now, count: rows.count)
@@ -114,6 +143,12 @@ public struct WeChatTimes {
       if let j = match[i] {
         at = known[j].at
         known[j].seen = now
+        known[j].index = rows[i].index
+        // 已经记过的不改口，免得同一条记成两个人说的。
+        if known[j].who != who(message) {
+          message.fromMe = known[j].who == "\u{1}me"
+          message.sender = message.fromMe ? nil : view.isGroup ? known[j].who : view.chat
+        }
       } else {
         let arrived = live && i > last && (0...Self.span).contains(now.timeIntervalSince(group.separator))
         // 接在已知消息上面的，只知道比它早，挨着它排。
@@ -122,7 +157,7 @@ public struct WeChatTimes {
         let earliest = previous.map { max(wanted, $0.addingTimeInterval(1)) } ?? wanted
         // 秒数不够分时和上一条同一秒，不倒过来，也不早于自己的分隔（零点刚过时会变成昨天）。
         at = max(min(earliest, upper[i]), previous ?? .distantPast, group.listed ? .distantPast : group.separator)
-        fresh.append(Known(who: who(message), text: message.text, key: keys[i], group: group, at: at, seen: now))
+        fresh.append(Known(who: who(message), text: message.text, key: keys[i], index: message.index, group: group, at: at, seen: now))
       }
       out.append(WeChatDatedMessage(message: message, separator: group.separator, at: at))
     }
@@ -151,7 +186,7 @@ public struct WeChatTimes {
   }
 
   /// 没有分隔的几条接在记住的哪一组后面：取连着对得上、字数最多的一段。“收到谢谢”这类常用句在旧消息里也会碰巧相同，
-  /// 所以合起来不到 5 个字不算；只对上一两条、紧挨着的又对不上的，也是碰巧。
+  /// 所以合起来不到 5 个字、单独一条不到 7 个字不算；只对上一两条、紧挨着的又对不上的，也是碰巧。
   private static func continued(_ keys: ArraySlice<String>, same: [[Bool]], known: [Known]) -> Group? {
     func sameGroup(_ a: Int, _ b: Int) -> Bool { known.indices.contains(a) && known[a].group.separator == known[b].group.separator }
     var best: (groups: [Group], count: Int) = ([], 5)
@@ -162,7 +197,7 @@ public struct WeChatTimes {
         // 最上面一条可能只露出半截，对不上不算。
         let broken = i > 1 && sameGroup(j - 1, j) && !same[i - 1][j - 1] || i + n < keys.endIndex && sameGroup(j + n, j)
         let count = keys[i..<i + n].reduce(0) { $0 + $1.count }
-        guard count >= best.count, n >= 3 || !broken else { continue }
+        guard count >= (n == 1 ? max(best.count, 7) : best.count), n >= 3 || !broken else { continue }
         best = (count > best.count ? [known[j].group] : best.groups + [known[j].group], count)
       }
     }

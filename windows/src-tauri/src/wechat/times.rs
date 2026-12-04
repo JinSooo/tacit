@@ -256,8 +256,8 @@ fn same_message(known: &Known, text: &str, key: &str, key_len: usize) -> bool {
 }
 
 /// Find the remembered group that undated rows continue: the contiguous match with the most text.
-/// Common replies also recur in old messages, so matches under 5 characters do not count, and
-/// neither do one or two matching rows whose neighbors disagree.
+/// Common replies also recur in old messages, so matches under 5 characters (7 for a single row)
+/// do not count, and neither do one or two matching rows whose neighbors disagree.
 fn continued(key_lens: &[usize], same: &[Vec<bool>], known: &[Known]) -> Option<Group> {
     let top = key_lens.len();
     let same_group = |a: Option<usize>, b: usize| {
@@ -272,7 +272,8 @@ fn continued(key_lens: &[usize], same: &[Vec<bool>], known: &[Known]) -> Option<
             let broken = (i > 1 && same_group(j.checked_sub(1), j) && !same[i - 1][j - 1])
                 || (i + n < top && same_group(Some(j + n), j));
             let len: usize = key_lens[i..i + n].iter().sum();
-            if len < best.1 || (n < 3 && broken) { continue; }
+            let least = if n == 1 { best.1.max(7) } else { best.1 };
+            if len < least || (n < 3 && broken) { continue; }
             if len > best.1 { best = (Vec::new(), len); }
             best.0.push(&known[j].group);
         }
