@@ -396,7 +396,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
         let cand = item.thread_id?.startsWith("cand:") ? candidates.find(c => `cand:${c.id}` === item.thread_id) : undefined;
         if (!cand && title) cand = candidates.find(c => c.title === title);
         if (!cand && !title) { ignore(); continue; }
-        // 屏幕、浏览器、应用只是时间骨架（AGENTS.md）：可以并进已有线程或候选，不能单独发起新线程（2026-11-18）。
+        // 屏幕、浏览器、应用只是时间骨架（docs/rules/distill.md）：可以并进已有线程或候选，不能单独发起新线程（2026-11-18）。
         if (!cand && skeletonOnly(store, f)) { ignore(); continue; }
         if (!cand) {
           const project = new DistillRules(store).projectForFrame(f);

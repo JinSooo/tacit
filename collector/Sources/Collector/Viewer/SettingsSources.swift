@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-/// 数据源：左边列表，右边详情（AGENTS.md 2026-11-10：不平铺）。
+/// 数据源：左边列表，右边详情（docs/rules/settings-ui.md：不平铺）。
 struct SourcesSettingsView: View {
   @Environment(ViewerStore.self) private var store
   @State private var selected: String?

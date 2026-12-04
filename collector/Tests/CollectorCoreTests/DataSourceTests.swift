@@ -31,7 +31,7 @@ import Testing
   let toggles = SourceToggles(store: store)
   #expect(toggles.isEnabled("screen"))
   #expect(!toggles.isEnabled("ocr"))  // 默认关
-  #expect(!toggles.isEnabled("wechat"))  // 微信对话默认关（AGENTS.md）
+  #expect(!toggles.isEnabled("wechat"))  // 微信对话默认关（docs/rules/capture.md）
   #expect(!toggles.isEnabled("audio"))  // 旧键里的选择
   toggles.setEnabled("browser", false)
   toggles.setEnabled("ocr", true)

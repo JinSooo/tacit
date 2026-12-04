@@ -1,4 +1,4 @@
-//! Login autostart for the current user only (HKCU\...\Run), as AGENTS.md requires.
+//! Login autostart for the current user only (HKCU\...\Run), as docs/rules/windows.md requires.
 //!
 //! tauri-plugin-autostart 2.7 uses auto-launch's default "Dynamic" mode, which writes the
 //! machine-wide HKLM Run key whenever the process can (the built-in Administrator account and
