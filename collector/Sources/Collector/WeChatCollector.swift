@@ -2,7 +2,7 @@ import AppKit
 import CollectorCore
 
 /// 微信对话（默认关闭）：微信在前台时定期截它的窗口，只读聊天区，按版面拆成一条条消息。
-/// 截图只在内存里，识别完就丢。每条消息按（会话、发送人、内容、最近的时间分隔）算指纹作 source_ref，
+/// 截图只在内存里，识别完就丢。每条消息按（会话、发送人、内容、所属的时间分隔）算指纹作 source_ref，
 /// 中枢按 (source, source_ref) 去重；这里再留一份最近的指纹，避免同一屏反复发送。
 /// 只记屏幕上看过的消息；没打开的会话、没往上翻的历史记不到。
 final class WeChatCollector {
@@ -26,6 +26,7 @@ final class WeChatCollector {
   private var recent: [String: [(chat: String, text: String)]] = [:]
   /// 同一个聊天名的几种读法合成一个（见 ChatNameResolver）。
   private var names = ChatNameResolver()
+  private var times = WeChatTimes()
   private var running = false
   private var lastRun = Date.distantPast
   // 只在主线程读写，给"上次运行"用。
@@ -85,7 +86,7 @@ final class WeChatCollector {
   }
 
   /// 只在 queue 上调用。
-  func records(_ read: WeChatView, now: Date) -> [Record] {
+  func records(_ read: WeChatView, now: Date, list: WeChatListRow? = nil) -> [Record] {
     let (chat, cluster) = names.resolve(read)
     var view = read
     if chat != read.chat {
@@ -94,21 +95,15 @@ final class WeChatCollector {
       view.chat = chat
     }
     var out: [Record] = []
-    // 微信从上到下按时间排。漏了“昨天”的旧标签，即使下午再读，也不能晚于下方早晨的消息。
-    var latest = now.addingTimeInterval(60)
-    let dated = view.messages.reversed().compactMap { m -> (WeChatMessage, Date)? in
-      guard let at = WeChatLayout.resolve(m.shownTime, now: now), at <= latest else { return nil }
-      latest = at
-      return (m, at)
-    }
     let selected = read.sidebarName && chat == read.chat
-    for (m, at) in dated.reversed() {
+    for dated in times.date(view, chat: cluster, now: now, list: list) {
+      let m = dated.message, separator = WeChatLayout.minute(dated.separator)
       // 已写过相同名字就跳过。首次核对出不同名字时允许写一条，中枢才能把旧写法关联起来。
-      let local = WeChatLayout.fingerprint(chat: "#\(cluster)", message: m)
-      let fp = WeChatLayout.fingerprint(chat: view.chat, message: m)
+      let local = WeChatLayout.fingerprint(chat: "#\(cluster)", message: m, separator: separator)
+      let fp = WeChatLayout.fingerprint(chat: view.chat, message: m, separator: separator)
       guard !seenSet.contains(fp), selected || !seenSet.contains(local) else { continue }
       remember(local); remember(fp)
-      let group = ["#\(cluster)", m.fromMe ? "\u{1}me" : (m.sender ?? ""), m.shownTime].joined(separator: "\u{0}")
+      let group = ["#\(cluster)", m.fromMe ? "\u{1}me" : (m.sender ?? ""), separator].joined(separator: "\u{0}")
       if recent[group, default: []].contains(where: { previous in
         (!selected || previous.chat == view.chat) && WeChatLayout.sameText(previous.text, m.text)
       }) { continue }
@@ -118,7 +113,7 @@ final class WeChatCollector {
       var extra: [String: ContextValue] = ["sender": .string(who), "from_me": .integer(m.fromMe ? 1 : 0), "group": .integer(view.isGroup ? 1 : 0)]
       extra["shown_time"] = .string(m.shownTime)
       if selected { extra["chat_name_source"] = .string("selected_row") }
-      var record = Record(device: device, source: Self.source, kind: "event", start: at,
+      var record = Record(device: device, source: Self.source, kind: "event", start: dated.at,
                           context: RecordContext(app: Self.bundleID, chat: view.chat, extra: extra),
                           title: Text.clamp("微信 · \(view.chat) · \(who)", 200), body: m.text,
                           capture: Capture(method: "ocr", confidence: 0.7), sourceRef: "fp:" + fp)

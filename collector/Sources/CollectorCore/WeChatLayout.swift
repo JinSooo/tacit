@@ -30,7 +30,7 @@ public struct WeChatMessage: Equatable, Sendable {
   public var sender: String?
   public var fromMe: Bool
   public var text: String
-  /// 这条消息上方最近的时间分隔（界面原文，例如"昨天 15:33"）。
+  /// 这条消息上方最近的时间分隔（界面原文，例如"昨天 15:33"）。分隔不在这一屏里时为空。
   public var shownTime: String
 }
 
@@ -126,8 +126,7 @@ public enum WeChatLayout {
   }
 
   /// 把一屏聊天拆成消息。认不出聊天区标题时返回 nil（不是聊天界面，例如通讯录、朋友圈）。
-  /// 第一个时间分隔之上的消息不返回：它们的时间看不到，算不出稳定的指纹，等往上翻到能看见分隔时再记。
-  /// 一屏里没有任何时间分隔时全部返回，时间留空。
+  /// 第一个时间分隔之上的消息（或整屏都没有分隔时的全部消息）时间留空，由 WeChatTimes 判断。
   public static func parse(_ frame: [OCRLine], width: Double, height: Double, image: CGImage? = nil) -> WeChatView? {
     let lines = OCRLine.redactingPrivateKeys(in: frame)
     guard let title = title(lines, width: width) else { return nil }
@@ -189,7 +188,7 @@ public enum WeChatLayout {
     }
 
     var messages: [WeChatMessage] = []
-    var shown: String?, sawTime = false, nickname: String?
+    var shown: String?, nickname: String?
     var current: (msg: WeChatMessage, lastY: Double, column: Kind)?
     func flush() {
       if var message = current?.msg {
@@ -203,7 +202,7 @@ public enum WeChatLayout {
       let l = body[i], k = kind(i)
       switch k {
       case .time:
-        flush(); shown = l.text.trimmingCharacters(in: .whitespaces); sawTime = true; nickname = nil
+        flush(); shown = l.text.trimmingCharacters(in: .whitespaces); nickname = nil
       case .nickname:
         flush(); nickname = l.text.trimmingCharacters(in: .whitespaces)
       case .other, .mine:
@@ -220,17 +219,21 @@ public enum WeChatLayout {
       }
     }
     flush()
-    if sawTime { messages = messages.filter { !$0.shownTime.isEmpty } }
     // 群聊里别人发的、没认出昵称的消息不记：发送人不清楚，容易张冠李戴。
     messages = messages.filter { $0.fromMe || $0.sender != nil }
     return WeChatView(chat: listed ?? chat, isGroup: isGroup, messages: messages, sidebarName: listed != nil)
   }
 
-  /// 去重用的指纹：会话、发送人、内容、最近的时间分隔。来回切换会话、上下滚动都算同一条。
+  /// 去重用的指纹：会话、发送人、内容、所属时间分隔的本地日期和分钟。来回切换会话、上下滚动、隔天再看都算同一条。
   /// 内容先去掉空白和标点：同一条长消息两次识别常差一个句点或空格（2026-11-10 实测）。
-  public static func fingerprint(chat: String, message m: WeChatMessage) -> String {
-    let key = [ChatNames.key(chat), m.fromMe ? "\u{1}me" : (m.sender ?? ""), normalized(m.text), m.shownTime].joined(separator: "\u{0}")
+  public static func fingerprint(chat: String, message m: WeChatMessage, separator: String) -> String {
+    let key = [ChatNames.key(chat), m.fromMe ? "\u{1}me" : (m.sender ?? ""), normalized(m.text), separator].joined(separator: "\u{0}")
     return SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// 时间分隔写进指纹的形式：本地的 yyyy-MM-dd HH:mm。
+  public static func minute(_ separator: Date, timeZone: TimeZone = .current) -> String {
+    LocalTime.iso(separator, timeZone: timeZone).prefix(16).replacingOccurrences(of: "T", with: " ")
   }
 
   /// 只留文字和数字。
