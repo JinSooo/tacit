@@ -91,12 +91,14 @@ export function cleanUserText(text: string): string {
   return value;
 }
 
+const goalBlock = /^<codex_internal_context\s[^>\n]*>[\s\S]*?<\/codex_internal_context>/;
+
 /**
  * 工具自动发的话，只认消息开头的固定文案（2026-12-04 按 T3 应用包和真实记录核对）。
  * 只在后台读记录时用，采集照存原文：那一批的在场时长要据此记 0，认错了也能从原文找回。
  */
 export const automaticRules = [
-  { name: "goal", pattern: /^<codex_internal_context\s[^>\n]*>(?:\r?\n|[\s\S]*<\/codex_internal_context>)/, reason: "Codex 按目标自动续跑。" },
+  { name: "goal", pattern: goalBlock, reason: "Codex 按目标自动续跑。" },
   { name: "schedule", pattern: /^Automation: [^\r\n]+\r?\nAutomation ID:/, reason: "Codex 定时任务。" },
   { name: "resume", pattern: /^Continue where you left off\.(?:$| Your last turn was cut short)/, reason: "中断后自动发出的续跑指令。" },
   { name: "handoff", pattern: /^Context handoff \([^)\n]*\b(?:manual_context|full_thread_summary|checkpoint_summary|fork_delta_summary|delta_since_target_last_seen)\b[^)\n]*\)[:.]/, reason: "换会话或换模型时自动转交的上下文。" },
@@ -111,13 +113,19 @@ export const automaticRules = [
   { name: "subagent", pattern: /^Act as the (?:implementation|review|research|test|design) sub-agent for this task\.\r?\n/, reason: "主会话派给子 Agent 的任务说明。" },
 ];
 
+/** 自动消息之后用户自己说的话。 */
+function afterAutomatic(value: string): string {
+  if (goalBlock.test(value)) return value.replace(goalBlock, "");
+  // T3 把说明、带过来的历史和用户这次说的话合成一条发出，原话在 User message: 之后。历史原文里也可能有同样一行，从最后一条历史往后找。
+  const marks = [...value.matchAll(/\r?\n\r?\nUser message:\r?\n/g)];
+  const history = value.lastIndexOf("\n[Historical ", marks.at(-1)?.index);
+  const own = marks.find(mark => mark.index > history);
+  return own ? value.slice(own.index + own[0].length) : "";
+}
+
 /** 一条会话消息里用户自己说的话；整条是工具自动发的就为空。 */
 export function spokenByUser(text: string): string {
   let value = cleanUserText(text);
-  while (automaticRules.some(rule => rule.pattern.test(value))) {
-    // T3 把说明和用户这次说的话合成一条发出，原话在 User message: 之后。
-    const own = /\r?\n\r?\nUser message:\r?\n/.exec(value);
-    value = own ? cleanUserText(value.slice(own.index + own[0].length)) : "";
-  }
+  while (automaticRules.some(rule => rule.pattern.test(value))) value = cleanUserText(afterAutomatic(value));
   return value;
 }
