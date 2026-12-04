@@ -278,12 +278,14 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
 }
 
 /// 排版只去掉发言标记，正文一个字都不能少。
-@Test func sessionDialogueKeepsEveryWord() {
-  let body = "接上一段\n\n[我] 查一下目录\n\n正文里的 [AI] 字样\n\n[AI] 查好了\n\n[AI] 另外补了测试"
-  let turns = SessionDialogue.turns(body)
-  #expect(turns.map(\.speaker) == [nil, "我", "AI", "AI"])
-  #expect(turns.map { (body as NSString).substring(with: $0.range) } == ["接上一段", "查一下目录\n\n正文里的 [AI] 字样", "查好了", "另外补了测试"])
-  #expect(SessionDialogue.turns("没有标记的旧记录").isEmpty)
+@Test func sessionDialogueKeepsEveryWord() throws {
+  struct Sample: Decodable { let body: String, lead: String?, turns: [[String]] }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/session-dialogue.json").standardizedFileURL
+  for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
+    let turns = SessionDialogue.turns(sample.body).map { [$0.speaker ?? "", (sample.body as NSString).substring(with: $0.range)] }
+    #expect(turns == (sample.lead.map { [["", $0]] } ?? []) + sample.turns)
+  }
 }
 
 @Test func lanesGroupSources() {
