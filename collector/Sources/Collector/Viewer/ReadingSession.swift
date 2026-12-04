@@ -58,6 +58,20 @@ import enum CollectorCore.Lane
   fileprivate(set) var isReturning = false
 }
 
+struct ReturnsInPlace: ViewModifier {
+  let stack: ViewerStack
+  @Environment(ViewerStore.self) private var store
+  func body(content: Content) -> some View {
+    let session = store.session(in: stack)
+    content.transaction { if session.isReturning { $0.animation = nil } }
+      // 不记滚动位置的页面（设置里的下一级）不会报“到了”，过一会儿自己放开动画。
+      .task(id: ObjectIdentifier(session)) {
+        try? await Task.sleep(for: .seconds(2))
+        if !Task.isCancelled { session.isReturning = false }
+      }
+  }
+}
+
 /// 能在清空正文后保留阅读位置的页面状态。`keepingSelection` 只在自己改动时为真：
 /// 外面同步来的改动可能已经删掉了选中的那条。
 @MainActor private protocol ReadingPlace: AnyObject {
@@ -226,7 +240,8 @@ struct ReadingPositionProbe: NSViewRepresentable {
     }
 
     private func restore() {
-      guard ready, let target = restoring, let scroll = scrollView else { return }
+      guard ready, let scroll = scrollView else { return }
+      guard let target = restoring else { onSettled(); return }
       let clip = scroll.contentView
       var bounds = clip.bounds
       bounds.origin.y = target

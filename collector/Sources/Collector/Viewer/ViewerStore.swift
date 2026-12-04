@@ -157,6 +157,11 @@ struct HistoryRecordFocus: Equatable {
     reading = returning?.session ?? ReadingSession()
   }
 
+  /// 关窗、锁屏后，侧栏其他页只留看到哪，正文不留在内存里。
+  func forgetParkedContent() {
+    parked = parked.map { .init(page: $0.page, path: $0.path, session: $0.session.samePlace(keepingSelection: true)) }
+  }
+
   private var activeStack: ViewerStack { settingsPresented ? .settings : .reading }
   var atSettingsRoot: Bool { settingsPath.isEmpty }
 
