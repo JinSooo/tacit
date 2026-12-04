@@ -42,6 +42,8 @@ public struct WeChatTimes {
   private var chats: [Int: [Known]] = [:]
   /// 第一次读的时刻。更早的消息上次运行可能已经记过，不按会话列表的时间再记。
   private var started: Date?
+  /// 上一次读的聊天。
+  private var current: Int?
 
   public init() {}
 
@@ -52,14 +54,19 @@ public struct WeChatTimes {
     let now = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
     let started = started ?? now
     self.started = started
+    let staying = current == chat
+    current = chat
     guard !rows.isEmpty else { return [] }
     var known = chats[chat] ?? []
     func who(_ m: WeChatMessage) -> String { m.fromMe ? "\u{1}me" : view.isGroup ? (m.sender ?? "") : "" }
     let keys = rows.map { WeChatLayout.normalized($0.text) }
-    // 有序号时，序号和内容都没变就是同一条，不用猜。都没对上，或者有一条内容变了，说明列表重新加载过，序号作废。
+    // 有序号时，序号和内容都没变就是同一条，不用猜。列表重新加载后序号会整体移动，“好的”也会碰巧对上：
+    // 有一条内容变了，或者只对上一条短的、它又不是刚才就在屏幕上的，序号就作废。
     var numbered = rows.map { row in row.index.flatMap { n in known.firstIndex { $0.index == n } } }
-    if numbered.allSatisfy({ $0 == nil })
-      || rows.indices.contains(where: { i in numbered[i].map { !Self.sameMessage(known[$0], rows[i].text, key: keys[i]) } ?? false }) {
+    let hits = rows.indices.filter { numbered[$0] != nil }
+    let lately = known.map(\.seen).max().flatMap { staying && now.timeIntervalSince($0) <= 60 ? $0 : nil }
+    let sure = hits.count > 1 || hits.contains { keys[$0].count >= 7 || known[numbered[$0]!].seen == lately }
+    if !sure || hits.contains(where: { !Self.sameMessage(known[numbered[$0]!], rows[$0].text, key: keys[$0]) }) {
       for j in known.indices { known[j].index = nil }
       numbered = rows.map { _ in nil }
     }
@@ -78,11 +85,11 @@ public struct WeChatTimes {
       latest = at
       groups[i] = Group(separator: at, shown: rows[i].shownTime)
     }
-    // 同一个分隔下有一条认得的，整组沿用它的时间：微信隔夜没刷新的“14:31”不能变成今天。
+    // 同一个分隔下有一条认得的，整组沿用它的时间：分隔滚走了仍接得上，微信隔夜没刷新的“14:31”也不会变成今天。
     var section = 0
     while section < rows.count {
       let shown = rows[section].shownTime, end = rows[section...].firstIndex { $0.shownTime != shown } ?? rows.count
-      if let j = numbered[section..<end].lazy.compactMap({ $0 }).last, shown.isEmpty || !known[j].group.listed {
+      if let j = numbered[section..<end].lazy.compactMap({ $0 }).last, shown.isEmpty || shown == known[j].group.shown {
         for i in section..<end { groups[i] = known[j].group }
       }
       section = end

@@ -99,7 +99,8 @@ class AliasIndex {
       while (parent.has(root)) root = parent.get(root)!;
       return root;
     };
-    for (const [pair, { count, strong }] of shared) {
+    // 共有的消息多的先合并，结果不随记录先后变。
+    for (const [pair, { count, strong }] of [...shared].sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : 1))) {
       const [a, b] = pair.split("\u0001") as [string, string];
       const [appA, keyA] = a.split("\u0000") as [string, string], [appB, keyB] = b.split("\u0000") as [string, string];
       if (appA !== appB || !(strong || count >= 2) || !nearChatNames(keyA, keyB)) continue;

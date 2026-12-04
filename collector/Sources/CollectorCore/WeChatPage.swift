@@ -137,16 +137,24 @@ public struct WeChatSpeakers {
   private var known: [Int: (text: String, speaker: Speaker)] = [:]
   /// 识字读错的昵称对应的准确写法，按聊天分开。
   private var corrections: [[String]: String] = [:]
+  /// 会话列表里见过的昵称，真有这个人，不当成错字。
+  private var members: Set<[String]> = []
 
   public init() {}
 
   /// 这一页里分得清是谁发的消息，以及还有没有分不清的。
   public mutating func view(_ page: WeChatPage) -> (view: WeChatView, complete: Bool) {
-    // 加载更早的消息会让序号整体后移：内容对不上，或者画面没动、序号却变了，就从头认。
-    if last?.chat != page.chat || last.map({ $0.rows != page.rows && $0.rows.map(\.placed) == page.rows.map(\.placed) }) ?? false
-      || page.rows.contains(where: { row in known[row.index].map { $0.text != row.text } ?? false }) { known = [:] }
+    // 加载更早的消息会让序号整体后移：内容对不上，画面没动、序号却变了，或者只碰上一条不在上一屏里的短句，就从头认。
+    let hits = page.rows.filter { known[$0.index] != nil }, before = last?.rows ?? []
+    let sure = hits.count != 1 || WeChatLayout.normalized(hits[0].text).count >= 7 || before.contains { $0.index == hits[0].index }
+    if last?.chat != page.chat || before != page.rows && before.map(\.placed) == page.rows.map(\.placed)
+      || !sure || hits.contains(where: { known[$0.index]!.text != $0.text }) { known = [:] }
     last = page
-    if let last = page.rows.last, known[last.index] == nil, let nickname = page.lastNickname { known[last.index] = (last.text, .other(nickname)) }
+    if let last = page.rows.last, let nickname = page.lastNickname {
+      members.insert([page.chat, nickname])
+      corrections[[page.chat, nickname]] = nil
+      if known[last.index] == nil { known[last.index] = (last.text, .other(nickname)) }
+    }
     let messages = page.rows.compactMap { row -> WeChatMessage? in
       guard let speaker = known[row.index]?.speaker else { return nil }
       var sender: String?
@@ -158,13 +166,14 @@ public struct WeChatSpeakers {
 
   /// `image` 只截消息列表的可见范围，`lines` 是从中识出的字，`after` 是截图之后再读的一页。
   /// 微信被挡住或在别的桌面时不重画，截图会停在旧画面；刚切聊天或来新消息时，画面也会慢一拍。所以先核对整页：
-  /// 图上同一位置也是这句话的，合起来至少 6 个字，并且比对不上的多；微信一直在最前面（`live`）时，没有对不上的也行。
+  /// 图上同一位置也是这句话的，至少两条共 6 个字，或者一条 10 个字，并且比对不上的多；
+  /// 微信一直在最前面（`live`）时，没有对不上的也行。
   public mutating func learn(_ page: WeChatPage, after: WeChatPage, image: CGImage, lines: [OCRLine], live: Bool) {
     guard page == after else { return }
     let lines = OCRLine.redactingPrivateKeys(in: lines).sorted { $0.y < $1.y }
     let sides = Self.sides(page, image: image)
     var nicknames = [String?](repeating: nil, count: page.rows.count)
-    var agreed = 0, disagreed = 0
+    var agreed: [Int] = [], disagreed = 0
     for (i, row) in page.rows.enumerated() {
       var found = lines.filter { (row.frame.minY..<row.frame.maxY).contains($0.y + $0.height / 2) }
       // 昵称在气泡上方，从气泡边缘开始；正文更靠右。
@@ -176,11 +185,13 @@ public struct WeChatSpeakers {
       let seen = found.map(\.text).joined(), count = WeChatLayout.normalized(row.text).count
       if WeChatLayout.sameText(seen, row.text) {
         // 这一屏里重复的话，滚动一格照样对得上，不能当证据。
-        if page.rows.filter({ WeChatLayout.sameText($0.text, row.text) }).count == 1 { agreed += count }
+        if count > 0, page.rows.filter({ WeChatLayout.sameText($0.text, row.text) }).count == 1 { agreed.append(count) }
       } else if Self.differ(seen, row.text) { disagreed += count }
     }
-    guard agreed >= 6 && agreed > disagreed || live && disagreed == 0 else { return }
-    if let seen = nicknames.last ?? nil, let exact = page.lastNickname, seen.count > 2, ChatNameResolver.near(seen, exact) {
+    let total = agreed.reduce(0, +)
+    guard total >= (agreed.count > 1 ? 6 : 10) && total > disagreed || live && disagreed == 0 else { return }
+    if let seen = nicknames.last ?? nil, let exact = page.lastNickname, seen.count > 2, !members.contains([page.chat, seen]),
+       ChatNameResolver.near(seen, exact) {
       corrections[[page.chat, seen]] = exact
     }
     for (i, row) in page.rows.enumerated() where known[row.index] == nil {
@@ -190,11 +201,11 @@ public struct WeChatSpeakers {
     }
   }
 
-  /// 图上这一行明显是别的话。表情没有字，引用和链接会多出说明，短句容易认错，都不算。
+  /// 图上这一行明显是别的话。表情没有字，引用和链接会多出说明，短句容易认错或漏认，都不算。
   private static func differ(_ line: String, _ text: String) -> Bool {
     let seen = WeChatLayout.normalized(line).prefix(200), text = WeChatLayout.normalized(text).prefix(200)
     let common = (seen.count + text.count - text.difference(from: seen).count) / 2
-    return max(seen.count, text.count) >= 4 && common * 2 < min(seen.count, text.count)
+    return min(seen.count, text.count) >= 3 && common * 2 < min(seen.count, text.count)
   }
 
   /// 每行左右两侧头像和气泡边缘那一窄列，恰好一侧有内容才算数：true 是自己，false 是对方。

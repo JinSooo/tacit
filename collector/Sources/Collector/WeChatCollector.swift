@@ -37,7 +37,7 @@ final class WeChatCollector {
   private var lastOCR = Date.distantPast
   private var frontSince: Date?
   /// 还分不清谁说的这一页截过几次图。画面没变就不一直截。
-  private var looked: (rows: [WeChatPage.Row], front: Bool, count: Int)?
+  private var looked: (front: Bool, count: Int)?
   // 只在主线程读写，给"上次运行"用。
   private(set) var last: Date?
   private(set) var lastSummary = ""
@@ -89,6 +89,7 @@ final class WeChatCollector {
     // 微信重开过，列表的序号从头算。
     if lastPage?.pid != pid { speakers = WeChatSpeakers() }
     lastPage = (pid, page)
+    looked = nil
     return read
   }
 
@@ -98,9 +99,9 @@ final class WeChatCollector {
   private func follow(_ page: WeChatPage, pid: pid_t, front: Bool, live: Bool, generation: Int) {
     let (view, complete) = speakers.view(page)
     deliver(view, list: page.list, method: "ax", generation: generation)
-    let tries = looked.map { $0.rows == page.rows && $0.front == front ? $0.count : 0 } ?? 0
+    let tries = looked.map { $0.front == front ? $0.count : 0 } ?? 0
     guard !complete, !running, tries < 3, ocr.granted else { return }
-    looked = (page.rows, front, tries + 1)
+    looked = (front, tries + 1)
     running = true
     hold(ocr.capture(pid: pid, frame: page.window) { [self] shot in
       queue.async { [self] in
