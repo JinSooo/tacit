@@ -36,6 +36,8 @@ Admins can view mailbox usage, change the mailbox, or turn it off on the compute
 
 Change a phone’s permission or remove it in **Settings › Devices & connections › Devices**. Removing the phone stops future sync. Records already delivered stay on the host. The phone can then clear the old connection and keep recording locally.
 
+Pairing the same phone with the same host again uses the permissions on the new invite. If the phone and host can verify the earlier pairing, the phone still receives deletion and summary-exclusion notices for its earlier transcripts.
+
 ## Use Android on its own
 
 Recording, transcription and keys stay on the phone. For optional summaries, open **Settings › Phone conversation summaries** and choose an OpenAI-compatible service. Enabling it sends non-private transcripts to that service. Public endpoints require HTTPS. Local and LAN endpoints can use HTTP.

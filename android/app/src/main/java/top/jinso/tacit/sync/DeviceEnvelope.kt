@@ -30,6 +30,11 @@ internal object DeviceEnvelope {
     fun public(keys: AsymmetricCipherKeyPair): ByteArray = suite(HPKE.mode_base).serializePublicKey(keys.public)
 
     data class Request(val json: ByteArray, val nonce: String)
+
+    fun audioContinuity(invite: Invitation, previous: AsymmetricCipherKeyPair, newPublic: String): JSONObject =
+        seal("", "tacit-android-audio-continuity-v1", invite.code + ":" + newPublic, invite.publicKey, previous)
+            .put("pk", public(previous).base64url())
+
     fun request(device: String?, hub: String, keys: AsymmetricCipherKeyPair, op: String, body: JSONObject): Request {
         val nonce = ByteArray(16).also(random::nextBytes).base64url()
         val plaintext = JSONObject().put("op", op).put("ts", Instant.now().toString())
