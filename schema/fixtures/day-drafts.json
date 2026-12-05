@@ -1,0 +1,17 @@
+{
+  "zone": "Asia/Taipei",
+  "day": {
+    "date": "2026-12-03",
+    "day_start": "2026-12-03T00:00:00+08:00",
+    "day_end": "2026-12-04T00:00:00+08:00",
+    "detail": null,
+    "drafts": [
+      { "id": "chat", "title": "Ferry timetable", "excerpt": "Leave on the eight o'clock ferry.", "t_start": "2026-12-03T19:10:00+08:00", "t_end": "2026-12-03T19:14:00+08:00", "active_seconds": 240, "sources": ["mac.wechat"], "apps": [], "record_ids": ["chat-source"], "project_id": null },
+      { "id": "note", "title": "Booked the cabin", "excerpt": "Two nights by the lake.", "t_start": "2026-12-03T20:30:00+08:00", "t_end": "2026-12-03T20:30:00+08:00", "active_seconds": 0, "sources": ["manual.note"], "apps": [], "record_ids": ["note-source"], "project_id": null, "late": true }
+    ]
+  },
+  "cases": [
+    { "name": "both show while the day is still going on", "now": "2026-12-03T21:00:00+08:00", "expected": ["chat", "note"] },
+    { "name": "only the late note stays once the day is over", "now": "2026-12-04T09:00:00+08:00", "expected": ["note"] }
+  ]
+}

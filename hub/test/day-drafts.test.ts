@@ -50,6 +50,28 @@ test("只写了标题的补写也出现在时间线上", () => {
   } finally { ctx.cleanup(); }
 });
 
+test("补写到往日的记录先作为草稿出现在那天，整理进去后不再重复", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db), nextDay = now + 24 * 60 * min;
+    const day = () => store.dayView(date, { now: nextDay });
+    expect(day()).toBeNull();
+    const added = { ...note(600, "和园丁约好周六来换土。"), title: "约好换土" };
+    const hidden = { ...note(610, "只给自己看。"), sensitivity: "private" as const };
+    expect(ctx.db.ingest([added, hidden]).accepted).toBe(2);
+    // 那天还没有整理结果时也能看到。
+    expect(day()).toMatchObject({ date, detail: null, drafts: [{ id: added.id, late: true, title: "约好换土", record_ids: [added.id] }] });
+    expect(day()!.drafts).toHaveLength(1);
+    expect(store.dayView(date, { agent: true, now: nextDay })).toBeNull();
+
+    const reviewed = { summary: null, timeline: [], items: [], cutoff: at(1440), ...localDayBounds(midnight) };
+    store.upsertDay({ date, detail: { ...reviewed, record_ids: [], omitted_record_ids: [] } });
+    expect(day()!.drafts).toHaveLength(1);
+    store.upsertDay({ date, detail: { ...reviewed, record_ids: [added.id], omitted_record_ids: [] } });
+    expect(day()).not.toHaveProperty("drafts");
+  } finally { ctx.cleanup(); }
+});
+
 test("截止时间只留下跨界录音的后半段，已整理的点记录不会再次出现", () => {
   const ctx = setup();
   try {

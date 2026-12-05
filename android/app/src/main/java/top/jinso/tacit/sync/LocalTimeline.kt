@@ -25,7 +25,8 @@ internal fun TimelineSnapshot.localDays(now: Instant, zone: ZoneId): Map<LocalDa
     // A spanning record can anchor different segments on adjacent days. Only copies of the
     // same segment at the same instant are duplicates across canonical entities.
     val entries = days.flatMap { (date, cached) ->
-        val drafts = cached.drafts.takeIf { cached.draftRange?.contains(now) == true }.orEmpty()
+        val live = cached.draftRange?.contains(now) == true
+        val drafts = cached.drafts.filter { live || it.late }
         // The hub preserves the segment ID when it polishes a draft in the same entity.
         (cached.items + drafts).distinctBy { it.id }.map { LocalTimelineItem(date, it) }
     }.sortedWith(compareBy<LocalTimelineItem>(

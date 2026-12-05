@@ -109,9 +109,6 @@ struct HistoryRecordFocus: Equatable {
   var focusDeviceList = false
   var awaitingHistoryChoice = false
   var addingNote = false
-  struct SavedNote: Equatable { let id: String; let title: String; let start: Date }
-  /// 刚补写的一条。往日的时间线要等下次整理才收进它，这之前由页首一行说明它在哪。
-  var savedNote: SavedNote?
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []
@@ -332,7 +329,6 @@ struct HistoryRecordFocus: Equatable {
     pending = []
     speakers = []
     deviceNames = [:]
-    savedNote = nil
     sharedError = nil
     extensions = ExtensionSettings()
     reviewDay = nil

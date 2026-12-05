@@ -55,8 +55,8 @@ struct ViewerLocalMonth {
     var keys = Set<String>()
     for diary in diaries {
       let items = diary.detail?.reviewedItems ?? []
-      let drafts = LocalTimelineDay.liveDraftExpiry(in: diary, at: now) != nil
-        ? (diary.drafts ?? []).map(\.item).filter { $0.start != nil } : []
+      let live = LocalTimelineDay.liveDraftExpiry(in: diary, at: now) != nil
+      let drafts = (diary.drafts ?? []).filter { live || $0.late == true }.map(\.item).filter { $0.start != nil }
       for item in items + drafts {
         let key = LocalTimelineDay.displayKey(start: item.start, canonicalDate: diary.date, calendar: calendar)
         if key.hasPrefix(self.key + "-") { keys.insert(key) }

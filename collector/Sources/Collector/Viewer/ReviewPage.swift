@@ -93,11 +93,8 @@ private struct ReviewDayContent: View {
       .filter { TimelineDeviceFilter.matches($0.item, selection: compactDevice) }
       .sorted { ($0.item.start ?? day, $0.key) > ($1.item.start ?? day, $1.key) }
   }
-  private var waitingNote: ViewerStore.SavedNote? {
-    guard density == .compact, current, let note = store.savedNote, Calendar.current.isDate(note.start, inSameDayAs: day),
-          !(selection.drafts + compactItems).contains(where: { $0.recordIds?.contains(note.id) == true }) else { return nil }
-    return note
-  }
+  /// 这天还在长出新内容。往日补写的草稿只是等下次整理，不算。
+  private var growing: Bool { review?.catchUpDate != nil }
   private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
   private func segmentKey(_ item: DayDiary.Item) -> String { item.occurrenceKey(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
@@ -182,7 +179,7 @@ private struct ReviewDayContent: View {
             TimelineSegmentRow(day: day, item: item, records: records.value,
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && TimelineCatchUp.isRunning(store.catchUpRequest),
+                               isOrganizing: growing && row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && TimelineCatchUp.isRunning(store.catchUpRequest),
                                expanded: reading.expanded == row.key) {
               reading.expanded = reading.expanded == row.key ? nil : row.key
             }
@@ -241,9 +238,6 @@ private struct ReviewDayContent: View {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
-        if let waitingNote {
-          SavedNoteLine(note: waitingNote) { store.showDayRecords(day, record: waitingNote.id) }.id(waitingNote.id).transition(.notice)
-        }
         if density == .detailed { recoveryLine }
       }
     }
@@ -406,7 +400,7 @@ private struct ReviewDayContent: View {
           if failed { Text(L10n.lastSummaryFailed).foregroundStyle(Palette.attention) }
         } else if selection.reviewedItems != nil, let at = cutoff {
           // 有草稿时截止时间只代表润色到哪，草稿本身已经更新到最新。
-          Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: !selection.drafts.isEmpty, failed: failed))
+          Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: growing && !selection.drafts.isEmpty, failed: failed))
             .foregroundStyle(failed ? Palette.attention : Palette.muted)
             .rollingNumber(at)
         }

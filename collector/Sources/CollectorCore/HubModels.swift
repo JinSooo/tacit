@@ -406,11 +406,13 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
+    /// Added after its day ended; stays a draft until that day is organized again.
+    public let late: Bool?
     public private(set) var canonicalDate: String?
 
     public private(set) var expiresAt: Date?
 
-    public func inCanonicalDay(_ date: String, expiresAt: Date) -> Self {
+    public func inCanonicalDay(_ date: String, expiresAt: Date?) -> Self {
       var draft = self
       draft.canonicalDate = date
       draft.expiresAt = expiresAt

@@ -114,6 +114,8 @@ export interface TimelineItem {
   devices?: string[];
   project_id?: string | null;
   thread_id?: string | null;
+  /** A draft added after its day ended. It stays until that day is organized again. */
+  late?: boolean;
 }
 
 export type DayChapter = { text: string } & (

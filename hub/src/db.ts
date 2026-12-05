@@ -14,6 +14,7 @@ import { conversationSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
+import { localDateString } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
@@ -25,7 +26,7 @@ import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
-import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft } from "./devices/projection-store.ts";
+import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft, touchProjectionDay } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
@@ -352,6 +353,8 @@ export class HubDB {
         SELECT DISTINCT r.device,'correction',?,? FROM records r JOIN devices d ON d.id=r.device WHERE r.id IN (?,?)
       `);
       let transcripts = 0;
+      // 补写到往日的那些天：当天的草稿有自己的下推节奏，往日的要单独推。
+      const lateDays = new Set<string>(), today = localDateString(Date.now());
       records.forEach((raw, i) => {
         let carriedExclusion = false;
         if (android && raw && typeof raw === "object" && Object.hasOwn(raw, "distill_excluded")) {
@@ -431,6 +434,10 @@ export class HubDB {
           projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
         }
         if (AUDIO_SOURCES.has(record.source)) transcripts++;
+        if (record.source === "manual.note") {
+          const date = localDateString(Date.parse(record.t_start));
+          if (date < today) lateDays.add(date);
+        }
         result.accepted++;
       });
       if (excluded.size) projectionWithdrawal(this.db, () => markDistillExclusions(new DistillStore(this), excluded, Date.now()));
@@ -440,6 +447,7 @@ export class HubDB {
       }
       if (result.accepted && this.db.prepare("SELECT 1 FROM devices WHERE role IN ('view','admin') LIMIT 1").get()) {
         scheduleProjectionDraft(this.db, Date.now());
+        for (const date of lateDays) touchProjectionDay(this.db, date);
       }
       return result;
     })();

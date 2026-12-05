@@ -32,6 +32,8 @@ internal data class TimelineItem(
     /** 还没被模型整理的草稿段，列表上用空心点，和 Mac 一致。 */
     val draft: Boolean = false,
     val end: Instant? = null, val activeSeconds: Double = 0.0,
+    /** 那天过完才补写的草稿，等下次整理写进那天，不随那天结束失效。 */
+    val late: Boolean = false,
 )
 
 /** "android", "mac" or "win". The phone's own id differs from the one its computer gave it, so ids can't be compared. */
@@ -80,7 +82,7 @@ private fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> =
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
         item.optJSONArray("sources")?.strings().orEmpty(), item.optJSONArray("devices")?.strings().orEmpty().toSet(),
         item.optJSONArray("record_ids")?.strings().orEmpty().toSet(), draft,
-        item.offsetTime("t_end")?.toInstant(), item.optDouble("active_seconds", 0.0),
+        item.offsetTime("t_end")?.toInstant(), item.optDouble("active_seconds", 0.0), item.optBoolean("late"),
     )
 }
 

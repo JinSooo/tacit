@@ -662,27 +662,9 @@ struct NoteSheet: View {
     if hasEnd { record["t_end"] = LocalTime.iso(end) }
     do {
       try await store.api.saveManual(record)
-      store.savedNote = .init(id: id, title: trimmed, start: start)
       onSaved()
       dismiss()
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
-  }
-}
-
-struct SavedNoteLine: View {
-  @Environment(\.viewerAccent) private var accent
-  let note: ViewerStore.SavedNote
-  let show: () -> Void
-
-  var body: some View {
-    HStack(spacing: 8) {
-      PhIcon("note-pencil", size: 14)
-      Text(L10n.text(zh: "“\(note.title)”已保存，整理后写进这天的时间线", en: "“\(note.title)” is saved and joins this day’s timeline when it’s next summarized"))
-        .lineLimit(2)
-      Spacer(minLength: 8)
-      Button(L10n.text(zh: "查看", en: "View"), action: show).buttonStyle(.accentLink).fixedSize()
-    }
-    .font(.system(size: TextSize.body)).foregroundStyle(accent).padding(.vertical, 4)
   }
 }
 

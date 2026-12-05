@@ -315,7 +315,7 @@ export class Projection {
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),
       ...(thread && this.threadAccess(thread) !== "hidden" ? { thread_id: thread } : {}) };
-    return "excerpt" in item ? { ...fields, excerpt: item.excerpt } : { ...fields, description: item.description,
+    return "excerpt" in item ? { ...fields, excerpt: item.excerpt, ...(item.late ? { late: true } : {}) } : { ...fields, description: item.description,
       evidence: item.evidence.map(({ id, at, source, title }) => ({ id, at, source, title })) };
   }
 
@@ -336,7 +336,7 @@ export class Projection {
       // 只下推公开记录的 ID（不含正文），查看端据此给详细档标“未入时间线”。
       omitted_record_ids: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)),
     } : null, needs_regen: row.needs_regen ?? 0, failed: !!row.failed, updated_at: row.updated_at ?? null,
-    ...(date === localDateString(this.clock) ? { drafts } : {}) };
+    ...(row.drafts ? { drafts } : {}) };
   }
 
   private nowData() {

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import drafts from "../../schema/fixtures/day-drafts.json";
 import type { DayView, TimelineItem } from "./backendTypes";
 import { localDayBounds, toDayKey } from "./dates";
 import { activityKey, canonicalRange, groupTimelineDays, readLocalActiveDays, readLocalTimeline, recordTimelineFocus } from "./localTimeline";
@@ -26,6 +27,12 @@ function backend(pages: DayView[], timeZone?: string) {
     return pages.find(day => day.date === date) ?? null;
   }, readTimeZone: async () => timeZone };
 }
+
+for (const example of drafts.cases) test(`drafts: ${example.name}`, async () => {
+  process.env.TZ = drafts.zone;
+  const local = await readLocalTimeline(drafts.day.date, { ...backend([drafts.day]), now: Date.parse(example.now) });
+  expect(local?.rows.map(row => row.item.id).sort()).toEqual(example.expected);
+});
 
 test("the same segment starts on the third in Taipei and the fourth in Tokyo", async () => {
   const crossing: TimelineItem = {
