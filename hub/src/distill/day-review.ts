@@ -1049,7 +1049,7 @@ function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord
 }
 
 function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], detail: ReviewDetail | null, retained: ReviewItem[],
-  legacyOmitted: ReadonlySet<string> = new Set(), rewrite = false) {
+  legacyOmitted: ReadonlySet<string> = new Set(), retryExhausted = false) {
   const retainedById = new Map(retained.map(item => [item.id, item]));
   const priorItems = new Map((detail?.items ?? []).map(item => [item.id, item]));
   const previous: PolishedSegment[] = detail?.polished_segments ?? (detail?.items ?? [])
@@ -1099,7 +1099,7 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
   const preserved: Checkpoint<T>[] = [], pending: Checkpoint<T>[] = [];
   for (const entry of candidates) {
     const { snapshot } = entry, old = matched.get(snapshot);
-    if (!rewrite && old && unchanged.has(old) && !incompleteGroups.has(ownerId(old)) &&
+    if (old && unchanged.has(old) && !incompleteGroups.has(ownerId(old)) &&
         (old.outcome || priorItems.has(ownerId(old)))) {
       snapshot.model_dependencies = old.model_dependencies;
       snapshot.outcome = old.outcome;
@@ -1112,7 +1112,7 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
       preserved.push(entry);
     } else {
       snapshot.pending = true;
-      if (!rewrite && old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
+      if (!retryExhausted && old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
       pending.push(entry);
     }
   }
@@ -1165,15 +1165,15 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
   };
 }
 
-/** `rewrite` is a person asking for the day again: every segment goes back to the model with a fresh retry budget. */
+/** `retryExhausted` is a person asking for a past day again: segments that used up their retries get a fresh budget; written ones stay as they are. */
 export function closingReview(hub: HubDB, start: number, end: number, detail: ReviewDetail | null,
   { retained, ownership } = reviewAttribution(hub, localDateString(start), start, end, detail), lang = readGeneral(hub).language,
-  rewrite = false) {
+  retryExhausted = false) {
   const knownMembers = new Set(detail?.polished_segments?.flatMap(segment => segment.record_ids));
   const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(hub, start, end, 30, lang, ownership, knownMembers);
   const candidates = segments.map(segment => checkpoint(segment, segment.records));
   for (const { candidate, snapshot } of candidates) snapshot.dependencies = candidate.dependencies;
-  const match = matchCheckpoints(candidates, detail, retained, undefined, rewrite);
+  const match = matchCheckpoints(candidates, detail, retained, undefined, retryExhausted);
   const ready = match.pending.filter(canRetryPolish);
   return { ...match, ready, omittedRecordIds, dependencyRecordIds,
     segments: ready.map(({ candidate, snapshot }) => ({ ...candidate, id: snapshot.id })) };
