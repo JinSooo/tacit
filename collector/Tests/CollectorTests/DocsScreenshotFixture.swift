@@ -224,11 +224,10 @@ struct DocsScreenshotFixture {
       switch scene.page {
       case .timeline, .setup:
         let diary = review.diary.value ?? nil
-        let health = review.setup?.readiness.health.state
-        let connected = review.setup?.readiness.tools?.contains(where: \.connected)
+        let health = review.setup?.health.state
         loaded = diary?.date == hub.date && diary?.detail?.summary == hub.summary && diary?.drafts?.isEmpty == false &&
           review.backendChecked && review.backendSetup == nil &&
-          health == (hub.setup ? .waiting : .working) && connected == !hub.setup
+          health == (hub.setup ? .waiting : .working)
       case .search:
         let search = store.reading.state { TimelineSearchReading() }.result
         loaded = search?.query == hub.query && search?.records.contains { $0.id == hub.record } == true
