@@ -83,7 +83,7 @@ test("waiting session text is redacted and encrypted, then delivered once even a
   expect(fs.existsSync(s.pendingFile)).toBe(false);
 });
 
-test("unavailable, missing, and wrong keys leave replay positions and existing ciphertext recoverable", async () => {
+test("an unavailable key store keeps progress untouched; a lost or wrong key restarts from the session files", async () => {
   const s = setup();
   s.append(pendingText, 1);
   const failure = { exitCode: 1, failure: "storage", warnings: ["session_state_key"], accepted: 0, stateWritten: false };
@@ -94,20 +94,42 @@ test("unavailable, missing, and wrong keys leave replay positions and existing c
   expect(await s.run(2)).toMatchObject({ accepted: 0, stateWritten: true });
   const sealed = fs.readFileSync(s.stateFile, "utf8");
   const secretStore = openSecretStore({ env: s.env, dataDir: s.dataDir });
-  const originalKey = secretStore.read(account)!;
   const nextText = "synthetic note appended during the key outage";
   s.append(nextText, 3);
+  // The store cannot answer: nothing is replaced and the ciphertext stays as it was.
+  expect(await s.run(4, { env: { RA_MASTER_KEY_FILE: join(s.root, "missing-key") } })).toMatchObject(failure);
+  expect(fs.readFileSync(s.stateFile, "utf8")).toBe(sealed);
+  // The store answers and the key is gone: the old progress can never be read again.
   secretStore.remove(account);
-  expect(await s.run(4)).toMatchObject(failure);
-  expect(secretStore.has(account)).toBe(false);
-  expect(fs.readFileSync(s.stateFile, "utf8")).toBe(sealed);
+  expect(await s.run(5)).toMatchObject({ exitCode: 0, stateWritten: true });
+  expect(secretStore.has(account)).toBe(true);
+  expect(fs.readFileSync(s.stateFile, "utf8")).not.toBe(sealed);
+  // A different key no longer authenticates the progress either.
   secretStore.write(account, "a3".repeat(32));
-  expect(await s.run(5)).toMatchObject(failure);
-  expect(fs.readFileSync(s.stateFile, "utf8")).toBe(sealed);
-  expect(s.stored()).toEqual([]);
-  secretStore.write(account, originalKey);
-  expect(await s.run(6)).toMatchObject({ accepted: 1, stateWritten: true });
+  expect(await s.run(6)).toMatchObject({ exitCode: 0 });
+  expect(await s.run(7)).toMatchObject({ exitCode: 0 });
   expect(s.stored()).toEqual([expect.objectContaining({ body: `[我] ${pendingText}\n\n[我] ${nextText}` })]);
+  expect(await s.run(8)).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("a damaged pending batch is dropped and its messages are read again from the session file", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  expect(await s.run(2)).toMatchObject({ accepted: 0, stateWritten: true });
+  const store = openSessionCheckpoint(s.stateDir, { dataDir: s.dataDir, env: s.env });
+  const state = JSON.parse(store.input()) as State;
+  const staged = store.stage();
+  staged.record({ id: "0".repeat(26), schema: 1, device: "synthetic", source: "claude.session", source_ref: "synthetic-damaged",
+    kind: "span", t_start: new Date(hour).toISOString(), t_end: new Date(hour + MINUTE).toISOString(), context: {},
+    title: "synthetic", body: "synthetic body", capture: { method: "file" }, sensitivity: "normal" } as never);
+  expect(staged.publish(state)).toBe(false);
+  store.close();
+  const lines = fs.readFileSync(s.pendingFile, "utf8").split("\n");
+  lines[1] = lines[1]!.slice(0, -8) + "AAAAAAAA";
+  fs.writeFileSync(s.pendingFile, lines.join("\n"));
+  expect(await s.run(4)).toMatchObject({ exitCode: 0, accepted: 1 });
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+  expect(s.stored()).toEqual([expect.objectContaining({ body: `[我] ${pendingText}` })]);
 });
 
 test("a disconnected stdio receiver preserves the encrypted batch until the connection recovers", async () => {

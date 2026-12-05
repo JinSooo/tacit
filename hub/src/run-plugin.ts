@@ -181,6 +181,7 @@ export async function runPlugin(options: {
         env: options.env, dataDir: options.dataDir, platform: options.platform, ...options.sessionSecrets,
       }, Number.isFinite(since) ? since : undefined));
       summary.stateWritten = await sessionOperation(deliver);
+      if (sessionState.restarted()) logFailure("plugin.session_checkpoint_restarted", new SessionCheckpointError("session_state_key"));
       if (!acknowledged()) {
         summary.exitCode = interrupted ? 143 : 0;
         summary.failure = interrupted ? "interrupted" : storageFailed ? "storage" : "rejected";
