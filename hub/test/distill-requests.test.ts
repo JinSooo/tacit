@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { updateGeneral } from "../src/general-settings.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import type { DayOutput } from "../src/distill/prompts.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { requestsSchema, DistillRequests, defaultBackfillRange } from "../src/distill/requests.ts";
 import { localDayStart } from "../src/local-date.ts";
@@ -10,7 +11,7 @@ import { HubDB } from "../src/db.ts";
 import { createHandler } from "../src/server.ts";
 import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
 
-// 合成数据 + 假模型（一律返回失败），不调用任何真实模型。
+// 合成数据与本地假模型。
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 let ctx: ReturnType<typeof setup>, store: DistillStore, requests: DistillRequests;
 beforeEach(() => { ctx = setup(); updateGeneral(ctx.db, { language: "zh" }); store = new DistillStore(ctx.db); requests = new DistillRequests(ctx.db); });
@@ -21,6 +22,16 @@ const day = (date: string, hour = 10) => localDayStart(date)! + hour * HOUR;
 const rec = (ms: number) => fixture({ t_start: new Date(ms).toISOString(), context: { app: "synthetic.app" } });
 const failingLLM: LLM = { async complete() { return { ok: false as const, error: "合成失败", ms: 1 }; } };
 const deps = (now: number) => ({ db: ctx.db, llm: failingLLM, now: () => now, log: () => {} });
+
+function dayResult(prompt: string): DayOutput {
+  const { activities } = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(prompt)![1]!) as {
+    activities: { key: string; evidence: { key: string; secondary?: boolean }[] }[];
+  };
+  return { highlight: null, omissions: [], items: activities.map(activity => ({
+    activity: activity.key, title: "核对合成展板", description: "确认了展板尺寸。", content: "result",
+    refs: [activity.evidence.find(e => !e.secondary)!.key],
+  })) };
+}
 
 test("当天回顾失败不推进慢速检查点，十五分钟重试且不在轮询时连发", async () => {
   const now = day("2026-11-09", 12);
@@ -237,7 +248,7 @@ test("regen_days 只写范围内有记录的 days，失败继续、进度完成�
     calls++;
     if (calls === 1) throw new Error("合成异常");
     if (calls === 2) return { ok: false, error: "合成失败", ms: 1 };
-    return { ok: true, data: { highlight: null, items: [] } as any, ms: 1 };
+    return { ok: true, data: dayResult(req.prompt) as any, ms: 1 };
   } };
   const { request } = requests.create({ kind: "regen_days", from: "2026-11-03", to: "2026-11-07" }, now);
   const logs: string[] = [];
@@ -308,9 +319,10 @@ test("手动三天重整遇到 HTTP 429 只发送一次，冷却结束后继续"
     ctx.db.ingest([fixture({ source: "codex.session", source_ref: date, t_start: new Date(day(date)).toISOString(), body: "[我] 确认合成展板尺寸。" })]);
   }
   let calls = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     if (++calls === 1) return new Response(null, { status: 429 });
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"highlight":null,"items":[],"omissions":[]}' } }] });
+    const body = await req.json() as { messages: { content: string }[] };
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(dayResult(body.messages[1]!.content)) } }] });
   } });
   try {
     const { createLLM } = await import("../src/llm/index.ts");
@@ -365,10 +377,11 @@ test("已有一天完成时额度冷却保留进度，进程恢复后只重跑�
   }
   const sent: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const body = await req.json();
-    sent.push(dates.find(date => body.messages[1].content.includes(date))!);
+    const body = await req.json() as { messages: { content: string }[] };
+    const prompt = body.messages[1]!.content;
+    sent.push(dates.find(date => prompt.includes(date))!);
     if (sent.length === 2) return new Response('{"error":{"code":"insufficient_quota"}}', { status: 429, headers: { "retry-after": "28800" } });
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"highlight":null,"items":[],"omissions":[]}' } }] });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(dayResult(prompt)) } }] });
   } });
   try {
     const { createLLM } = await import("../src/llm/index.ts");
