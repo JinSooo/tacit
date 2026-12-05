@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { ulid } from "../../../packages/record/index.ts";
 import { redactString } from "../redact.ts";
@@ -17,30 +18,47 @@ export type ProjectModelOutput = P.ProjectOutput & {
 
 const maxPairs = 12;
 const maxAttempts = 3;
-type Verdict = "resolved" | "unrelated" | "omitted" | "invalid_citation" | "model_response" | "interrupted";
+const maxExtraReviewsPerDay = 2;
+type Verdict = "resolved" | "unrelated" | "omitted" | "invalid_citation";
 type Attempt = { count: number; verdict: Verdict };
+type ResolutionCheckpoint = { version: 2; attempts: Record<string, Attempt> };
+const currentFormat = (state: ResolutionCheckpoint | Record<string, Attempt>): state is ResolutionCheckpoint => state.version === 2;
 const conclusive = (attempt?: Attempt) => attempt?.verdict === "resolved" || attempt?.verdict === "unrelated";
 const pairKey = (a: string, b: string) => JSON.stringify([a, b]);
 
+const stopWords = new Set(("the and for with was were has have had from this that these those after before waiting wait still yet "
+  + "already just now done complete completed finished finish progress ongoing pending issue issues problem problems need needs "
+  + "needed result results resolved fixed shipped merged delivered arrived installed deployed released accepted passed "
+  + "cancelled canceled rejected success successful successfully task tasks next step steps confirm confirmed update updated").split(" "));
+const stopPhrases = /已经解决|进行中|待确认|已经|完成|进行|问题|需要|下一步|尚未|仍未|还没|有待|等待|确认|成功|通过|计划|任务|结果|进展|目前|现在|后续|这个|那个|解决了/gu;
+
 function clues(text: string) {
-  const words = new Set(text.toLowerCase().match(/[a-z][a-z0-9_-]{2,}/g) ?? []);
-  for (const word of words) {
-    if (/^(?:the|and|for|with|was|has|have|from|this|that|after|before|waiting)$/.test(word)) words.delete(word);
-    else words.add(word.replace(/(?:ed|ing|s)$/, ""));
-  }
-  for (const part of text.match(/\p{Script=Han}+/gu) ?? []) {
-    for (let i = 0; i < part.length - 1; i++) words.add(part.slice(i, i + 2));
+  const words = new Set((text.toLowerCase().match(/[a-z][a-z0-9_-]{2,}/g) ?? []).filter(word => !stopWords.has(word)));
+  for (const part of text.replace(stopPhrases, " ").match(/\p{Script=Han}+/gu) ?? []) {
+    const chars = Array.from(part);
+    for (let i = 0; i < chars.length - 1; i++) {
+      words.add(chars.slice(i, i + 2).join(""));
+      if (i + 4 <= chars.length) words.add(chars.slice(i, i + 4).join(""));
+    }
   }
   return words;
 }
 
 export function projectRequest(store: DistillStore, projectId: string, name: string, threads: P.ThreadView[], lang: Lang = "zh",
-  decisions: ReturnType<typeof projectDecisions> | null = projectDecisions(store, projectId)) {
+  decisions: ReturnType<typeof projectDecisions> | null = projectDecisions(store, projectId), extraReviewDate?: string) {
   const key = `project_resolution_pairs:${projectId}`;
-  const checkpoint = store.getState<Record<string, Attempt>>(key);
-  let expected = JSON.stringify(checkpoint);
+  const checkpoint = store.getState<ResolutionCheckpoint | Record<string, Attempt>>(key);
+  const expected = JSON.stringify(checkpoint);
   const stillCurrent = () => JSON.stringify(store.getState(key)) === expected;
-  const attempts = { ...checkpoint };
+  // Old counts included failed requests, even if their last verdict came from a valid reply.
+  const attempts = checkpoint && currentFormat(checkpoint) ? { ...checkpoint.attempts }
+    : Object.fromEntries(Object.entries(checkpoint ?? {}).filter(([, attempt]) => conclusive(attempt)));
+  const dailyKey = `project_resolution_daily:${projectId}`;
+  const extraReviews = () => {
+    if (extraReviewDate === undefined) return 0;
+    const daily = store.getState<{ date: string; count: number }>(dailyKey);
+    return daily && daily.date === extraReviewDate ? daily.count : 0;
+  };
   const clockKey = `project_evidence_at:${projectId}`;
   const facts = store.facts("project_id", projectId);
   const factsById = new Map(facts.map(f => [f.id, f]));
@@ -69,7 +87,8 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
     const live = owner(t.id);
     if (live?.brief && /待|尚未|等待|下一步|\b(?:await\w*|waiting|pending|not yet)\b/iu.test(live.brief)
       && !withOpen.has(t.id) && !store.facts("thread_id", t.id).some(f => f.origin === "user")) {
-      targets.push({ id: `summary:${t.id}`, threadId: t.id, text: live.brief, at: live.last_ms ?? 0, summary: true });
+      const hash = createHash("sha256").update(live.brief).digest("hex");
+      targets.push({ id: `summary:${t.id}:${hash}`, threadId: t.id, text: live.brief, at: live.last_ms ?? 0, summary: true });
     }
   }
   const byRef = new Map<string, Fact>();
@@ -89,22 +108,27 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
   type Pair = { ref: PairRef; key: string; source: Fact; target: typeof targets[number]; records: Set<string> };
   const selected = new Map<string, Pair>();
   const eligible: { created: number; pairs: string[] }[] = [];
-  const resultFacts = facts.filter(f => f.kind !== "open" && f.kind !== "next" && isReportedResult(f.text));
+  const resultFacts = extraReviews() >= maxExtraReviewsPerDay ? []
+    : facts.filter(f => f.kind !== "open" && f.kind !== "next" && isReportedResult(f.text));
   const indexed = new Map<string, Set<typeof targets[number]>>();
   for (const target of targets) for (const word of clues(target.text)) {
     if (!indexed.has(word)) indexed.set(word, new Set());
     indexed.get(word)!.add(target);
   }
   for (const source of resultFacts) {
-    const matches = new Set([...clues(source.text)].flatMap(word => [...indexed.get(word) ?? []]));
+    const matches = new Map<typeof targets[number], number>();
+    for (const word of clues(source.text)) {
+      const weight = /^(?:[a-z]{6,}|\p{Script=Han}{4})$/u.test(word) ? 2 : 1;
+      for (const target of indexed.get(word) ?? []) matches.set(target, (matches.get(target) ?? 0) + weight);
+    }
     if (!matches.size || !shareable(source)) continue;
     const material = source.evidence.map(id => read(id)!).map(r => ({
       id: r.id, source: r.source, excerpt: P.excerpt(materialBody(r), 1800), at: r.t_start, end: r.t_end ?? r.t_start,
     })).filter(r => containsReportedResult(r.excerpt));
     if (!material.length) continue;
     const sourceProgress = { created: Date.parse(source.created_at), pairs: [] as string[] };
-    for (const target of matches) {
-      if (source.thread_id === target.threadId || !sameResolutionScope(target.text, source.text)
+    for (const [target, shared] of matches) {
+      if (shared < 2 || source.thread_id === target.threadId || !sameResolutionScope(target.text, source.text)
         || !addressesStage(target.text, source.text)) continue;
       const later = material.filter(r => Date.parse(r.end) > target.at);
       if (!later.length) continue;
@@ -158,23 +182,22 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
   let reserved = false;
   function reserve() {
     if (!stillCurrent() || reserved) return false;
-    reserved = true;
-    if (!selected.size) return true;
-    // Count each dispatched comparison before awaiting the model. A restart or a
-    // concurrent data change can discard its answer without reviving its budget.
-    for (const { key } of selected.values()) {
-      attempts[key] = { count: (attempts[key]?.count ?? 0) + 1, verdict: "interrupted" };
+    if (selected.size && extraReviewDate !== undefined) {
+      const count = extraReviews();
+      if (count >= maxExtraReviewsPerDay) return false;
+      store.setState(dailyKey, { date: extraReviewDate, count: count + 1 });
     }
-    store.setState(key, attempts);
-    expected = JSON.stringify(attempts);
-    if (!checkpoint) store.setState(clockKey, null); // Older Hubs advanced this clock even on empty responses.
+    reserved = true;
     return true;
   }
-  function save(verdicts: Map<string, Verdict>, fallback: Verdict) {
+  function save(verdicts: Map<string, Verdict>) {
     if (!selected.size) return;
     // The evidence clock is a progress marker. Pair state is the resume cursor.
-    for (const { key } of selected.values()) attempts[key]!.verdict = verdicts.get(key) ?? fallback;
-    store.setState(key, attempts);
+    for (const { key } of selected.values()) {
+      attempts[key] = { count: (attempts[key]?.count ?? 0) + 1, verdict: verdicts.get(key) ?? "omitted" };
+    }
+    store.setState(key, { version: 2, attempts } satisfies ResolutionCheckpoint);
+    if (!checkpoint) store.setState(clockKey, null); // Older Hubs advanced this clock even on empty responses.
     let gap = Infinity, checked = 0;
     for (const entry of eligible) if (entry.pairs.some(id => !conclusive(attempts[id]))) gap = Math.min(gap, entry.created);
     for (const entry of eligible) if (entry.created < gap) checked = Math.max(checked, entry.created);
@@ -188,7 +211,6 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
       threads, facts: views, summary_targets: [...summaries].map(([id, t]) => ({ id, brief: t.text, last: t.at })),
       resolution_targets: options, resolution_pairs: [...selected.values()].map(p => p.ref),
       completion_evidence: [...records].map(([ref, { id, ...r }]) => ({ id: ref, ...r })), ...decisions?.input })}\n</data>`,
-    failedResponse() { if (reserved && stillCurrent()) save(new Map(), "model_response"); },
     apply(out: ProjectModelOutput, now: number): number {
       if (!stillCurrent() || !reserved && !reserve()) return 0;
       const verdicts = new Map<string, Verdict>();
@@ -222,7 +244,8 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
           || !sameResolutionScope(old.text, resolution.quote) || !sameResolutionScope(source.text, resolution.quote)
           || ![...clues(resolution.quote)].some(word => targetClues.has(word))
           || !addressesStage(old.text, resolution.quote)) continue;
-        const replacement: Fact = { ...source, id: ulid(), thread_id: thread.id, origin: "llm",
+        const replacement: Fact = { ...source, id: ulid(), thread_id: thread.id, origin: "llm", kind: "inference",
+          confidence: source.confidence == null ? undefined : Math.min(source.confidence, 0.79),
           text: lang === "en" ? `Follow-up (${sourceThread.title}): ${resolution.quote}` : `后续进展（${sourceThread.title}）：${resolution.quote}`,
           evidence: [...new Set([...(target?.evidence ?? []), record.id])], reason: resolution.reason,
           valid_at: new Date(bounds.end).toISOString(), created_at: new Date(now).toISOString() };
@@ -239,7 +262,7 @@ export function projectRequest(store: DistillStore, projectId: string, name: str
         const pair = selected.get(pairKey(open_fact_id, by_fact_id));
         if (pair && !verdicts.has(pair.key)) verdicts.set(pair.key, "unrelated");
       }
-      save(verdicts, "omitted");
+      save(verdicts);
       if (updated.size) store.setState("now", null);
       return resolved;
     },
