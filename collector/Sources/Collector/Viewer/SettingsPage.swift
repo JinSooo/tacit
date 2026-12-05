@@ -3,53 +3,76 @@ import SwiftUI
 import CollectorCore
 
 /// Settings categories are selected in the main window sidebar.
+/// 6 页（docs/rules/settings-ui.md，2026-12-05）：天天用的放第一眼，设一次就不再动的收进高级。
 enum SettingsGroup: String, CaseIterable, Identifiable {
-  case general, sources, models, agents, hub, privacy, maintenance
+  case general, sources, ai, devices, privacy, advanced
   static let preferenceKey = "settings.group"
   var id: String { rawValue }
+
+  /// 旧版存的分组名映射到新的 6 页。
+  init(preference: String?) {
+    switch preference {
+    case "models", "agents": self = .ai
+    case "hub": self = .devices
+    case "maintenance": self = .advanced
+    default: self = preference.flatMap(SettingsGroup.init(rawValue:)) ?? .general
+    }
+  }
+
   var title: String {
     switch self {
     case .general: return L10n.Settings.general
-    case .sources: return L10n.Settings.sources
-    case .models: return L10n.Settings.aiModels
-    case .agents: return L10n.Settings.aiTools
-    case .hub: return L10n.Settings.backendAndConnection
+    case .sources: return L10n.Settings.sourcesGroup
+    case .ai: return L10n.Settings.ai
+    case .devices: return L10n.Settings.devices
     case .privacy: return L10n.Settings.privacy
-    case .maintenance: return L10n.Settings.maintenance
+    case .advanced: return L10n.Settings.advanced
     }
   }
   var icon: String {
     switch self {
     case .general: return "sliders-horizontal"
     case .sources: return "database"
-    case .models: return "cpu"
-    case .agents: return "plugs-connected"
-    case .hub: return "globe"
+    case .ai: return "sparkle"
+    case .devices: return "globe"
     case .privacy: return "shield-check"
-    case .maintenance: return "wrench"
+    case .advanced: return "wrench"
+    }
+  }
+}
+
+/// 设置里点进去的下一级页面。
+enum SettingsSubpage: String, Hashable {
+  case models, screenSources, appearance, backup, privacyRules, audioRetention, catchUp, spaceCleanup, fullBackup, backend, audit
+
+  var title: String {
+    switch self {
+    case .models: return L10n.Settings.summaryModelRow
+    case .screenSources: return L10n.Settings.screenAndWeb
+    case .appearance: return L10n.Settings.appearance
+    case .backup: return L10n.Settings.automaticBackup
+    case .privacyRules: return L10n.Settings.passwordsAndPrivateContent
+    case .audioRetention: return L10n.Settings.keepOriginalAudio
+    case .catchUp: return L10n.Settings.catchUp
+    case .spaceCleanup: return L10n.Settings.freeUpSpace
+    case .fullBackup: return L10n.Settings.fullBackupAndVerification
+    case .backend: return L10n.Settings.backgroundService
+    case .audit: return L10n.Settings.whatAIHasRead
     }
   }
 }
 
 struct SettingsPage: View {
-  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   var body: some View {
     Group {
       switch store.settingsGroup {
       case .general: GeneralSettingsView()
       case .sources: SourcesSettingsView()
-      case .models:
-        if store.canManageBackend {
-          ModelSettingsView().id(store.remoteBackend?.context.binding.route)
-        } else {
-          directConnectionRequired(RemoteBackendSettingsModel.modelsNotice)
-        }
-      case .agents:
-        AgentSettingsView().id(store.remoteBackend?.context.binding.route)
-      case .hub: HubSettingsView { store.settingsGroup = .models }
+      case .ai: AgentSettingsView().id(store.remoteBackend?.context.binding.route)
+      case .devices: DevicesSettingsView()
       case .privacy: PrivacySettingsView()
-      case .maintenance: MaintenanceSettingsView()
+      case .advanced: AdvancedSettingsView()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -63,15 +86,92 @@ struct SettingsPage: View {
       }
     }
   }
+}
 
-  private func directConnectionRequired(_ message: String) -> some View {
+struct SettingsSubpageView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+  let page: SettingsSubpage
+
+  var body: some View {
+    content
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Palette.paper)
+      .navigationTitle(page.title)
+  }
+
+  @ViewBuilder private var content: some View {
+    switch page {
+    case .models:
+      if store.canManageBackend {
+        ModelSettingsView().id(store.remoteBackend?.context.binding.route)
+      } else {
+        DirectConnectionNotice(message: RemoteBackendSettingsModel.modelsNotice)
+      }
+    case .screenSources: ScreenSourcesSettingsView()
+    case .appearance: SettingsForm { AppearanceSettingsSection() }.tint(accent)
+    case .backup: BackupSettingsView()
+    case .privacyRules: PrivacyRulesView()
+    case .audioRetention: SettingsForm { AudioRetentionSettings() }.tint(accent)
+    case .catchUp: CatchUpSettingsView()
+    case .spaceCleanup:
+      SettingsForm {
+        if let delegate = store.controls as? AppDelegate {
+          SpaceCleanupSettings(delegate: delegate, route: store.remoteBackend?.context.binding.route)
+        }
+      }.tint(accent)
+    case .fullBackup: FullBackupSettingsView()
+    case .backend: BackendSettingsView()
+    case .audit: AuditPage()
+    }
+  }
+}
+
+/// 远端后台只走信箱或没核对上时，模型和 AI 工具改不了。
+struct DirectConnectionNotice: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+  let message: String
+  var body: some View {
     SettingsForm {
       Section {
         SettingsMessage(text: message, warning: false)
-        Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
+        Button(L10n.Settings.openBackendSettings) { store.openBackendSettings() }
       }
     }
     .tint(accent)
+  }
+}
+
+/// 设置里点进下一级的一行：左边名字，右边当前值和箭头；要处理的问题写在名字下面。
+struct SettingsLinkRow: View {
+  let title: String
+  var value: String? = nil
+  var warning = false
+  var message: String? = nil
+  var chevron = true
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).foregroundStyle(Palette.ink)
+          if let message {
+            Text(message).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        Spacer(minLength: 12)
+        if let value, !value.isEmpty {
+          Text(value).foregroundStyle(warning ? Palette.attention : Palette.muted).lineLimit(1)
+        }
+        if chevron { PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted) }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel([title, value, message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
   }
 }
 
@@ -161,10 +261,13 @@ struct GeneralSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @EnvironmentObject private var language: LanguageStore
   @Environment(ViewerStore.self) private var store
+  @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
 
   var body: some View {
     SettingsForm {
-      AppearanceSettingsSection()
+      if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
+        Section { AutoBackupSummaryRow(config: app.config) }
+      }
       Section {
         LoginStartupRows()
         SettingsRow {
@@ -183,12 +286,12 @@ struct GeneralSettingsView: View {
             SettingsHelp(topic: L10n.Settings.language, text: L10n.Settings.languageNote)
           }
         }
-      } header: {
-        Text(L10n.Settings.preferences)
+        SettingsLinkRow(title: L10n.Settings.appearance, value: appearance.title) {
+          store.path.append(.settings(.appearance))
+        }
       }
-      Section(L10n.Settings.about) {
+      Section {
         SettingsVersionRow(notice: store.update)
-        SettingsRow(L10n.Settings.build, value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? L10n.Settings.localBuild)
       }
     }
     .tint(accent)
@@ -233,9 +336,9 @@ private struct LoginStartupRows: View {
 
 // MARK: 后台服务
 
-struct HubSettingsView: View {
+/// 高级 › 后台服务：本机端口和详细状态在上，连接远端后台在下。
+struct BackendSettingsView: View {
   @Environment(\.viewerAccent) private var accent
-  let openModels: () -> Void
   @Environment(ViewerStore.self) private var store
   @Environment(\.openURL) private var openURL
   @State private var info: HubPortSettings?
@@ -245,33 +348,17 @@ struct HubSettingsView: View {
   @State private var busy = false
   @State private var message: String?
   @State private var error: String?
-  @State private var relaySettings: RelaySettings?
 
   var body: some View {
     let c = store.capture
     let model = store.remoteBackend
-    ScrollViewReader { proxy in
-      SettingsForm {
-        if store.canManageBackend {
-          // 分组表单要直接拿到 Section，各分组按路由重读，避免错位。
-          DeviceSettingsSection(relaySettings: relaySettings)
+    SettingsForm {
+      if let model {
+        RemoteBackendSettingsSection(model: model, queue: c.queue, sent: c.sent, openModels: store.openModelSettings) {
+          localRows(c)
         }
-        RelaySettingsSection { relaySettings = $0 }
-        if let model {
-          RemoteBackendSettingsSection(model: model, queue: c.queue, sent: c.sent, openModels: openModels) {
-            localRows(c)
-          }
-        } else if !store.isRemoteBackend {
-          Section(L10n.Settings.backgroundService) {
-            SettingsRow(L10n.Settings.currentBackend, value: L10n.Settings.thisMac)
-            localRows(c)
-          }
-        }
-      }
-      .onChange(of: store.focusDeviceList && store.canManageBackend, initial: true) { _, requested in
-        guard requested else { return }
-        proxy.scrollTo(DeviceSettingsSection.scrollAnchor, anchor: .top)
-        store.focusDeviceList = false
+      } else if !store.isRemoteBackend {
+        Section(L10n.Settings.backgroundService) { localRows(c) }
       }
     }
     .tint(accent)
@@ -301,9 +388,6 @@ struct HubSettingsView: View {
   }
 
   @ViewBuilder private func localRows(_ c: CaptureSnapshot) -> some View {
-    SettingsRow(L10n.Settings.address) {
-      Text(store.api.base.host ?? "").font(.mono(TextSize.body)).textSelection(.enabled)
-    }
     let config = (store.controls as? AppDelegate)?.config
     let localEditable = config?.allowsLocalHub == true && config?.fixedPort == nil && ProcessInfo.processInfo.environment["RA_PORT"] == nil
     let editable = !store.isRemoteBackend && (info?.locked == false || (offline && localEditable && AppSetup.activity != .running))
@@ -416,63 +500,106 @@ struct HubSettingsView: View {
   }
 }
 
-// MARK: 隐私（只读展示）
+// MARK: 隐私
 
 struct PrivacySettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
+  @State private var deletionRequest: RecentDeletionSheet.Request?
 
   var body: some View {
-    let c = store.capture
     SettingsForm {
-      Section(L10n.Settings.pauseRecording) {
-        switch c.state {
-        case .paused(let until):
-          SettingsRow(L10n.Settings.pausedUntil(ViewerFormat.clock(until))) { Button(L10n.Settings.resumeRecording) { store.perform(.resume) } }
-        default:
-          SettingsRow(c.statusTitle) {
-            if c.hasEnabledSource {
-              HStack {
-                Button(L10n.Settings.pauseOneHour) { store.perform(.pauseHour) }
-                Button(L10n.Settings.pauseUntilTomorrow) { store.perform(.pauseTomorrow) }
-              }
-            }
+      Section {
+        if let binding = store.recentDeletionBinding {
+          Button { deletionRequest = .init(binding: binding) } label: {
+            Text(L10n.Settings.deleteRecentRecords).foregroundStyle(Palette.attention)
+              .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }
+          .buttonStyle(.plain)
         }
+        SettingsLinkRow(title: L10n.Settings.whatAIHasRead) { store.path.append(.settings(.audit)) }
+        AudioRetentionLinkRow()
+        SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent) { store.path.append(.settings(.privacyRules)) }
       }
+    }
+    .tint(accent)
+    .onChange(of: store.recentDeletionBinding) { _, binding in
+      if deletionRequest?.binding != binding { deletionRequest = nil }
+    }
+    .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
+  }
+}
+
+struct PrivacyRulesView: View {
+  var body: some View {
+    SettingsForm {
       Section {
         SettingsRow(L10n.Settings.passwordsAndKeys, value: L10n.Settings.redactionRule)
         SettingsRow(L10n.Settings.privateContent, value: L10n.Settings.privateDefaultRule)
         SettingsRow(L10n.Settings.deletedRecords, value: L10n.Settings.deletionRule)
-      } header: {
-        Text(L10n.Settings.handlingRules)
       } footer: {
         Note(L10n.Settings.privateSearchNote)
       }
     }
   }
-
-
 }
 
-// MARK: 维护
+// MARK: 高级
 
-struct MaintenanceSettingsView: View {
+struct AdvancedSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+  @State private var installExtension = false
+
+  var body: some View {
+    let remote = store.isRemoteBackend
+    SettingsForm {
+      SummaryScheduleSection()
+      Section(L10n.Settings.data) {
+        SettingsLinkRow(title: L10n.Settings.catchUp) { store.path.append(.settings(.catchUp)) }
+        if store.controls is AppDelegate {
+          SettingsLinkRow(title: L10n.Settings.freeUpSpace) { store.path.append(.settings(.spaceCleanup)) }
+        }
+        SettingsLinkRow(title: L10n.Settings.fullBackupAndVerification) { store.path.append(.settings(.fullBackup)) }
+        SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
+          Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
+        }
+      }
+      Section(L10n.Settings.other) {
+        SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
+        if store.controls != nil {
+          SettingsLinkRow(title: L10n.Settings.addLocalPlugin, chevron: false) {
+            store.extensions.preview = nil
+            store.extensions.error = nil
+            installExtension = true
+          }
+          .disabled(!store.capture.pluginsAvailable || store.extensions.busy)
+        }
+        SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }
+        DiagnosticSettingsRow()
+      }
+    }
+    .tint(accent)
+    .onAppear { store.perform(.refreshExtensions) }
+    .sheet(isPresented: $installExtension) {
+      ExtensionInstallView(updating: nil, onInstall: { store.path.append(.source($0)) }).environment(store)
+    }
+  }
+}
+
+/// 高级 › 补记录：每项写明做什么、读哪些来源、是否去重、是否整理（docs/rules/settings-ui.md）。
+struct CatchUpSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @State private var backfillFrom = Calendar.current.date(byAdding: .day, value: -(DistillDateRange.defaultDays - 1), to: Date())!
   @State private var backfillTo = Date()
   @State private var requests: [DistillRequestInfo] = []
   @State private var requestError: String?
-  @State private var keys: KeyBackup.State = .idle
 
   var body: some View {
     let c = store.capture
-    let remote = store.isRemoteBackend
     SettingsForm {
-      if let delegate = store.controls as? AppDelegate {
-        SpaceCleanupSettings(delegate: delegate, route: store.remoteBackend?.context.binding.route)
-      }
-      // 每项写明做什么、读哪些来源、是否去重、是否整理（docs/rules/settings-ui.md）。
-      Section(L10n.Settings.catchUp) {
+      Section {
         if !c.pluginsAvailable { SettingsMessage(text: L10n.Settings.missingSources) }
         operation(.syncAll, L10n.Settings.sync, note: L10n.Settings.syncAllNote, summary: latest("round")?.statusText)
         operation(.reimportRecent, L10n.Settings.importRecords, note: L10n.Settings.reimportNote)
@@ -499,38 +626,8 @@ struct MaintenanceSettingsView: View {
           SettingsMessage(text: L10n.Settings.backfillDirectNotice, warning: false)
         }
       }
-      Section(L10n.Settings.dataAndBackups) {
-        SettingsRow {
-          // 同其他复制按钮：复制后按钮写“已复制”，1.5 秒后复原（docs/ui.md）。
-          Button(keys == .running ? L10n.Settings.loading : keys == .copied ? L10n.Settings.copied : L10n.Settings.copy) {
-            Task {
-              keys = .running
-              keys = await KeyBackup.copy()
-              if keys == .copied { try? await Task.sleep(for: .seconds(1.5)); if keys == .copied { keys = .idle } }
-            }
-          }.disabled(keys == .running)
-        } label: {
-          Text(L10n.Settings.keyBackup(onThisMac: remote))
-          caption(L10n.Settings.keyBackupNote)
-        }
-        if case .failed(let message) = keys { SettingsMessage(text: message) }
-        if !remote, let app = store.controls as? AppDelegate {
-          IncrementalBackupSettingsRows(config: app.config, restore: app.restoreHistory,
-                                        completed: { store.clearViewerCacheState() })
-          DataBackupSettingsRow(config: app.config)
-        }
-        HistoryVerificationSettingsRow(config: (store.controls as? AppDelegate)?.config ?? Config.load())
-        SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
-          Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
-        }
-      }
-      Section(L10n.Settings.troubleshooting) {
-        SettingsRow(L10n.Settings.runLog) {
-          Button(L10n.Settings.open) { store.path.append(.runtime) }
-        }
-        DiagnosticSettingsRow()
-      }
     }
+    .tint(accent)
     .task(id: store.canManageBackend) {
       guard store.canManageBackend else { return }
       // 有排队或执行中的请求时 3 秒刷新一次，否则 30 秒。
@@ -574,6 +671,52 @@ struct MaintenanceSettingsView: View {
       try await store.api.requestBackfill(start: backfillFrom, end: backfillTo)
       await loadRequests()
     } catch { requestError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+/// 高级 › 整库备份与核验。连着远端后台时，这台 Mac 的密钥备份也在这里（自动备份只管本机后台）。
+struct FullBackupSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    let remote = store.isRemoteBackend
+    let app = store.controls as? AppDelegate
+    SettingsForm {
+      Section {
+        if remote { KeyBackupRow() }
+        if !remote, let app { DataBackupSettingsRow(config: app.config) }
+        HistoryVerificationSettingsRow(config: app?.config ?? Config.load())
+      }
+    }
+    .tint(accent)
+  }
+}
+
+/// 复制密钥备份。同其他复制按钮：复制后按钮写“已复制”，1.5 秒后复原（docs/ui.md）。
+struct KeyBackupRow: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var keys: KeyBackup.State = .idle
+
+  var body: some View {
+    SettingsRow {
+      Button(keys == .running ? L10n.Settings.loading : keys == .copied ? L10n.Settings.copied : L10n.Settings.copy) {
+        Task {
+          keys = .running
+          keys = await KeyBackup.copy()
+          if keys == .copied {
+            store.backupKeyHint = false
+            try? await Task.sleep(for: .seconds(1.5))
+            if keys == .copied { keys = .idle }
+          }
+        }
+      }.disabled(keys == .running)
+    } label: {
+      Text(L10n.Settings.keyBackup(onThisMac: store.isRemoteBackend))
+      Text(L10n.Settings.keyBackupStorageNote).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if case .failed(let message) = keys { SettingsMessage(text: message) }
   }
 }
 

@@ -27,8 +27,8 @@ import Testing
   dayState.detailed.expanded = ["fixture-segment"]
   store.path.append(.reviewRecord("record-1"))
 
-  store.showSettings(.models)
-  #expect(store.settingsGroup == .models)
+  store.showSettings(.ai)
+  #expect(store.settingsGroup == .ai)
   #expect(store.path.isEmpty)
   let readerBinding = store.pathBinding(for: .reading)
   readerBinding.wrappedValue = []  // A late write-back from the removed stack.
@@ -42,7 +42,7 @@ import Testing
   #expect(dayState.expanded == "fixture-segment")
   #expect(dayState.detailed.expanded == ["fixture-segment"])
   #expect(dayState.detailed.selection == .record("record-1"))
-  #expect(preferences.string(forKey: SettingsGroup.preferenceKey) == "models")
+  #expect(preferences.string(forKey: SettingsGroup.preferenceKey) == "ai")
 
   store.section = .search
   store.timelineSearch = "潮声"
@@ -165,7 +165,7 @@ import Testing
 
   @objc func openSettingsOriginal() {
     guard store.settingsPresented, store.path.last == .runtime else {
-      store.showSettings(.maintenance)
+      store.showSettings(.advanced)
       return
     }
     let date = TimelineDay.key(store.reviewDay ?? .now)

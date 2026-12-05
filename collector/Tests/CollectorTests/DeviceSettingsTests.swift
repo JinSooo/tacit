@@ -98,7 +98,7 @@ private func fixture() -> DeviceSettings {
   defer { UserDefaults.standard.set(storedGroup, forKey: "settings.group") }
   store.showDeviceSettings()
   #expect(store.section == .settings && store.focusDeviceList)
-  #expect(UserDefaults.standard.string(forKey: "settings.group") == SettingsGroup.hub.rawValue)
+  #expect(UserDefaults.standard.string(forKey: "settings.group") == SettingsGroup.devices.rawValue)
   #expect(state.events.map(\.id) == [event.id])
   await state.acknowledge(pending, using: api)
   #expect(state.events.isEmpty)

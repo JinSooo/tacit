@@ -7,7 +7,7 @@ struct RecentDeletionSheet: View {
     let binding: HubBinding.Route
   }
 
-  static var title: String { L10n.text(zh: "删除最近记录", en: "Delete recent records") }
+  static var title: String { L10n.text(zh: "删除最近的记录", en: "Delete recent records") }
   let binding: HubBinding.Route
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss

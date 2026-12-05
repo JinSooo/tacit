@@ -183,7 +183,7 @@ private func summary(in directory: URL, reachable: Bool = false, status: Data? =
   #expect(SetupStatus.Reason.fromStandardError("setup_error:port_in_use\nother log") == .unknown)
   #expect(SetupStatus.Reason.fromStandardError("setup_error:unrecognized") == .unknown)
   #expect(L10n.Settings.setupFailure(.backgroundBlocked, lang: .en).contains("Login Items & Extensions"))
-  #expect(L10n.Settings.setupFailure(.portInUse, lang: .zh).contains("设备与连接"))
+  #expect(L10n.Settings.setupFailure(.portInUse, lang: .zh).contains("高级 › 后台服务"))
 }
 
 @Test func speechModelFailuresUseOnlyKnownLastLineAndCurrentLanguage() {
