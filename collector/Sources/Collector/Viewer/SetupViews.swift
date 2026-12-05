@@ -323,7 +323,7 @@ private struct AgentCopyButton: View {
 // MARK: 回顾 → 准备清单
 
 struct SetupChecklist: View {
-  @Environment(\.viewerAccent) private var accent
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let backend: AppSetup.ChecklistStep?
   let backendChecked: Bool
   let health: DistillHealth?
@@ -335,6 +335,29 @@ struct SetupChecklist: View {
   @State private var retryError: String?
   @State private var testing = false
   @State private var testResult: (ok: Bool, text: String)?
+  @State private var inViewport = false
+  @State private var sawUnfinished = false
+  @State private var hadUnfinished = false
+  @State private var phase = Phase.checklist
+  @State private var retiringSteps = Steps()
+
+  private enum Phase { case checklist, pending, checking, ready }
+
+  private struct Steps: Equatable {
+    var backend: AppSetup.ChecklistStep? = nil
+    var required: [DataSourceStatus] = []
+    var optionalSafari: DataSourceStatus? = nil
+  }
+
+  private struct Moment: Equatable {
+    let day: Date?
+    let unfinished: Set<String>
+    let resolved: Bool
+    let onPage: Bool
+    let windowVisible: Bool
+    let inViewport: Bool
+    let expanded: Bool
+  }
 
   private var permissions: (required: [DataSourceStatus], optionalSafari: DataSourceStatus?) {
     TimelineSetup.missingPermissions(in: store.capture.sources)
@@ -367,29 +390,109 @@ struct SetupChecklist: View {
   var body: some View {
     let unfinished = unfinished
     let expanded = !backendChecked || TimelineSetup.isExpanded(unfinished: unfinished, collapsedWith: remembered)
+    let resolved = backendChecked && backend == nil && health != nil && (store.isRemoteBackend || tools != nil)
+    let moment = Moment(day: store.reviewDay, unfinished: unfinished, resolved: resolved,
+                        onPage: store.showsTimelineForMoments, windowVisible: store.momentWindowVisible,
+                        inViewport: inViewport, expanded: expanded)
+    let permissions = permissions
+    let currentSteps = Steps(backend: backend, required: permissions.required, optionalSafari: permissions.optionalSafari)
     Group {
-      if backend != nil || !unfinished.isEmpty {
+      if backend != nil || !unfinished.isEmpty || phase != .checklist || (sawUnfinished && hadUnfinished) {
         VStack(alignment: .leading, spacing: 0) {
-          Button {
-            Motion.animate { collapsedWith = expanded ? unfinished.sorted().joined(separator: "|") : "" }
-          } label: {
-            HStack(spacing: 8) {
-              PhIcon("check-circle", size: 14)
-              Text(L10n.Settings.setupChecklist)
-              Spacer()
-              DisclosureChevron(expanded: expanded, sideways: true)
+          ZStack(alignment: .leading) {
+            Button {
+              Motion.animate { collapsedWith = expanded ? unfinished.sorted().joined(separator: "|") : "" }
+            } label: {
+              HStack(spacing: 8) {
+                PhIcon("check-circle", size: 14)
+                Text(L10n.Settings.setupChecklist)
+                Spacer()
+                DisclosureChevron(expanded: expanded, sideways: true)
+              }
+              .padding(.vertical, 4)
+              .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .disabled(!backendChecked || phase != .checklist)
+            .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+            .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
+            .opacity(phase == .ready ? 0 : 1)
+            .accessibilityHidden(phase == .ready)
+            if phase == .ready {
+              HStack(spacing: 8) {
+                EnsoMark(size: 15, duration: Motion.setupInkDuration, delay: Motion.setupReadyDelay)
+                Text(L10n.Settings.setupComplete).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
+              }
+              .transition(.opacity.animation(Motion.standard?.delay(Motion.setupReadyDelay)))
+            }
           }
-          .disabled(!backendChecked)
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
-          .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
-          if expanded { steps }
+          .onMomentViewportChange { inViewport = $0 }
+          if (phase == .checklist && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
+            VStack(alignment: .leading, spacing: 0) { steps }.transition(.reveal)
+          }
         }
+        .transition(.notice)
       } else if backendChecked {
         BackupReminderLine()
       }
+    }
+    .onChange(of: currentSteps) { old, new in
+      guard moment.onPage, moment.windowVisible, WindowVisibility.visible, !reduceMotion, !Motion.reduced else { return }
+      let liveIDs = Set(new.required.map(\.id))
+      let granted = Set(store.capture.sources.filter(\.permission.satisfied).map(\.id))
+      retiringSteps = Steps(
+        backend: new.backend == nil && backendChecked ? old.backend ?? retiringSteps.backend : nil,
+        required: (retiringSteps.required + old.required).filter { granted.contains($0.id) && !liveIDs.contains($0.id) },
+        optionalSafari: new.optionalSafari == nil && granted.contains("browser") ? old.optionalSafari ?? retiringSteps.optionalSafari : nil
+      )
+    }
+    .task(id: retiringSteps) {
+      guard retiringSteps != Steps() else { return }
+      do { try await Task.sleep(for: Motion.setupChecksHold) } catch { return }
+      Motion.animate(inViewport && WindowVisibility.visible ? Motion.standard : nil) { retiringSteps = Steps() }
+    }
+    .onChange(of: moment, initial: true) { old, new in
+      if old.day != new.day || !new.onPage {
+        hadUnfinished = new.onPage && !new.unfinished.isEmpty
+        sawUnfinished = hadUnfinished && new.windowVisible && new.inViewport
+        phase = .checklist
+        retiringSteps = Steps()
+        return
+      }
+      if !new.unfinished.isEmpty {
+        hadUnfinished = true
+        if new.windowVisible && new.inViewport { sawUnfinished = true }
+        phase = .checklist
+        return
+      }
+      if new.resolved && hadUnfinished {
+        hadUnfinished = false
+        if sawUnfinished {
+          if !new.windowVisible || !WindowVisibility.visible { phase = .pending }
+          else if new.inViewport {
+            let showsCheck = old.windowVisible && old.expanded && !reduceMotion && !Motion.reduced
+            Motion.animate { phase = showsCheck ? .checking : .ready }
+          }
+        }
+      } else if new.windowVisible && phase == .pending {
+        Motion.animate { phase = new.inViewport ? .ready : .checklist }
+      } else if (!new.windowVisible || !new.inViewport) && (phase == .checking || phase == .ready) {
+        phase = .checklist
+      }
+    }
+    .task(id: phase) {
+      switch phase {
+      case .checking:
+        do { try await Task.sleep(for: Motion.setupChecksHold) } catch { return }
+        Motion.animate { phase = .ready }
+      case .ready:
+        do { try await Task.sleep(for: Motion.setupReadyHold) } catch { return }
+        Motion.animate { phase = .checklist }
+      case .checklist, .pending:
+        break
+      }
+    }
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced && phase == .checking { phase = .ready }
     }
     .onChange(of: [unfinished, completed], initial: true) {
       collapsedWith = TimelineSetup.rememberedCollapse(unfinished: unfinished, completed: completed, collapsedWith: remembered)
@@ -401,15 +504,17 @@ struct SetupChecklist: View {
 
   @ViewBuilder private var steps: some View {
     let permissions = permissions
-    if let backend {
+    let required = permissions.required + retiringSteps.required
+    if let backend = backend ?? retiringSteps.backend {
+      let done = self.backend == nil
       switch backend {
       case .preparing:
-        step(done: false, title: L10n.Settings.preparingBackend, detail: nil) { EmptyView() }
+        step(done: done, title: L10n.Settings.preparingBackend, detail: nil) { EmptyView() }
       case .failed(let message):
         if retrying {
           step(done: false, title: L10n.Settings.preparingBackend, detail: nil) { EmptyView() }
         } else {
-          step(done: false, title: L10n.Settings.backgroundService, detail: retryError ?? message) {
+          step(done: done, title: L10n.Settings.backgroundService, detail: retryError ?? message) {
             VStack(alignment: .trailing, spacing: 4) {
               Button(L10n.Settings.prepareAgain) { Task { await retry() } }
               OpenLogsButton().buttonStyle(.accentLink).font(.system(size: TextSize.caption))
@@ -419,17 +524,16 @@ struct SetupChecklist: View {
       }
       Divider()
     }
-    if permissions.required.isEmpty {
+    if required.isEmpty {
       step(done: true, title: L10n.Settings.grantSystemPermissions, detail: nil) { EmptyView() }
-    } else {
-      ForEach(permissions.required, id: \.id) { source in
-        step(done: false, title: L10n.permission(source.permissionName ?? source.title), detail: nil) {
-          Button(L10n.Settings.grantPermission) { store.perform(.requestPermission(source.id)) }
-        }
+    }
+    ForEach(store.capture.sources.compactMap { current in required.first { $0.id == current.id } }) { source in
+      step(done: !permissions.required.contains { $0.id == source.id }, title: L10n.permission(source.permissionName ?? source.title), detail: nil) {
+        Button(L10n.Settings.grantPermission) { store.perform(.requestPermission(source.id)) }
       }
     }
-    if let safari = permissions.optionalSafari {
-      step(done: false, title: L10n.Settings.optionalFullDiskAccess, detail: L10n.Settings.safariPermissionNote) {
+    if let safari = permissions.optionalSafari ?? retiringSteps.optionalSafari {
+      step(done: permissions.optionalSafari == nil, title: L10n.Settings.optionalFullDiskAccess, detail: L10n.Settings.safariPermissionNote) {
         Button(L10n.Settings.grantPermission) { store.perform(.requestPermission(safari.id)) }
       }
     }
@@ -510,10 +614,7 @@ struct SetupChecklist: View {
 
   func step<Action: View>(done: Bool, title: String, detail: String?, @ViewBuilder action: () -> Action) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      // 完成的一步：虚线圈淡换成铜绿勾。
-      PhIcon(done ? "check-circle" : "circle-dashed", fill: done, size: 14)
-        .foregroundStyle(done ? accent : Palette.faint)
-        .id(done).transition(.opacity)
+      SetupStepCheck(done: done)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(done ? Palette.muted : Palette.ink)
@@ -526,7 +627,54 @@ struct SetupChecklist: View {
       if !done { action().font(.system(size: TextSize.body)) }
     }
     .padding(.vertical, 12)
-    .animation(Motion.standard, value: done)
+    .animation(inViewport && store.showsTimelineForMoments && store.momentWindowVisible ? Motion.standard : nil, value: done)
+  }
+}
+
+private struct SetupStepCheck: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(ViewerStore.self) private var store
+  let done: Bool
+  @State private var inViewport = false
+  @State private var fill = 0.0
+  @State private var stroke = 0.0
+
+  init(done: Bool) {
+    self.done = done
+    _fill = State(initialValue: done ? 1 : 0)
+    _stroke = State(initialValue: done ? 1 : 0)
+  }
+
+  var body: some View {
+    let reduced = reduceMotion || Motion.reduced
+    let shownFill = reduced ? (done ? 1.0 : 0.0) : fill
+    let shownStroke = reduced ? (done ? 1.0 : 0.0) : stroke
+    ZStack {
+      PhIcon("circle-dashed", size: 14).foregroundStyle(Palette.faint).opacity(1 - shownFill)
+      ZStack {
+        Circle().fill(accent).frame(width: 12.25, height: 12.25)
+        Path { path in
+          path.move(to: CGPoint(x: 4.3, y: 7.2))
+          path.addLine(to: CGPoint(x: 6.1, y: 9))
+          path.addLine(to: CGPoint(x: 9.7, y: 5.2))
+        }
+        .trim(from: 0, to: shownStroke)
+        .stroke(.black, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+        .blendMode(.destinationOut)
+      }
+      .compositingGroup()
+      .opacity(shownFill)
+    }
+    .frame(width: 14, height: 14)
+    .accessibilityHidden(true)
+    .onMomentViewportChange { inViewport = $0 }
+    .onChange(of: done, initial: true) { old, new in
+      let animate = !old && new && inViewport && store.showsTimelineForMoments && WindowVisibility.visible
+        && !reduced
+      Motion.animate(animate ? Motion.setupCheckFill : nil) { fill = new ? 1 : 0 }
+      Motion.animate(animate ? Motion.setupCheckStroke : nil) { stroke = new ? 1 : 0 }
+    }
   }
 }
 

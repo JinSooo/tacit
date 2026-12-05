@@ -117,6 +117,8 @@ struct HistoryRecordFocus: Equatable {
   var focusDeviceList = false
   var awaitingHistoryChoice = false
   var addingNote = false
+  /// Observable mirror of the main window's AppKit visibility for UI moments.
+  var momentWindowVisible = false
   private(set) var readingPage: Page = .review
   private(set) var settingsPresented = false
   private var readingPath: [Route] = []
@@ -169,6 +171,9 @@ struct HistoryRecordFocus: Equatable {
 
   private var activeStack: ViewerStack { settingsPresented ? .settings : .reading }
   var atSettingsRoot: Bool { settingsPath.isEmpty }
+  var showsTimelineForMoments: Bool {
+    section == .review && readingPath.isEmpty && !awaitingHistoryChoice && !addingNote && recentDeletionRequest == nil
+  }
 
   var path: [Route] {
     get { path(in: activeStack) }
