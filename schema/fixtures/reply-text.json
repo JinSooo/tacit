@@ -1,0 +1,47 @@
+[
+  {
+    "name": "粗体紧挨中文标点",
+    "text": "**结论：**可以合并，**（重要）**先备份",
+    "runs": [["结论：", "bold"], ["可以合并，"], ["（重要）", "bold"], ["先备份"]]
+  },
+  {
+    "name": "粗体里的代码",
+    "text": "用**`bun test`**跑一遍，**最多 `3` 次**",
+    "runs": [["用"], ["bun test", "bold code"], ["跑一遍，"], ["最多 ", "bold"], ["3", "bold code"], [" 次", "bold"]]
+  },
+  {
+    "name": "标题去掉井号，整行加粗",
+    "text": "## 结论\n先备份\n### `config.ts` 的改动\n#标签",
+    "runs": [["结论", "bold"], ["\n先备份\n"], ["config.ts", "bold code"], [" 的改动", "bold"], ["\n#标签"]]
+  },
+  {
+    "name": "代码块去掉围栏，里面不再解析",
+    "text": "运行：\n```sh\nbun test **\n# 说明\n```\n看结果",
+    "runs": [["运行：\n"], ["bun test **", "code"], ["\n"], ["# 说明", "code"], ["\n看结果"]]
+  },
+  {
+    "name": "代码里的星号不算排版",
+    "text": "`a ** b` 和 `*.ts`",
+    "runs": [["a ** b", "code"], [" 和 "], ["*.ts", "code"]]
+  },
+  {
+    "name": "斜体和删除线",
+    "text": "*大概* ~~周三~~ 周四，***一定***",
+    "runs": [["大概", "italic"], [" "], ["周三", "strike"], [" 周四，"], ["一定", "bold italic"]]
+  },
+  {
+    "name": "网址能点，指向文件的链接只留文字",
+    "text": "看 [发布说明](https://example.com/notes)、[main.ts](/Users/demo/main.ts) 和 https://example.com/a_b。",
+    "runs": [["看 "], ["发布说明", "", "https://example.com/notes"], ["、main.ts 和 "], ["https://example.com/a_b", "", "https://example.com/a_b"], ["。"]]
+  },
+  {
+    "name": "算式、文件名和通配符里的符号照原样",
+    "text": "2 * 3 * 4，snake_case_name，__init__，支持 *.ts、*.tsx，src/**/*.ts 与 test/**/*.ts",
+    "runs": [["2 * 3 * 4，snake_case_name，__init__，支持 *.ts、*.tsx，src/**/*.ts 与 test/**/*.ts"]]
+  },
+  {
+    "name": "列表、表格和没写完的标记照原样",
+    "text": "- 第一条\n* 第二条\n| a | b |\n**还没写完",
+    "runs": [["- 第一条\n* 第二条\n| a | b |\n**还没写完"]]
+  }
+]
