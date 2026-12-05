@@ -44,7 +44,7 @@ class RecordingNoticeTest {
         val recording = paused.copy(modelsReady = true, message = null)
         assertTrue(notice(recording)!!.openNotifications)
         assertEquals(
-            RecordingNotice("这台手机已被移除，请在电脑的 Tacit 中重新添加", SettingsRoutes.MAC),
+            RecordingNotice("此手机已断开同步", SettingsRoutes.MAC),
             notice(recording, notifications = false),
         )
     }
