@@ -278,6 +278,68 @@ test("同批混入旧记录时按替代依据消解；没有替代事实或具�
   } finally {ctx.cleanup();}
 });
 
+test.each([null, "p"].flatMap(projectId => ([
+  ["open", "展柜用哪种颜色还没定。", "展柜就用红色。"],
+  ["next", "给供应商打电话。", "不打电话了，改发邮件。"],
+  ["decision", "发布包版本定为 v2.0。", "改为 v2.1，原来的不发了。"],
+  ["decision", "目录工具只支持 Android。", "目录工具改为同时支持 Android 和 Mac。"],
+  ["decision", "货架清单用 Redis7。", "货架清单改用内存实现。"],
+] as const).map(([kind, old, change]) => ({ projectId, kind, old, change }))))(
+  "同一事项的明确改口可替换旧事实 %#", async ({ projectId, kind, old, change }) => {
+    const ctx = seed();
+    try {
+      ctx.add("old", "t", old, kind, note(0, old));
+      if (!projectId) {
+        ctx.store.upsertThread({ ...ctx.store.thread("t")!, project_id: null, project_hint: null });
+        ctx.store.moveThreadFacts("t", "t", null);
+      }
+      const newer = note(5, change);
+      ctx.attach("t", newer);
+      ctx.store.upsertThread({ ...ctx.store.thread("t")!, needs_regen: 1 });
+      const llm: LLM = { async complete<T>(req: LLMRequest) {
+        if (req.task !== "thread_digest") return { ok: true, ms: 1, data: { brief: change } as T };
+        const ref = (id: string) => Object.keys(req.refs!).find(key => req.refs![key] === id)!;
+        const record_id = ref(newer.id);
+        return { ok: true, ms: 1, data: { title: "展柜准备", detail, domain: "work", in_project: !!projectId, status_hint: "active",
+          new_facts: [{ kind: "decision", text: change, reason: "确认改口", confidence: 1, evidence: [record_id], supports: [{ record_id, text: change }] }],
+          invalidate: [{ fact_id: ref("old"), replaced_by: 0, support: null }] } as T };
+      } };
+      expect(await digestStep({ db: ctx.db, llm }, ctx.store, base + 10 * 60_000)).toMatchObject({ updated: 1, failed: 0 });
+      const oldFact = ctx.store.fact("old")!;
+      expect(oldFact.invalid_at).toBe(newer.t_start);
+      expect(ctx.store.facts("thread_id", "t")).toMatchObject([{ id: oldFact.superseded_by, kind: "decision", text: change, project_id: projectId }]);
+      expect(ctx.store.decisionCitations(oldFact.id, oldFact.superseded_by!)?.current?.record_id).toBe(newer.id);
+    } finally { ctx.cleanup(); }
+  },
+);
+
+test.each(["verified", "conditional", "forged", "failed"] as const)("只有核对通过的结果推测允许钳低过高置信度：%s", async mode => {
+  const ctx = seed();
+  try {
+    const waiting = "展柜灯具等待到货。", delivered = "展柜灯具已经到货并签收。";
+    ctx.add("wait", "t", waiting, "open", note(0, waiting));
+    const evidence = note(5, mode === "conditional" ? "如果展柜灯具已经到货并签收。"
+      : mode === "failed" ? "展柜灯具已经到货并签收后，验收结果已撤销。" : delivered);
+    ctx.attach("t", evidence);
+    ctx.store.upsertThread({ ...ctx.store.thread("t")!, needs_regen: 1 });
+    const llm: LLM = { async complete<T>(req: LLMRequest) {
+      if (req.task !== "thread_digest") return { ok: true, ms: 1, data: { brief: delivered } as T };
+      const ref = (id: string) => Object.keys(req.refs!).find(key => req.refs![key] === id)!;
+      const record_id = ref(evidence.id);
+      return { ok: true, ms: 1, data: { title: "展柜签收", detail, domain: "work", in_project: true, status_hint: "active",
+        new_facts: [{ kind: "inference", text: delivered, reason: null, confidence: mode === "failed" ? 0.7 : 0.95, evidence: [record_id],
+          supports: [{ record_id, text: mode === "forged" ? "展柜灯具今天中午到货了。" : delivered.replace(/。$/u, "") }] }],
+        invalidate: [{ fact_id: ref("wait"), replaced_by: 0, support: null }] } as T };
+    } };
+    const result = await digestStep({ db: ctx.db, llm }, ctx.store, base + 10 * 60_000);
+    expect(result.dropped_invalid_inference).toBe(mode === "conditional" ? 1 : 0);
+    expect(result.dropped_ungrounded).toBe(mode === "forged" ? 1 : 0);
+    const old = ctx.store.fact("wait")!;
+    expect(old.invalid_at).toBe(mode === "verified" ? evidence.t_start : null);
+    if (mode === "verified") expect(ctx.store.fact(old.superseded_by!)!).toMatchObject({ kind: "inference", confidence: 0.79, evidence: [evidence.id] });
+  } finally { ctx.cleanup(); }
+});
+
 test.each(["within", "adjacent", "gap", "different session", "different device", "conditional", "continue", "choice", "completed", "wrong assent", "private", "intervening", "corrected"])(
   "只有紧接明确提议的完整确认才支持改口：%s", async scenario => {
     const ctx = seed();

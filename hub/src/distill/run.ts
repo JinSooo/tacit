@@ -26,7 +26,7 @@ import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
 import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
-import { addressesStage, decisionCitation, decisionEvidenceReader, factEvidenceEnd, isDecision, publicEvidenceRecord, resultQuoteBounds } from "./decision-evidence.ts";
+import { addressesStage, decisionCitation, decisionEvidenceReader, factEvidenceEnd, isDecision, isReportedResult, publicEvidenceRecord, quoteBounds, resultQuoteBounds } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
 import { evidenceTime } from "./evidence-time.ts";
@@ -757,13 +757,17 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       ok = store.hub.db.transaction(() => {
         if (!stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         applyClassification(store, id, out);
-        // 改归属可能在本事务内撤下其他事项。下一次模型调用仍要检查之后发生的写入。
-        revision = contentRevision(d.db);
         const kept = out.new_facts.map(f => {
           const grounded = P.keepGroundedFacts([f], known)[0];
           if (!grounded) { dropped++; return null; }
-          // 不把高置信度推测自动改写成“已定”，也不替模型编一个置信度。
-          if (f.kind === "inference" && f.confidence >= 0.8) { invalidInference++; return null; }
+          if (f.kind === "inference" && f.confidence >= 0.8) {
+            const reported = isReportedResult(f.text) && f.supports.some(({ record_id, text }) => {
+              const record = publicEvidenceRecord(store.hub, record_id);
+              return record && resultQuoteBounds(record, text);
+            });
+            if (reported) return { ...grounded, confidence: 0.79 };
+            invalidInference++; return null;
+          }
           return grounded;
         });
         const ids = kept.map(f => {
@@ -776,27 +780,36 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         const valid = new Map(store.facts("thread_id", id).filter(f => f.origin === "llm").map(f => [f.id, f]));
         for (const inv of out.invalidate) {
           const old = valid.get(inv.fact_id);
-          if (!old || (old.project_id && isDecision(old))) continue;
+          if (!old) continue;
           const by = inv.replaced_by === null ? null : ids[inv.replaced_by] ?? null;
           if (inv.replaced_by !== null && by === null) continue; // 替代事实被过滤时，不能连带作废原事实
-          // 用新决定替换旧计划也要在项目步骤核对双方原话和作用范围。
-          if (store.thread(id)!.project_id && by && isDecision(store.fact(by)!)) continue;
+          const replacement = by ? store.fact(by)! : null;
+          const projectDecision = !!old.project_id && isDecision(old);
+          if (projectDecision && (!replacement || !isDecision(replacement) || !readDecisionEvidence(old).length)) continue;
+          const ownDecision = replacement?.project_id && isDecision(replacement) ? readDecisionEvidence(replacement) : null;
           const isOpen = old.kind === "open" || old.kind === "next";
+          const closeOpen = !replacement && isOpen;
+          const quoteRequirement = closeOpen ? "result" : isOpen && replacement?.kind === "inference" ? "no_failure" : "any";
           const oldEnd = factEvidenceEnd(old, recordId => publicEvidenceRecord(store.hub, recordId));
           const supports = inv.replaced_by === null ? [inv.support!] : out.new_facts[inv.replaced_by]!.supports;
           const verified = supports.flatMap(({ record_id, text }) => {
             const raw = publicEvidenceRecord(store.hub, record_id);
-            const bounds = raw && resultQuoteBounds(raw, text, old.text, isOpen);
+            const userTurns = ownDecision?.find(record => record.id === record_id)?.turns ?? [];
+            const bounds = raw && (ownDecision ? quoteBounds(userTurns, text)
+              : resultQuoteBounds(raw, text, closeOpen ? old.text : undefined, quoteRequirement));
             const citation = bounds && decisionCitation(store, record_id, text);
-            return citation && bounds && bounds.start > oldEnd && (!isOpen || addressesStage(old.text, text))
+            return citation && bounds && bounds.start > oldEnd && (!closeOpen || addressesStage(old.text, text))
               ? [{ citation, at: bounds.end }] : [];
           });
           if (!verified.length) continue;
           const { citation, at } = verified[0]!;
           const closed = new Date(at).toISOString();
-          if (by) store.invalidateFact(old.id, by, "llm", closed);
-          else store.hub.db.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(closed, old.id);
+          if (by) {
+            store.withdrawDependentThreads([old.id], id);
+            store.invalidateFact(old.id, by, "llm", closed);
+          } else store.hub.db.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(closed, old.id);
           store.setDecisionCitations(old.id, by, { previous: null, current: citation });
+          valid.delete(old.id);
         }
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
         const prevQuotes = ((detail as { quotes?: { record_id: string }[] })?.quotes ?? []).map(q => q.record_id);
@@ -811,6 +824,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         const partial = pieces.filter(p => !done.has(p.frameId) && doneParts.has(p.key)).map(p => p.key);
         store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), user_facts: factIds, fact_ids: currentFacts(),
           ...(partial.length ? { parts: partial } : {}), brief_frames: mark?.brief_frames ?? (thread.brief ? mark?.frames ?? [] : []) } satisfies DigestMark);
+        // 改归属或替换旧事实可能在本事务内撤下其他事项。下一次调用核对之后发生的写入。
+        revision = contentRevision(d.db);
         input = threadSummaryInput(store, id);
         appliedCall(d.db,r.call_id);
         return true;
@@ -894,7 +909,8 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
     const views: P.ThreadView[] = threads.filter(t => t.brief).map(t => ({ id: t.id, title: t.title, brief: t.brief!, project: p.name, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" }));
     // A failed brief can finish from its saved detail before the next comparison.
-    const request = pending && !p.needs_regen && p.detail != null ? null : projectRequest(store, id, p.name, views, lang, decisions);
+    const extraReviewDate = !p.needs_regen && !decisions?.canCompare ? localDateString(now) : undefined;
+    const request = pending && !p.needs_regen && p.detail != null ? null : projectRequest(store, id, p.name, views, lang, decisions, extraReviewDate);
     if (!p.needs_regen && !pending && !decisions?.canCompare && !request?.canResolve) {
       if (decisions?.changed) d.db.db.transaction(() => { if (stillCurrent()) decisions.save(); }).immediate();
       continue;
@@ -914,22 +930,15 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         continue;
       }
       if (request.canResolve) {
-        const reserved = d.db.db.transaction(() => {
-          if (!stillCurrent() || !request.reserve()) return false;
-          input = projectSummaryInput(store, id);
-          return true;
-        }).immediate();
+        const cooldown = extraReviewDate !== undefined ? activeCooldown(store, d.now?.() ?? now) : null;
+        if (cooldown) throw new ModelCooldown(cooldown.kind);
+        const reserved = d.db.db.transaction(() => stillCurrent() && request.reserve()).immediate();
         if (!reserved) { failed++; continue; }
       }
       calls++;
       const r = await complete<ProjectModelOutput>(d, { tier: "hour", task: "project", system: P.getPrompts(lang).PROJECT_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
-      if (!r.ok) {
-        if (!r.discarded && request.canResolve) {
-          d.db.db.transaction(() => { if (stillCurrent() && request.stillCurrent()) request.failedResponse(); }).immediate();
-        }
-        failed++; continue;
-      }
-      const reviewingOnly = !p.needs_regen && !decisions?.canCompare && request.canResolve;
+      if (!r.ok) { failed++; continue; }
+      const reviewingOnly = extraReviewDate !== undefined && request.canResolve;
       if (!reviewingOnly) detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
       const applied = store.hub.db.transaction(() => {
         const current = store.project(id);

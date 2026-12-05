@@ -1,7 +1,6 @@
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { threadPrompt, THREAD_SCHEMA, type FactView, type FrameView, type ProjectHint, type ThreadOutput } from "./prompts.ts";
 import { groundedQuote, knownUserTexts, withUserStatements } from "./quotes.ts";
-import { isDecision } from "./decision-evidence.ts";
 
 interface Support { record_id: string; text: string }
 export type ThreadModelOutput = Omit<ThreadOutput, "new_facts" | "invalidate"> & {
@@ -33,7 +32,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
     const id = `f${factRefs.size + 1}`; factRefs.set(f.id, id);
     return { ...f, id };
   });
-  const invalidatable = inputFacts.filter(f => f.origin === "llm" && (!f.scope?.project_id || !isDecision(f))).map(f => f.id);
+  const invalidatable = inputFacts.filter(f => f.origin === "llm").map(f => f.id);
   const refSchema = (values: string[]) => ({ type: "string", ...(values.length ? { enum: values } : {}) });
   const supportSchema = { type: "object", additionalProperties: false, required: ["record_id", "text"],
     properties: { record_id: refSchema([...current]), text: { type: "string", minLength: 1 } } };
