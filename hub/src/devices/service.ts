@@ -22,11 +22,12 @@ import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
 import { deleteTimelineSegment } from "../timeline.ts";
 import { DistillStore } from "../distill/store.ts";
+import { DistillRequests } from "../distill/requests.ts";
 import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
 import { directProjectionBytes, flushProjectionDraft, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
-import { localDateString, localDayStartAt } from "../local-date.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type ViewerOperation } from "./viewer-operations.ts";
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
@@ -47,6 +48,8 @@ export function deviceState(sql: HubDB["db"]) {
 }
 
 const invitationMs = 10 * 60_000;
+/** Same interval as the Mac and Windows windows (TimelineCatchUp). */
+const timelineCatchUpInterval = 30 * 60_000;
 const idPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const identityKey = "device_hub_id";
 const inviteKey = "device_pairing_invite";
@@ -115,6 +118,8 @@ export class DeviceService {
   private readonly audio: AudioStore;
   private readonly clock: () => number;
   private readonly keys: DeviceKeyStorage;
+  /** When each device last asked to catch up today; in memory, so a restart only allows one early repeat. */
+  private readonly catchUps = new Map<string, number>();
 
   constructor(private readonly hub: HubDB, private readonly port: number, private readonly deps: DeviceDeps = {}) {
     this.audio = new AudioStore(hub);
@@ -969,6 +974,21 @@ export class DeviceService {
     });
   }
 
+  /**
+   * Opening today's timeline on a phone catches it up, as the Mac window does (docs/rules/timeline.md). The phone
+   * applies the shared admission rule (schema/fixtures/timeline-catch-up.json); the hub only accepts today's date and
+   * at most one request per device every 30 minutes. The distill queue keeps deduplication, cooldown and execution.
+   */
+  private catchUpToday(device: string, body: Record<string, unknown>) {
+    if (typeof body.date !== "string" || localDayStart(body.date) === null) throw new InputError("date 必须是 YYYY-MM-DD");
+    const now = this.clock(), last = this.catchUps.get(device);
+    if (body.date !== localDateString(now)) return { request: null };
+    if (last !== undefined && now >= last && now - last < timelineCatchUpInterval) return { request: null };
+    const { request } = new DistillRequests(this.hub).create({ kind: "regen_days", from: body.date, to: body.date }, now);
+    this.catchUps.set(device, now);
+    return { request: { id: request.id, status: request.status } };
+  }
+
   private async runViewerOperation(route: ViewerOperation, actor: ViewerActor): Promise<Result> {
     const response = await this.viewerHandler!(route, actor);
     if (route.binary && response.ok) {
@@ -1094,6 +1114,7 @@ export class DeviceService {
       case "conversations": return ok({ conversations: this.conversations(device, body) });
       case "conversations.put": return ok(this.putConversations(device, body));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
+      case "timeline.catch-up": return ok(this.catchUpToday(device, body));
       case "status.get": {
         if (this.deps.getStatus) return ok(this.deps.getStatus(role));
         const snapshot = this.viewerStatus?.() ?? hubStatus(this.hub, { port: null, lanPort: this.open ? this.lanPort : null, now: this.clock(), relay: this.relay.status() });

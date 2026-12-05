@@ -20,6 +20,7 @@ internal class RelayTimeline(
     private val pending = state.optJSONObject("pending") ?: JSONObject().also { state.put("pending", it) }
     private val ops = listOf("relay", "projection.pull", "projection.ack")
     private val view get() = state.optString("role") == "view"
+    val isViewer get() = view
 
     val replyIds get() = ops.mapNotNull { pending.optJSONObject(it)?.optionalString("nonce") }.toSet()
 

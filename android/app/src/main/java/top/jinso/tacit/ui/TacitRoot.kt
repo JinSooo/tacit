@@ -60,6 +60,13 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
         timelineDays.values.firstNotNullOfOrNull { day -> day.entries.firstOrNull { it.key == key } }
     }
     LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
+    // Catch-ups follow what you are reading: today's timeline itself, not a page opened over it or another day.
+    val todayShown = vault != null && !locked && !settingsOpen && detail == null && conversation.isEmpty() &&
+        timelineItem == null && day == clock.today
+    DisposableEffect(todayShown) {
+        app.sync.catchUp.todayShown = todayShown
+        onDispose { app.sync.catchUp.todayShown = false }
+    }
     val snackbar = remember { SnackbarHostState() }
     fun notify(text: String) { scope.launch { snackbar.showSnackbar(text) } }
     fun offerUndo(text: String, undo: suspend () -> Unit) {

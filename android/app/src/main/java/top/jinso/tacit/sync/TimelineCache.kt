@@ -45,6 +45,8 @@ internal fun TimelineItem.matchesDevice(kind: String?): Boolean =
 internal data class TimelineDay(
     val overview: String?, val items: List<TimelineItem>, val drafts: List<TimelineItem>,
     val range: TimelineDayRange?, val draftRange: TimelineDayRange? = range,
+    /** Where the computer's polishing has reached on this day; the catch-up rule compares against it. */
+    val cutoff: Instant? = null,
 )
 
 internal data class TimelineSnapshot(
@@ -121,7 +123,7 @@ private class CachedDay(private val date: LocalDate, val data: JSONObject) {
             TimelineDayRange(ranges.maxOf { it.start }, ranges.minOf { it.end }).ordered()
         }
         day = TimelineDay(detail?.optionalString("summary") ?: data.optionalString("brief"),
-            items.items(), drafts.items(draft = true), range, draftRange)
+            items.items(), drafts.items(draft = true), range, draftRange, detail?.offsetTime("cutoff")?.toInstant())
     }
     val references = (day.items + day.drafts).flatMap { it.recordIds }.toSet() +
         detail?.optJSONArray("omitted_record_ids")?.strings().orEmpty()
