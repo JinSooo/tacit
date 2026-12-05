@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -247,13 +248,124 @@ test("reimporting a recovered hour after its part counter expires does not reuse
   const appended = "synthetic late historical entry";
   s.append(appended, 2, later);
   const command = [...s.command, "--since", new Date(hour).toISOString()];
-  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  // The old receipt was pruned. The receiver recognizes the unchanged reference.
+  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 1, duplicates: 1, stateWritten: true });
   expect(s.stored()).toEqual(expect.arrayContaining([
     expect.objectContaining({ body: `[我] ${pendingText}` }),
     expect.objectContaining({ body: `[我] ${appended}` }),
   ]));
   expect(s.stored()).toHaveLength(2);
   expect(await s.run(later + 5, { command })).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("a reset after old receipts expire preserves history references and tombstones", async () => {
+  const s = setup();
+  const old = -20 * 24 * 60;
+  s.append("synthetic erased history", old, old, "synthetic-erased");
+  s.append("synthetic retained history", old, old, "synthetic-retained");
+  const command = [...s.command, "--since", new Date(hour + old * MINUTE).toISOString()];
+  expect(await s.run(5, { command })).toMatchObject({ accepted: 2, stateWritten: true });
+  const erased = s.db.db.prepare("SELECT id, source_ref FROM records WHERE source_ref LIKE 'synthetic-erased#%'")
+    .get() as { id: string; source_ref: string };
+  expect(s.db.delete(erased.id)).toBe(true);
+  expect(s.db.db.prepare("SELECT source_ref FROM tombstones WHERE id=?").get(erased.id)).toEqual({ source_ref: erased.source_ref });
+  expect(s.stored()).toHaveLength(1);
+
+  // A normal delivery prunes the expired receipts even on the previous version.
+  s.append("synthetic current note", 6, 6, "synthetic-current");
+  expect(await s.run(10)).toMatchObject({ accepted: 1, stateWritten: true });
+  const retained = s.stored();
+  expect(retained).toHaveLength(2);
+  openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  const log = collectLogs();
+  expect(await s.run(11)).toMatchObject({ accepted: 0, stateWritten: true });
+  expect(log.mock.calls).toEqual([[restartLog]]);
+  for (const minute of [12, 90 * 24 * 60]) {
+    expect(await s.run(minute, { command })).toMatchObject({ accepted: 0, duplicates: 2, stateWritten: true });
+    expect(s.stored()).toEqual(retained);
+  }
+});
+
+test("confirmed hashes age out after recovery and new hours use the ordinary reference", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  expect(await s.run(2)).toMatchObject({ accepted: 0, stateWritten: true });
+  openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  const progressFile = join(s.stateDir, "delivery.sqlite");
+  const confirmations = () => {
+    const db = new Database(progressFile, { readonly: true });
+    try { return db.query("SELECT hour FROM confirmed ORDER BY hour").all(); } finally { db.close(); }
+  };
+  expect(confirmations()).toEqual([{ hour }]);
+  expect(s.inspect().recovering).toBeUndefined();
+  expect(s.inspect().recoveryWindows).toEqual([expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) })]);
+  const later = 10 * 24 * 60;
+  s.append("synthetic newest note", later, later);
+  expect(await s.run(later + 4)).toMatchObject({ accepted: 1, stateWritten: true });
+  const newHour = hour + later * MINUTE;
+  expect(confirmations()).toEqual([{ hour: newHour }]);
+  expect(s.stored()).toContainEqual(expect.objectContaining({
+    source_ref: `synthetic-session#${new Date(newHour).toISOString()}`, body: "[我] synthetic newest note",
+  }));
+});
+
+test("damaged delivery SQLite state is quarantined and collection resumes", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  const progressFile = join(s.stateDir, "delivery.sqlite");
+  const damaged = Buffer.alloc(4096, 0x41);
+  fs.writeFileSync(progressFile, damaged);
+  s.append("synthetic note after database damage", 6);
+  const log = collectLogs();
+  expect(await s.run(10)).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  expect(log.mock.calls).toEqual([[restartLog]]);
+  expect(fs.readFileSync(progressFile + ".corrupt")).toEqual(damaged);
+  expect(await s.run(11)).toMatchObject({ accepted: 0, duplicates: 0, stateWritten: true });
+  expect(fs.existsSync(progressFile + ".corrupt")).toBe(false);
+  expect(s.stored()).toHaveLength(2);
+  expect(s.stored()).toContainEqual(expect.objectContaining({ body: "[我] synthetic note after database damage" }));
+});
+
+test("a busy delivery SQLite database is preserved for the next run", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  const progressFile = join(s.stateDir, "delivery.sqlite");
+  const original = fs.readFileSync(progressFile);
+  const connection = new Database(progressFile);
+  connection.exec("BEGIN EXCLUSIVE");
+  const log = collectLogs();
+  try {
+    expect(await s.run(6)).toMatchObject({ failure: "storage", warnings: ["session_state_storage"] });
+    expect(fs.readFileSync(progressFile)).toEqual(original);
+    expect(fs.existsSync(progressFile + ".corrupt")).toBe(false);
+    expect(log.mock.calls.some(([line]) => line === restartLog)).toBe(false);
+  } finally { connection.close(); }
+  expect(await s.run(7)).toMatchObject({ accepted: 0, stateWritten: true });
+});
+
+test("legacy global recovery numbering is confined to existing numbered buckets", async () => {
+  const s = setup();
+  fs.mkdirSync(s.stateDir, { recursive: true });
+  const old = { ...legacyState(), recoveryNamespace: "a".repeat(32) };
+  const store = openSessionCheckpoint(s.stateDir, { dataDir: s.dataDir, env: s.env });
+  try {
+    const stage = store.stage();
+    try { expect(stage.publish(old)).toBe(true); }
+    finally { stage.discard(); }
+  } finally { store.close(); }
+  s.append("synthetic historical entry", -20 * 24 * 60, 1, "synthetic-history");
+  const command = [...s.command, "--since", new Date(hour - 21 * 24 * 60 * MINUTE).toISOString()];
+  expect(await s.run(5, { command })).toMatchObject({ accepted: 2, stateWritten: true });
+  const recent = new Date(hour).toISOString();
+  const ancient = new Date(hour - 20 * 24 * 60 * MINUTE).toISOString();
+  expect(s.stored()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source_ref: `synthetic-session#r${old.recoveryNamespace}#${recent}#5` }),
+    expect.objectContaining({ source_ref: `synthetic-history#${ancient}` }),
+  ]));
+  expect(s.inspect().recoveryNamespace).toBeUndefined();
 });
 
 function appendBatch(s: ReturnType<typeof setup>, firstText = pendingText) {
@@ -332,8 +444,91 @@ test("a receiver rejection counts once and does not block the batch or the scan"
   expect(log.mock.calls).toEqual([[JSON.stringify({
     location: "plugin.session_checkpoint_rejected", name: "Error", code: "session_record_rejected",
   })]]);
-  expect(await s.run(11)).toMatchObject({ accepted: 0, rejected: 0, duplicates: 0 });
+  const rejectedFile = join(s.stateDir, "delivery.sqlite");
+  expect(fs.readFileSync(rejectedFile).includes("synthetic unsupported entry")).toBe(false);
+  const stillOld = receiver(records => s.db.ingest(records.map(record => ({ ...record, source: "unsupported.session" })), "mac", "mac"));
+  expect(await s.run(11, stillOld.options)).toMatchObject({ accepted: 0, rejected: 1, duplicates: 0, stateWritten: true });
+  expect(stillOld.requests).toEqual([[expect.objectContaining({ body: "[我] synthetic unsupported entry" })]]);
+  expect(log.mock.calls).toHaveLength(2);
+  fs.unlinkSync(s.source);
+  expect(await s.run(12)).toMatchObject({ accepted: 1, rejected: 0, duplicates: 0, stateWritten: true });
+  expect(s.stored()).toHaveLength(3);
+  expect(await s.run(13)).toMatchObject({ accepted: 0, rejected: 0, duplicates: 0 });
 });
+
+test("expired rejections log once and can be imported again from their source", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  s.append("synthetic second rejected entry", 1, 1, "synthetic-second");
+  const reject = receiver(records => s.db.ingest(records.map(record => ({ ...record, source: "unsupported.session" })), "mac", "mac"));
+  const log = collectLogs();
+  expect(await s.run(5, reject.options)).toMatchObject({ rejected: 2, accepted: 0, stateWritten: true });
+  expect(s.inspect().sessions["claude:synthetic-session"]!.seen[String(hour)]).toEqual([]);
+  expect(s.inspect().sessions["claude:synthetic-second"]!.seen[String(hour)]).toEqual([]);
+  const progress = new Database(join(s.stateDir, "delivery.sqlite"));
+  try {
+    expect(progress.query("SELECT COUNT(*) AS n FROM rejected").get()).toEqual({ n: 2 });
+    expect(progress.query("SELECT COUNT(*) AS n FROM confirmed").get()).toEqual({ n: 0 });
+    progress.query("UPDATE rejected SET time = ?").run(Date.now() - 31 * 86400_000);
+  } finally { progress.close(); }
+
+  const transport = receiver(records => s.db.ingest(records));
+  expect(await s.run(6, transport.options)).toMatchObject({ accepted: 0, rejected: 0, stateWritten: true });
+  expect(transport.requests).toEqual([]);
+  expect(log.mock.calls.filter(([line]) => line === JSON.stringify({
+    location: "plugin.session_checkpoint_discarded", name: "Error", code: "session_rejected_discarded",
+  }))).toHaveLength(1);
+
+  const command = [...s.command, "--since", new Date(hour).toISOString()];
+  expect(await s.run(7, { command })).toMatchObject({ accepted: 2, rejected: 0, duplicates: 0, stateWritten: true });
+  expect(s.stored()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ body: `[我] ${pendingText}` }),
+    expect.objectContaining({ body: "[我] synthetic second rejected entry" }),
+  ]));
+  expect(s.stored()).toHaveLength(2);
+});
+
+test("rejection storage evicts the oldest records at the encrypted byte limit", async () => {
+  const s = setup();
+  fs.mkdirSync(s.stateDir, { recursive: true });
+  const store = openSessionCheckpoint(s.stateDir, { dataDir: s.dataDir, env: s.env });
+  const total = 64;
+  const ref = (index: number) => `synthetic-budget-${String(index).padStart(2, "0")}`;
+  try {
+    const stage = store.stage();
+    try {
+      const time = new Date(hour).toISOString();
+      const body = "甲".repeat(149_000);
+      for (let i = 0; i < total; i++) stage.record({
+        id: "0".repeat(26), schema: 1, device: "mac", source: "claude_code.session", source_ref: ref(i),
+        kind: "span", t_start: time, t_end: time, context: {}, title: "synthetic", body,
+        capture: { method: "file" }, sensitivity: "normal",
+      });
+      expect(stage.publish({ version: 2, since: hour, replaySince: hour, files: {}, sessions: {} })).toBe(false);
+    } finally { stage.discard(); }
+  } finally { store.close(); }
+
+  const log = collectLogs();
+  const reject = receiver(records => s.db.ingest(records.map(record => ({ ...record, source: "unsupported.session" })), "mac", "mac"));
+  expect(await s.run(5, reject.options)).toMatchObject({ accepted: 0, rejected: total, stateWritten: true });
+  expect(log.mock.calls.filter(([line]) => JSON.parse(line).code === "session_rejected_discarded")).toHaveLength(1);
+  const progress = new Database(join(s.stateDir, "delivery.sqlite"), { readonly: true });
+  try {
+    const queued = progress.query<{ count: number; bytes: number }, []>(
+      "SELECT COUNT(*) AS count, SUM(length(sealed)) AS bytes FROM rejected",
+    ).get()!;
+    expect(queued.count).toBeGreaterThan(0);
+    expect(queued.count).toBeLessThan(total);
+    expect(queued.bytes).toBeLessThanOrEqual(32 * 1024 * 1024);
+    const refs: RecordV1["source_ref"][] = [];
+    const stillOld = receiver(records => {
+      refs.push(...records.map(record => record.source_ref));
+      return s.db.ingest(records.map(record => ({ ...record, source: "unsupported.session" })), "mac", "mac");
+    });
+    expect(await s.run(6, stillOld.options)).toMatchObject({ rejected: queued.count, accepted: 0, stateWritten: true });
+    expect(refs).toEqual(Array.from({ length: queued.count }, (_, i) => ref(total - queued.count + i)));
+  } finally { progress.close(); }
+}, 20_000);
 
 test.each([false, true])("losing the key for the first pending batch logs its discard (baseline: %s)", async baseline => {
   const s = setup();

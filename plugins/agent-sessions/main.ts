@@ -18,20 +18,29 @@ const BATCH = 15 * 60_000;
 const RETENTION = 8 * 86400_000;
 const BODY_LIMIT = 150_000;
 const TRUNCATED = "…[已截断]";
-const PENDING_BYTES = 32 * 1024 * 1024;
-const PENDING_MESSAGES = 20_000;
+export const PENDING_BYTES = 32 * 1024 * 1024;
+export const PENDING_MESSAGES = 20_000;
 const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试";
 interface SessionWarnings { unrecognized?: number; damaged?: number }
-interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[] }
+interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[]; legacyRecoveryNamespace?: string }
 interface Session { provider: string; id: string; cwd: string | null; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
 interface FileProgress { offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null; skipped?: true; skipVersion?: number }
-export interface State { version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress }; sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress }; recoveryNamespace?: string }
-export interface SessionReceipt { hour: number; hashes: string[] }
+export interface RecoveryWindow { start: number; end: number }
+export interface State {
+  version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress };
+  sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress };
+  recoveryWindows?: RecoveryWindow[]; recovering?: RecoveryWindow; recoveryNamespace?: string;
+}
+export interface SessionReceipt { hour: number; hashes: string[]; stableRef?: true }
+
+function inRecoveryWindow(hour: number, window: RecoveryWindow) {
+  return hour <= window.end && hour + HOUR > window.start;
+}
 export interface Options extends SessionDirectories { device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number; since?: number; state?: State; confirmed?: string[]; excludeDirs?: string[]; onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
-const receiptHash = (session: string, hash: string) => digest([session, hash]);
+export const receiptHash = (session: string, hash: string) => digest([session, hash]);
 
 function repoRoot(cwd: string | null, paths: typeof path, exists: (file: string) => boolean): string | null {
   if (!cwd || !paths.isAbsolute(cwd)) return null;
@@ -50,28 +59,28 @@ function shorten(text: string, length: number): string {
 }
 
 async function emitBucket(options: Options, session: Session, hour: string, bucket: Bucket,
-  messages: Iterable<BufferedMessage>, replay?: string, expired = false) {
+  messages: Iterable<BufferedMessage>, recovered: boolean, expired: boolean) {
   const { id: app, label: name, source } = adaptersByCheckpointKey.get(session.provider)!.tool;
   const windows = (options.platform ?? process.platform) === "win32";
   const paths = windows ? path.win32 : path;
   const cwd = session.cwd && windows && /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(session.cwd)
     ? repositoryPath(session.cwd, "win32") : session.cwd;
   const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
-  // A reset can change grouping and lose the old part numbers. Keep the same session
-  // prefix for grouping, with a fresh namespace for the reconstructed record numbers.
-  // Leave room within source_ref's 512 characters for the namespace, hour and part.
-  const sessionRef = replay && session.id.length > 430 && [...session.id].length > 430
+  // Leave room within source_ref's 512 characters for the recovery hash, hour and part.
+  const replay = bucket.legacyRecoveryNamespace;
+  const sessionRef = (recovered || replay) && session.id.length > 430 && [...session.id].length > 430
     ? `${shorten(session.id, 397)}~${digest(session.id).slice(0, 32)}`
     : session.id;
   const hourRef = new Date(Number(hour)).toISOString();
   const ref = `${sessionRef}${replay ? `#r${replay}` : ""}#${hourRef}`;
   let body = "", firstUser: string | undefined, start = 0, end = 0, redactions = 0;
   let hashes: string[] = [];
+  let appended = false;
   const flush = async () => {
     const part = bucket.part + 1;
-    // An explicit import can revisit a recovered hour after its part counter
-    // expired. Identify its records by the actual messages so part 1 can't collide.
-    const sourceRef = replay && expired
+    // A content-derived reference cannot collide with the old part counter and
+    // allows the receiver to recognize an exact replay even after receipts expire.
+    const sourceRef = recovered
       ? `${sessionRef}#r${digest([hashes, start, end, body]).slice(0, 32)}#${hourRef}`
       : part === 1 ? ref : `${ref}#${part}`;
     const record: RecordV1 = {
@@ -83,11 +92,15 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
       ...(redactions ? { redactions } : {}),
     };
     if (!validateRecord(record).ok) throw new Error("记录不符合契约");
-    await options.onRecord?.(record, { hour: Number(hour), hashes });
+    await options.onRecord?.(record, { hour: Number(hour), hashes, ...(recovered ? { stableRef: true } : {}) });
     bucket.part = part;
     body = ""; firstUser = undefined; redactions = 0; hashes = [];
   };
-  for (const { message, hash } of messages) {
+  for (const { message, hash, appended: afterPrefix } of messages) {
+    // When an old checkpointed file has grown, preserve the old recovered
+    // record's body and give the append its own content reference.
+    if (recovered && expired && body && afterPrefix !== appended) await flush();
+    appended = afterPrefix;
     let text = message.text;
     if (message.role === "assistant" && text.length > 4000) {
       const prefix = shorten(text, 4000);
@@ -123,6 +136,15 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     for (const session of Object.values(state.sessions)) if (Array.isArray(session.seen)) session.seen = { [Math.floor(now / HOUR) * HOUR]: session.seen };
   }
   if (state.version !== 2 || !Number.isFinite(state.since) || !Number.isFinite(state.replaySince)) throw new Error("不支持的 checkpoint 格式");
+  // Older checkpoints never recorded when the namespace started. Keep their
+  // numbered buckets working without treating all earlier history as recovery.
+  if (state.recoveryNamespace) {
+    for (const session of Object.values(state.sessions)) for (const bucket of Object.values(session.buckets)) {
+      if (bucket.part) bucket.legacyRecoveryNamespace ??= state.recoveryNamespace;
+    }
+    delete state.recoveryNamespace;
+  }
+
   let damaged = 0, parsed = 0, unrecognized = 0, unrecognizedFile = false;
   const deferredDirectories: string[] = [];
   const deferredSessions = new Set<string>();
@@ -141,12 +163,12 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const wasConfirmed = (key: string, hash: string) => confirmed.size > 0 && confirmed.has(receiptHash(key, hash));
   const seen = new Map<string, Set<string>>();
   const bucketIds = new Map<Bucket, number>();
-  const add = (bucket: Bucket, message: Message, hash: string | null) => {
+  const add = (bucket: Bucket, message: Message, hash: string | null, appended = false) => {
     let id = bucketIds.get(bucket);
     if (id === undefined) { id = bucketIds.size; bucketIds.set(bucket, id); }
-    getBuffer().add(id, message, hash);
+    getBuffer().add(id, message, hash, appended);
   };
-  const queueMessage = (key: string, session: Session, message: Message | undefined) => {
+  const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false) => {
     if (!message || message.time < floor) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
@@ -156,7 +178,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (known.has(hash)) return;
     const hour = String(Math.floor(message.time / HOUR) * HOUR);
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
-    add(bucket, message, hash);
+    add(bucket, message, hash, appended);
   };
   // A deferred session keeps its original checkpoint, so only replace waiting
   // arrays when processing the corresponding buckets below.
@@ -222,7 +244,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         const cwd = adapter.cwd?.(event, sessionFile);
         if (typeof cwd === "string") session.cwd = cwd;
         progress.cwd = session.cwd;
-        queueMessage(progress.session, session, result.message);
+        const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
+        queueMessage(progress.session, session, result.message, appended);
       }
       parsed += fileParsed;
       unrecognized += fileUnknown;
@@ -299,8 +322,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       const closed = isClosed(hour, session, id);
       const buffer = getBuffer();
       if (!excluded) {
-        if (closed) await emitBucket(options, session, hour, bucket, buffer.messages(id), state.recoveryNamespace, Number(hour) + HOUR <= cutoff);
-        else {
+        if (closed) {
+          const active = state.recovering && inRecoveryWindow(Number(hour), state.recovering);
+          const recovered = !!active || !bucket.legacyRecoveryNamespace
+            && (state.recoveryWindows?.some(window => inRecoveryWindow(Number(hour), window)) ?? false);
+          const expired = Number(hour) + HOUR <= cutoff;
+          await emitBucket(options, session, hour, bucket, buffer.messages(id, recovered && expired), recovered, expired);
+        } else {
           bucket.hashes = [];
           for (const { message, hash } of buffer.messages(id)) {
             bucket.messages.push(message);
@@ -327,6 +355,12 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (Math.max(session.mtime, session.lastActivity ?? 0) < cutoff && !Object.values(session.buckets).some(bucket => bucket.messages.length)) delete state.sessions[key];
   }
   state.replaySince = Math.max(state.replaySince, replaySince);
+  const recovering = state.recovering;
+  if (recovering && (recovering.end < replaySince || !deferredDirectories.length
+    && !Object.values(state.sessions).some(session => Object.entries(session.buckets)
+      .some(([hour, bucket]) => bucket.messages.length && inRecoveryWindow(Number(hour), recovering))))) {
+    delete state.recovering;
+  }
   const warnings: SessionWarnings = {};
   const warn = options.onWarning ?? console.error;
   const lang = options.lang ?? "zh";

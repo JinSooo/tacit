@@ -170,9 +170,10 @@ export async function runPlugin(options: {
   const running = () => !interrupted && !storageFailed;
   let loggedRejection = false;
   let loggedRestart = false;
-  const deliver = () => sessionState!.deliver({
+  let loggedDiscard = false;
+  const sessionDelivery = {
     device, batchLimit, byteLimit: isStdio ? STDIO_BYTE_LIMIT - 128 : undefined, running,
-    async send(records) {
+    async send(records: RecordV1[]) {
       const result = await send(records);
       if (result?.rejected.length && !loggedRejection) {
         logFailure("plugin.session_checkpoint_rejected", { code: "session_record_rejected" });
@@ -180,13 +181,20 @@ export async function runPlugin(options: {
       }
       return result;
     },
-  });
+    onDiscard() {
+      if (loggedDiscard) return;
+      logFailure("plugin.session_checkpoint_discarded", { code: "session_rejected_discarded" });
+      loggedDiscard = true;
+    },
+  };
+  const deliver = () => sessionState!.deliver(sessionDelivery);
   const report = () => { options.report?.(summary); return summary; };
   const sessionOperation = async <T>(op: () => T | Promise<T>): Promise<T> => {
     try { return await op(); }
     catch (error) {
       if (error instanceof SessionCheckpointError) throw error;
-      throw new SessionCheckpointError("session_state_storage");
+      try { sessionState?.quarantine(error); }
+      finally { throw new SessionCheckpointError("session_state_storage"); }
     }
   };
   try {
@@ -201,7 +209,8 @@ export async function runPlugin(options: {
           loggedRestart = true;
         }
       }));
-      summary.stateWritten = await sessionOperation(deliver);
+      await sessionOperation(() => sessionState!.retryRejected(sessionDelivery));
+      if (running()) summary.stateWritten = await sessionOperation(deliver);
       if (!running()) {
         summary.exitCode = interrupted ? 143 : 0;
         summary.failure = interrupted ? "interrupted" : "storage";
@@ -286,6 +295,7 @@ export async function runPlugin(options: {
       const written = await sessionOperation(() => staged!.publish(checkpoint));
       summary.stateWritten = written || await sessionOperation(deliver) || summary.stateWritten;
       if (interrupted) summary.exitCode = 143;
+      if (running() && summary.stateWritten && !summary.rejected) await sessionOperation(() => sessionState!.completeRun());
     } else if (summary.exitCode === 0 && running() && !summary.rejected && !summary.protocolErrors && hasCheckpoint && !isSession) {
       const tempFile = join(dir, `.state-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
       try {
