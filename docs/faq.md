@@ -25,7 +25,7 @@ The app is free. Summaries use your own model allowance:
 - If you use a locally signed-in Claude Code or Codex account, summary calls count toward that account's usage.
 - If you configure an API provider or custom endpoint, calls are billed by that provider.
 
-You can control cost under **Settings › AI models** by adjusting how often activities are polished (after each activity, hourly, or evening only), how often the Day overview updates (hourly, every 3 hours, or evening only), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
+You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by adjusting how often activities are polished (after each activity, hourly, or evening only), how often the Day overview updates (hourly, every 3 hours, or evening only), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
 
 ## Timeline, summaries & accuracy
 
@@ -79,7 +79,7 @@ See [Sources & recording](sources-and-recording.md) for the full list of meeting
 
 ### Can I disable specific sources like recording, WeChat, or browser history?
 
-Yes. Every source has an independent toggle in **Settings › Sources**. When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is optional and only appears in the list after you add it via **Add source** (Mac) or **Add data source** (Windows); once added, you can turn it off while keeping it in the list. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
+Yes. Every source has an independent toggle in **Settings › Sources** (on Mac, Screen activity, Screen text, and Browser are grouped under **Screen and web**). When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is optional and only appears in the list after you add it via **Add source** (Mac) or **Add data source** (Windows); once added, you can turn it off while keeping it in the list. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
 
 ### Why does recording download ~270 MB of models on first use?
 
@@ -92,8 +92,8 @@ Voice activity detection, speaker separation, and speech-to-text run locally on 
 Tacit separates **reading sessions into your Timeline** from **letting AI tools query Tacit over MCP**:
 
 - **Session readers (into Timeline)**: Claude Code, Codex, Antigravity, OpenCode, CodeBuddy, WorkBuddy, Copilot CLI, Droid, Qwen Code, and Gemini CLI.
-- **One-click MCP connection**: Claude Code, Codex, and Claude Desktop in **Settings › AI tools** on Mac and Windows (Antigravity also supports one-click connect on Mac).
-- **Any other MCP tool** (such as Cursor or Kimi CLI): Copy the standard MCP configuration from **Other AI tools** in **Settings › AI tools**.
+- **One-click MCP connection**: Claude Code, Codex, and Claude Desktop in **Settings › AI** on Mac or **Settings › AI tools** on Windows (Antigravity also supports one-click connect on Mac).
+- **Any other MCP tool** (such as Cursor or Kimi CLI): Copy the standard MCP configuration from **Other AI tools** in **Settings › AI** on Mac or **Settings › AI tools** on Windows.
 
 See [AI tools & models](ai-tools-and-models.md) for setup details and available MCP tools.
 
@@ -103,7 +103,7 @@ Earlier versions used session-start hooks to inject a summary block into new pro
 
 ### Can AI tools modify or delete my records?
 
-No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Maintenance › Run log**.
+No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows).
 
 ## Platforms, sync & privacy
 
@@ -117,7 +117,7 @@ No. AI tools connect with a restricted identity that can only read, search, and�
 
 ### Can I use the Android app without a Mac?
 
-Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › Phone conversation summaries** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
+Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › Advanced › Phone conversation summaries** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
 
 ### Why does macOS or Windows block Tacit on first launch?
 
@@ -138,4 +138,4 @@ See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and d
 ### What happens when I delete a record, or if I lose my encryption key?
 
 - **Deleting a record** removes the original content from the database, leaves a content-free tombstone so re-imports won't bring it back, immediately withdraws affected summaries and Run log bodies, and propagates the deletion to paired devices.
-- **Losing your key**: Database and audio keys are stored in macOS Keychain, Windows DPAPI, or Android Keystore. Export a key backup from **Settings › Maintenance** and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.
+- **Losing your key**: Database and audio keys are stored in macOS Keychain, Windows DPAPI, or Android Keystore. Export a key backup from **Settings › General › Automatic backup** on Mac or **Settings › Maintenance** on Windows and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.

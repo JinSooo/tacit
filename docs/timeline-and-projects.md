@@ -33,7 +33,7 @@ Detailed view (also accessible via **All records for this day** at the bottom of
   - Fast steps run every 15 minutes (including on-demand updates for tasks you or an AI tool recently opened).
   - Full hourly passes update tasks, project overviews, and daily timelines.
   - Opening Today's timeline triggers a refresh if more than 30 minutes have passed since the last summary and new primary records have arrived.
-  - The Day overview updates hourly by default (configurable to every 3 hours or evening only in **Settings › AI models**).
+  - The Day overview updates hourly by default (configurable to every 3 hours or evening only in **Settings › Advanced › Summaries** on Mac or **Settings › AI models** on Windows).
   - At day's end, a wrap-up pass keeps the Simple timeline within 30 activities and merges adjacent segments of the same task.
 
 ## Projects and tasks

@@ -6,7 +6,7 @@ Mac and Windows can import text or chat exports with a local file plugin. Review
 
 ## Install and run a plugin
 
-1. Open **Settings › Sources › Add source**. On Mac, select **Install plugin from a folder…**. On Windows, select **Choose plugin folder…**.
+1. On Mac, open **Settings › Advanced › Install plugin from a folder…**. On Windows, open **Settings › Sources › Add data source** and select **Choose plugin folder…**.
 2. Choose a local folder containing `plugin.json`. Tacit reads the manifest and takes a code snapshot without running the plugin.
 3. Review the plugin's declared permissions and configuration. For file or directory fields declared under `access`, use the native file or folder picker to choose the input path.
 4. Confirm permissions and install. Installed plugins start **disabled**.

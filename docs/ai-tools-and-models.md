@@ -5,8 +5,8 @@ English | [简体中文](zh/ai-tools-and-models.md)
 | What do you want to do? | Where to go |
 | --- | --- |
 | Record AI sessions in the timeline | **Settings › Sources › AI sessions**. Mac and Windows share ten session readers. [Supported tools](sources-and-recording.md) |
-| Let an assistant look up your history | **Settings › AI tools**. Connect a local tool or copy the standard MCP configuration for another client. |
-| Summarize your timeline | **Settings › AI models**. Choose the model and how often it runs. |
+| Let an assistant look up your history | **Settings › AI** (Mac) or **Settings › AI tools** (Windows). Connect a local tool or copy the standard MCP configuration for another client. |
+| Summarize your timeline | Mac: the model under **Settings › AI › Summary model**, how often under **Settings › Advanced › Summaries**. Windows: both under **Settings › AI models**. |
 
 ## Connecting AI tools (MCP)
 
@@ -14,7 +14,7 @@ Tacit exposes a local Model Context Protocol (MCP) server so AI tools can query 
 
 ### One-click connection
 
-Open **Settings › AI tools** to connect or disconnect tested tools with one click:
+Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to connect or disconnect tested tools with one click:
 
 - **Claude Code** (Mac & Windows)
 - **Codex** (Mac & Windows)
@@ -25,7 +25,7 @@ Connecting registers Tacit's MCP server only (and removes any legacy session-sta
 
 ### Other MCP-compatible AI tools
 
-Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients—can connect using the configuration shown under **Settings › AI tools › Other AI tools**. Copy the snippet into that tool's MCP config; Tacit logs reads under the client name reported by the tool.
+Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients—can connect using the configuration shown under **Settings › AI › Other AI tools** on Mac or **Settings › AI tools › Other AI tools** on Windows. Copy the snippet into that tool's MCP config; Tacit logs reads under the client name reported by the tool.
 
 ### Available MCP tools
 
@@ -49,14 +49,14 @@ Save the key conclusions from this discussion to my Tacit history.
 
 ### Permissions and audit trail
 
-AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Maintenance › Run log**, including the client name and project context.
+AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), including the client name and project context.
 
 > [!NOTE]
 > When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
 
 ## Configuring Summary models
 
-Open **Settings › AI models** to choose which model Tacit uses to summarize your day.
+Open **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows to choose which model Tacit uses to summarize your day.
 
 ### Supported providers
 
@@ -77,7 +77,7 @@ Tacit runs three summary tasks: **Live** (polishing individual activities and co
 
 ### Frequency, daily token limit, and cooldowns
 
-Under **Settings › AI models › Timeline summarization**, you control how often Tacit calls your model:
+Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summarization** on Windows), you control how often Tacit calls your model:
 
 - **Timeline polish**: After each activity (30 min quiet), Hourly, or Evening only.
 - **Day overview**: Hourly, Every 3 hours, or Evening only.
