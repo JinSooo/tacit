@@ -408,16 +408,25 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     val audio = remember(app) { AudioController(app) }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    fun work(task: () -> CompletableFuture<Unit>, success: String) {
+    fun work(task: suspend () -> Unit) {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
-            try { withContext(Dispatchers.IO) { task().get() }; notify(success) }
-            catch (_: Exception) { notify(strings.text(R.string.operation_failed)) }
-            finally { busy = false }
+            try {
+                task()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify(strings.text(R.string.operation_failed))
+            } finally {
+                busy = false
+            }
         }
     }
     var storage by remember { mutableStateOf<AudioStorageUsage?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
     var clear by remember { mutableStateOf(false) }
+    var retentionConfirmation by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var savedDays by remember { mutableIntStateOf(app.prefs.retentionDays) }
     var keepForever by rememberSaveable { mutableStateOf(savedDays == 0) }
     var days by rememberSaveable {
@@ -425,24 +434,51 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var macDays by remember { mutableStateOf<Int?>(null) }
     val owner = LocalActivity.current as? LifecycleOwner
-    LaunchedEffect(audio, busy, owner) {
+    LaunchedEffect(app, audio, busy, owner) {
         if (busy) return@LaunchedEffect
-        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() } ?: return@LaunchedEffect
-        owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { audio.changes.collect {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    vault.syncConnection()?.optJSONObject("audio")?.getInt("retention_days") to audio.storageUsage().get()
-                }.getOrNull()
-            }?.let { (retention, usage) -> macDays = retention; storage = usage }
-        } }
+        suspend fun reload() {
+            try {
+                val (retention, usage) = withContext(Dispatchers.IO) { audio.retentionSettings().get() }
+                macDays = retention
+                storage = usage
+                savedDays = app.prefs.retentionDays
+                loadFailed = false
+                if (retention != null) retentionConfirmation = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                storage = null
+                loadFailed = true
+            }
+        }
+        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() }
+        val lifecycle = owner?.lifecycle
+        if (vault != null && lifecycle != null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                merge(audio.changes, vault.syncChanges).collectLatest { reload() }
+            }
+        } else reload()
     }
+    fun saveRetention(change: Int, approvedDeletions: Int = 0) = work {
+        val deletions = withContext(Dispatchers.IO) { audio.saveLocalRetention(change, approvedDeletions).get() }
+        if (deletions > 0) {
+            retentionConfirmation = change to deletions
+        } else {
+            savedDays = change
+            notify(strings.text(R.string.retention_updated))
+        }
+    }
+
     GroupCard {
         storage?.takeIf { it.clips > 0 }?.let {
             SettingsRow(strings.text(R.string.local_recordings), value = strings.quantity(R.plurals.clip_count, it.clips, countLabel(it.clips)))
             GroupDivider()
         }
         val syncedDays = macDays
-        if (syncedDays != null) {
+        if (storage == null) {
+            if (loadFailed) GroupNote(strings.text(R.string.operation_failed), color = tacitColors.attention)
+            else ProgressLine()
+        } else if (syncedDays != null) {
             SettingsRow(strings.text(R.string.retention_period), status = strings.text(R.string.follows_mac), value = format.retentionLabel(syncedDays))
         } else Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -473,11 +509,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
                     } else null,
                 )
                 val change = entered?.takeIf { it != savedDays }
-                if (change != null) TonalButton(strings.text(R.string.save), {
-                    app.prefs.retentionDays = change
-                    savedDays = app.prefs.retentionDays
-                    work({ audio.prune() }, strings.text(R.string.retention_updated))
-                }, enabled = !busy)
+                if (change != null) TonalButton(strings.text(R.string.save), { saveRetention(change) }, enabled = !busy)
             }
         }
         if (busy) ProgressLine()
@@ -488,13 +520,32 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
             TextAction(strings.text(R.string.delete_local_audio), { clear = true }, enabled = !busy, color = tacitColors.attention)
         }
     }
+    val confirmation = retentionConfirmation
+    if (confirmation != null && storage != null && macDays == null) {
+        val (change, clips) = confirmation
+        AlertDialog(
+            onDismissRequest = { retentionConfirmation = null },
+            title = { Text(strings.text(R.string.retention_shorten_title)) },
+            text = { Text(strings.quantity(R.plurals.retention_shorten_message, clips, countLabel(clips))) },
+            confirmButton = {
+                TextAction(strings.text(R.string.retention_shorten_confirm), {
+                    retentionConfirmation = null
+                    saveRetention(change, clips)
+                }, enabled = !busy, color = tacitColors.attention)
+            },
+            dismissButton = { TextAction(strings.text(R.string.cancel), { retentionConfirmation = null }) },
+        )
+    }
     if (clear) AlertDialog(
         onDismissRequest = { clear = false },
         title = { Text(strings.text(R.string.delete_local_audio_title)) },
         text = { Text(strings.text(R.string.delete_local_audio_message)) },
         confirmButton = { TextAction(strings.text(R.string.delete), {
             clear = false
-            work({ audio.clearAudio() }, strings.text(R.string.local_audio_deleted))
+            work {
+                withContext(Dispatchers.IO) { audio.clearAudio().get() }
+                notify(strings.text(R.string.local_audio_deleted))
+            }
         }, color = tacitColors.attention) },
         dismissButton = { TextAction(strings.text(R.string.cancel), { clear = false }) },
     )

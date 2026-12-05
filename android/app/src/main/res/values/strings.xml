@@ -231,6 +231,12 @@
     <string name="retention_hint">Transcripts stay available when original audio expires.</string>
     <string name="retention_period">Retention period</string>
     <string name="retention_range">Enter a number of days from 1 to %1$d</string>
+    <string name="retention_shorten_confirm">Save and delete</string>
+    <string name="retention_shorten_title">Shorten original audio retention?</string>
+    <plurals name="retention_shorten_message">
+        <item quantity="one">Saving deletes the original audio for %1$s clip now and keeps all saved transcripts.</item>
+        <item quantity="other">Saving deletes the original audio for %1$s clips now and keeps all saved transcripts.</item>
+    </plurals>
     <string name="retention_updated">Retention period updated</string>
     <string name="retired_shortcut">The note shortcut has been removed</string>
     <string name="return_to_today">Today</string>
