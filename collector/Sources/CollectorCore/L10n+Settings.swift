@@ -953,13 +953,13 @@ public extension L10n {
     }
 
     public static var firstSpeechModelDownload: String {
-      L10n.text(zh: "首次录音会先下载约 270 MB 的语音模型，下载后自动开始录音。",
-                en: "Recording will start automatically after a one-time speech model download of about 270 MB.")
+      L10n.text(zh: "首次录音会先下载约 280 MB 的语音模型，下载后自动开始录音。",
+                en: "Recording will start automatically after a one-time speech model download of about 280 MB.")
     }
 
     public static func downloadingSpeechModel(lang: AppLanguage = .current) -> String {
-      L10n.text(zh: "正在下载语音模型，约 270 MB，完成后自动开始录音。",
-                en: "Downloading about 270 MB for the speech model before recording starts automatically.", lang: lang)
+      L10n.text(zh: "正在下载语音模型，约 280 MB，完成后自动开始录音。",
+                en: "Downloading about 280 MB for the speech model before recording starts automatically.", lang: lang)
     }
 
     public static func isDownloadingSpeechModel(_ status: String) -> Bool {
