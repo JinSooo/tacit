@@ -7,6 +7,7 @@
     "transcriptChars": 24000,
     "maxChunks": 4,
     "maxSentences": 4,
+    "consecutiveServiceFailures": 2,
     "englishTitleWords": 8,
     "englishSummaryWords": 80,
     "failureBackoffHours": [
@@ -111,6 +112,9 @@
     "invalidFormat": "the reply did not match the required format",
     "truncated": "the output was cut off; make it substantially shorter, with 1–2 short summary sentences and at most one short point"
   },
-  "sentenceEndPattern": "(?:[。！？!?]|\\.(?![0-9])|(?<![0-9])\\.)+[\"'”’」』）)\\]】]*",
+  "sentenceEndPattern": "(?:[。！？!?]|\\.+(?=$|[\\s\\p{Z}\\x85\\uFEFF\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]))+[\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]*",
+  "sentenceAbbreviations": ["e.g.", "i.e.", "vs.", "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "No.", "a.m.", "p.m.", "U.S."],
+  "continuationAbbreviation": "etc.",
+  "abbreviationContinuationPattern": "^[\\s\\p{Z}\\x85\\uFEFF]+[\"'“‘«‹「『（(\\[【［〔〈《｛{〖〘〚]*\\p{Ll}",
   "wordPattern": "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*(?:[.'’_/:+\\-][\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*)*"
 }

@@ -13,7 +13,7 @@ import { exceptionLocation } from "../diagnostics.ts";
 import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
 import { activeCooldown, cachedContentRefusals, ModelCooldown, rememberContentRefusal, withModelCooldown } from "./cooldown.ts";
-import type { LLMRequest, LLMResult } from "../llm/index.ts";
+import { conversationPausesForError, type LLMRequest, type LLMResult } from "../llm/index.ts";
 import { DistillStore, type Thread } from "./store.ts";
 import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
@@ -509,11 +509,6 @@ function conversationBackoff(db: HubDB, now: number) {
   return failures;
 }
 
-const conversationGlobalErrors = new Set([
-  "auth", "config_error", "rate_limited", "quota",
-  "cli_missing", "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing",
-]);
-
 /** 结束超过 10 分钟（不会再接上新的一段）、还没有总结或组成变了的对话，各写一段总结。私密的不发给模型；自己写总结的设备跳过。 */
 export async function conversationStep(d: Deps, now: number) {
   const revision = contentRevision(d.db);
@@ -534,6 +529,9 @@ export async function conversationStep(d: Deps, now: number) {
   const cached = cachedContentRefusals(store, clock());
   const backoff = conversationBackoff(d.db, now);
   const model = todo.length ? await d.llm.conversationModelKey?.() : undefined;
+  const undoServiceFailures: (() => void)[] = [];
+  let consecutiveServiceFailures = 0;
+  let pause: ModelCooldown | undefined;
   let calls = 0, done = 0, attempted = 0;
   for (const { g, turns } of todo) {
     if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
@@ -551,15 +549,36 @@ export async function conversationStep(d: Deps, now: number) {
     attempted++;
     const used: (string | undefined)[] = [];
     let applied = false;
+    let stopAfterFallback = false;
     let failure: { error: ModelErrorCode; discarded?: boolean } | undefined;
     const summarize = async (req: LLMRequest) => {
       calls++;
-      const r = await complete<P.ConversationOutput>(d, { ...req, recheck: (value, first) => {
+      // Scope the generic cooldown to one call. This step counts failures by conversation.
+      let fallback: Extract<LLMResult<unknown>, { ok: true }> | undefined;
+      const llm = withModelCooldown({
+        async complete<T>(input: LLMRequest): Promise<LLMResult<T>> {
+          const result = await d.llm.complete<T>(input);
+          if (!result.ok || !result.conversationRetryFailure) return result;
+          fallback = result;
+          return { ok: false, ms: result.ms, ...result.conversationRetryFailure };
+        },
+      }, store, clock);
+      const r = await complete<P.ConversationOutput>({ ...d, llm }, { ...req, recheck: (value, first) => {
         const check = checkConversationOutput(value as P.ConversationOutput, lang);
         // On the retry, a usable four-sentence prefix is sufficient.
         return first && check.output ? null : check.problem;
       } },
-        lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined);
+        lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined)
+        .catch((error: unknown): LLMResult<P.ConversationOutput> => {
+          if (!(error instanceof ModelCooldown) || !fallback) throw error;
+          pause = error;
+          return { ok: false, error: error.kind, ms: fallback.ms };
+        });
+      if (fallback) {
+        stopAfterFallback = true;
+        used.push(fallback.call_id);
+        return revision === contentRevision(d.db) ? checkConversationOutput(fallback.data as P.ConversationOutput, lang).output : null;
+      }
       if (!r.ok) {
         failure = { error: classifyModelError(r.error), discarded: r.discarded };
         return null;
@@ -575,24 +594,42 @@ export async function conversationStep(d: Deps, now: number) {
         const candidate = await summarize(req);
         if (!candidate) break;
         candidates.push(candidate);
+        if (stopAfterFallback) break;
       }
-      const out = candidates.length !== parts.length ? null : merge ? await summarize(merge(candidates)) : candidates[0]!;
+      const out = candidates.length !== parts.length ? null
+        : merge ? stopAfterFallback ? null : await summarize(merge(candidates)) : candidates[0]!;
       if (!out) {
+        if (stopAfterFallback) break;
         if (!failure || failure.discarded) continue;
         const category = modelErrorCategory(failure.error);
+        const serviceFailure = category === "timeout" || category === "server_error";
+        consecutiveServiceFailures = serviceFailure ? consecutiveServiceFailures + 1 : 0;
         if (category === "content_refused") {
           backoff.delete(g.id);
           if (sessionRequest) rememberContentRefusal(store, sessionRequest, clock());
-        } else if (conversationGlobalErrors.has(category)) {
+        } else if (category === "network" || conversationPausesForError(failure.error)) {
           break;
         } else {
           const hours = conversationSummary.rules.failureBackoffHours;
           const count = previous?.key === key ? Math.min(previous.count + 1, hours.length) : 1;
           const at = clock();
-          backoff.set(g.id, { key, count, at, until: at + hours[count - 1]! * HOUR });
+          const next = { key, count, at, until: at + hours[count - 1]! * HOUR };
+          backoff.set(g.id, next);
+          if (serviceFailure) {
+            undoServiceFailures.push(() => {
+              if (backoff.get(g.id) !== next) return;
+              if (previous) backoff.set(g.id, previous);
+              else backoff.delete(g.id);
+            });
+            if (consecutiveServiceFailures >= conversationSummary.rules.consecutiveServiceFailures) {
+              for (const undo of undoServiceFailures) undo();
+              break;
+            }
+          }
         }
         continue;
       }
+      consecutiveServiceFailures = 0;
       backoff.delete(g.id);
       // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
       applied = d.db.db.transaction(() => {
@@ -607,7 +644,9 @@ export async function conversationStep(d: Deps, now: number) {
     } finally {
       if (!applied) for (const id of used) discardedCall(d.db, id);
     }
+    if (stopAfterFallback) break;
   }
+  if (pause) throw pause;
   return { calls, done, pending: todo.length - done };
 }
 
@@ -1330,8 +1369,7 @@ async function runRound(deps: Deps, opts: RoundOptions, progress: RoundProgress)
   const clock = deps.now ?? Date.now, now = clock();
   const store = new DistillStore(deps.db);
   const out: Record<string, unknown> = { at: toLocalIso(now) };
-  const d: Deps = { ...deps, llm: withModelCooldown(deps.llm, store, clock) };
-  try { await distillRoundInner(d, opts, out, store, now, progress); }
+  try { await distillRoundInner(deps, opts, out, store, now, clock, progress); }
   catch (error) {
     if (!(error instanceof ModelCooldown)) throw error;
     out.stopped = error.kind;
@@ -1339,7 +1377,8 @@ async function runRound(deps: Deps, opts: RoundOptions, progress: RoundProgress)
   return out;
 }
 
-async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string, unknown>, store: DistillStore, now: number, progress: RoundProgress) {
+async function distillRoundInner(deps: Deps, opts: RoundOptions, out: Record<string, unknown>, store: DistillStore, now: number, clock: () => number, progress: RoundProgress) {
+  const d: Deps = { ...deps, llm: withModelCooldown(deps.llm, store, clock) };
   progress.step = "slice";
   out.slice = sliceStep(d.db, opts.backfill ?? false, now, opts.enabledDefault ?? now);
   progress.step = "config";
@@ -1356,7 +1395,7 @@ async function distillRoundInner(d: Deps, opts: RoundOptions, out: Record<string
       try {
         // 先写对话总结，归线程时给模型看总结而不是转写开头。
         progress.step = "conversations";
-        out.conversations = await conversationStep(d, now);
+        out.conversations = await conversationStep({ ...deps, now: clock }, now);
         progress.step = "assign";
         out.assign = await assignStep(d, store, now);
         progress.step = "classify";
@@ -1484,7 +1523,10 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : "round" };
   if (req) {
     const parent = requests.operation(req.id);
-    if (parent) d.llm = { complete: <T>(input: LLMRequest) => deps.llm.complete<T>({...input, operation:parent}) };
+    if (parent) d.llm = {
+      conversationModelKey: deps.llm.conversationModelKey?.bind(deps.llm),
+      complete: <T>(input: LLMRequest) => deps.llm.complete<T>({...input, operation:parent}),
+    };
     let error: ModelErrorCode | undefined, requeue = false;
     try {
       // 打开时间线排的当天补整理：排队后常规轮次已经写过今天，就不再重写一遍。
@@ -1556,7 +1598,7 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   if (now - state.lastRound < 15 * MIN) {
     // 两轮之间只补写刚满 10 分钟的对话总结；其余整理仍等常规轮次。
     if (configError || activeCooldown(store, now) || !conversationsDue(d.db, state, now)) return "idle";
-    try { log(JSON.stringify({ at: toLocalIso(now), conversations: await conversationStep({ ...d, llm: withModelCooldown(d.llm, store, clock) }, now) })); }
+    try { log(JSON.stringify({ at: toLocalIso(now), conversations: await conversationStep(d, now) })); }
     catch (error) { if (!(error instanceof ModelCooldown)) log(JSON.stringify(roundFailure(error, "conversations"))); }
     return "round";
   }

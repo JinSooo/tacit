@@ -4,19 +4,30 @@ import contract from "./conversation-summary.json";
 
 const { maxSentences, englishTitleWords, englishSummaryWords } = contract.rules;
 const sentenceEnd = new RegExp(contract.sentenceEndPattern, "gu");
+const abbreviations = new Set(contract.sentenceAbbreviations.map(text => text.toLowerCase()));
+const abbreviationContinuation = new RegExp(contract.abbreviationContinuationPattern, "u");
+const dottedWord = /(?<![\p{L}\p{N}_])[A-Za-z]+(?:\.[A-Za-z]+)*\.$/u;
+const letterOrNumber = /[\p{L}\p{N}]/u;
 const word = new RegExp(contract.wordPattern, "gu");
 
-export function conversationSentences(text: string): string[] {
-  const sentences: string[] = [];
+function conversationSentences(text: string) {
+  const sentences: { text: string; end: number }[] = [];
   let start = 0;
+  const addSentence = (end: number) => {
+    const part = text.slice(start, end).trim();
+    if (letterOrNumber.test(part)) sentences.push({ text: part, end });
+    start = end;
+  };
   for (const boundary of text.matchAll(sentenceEnd)) {
     const end = boundary.index + boundary[0].length;
-    const part = text.slice(start, end).trim();
-    if (/[\p{L}\p{N}]/u.test(part)) sentences.push(part);
-    start = end;
+    if (boundary[0].startsWith(".") && !boundary[0].startsWith("..")) {
+      const abbreviation = dottedWord.exec(text.slice(start, boundary.index + 1))?.[0].toLowerCase();
+      if (abbreviation && (abbreviations.has(abbreviation) ||
+          (abbreviation === contract.continuationAbbreviation && abbreviationContinuation.test(text.slice(end))))) continue;
+    }
+    addSentence(end);
   }
-  const tail = text.slice(start).trim();
-  if (/[\p{L}\p{N}]/u.test(tail)) sentences.push(tail);
+  addSentence(text.length);
   return sentences;
 }
 
@@ -30,9 +41,9 @@ export function checkConversationOutput(value: ConversationOutput, lang: Lang): 
   if (lang === "en" && (title.match(word)?.length ?? 0) > englishTitleWords) {
     return failure("", `title must have at most ${englishTitleWords} words`);
   }
-  const kept = sentences.slice(0, maxSentences);
+  const kept = sentences.slice(0, maxSentences).map(sentence => sentence.text);
   const overflow = sentences.length > maxSentences;
-  const summary = overflow ? kept.join(lang === "en" ? " " : "") : original;
+  const summary = overflow ? original.slice(0, sentences[maxSentences - 1]!.end) : original;
   if (lang === "en" && (summary.match(word)?.length ?? 0) > englishSummaryWords) {
     return failure("", `summary must have at most ${englishSummaryWords} words`);
   }
