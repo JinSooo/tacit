@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 @testable import Collector
+@testable import CollectorCore
 
 @MainActor @Test func searchFiltersWrapInANarrowReadingColumn() {
   _ = NSApplication.shared
@@ -19,4 +20,28 @@ import Testing
   let narrow = height(in: 270)
   #expect(wide >= 26)
   #expect(narrow >= wide + 26)
+}
+
+@MainActor @Test func detailedActivityUsesEmptyRecordCountSpaceForItsTitleAndProject() throws {
+  _ = NSApplication.shared
+  let decoder = JSONDecoder()
+  let activity = try decoder.decode(HistorySegment.self, from: Data("""
+    {"id":"activity","kind":"thread","startMs":0,"endMs":420000,"activeSeconds":420,
+     "thread":{"id":"task","title":"Bind the winter field atlas","projectName":"Cedar Observatory"},
+     "apps":[{"source":"mac.audio","records":1,"seconds":420}],"recordIds":["record"],"private":0}
+    """.utf8))
+  let record = try HubJSON.decoder().decode(HistoryRecord.self, from: Data("""
+    {"id":"record","source":"mac.audio","t_start":"2026-02-03T09:00:00Z","t_end":"2026-02-03T09:07:00Z"}
+    """.utf8))
+  let block = SegmentBlock(segment: activity, records: [record])
+  func height(in width: CGFloat) -> CGFloat {
+    let row = SegmentRow(block: block, selected: false, expanded: false, action: {})
+    return NSHostingView(rootView: row.frame(width: width)).fittingSize.height
+  }
+
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    let fullHeight = height(in: 700)
+    #expect(height(in: 530) == fullHeight)
+    #expect(height(in: 345) > fullHeight)
+  }
 }
