@@ -25,7 +25,7 @@ The app is free. Summaries use your own model allowance:
 - If you use a locally signed-in Claude Code or Codex account, summary calls count toward that account's usage.
 - If you configure an API provider or custom endpoint, calls are billed by that provider.
 
-You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by adjusting how often activities are polished (after each activity, hourly, or evening only), how often the Day overview updates (hourly, every 3 hours, or evening only), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
+You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by choosing when to **Summarize timeline** (After each activity, Hourly, or Only at night) and how often the **Day overview** updates (Hourly, Every 3 hours, or Only at night), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
 
 ## Timeline, summaries & accuracy
 
@@ -66,7 +66,7 @@ New summaries follow the resolved language of your Mac or Windows device (or `TA
 
 ### Does recording send my audio to the cloud?
 
-No by default. Each device transcribes its own audio locally using on-device speech models, and raw audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service. Cloud transcription is off by default and only used if you explicitly turn it on and enter a service endpoint in settings.
+No. Each device transcribes its own audio locally using on-device speech models, and raw audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service.
 
 ### Will Tacit transcribe music, videos, or nearby conversations?
 
