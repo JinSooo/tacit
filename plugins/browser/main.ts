@@ -51,6 +51,8 @@ interface DatabaseProgress {
   fileId: string;
   anchors: string;
   anchorRows?: [id: number, hash: string][];
+  // IDs whose numeric record keys may already have been delivered before deletion.
+  recycledIds?: IdRange[];
   // Visit receipts include every consumed page, including members of a span.
   // The prefix records earlier databases and is excluded even during --since.
   seen: VisitReceipt[];
@@ -62,6 +64,7 @@ interface DatabaseProgress {
 // Only visits that started a record may reuse the record's key on replay.
 // The timestamp is absent only in checkpoints written before receipts were bounded.
 type VisitReceipt = [fingerprint: string, recordStartId: number | null, time?: number];
+type IdRange = [first: number, last: number];
 export interface BrowserState {
   version: 1;
   profiles: { [key: string]: ProfileState };
@@ -99,6 +102,17 @@ function replayBatch(visitId: number, closedThrough: number[]): number {
     else first = middle + 1;
   }
   return first;
+}
+
+function reserveRecycledIds(ranges: IdRange[] | undefined, removed: IdRange): IdRange[] {
+  const sorted = [...(ranges ?? []), removed].sort((a, b) => a[0] - b[0]);
+  const merged: IdRange[] = [];
+  for (const [first, last] of sorted) {
+    const tail = merged.at(-1);
+    if (tail && first <= tail[1] + 1) tail[1] = Math.max(tail[1], last);
+    else merged.push([first, last]);
+  }
+  return merged;
 }
 
 const ENGINES = {
@@ -224,23 +238,30 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             `${visitIdentity} WHERE v.id <= ? ORDER BY v.id DESC LIMIT ${MAX_ANCHOR_ROWS}`,
           );
           const progress = saved?.database;
-          const anchorsChanged = (progress: DatabaseProgress, cursor: number) => {
+          const anchorStatus = (progress: DatabaseProgress, cursor: number) => {
             const rows = progress.anchorRows;
             // Older checkpoints only have a combined hash. Keep that check
             // until a successful read can save fingerprints by row ID.
-            if (!rows) return progress.anchors !== digest(anchors.all(cursor));
-            if (!rows.length) return false;
+            if (!rows) return progress.anchors === digest(anchors.all(cursor)) ? "missing" : "changed";
+            if (!rows.length) return "missing";
             const current = db.query<VisitIdentity, number[]>(
               `${visitIdentity} WHERE v.id IN (${rows.map(() => "?").join(", ")})`,
             ).all(...rows.map(([id]) => id));
             const expected = new Map(rows);
-            return current.some(row => expected.get(row.id) !== digest(row));
+            if (current.some(row => expected.get(row.id) !== digest(row))) return "changed";
+            return current.length ? "matching" : "missing";
           };
           let previous: ProfileState | undefined = saved;
           let overlap = progress?.overlap;
           let legacyUntil = progress?.legacyUntil;
           let forgottenThrough = progress?.forgottenThrough ?? -Infinity;
+          let recycledIds = progress?.recycledIds;
+          const isRecycled = (id: number) => recycledIds?.some(([first, last]) => first <= id && id <= last);
           const seen = new Map(progress?.seen.map(receipt => [receipt[0], receipt]));
+          const anchorProgress = (cursor: number): Pick<DatabaseProgress, "anchors" | "anchorRows"> => {
+            const rows = anchors.all(cursor);
+            return { anchors: digest(rows), anchorRows: rows.map(row => [row.id, digest(row)]) };
+          };
           const receiptRows = (id: number) => db.query<VisitIdentity, [number, number, number]>(
             `${visitIdentity} WHERE ${engine.time} >= ? AND v.id <= ? ORDER BY ${engine.time} DESC, v.id DESC LIMIT ?`,
           ).all((receiptStart - engine.epoch) / engine.scale, id, MAX_VISIT_RECEIPTS + 1);
@@ -250,8 +271,24 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
               `SELECT v.id FROM ${engine.from} ORDER BY v.id DESC LIMIT 1`,
             ).get()?.id ?? 0;
             const rolledBack = last < saved.lastId;
-            if (progress && (rolledBack || progress.fileId !== fileId || anchorsChanged(progress, saved.lastId))) {
-              previous = undefined;
+            if (progress) {
+              const status = progress.fileId === fileId ? anchorStatus(progress, saved.lastId) : "changed";
+              if (status === "changed" || (rolledBack && status === "missing")) {
+                previous = undefined;
+              } else if (rolledBack) {
+                // The surviving anchors prove continuity. Only reopen the deleted tail.
+                const groupedAfter = Math.min(saved.groupedAfter ?? saved.lastId, last);
+                const closedThrough = [...new Set(saved.closedThrough?.map(id => Math.min(id, last)))].filter(id => id > groupedAfter);
+                if (overlap === undefined) {
+                  for (const [hash, start, ...time] of seen.values()) {
+                    // A restored copy of an already delivered visit must not gain a new key.
+                    if (start !== null && start > last && !isRecycled(start)) seen.set(hash, [hash, null, ...time]);
+                  }
+                  recycledIds = reserveRecycledIds(recycledIds, [last + 1, saved.lastId]);
+                }
+                previous = { ...saved, lastId: last, groupedAfter, closedThrough,
+                  database: { ...progress, ...anchorProgress(last) } };
+              }
             }
             const recent = new Map(saved.recent);
             // A repeated URL can extend a saved span by one more gap.
@@ -286,7 +323,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             } else if (progress?.seen.some(receipt => receipt[2] === undefined)) {
               // Upgrade checkpoints that already have hashes but no visit times.
               // Match only the bounded window against the current snapshot.
-              for (const row of receiptRows(previous ? saved.lastId : last)) {
+              for (const row of receiptRows(previous?.lastId ?? last)) {
                 const cleaned = cleanUrl(row.url);
                 if (!cleaned) continue;
                 const hash = fingerprint(row.time, cleaned.url);
@@ -298,16 +335,17 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
               }
             }
           }
-          const replacing = previous !== saved;
+          const replacing = saved !== undefined && previous === undefined;
           if (replacing) {
             overlap = seen.size;
+            recycledIds = undefined;
             // Explicit backfills may reach further on an unchanged database.
             // After a replacement we can only prove identity in this window.
             legacyUntil = Math.max(legacyUntil ?? -Infinity, forgottenThrough, recoveryStart - 1);
           }
           const inherited = new Set([...seen.keys()].slice(0, overlap ?? 0));
           const receiptProgress = () => ({
-            seen: [...seen.values()], overlap, legacyUntil,
+            seen: [...seen.values()], overlap, legacyUntil, recycledIds,
             forgottenThrough: Number.isFinite(forgottenThrough) ? forgottenThrough : undefined,
           });
 
@@ -346,9 +384,10 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             // If the browser expires the first page of a span, its remaining
             // pages must never produce a second key and bypass a tombstone.
             if ((originalStart === undefined || originalStart === first.id) && (!options.since || first.time >= cutoff)) {
+              const useFingerprint = overlap !== undefined || isRecycled(first.id);
               const record: RecordV1 = {
                 id: ulid(), schema: 1, device: options.device, source,
-                source_ref: overlap === undefined ? `${key}:${first.id}` : `${key}:v2:${first.fingerprint}`,
+                source_ref: useFingerprint ? `${key}:v2:${first.fingerprint}` : `${key}:${first.id}`,
                 kind: pages.length === 1 ? "event" : "span", t_start: toLocalIso(first.time),
                 ...(pages.length === 1 ? {} : { t_end: toLocalIso(last.time) }),
                 context: {
@@ -435,11 +474,11 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
               lastId = Math.max(previousLastId, minOpenId - 1);
               // 时间早但 ID 较晚的访问跨过游标时，等片段关闭再一起提交。
               if (maxIdBeforeOpen > lastId) {
-                const next = saved ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince };
-                if (progress && !replacing) {
+                const next = previous ?? saved ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince };
+                if (previous?.database) {
                   return {
                     next: {
-                      ...next, database: { ...progress, ...receiptProgress() },
+                      ...next, database: { ...previous.database, ...receiptProgress() },
                     },
                     records: [],
                   };
@@ -452,13 +491,12 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             if (id <= lastId && !seen.has(receipt[0])) seen.set(receipt[0], receipt);
           }
           const updatedBoundaries = lastId > (closedThrough.at(-1) ?? groupedAfter) ? [...closedThrough, lastId] : closedThrough;
-          const anchorRows = anchors.all(lastId);
           const next: ProfileState = {
             lastId, groupedAfter, ...(groupedSince === undefined ? {} : { groupedSince }),
             ...(updatedBoundaries.length ? { closedThrough: updatedBoundaries } : {}),
             recent: [...recent].filter(([, time]) => time >= latest - CONTINUOUS_GAP_MS),
             database: {
-              fileId, anchors: digest(anchorRows), anchorRows: anchorRows.map(row => [row.id, digest(row)]),
+              fileId, ...anchorProgress(lastId),
               ...receiptProgress(),
             },
           };
@@ -498,6 +536,10 @@ function validDatabaseProgress(progress: DatabaseProgress, lastId: number): bool
       && progress.anchorRows.every((row, index, rows) => Array.isArray(row) && row.length === 2
         && Number.isSafeInteger(row[0]) && row[0] <= lastId
         && (index === 0 || row[0] < rows[index - 1]![0]) && validHash(row[1]))))
+    && (progress.recycledIds === undefined || (Array.isArray(progress.recycledIds)
+      && progress.recycledIds.every((range, index, ranges) => Array.isArray(range) && range.length === 2
+        && range.every(Number.isSafeInteger) && range[1] >= range[0]
+        && range[0] > (index === 0 ? 0 : ranges[index - 1]![1]))))
     && Array.isArray(progress.seen) && progress.seen.every(receipt => Array.isArray(receipt)
       && (receipt.length === 2 || (receipt.length === 3 && Number.isFinite(receipt[2]))) && validHash(receipt[0])
       && (receipt[1] === null || (Number.isSafeInteger(receipt[1]) && receipt[1] > 0)))
