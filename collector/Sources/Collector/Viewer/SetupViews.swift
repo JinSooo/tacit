@@ -106,8 +106,8 @@ struct AgentSettingsView: View {
         if let error { SettingsMessage(text: error) }
       } header: {
         HStack(spacing: 4) {
-          Text(L10n.Settings.connectAIQueries)
-          SettingsHelp(topic: L10n.Settings.connectAIQueries, text: L10n.Settings.toolsNote)
+          Text(L10n.Settings.connectAITools)
+          SettingsHelp(topic: L10n.Settings.connectAITools, text: L10n.Settings.toolsNote)
         }
       }
     }
@@ -559,12 +559,12 @@ struct SetupChecklist: View {
   /// 等第一次整理时只要试连接；没连上或整理失败才需要去设置里看。
   @ViewBuilder private func modelAction(_ state: DistillHealth.State) -> some View {
     if modelMissing {
-      Button(L10n.Settings.goToModelSettings) { store.openModelSettings() }
+      Button(L10n.Settings.openModelSettings) { store.openModelSettings() }
     } else {
       let model = store.canManageBackend ? minuteModel : nil
       HStack(spacing: 8) {
         if model == nil || testResult.map({ !$0.ok }) ?? (state != .waiting) {
-          Button(L10n.Settings.checkModels) { store.openModelSettings() }
+          Button(L10n.Settings.openModelSettings) { store.openModelSettings() }
         }
         if let model, testResult?.ok != true {
           Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(model) } }
