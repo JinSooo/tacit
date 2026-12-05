@@ -7,7 +7,7 @@ import { DistillStore } from "../src/distill/store.ts";
 import * as P from "../src/distill/prompts.ts";
 import { assignStep, classifyStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, type LLM } from "../src/distill/run.ts";
 import { createLLM, type LLMRequest } from "../src/llm/index.ts";
-import { emptyDayOutput, fixture, setup, removeProjectionSchema } from "./helpers.ts";
+import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
@@ -81,18 +81,14 @@ function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>,
       if (kind === "brief") return ok({ brief: "合成简略" });
       if (kind === "project") return ok({ goal: "合成项目目标", status: "合成项目进展", people: [], resolutions: [] });
       if (kind === "day_brief") return ok({ summary: "合成项目展板有了进展。已核对版式。" });
-      if (kind === "day_polish") {
-        const activities = (framesIn(req.prompt) as unknown as
-          { activities: { key: string; evidence: { key: string; secondary?: boolean }[] }[] }).activities;
-        return ok({ highlight: null, omissions: [], items: activities.map(activity => ({
-          content: "result", activity: activity.key, title: "合成事项", description: "更新了合成展板。",
-          refs: [activity.evidence.find(entry => !entry.secondary)!.key],
-        })) });
-      }
-      if (kind === "day") {
-        const first = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!).activities[0];
-        return ok(first ? { highlight: { activity: first.key, text: "合成回顾" }, omissions: [],
-          items: [{ content: "result", activity: first.key, title: "合成事项", description: "更新了合成展板。", refs: [first.evidence[0].key] }] } : emptyDayOutput);
+      if (kind === "day_polish" || kind === "day") {
+        const { activities } = framesIn(req.prompt) as unknown as
+          { activities: { key: string; evidence: { key: string; secondary?: boolean }[] }[] };
+        return ok({ highlight: kind === "day" && activities.length ? { activity: activities[0]!.key, text: "合成回顾" } : null,
+          omissions: [], items: activities.map(activity => ({
+            content: "result", activity: activity.key, title: "合成事项", description: "更新了合成展板。",
+            refs: [activity.evidence.find(entry => !entry.secondary)!.key],
+          })) });
       }
       throw new Error("未知调用");
     },

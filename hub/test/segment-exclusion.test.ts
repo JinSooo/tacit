@@ -124,7 +124,13 @@ test("excludes the confirmed roots across days and derived owners while HTTP and
       const prompts: string[] = [];
       const llm: LLM = { async complete<T>({ prompt }: { prompt: string }) {
         prompts.push(prompt);
-        return { ok: true, data: emptyDayOutput as T, ms: 1 };
+        const { activities } = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(prompt)![1]!) as {
+          activities: { key: string; evidence: { key: string; secondary?: boolean }[] }[];
+        };
+        return { ok: true, data: { ...emptyDayOutput, items: activities.map(a => ({
+          activity: a.key, title: "Orchard markers", description: "Replant the orchard markers by the north fence.",
+          refs: [a.evidence.find(e => !e.secondary)!.key],
+        })) } as T, ms: 1 };
       } };
       expect((await dayStep({ db: reopened, llm }, freshStore, day, now)).ok).toBe(true);
       expect(prompts.join()).toContain("Replant the orchard markers");
