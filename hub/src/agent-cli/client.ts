@@ -13,6 +13,18 @@ export class AgentError extends Error {
   constructor(message: string, readonly unavailable = false) { super(message); }
 }
 
+const localUnreachable = "Unable to reach the Tacit background service. Open Tacit to start it, then retry.";
+const remoteUnreachable = "Unable to reach the remote Tacit background service directly. Check the remote connection in Tacit, then retry.";
+const timedOut = "The Tacit request timed out. Check the connection in Tacit, then retry.";
+const tokenUnavailable = "The Tacit AI query token is unavailable. Open Tacit to finish setup or check the AI tool connection, then retry.";
+
+function httpFailure(status: number) {
+  if (status === 503) return "Tacit is temporarily unavailable. Try again shortly (HTTP 503).";
+  const message = `Tacit request failed (HTTP ${status})`;
+  if (status >= 500) return `${message}. Try again shortly. If the problem persists, check the background service in Tacit.`;
+  return message;
+}
+
 function readBinding(dir: string) {
   try { return readHubBinding(dir); }
   catch { throw new AgentError("Unable to read the Tacit background service configuration"); }
@@ -57,19 +69,18 @@ async function request(client: DeviceClient, kind: string, body: object, signal:
   let reply: Awaited<ReturnType<DeviceClient["send"]>>;
   try { reply = await client.send(`agent.${kind}`, body, { signal }); }
   catch (error) {
-    if (signal.aborted) throw new AgentError("The Tacit request timed out", true);
+    if (signal.aborted) throw new AgentError(timedOut, true);
     if (error instanceof DeviceTransportError) {
-      throw new AgentError(`Tacit request failed (HTTP ${error.status})`, error.status >= 500);
+      throw new AgentError(httpFailure(error.status), error.status >= 500);
     }
     if (error instanceof TypeError) {
-      throw new AgentError(remote ? "Unable to reach the remote Tacit background service directly" : "Unable to reach the Tacit background service", true);
+      throw new AgentError(remote ? remoteUnreachable : localUnreachable, true);
     }
     throw new AgentError("Unable to verify the response from Tacit");
   }
   if (reply.status === 200) return reply.body;
   if (kind === "append" && reply.status === 400) throw new AgentError("Tacit rejected the record. Check the supplied fields (HTTP 400).");
-  if (reply.status === 503) throw new AgentError("Tacit is temporarily unavailable. Try again shortly (HTTP 503).", true);
-  throw new AgentError(`Tacit request failed (HTTP ${reply.status})`, reply.status >= 500);
+  throw new AgentError(httpFailure(reply.status), reply.status >= 500);
 }
 
 export async function readHub(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, options: AgentClientOptions & { launchedTool?: string } = {}) {
@@ -95,8 +106,8 @@ async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal
   if (port < 1) throw new AgentError("RA_PORT must be an integer from 1 to 65535");
   let token: string;
   try { token = (await readFile(join(dir, "agent-token"), { encoding: "utf8", signal })).trim(); }
-  catch { throw new AgentError("Unable to read the AI query token. Reinstall Tacit."); }
-  if (!token) throw new AgentError("The AI query token is empty");
+  catch { throw new AgentError(signal.aborted ? timedOut : tokenUnavailable); }
+  if (!token) throw new AgentError(tokenUnavailable);
   let response: Response;
   try {
     response = await fetch(`http://127.0.0.1:${port}/v1/agent/${kind}?${params}`, {
@@ -105,17 +116,16 @@ async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal, redirect: "error",
     });
   } catch {
-    throw new AgentError(signal.aborted ? "The Tacit request timed out" : "Unable to reach the Tacit background service. Open Tacit to start it.");
+    throw new AgentError(signal.aborted ? timedOut : localUnreachable);
   }
   if (!response.ok) {
     // Error bodies can contain user data or text in the service's UI language.
     await response.body?.cancel();
-    if (response.status === 503) throw new AgentError("Tacit is temporarily unavailable. Try again shortly (HTTP 503).", true);
     if (body !== undefined && response.status === 400) throw new AgentError("Tacit rejected the record. Check the supplied fields (HTTP 400).");
-    throw new AgentError(`Tacit request failed (HTTP ${response.status})`);
+    throw new AgentError(httpFailure(response.status), response.status === 503);
   }
   try { return await response.json(); }
-  catch { throw new AgentError(signal.aborted ? "The Tacit request timed out" : "Tacit returned invalid JSON"); }
+  catch { throw new AgentError(signal.aborted ? timedOut : "Tacit returned invalid JSON"); }
 }
 
 export function reason(error: unknown): string {
