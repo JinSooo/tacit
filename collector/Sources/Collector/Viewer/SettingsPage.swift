@@ -358,7 +358,7 @@ struct BackendSettingsView: View {
           localRows(c)
         }
       } else if !store.isRemoteBackend {
-        Section(L10n.Settings.backgroundService) { localRows(c) }
+        Section { localRows(c) }
       }
     }
     .tint(accent)
