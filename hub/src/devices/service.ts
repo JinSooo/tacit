@@ -771,7 +771,7 @@ export class DeviceService {
         const reply = limitReply(await inOperation(operation,result));
         return finish(memoryOnly ? reply : replaceReceipt(reply));
       }
-      if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove")) this.devicePermissionsChanged();
+      if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove" || op === "leave")) this.devicePermissionsChanged();
       return result;
     } catch (error) {
       batch?.fail(error);
@@ -1064,6 +1064,10 @@ export class DeviceService {
           throw error;
         }
       case "devices.remove": return ok(removeDevice(this.sql, body.id, { actor: device, now: this.clock() }));
+      // 手机上点“断开连接”。电脑切回本机时要保留登记，不走这里。
+      case "leave":
+        if (access.platform !== "android") return this.denied(device, op);
+        return ok(removeDevice(this.sql, device, { actor: device, now: this.clock() }));
       case "relay": return ok({ relay: this.relay.config(device), role });
       case "sync": {
         const cursor = cursorOf(body.cursor);
