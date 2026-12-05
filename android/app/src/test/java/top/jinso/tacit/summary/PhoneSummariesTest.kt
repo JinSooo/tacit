@@ -402,8 +402,21 @@ class PhoneSummariesTest {
         assertEquals(listOf(4), queue.round(60))
         assertTrue(queue.saved.isEmpty())
         offline = false
-        assertEquals(listOf(4, 3, 2, 1), queue.round(75))
+        // Least recently tried first: the conversation tried last goes to the end.
+        assertEquals(listOf(3, 2, 1, 4), queue.round(75))
         assertEquals(4, queue.saved.size)
+    }
+
+    @Test fun oneConversationThatStaysUnreachableAfterAnOutageDoesNotStarveTheTail() = runBlocking {
+        var offline = true
+        val queue = SummaryQueue(4) { if (offline || it == 4) SummaryError.NETWORK else null }
+        for ((minutes, group) in listOf(0 to 4, 15 to 3, 30 to 2, 45 to 1)) assertEquals(listOf(group), queue.round(minutes))
+        offline = false
+        assertEquals(listOf(4), queue.round(60))
+        assertEquals(listOf(3, 2, 1, 4), queue.round(75))
+        assertEquals(listOf(1, 2, 3), queue.saved.sorted())
+        assertEquals(emptyList<Int>(), queue.round(90))
+        assertEquals(listOf(4), queue.round(75 + 60))
     }
 
     @Test fun recoveryReleasesTwoTimedOutConversationsForTheThirdRound() = runBlocking {

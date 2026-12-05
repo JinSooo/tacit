@@ -176,13 +176,14 @@ internal class SummaryBackoff {
 
     @Synchronized fun <T> orderedReady(items: List<T>, now: Long, attemptOf: (T) -> SummaryAttempt): List<T> {
         val ready = mutableListOf<T>()
-        val tail = mutableListOf<T>()
+        val tail = mutableListOf<Pair<Long, T>>()
         for (item in items) {
             val failure = current(attemptOf(item))
             if (failure != null && failure.until > now) continue
-            if (failure?.queueTail == true) tail += item else ready += item
+            if (failure?.queueTail == true) tail += failure.at to item else ready += item
         }
-        return ready + tail
+        // Least recently tried first, or one conversation that never connects starves the rest of the tail.
+        return ready + tail.sortedBy { it.first }.map { it.second }
     }
 
     @Synchronized fun clearTail(attempt: SummaryAttempt) {
