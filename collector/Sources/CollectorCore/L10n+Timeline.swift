@@ -14,20 +14,30 @@ public extension L10n {
   static var collapsed: String { text(zh: "已折叠", en: "Collapsed") }
   static var timeline: String { text(zh: "时间线", en: "Timeline") }
   static func firstAgentRead(_ tool: String) -> String {
-    text(zh: "\(tool) 第一次查了你的记录", en: "\(tool) read your records for the first time")
+    text(zh: "\(tool) 第一次向 Tacit 发出请求", en: "\(tool) sent its first request to Tacit")
   }
-  static var seeWhatItRead: String { text(zh: "看看读了什么", en: "See what it read") }
-  static func firstReadSearch(_ query: String, count: Int, lang: AppLanguage) -> String {
-    text(zh: "它搜了“\(query)”，读到 \(count) 条。", en: "It searched “\(query)” and read \(count).", lang: lang)
+  static var seeAgentRequest: String { text(zh: "查看这次请求", en: "View the request") }
+  static func firstReadResults(_ n: Int, query: String? = nil, lang: AppLanguage) -> String {
+    if let query {
+      return count(n, one: "It searched “\(query)” and found %@ result.",
+                   other: "It searched “\(query)” and found %@ results.", zh: "它搜了“\(query)”，找到 %@ 个结果。", lang: lang)
+    }
+    return count(n, one: "It found %@ result.", other: "It found %@ results.", zh: "找到 %@ 个结果。", lang: lang)
   }
   static func firstReadFoundNothing(lang: AppLanguage) -> String {
-    text(zh: "没有读到记录。", en: "It found nothing.", lang: lang)
+    text(zh: "此次查询没有匹配的结果。", en: "This query returned no matches.", lang: lang)
+  }
+  static func firstReadFailed(lang: AppLanguage) -> String {
+    text(zh: "这次请求未能完成。", en: "This request couldn't be completed.", lang: lang)
   }
   static func firstReadProject(lang: AppLanguage) -> String {
-    text(zh: "它看了这个项目的进展。", en: "It looked at this project’s progress.", lang: lang)
+    text(zh: "它查看了项目进展。", en: "It viewed the project’s progress.", lang: lang)
   }
-  static func firstReadRecords(_ count: Int, lang: AppLanguage) -> String {
-    text(zh: "它读了 \(count) 条记录。", en: count == 1 ? "It read 1 record." : "It read \(count) records.", lang: lang)
+  static func firstReadOriginal(lang: AppLanguage) -> String {
+    text(zh: "它读了一条原始记录。", en: "It read an original record.", lang: lang)
+  }
+  static func firstReadAppend(lang: AppLanguage) -> String {
+    text(zh: "它提交了一条记录。", en: "It submitted a record.", lang: lang)
   }
   static var search: String { text(zh: "搜索", en: "Search") }
   static var project: String { text(zh: "项目", en: "Project") }
