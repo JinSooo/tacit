@@ -104,10 +104,14 @@ test("漏找线索只取成功的关键词首页，保留筛选条件，旧结�
     { ...row, id: "old-result", result_ids: ["unknown"] },
     { ...row, id: "expired-term", args: { q_length: 4 }, result_ids: [] },
     { ...row, id: "record", args: { ...row.args, record_result_count: 1 }, result_ids: ["record"] },
+    { ...row, id: "approximate", args: { ...row.args, record_result_count: 0, approximate_result_ids: ["near"] }, result_ids: ["near"] },
   ];
-  const { keyword_first_pages, review_candidates } = summarize(reads, new Set()).retrieval;
-  expect(keyword_first_pages).toEqual({ total: 4, no_results: 1, summaries_only: 1, with_records: 1, unclassified: 1 });
-  expect(review_candidates.map(c => c.id)).toEqual(["summaries", "expired-term"]);
+  const { keyword_first_pages, review_candidates, search: searches } = summarize(reads, new Set()).retrieval;
+  expect(keyword_first_pages).toEqual({ total: 5, no_results: 1, summaries_only: 1, approximate_only: 1, with_records: 1, unclassified: 1 });
+  const before = summarize(reads.slice(0, -1), new Set()).retrieval.search;
+  expect(searches).toMatchObject({ hits: before.hits, empty: before.empty + 1 });
+  expect(review_candidates.map(c => c.id)).toEqual(["summaries", "expired-term", "approximate"]);
+  expect(review_candidates[2]).toMatchObject({ reason: "approximate_only" });
   expect(review_candidates[0]).toMatchObject({ source: "manual.note", has_more: true, reason: "summaries_only" });
   expect(review_candidates[1]?.q).toBeUndefined();
 });

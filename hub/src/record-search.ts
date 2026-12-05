@@ -503,8 +503,8 @@ interface ApproximateRow extends RecordPageKey {
   match_flags: string;
 }
 
-const protectedCharacter = /[\p{N}不没沒別别未無无零〇一二三四五六七八九十百千万萬亿億两兩廿卅年月日时時分秒刻点點周週今昨明]/u;
-const protectedTerm = /[\p{N}]|版本|星期|[年月日时時分秒周週]|[今昨明][天早晚]|[不没沒別别未無无]/u;
+const protectedCharacter = /[\p{N}不没沒別别未無无非勿否禁莫零〇一二三四五六七八九十百千万萬亿億两兩廿卅年月日时時分秒刻点點周週今昨明]/u;
+const protectedTerm = /[\p{N}]|版本|星期|[年月日时時分秒周週]|[今昨明][天早晚]|[不没沒別别未無无非勿否禁莫]/u;
 const nearPhrase = /^[\u3400-\u9fff\uf900-\ufaff]{6,}$/;
 
 export function approximateQueryTerms(q: string) {

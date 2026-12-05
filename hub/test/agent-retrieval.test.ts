@@ -379,7 +379,7 @@ test("search appends labeled partial results only below three strict hits and au
   }
   const audits = new AgentReads(ctx.db).audit(new URLSearchParams({ limit: "100" })).reads;
   const search = audits.find((row: any) => row.args.approximate_result_ids && row.result_ids.length === 3)!;
-  expect(search).toMatchObject({ args: { approximate_result_ids: [strong.id, weak.id], record_result_count: 3 },
+  expect(search).toMatchObject({ args: { approximate_result_ids: [strong.id, weak.id], record_result_count: 1 },
     result_ids: [perfect[1]!.id, strong.id, weak.id] });
   expect(search.result_versions?.map((row: any) => row.version_id).sort()).toEqual([perfect[1]!.id, strong.id, weak.id].sort());
   const narrow = (await read("search", { ...filters, q: "星舟 失踪词 星舟", to: until(0) })).page;

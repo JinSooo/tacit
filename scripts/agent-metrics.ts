@@ -8,7 +8,7 @@ type AuditRead = {
   at: string;
   tool: string;
   kind: string;
-  args: { session?: string; cwd?: string; project?: string; event?: string; q?: string; q_length?: number; record_result_count?: number;
+  args: { session?: string; cwd?: string; project?: string; event?: string; q?: string; q_length?: number; record_result_count?: number; approximate_result_ids?: string[];
     has_more?: boolean; cursor?: string; source?: string; device?: string; from?: string; to?: string; limit?: string };
   result_ids: string[];
   ok: 0 | 1;
@@ -75,9 +75,9 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
     search: { calls: 0, hits: 0, empty: 0, errors: 0 },
     get: { calls: 0, hits: 0, empty: 0, errors: 0 },
   };
-  const keywordPages = { total: 0, with_records: 0, summaries_only: 0, no_results: 0, unclassified: 0 };
+  const keywordPages = { total: 0, with_records: 0, summaries_only: 0, approximate_only: 0, no_results: 0, unclassified: 0 };
   type Candidate = Pick<AuditRead, "id" | "at" | "tool"> & Pick<AuditRead["args"], "source" | "device" | "from" | "to" | "limit" | "q" | "has_more">
-    & { reason: "no_results" | "summaries_only" };
+    & { reason: "no_results" | "summaries_only" | "approximate_only" };
   const candidates: Candidate[] = [];
   const emptyTerms = new Map<string, number>();
   let emptyWithoutTerm = 0;
@@ -92,7 +92,9 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
       excludedRows.set(read.tool, excludedCount + 1);
       continue;
     }
-    const empty = read.result_ids.length === 0;
+    // 近似结果不算命中：严格匹配一条没有时，这次查询仍按漏找线索统计。
+    const approximate = kind === "search" ? args.approximate_result_ids?.length ?? 0 : 0;
+    const empty = read.result_ids.length - approximate <= 0;
     if (kind === "search" || kind === "get") {
       const counts = hits[kind];
       counts.calls++;
@@ -106,10 +108,10 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
     }
     if (kind === "search" && read.ok && args.cursor === undefined && (args.q?.trim().length ?? args.q_length ?? 0) > 0) {
       keywordPages.total++;
-      const outcome = empty ? "no_results" : args.record_result_count === 0 ? "summaries_only"
+      const outcome = empty ? (approximate ? "approximate_only" : "no_results") : args.record_result_count === 0 ? "summaries_only"
         : args.record_result_count === undefined ? "unclassified" : "with_records";
       keywordPages[outcome]++;
-      if (outcome === "no_results" || outcome === "summaries_only") {
+      if (outcome !== "with_records" && outcome !== "unclassified") {
         const { q, source, device, from, to, limit, has_more } = args;
         candidates.push({ id: read.id, at: read.at, tool: read.tool, reason: outcome, q, source, device, from, to, limit, has_more });
         if (candidates.length > 10) candidates.shift();
@@ -192,7 +194,7 @@ async function main(args: string[]) {
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
     excluded_projects: [...excludedProjects],
-    retrieval_definition: "空结果指 result_ids 为空，包含失败调用。现有审计无法区分 get 的 404 和其他失败。搜索词列表仅展示成功但无结果的查询，按审计中尚未清除的脱敏词汇总。keyword_first_pages 仅统计成功的关键词搜索首页。旧审计无法区分结果类型时计入 unclassified。review_candidates 列出最近十次没有返回原文的首页；先检查续页，再用同时间、来源和设备条件查原文，确认目标原文在查询当时已入库后才记为漏找。",
+    retrieval_definition: "空结果指 result_ids 为空，包含失败调用。现有审计无法区分 get 的 404 和其他失败。搜索词列表仅展示成功但无结果的查询，按审计中尚未清除的脱敏词汇总。keyword_first_pages 仅统计成功的关键词搜索首页。近似结果（approximate_result_ids）不算命中：严格匹配为空、只返回近似结果的首页计入 approximate_only 和空结果。旧审计无法区分结果类型时计入 unclassified。review_candidates 列出最近十次没有返回原文的首页；先检查续页，再用同时间、来源和设备条件查原文，确认目标原文在查询当时已入库后才记为漏找。",
     ...summarize(reads, excludedProjects, excludedTools),
   }, null, 2));
 }
