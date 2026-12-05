@@ -212,11 +212,18 @@ function readJSON(file: string): any {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
 
-const portInUse = (lang: Lang) => new SetupError("port_in_use", cliText(
+// Mac 的端口在“高级 › 后台服务”，Windows 设置没改版，仍在“设备与连接”。
+const portInUse = (lang: Lang) => new SetupError("port_in_use", process.platform === "win32"
+  ? cliText(
     "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
     "The background service port is in use. Change it in Settings → Devices & connections.",
     lang,
-));
+  )
+  : cliText(
+    "后台服务的端口被占用了。请在设置 › 高级 › 后台服务里更换端口。",
+    "The background service port is in use. Change it in Settings → Advanced → Background service.",
+    lang,
+  ));
 
 async function prepareLocalPorts(data: string, env: NodeJS.ProcessEnv, lang: Lang, probe: typeof probePort, movePort: boolean, binding: ReturnType<typeof resolvePort>): Promise<number> {
   let { port, source } = binding;
@@ -431,7 +438,7 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
       const count = relocate(runtime, bun, home, log).length;
       log(t(`已更新 ${count} 份 AI 工具连接配置。`, `Updated ${count} AI tool ${count === 1 ? "connection" : "connections"}.`));
     }
-    catch { log(t("AI 工具连接没有迁移，请在 设置 › AI 工具 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI tools.")); }
+    catch { log(t("AI 工具连接没有迁移，请在 设置 › AI 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI.")); }
     (o.dropRemovedSettings ?? (() => {
       for (const id of [BUNDLE_ID, LEGACY_BUNDLE_ID]) {
         for (const key of REMOVED_SETTINGS) spawnSync("/usr/bin/defaults", ["delete", id, key], { stdio: "ignore" });
