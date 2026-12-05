@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { recordListCursor, type HubDB } from "./db.ts";
-import { recordSearchExcerpt } from "./record-search.ts";
+import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
 import { publicRecord, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayStart, localDayStartAt } from "./local-date.ts";
 import { summaryMatches } from "./summary-search.ts";
@@ -368,19 +368,24 @@ export class AgentReads {
     const candidates: { kind: keyof SearchCursor; ms: number; id: string; item: Item }[] = [];
     const terms = q ? q.split(/\s+/) : [];
     const rp = recordFilters(times, source, device);
-    rp.set("limit", String(limit)); rp.set("body", "1");
+    const firstWithKeywords = !!q && !params.has("cursor");
+    // Read up to the strict threshold in the same query for a caller requesting a smaller page.
+    const recordLimit = firstWithKeywords && limit < 3 && approximateQueryTerms(q).length ? 3 : limit;
+    rp.set("limit", String(recordLimit)); rp.set("body", "1");
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
-    const records = this.hub.list(rp, { collapseScreenMatches: !!q, prioritizeContent: true });
-    const refs = versionReferences(this.hub.db, records.records.map(row => row.id!));
-    const excerptFor = records.records.length ? recordSearchExcerpt(this.hub, terms) : undefined;
-    for (const record of records.records) {
+    const recordOptions = { collapseScreenMatches: !!q, prioritizeContent: true };
+    const records = this.hub.list(rp, recordOptions);
+    const strictPage = records.records.slice(0, limit);
+    const refs = versionReferences(this.hub.db, strictPage.map(row => row.id!));
+    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
+    for (const record of strictPage) {
       const { body, ...r } = record, excerpt = excerptFor!(r.title!, body ?? "");
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: compactRecord(r, refs.get(r.id!)!, {
         ...(excerpt === undefined ? {} : { snippet: excerpt }),
       }) });
     }
-    let more = records.next_cursor !== null;
+    let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
@@ -417,7 +422,28 @@ export class AgentReads {
       taken++;
       cursor = next;
     }
-    return { value: { notice,...result,next_cursor: more || taken < candidates.length ? encode(cursor) : null }, ids: page.slice(0,taken).map(e => e.id) };
+    const value: typeof result & { notice: string; next_cursor: string | null; approximate_records?: Item[]; hint?: string } = {
+      notice, ...result, next_cursor: more || taken < candidates.length ? encode(cursor) : null,
+    };
+    const ids = page.slice(0, taken).map(entry => entry.id);
+    if (firstWithKeywords && records.records.length < 3) {
+      const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
+      const refs = versionReferences(this.hub.db, matches.map(match => match.id));
+      const approximate_records: Item[] = [];
+      const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
+      for (const match of matches) {
+        const ref = refs.get(match.id), record = this.hub.stored(match.id);
+        if (!ref || !record) continue;
+        const { id, location, ...reason } = match;
+        const item = compactRecord(record, ref, { ...reason, snippet: approximateRecordExcerpt(this.hub, match, record.title, record.body) });
+        approximate_records.push(item);
+        if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
+        ids.push(id);
+      }
+      if (approximate_records.length) Object.assign(value, { approximate_records, hint });
+    }
+    if (!ids.length) value.hint = "Try one or two distinctive short terms with the same time filters, or use timeline to browse by date.";
+    return { value, ids };
   }
 
   private timeline(params: URLSearchParams) {
@@ -478,10 +504,11 @@ export class AgentReads {
     }
     const json = JSON.stringify(value);
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
-    // Search returns raw records last. Keep their count alongside the existing IDs so a
-    // summary sharing a record's ID cannot be mistaken for a result containing that record.
+    // Raw results (strict, then approximate) follow the summary IDs in search audit.
     if (status === 200 && kind === "search") {
-      args.record_result_count = (value as Item).records.length;
+      const output = value as Item, approximate: Item[] = output.approximate_records ?? [];
+      args.record_result_count = output.records.length + approximate.length;
+      if (approximate.length) args.approximate_result_ids = approximate.map(row => row.version_id);
       if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
@@ -499,7 +526,8 @@ export class AgentReads {
       const output = value as Item;
       if (ids.length && (kind === "get" || kind === "search")) args.versioned_results = true;
       const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
-        : kind === "search" || kind === "timeline" ? output.records : [];
+        : kind === "search" ? [...output.records, ...(output.approximate_records ?? [])]
+        : kind === "timeline" ? output.records : [];
       if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.record_id, version_id: r.version_id, content_hash: r.content_hash }));
     }
     const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,kind,JSON.stringify(args),JSON.stringify(ids),Buffer.byteLength(json),Number(status < 400)];

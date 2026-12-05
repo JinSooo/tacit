@@ -1,0 +1,32 @@
+{
+  "partial": {
+    "query": "星舟 设置 页面 部件 太乱 不好看",
+    "matched_terms": ["星舟", "设置"],
+    "missing_terms": ["页面", "部件", "太乱", "不好看"],
+    "strong": "星舟 设置 页面 部件",
+    "weak": "星舟 设置 区的开关放在一起。",
+    "generic": "设置 页面 的一般说明。"
+  },
+  "near": [
+    {
+      "name": "different OCR substitutions",
+      "query": "联调排期确认移到周二",
+      "windows": ["联调排期确人移到周二", "联调排期确讣移到周二"],
+      "rejected": ["联调排期确认移到周三", "联调排期未认移到周二", "联调排期确认推到下个月"]
+    },
+    {
+      "name": "homophone in a transcript",
+      "query": "灰度今晚暂停发布",
+      "windows": ["灰度今晚暂亭发布"],
+      "rejected": ["灰度今晚不停发布", "灰度明晚暂停发布", "灰度今晚3停发布"]
+    },
+    {
+      "name": "two distant substitutions in a long quote",
+      "query": "海岸观测小组准备检查灯塔设备然后更换顶部玻璃罩",
+      "windows": ["海岸观则小组准备检查灯塔设备然后更唤顶部玻璃罩"],
+      "rejected": ["海岸观则小组准配检查灯塔设备然后更唤顶部玻璃罩"]
+    }
+  ],
+  "titleOnly": { "query": "登记册", "title": "展品登记册", "body": "搬进展室以后由值班员保管。" },
+  "mixed": { "query": "星舟Release cafe.plan", "title": "展馆便签", "body": "星舟Release / café plan" }
+}

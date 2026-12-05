@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { HubDB, recordListCursor } from "../src/db.ts";
-import { recordSearchIndexes, type RecordListOptions } from "../src/record-search.ts";
+import { recordSearchIndexes, selectApproximateRecordMatches, type RecordListOptions } from "../src/record-search.ts";
 import { fixture, setup } from "./helpers.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
 
@@ -215,4 +215,49 @@ test("old encrypted v19 snapshots page without installing the indexes and normal
     expect(allPages(reopened, { q: "育苗" })).toEqual([newer.id]);
     reopened.checkRecordSearchIndex();
   } finally { reopened.close(); }
+});
+
+test("approximate search scopes visibility and keeps the strongest screen in each group", () => {
+  const best = screen(0, { body: "星舟 设置 页面 部件" });
+  const newer = screen(1, { body: "星舟 设置 页面" });
+  const content = screen(2, { body: best.body, source: "manual.note" });
+  const privateNote = screen(3, { body: best.body, source: "manual.note", sensitivity: "private" });
+  const strict = screen(4, { body: "星舟 设置 页面 部件 布局 确认" });
+  const others = Array.from({ length: 7 }, (_, i) =>
+    screen(5 + i, { title: `机房窗口 ${i}`, body: best.body }));
+  expect(ctx.db.ingest([best, newer, content, privateNote, strict, ...others]).accepted).toBe(12);
+  const filters = new URLSearchParams({ to: at(3), q: strict.body });
+  const publicOnly = { ...agent, recordFilter: "r.sensitivity <> 'private'" };
+  expect(selectApproximateRecordMatches(ctx.db, filters, publicOnly, []).map(row => row.id)).toEqual([content.id, best.id]);
+  filters.set("to", at(4));
+  expect(selectApproximateRecordMatches(ctx.db, filters, publicOnly, [strict.id]).map(row => row.id)).toEqual([content.id]);
+  filters.delete("to");
+  expect(selectApproximateRecordMatches(ctx.db, filters, publicOnly, [strict.id]).map(row => row.id))
+    .toEqual([content.id, ...others.slice(-4).reverse().map(row => row.id)]);
+});
+
+test("near text cannot replace a scoped exact word or use a lone hit for a two-term search", () => {
+  const quote = "联调排期确认移到周二";
+  const variant = screen(0, { body: "纪要 v3 联调排期确人移到周二", source: "manual.note" });
+  const perfect = screen(1, { body: quote, source: "manual.note" });
+  expect(ctx.db.ingest([variant, perfect]).accepted).toBe(2);
+  const query = (q: string, to = at(0)) => selectApproximateRecordMatches(ctx.db, new URLSearchParams({ q, to }), agent, []);
+  expect(query(`${quote} 纪要`)).toMatchObject([{ id: variant.id, matched_terms: ["纪要"], matched_text: "联调排期确人移到周二" }]);
+  expect(query(`${quote} 纪要`, at(1))).toEqual([]);
+  expect(query(`${quote} 讨论`)).toEqual([]);
+  expect(query(`${quote} v4`)).toEqual([]);
+});
+
+test("a rare indexed anchor retrieves a two-of-six match older than the recent scan", () => {
+  const candidate = screen(0, { title: "报告", body: "星舟 设置", source: "manual.note" });
+  const noise = Array.from({ length: 150 }, (_, i) =>
+    screen(i + 1, { title: "常见摘录", body: "设置 页面", source: "manual.note" }));
+  expect(ctx.db.ingest([candidate, ...noise]).accepted).toBe(151);
+  const query = new URLSearchParams({ q: "星舟 设置 页面 部件 太乱 不好看" });
+  expect(selectApproximateRecordMatches(ctx.db, query, agent, [])).toEqual([{
+    id: candidate.id, match_mode: "partial_terms", matched_terms: ["星舟", "设置"],
+    missing_terms: ["页面", "部件", "太乱", "不好看"],
+  }]);
+  ctx.db.deleteMany([candidate.id]);
+  expect(selectApproximateRecordMatches(ctx.db, query, agent, [])).toEqual([]);
 });
