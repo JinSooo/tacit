@@ -231,6 +231,11 @@
     <string name="retention_hint">转写文字在原始音频清除后仍会保留。</string>
     <string name="retention_period">保留期限</string>
     <string name="retention_range">请输入 1 至 %1$d 天</string>
+    <string name="retention_shorten_confirm">保存并删除</string>
+    <string name="retention_shorten_title">缩短原始音频保留期？</string>
+    <plurals name="retention_shorten_message">
+        <item quantity="other">保存后会删除 %1$s 段原始音频，已保存的转写文字会保留。</item>
+    </plurals>
     <string name="retention_updated">已更新保留期</string>
     <string name="retired_shortcut">Tacit 手机端只录音，不再补写</string>
     <string name="return_to_today">回到今天</string>

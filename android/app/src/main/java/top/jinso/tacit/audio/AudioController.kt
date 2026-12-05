@@ -80,8 +80,10 @@ class AudioController internal constructor(
         ))
     }
     internal fun modelsReady() = runtime.models.current() != null
-    internal fun storageUsage(): CompletableFuture<AudioStorageUsage> = runtime.read {
-        synchronized(runtime.lock) { runtime.queries.storageUsage() }
+    internal fun retentionSettings(): CompletableFuture<Pair<Int?, AudioStorageUsage>> = runtime.read {
+        synchronized(runtime.lock) {
+            runtime.app.vault.macAudioPolicy()?.getInt("retention_days") to runtime.queries.storageUsage()
+        }
     }
     internal fun publishedAudioPreview() = runtime.read {
         synchronized(runtime.lock) {
@@ -162,9 +164,25 @@ class AudioController internal constructor(
     fun installStagedModels(): CompletableFuture<Unit> = runtime.importModels { runtime.models.installStaged() }
     fun prune(): CompletableFuture<Unit> = runtime.change {
         synchronized(runtime.lock) {
-            runtime.store.prune(runtime.retentionDays())
-            runtime.store.sweep()
-            runtime.reconcileManualStatusesLocked()
+            runtime.pruneAudioLocked(runtime.retentionDays())
+        }
+    }
+    /** Returns the number of clips needing confirmation, or zero after the new setting was saved. */
+    internal fun saveLocalRetention(days: Int, approvedDeletions: Int = 0): CompletableFuture<Int> = runtime.change {
+        synchronized(runtime.lock) {
+            check(runtime.app.vault.macAudioPolicy() == null)
+            val prefs = runtime.app.prefs
+            val now = System.currentTimeMillis()
+            val clipStarts = runtime.store.clips().asSequence()
+                .filterNot { it.optBoolean("pendingImport") }
+                .map { it.getLong("start") }
+            val deletions = AudioPolicy.shorteningDeletionCount(prefs.retentionDays, days, now, clipStarts)
+            if (deletions > approvedDeletions) return@synchronized deletions
+
+            prefs.retentionDays = days
+            check(prefs.retentionDays == days)
+            runtime.pruneAudioLocked(days, now)
+            0
         }
     }
     /** Removes recordings and voiceprints; already saved History is managed by Vault/UI separately. */
@@ -251,6 +269,13 @@ internal class AudioRuntime private constructor(val context: Context) {
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
     fun retentionDays(): Int = macPolicy()?.getInt("retention_days") ?: app.prefs.retentionDays
+
+    /** Caller holds [lock]. Use the same clock reading as a retention confirmation. */
+    fun pruneAudioLocked(days: Int, now: Long = System.currentTimeMillis()) {
+        store.prune(days, now)
+        store.sweep()
+        reconcileManualStatusesLocked()
+    }
 
     /** Called under [lock]; the capture buffer may still join the last conversation. */
     fun cleanupProtection() = AudioCleanupProtection(

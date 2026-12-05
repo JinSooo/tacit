@@ -105,4 +105,10 @@ internal object AudioPolicy {
     fun cosine(a: FloatArray, b: FloatArray): Double =
         if (a.size != b.size || a.isEmpty()) -1.0 else a.indices.sumOf { a[it].toDouble() * b[it] }
     fun expired(start: Long, now: Long, days: Int) = days > 0 && start < now - days * 86_400_000L
+
+    /** Zero means the change can be saved without asking to delete existing original audio. */
+    fun shorteningDeletionCount(currentDays: Int, newDays: Int, now: Long, clipStarts: Sequence<Long>): Int {
+        if (newDays == 0 || (currentDays > 0 && newDays >= currentDays)) return 0
+        return clipStarts.count { expired(it, now, newDays) }
+    }
 }
