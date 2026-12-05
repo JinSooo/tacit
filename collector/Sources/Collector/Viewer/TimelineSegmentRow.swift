@@ -30,6 +30,8 @@ struct TimelineSegmentRow: View {
   var location = ReadingSession.Location()
   /// 搜索时在标题和描述里标出查询词。
   var highlight = ""
+  /// 键盘选中了这一行。
+  var selected = false
   let expanded: Bool
   let onToggle: () -> Void
   @Environment(ViewerStore.self) private var store
@@ -66,11 +68,13 @@ struct TimelineSegmentRow: View {
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .padding(.vertical, Self.rowPadding)
-        .background(hovering ? Palette.fill.opacity(0.6) : .clear)
+        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.6) : .clear,
+                    in: RoundedRectangle(cornerRadius: selected ? Radius.control : 0, style: .continuous))
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
       .hoverState($hovering)
+      .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
       if expanded {

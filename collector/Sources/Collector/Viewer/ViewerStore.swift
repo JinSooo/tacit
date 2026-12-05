@@ -243,6 +243,8 @@ struct HistoryRecordFocus: Equatable {
   private var chosenDensity: TimelineDensity
   private var showsDayRecords = false
   var timelineSearch = ""
+  /// 最近搜过、有结果的词，新的在前。只留在内存里，退出 Tacit 就没有。
+  var recentSearches: [String] = []
   /// ⌘F：切到搜索页并把光标放进搜索框。
   var wantsSearchFocus = false
   var timelinePendingExpanded = false
@@ -315,6 +317,13 @@ struct HistoryRecordFocus: Equatable {
     }
   }
 
+  func rememberSearch(_ text: String) {
+    recentSearches.removeAll { $0 == text }
+    // 接着打下去的词替掉前半截。
+    if let last = recentSearches.first, text.hasPrefix(last) { recentSearches.removeFirst() }
+    recentSearches = Array(([text] + recentSearches).prefix(6))
+  }
+
   func resetForBindingChange() {
     bindingRevision += 1
     sharedRequest += 1
@@ -333,6 +342,7 @@ struct HistoryRecordFocus: Equatable {
     extensions = ExtensionSettings()
     reviewDay = nil
     timelineSearch = ""
+    recentSearches = []
     timelinePendingExpanded = false
     catchUpRequest = nil
     catchUpRequestedAt = nil

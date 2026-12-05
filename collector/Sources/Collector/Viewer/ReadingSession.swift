@@ -345,7 +345,16 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     let records: [HistoryRecord]
     let segmentCursor: String?
     let recordCursor: String?
+    let rows: [SearchResultRow]
     var hasMore: Bool { segmentCursor != nil || recordCursor != nil }
+
+    init(filter: Filter, query: String, revision: Int, segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>,
+         records: [HistoryRecord], segmentCursor: String?, recordCursor: String?) {
+      self.filter = filter; self.query = query; self.revision = revision
+      self.segments = segments; self.labeledProjectDays = labeledProjectDays; self.records = records
+      self.segmentCursor = segmentCursor; self.recordCursor = recordCursor
+      rows = SearchResultRow.rows(segments: segments, records: records, query: query)
+    }
   }
 
   var result: Results?
