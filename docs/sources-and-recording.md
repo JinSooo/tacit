@@ -79,7 +79,7 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 
 ### Speech models
 
-On first use, Tacit downloads about 270 MB of local speech models (voice activity detection, speaker embedding, and SenseVoice speech recognition) and verifies every file with SHA-256. Before downloading, Tacit speed-tests mirrors—ModelScope, the project's own GitHub Release (`models-v1`), and upstream sources—and picks the fastest one automatically.
+On first use, Tacit downloads the basic local speech models (about 280 MB) (voice activity detection, speaker embedding, and SenseVoice speech recognition) and verifies every file with SHA-256. Before downloading, Tacit speed-tests mirrors—ModelScope, the project's own GitHub Release (`models-v1`), and upstream sources—and picks the fastest one automatically.
 
 Transcription always runs on the device that recorded the audio. Tacit doesn't send audio to a cloud transcription service.
 

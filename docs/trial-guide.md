@@ -13,7 +13,7 @@ Tacit records your AI sessions, meetings and conversations, and which apps are a
 You'll need an Apple silicon Mac running macOS 14 or later.
 
 1. Download the latest `Tacit-<version>.dmg` from [Releases](https://github.com/JinSooo/tacit/releases). Open it and drag Tacit to Applications.
-2. Double-click Tacit in Applications. If macOS says it can't verify the developer, click **Done**. Open **System Settings › Privacy & Security**, scroll down, click **Open Anyway** next to Tacit, and enter your Mac password. You only need to do this on the first launch.
+2. Double-click Tacit in Applications. If macOS says it can't verify the developer, click **Done**. Open **System Settings › Privacy & Security**, scroll down, click **Open Anyway** next to Tacit, and enter your Mac password.
 3. Click **Start recording**. If you are moving from another computer, choose **Restore from backup…** first. The **Setup checklist** at the top of the main window opens automatically. While the background service is starting up, it shows **Preparing the background service…**; if preparation fails, it shows the reason and a **Prepare again** button. Work through the remaining steps:
    - **Grant system permissions.** Accessibility lets Tacit see which window is active. Microphone access lets it record. If you use Safari, it may also ask for Full Disk Access for browser history (optional; you can turn off Browser under **Settings › Sources › Screen and web**).
    - **Set up summaries for your records.** Tacit uses Claude Code signed in on this Mac by default. If only Codex is installed, it uses Codex automatically; if neither is installed, the checklist tells you directly. You can click **Test connection** right in the checklist. To switch models or enter an API endpoint and key, open **Settings › AI › Summary model**, click **Test connection**, and click **Save** when you see **Connection successful. Save to apply.** Changes take effect only after you save.
@@ -29,10 +29,10 @@ On Mac, open **Settings › General › Appearance** (on Windows, **Settings ›
 
 ## Before you start recording
 
-- **Recording is on by default.** It downloads about 270 MB of speech models on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.
+- **Recording is on by default.** It downloads the basic speech models (about 280 MB) on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.
 - **Summaries use your model allowance.** Calls through Claude Code count toward your Claude usage. An API provider bills API calls. Set a daily usage limit under **Settings › Advanced › Summaries**.
 - **Records are encrypted on your Mac.** Tacit sends the text needed for summaries to the model service you choose.
-- **Update available** appears at the top of the Timeline when a new version is ready. Click Update and Tacit installs it and reopens. On 0.7.4 or earlier, quit Tacit from its menu bar icon's right-click menu, then replace the app in Applications with the one from the new DMG. Your records and permissions carry over.
+- **Update available** appears at the top of the Timeline when a new version is ready. Click Update to install it and reopen Tacit. If you have an older version, see [when to use the DMG and grant permissions again](installation.md#mac).
 
 ## If something goes wrong
 
