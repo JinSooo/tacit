@@ -600,7 +600,7 @@ struct SetupChecklist: View {
 
 
   func modelDetail(_ s: DistillHealth.State) -> String? {
-    if modelMissing { return L10n.Settings.noAvailableLocalModel }
+    if modelMissing { return L10n.Settings.summariesNotConfigured }
     if let testResult {
       return testResult.ok && s == .waiting ? testResult.text + L10n.text(zh: "", en: " ") + L10n.Settings.firstSummaryNote : testResult.text
     }
