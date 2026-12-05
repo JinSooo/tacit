@@ -64,7 +64,8 @@ struct DayStrata: View {
     GeometryReader { geo in
       let full = fullDomain
       let d = zoom.visible(full)
-      let plot = CGRect(x: labelWidth, y: 0, width: max(10, geo.size.width - labelWidth - 6), height: height)
+      // 泳道右端和上面的统计、下面列表的右边线对齐；最后一个整点标签会自己往里收，不需要另留边。
+      let plot = CGRect(x: labelWidth, y: 0, width: max(10, geo.size.width - labelWidth), height: height)
       let _ = { zoom.full = full; zoom.plot = plot }()
       ZStack(alignment: .topLeading) {
         // 缩放不做推拉动画：每一帧都要按新刻度重画整天的记录，实测会连续掉帧；双指缩放和平移本来就跟手。

@@ -10,8 +10,8 @@ import Testing
     #expect(CaptureFooterSubtitle.recording(enabledSources: 0, agentReadsToday: 43) == L10n.allSourcesAreOff)
   }
   AppLanguage.$scopedLanguage.withValue(.en) {
-    #expect(CaptureFooterSubtitle.recording(enabledSources: 4, agentReadsToday: 1) == "AI read your records 1 time today")
-    #expect(CaptureFooterSubtitle.recording(enabledSources: 4, agentReadsToday: 1200) == "AI read your records 1,200 times today")
+    #expect(CaptureFooterSubtitle.recording(enabledSources: 4, agentReadsToday: 1) == "1 AI read today")
+    #expect(CaptureFooterSubtitle.recording(enabledSources: 4, agentReadsToday: 1200) == "1,200 AI reads today")
   }
 }
 

@@ -111,7 +111,8 @@ struct MenuBarPanel: View {
   var panel: some View {
     // 几块之间不画线，靠留白分开：状态、此刻和近 1 小时、最近几段、底部按钮。
     VStack(alignment: .leading, spacing: 0) {
-      searchField.padding(.horizontal, 12).padding(.top, 12)
+      // 搜索框的左右边和下面的圆点、暂停按钮、摘要同在 16 的边线上，顶边也留 16。
+      searchField.padding(.horizontal, 16).padding(.top, 16)
       status.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
       VStack(alignment: .leading, spacing: 16) {
         nowText
@@ -168,19 +169,23 @@ struct MenuBarPanel: View {
   var status: some View {
     let c = store.capture
     return HStack(spacing: 10) {
-      Circle().fill(dot).frame(width: 8, height: 8)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
-        if let subtitle {
-          let text = Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
-            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-          if showsAgentReads {
-            // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
-            Button { open(.agentReads) } label: { text.contentShape(Rectangle()) }
-              .buttonStyle(.plain)
-              .help(L10n.Settings.seeWhatAIHasRead)
-          } else {
-            text.help(c.hubError ?? "")
+      // 圆点跟着标题那一行（和侧栏底部一样），小字折成两行时不往下沉；右边的按钮仍居中。
+      HStack(alignment: .firstTextBaseline, spacing: 10) {
+        Circle().fill(dot).frame(width: 8, height: 8)
+          .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
+          if let subtitle {
+            let text = Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
+              .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if showsAgentReads {
+              // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
+              Button { open(.agentReads) } label: { text.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help(L10n.Settings.seeWhatAIHasRead)
+            } else {
+              text.help(c.hubError ?? "")
+            }
           }
         }
       }
@@ -217,11 +222,16 @@ struct MenuBarPanel: View {
     case .noPermission: return Palette.attention
     }
   }
-  var title: String { store.capture.statusTitle }
+  /// 暂停和侧栏底部写法一样：标题“已暂停”，到几点在下面一行。
+  var title: String {
+    if case .paused = store.capture.state { return L10n.recordingPaused }
+    return store.capture.statusTitle
+  }
   /// 发送异常优先；正常记录时和侧栏一样写“AI 今天查了 N 次”，0 次不写（docs/rules/settings-ui.md，2026-12-05）。
   var subtitle: String? {
     let c = store.capture
     if c.hubError != nil { return L10n.text(zh: "连不上后台服务，记录暂存在内存里", en: "Can't reach the background service. Records are temporarily held in memory.") }
+    if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     guard c.state == .recording, c.hasEnabledSource else { return nil }
     return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: store.agentReadsToday)
