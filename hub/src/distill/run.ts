@@ -497,7 +497,10 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
   };
 }
 
-type ConversationFailure = { key: string; count: number; at: number; until: number };
+type ConversationFailure = {
+  key: string; count: number; at: number; until: number;
+  serviceFailure?: boolean; released?: boolean; queueTail?: boolean;
+};
 const conversationFailures = new WeakMap<HubDB, Map<string, ConversationFailure>>();
 
 function conversationBackoff(db: HubDB, now: number) {
@@ -529,25 +532,32 @@ export async function conversationStep(d: Deps, now: number) {
   const cached = cachedContentRefusals(store, clock());
   const backoff = conversationBackoff(d.db, now);
   const model = todo.length ? await d.llm.conversationModelKey?.() : undefined;
-  const undoServiceFailures: (() => void)[] = [];
+  // Freeze eligibility for this round so that an early release takes effect on the next one.
+  const ready = todo.flatMap(({ g, turns }) => {
+    const material = createHash("sha256").update(JSON.stringify([g.record_ids, turns])).digest("hex");
+    const key = JSON.stringify([model, lang, material]);
+    const entry = backoff.get(g.id);
+    const previous = entry?.key === key ? entry : undefined;
+    if (entry && !previous) backoff.delete(g.id);
+    if (previous && model !== null && previous.until > now) return [];
+    return [{ g, turns, material, key, previous }];
+  });
+  ready.sort((a, b) => Number(!!a.previous?.queueTail) - Number(!!b.previous?.queueTail));
   let consecutiveServiceFailures = 0;
   let pause: ModelCooldown | undefined;
   let calls = 0, done = 0, attempted = 0;
-  for (const { g, turns } of todo) {
+  for (const { g, turns, material, key, previous } of ready) {
     if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
     const { parts, merge } = conversationRequests(g, turns, lang);
     const first = parts[0];
     if (!first) continue; // No whole turn fits in the input budget.
-    const material = createHash("sha256").update(JSON.stringify([g.record_ids, turns])).digest("hex");
-    const key = JSON.stringify([model, lang, material]);
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
     const sessionRequest = merge ? { ...first, prompt: `conversation input ${material}` } : null;
     if ((sessionRequest && cached(sessionRequest)) ||
         parts.some(req => cached({ ...req, system: redactString(req.system).text, prompt: redactString(req.prompt).text }))) continue;
-    const previous = backoff.get(g.id);
-    if (previous?.key === key && model !== null && previous.until > now) continue;
     attempted++;
     const used: (string | undefined)[] = [];
+    let requested = false;
     let applied = false;
     let stopAfterFallback = false;
     let failure: { error: ModelErrorCode; discarded?: boolean } | undefined;
@@ -557,6 +567,7 @@ export async function conversationStep(d: Deps, now: number) {
       let fallback: Extract<LLMResult<unknown>, { ok: true }> | undefined;
       const llm = withModelCooldown({
         async complete<T>(input: LLMRequest): Promise<LLMResult<T>> {
+          requested = true;
           const result = await d.llm.complete<T>(input);
           if (!result.ok || !result.conversationRetryFailure) return result;
           fallback = result;
@@ -607,25 +618,23 @@ export async function conversationStep(d: Deps, now: number) {
         if (category === "content_refused") {
           backoff.delete(g.id);
           if (sessionRequest) rememberContentRefusal(store, sessionRequest, clock());
-        } else if (category === "network" || conversationPausesForError(failure.error)) {
+        } else if (conversationPausesForError(failure.error)) {
+          break;
+        } else if (category === "network" && done === 0) {
+          backoff.set(g.id, {
+            key, count: previous?.count ?? 0, at: clock(), until: previous?.until ?? 0,
+            released: previous?.released, queueTail: true,
+          });
           break;
         } else {
           const hours = conversationSummary.rules.failureBackoffHours;
-          const count = previous?.key === key ? Math.min(previous.count + 1, hours.length) : 1;
+          const count = Math.min((previous?.count ?? 0) + 1, hours.length);
           const at = clock();
-          const next = { key, count, at, until: at + hours[count - 1]! * HOUR };
+          const next: ConversationFailure = { key, count, at, until: at + hours[count - 1]! * HOUR };
+          if (serviceFailure) next.serviceFailure = true;
+          if (previous?.released) next.released = true;
           backoff.set(g.id, next);
-          if (serviceFailure) {
-            undoServiceFailures.push(() => {
-              if (backoff.get(g.id) !== next) return;
-              if (previous) backoff.set(g.id, previous);
-              else backoff.delete(g.id);
-            });
-            if (consecutiveServiceFailures >= conversationSummary.rules.consecutiveServiceFailures) {
-              for (const undo of undoServiceFailures) undo();
-              break;
-            }
-          }
+          if (consecutiveServiceFailures >= conversationSummary.rules.consecutiveServiceFailures) break;
         }
         continue;
       }
@@ -640,8 +649,22 @@ export async function conversationStep(d: Deps, now: number) {
         for (const id of used) appliedCall(d.db, id);
         return true;
       }).immediate();
-      if (applied) done++;
+      if (applied) {
+        done++;
+        const savedAt = clock();
+        for (const failure of backoff.values()) {
+          if (failure.serviceFailure && !failure.released && failure.until > savedAt) {
+            failure.until = 0;
+            failure.released = true;
+          }
+        }
+      }
     } finally {
+      // A different failure record may already have replaced the tail marker.
+      if (requested && previous?.queueTail && backoff.get(g.id) === previous) {
+        if (previous.count === 0) backoff.delete(g.id);
+        else previous.queueTail = false;
+      }
       if (!applied) for (const id of used) discardedCall(d.db, id);
     }
     if (stopAfterFallback) break;

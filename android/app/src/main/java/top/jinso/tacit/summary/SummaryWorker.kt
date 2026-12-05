@@ -55,12 +55,12 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             return@withLock 0
         }
         val context = currentCoroutineContext()
-        writePhoneSummaries(pending, active = { vault.usesSummaryModel(model) }, write = { (group, input, key), onRetryPause ->
+        writePhoneSummaries(pending, backoff, Pending::attempt, active = { vault.usesSummaryModel(model) }, write = { (group, input, attempt), onRetryPause ->
             fun currentInput(): Boolean = vault.usesSummaryModel(model) &&
                 group.recordIds.all { id -> vault.get(id)?.let { it.sensitivity != "private" } == true } &&
-                refusalKey(group) == key
+                refusalKey(group) == attempt.key
             fun excluded() = vault.summaryExclusions(group.recordIds).isNotEmpty()
-            val saved = try {
+            try {
                 writePhoneSummary(vault, excluded = ::excluded, generate = {
                     client.summarize(group.start, group.end, input, onRetryPause) {
                         context.ensureActive()
@@ -80,17 +80,12 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             } catch (error: SummaryFailure) {
                 if (excluded() || !currentInput()) false else throw error
             }
-            if (saved) backoff.clear(group.id)
-            saved
-        }, onFailure = { (group, _, key), error ->
+        }, onFailure = { (_, _, attempt), error ->
             if (error.error == SummaryError.REFUSED) {
-                backoff.clear(group.id)
-                vault.rememberRefusal(model, key)
+                vault.rememberRefusal(model, attempt.key)
             } else {
                 fail(model, error)
             }
-        }, onBackoff = { (group, _, key) ->
-            backoff.fail(group.id, key, System.currentTimeMillis())
         })
     }
 
@@ -105,7 +100,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
     private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id })
 
-    private data class Pending(val group: SummaryGroup, val input: SummaryChunks, val key: String)
+    private data class Pending(val group: SummaryGroup, val input: SummaryChunks, val attempt: SummaryAttempt)
 
     private fun todo(now: Long, audio: AudioController, refused: Set<String>): List<Pending> {
         val own = vault.ownSummaries().map { it.recordIds.toSet() }.toSet()
@@ -117,10 +112,10 @@ internal class PhoneSummarizer(private val app: TacitApp) {
                 g.recordIds.none(excluded::contains) && g.recordIds.toSet().let { it !in own && it !in mac }
         }
         backoff.retain(eligible.map { it.id }.toSet())
-        // Lazy: rendering a long conversation takes seconds, so only the ones this round will write.
-        return eligible.sortedByDescending { it.start }.asSequence().mapNotNull { g ->
-            val key = refusalKey(g)
-            if (key in refused || backoff.waiting(g.id, key, now)) return@mapNotNull null
+        val ordered = eligible.sortedByDescending { it.start }.map { it to SummaryAttempt(it.id, refusalKey(it)) }
+        // Freeze eligibility before writing. Render transcripts only for work this round can try.
+        return backoff.orderedReady(ordered, now) { it.second }.asSequence().mapNotNull { (g, attempt) ->
+            if (attempt.key in refused) return@mapNotNull null
             val turns = g.recordIds.mapNotNull(vault::get).sortedBy { it.start }.flatMap { r ->
                 val body = latestCorrection(r.id)?.body
                     ?: readableTranscript(runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body))
@@ -128,7 +123,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             }
             if (turns.sumOf { speechUnits(it.text) } < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)
-            if (input.chunks.isEmpty()) null else Pending(g, input, key)
+            if (input.chunks.isEmpty()) null else Pending(g, input, attempt)
         }.take(SummaryRules.PER_ROUND).toList()
     }
 
@@ -151,9 +146,14 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
 private class StaleSummaryInput : Exception()
 
+internal data class SummaryAttempt(val id: String, val key: String)
+
 /** Local backoff only; a restart, a changed model, or changed conversation allows a new attempt. */
 internal class SummaryBackoff {
-    private data class Failure(val key: String, val count: Int, val at: Long, val until: Long)
+    private data class Failure(
+        val key: String, val count: Int, val at: Long, val until: Long,
+        val serviceFailure: Boolean = false, val released: Boolean = false, val queueTail: Boolean = false,
+    )
     private var model: SummaryModel? = null
     private var lang: AppLang? = null
     private val failures = mutableMapOf<String, Failure>()
@@ -167,24 +167,50 @@ internal class SummaryBackoff {
 
     @Synchronized fun retain(ids: Set<String>) { failures.keys.retainAll(ids) }
 
-    @Synchronized fun waiting(id: String, key: String, now: Long): Boolean {
-        val failure = failures[id] ?: return false
-        if (failure.key == key) return failure.until > now
-        failures.remove(id)
-        return false
+    private fun current(attempt: SummaryAttempt): Failure? {
+        val failure = failures[attempt.id] ?: return null
+        if (failure.key == attempt.key) return failure
+        failures.remove(attempt.id)
+        return null
     }
 
-    @Synchronized fun fail(id: String, key: String, now: Long): () -> Unit {
+    @Synchronized fun <T> orderedReady(items: List<T>, now: Long, attemptOf: (T) -> SummaryAttempt): List<T> {
+        val ready = mutableListOf<T>()
+        val tail = mutableListOf<T>()
+        for (item in items) {
+            val failure = current(attemptOf(item))
+            if (failure != null && failure.until > now) continue
+            if (failure?.queueTail == true) tail += item else ready += item
+        }
+        return ready + tail
+    }
+
+    @Synchronized fun clearTail(attempt: SummaryAttempt) {
+        val previous = current(attempt) ?: return
+        if (!previous.queueTail) return
+        if (previous.count == 0) failures.remove(attempt.id)
+        else failures[attempt.id] = previous.copy(queueTail = false)
+    }
+
+    @Synchronized fun moveToTail(attempt: SummaryAttempt, now: Long) {
+        val previous = current(attempt) ?: Failure(attempt.key, 0, now, 0)
+        failures[attempt.id] = previous.copy(at = now, serviceFailure = false, queueTail = true)
+    }
+
+    @Synchronized fun fail(attempt: SummaryAttempt, now: Long, serviceFailure: Boolean = false) {
         val hours = SummaryRules.FAILURE_BACKOFF_HOURS
-        val previous = failures[id]
-        val count = ((previous?.takeIf { it.key == key }?.count ?: 0) + 1).coerceAtMost(hours.size)
-        val next = Failure(key, count, now, now + hours[count - 1] * 3_600_000L)
-        failures[id] = next
-        return {
-            synchronized(this) {
-                if (failures[id] === next) {
-                    if (previous == null) failures.remove(id) else failures[id] = previous
-                }
+        val previous = current(attempt)
+        val count = ((previous?.count ?: 0) + 1).coerceAtMost(hours.size)
+        failures[attempt.id] = Failure(attempt.key, count, now, now + hours[count - 1] * 3_600_000L,
+            serviceFailure = serviceFailure, released = previous?.released == true)
+    }
+
+    @Synchronized fun saved(attempt: SummaryAttempt, now: Long) {
+        failures.remove(attempt.id)
+        for (entry in failures.entries) {
+            val failure = entry.value
+            if (failure.serviceFailure && !failure.released && failure.until > now) {
+                entry.setValue(failure.copy(until = 0, released = true))
             }
         }
     }
@@ -196,32 +222,38 @@ internal class SummaryBackoff {
 }
 
 internal suspend fun <T> writePhoneSummaries(
-    pending: List<T>, active: () -> Boolean, write: suspend (T, (SummaryFailure) -> Unit) -> Boolean,
-    onFailure: suspend (T, SummaryFailure) -> Unit, onBackoff: (T) -> (() -> Unit),
+    pending: List<T>, backoff: SummaryBackoff, attemptOf: (T) -> SummaryAttempt,
+    active: () -> Boolean, write: suspend (T, (SummaryFailure) -> Unit) -> Boolean,
+    onFailure: suspend (T, SummaryFailure) -> Unit, clock: () -> Long = System::currentTimeMillis,
 ): Int {
     var written = 0
     var consecutiveServiceFailures = 0
-    val undoServiceFailures = mutableListOf<() -> Unit>()
     for (item in pending) {
         currentCoroutineContext().ensureActive()
         if (!active()) break
+        val attempt = attemptOf(item)
         var retryPause: SummaryFailure? = null
         try {
-            if (write(item) { retryPause = it }) written++
+            if (write(item) { retryPause = it }) {
+                written++
+                backoff.saved(attempt, clock())
+            } else backoff.clearTail(attempt)
             consecutiveServiceFailures = 0
         } catch (error: SummaryFailure) {
             onFailure(item, error)
-            if (error.pausesRound || error.error == SummaryError.NETWORK) break
-            val serviceFailure = error.error == SummaryError.TIMEOUT || error.error == SummaryError.SERVER
-            consecutiveServiceFailures = if (serviceFailure) consecutiveServiceFailures + 1 else 0
-            if (error.error != SummaryError.REFUSED) {
-                val undo = onBackoff(item)
-                if (serviceFailure) undoServiceFailures += undo
-            }
-            if (consecutiveServiceFailures >= SummaryRules.CONSECUTIVE_SERVICE_FAILURES) {
-                undoServiceFailures.forEach { it() }
+            if (error.pausesRound) {
+                backoff.clearTail(attempt)
                 break
             }
+            if (error.error == SummaryError.NETWORK && written == 0) {
+                backoff.moveToTail(attempt, clock())
+                break
+            }
+            val serviceFailure = error.error == SummaryError.TIMEOUT || error.error == SummaryError.SERVER
+            consecutiveServiceFailures = if (serviceFailure) consecutiveServiceFailures + 1 else 0
+            if (error.error == SummaryError.REFUSED) backoff.clear(attempt.id)
+            else backoff.fail(attempt, clock(), serviceFailure)
+            if (consecutiveServiceFailures >= SummaryRules.CONSECUTIVE_SERVICE_FAILURES) break
         }
         val pause = retryPause ?: continue
         onFailure(item, pause)

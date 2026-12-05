@@ -38,7 +38,7 @@ def render(contract: dict) -> str:
         f'    val FAILURE_BACKOFF_HOURS = listOf({", ".join(map(str, rules["failureBackoffHours"]))})',
         f'    const val SENTENCE_END_PATTERN = {kotlin_string(contract["sentenceEndPattern"])}',
         f'    val SENTENCE_ABBREVIATIONS = listOf({", ".join(map(kotlin_string, contract["sentenceAbbreviations"]))})',
-        f'    const val CONTINUATION_ABBREVIATION = {kotlin_string(contract["continuationAbbreviation"])}',
+        f'    val CONTINUATION_ABBREVIATIONS = listOf({", ".join(map(kotlin_string, contract["continuationAbbreviations"]))})',
         f'    const val ABBREVIATION_CONTINUATION_PATTERN = {kotlin_string(contract["abbreviationContinuationPattern"])}',
         f'    const val WORD_PATTERN = {kotlin_string(contract["wordPattern"])}',
         "}",

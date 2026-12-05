@@ -127,13 +127,15 @@ class PhoneSummariesTest {
             val points = json.getJSONArray("points")
             return WrittenSummary(json.getString("title"), json.getString("summary"), List(points.length(), points::getString))
         }
-        for (i in 0 until samples.length()) {
+        val mismatches = (0 until samples.length()).mapNotNull { i ->
             val sample = samples.getJSONObject(i)
             val lang = requireNotNull(AppLang.fromHub(sample.getString("lang")))
-            val (actual, problem) = checkSummaryOutput(output(sample.getJSONObject("input")), lang)
-            assertEquals(sample.getString("name"), sample.optJSONObject("output")?.let(::output), actual)
-            assertEquals(sample.getString("name"), if (sample.isNull("problem")) null else sample.getString("problem"), problem)
+            val actual = checkSummaryOutput(output(sample.getJSONObject("input")), lang)
+            val expected = sample.optJSONObject("output")?.let(::output) to
+                sample.opt("problem")?.takeUnless { it == JSONObject.NULL }?.toString()
+            if (actual == expected) null else "${sample.getString("name")}: expected $expected, got $actual"
         }
+        assertEquals(emptyList<String>(), mismatches)
     }
 
     @Test fun fiveSentencesRetryOnceThenKeepFourWholeSentencesFromTheRetry() {
@@ -220,28 +222,32 @@ class PhoneSummariesTest {
         val backoff = SummaryBackoff()
         val saved = mutableListOf<String>()
         backoff.prepare(model, AppLang.ZH, 0)
-        assertEquals(1, writePhoneSummaries(listOf("甲", "乙"), active = { true }, write = { id, _ ->
+        assertEquals(1, runPhoneRound(listOf("甲", "乙").map { SummaryAttempt(it, it) }, backoff, 0, write = { (id), _ ->
             client.summarize(0, minute, "假设${id}场")
             saved += id
             true
         }, onFailure = { _, error ->
             assertEquals(SummaryError.FORMAT, error.error)
-        }, onBackoff = { id -> backoff.fail(id, id, 0) }))
+        }))
         assertEquals(listOf("乙"), saved)
         assertEquals(3, sent.size)
         assertTrue("返回内容不是有效的 JSON" in sent[1])
-        assertTrue(backoff.waiting("甲", "甲", 59 * minute))
-        assertFalse(backoff.waiting("甲", "甲", 60 * minute))
-        backoff.fail("甲", "甲", 60 * minute)
-        assertTrue(backoff.waiting("甲", "甲", 419 * minute))
-        assertFalse(backoff.waiting("甲", "甲", 420 * minute))
-        backoff.fail("甲", "甲", 420 * minute)
-        assertTrue(backoff.waiting("甲", "甲", (420 + 23 * 60) * minute))
-        assertFalse(backoff.waiting("甲", "甲", (420 + 24 * 60) * minute))
-        assertFalse(backoff.waiting("甲", "新内容", 421 * minute))
-        backoff.fail("甲", "新内容", 421 * minute)
+        val first = SummaryAttempt("甲", "甲")
+        fun ready(attempt: SummaryAttempt, minutes: Int) =
+            backoff.orderedReady(listOf(attempt), minutes * minute) { it }.isNotEmpty()
+        assertFalse(ready(first, 59))
+        assertTrue(ready(first, 60))
+        backoff.fail(first, 60 * minute)
+        assertFalse(ready(first, 419))
+        assertTrue(ready(first, 420))
+        backoff.fail(first, 420 * minute)
+        assertFalse(ready(first, 420 + 23 * 60))
+        assertTrue(ready(first, 420 + 24 * 60))
+        val changed = first.copy(key = "新内容")
+        assertTrue(ready(changed, 421))
+        backoff.fail(changed, 421 * minute)
         backoff.prepare(model.copy(model = "replacement"), AppLang.ZH, 421 * minute)
-        assertFalse(backoff.waiting("甲", "新内容", 421 * minute))
+        assertTrue(ready(changed, 421))
     }
 
     @Test fun aRateLimitOnTheRetrySavesTheFirstSummaryAndPausesTheRound() = runBlocking {
@@ -254,16 +260,18 @@ class PhoneSummariesTest {
         }
         val state = JSONObject()
         val saved = mutableListOf<WrittenSummary>()
-        assertEquals(1, writePhoneSummaries(listOf("甲", "乙"), active = { true }, write = { id, onPause ->
+        val backoff = SummaryBackoff()
+        assertEquals(1, runPhoneRound(listOf("甲", "乙").map { SummaryAttempt(it, it) }, backoff, 0, write = { (id), onPause ->
             saved += client.summarize(0, minute, "假设${id}场", onRetryPause = onPause)
             true
         }, onFailure = { _, failure ->
             assertEquals(SummaryError.RATE_LIMIT, failure.error)
             state.recordSummaryFailure(failure, minute)
-        }, onBackoff = { error("Rate limit should never set a conversation backoff") }))
+        }))
         assertEquals(listOf(WrittenSummary("展柜盘点", "核对宽度。确认图纸。改用红色。周六盘点。", emptyList())), saved)
         assertEquals(2, sent.size)
         assertEquals(31 * minute, state.optLong("pausedUntil"))
+        assertTrue(backoff.isEmpty())
     }
 
     @Test fun retryTimeoutNetworkAndFormatErrorsKeepTheFirstSummaryAndContinue() = runBlocking {
@@ -279,89 +287,189 @@ class PhoneSummariesTest {
                 else -> reply("定了盘点时间。")
             } }
             val saved = mutableListOf<WrittenSummary>()
-            val count = writePhoneSummaries(listOf("甲", "乙"), active = { true }, write = { id, onPause ->
+            val backoff = SummaryBackoff()
+            val count = runPhoneRound(listOf("甲", "乙").map { SummaryAttempt(it, it) }, backoff, 0, write = { (id), onPause ->
                 saved += client.summarize(0, minute, "假设${id}场", onRetryPause = onPause)
                 true
-            }, onFailure = { _, failure -> throw failure }, onBackoff = { error("Usable fallback") })
+            }, onFailure = { _, failure -> throw failure })
             assertEquals(2, count)
             assertEquals(3, calls)
             assertEquals(listOf(first, "定了盘点时间。"), saved.map { it.summary })
+            assertTrue(backoff.isEmpty())
         }
     }
 
-    @Test fun networkFailureStopsTheRoundWithoutBackoffAndRecoveryCanRetryImmediately() = runBlocking {
-        val model = SummaryModel("https://api.example.com/v1", "m", "")
-        var online = false
-        var calls = 0
-        val client = SummaryClient(model) { _, _, _ ->
-            calls++
-            if (online) reply("定了盘点时间。") else throw IOException("offline")
-        }
-        val backoff = SummaryBackoff()
-        val failures = mutableListOf<SummaryError>()
-        suspend fun run() = writePhoneSummaries(listOf("甲", "乙").filterNot { backoff.waiting(it, it, 0) },
-            active = { true }, write = { id, _ ->
-                client.summarize(0, minute, "假设${id}场")
-                true
-            }, onFailure = { _, failure -> failures += failure.error }, onBackoff = { id -> backoff.fail(id, id, 0) })
-        assertEquals(0, run())
-        assertEquals(1, calls)
-        assertEquals(listOf(SummaryError.NETWORK), failures)
-        assertTrue(backoff.isEmpty())
-        online = true
-        assertEquals(2, run())
-        assertEquals(3, calls)
+    private suspend fun runPhoneRound(
+        items: List<SummaryAttempt>, backoff: SummaryBackoff, now: Long,
+        write: suspend (SummaryAttempt, (SummaryFailure) -> Unit) -> Boolean,
+        onFailure: suspend (SummaryAttempt, SummaryFailure) -> Unit = { _, _ -> },
+    ): Int {
+        val pending = backoff.orderedReady(items, now) { it }.take(SummaryRules.PER_ROUND)
+        return writePhoneSummaries(pending, backoff, { it }, active = { true }, write = write,
+            onFailure = onFailure, clock = { now })
     }
 
-    @Test fun consecutiveTimeoutAndServerErrorsRestorePreviousBackoffAndStop() = runBlocking {
-        val model = SummaryModel("https://api.example.com/v1", "m", "")
-        var now = 0L
-        var responses = ArrayDeque(listOf<() -> Pair<Int, String>>(
-            { throw SocketTimeoutException() }, { throw IOException("offline") },
-        ))
-        val client = SummaryClient(model) { _, _, _ -> responses.removeFirst().invoke() }
-        val backoff = SummaryBackoff()
-        val attempted = mutableListOf<String>()
-        val pending = listOf("甲", "乙", "丙", "丁", "戊")
-        suspend fun run(items: List<String>) = writePhoneSummaries(items.filterNot { backoff.waiting(it, it, now) },
-            active = { true }, write = { id, _ ->
-                attempted += id
-                client.summarize(0, minute, "假设${id}场")
+    private inner class SummaryQueue(
+        count: Int, private val failureFor: (Int) -> SummaryError?,
+    ) {
+        private val model = SummaryModel("https://api.example.com/v1", "m", "")
+        private val backoff = SummaryBackoff()
+        private val calls = mutableListOf<Int>()
+        private val keys = (1..count).associateWith { "input-$it" }.toMutableMap()
+        val saved = mutableListOf<Int>()
+        private val client = SummaryClient(model) { _, _, body ->
+            val prompt = JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            val group = requireNotNull(Regex("展柜第([0-9]+)组").find(prompt)).groupValues[1].toInt()
+            calls += group
+            when (failureFor(group)) {
+                SummaryError.TIMEOUT -> throw SocketTimeoutException()
+                SummaryError.SERVER -> 503 to "{}"
+                SummaryError.NETWORK -> throw IOException("offline")
+                SummaryError.FORMAT -> 200 to "{invalid"
+                null -> reply("定了盘点时间。")
+                else -> error("Unexpected test failure category")
+            }
+        }
+
+        fun add(vararg groups: Int) {
+            for (group in groups) keys[group] = "input-$group"
+        }
+
+        fun edit(group: Int) {
+            keys[group] = keys.getValue(group) + "-edited"
+        }
+
+        suspend fun round(minutes: Int): List<Int> {
+            val now = minutes * minute
+            backoff.prepare(model, AppLang.ZH, now)
+            val items = (keys.keys - saved.toSet()).sortedDescending().map { SummaryAttempt(it.toString(), keys.getValue(it)) }
+            val before = saved.size
+            val written = runPhoneRound(items, backoff, now, write = { (id), onPause ->
+                client.summarize(0, minute, "展柜第${id}组。", onRetryPause = onPause)
+                saved += id.toInt()
                 true
-            }, onFailure = { _, _ -> }, onBackoff = { id -> backoff.fail(id, id, now) })
-        assertEquals(0, run(pending))
-        assertEquals(listOf("甲", "乙"), attempted)
-        assertTrue(backoff.waiting("甲", "甲", 59 * minute))
+            })
+            assertEquals(saved.size - before, written)
+            return calls.toList().also { calls.clear() }
+        }
+    }
 
-        now = 60 * minute
-        attempted.clear()
-        responses = ArrayDeque(listOf(
-            { throw SocketTimeoutException() }, { reply("定了盘点时间。") },
-            { 503 to "{}" }, { throw SocketTimeoutException() },
-        ))
-        assertEquals(1, run(pending))
-        assertEquals(listOf("甲", "乙", "丙", "丁"), attempted)
-        assertFalse(backoff.waiting("甲", "甲", now))
-        assertFalse(backoff.waiting("丙", "丙", now))
-        assertFalse(backoff.waiting("丁", "丁", now))
+    private suspend fun permanentServiceFailures(error: SummaryError) {
+        val queue = SummaryQueue(5) { if (it >= 4) error else null }
+        assertEquals(listOf(5, 4), queue.round(0))
+        assertEquals(listOf(3, 2, 1), queue.round(15))
+        assertEquals(listOf(3, 2, 1), queue.saved)
+        assertEquals(listOf(5, 4), queue.round(30)) // The first one-hour wait was released once.
+        for (minutes in 45 until 390 step 15) assertEquals(emptyList<Int>(), queue.round(minutes))
+        assertEquals(listOf(5, 4), queue.round(390))
+        for (minutes in 405 until 1830 step 15) assertEquals(emptyList<Int>(), queue.round(minutes))
+        assertEquals(listOf(5, 4), queue.round(1830))
+        // With no intervening success, a fresh failure waits the full one hour.
+        queue.add(6, 7)
+        assertEquals(listOf(7, 6), queue.round(1845))
+        for (minutes in 1860 until 1905 step 15) assertEquals(emptyList<Int>(), queue.round(minutes))
+        assertEquals(listOf(7, 6), queue.round(1905))
+    }
 
-        responses = ArrayDeque(listOf({ throw SocketTimeoutException() }))
-        assertEquals(0, run(listOf("甲")))
-        assertTrue(backoff.waiting("甲", "甲", 419 * minute))
-        assertFalse(backoff.waiting("甲", "甲", 420 * minute))
+    @Test fun permanentTimeoutsLetThreeOtherConversationsFinishAndKeepBackoff() = runBlocking {
+        permanentServiceFailures(SummaryError.TIMEOUT)
+    }
+
+    @Test fun permanentServerErrorsLetThreeOtherConversationsFinishAndKeepBackoff() = runBlocking {
+        permanentServiceFailures(SummaryError.SERVER)
+    }
+
+    @Test fun permanentNetworkFailureYieldsAndBacksOffWhenTheServiceIsReachable() = runBlocking {
+        val queue = SummaryQueue(5) { if (it == 5) SummaryError.NETWORK else null }
+        assertEquals(listOf(5), queue.round(0))
+        assertEquals(listOf(4, 3, 2, 1), queue.round(15))
+        assertEquals(listOf(4, 3, 2, 1), queue.saved)
+        queue.add(6)
+        assertEquals(listOf(6, 5), queue.round(30))
+        for (minutes in listOf(45, 60, 75)) assertEquals(emptyList<Int>(), queue.round(minutes))
+        queue.add(7, 0)
+        assertEquals(listOf(7, 5, 0), queue.round(90))
+        assertEquals(7, queue.saved.size)
+    }
+
+    @Test fun offlineRoundsTryOneConversationAndAllCanRunAsSoonAsTheServiceRecovers() = runBlocking {
+        var offline = true
+        val queue = SummaryQueue(4) { if (offline) SummaryError.NETWORK else null }
+        assertEquals(listOf(4), queue.round(0))
+        assertEquals(listOf(3), queue.round(15))
+        assertEquals(listOf(2), queue.round(30))
+        assertEquals(listOf(1), queue.round(45))
+        assertEquals(listOf(4), queue.round(60))
+        assertTrue(queue.saved.isEmpty())
+        offline = false
+        assertEquals(listOf(4, 3, 2, 1), queue.round(75))
+        assertEquals(4, queue.saved.size)
+    }
+
+    @Test fun recoveryReleasesTwoTimedOutConversationsForTheThirdRound() = runBlocking {
+        var offline = true
+        val queue = SummaryQueue(5) { if (offline) SummaryError.TIMEOUT else null }
+        assertEquals(listOf(5, 4), queue.round(0))
+        offline = false
+        assertEquals(listOf(3, 2, 1), queue.round(15))
+        assertEquals(3, queue.saved.size)
+        assertEquals(listOf(5, 4), queue.round(30))
+        assertEquals(5, queue.saved.size)
+    }
+
+    @Test fun anotherSuccessCannotReleaseThoseConversationsTwice() = runBlocking {
+        val queue = SummaryQueue(5) { if (it == 4 || it == 5) SummaryError.TIMEOUT else null }
+        assertEquals(listOf(5, 4), queue.round(0))
+        assertEquals(listOf(3, 2, 1), queue.round(15))
+        assertEquals(listOf(5, 4), queue.round(30))
+        queue.add(6)
+        assertEquals(listOf(6), queue.round(45))
+        assertEquals(emptyList<Int>(), queue.round(60))
+        assertEquals(emptyList<Int>(), queue.round(375))
+        assertEquals(listOf(5, 4), queue.round(390))
+    }
+
+    @Test fun ordinaryBackoffUsesLegacyDefaultsAndPreservesItsWaitAndCount() = runBlocking {
+        var disconnected = true
+        val queue = SummaryQueue(2) {
+            when {
+                it == 2 -> SummaryError.FORMAT
+                it == 1 && disconnected -> SummaryError.NETWORK
+                else -> null
+            }
+        }
+        // An ordinary failure has the defaults for all three new fields in the in-memory record.
+        assertEquals(listOf(2, 2, 1), queue.round(0))
+        queue.add(3)
+        assertEquals(listOf(3, 1), queue.round(15))
+        assertEquals(emptyList<Int>(), queue.round(59))
+        assertEquals(listOf(2, 2), queue.round(60))
+        disconnected = false
+        assertEquals(listOf(1), queue.round(75))
+        assertEquals(emptyList<Int>(), queue.round(419))
+        assertEquals(listOf(2, 2), queue.round(420))
+    }
+
+    @Test fun changingConversationContentClearsItsQueueTailMarker() = runBlocking {
+        var offline = true
+        val queue = SummaryQueue(4) { if (offline) SummaryError.NETWORK else null }
+        assertEquals(listOf(4), queue.round(0))
+        assertEquals(listOf(3), queue.round(15))
+        queue.edit(4)
+        offline = false
+        assertEquals(listOf(4, 2, 1, 3), queue.round(30))
     }
 
     @Test fun onlyASuccessfulConnectionTestClearsAllConversationBackoffs() {
         val backoff = SummaryBackoff()
-        backoff.fail("甲", "甲", 0)
-        backoff.fail("乙", "乙", 0)
+        val attempts = listOf(SummaryAttempt("甲", "甲"), SummaryAttempt("乙", "乙"))
+        attempts.forEach { backoff.fail(it, 0) }
         var works = false
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, _ ->
             if (works) reply("ok") else throw IOException("offline")
         }
         assertThrows(SummaryFailure::class.java) { client.test(backoff::clearAll) }
-        assertTrue(backoff.waiting("甲", "甲", 0))
-        assertTrue(backoff.waiting("乙", "乙", 0))
+        assertTrue(backoff.orderedReady(attempts, 0) { it }.isEmpty())
         works = true
         client.test(backoff::clearAll)
         assertTrue(backoff.isEmpty())
