@@ -118,8 +118,8 @@
     <string name="lock_recents">Keep in recent apps</string>
     <string name="lock_recents_hint">Touch and hold Tacit in recent apps, then lock it</string>
     <string name="mac_address">Direct address</string>
-    <string name="mac_removed">This phone was removed. Add it again in Tacit on your computer.</string>
-    <string name="mac_removed_notice">Add this phone again in Tacit on your computer</string>
+    <string name="mac_removed">This phone is no longer syncing. Delete the old connection to use it on its own, or pair again.</string>
+    <string name="mac_removed_notice">This phone is no longer syncing</string>
     <string name="maker_phone">%1$s phone</string>
     <string name="microphone">Microphone</string>
     <string name="microphone_permission">Microphone access</string>
