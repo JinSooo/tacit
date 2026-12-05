@@ -26,8 +26,7 @@ public extension L10n {
     public static func spaceFreed(_ bytes: String) -> String { L10n.text(zh: "已释放 \(bytes)。", en: "Freed \(bytes).") }
     public static var settings: String { L10n.text(zh: "设置", en: "Settings") }
     public static var agentDirectNotice: String { L10n.text(zh: "连接 AI 工具需要直连远端后台。", en: "Connect directly to the remote background service to manage AI tools.") }
-    public static var openBackendSettings: String { L10n.text(zh: "前往设备与连接", en: "Open Devices & connections") }
-    public static var about: String { L10n.text(zh: "关于", en: "About") }
+    public static var openBackendSettings: String { L10n.text(zh: "前往后台服务", en: "Open Background service") }
     public static var developmentBuild: String { L10n.text(zh: "开发版", en: "Development build") }
     public static var build: String { L10n.text(zh: "构建", en: "Build") }
     public static var localBuild: String { L10n.text(zh: "本地", en: "Local") }
@@ -1044,6 +1043,61 @@ public extension L10n {
       return usage.limitedAt == nil ? (count, false) : ("\(count), daily mailbox limit reached", true)
     }
 
+
+    // MARK: - Settings pages (2026-12-05)
+
+    public static var sourcesGroup: String { L10n.text(zh: "记录", en: "Sources") }
+    public static var ai: String { "AI" }
+    public static var advanced: String { L10n.text(zh: "高级", en: "Advanced") }
+    public static var automaticBackup: String { L10n.text(zh: "自动备份", en: "Automatic backup") }
+    public static var backupOff: String { L10n.text(zh: "没开", en: "Off") }
+    public static var backupOn: String { L10n.text(zh: "已开", en: "On") }
+    public static var screenAndWeb: String { L10n.text(zh: "屏幕和网页", en: "Screen and web") }
+    public static func sourcesOn(_ n: Int) -> String { L10n.text(zh: "已开 \(n) 项", en: "\(n) on") }
+    public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
+    public static var needsPermission: String { L10n.text(zh: "需要授权", en: "Needs permission") }
+    public static var recordableTools: String { L10n.text(zh: "能记录的工具", en: "Tools it can record") }
+    public static var keepOriginalAudio: String { L10n.text(zh: "原声保留", en: "Keep original audio") }
+    public static func retentionSummary(_ days: Int) -> String {
+      days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
+    }
+    public static var summaries: String { L10n.text(zh: "整理", en: "Summaries") }
+    public static var summaryModelRow: String { L10n.text(zh: "整理用的模型", en: "Summary model") }
+    public static var deleteRecentRecords: String { L10n.text(zh: "删除最近的记录…", en: "Delete recent records…") }
+    public static var whatAIHasRead: String { L10n.text(zh: "AI 读过什么", en: "What AI has read") }
+    public static var seeWhatAIHasRead: String { L10n.text(zh: "查看 AI 读过什么", en: "See what AI has read") }
+    public static var passwordsAndPrivateContent: String { L10n.text(zh: "密码和私密内容", en: "Passwords and private content") }
+    public static var data: String { L10n.text(zh: "数据", en: "Data") }
+    public static var other: String { L10n.text(zh: "其他", en: "Other") }
+    public static var freeUpSpace: String { L10n.text(zh: "腾空间", en: "Free up space") }
+    public static var fullBackupAndVerification: String { L10n.text(zh: "整库备份与核验", en: "Full backup and verification") }
+    public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
+    public static var keyBackupStorageNote: String {
+      L10n.text(zh: "只含密钥，不含记录和录音。换电脑时，用它打开自动备份或数据目录。存进密码管理器。",
+                en: "Keys only, no records or audio. On a new computer, use it to open the automatic backup or the data folder. Save it in a password manager.")
+    }
+    public static var copyKeyBackupNext: String {
+      L10n.text(zh: "下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
+                en: "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")
+    }
+    public static func agentReadsToday(_ n: Int) -> String {
+      L10n.count(n, one: "AI read your records %@ time today", other: "AI read your records %@ times today", zh: "AI 今天查了 \(n) 次")
+    }
+    public static var backUp: String { L10n.text(zh: "开始备份", en: "Back up") }
+    public static var notNow: String { L10n.text(zh: "以后再说", en: "Not now") }
+    public static var backingUp: String { L10n.text(zh: "正在备份…", en: "Backing up…") }
+
+    /// 一万以上写“9.3 万”，整数不写“.0”。
+    public static func chineseCount(_ n: Int) -> String {
+      guard n >= 10_000 else { return String(n) }
+      let tenths = Int((Double(n) / 1_000).rounded())
+      return tenths % 10 == 0 ? "\(tenths / 10) 万" : "\(tenths / 10).\(tenths % 10) 万"
+    }
+
+    public static func recordsNotBackedUp(_ n: Int, lang: AppLanguage = .current) -> String {
+      L10n.text(zh: "\(chineseCount(n))条记录还没有备份".replacingOccurrences(of: "^(\\d+)条", with: "$1 条", options: .regularExpression),
+                en: "\(L10n.number(n)) records aren’t backed up yet", lang: lang)
+    }
     public static func relayRetirement(_ settings: RelaySettings) -> String? {
       guard AppLanguage.current == .en else { return RelaySettingsText.retirement(settings) }
       guard let date = settings.retiring.compactMap({ ViewerTime.parse($0.retireAt) }).max() else { return nil }

@@ -13,6 +13,7 @@ import struct CollectorCore.MicrophoneChoice
 import enum CollectorCore.UserFacingError
 import enum CollectorCore.HistoryDeviceFilter
 import enum CollectorCore.L10n
+import struct CollectorCore.HubBinding
 
 /// 采集端自己的运行状态，由 AppDelegate 提供给窗口显示。只含计数和开关，不含内容。
 struct CaptureSnapshot: Equatable {
@@ -82,6 +83,7 @@ enum Route: Hashable {
   case projectEvidenceRecord(project: String, record: String)
   case runtime
   case source(String)
+  case settings(SettingsSubpage)
 }
 
 enum ViewerStack: Hashable {
@@ -210,6 +212,7 @@ struct HistoryRecordFocus: Equatable {
     case .thread: return L10n.task
     case .runtime: return L10n.runLog
     case .source(let id): return capture.source(id)?.title ?? L10n.Settings.sources
+    case .settings: return L10n.Settings.settings
     case nil: break
     }
     switch readingPage {
@@ -252,6 +255,15 @@ struct HistoryRecordFocus: Equatable {
   var wantsSearchFocus = false
   var timelinePendingExpanded = false
   let update = UpdateNotice()
+  /// `/v1/status` 里 AI 工具今天读了几次、库里一共几条；主窗口开着时每分钟取一次，取不到就是 nil。
+  var agentReadsToday: Int?
+  var recordsTotal: Int?
+  /// 本机自动备份开没开；nil 是还没读到。设置和时间线提醒共用。
+  var autoBackup: AutoBackupState?
+  /// 刚开了自动备份、这次还没复制密钥备份时，备份页提示下一步。
+  var backupKeyHint = false
+  /// 确认这台设备能管理当前后台（读得到只给管理设备的安全事件），“删除最近的记录”据此出现。
+  let adminCheck = TimelineSecurityEventState()
   let activeDaysCache = ActiveDaysCache()
   /// 打开今天时间线时排的补整理：跨页面保留，避免来回切换重复请求。
   var catchUpRequest: DistillRequestInfo?
@@ -294,8 +306,7 @@ struct HistoryRecordFocus: Equatable {
        loginStartup: LoginStartup? = nil, preferences: UserDefaults = .standard,
        agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
     self.preferences = preferences
-    self.settingsGroup = preferences.string(forKey: SettingsGroup.preferenceKey)
-      .flatMap(SettingsGroup.init(rawValue:)) ?? .general
+    self.settingsGroup = SettingsGroup(preference: preferences.string(forKey: SettingsGroup.preferenceKey))
     self.chosenDensity = preferences.string(forKey: TimelineDensity.preferenceKey)
       .flatMap(TimelineDensity.init(rawValue:)) ?? .compact
     self.api = api
@@ -347,6 +358,10 @@ struct HistoryRecordFocus: Equatable {
     timelineSearch = ""
     recentSearches = []
     timelinePendingExpanded = false
+    agentReadsToday = nil
+    recordsTotal = nil
+    autoBackup = nil
+    backupKeyHint = false
     catchUpRequest = nil
     catchUpRequestedAt = nil
     historyFocus = nil
@@ -501,8 +516,36 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func showDeviceSettings() {
-    showSettings(.hub)
+    showSettings(.devices)
     focusDeviceList = true
+  }
+
+  /// 打开某一页设置并直接进到它的下一级页面。
+  func showSettings(_ group: SettingsGroup, page: SettingsSubpage) {
+    showSettings(group)
+    setPath([.settings(page)], in: .settings)
+  }
+
+  func openModelSettings() { showSettings(.ai, page: .models) }
+  func openBackendSettings() { showSettings(.advanced, page: .backend) }
+
+  /// 只取侧栏和时间线提醒要的两个计数；取不到时清成 nil，界面就不写。
+  func refreshStatusCounts() async {
+    struct Status: Decodable {
+      struct Records: Decodable { let total: Int }
+      let agentReadsToday: Int?
+      let records: Records?
+    }
+    do {
+      let status = try await api.get(Status.self, "/v1/status", device: .init("status.get"))
+      try Task.checkCancellation()
+      agentReadsToday = status.agentReadsToday
+      recordsTotal = status.records?.total
+    } catch is CancellationError {
+    } catch {
+      agentReadsToday = nil
+      recordsTotal = nil
+    }
   }
 
   func deviceName(_ id: String) -> String { HistoryDeviceFilter.label(id, names: deviceNames) }

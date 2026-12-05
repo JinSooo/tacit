@@ -38,6 +38,8 @@ struct DeviceSettingsSection: View {
   }
 
   var relaySettings: RelaySettings? = nil
+  /// 读到设备列表后告诉设备页，用来决定要不要列出 Tailscale 和中转信箱。
+  var onLoad: (DeviceSettings?) -> Void = { _ in }
 
   @Environment(ViewerStore.self) private var store
   @State private var settings: DeviceSettings?
@@ -236,6 +238,7 @@ struct DeviceSettingsSection: View {
       settings = result
       needsUpdate = result == nil
       error = nil
+      onLoad(result)
       store.onDeviceSettingsUpdate?(result, nil)
     } catch is CancellationError {
     } catch {

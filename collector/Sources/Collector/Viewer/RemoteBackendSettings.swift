@@ -14,16 +14,13 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
       if model.isRemote {
         connectionRow
       } else {
-        SettingsRow(L10n.Settings.currentBackend) {
-          HStack(spacing: 8) {
-            Text(L10n.Settings.thisMac).foregroundStyle(Palette.muted)
-            if model.step == nil && !model.context.returning && !model.recovering && !model.frozen {
-              Button(L10n.Settings.connectRemote) { model.start() }.disabled(model.busy)
-            }
+        // 连接向导打开时先收起端口这些本机行，让向导紧跟在分组标题后面。
+        if model.step == nil { localRows() }
+        if model.step == nil && !model.context.returning && !model.recovering && !model.frozen {
+          SettingsRow(L10n.Settings.remoteBackendRow) {
+            Button(L10n.Settings.connectEllipsis) { model.start() }.disabled(model.busy)
           }
         }
-        // 连接向导打开时先收起地址、端口这些本机行，让向导紧跟在“当前后台”后面。
-        if model.step == nil { localRows() }
       }
       if model.context.returning {
         SettingsMessage(text: L10n.Settings.returnInterrupted)

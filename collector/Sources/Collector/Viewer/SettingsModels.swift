@@ -7,10 +7,6 @@ struct ModelSettingsView: View {
   @State private var info: ModelSettingsInfo?
   @State private var saved: [String: ModelTierConfig] = [:]
   @State private var draft: [String: ModelTierConfig] = [:]
-  @State private var timelineSaved: TimelineDraft?
-  @State private var timelineDraft: TimelineDraft?
-  @State private var timelineSettings: GeneralSettingsInfo?
-  @State private var timelineError: String?
   @State private var error: String?
   @State private var saving = false
   @State private var tests: [String: TestState] = [:]
@@ -60,13 +56,12 @@ struct ModelSettingsView: View {
         } else {
           ForEach(Self.tiers, id: \.self) { tier in tierSection(tier, info: info) }.disabled(saving)
         }
-        timelineSection
         otherKeysSection(info)
-        if draft != saved || timelineDraft != timelineSaved {
+        if draft != saved {
           HStack {
             Spacer()
             Button(L10n.Settings.revertChanges) {
-              draft = saved; timelineDraft = timelineSaved
+              draft = saved
               splitTiers = !Self.sameConnection(saved); modelPerTask = !Self.sameModel(saved)
             }.disabled(saving)
             Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }.keyboardShortcut(.defaultAction).disabled(saving || !canSaveModels)
@@ -81,7 +76,6 @@ struct ModelSettingsView: View {
       // 整理状态和用量自己跟上，不让人点“刷新”；第一次没读到的设置也在这里重试。
       while !Task.isCancelled {
         if info == nil { await load() }
-        await loadTimeline()
         await loadHealth()
         await WindowVisibility.pause(.seconds(30))
       }
@@ -102,78 +96,6 @@ struct ModelSettingsView: View {
   }
 
   struct KeyTarget: Identifiable { let id: String }
-
-  private struct TimelineDraft: Equatable {
-    var polish: GeneralSettingsInfo.PolishTiming
-    var overview: GeneralSettingsInfo.OverviewTiming
-    var limitText: String?
-
-    init(_ settings: GeneralSettingsInfo) {
-      polish = settings.timelinePolish
-      overview = settings.timelineOverview
-      limitText = settings.dailyTokenLimit.map(DailyTokenLimit.inputText)
-    }
-  }
-
-  @ViewBuilder private var timelineSection: some View {
-    Section {
-      if let draft = Binding($timelineDraft) {
-        Picker(selection: draft.polish) {
-          Text(L10n.Settings.afterActivity).tag(GeneralSettingsInfo.PolishTiming.afterSegment)
-          Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.PolishTiming.hourly)
-          Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.PolishTiming.nightly)
-        } label: {
-          Text(L10n.Settings.summarizeTimeline)
-          Text(L10n.Settings.timelinePolishNote)
-        }.disabled(saving)
-        Picker(L10n.Settings.dayOverview, selection: draft.overview) {
-          Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.OverviewTiming.hourly)
-          Text(L10n.Settings.everyThreeHours).tag(GeneralSettingsInfo.OverviewTiming.everyThreeHours)
-          Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.OverviewTiming.nightly)
-        }.disabled(saving)
-        Picker(L10n.Settings.dailyUsageLimit, selection: Binding(
-          get: { draft.limitText.wrappedValue != nil },
-          set: { draft.limitText.wrappedValue = $0 ? timelineSaved?.limitText ?? "" : nil }
-        )) {
-          Text(L10n.Settings.unlimited).tag(false)
-          Text(L10n.Settings.custom).tag(true)
-        }.disabled(saving)
-        if draft.limitText.wrappedValue != nil {
-          SettingsRow {
-            HStack(spacing: 6) {
-              TextField(L10n.Settings.dailyMaximum, text: Binding(
-                get: { draft.limitText.wrappedValue ?? "" },
-                set: { draft.limitText.wrappedValue = $0 }
-              ), prompt: Text(L10n.Settings.limitExample)).labelsHidden().multilineTextAlignment(.trailing)
-                .monospacedDigit().frame(width: 120).disabled(saving)
-              Text(L10n.Settings.tenThousandTokens).foregroundStyle(Palette.muted)
-            }
-          } label: {
-            Text(L10n.Settings.dailyMaximum)
-            caption(L10n.Settings.dailyUsageLimitNote)
-          }
-        }
-        if let timelineError { SettingsMessage(text: timelineError) }
-      } else if let timelineError {
-        SettingsMessage(text: timelineError)
-      } else {
-        ProgressView().frame(maxWidth: .infinity)
-      }
-    } header: {
-      Text(L10n.Settings.timelineSummarySettings)
-    } footer: {
-      let usage = timelineSettings.flatMap { L10n.Settings.usageLine($0.modelUsage) }
-      let details = store.isRemoteBackend ? nil : store.api.statusPageURL(section: "usage")
-      if usage != nil || details != nil {
-        HStack(alignment: .firstTextBaseline) {
-          if let line = usage { Note(line).monospacedDigit() } else { Spacer() }
-          if let details {
-            Button(L10n.Settings.viewDetailedUsage) { NSWorkspace.shared.open(details) }.buttonStyle(.accentLink)
-          }
-        }
-      }
-    }
-  }
 
   // MARK: 每一档
 
@@ -504,26 +426,6 @@ struct ModelSettingsView: View {
     }
   }
 
-  private func applyTimeline(_ settings: GeneralSettingsInfo) {
-    timelineSettings = settings
-    let current = TimelineDraft(settings)
-    if timelineDraft == timelineSaved { timelineDraft = current }
-    timelineSaved = current
-    timelineError = nil
-  }
-
-  private func loadTimeline() async {
-    guard store.canManageBackend, !Task.isCancelled else { return }
-    let previous = timelineSaved
-    do {
-      let settings = try await store.api.generalSettings()
-      guard timelineSaved == previous, !saving || previous == nil else { return }
-      if timelineDraft == timelineSaved { applyTimeline(settings) }
-      else { timelineSettings = settings; timelineError = nil }
-    }
-    catch is CancellationError {} catch { timelineError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
-  }
-
   private var canSaveModels: Bool {
     !store.isRemoteBackend || draft == saved || Self.tiers.allSatisfy { tier in
       guard let config = draft[tier], !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -535,32 +437,10 @@ struct ModelSettingsView: View {
     guard store.canManageBackend, canSaveModels else { return }
     saving = true; defer { saving = false }
     error = nil
-    var values: [String: Any] = [:]
-    if let timelineDraft, timelineDraft != timelineSaved {
-      if timelineDraft.polish != timelineSaved?.polish { values["timeline_polish"] = timelineDraft.polish.rawValue }
-      if timelineDraft.overview != timelineSaved?.overview { values["timeline_overview"] = timelineDraft.overview.rawValue }
-      if timelineDraft.limitText != timelineSaved?.limitText {
-        if let text = timelineDraft.limitText {
-          guard let range = timelineSettings?.ranges["daily_token_limit"], range.count == 2, range[0] <= range[1],
-                let tokens = DailyTokenLimit.tokens(from: text, range: range[0]...range[1]) else {
-            error = L10n.Settings.invalidTokenLimit
-            return
-          }
-          values["daily_token_limit"] = tokens
-        } else {
-          values["daily_token_limit"] = NSNull()
-        }
-      }
-    }
     do {
       if draft != saved {
         let i = try await store.api.saveModels(draft)
         info = i; saved = i.tiers; draft = i.tiers
-      }
-      if !values.isEmpty, store.canManageBackend {
-        let settings = try await store.api.saveGeneral(values)
-        timelineDraft = TimelineDraft(settings)
-        applyTimeline(settings)
       }
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
@@ -664,6 +544,166 @@ private struct KeyEntrySheet: View {
       key = ""
       await done()
       dismiss()
+    } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+/// 高级 › 整理：时间线整理和当天概述的时机改完就存；每天用量上限沿用“保存 / 撤销”。
+struct SummaryScheduleSection: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var settings: GeneralSettingsInfo?
+  @State private var polish: GeneralSettingsInfo.PolishTiming?
+  @State private var overview: GeneralSettingsInfo.OverviewTiming?
+  /// nil 是不限。
+  @State private var limitText: String?
+  @State private var savingTiming = false
+  @State private var savingLimit = false
+  @State private var error: String?
+
+  private var savedLimit: String? { settings?.dailyTokenLimit.map(DailyTokenLimit.inputText) }
+
+  var body: some View {
+    Section {
+      if !store.canManageBackend {
+        SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
+      } else if settings != nil, let polish, let overview {
+        Picker(selection: Binding(get: { polish }, set: { value in
+          self.polish = value
+          Task { await saveTiming(["timeline_polish": value.rawValue]) }
+        })) {
+          Text(L10n.Settings.afterActivity).tag(GeneralSettingsInfo.PolishTiming.afterSegment)
+          Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.PolishTiming.hourly)
+          Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.PolishTiming.nightly)
+        } label: {
+          Text(L10n.Settings.summarizeTimeline)
+          Text(L10n.Settings.timelinePolishNote)
+        }.disabled(savingTiming)
+        Picker(L10n.Settings.dayOverview, selection: Binding(get: { overview }, set: { value in
+          self.overview = value
+          Task { await saveTiming(["timeline_overview": value.rawValue]) }
+        })) {
+          Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.OverviewTiming.hourly)
+          Text(L10n.Settings.everyThreeHours).tag(GeneralSettingsInfo.OverviewTiming.everyThreeHours)
+          Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.OverviewTiming.nightly)
+        }.disabled(savingTiming)
+        Picker(L10n.Settings.dailyUsageLimit, selection: Binding(
+          get: { limitText != nil },
+          set: { limitText = $0 ? savedLimit ?? "" : nil }
+        )) {
+          Text(L10n.Settings.unlimited).tag(false)
+          Text(L10n.Settings.custom).tag(true)
+        }.disabled(savingLimit)
+        if limitText != nil {
+          SettingsRow {
+            HStack(spacing: 6) {
+              TextField(L10n.Settings.dailyMaximum, text: Binding(get: { limitText ?? "" }, set: { limitText = $0 }),
+                        prompt: Text(L10n.Settings.limitExample)).labelsHidden().multilineTextAlignment(.trailing)
+                .monospacedDigit().frame(width: 120).disabled(savingLimit)
+              Text(L10n.Settings.tenThousandTokens).foregroundStyle(Palette.muted)
+            }
+          } label: {
+            Text(L10n.Settings.dailyMaximum)
+            Text(L10n.Settings.dailyUsageLimitNote).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        if limitText != savedLimit {
+          HStack {
+            Spacer()
+            Button(L10n.Settings.revertChanges) { limitText = savedLimit; error = nil }.disabled(savingLimit)
+            Button(savingLimit ? L10n.Settings.saving : L10n.Settings.save) { Task { await saveLimit() } }
+              .keyboardShortcut(.defaultAction).disabled(savingLimit)
+          }
+        }
+        if let error { SettingsMessage(text: error) }
+      } else if let error {
+        SettingsMessage(text: error)
+      } else {
+        ProgressView().frame(maxWidth: .infinity)
+      }
+    } header: {
+      Text(L10n.Settings.summaries)
+    } footer: {
+      let usage = settings.flatMap { L10n.Settings.usageLine($0.modelUsage) }
+      let details = store.isRemoteBackend ? nil : store.api.statusPageURL(section: "usage")
+      if store.canManageBackend, usage != nil || details != nil {
+        HStack(alignment: .firstTextBaseline) {
+          if let line = usage { Note(line).monospacedDigit() } else { Spacer() }
+          if let details {
+            Button(L10n.Settings.viewDetailedUsage) { NSWorkspace.shared.open(details) }.buttonStyle(.accentLink)
+          }
+        }
+      }
+    }
+    .task(id: store.canManageBackend) {
+      // 用量自己跟上，不让人点“刷新”。
+      while !Task.isCancelled, store.canManageBackend {
+        await load()
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+  }
+
+  private func apply(_ latest: GeneralSettingsInfo) {
+    let previousLimit = savedLimit
+    settings = latest
+    if !savingTiming {
+      polish = latest.timelinePolish
+      overview = latest.timelineOverview
+    }
+    // 正在改的上限不被刷新冲掉。
+    if limitText == previousLimit { limitText = savedLimit }
+  }
+
+  private func load() async {
+    guard store.canManageBackend, !savingLimit else { return }
+    do {
+      let latest = try await store.api.generalSettings()
+      guard !Task.isCancelled else { return }
+      apply(latest)
+      error = nil
+    }
+    catch is CancellationError {}
+    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+
+  private func saveTiming(_ values: [String: Any]) async {
+    guard store.canManageBackend else { return }
+    savingTiming = true
+    error = nil
+    defer { savingTiming = false }
+    do {
+      let latest = try await store.api.saveGeneral(values)
+      settings = latest
+      polish = latest.timelinePolish
+      overview = latest.timelineOverview
+    } catch {
+      polish = settings?.timelinePolish
+      overview = settings?.timelineOverview
+      self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+    }
+  }
+
+  private func saveLimit() async {
+    guard store.canManageBackend else { return }
+    error = nil
+    let value: Any
+    if let text = limitText {
+      guard let range = settings?.ranges["daily_token_limit"], range.count == 2, range[0] <= range[1],
+            let tokens = DailyTokenLimit.tokens(from: text, range: range[0]...range[1]) else {
+        error = L10n.Settings.invalidTokenLimit
+        return
+      }
+      value = tokens
+    } else {
+      value = NSNull()
+    }
+    savingLimit = true
+    defer { savingLimit = false }
+    do {
+      let latest = try await store.api.saveGeneral(["daily_token_limit": value])
+      settings = latest
+      limitText = savedLimit
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }
