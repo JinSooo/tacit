@@ -118,8 +118,8 @@
     <string name="lock_recents">最近任务锁定</string>
     <string name="lock_recents_hint">在最近任务里长按 Tacit 卡片并锁定</string>
     <string name="mac_address">直连地址</string>
-    <string name="mac_removed">这台手机已被移除，请在电脑的 Tacit 中重新添加。</string>
-    <string name="mac_removed_notice">这台手机已被移除，请在电脑的 Tacit 中重新添加</string>
+    <string name="mac_removed">此手机已断开同步，可以删除旧连接后单独使用，或重新配对。</string>
+    <string name="mac_removed_notice">此手机已断开同步</string>
     <string name="maker_phone">%1$s 手机</string>
     <string name="microphone">麦克风</string>
     <string name="microphone_permission">麦克风权限</string>
