@@ -8,6 +8,10 @@ struct ReviewPage: View {
 
   static func allowsDayRecords(backendSetup: AppSetup.ChecklistStep?) -> Bool { backendSetup == nil }
 
+  static func showsDayRecordsLink(hasOriginalRecords: Bool?, selection: TimelineDaySelection) -> Bool {
+    hasOriginalRecords ?? selection.hasActivity
+  }
+
   var body: some View {
     TimelineView(.everyMinute) { clock in
       let today = Calendar.current.startOfDay(for: clock.date)
@@ -439,7 +443,9 @@ private struct ReviewDayContent: View {
             .rollingNumber(at)
         }
         if hasNote { Spacer(minLength: 0) }
-        if allowsDayRecords {
+        if allowsDayRecords, ReviewPage.showsDayRecordsLink(
+          hasOriginalRecords: records.value.map { !$0.isEmpty }, selection: selection
+        ) {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }
       }
@@ -520,7 +526,7 @@ private struct ReviewDayContent: View {
     }
     let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today, now: now)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
-    let needsRecords = density == .detailed || !selection.hasContent
+    let needsRecords = density == .detailed || !selection.hasActivity
     var nextRecords: [HistoryRecord]?
     var recordsError: String?
     if needsRecords {
