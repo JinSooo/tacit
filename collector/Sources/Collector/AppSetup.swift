@@ -232,7 +232,7 @@ enum AppSetup {
   }
 }
 
-/// 第一次开启录音时下载本机语音模型（约 270MB），由后台运行时下载并校验。
+/// 第一次开启录音时下载本机语音模型（约 280MB），由后台运行时下载并校验。
 final class AudioModelDownload {
   private let config: Config
   private let lock = NSLock()
