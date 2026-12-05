@@ -54,6 +54,13 @@ function canRetryRead(error: unknown): boolean {
     || (error instanceof SQLiteError && (isCantOpen(error) || historyReadFailure(error) === "busy"));
 }
 
+function canBeTornRead(error: unknown): boolean {
+  if (!(error instanceof SQLiteError)) return false;
+  const primaryCode = error.errno & 0xff;
+  // SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_IOERR_SHORT_READ.
+  return primaryCode === 11 || primaryCode === 26 || error.errno === 522;
+}
+
 export function withHistoryDatabase<T>(
   source: string,
   read: (db: Database, fileId: string) => T,
@@ -85,15 +92,16 @@ export function withHistoryDatabase<T>(
 
   const retryDeadline = performance.now() + 1500;
   for (let attempt = 0; ; attempt++) {
+    let before: string | undefined;
     try {
       const fileId = sourceIdentity(source);
-      const before = idleSignature(source);
+      before = idleSignature(source);
       if (before === undefined) throw new HistoryDatabaseBusy();
       const result = transact(source, "immutable", db => read(db, fileId));
       if (before !== idleSignature(source) || sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
       return result;
     } catch (error) {
-      if (!canRetryRead(error)) throw error;
+      if (!canRetryRead(error) && !(before !== undefined && canBeTornRead(error) && idleSignature(source) !== before)) throw error;
       const delay = idleRetryDelays[attempt];
       if (delay === undefined || performance.now() + delay > retryDeadline) break;
       Bun.sleepSync(delay);
