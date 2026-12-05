@@ -164,12 +164,13 @@ const stages = [
   { name: /上线|部署|发布|发版|\b(?:deploy\w*|releas\w*|rollout|went live|live in)\b/iu,
     achieved: /(?:已(?:经)?|刚刚)(?:正式|成功)?(?:上线|部署|发布|发版)|(?:上线|部署|发布|发版)(?:已经?|已)?(?:完成|成功)|\b(?:deployed|released|went live|is live)\b/iu },
   { name: /验收|\baccept(?:ance|ed)\b|\bsign[- ]?off\b/iu, achieved: /已(?:经)?(?:通过)?验收|验收(?:已经?|已)?(?:通过|完成)|通过验收|\b(?:accepted|signed off|passed acceptance)\b/iu },
-  { name: /到货|签收|\b(?:arriv\w*|deliver\w*|receiv\w*)\b/iu, achieved: /已(?:经)?(?:到货|签收)|到货并签收|\b(?:arrived|delivered|received)\b/iu },
+  { name: /到货|签收|\b(?:arriv\w*|deliver\w*|receiv\w*)\b/iu, achieved: /已(?:经)?(?:到货|签收)|到货并签收|(?:到货|签收)了|\b(?:arrived|delivered|received)\b/iu },
   { name: /测试|构建|\b(?:test\w*|build\w*)\b/iu, achieved: /(?:测试|构建)[^。！？]{0,12}(?:成功|通过|完成)|\b(?:passed (?:the )?(?:test|build)|(?:tests?|builds?) (?:have )?(?:passed|succeeded))\b/iu },
 ];
-const outcome = /(?:已(?:经)?|现已|刚刚)(?!确认要|批准|同意|决定|计划|准备|建议|提议).{0,25}(?:完成|解决|通过|装上|安装|上线|部署|发布|验收|到货|签收|取消|撤销|否决|核对|答复)|(?:完成|核对|取消|否决|撤销)[了。]|\b(?:completed|resolved|finished|passed)\b/iu;
-const tentative = /若|如果|前提是|条件是|只要|等到|待确认|尚未|仍未|没有|并未|还没|未能|未通过|(?:不|未)(?:安装|上线|部署|发布|验收|到货|签收|取消)|将要|准备|预计|计划|提议|建议|可能|可以先|假设|是否|[？?]|\b(?:if|unless|once|would|could|should|might|will|plan(?:s|ned)? to|propos\w*|suggest\w*|not|never|pending|pretend|hypothetical)\b/iu;
-const cancellation = /已(?:经)?(?:取消|撤销|否决)|(?:取消|撤销|否决)了|\b(?:cancelled|canceled|rejected)\b/iu;
+const outcome = /(?:已(?:经)?|现已|刚刚)(?!确认要|批准|同意|决定|计划|准备|建议|提议).{0,25}(?:完成|解决|通过|装上|安装|上线|部署|发布|验收|到货|签收|取消|否决|核对|答复)|(?:完成|核对|取消|否决)[了。]|(?:解决|修好|搞定|发出去)了|\b(?:completed|resolved|finished|passed|shipped|fixed|done|merged|delivered)\b/iu;
+const tentative = /若|如果|要是|假如|倘若|前提是|条件是|只要|等到|待确认|尚未|仍未|没有|并未|还没|未能|(?:不|未)(?:安装|上线|部署|发布|验收|到货|签收|取消)|将要|快要|准备|预计|计划|提议|建议|可能|可以先|假设|是否|了(?:吗|么|没)|[？?]|\b(?:if|unless|once|would|could|should|might|will|plan(?:s|ned)? to|propos\w*|suggest\w*|not|never|pending|pretend|hypothetical|almost|about to|yet to|wish|hope)\b|\b(?:is|was|are|were|has|have|had|did|do|does|could|would|should)n['’]t\b/iu;
+const failedOrReversed = /失败|没成功|未成功|未通过|没通过|回滚|撤回|撤销|中止|又坏了|还是不行|\b(?:failed|unsuccessful|didn['’]t work|did not work|rolled back|reverted|withdrawn|revoked|aborted|broke again|still broken)\b/iu;
+const cancellation = /已(?:经)?(?:取消|否决)|(?:取消|否决)了|\b(?:cancelled|canceled|rejected)\b/iu;
 
 function matchingLabels(text: string, labels: RegExp[]) {
   return labels.flatMap((pattern, index) => pattern.test(text) ? [index] : []);
@@ -198,13 +199,16 @@ export function containsReportedResult(text: string) {
 }
 
 export function isReportedResult(text: string) {
-  return !tentative.test(text) && (outcome.test(text) || cancellation.test(text) || stages.some(({ achieved }) => achieved.test(text)));
+  return !tentative.test(text) && !failedOrReversed.test(text)
+    && (outcome.test(text) || cancellation.test(text) || stages.some(({ achieved }) => achieved.test(text)));
 }
 
 /** Match the quoted part of one utterance, including any surrounding negation or condition. */
-export function resultQuoteBounds(record: StoredRecord, quote: string, target?: string, requireResult = true) {
+export function resultQuoteBounds(record: StoredRecord, quote: string, target?: string, requirement: "result" | "no_failure" | "any" = "result") {
+  const acceptable = (text: string) => requirement === "result" ? isReportedResult(text)
+    : requirement === "any" || !failedOrReversed.test(text);
   const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
-  if (!Number.isFinite(start) || !(end >= start) || !record.body.includes(quote) || requireResult && !isReportedResult(quote)) return null;
+  if (!Number.isFinite(start) || !(end >= start) || !record.body.includes(quote) || !acceptable(quote)) return null;
   const body = materialBody(record);
   const turns: DecisionExcerpt[] = AUDIO_SOURCES.has(record.source)
     ? parseTranscript(body, record.t_start, record.source).map(turn => {
@@ -218,7 +222,7 @@ export function resultQuoteBounds(record: StoredRecord, quote: string, target?: 
   if (!matching.length || matching.some(({ text }) => {
     const clauses = text.split(resultClauses).filter(clause => clause.includes(quote));
     const context = clauses.length ? clauses : [text];
-    return context.some(clause => requireResult && !isReportedResult(clause)
+    return context.some(clause => !acceptable(clause)
       || target !== undefined && !sameResolutionScope(target, quote, "", clause));
   })) return null;
   return quoteBounds(matching, quote);
@@ -229,6 +233,6 @@ export function resultQuoteBounds(record: StoredRecord, quote: string, target?: 
 export function factEvidenceEnd(fact: Fact, read: (id: string) => StoredRecord | null | undefined) {
   return Math.max(Date.parse(fact.valid_at), ...fact.evidence.map(id => {
     const record = read(id);
-    return record ? resultQuoteBounds(record, fact.text, undefined, false)?.end ?? Date.parse(record.t_end ?? record.t_start) : NaN;
+    return record ? resultQuoteBounds(record, fact.text, undefined, "any")?.end ?? Date.parse(record.t_end ?? record.t_start) : NaN;
   }));
 }
