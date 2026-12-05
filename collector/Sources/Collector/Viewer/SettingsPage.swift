@@ -510,16 +510,19 @@ struct PrivacySettingsView: View {
   var body: some View {
     SettingsForm {
       Section {
-        if let binding = store.recentDeletionBinding {
+        SettingsLinkRow(title: L10n.Settings.whatAIHasRead) { store.path.append(.settings(.audit)) }
+        AudioRetentionLinkRow()
+        SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent) { store.path.append(.settings(.privacyRules)) }
+      }
+      // 会删东西的放最后、单独一组，和暂停菜单里的位置一致。
+      if let binding = store.recentDeletionBinding {
+        Section {
           Button { deletionRequest = .init(binding: binding) } label: {
             Text(L10n.Settings.deleteRecentRecords).foregroundStyle(Palette.attention)
               .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }
           .buttonStyle(.plain)
         }
-        SettingsLinkRow(title: L10n.Settings.whatAIHasRead) { store.path.append(.settings(.audit)) }
-        AudioRetentionLinkRow()
-        SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent) { store.path.append(.settings(.privacyRules)) }
       }
     }
     .tint(accent)

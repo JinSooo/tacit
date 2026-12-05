@@ -90,7 +90,7 @@ struct DeviceSettingsSection: View {
       }
     } header: {
       HStack(spacing: 4) {
-        Text(L10n.Settings.devices)
+        Text(L10n.Settings.devicePermissions)
         SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
       }
       .id(Self.scrollAnchor)
