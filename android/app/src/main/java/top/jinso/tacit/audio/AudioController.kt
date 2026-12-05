@@ -481,7 +481,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     // Model operations have their own result in Speech Settings. Leave the recording message alone.
     private fun prepareModel(block: () -> Unit): CompletableFuture<Unit> = CompletableFuture.supplyAsync({
         block()
-        reportProcessingProblem(generation, null)
+        reportProcessingProblem(generation, R.string.audio_processing_failed, failed = false)
         changed()
     }, worker)
 
@@ -540,14 +540,16 @@ internal class AudioRuntime private constructor(val context: Context) {
                         audioCaptured(clip, copy.size * 1000L / SAMPLE_RATE, scope, System.currentTimeMillis())
                     }
                 }
+                if (clip != null) reportProcessingProblem(token, R.string.recording_save_failed, failed = false)
+            } catch (error: Throwable) {
+                reportProcessingProblem(token, R.string.recording_save_failed, failed = true)
+                throw error
             } finally {
                 copy.fill(0)
                 pendingWrites.completed(captureRun, start, token)
                 changed()
                 schedule()
             }
-        }.whenComplete { _, error ->
-            if (error != null) reportProcessingProblem(token, R.string.recording_save_failed)
         }
     }
 
@@ -565,10 +567,12 @@ internal class AudioRuntime private constructor(val context: Context) {
     private fun waitForNext(clip: JSONObject): Long? =
         pendingWrites.deadline(clip, activeCaptureRun, generation, SystemClock.elapsedRealtime())
 
-    private fun reportProcessingProblem(token: Long, problem: Int?) {
+    private fun reportProcessingProblem(token: Long, problem: Int, failed: Boolean) {
         synchronized(control) {
-            if (generation != token || !requested || processingProblem == problem) return
-            processingProblem = problem
+            if (generation != token || !requested) return
+            val next = recordingProblemAfter(processingProblem, problem, failed)
+            if (next == processingProblem) return
+            processingProblem = next
         }
         changed()
     }
@@ -592,7 +596,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                     if (failedIds.isEmpty()) current
                     else current + failedIds.associateWith { ManualTranscriptionStatus.FAILED }
                 }
-                reportProcessingProblem(token, R.string.audio_processing_failed)
+                reportProcessingProblem(token, R.string.audio_processing_failed, failed = true)
                 throw error
             } finally {
                 queued.set(false)
@@ -641,7 +645,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 sourceRef = "audio:${p.clipId}", method = "asr"), offset = p.offset)
         }
         synchronized(lock) { reconcileManualStatusesLocked() }
-        reportProcessingProblem(token, null)
+        reportProcessingProblem(token, R.string.audio_processing_failed, failed = false)
         changed()
         return deferred
     }
@@ -698,6 +702,12 @@ internal class AudioRuntime private constructor(val context: Context) {
             instance ?: AudioRuntime(context.applicationContext).also { instance = it }
         }
     }
+}
+
+internal fun recordingProblemAfter(current: Int?, problem: Int, failed: Boolean): Int? = when {
+    failed -> problem
+    current == problem -> null
+    else -> current
 }
 
 internal fun recordingStatus(recording: Boolean, silenced: Boolean, playingOut: Boolean, message: Int?): Int? = when {
