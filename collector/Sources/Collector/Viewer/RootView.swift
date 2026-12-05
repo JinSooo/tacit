@@ -61,13 +61,11 @@ struct RootView: View {
       if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
     }
     .toolbar(removing: .sidebarToggle)
-    .alert(L10n.removeProjectPrompt(store.projectToRemove?.name ?? ""),
-           isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
-           presenting: store.projectToRemove) { project in
-      Button(L10n.remove, role: .destructive) { Task { await store.confirmProjectRemoval(project) } }
-      Button(L10n.cancel, role: .cancel) {}
-    } message: { _ in
-      Text(L10n.projectRemovalExplanation)
+    .projectRemovalConfirmation(
+      isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
+      presenting: store.projectToRemove, name: { $0.name }
+    ) { project in
+      Task { await store.confirmProjectRemoval(project) }
     }
     .background(BehindWindowMaterial().ignoresSafeArea())
     .background {
@@ -525,5 +523,20 @@ private struct LiveEvidenceInspector: View {
 
   var body: some View {
     RecordInspector(id: id, reading: reading, pendingProject: project) { _ in close() }
+  }
+}
+
+
+extension View {
+  func projectRemovalConfirmation<Item>(
+    isPresented: Binding<Bool>, presenting item: Item?, name: (Item) -> String,
+    remove: @escaping (Item) -> Void
+  ) -> some View {
+    alert(L10n.removeProjectPrompt(item.map(name) ?? ""), isPresented: isPresented, presenting: item) { item in
+      Button(L10n.remove, role: .destructive) { remove(item) }
+      Button(L10n.cancel, role: .cancel) {}
+    } message: { _ in
+      Text(L10n.projectRemovalExplanation)
+    }
   }
 }
