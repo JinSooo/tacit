@@ -49,6 +49,7 @@ struct CaptureSnapshot: Equatable {
   var recordingEnabled: Bool { source("audio")?.enabled ?? false }
   /// 数据源全关时本来就没在记录，不给暂停。
   var hasEnabledSource: Bool { sources.contains(where: \.enabled) }
+  var canShowAgentReads: Bool { hubError == nil && queue == 0 && state == .recording && hasEnabledSource }
 }
 
 enum CaptureAction {
@@ -57,6 +58,99 @@ enum CaptureAction {
   case refreshExtensions
   case maintenance(MaintenanceTask)
   case selectMicrophone(String)
+}
+
+/// A separate instance belongs to each surface. A window can close halfway through a count-up.
+@MainActor @Observable final class AgentReadCounter {
+  struct Input: Equatable {
+    let day: Date
+    let scope: Int
+    let count: Int?
+    let sampledAt: Date?
+    var visible: Bool
+    let canShow: Bool
+    let reduced: Bool
+  }
+
+  struct Display: Equatable {
+    struct CountUp: Equatable {
+      let from: Int
+      let start: Date
+      var end: Date { start.addingTimeInterval(Motion.agentCountDuration) }
+    }
+
+    let count: Int
+    var countUp: CountUp? = nil
+    var rolls = false
+
+    func value(at now: Date) -> Int {
+      guard let countUp else { return count }
+      let elapsed = now.timeIntervalSince(countUp.start) / Motion.agentCountDuration
+      if elapsed <= 0 { return countUp.from }
+      if elapsed >= 1 { return count }
+      let eased = 1 - pow(1 - elapsed, 3)
+      let value = Double(countUp.from) + Double(count - countUp.from) * eased
+      return Int(exactly: value.rounded()) ?? count
+    }
+  }
+
+  private(set) var display: Display?
+  @ObservationIgnored private var input: Input?
+  @ObservationIgnored private var lastShown: Int?
+  @ObservationIgnored private var waitingForRefresh = false
+
+  func update(_ next: Input, now: Date) {
+    let old = input
+    input = next
+    let sameDayAndScope = old?.day == next.day && old?.scope == next.scope
+    if !sameDayAndScope {
+      display = nil
+      lastShown = nil
+      waitingForRefresh = false
+    }
+
+    guard next.visible && next.canShow else {
+      if sameDayAndScope && old?.visible == true && old?.canShow == true, let display {
+        let shown = display.value(at: now)
+        lastShown = shown
+        self.display = Display(count: shown)
+      }
+      waitingForRefresh = false
+      return
+    }
+
+    let opening = old?.visible != true
+    let count = next.count
+    if opening, let lastShown, !next.reduced, count == lastShown || next.sampledAt == nil {
+      // The first refresh after reopening may be the first time we learn the new count.
+      waitingForRefresh = true
+      display = Display(count: lastShown)
+      return
+    }
+    if waitingForRefresh && next.sampledAt == old?.sampledAt && !next.reduced { return }
+
+    let returning = opening || waitingForRefresh
+    waitingForRefresh = false
+    guard let count, count > 0 else {
+      if let display, count == nil { lastShown = display.value(at: now) }
+      display = nil
+      if count == 0 { lastShown = nil }
+      return
+    }
+    if returning, let lastShown, count > lastShown, !next.reduced {
+      display = Display(count: count, countUp: .init(from: lastShown, start: now.addingTimeInterval(Motion.agentCountDelay)))
+    } else if display?.count != count || (next.reduced && display?.countUp != nil) {
+      let rolls = !returning && old?.canShow == true && !next.reduced && (display.map { count > $0.value(at: now) } ?? false)
+      display = Display(count: count, rolls: rolls)
+      lastShown = count
+    }
+  }
+
+  func close(now: Date) {
+    guard var input else { return }
+    input.visible = false
+    update(input, now: now)
+  }
 }
 
 protocol CaptureControlling: AnyObject {
@@ -267,6 +361,10 @@ struct HistoryRecordFocus: Equatable {
   let update = UpdateNotice()
   /// `/v1/status` 里 AI 工具今天读了几次、库里一共几条；主窗口开着时每分钟取一次，取不到就是 nil。
   var agentReadsToday: Int?
+  private(set) var statusCountsSampledAt: Date?
+  let sidebarReadCounter = AgentReadCounter()
+  @ObservationIgnored private var statusRequest = 0
+  @ObservationIgnored private var appliedStatusRequest = 0
   private(set) var firstAgentRead: AuditRead?
   @ObservationIgnored private var firstAgentReadRequestBinding: Int?
   @ObservationIgnored private var firstAgentReadOffered = false
@@ -373,6 +471,7 @@ struct HistoryRecordFocus: Equatable {
     recentSearches = []
     timelinePendingExpanded = false
     agentReadsToday = nil
+    statusCountsSampledAt = nil
     recordsTotal = nil
     autoBackup = nil
     backupKeyHint = false
@@ -557,6 +656,14 @@ struct HistoryRecordFocus: Equatable {
   func openModelSettings() { showSettings(.ai, page: .models) }
   func openBackendSettings() { showSettings(.advanced, page: .backend) }
 
+  func agentReadCountInput(at date: Date, visible: Bool, enabled: Bool = true, reduced: Bool) -> AgentReadCounter.Input {
+    let calendar = Calendar.current
+    let day = calendar.startOfDay(for: date)
+    let count = statusCountsSampledAt.flatMap { calendar.isDate($0, inSameDayAs: day) ? agentReadsToday : nil }
+    return .init(day: day, scope: bindingRevision, count: count, sampledAt: statusCountsSampledAt,
+                 visible: visible, canShow: enabled && capture.canShowAgentReads, reduced: reduced)
+  }
+
   /// 只取侧栏和时间线提醒要的两个计数；取不到时清成 nil，界面就不写。
   func refreshStatusCounts() async {
     struct Status: Decodable {
@@ -565,17 +672,23 @@ struct HistoryRecordFocus: Equatable {
       let records: Records?
     }
     let binding = bindingRevision
+    statusRequest += 1
+    let request = statusRequest
     do {
       let status = try await api.get(Status.self, "/v1/status", device: .init("status.get"))
       try Task.checkCancellation()
-      guard binding == bindingRevision else { return }
+      guard binding == bindingRevision, request > appliedStatusRequest else { return }
+      appliedStatusRequest = request
       agentReadsToday = status.agentReadsToday
+      statusCountsSampledAt = .now
       recordsTotal = status.records?.total
       await refreshFirstAgentRead()
     } catch is CancellationError {
     } catch {
-      guard binding == bindingRevision else { return }
+      guard binding == bindingRevision, request > appliedStatusRequest else { return }
+      appliedStatusRequest = request
       agentReadsToday = nil
+      statusCountsSampledAt = .now
       recordsTotal = nil
     }
   }
