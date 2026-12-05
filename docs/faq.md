@@ -31,7 +31,7 @@ You can control cost under **Settings › AI models** by adjusting how often act
 
 ### Why do new activities start with a hollow dot and change later?
 
-As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the start time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, Tacit polishes its title and summary in place once.
+As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, Tacit polishes its title and summary in place once.
 
 ### Why aren't all apps or webpages I opened shown on the Simple timeline?
 

@@ -606,111 +606,15 @@ enum ReviewTime {
     if lang == .zh && date == ViewerTime.dayBounds(day, calendar: calendar).end { return "24:00" }
     return ViewerFormat.clock(date, calendar: calendar, lang: lang)
   }
-  static func range(_ item: DayDiary.Item, on day: Date) -> String {
-    guard let a = ViewerTime.parse(item.tStart), let b = ViewerTime.parse(item.tEnd) else { return "" }
-    guard TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: a, end: b) else { return clock(a, on: day) }
-    let start = clock(a, on: day), end = clock(b, on: day)
-    return start == end ? start : "\(start)–\(end)"
-  }
-}
 
-private struct ReviewMetadata: View {
-  let item: DayDiary.Item
-  var body: some View {
-    Text(([Fmt.duration(item.activeSeconds)] + item.sources.map(SourceInfo.name)).joined(separator: L10n.comma))
-      .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-  }
-}
+  struct Times: Equatable { var start: String; var end: String? }
 
-private struct ReviewRowStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label.background(configuration.isPressed ? Palette.fill : Color.clear)
-      .pressFeedback(configuration.isPressed)
-  }
-}
-
-struct ReviewItemPage: View {
-  let store: ViewerStore
-  let day: Date
-  let id: String
-  let canonicalDate: String?
-  let location: ReadingSession.Location
-
-  init(store: ViewerStore, day: Date, id: String, canonicalDate: String? = nil, location: ReadingSession.Location) {
-    self.store = store
-    self.day = day
-    self.id = id
-    self.canonicalDate = canonicalDate
-    self.location = location
-  }
-
-  private var reading: ReviewItemReading { store.session(in: location.stack).state(location) { ReviewItemReading() } }
-  private var item: Loader<DayDiary.Item?> { reading.item }
-
-  var body: some View {
-    ScrollView {
-      Group {
-        if let current = item.value ?? nil {
-          VStack(alignment: .leading, spacing: 16) {
-            Text([Fmt.date(day), ReviewTime.range(current, on: day)].joined(separator: L10n.comma))
-              .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-            Text(current.title).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
-              .accessibilityAddTraits(.isHeader)
-            Text(current.description).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink).textSelection(.enabled)
-            ReviewMetadata(item: current)
-            Text(L10n.taskHistoryAndEvidence).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
-              .padding(.top, 8).accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 0) {
-              ForEach(current.evidence) { ref in
-                Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true)
-                Button { store.path.append(.reviewRecord(ref.id)) } label: {
-                  HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    if let at = ViewerTime.parse(ref.at) {
-                      let label = Calendar.current.isDate(at, inSameDayAs: day) ? ViewerFormat.clock(at) : Fmt.stamp(ref.at) ?? ""
-                      Text(label).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                      Text(ref.title).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
-                      Text(SourceInfo.name(ref.source)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    PhIcon("caret-right", size: 12).foregroundStyle(Palette.muted).accessibilityHidden(true)
-                  }
-                  .padding(.vertical, 12).contentShape(Rectangle())
-                }
-                .buttonStyle(ReviewRowStyle())
-              }
-            }
-          }
-        } else if let error = item.error {
-          Placeholder(kind: .error(error) { Task { await load() } })
-        } else if item.value == nil {
-          Placeholder(kind: .loading)
-        } else {
-          Placeholder(kind: .empty("clock-counter-clockwise", L10n.timelineItemUpdated))
-        }
-      }
-      .modifier(ReviewWidth())
-      .rememberReadingPosition(reading.position, ready: item.value != nil || item.error != nil)
-    }
-    .background(Palette.paper)
-    .navigationTitle(L10n.timeline)
-    .toolbar { BackButton() }
-    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
-  }
-
-  func load() async {
-    let revision = store.revision
-    let reading = self.reading
-    await reading.item.run {
-      let matches = try await store.dataSource.diary(day)?.detail?.items?.filter {
-        $0.id == id && (canonicalDate == nil || canonicalDate == $0.canonicalDate)
-      } ?? []
-      let value = matches.count == 1 ? matches.first : nil
-      try Task.checkCancellation()
-      guard revision == store.revision else { throw CancellationError() }
-      reading.loadedRevision = revision
-      return value
-    }
+  /// 一段的起止时刻，没有在场时长或在同一分钟里结束时只有开始（共用样例 schema/fixtures/segment-times.json）。
+  static func times(_ item: DayDiary.Item, on day: Date, calendar: Calendar = .current, lang: AppLanguage = .current) -> Times {
+    guard let a = item.start else { return Times(start: "") }
+    let start = clock(a, on: day, calendar: calendar, lang: lang)
+    guard let b = item.end, TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: a, end: b) else { return Times(start: start) }
+    let end = clock(b, on: day, calendar: calendar, lang: lang)
+    return Times(start: start, end: end == start ? nil : end)
   }
 }

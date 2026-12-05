@@ -429,20 +429,16 @@ struct RecordRow: View {
     .contentShape(Rectangle())
   }
 
-  private var timeColumn: some View {
-    VStack(alignment: alignsTimeLeading || search ? .leading : .trailing, spacing: 2) {
-      if compactTime {
-        Text(ViewerFormat.clock(record.start))
-        if let end = record.end, ViewerFormat.clock(end) != ViewerFormat.clock(record.start), !nested || record.isSpan {
-          Text("–" + ViewerFormat.clock(end))
-        }
-      } else { Text(timeText) }
+  @ViewBuilder private var timeColumn: some View {
+    if compactTime {
+      let start = ViewerFormat.clock(record.start)
+      let end = record.end.map { ViewerFormat.clock($0) }
+      TimelineTimeColumn(times: .init(start: start, end: end == start || (nested && !record.isSpan) ? nil : end))
+    } else {
+      Text(timeText).font(.system(size: TextSize.caption).monospacedDigit()).foregroundStyle(Palette.muted)
+        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        .frame(width: timeWidth, alignment: .trailing)
     }
-    .font(.system(size: TextSize.caption).monospacedDigit())
-    .foregroundStyle(Palette.muted)
-    .fixedSize(horizontal: true, vertical: false)
-    .frame(width: timeWidth, alignment: alignsTimeLeading || search ? .leading : .trailing)
-    .lineLimit(1)
   }
 
   private var searchResult: some View {

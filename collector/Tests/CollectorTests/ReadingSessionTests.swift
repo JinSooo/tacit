@@ -27,12 +27,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   let preferences = try #require(UserDefaults(suiteName: suite))
   defer { preferences.removePersistentDomain(forName: suite) }
   let store = ViewerStore(api: HeldDetailRequest.api(), device: "fictional-mac", controls: nil, preferences: preferences)
-  let day = try #require(TimelineDay.date("2025-12-30"))
-  let diary = try await store.dataSource.diary(day)
-  let item = try #require(diary?.detail?.items?.first)
-  let itemLocation = ReadingSession.Location(path: [.reviewItem(day, item.id)])
   let taskLocation = ReadingSession.Location(path: [.thread("interview")])
-  let itemPage = ReviewItemPage(store: store, day: day, id: item.id, location: itemLocation)
   let taskPage = ThreadPage(id: "interview", store: store, location: taskLocation)
 
   func check(_ load: @escaping @MainActor () async -> Void, loaded: () -> Int?, hasContent: () -> Bool) async {
@@ -56,8 +51,6 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
 
   func taskState() -> TaskReading { store.reading.state(taskLocation) { TaskReading() } }
   await check(taskPage.load, loaded: { taskState().loadedRevision }, hasContent: { taskState().detail.value != nil })
-  func itemState() -> ReviewItemReading { store.reading.state(itemLocation) { ReviewItemReading() } }
-  await check(itemPage.load, loaded: { itemState().loadedRevision }, hasContent: { (itemState().item.value ?? nil)?.id == item.id })
 }
 
 @MainActor @Test func macDataRevisionDiscardsBothReadersBeforeReload() async throws {
@@ -71,16 +64,14 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   let id = try #require(item.recordIds?.first)
   let original = try await store.dataSource.record(id)
   store.showDayRecords(day, record: id)
-  store.path = [.reviewItem(day, item.id)]
+  store.path = [.thread("example")]
   let dayState = store.reading.state { ReviewDayReading(day: day) }
   dayState.diary.value = diary
   dayState.activityIntervals = TimelineActivity.confirmedIntervals(for: [item], on: day)
   dayState.detailed.selection = .record(id)
   dayState.detailed.activity.value = .init(segments: [], conversations: [], missing: [original.record])
-  let itemLocation = store.readingLocation(for: .reviewItem(day, item.id), in: .reading)
-  let leaf = store.reading.state(itemLocation) { ReviewItemReading() }
-  leaf.item.value = item
-  let task = store.reading.state(.init(path: [.thread("example")])) { TaskReading() }
+  let taskLocation = store.readingLocation(for: .thread("example"), in: .reading)
+  let task = store.reading.state(taskLocation) { TaskReading() }
   task.detail.value = try await store.dataSource.thread("interview", level: "detail")
   task.evidence.value = try HubJSON.decoder().decode([Evidence].self, from: Data(#"[{"id":"fictional","title":"Old evidence","t_start":"2025-12-30T12:00:00Z"}]"#.utf8))
 
@@ -101,7 +92,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(store.path == [.runtime, .reviewRecord(id)])
   #expect(store.session(in: .settings).state(settingsLocation) { RecordReading() }.detail == nil)
   store.closeSettings()
-  #expect(store.path == [.reviewItem(day, item.id)])
+  #expect(store.path == [.thread("example")])
   #expect(store.reviewDay == day)
   #expect(store.historyFocus == nil)
   let nextDay = store.reading.state { ReviewDayReading(day: day) }
@@ -109,14 +100,13 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(nextDay.activityIntervals.isEmpty)
   #expect(nextDay.detailed.selection == nil)
   #expect(nextDay.detailed.activity.value == nil)
-  #expect(store.reading.state(itemLocation) { ReviewItemReading() }.item.value == nil)
-  let nextTask = store.reading.state(.init(path: [.thread("example")])) { TaskReading() }
+  let nextTask = store.reading.state(taskLocation) { TaskReading() }
   #expect(nextTask.detail.value == nil)
   #expect(nextTask.evidence.value == nil)
 
   // A result from a detached reader can never be retrieved from the new session.
-  leaf.item.value = item
-  #expect(store.reading.state(itemLocation) { ReviewItemReading() }.item.value == nil)
+  task.detail.value = try await store.dataSource.thread("interview", level: "detail")
+  #expect(store.reading.state(taskLocation) { TaskReading() }.detail.value == nil)
   store.revision += 1
   #expect(localNotifications == 1)
   #expect(store.reading.state { ReviewDayReading(day: day) } !== nextDay)

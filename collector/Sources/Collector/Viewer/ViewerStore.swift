@@ -77,7 +77,6 @@ enum Route: Hashable {
   case thread(String)
   case project(String)
   case threadStory(String)
-  case reviewItem(Date, String, canonicalDate: String? = nil)
   case reviewRecord(String)
   case markedQuote(record: String, link: QuoteMarkLink)
   case projectEvidenceRecord(project: String, record: String)
@@ -211,7 +210,6 @@ struct HistoryRecordFocus: Equatable {
     case .reviewRecord, .projectEvidenceRecord, .markedQuote: return L10n.original
     case .project(let id): return project(id)?.name ?? L10n.project
     case .thread: return L10n.task
-    case .reviewItem: return L10n.timeline
     case .runtime: return L10n.runLog
     case .source(let id): return capture.source(id)?.title ?? L10n.Settings.sources
     case nil: break

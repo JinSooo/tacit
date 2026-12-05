@@ -1,0 +1,12 @@
+{
+  "zone": "Asia/Taipei",
+  "day": "2026-12-02",
+  "cases": [
+    { "name": "start and end", "start": "2026-12-02T14:20:00+08:00", "end": "2026-12-02T14:29:00+08:00", "active_seconds": 540, "expected": ["14:20", "14:29"] },
+    { "name": "no time spent shows the start only", "start": "2026-12-02T14:20:00+08:00", "end": "2026-12-02T14:29:00+08:00", "active_seconds": 0, "expected": ["14:20"] },
+    { "name": "ends within the same minute", "start": "2026-12-02T14:20:05+08:00", "end": "2026-12-02T14:20:50+08:00", "active_seconds": 45, "expected": ["14:20"] },
+    { "name": "ends with the day", "start": "2026-12-02T23:40:00+08:00", "end": "2026-12-03T00:00:00+08:00", "active_seconds": 1200, "expected": ["23:40", "24:00"] },
+    { "name": "runs past midnight", "start": "2026-12-02T23:40:00+08:00", "end": "2026-12-03T00:15:00+08:00", "active_seconds": 2100, "expected": ["23:40", "00:15"] },
+    { "name": "recorded in another time zone", "start": "2026-12-02T07:05:00+01:00", "end": "2026-12-02T07:40:00+01:00", "active_seconds": 900, "expected": ["14:05", "14:40"] }
+  ]
+}

@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -47,6 +49,7 @@ import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
 import top.jinso.tacit.ui.components.SourceIcon
 import top.jinso.tacit.ui.components.TextAction
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
@@ -71,12 +74,23 @@ internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean
     }
 }
 
+/** When a segment started and, under it, when it ended. Digits line up, and a screen reader hears one range. */
+@Composable
+internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double) {
+    val format = uiFormat()
+    val (from, to) = format.segmentTimes(start, end, activeSeconds)
+    Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp)
+        .clearAndSetSemantics { contentDescription = listOfNotNull(from, to).joinToString("–") }) {
+        Caption(if (to == null) from else "$from–")
+        if (to != null) Caption(to)
+    }
+}
+
 @Composable
 internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, onClick: () -> Unit) {
-    val format = uiFormat()
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
-        Caption(format.clock(item.start.toEpochMilli()), Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp))
+        TimelineTimes(item.start, item.end, item.activeSeconds)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             CrossSwap(item.title to item.description) { (title, description) ->
@@ -170,7 +184,8 @@ internal fun TimelineDetails(
             val gap = Modifier.padding(top = 20.dp)
             item(key = "head") {
                 Column {
-                    Caption(format.dateAndClock(item.start.toEpochMilli()))
+                    val end = format.segmentTimes(item.start, item.end, item.activeSeconds).second
+                    Caption(format.dateAndClock(item.start.toEpochMilli()) + end?.let { "–$it" }.orEmpty())
                     DetailTitle(item.title)
                     if (item.description.isNotBlank()) ReadingBody(item.description)
                 }

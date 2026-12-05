@@ -46,8 +46,6 @@ public extension L10n {
   static var summarizing: String { text(zh: "正在整理", en: "Summarizing…") }
   static var allRecordsForThisDay: String { text(zh: "这一天的全部记录", en: "All records for this day") }
   static var comma: String { text(zh: "，", en: ", ") }
-  static var taskHistoryAndEvidence: String { text(zh: "经过与依据", en: "Task history and evidence") }
-  static var timelineItemUpdated: String { text(zh: "这件事已更新，可返回查看当天的时间线", en: "This task has been updated. Go back to view the day's timeline.") }
   static var collapseOriginalRecords: String { text(zh: "收起原始记录", en: "Collapse original records") }
   static var expandOriginalRecords: String { text(zh: "展开原始记录", en: "Expand original records") }
   static var listSeparator: String { text(zh: "、", en: ", ") }

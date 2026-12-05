@@ -7,8 +7,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
+import top.jinso.tacit.sync.objects
+import java.io.File
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
 
 class UiFormatTest {
@@ -69,6 +73,17 @@ class UiFormatTest {
         val english12 = UiFormat(TestStrings(AppLang.EN), AppLang.EN, use24Hour = false)
         assertEquals("2:20 PM–2:23 PM", english12.timeRangeLabel(time("2026-11-25T14:20:05"), time("2026-11-25T14:23:10")))
         assertEquals("1,234", countLabel(1234))
+    }
+
+    @Test fun timelineRowsShowWhenASegmentStartedAndEnded() {
+        val example = JSONObject(File("../../schema/fixtures/segment-times.json").readText())
+        val format = UiFormat(TestStrings(AppLang.ZH), AppLang.ZH, use24Hour = false, zone = ZoneId.of(example.getString("zone")))
+        for (sample in example.getJSONArray("cases").objects()) {
+            fun time(key: String) = OffsetDateTime.parse(sample.getString(key)).toInstant()
+            val (start, end) = format.segmentTimes(time("start"), time("end"), sample.getDouble("active_seconds"))
+            val expected = sample.getJSONArray("expected")
+            assertEquals(sample.getString("name"), (0 until expected.length()).map(expected::getString), listOfNotNull(start, end))
+        }
     }
 
     // 精简声音列表：设置页只管理“我”的声音，不平铺陌生人列表。
