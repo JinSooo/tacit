@@ -337,9 +337,9 @@
     <string name="transcript_audio_unavailable">Original audio is unavailable</string>
     <string name="voice_confirm_on_home_hint">Once Tacit detects enough speech, it will ask you to listen and confirm on the home screen.</string>
     <string name="voice_marked_me">Voice confirmed. Tacit will automatically transcribe eligible recordings.</string>
-    <string name="voice_no">No</string>
+    <string name="voice_no">Not me</string>
     <string name="voice_not_confirmed">Not confirmed yet</string>
-    <string name="voice_not_me">This isn\'t me</string>
+    <string name="voice_not_me">Not me</string>
     <string name="voice_question">Is this your voice?</string>
     <string name="voice_question_hint">Confirm once so Tacit can recognize your voice</string>
     <string name="voice_review_skipped">Check again</string>
