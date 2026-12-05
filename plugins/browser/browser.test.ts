@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { constants, Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { historyCopyDirectory } from "./history-copy.ts";
+import { historyCopyDirectory, withHistoryCopy } from "./history-copy.ts";
 import { withHistoryDatabase } from "./sqlite.ts";
 import { BROWSERS, MAX_VISIT_RECEIPTS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, type Browser, type BrowserState } from "./main.ts";
 
@@ -304,6 +304,33 @@ test("读取事务只看见开始时已提交的行，并发提交由下一轮�
   expect(after.state.profiles["Chrome:Default"]?.lastId).toBe(2);
 });
 
+test.each(["callback", "callback with EBUSY", "schema"])("原地读取发生 %s 错误时原样上抛且不复制", (failure) => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  const original = new Error("Fictional callback failure");
+  if (failure === "callback with EBUSY") Object.assign(original, { code: "EBUSY" });
+  const before = snapshot(f.file);
+  let copies = 0;
+  let reads = 0, thrown: unknown;
+  try {
+    withHistoryDatabase(f.file, db => {
+      reads++;
+      if (failure === "schema") db.query("SELECT fictional_missing_column FROM visits").all();
+      throw original;
+    }, "darwin", (from, to) => {
+      copies++;
+      copyFileSync(from, to);
+    });
+  } catch (error) {
+    thrown = error;
+  }
+  if (failure !== "schema") expect(thrown).toBe(original);
+  else expect(thrown).toMatchObject({ code: "SQLITE_ERROR", message: expect.stringContaining("fictional_missing_column") });
+  expect(reads).toBe(1);
+  expect(copies).toBe(0);
+  expect(existsSync(historyCopyDirectory())).toBe(false);
+  expect(snapshot(f.file)).toEqual(before);
+});
+
 test("所有 Chromium 路径均可发现，profile 独立推进及去重", async () => {
   const first = fixture(BROWSERS[0]!);
   first.add(1, NOW, "https://example.org/shared");
@@ -506,6 +533,39 @@ test("原文件清库且主键涨过旧上限时仍识别变化，新访问不�
   }
 });
 
+test("原库锚点缺行时继续采集晚到的旧访问，访问键保持不变", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const day = 86400_000;
+  for (let id = 1; id <= 5; id++) f.add(id, NOW - (6 - id) * 60_000, `https://example.test/${id}`);
+  const first = await collect(f.home, [chrome]);
+  expect(first.records).toHaveLength(5);
+  f.db.run("DELETE FROM visits WHERE id = 4");
+  f.add(6, NOW - 20 * day, "https://example.test/late");
+  f.add(7, NOW, "https://example.test/current");
+  const next = await collect(f.home, [chrome], first.state);
+  expect(next.records.map(record => [record.source_ref, record.context?.url])).toEqual([
+    ["Chrome:Default:6", "https://example.test/late"],
+    ["Chrome:Default:7", "https://example.test/current"],
+  ]);
+  expect(next.state.profiles["Chrome:Default"]?.lastId).toBe(7);
+});
+
+test("原库锚点缺行后仍读取停采期间超过七天的积压", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const day = 86400_000;
+  for (let id = 1; id <= 5; id++) f.add(id, NOW - (6 - id) * 60_000, `https://example.test/${id}`);
+  const first = await collect(f.home, [chrome]);
+  expect(first.records).toHaveLength(5);
+  f.add(6, NOW + 60_000, "https://example.test/backlog");
+  f.db.run("DELETE FROM visits WHERE id = 5");
+  f.add(7, NOW + 9 * day - 60_000, "https://example.test/current");
+  const resumed = await collect(f.home, [chrome], first.state, undefined, NOW + 9 * day);
+  expect(resumed.records.map(record => [record.source_ref, record.context?.url])).toEqual([
+    ["Chrome:Default:6", "https://example.test/backlog"],
+    ["Chrome:Default:7", "https://example.test/current"],
+  ]);
+});
+
 test("旧游标升级前已回退时，只重读比最后已知访问更新的行", async () => {
   const chrome = BROWSERS[0]!, f = fixture(chrome);
   f.add(1, NOW - 70_000, "https://old.example/deleted");
@@ -614,6 +674,41 @@ test("Windows 分别从 Local 和 Roaming 读四种浏览器，并用 exe 标识
     ["windows.browser", "firefox.exe", "Firefox:Default:1"],
   ]);
   expect(Object.keys(result.state.profiles)).toHaveLength(5);
+});
+
+test("Windows 复制遇到 EBUSY 时给出固定诊断，其他浏览器继续输出", async () => {
+  const chrome = fixture(WINDOWS_BROWSERS[0]!);
+  const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
+  chrome.add(1, NOW, "https://example.test/chrome");
+  edge.add(1, NOW, "https://example.test/edge");
+  const records: RecordV1[] = [], logs: string[] = [];
+  const result = await collectBrowserHistory({
+    platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
+    device: "win-fixture", onRecord: record => records.push(record), log: message => logs.push(message),
+    copyFile: (from, to, mode) => {
+      if (from === chrome.file) throw Object.assign(new Error("Fictional failure detail"), { code: "EBUSY" });
+      copyFileSync(from, to, mode);
+    },
+  });
+  expect(records.map(record => record.context?.app)).toEqual(["msedge.exe"]);
+  expect(result).toMatchObject({ failed: true, state: { profiles: { "Edge:Default": { lastId: 1 } } } });
+  expect(Object.keys(result.state.profiles)).toEqual(["Edge:Default"]);
+  expect(logs).toEqual(["Chrome: History database is busy or awaiting recovery. Will retry."]);
+});
+
+test("复制中途异常时清除已写的副本及临时目录", () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  const original = new Error("Fictional copy failure");
+  const read = () => { throw new Error("Unexpected read after copy failure"); };
+  let partialCopy: string | undefined;
+  expect(() => withHistoryCopy(f.file, read, (from, to) => {
+    if (from === f.file + "-wal") throw original;
+    copyFileSync(from, to);
+    expect(existsSync(to)).toBe(true);
+    partialCopy = String(to);
+  })).toThrow(original);
+  expect(partialCopy).toBeDefined();
+  expect(existsSync(historyCopyDirectory())).toBe(false);
 });
 
 test.skipIf(process.platform === "win32")("在 Mac 模拟 Windows 时被独占锁的库用临时副本读取", async () => {
@@ -760,6 +855,32 @@ test.skipIf(process.platform !== "darwin")("独占 TRUNCATE 空闲时免锁读�
   } finally { await writer.stop(); }
 });
 
+test.skipIf(process.platform !== "darwin")("转为免锁读取后回调异常也不重试或复制", async () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW, "https://example.test/locked");
+  closeFixture(f);
+  const writer = await lockedWriter(f.file, "TRUNCATE", "UPDATE urls SET title = 'Idle lock fixture';");
+  try {
+    const original = new Error("Fictional immutable read failure");
+    const before = snapshot(f.file);
+    let attempts = 0, completedQueries = 0, copies = 0;
+    expect(() => withHistoryDatabase(f.file, db => {
+      attempts++;
+      expect(db.query("SELECT id FROM visits").all()).toEqual([{ id: 1 }]);
+      completedQueries++;
+      throw original;
+    }, "darwin", (from, to) => {
+      copies++;
+      copyFileSync(from, to);
+    })).toThrow(original);
+    expect(attempts).toBe(2);
+    expect(completedQueries).toBe(1);
+    expect(copies).toBe(0);
+    expect(existsSync(historyCopyDirectory())).toBe(false);
+    expect(snapshot(f.file)).toEqual(before);
+  } finally { await writer.stop(); }
+});
+
 test.skipIf(process.platform !== "darwin")("正在独占事务中时等待提交，读到新行且全程无副本", async () => {
   const f = fixture(BROWSERS[0]!, "Default", undefined, false);
   f.add(1, NOW);
@@ -844,12 +965,18 @@ test.skipIf(process.platform !== "darwin")("CLI 启动清掉强杀遗留副本�
   }
   expect(readdirSync(scratch)).toEqual([expect.stringMatching(new RegExp(`^ra-browser-${killed.pid}-`))]);
   const live = `ra-browser-${process.pid}-${"1".repeat(24)}`;
+  const staleLive = `ra-browser-${process.pid}-${"2".repeat(24)}`;
   mkdirSync(join(scratch, live));
+  mkdirSync(join(scratch, staleLive));
+  const old = new Date(Date.now() - 61 * 60_000);
+  utimesSync(join(scratch, staleLive), old, old);
   mkdirSync(join(scratch, "ra-browser-AbC123"));
   mkdirSync(join(scratch, "unrelated"));
+  const link = `ra-browser-${process.pid}-${"3".repeat(24)}`;
+  symlinkSync(join(scratch, "unrelated"), join(scratch, link));
   const result = await cli(f.home, ["--device", "cleanup-fixture"], env);
   expect([result.code, result.stderr]).toEqual([0, ""]);
-  expect(readdirSync(scratch).sort()).toEqual([live, "unrelated"]);
+  expect(readdirSync(scratch).sort()).toEqual([live, link, "unrelated"]);
 });
 
 test.skipIf(process.platform !== "darwin")("实际系统沙箱拒绝初始化时，CLI 固定提示一次并继续采集", async () => {
@@ -920,6 +1047,70 @@ test("回执按时间和条数裁剪，换库重导不会复活已裁掉的访�
   expect(aged.state.profiles["Chrome:Default"]?.database?.overlap).toBe(0);
 });
 
+test.each(["original", "replacement"])("历史库未再更换时回溯已过期的回执，保留 %s 访问键", async (kind) => {
+  const chrome = BROWSERS[0]!;
+  let f = fixture(chrome, "Default", undefined, false);
+  const day = 86400_000;
+  let state: BrowserState | undefined;
+  if (kind === "replacement") {
+    f.add(1, NOW - day, "https://example.test/previous");
+    state = (await collect(f.home, [chrome], undefined, undefined, NOW - day + 60_000)).state;
+    closeFixture(f);
+    renameSync(f.file, f.file + ".previous");
+    f = fixture(chrome, "Default", f.home, false);
+  }
+  const firstRecords: RecordV1[] = [];
+  for (const [index, offset] of [0, 1, 12].entries()) {
+    const time = NOW + offset * day;
+    f.add(index + 1, time, `https://example.test/replay/${index}`);
+    const round = await collect(f.home, [chrome], state, undefined, time + 60_000);
+    expect(round.records).toHaveLength(1);
+    firstRecords.push(round.records[0]!);
+    state = round.state;
+  }
+  expect(state?.profiles["Chrome:Default"]?.database?.seen.map(receipt => receipt[2])).toEqual([NOW + 12 * day]);
+  const replay = await collect(f.home, [chrome], state, new Date(NOW - 30 * day), NOW + 12 * day + 60_000);
+  expect(replay.records.map(record => [record.source_ref, record.context?.url]))
+    .toEqual(firstRecords.map(record => [record.source_ref, record.context?.url]));
+});
+
+test("未出现和读取失败的配置也会裁掉过期回执", async () => {
+  const chrome = BROWSERS[0]!, removed = fixture(chrome, "Removed");
+  const broken = fixture(chrome, "Broken", removed.home);
+  removed.add(1, NOW, "https://example.test/removed");
+  broken.add(1, NOW, "https://example.test/broken");
+  const first = await collect(removed.home, [chrome]);
+  expect(first.records).toHaveLength(2);
+  closeFixture(removed);
+  closeFixture(broken);
+  rmSync(removed.file);
+  writeFileSync(broken.file, "Fictional damaged database");
+  const next = await collect(removed.home, [chrome], first.state, undefined, NOW + 8 * 86400_000);
+  expect(next.failed).toBe(true);
+  expect(next.state.profiles["Chrome:Broken"]?.database?.seen).toEqual([]);
+  const removedProgress = next.state.profiles["Chrome:Removed"]?.database;
+  if (removedProgress) expect(removedProgress.seen).toEqual([]);
+  expect(first.state.profiles["Chrome:Removed"]?.database?.seen).toHaveLength(1);
+  expect(first.state.profiles["Chrome:Broken"]?.database?.seen).toHaveLength(1);
+});
+
+test("CLI 在配置已移除时仍输出裁过回执的进度", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome, "Removed");
+  const now = Date.now(), old = now - 8 * 86400_000;
+  f.add(1, old, "https://example.test/removed");
+  const first = await collect(f.home, [chrome], undefined, undefined, old + 60_000);
+  expect(first.state.profiles["Chrome:Removed"]?.database?.seen).toHaveLength(1);
+  closeFixture(f);
+  rmSync(f.file);
+  const stateFile = join(f.home, "state.json");
+  writeFileSync(stateFile, JSON.stringify(first.state));
+  const next = await cli(f.home, ["--device", "test-device", "--state", stateFile]);
+  expect(next.code).toBe(0);
+  const checkpoint = JSON.parse(next.stdout.trim());
+  expect(checkpoint.type).toBe("checkpoint");
+  expect(checkpoint.state.profiles["Chrome:Removed"].database.seen).toEqual([]);
+});
+
 test.skipIf(process.platform === "win32")("CLI 接受旧版不带时间的回执，升级后只保留窗口内的新格式", async () => {
   const chrome = BROWSERS[0]!, f = fixture(chrome);
   const now = Date.now(), old = now - 8 * 86400_000, recent = now - 60_000;
@@ -933,11 +1124,15 @@ test.skipIf(process.platform === "win32")("CLI 接受旧版不带时间的回执
   const oldHash = "a".repeat(43);
   profile.database!.seen = [[oldHash, 1], [currentReceipt![0], currentReceipt![1]]];
   delete profile.database!.forgottenThrough;
+  delete profile.database!.anchorRows;
   const file = join(f.home, "legacy-state.json");
   writeFileSync(file, JSON.stringify(prior.state));
   const result = await cli(f.home, ["--device", "receipt-fixture", "--state", file]);
   expect(result.code).toBe(0);
   const lines = result.stdout.trim().split("\n").map(line => JSON.parse(line));
   expect(lines.map(line => line.type)).toEqual(["checkpoint"]);
-  expect(lines[0].state.profiles["Chrome:Default"].database.seen).toEqual([currentReceipt]);
+  const upgraded = lines[0].state.profiles["Chrome:Default"].database;
+  expect(upgraded.seen).toEqual([currentReceipt]);
+  expect(upgraded.anchors).toBe(profile.database!.anchors);
+  expect(upgraded.anchorRows).toEqual([[2, expect.any(String)], [1, expect.any(String)]]);
 });

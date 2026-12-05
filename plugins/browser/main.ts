@@ -2,7 +2,7 @@
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, type copyFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -50,6 +50,7 @@ interface ProfileState {
 interface DatabaseProgress {
   fileId: string;
   anchors: string;
+  anchorRows?: [id: number, hash: string][];
   // Visit receipts include every consumed page, including members of a span.
   // The prefix records earlier databases and is excluded even during --since.
   seen: VisitReceipt[];
@@ -86,6 +87,7 @@ const CONTINUOUS_GAP_MS = 30_000;
 const MAX_GROUP_MS = 5 * 60_000;
 const RECOVERY_WINDOW_MS = 7 * 86400_000;
 const RECEIPT_WINDOW_MS = RECOVERY_WINDOW_MS + MAX_GROUP_MS;
+const MAX_ANCHOR_ROWS = 4;
 export const MAX_VISIT_RECEIPTS = 8192;
 const MAX_GROUP_URL_CHARS = 199_799; // 给换行和最长 200 字的标题留出空间。
 
@@ -138,29 +140,29 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 const fingerprint = (time: number, url: string) => digest([time, url]);
 
 function compactReceipts(
-  seen: Map<string, VisitReceipt>,
-  inherited: Set<string>,
+  progress: DatabaseProgress,
   receiptStart: number,
-  overlap: number | undefined,
-  legacyUntil: number | undefined,
-  forgottenThrough: number,
-): Pick<DatabaseProgress, "seen" | "overlap" | "legacyUntil" | "forgottenThrough"> {
-  const timed = [...seen.values()].filter(receipt => receipt[2] !== undefined && receipt[2] >= receiptStart);
+): DatabaseProgress {
+  const { seen, overlap } = progress;
+  let { legacyUntil } = progress;
+  let forgottenThrough = progress.forgottenThrough ?? -Infinity;
+  const timed = seen.filter(receipt => receipt[2] !== undefined && receipt[2] >= receiptStart);
   const retained = new Set(timed.sort((a, b) => b[2]! - a[2]!).slice(0, MAX_VISIT_RECEIPTS));
   const receipts: VisitReceipt[] = [];
   let retainedOverlap = 0;
   // Keep the inherited receipts as a prefix even after time-based eviction.
-  for (const receipt of seen.values()) {
+  for (const [index, receipt] of seen.entries()) {
+    const inherited = index < (overlap ?? 0);
     if (retained.has(receipt)) {
       receipts.push(receipt);
-      if (inherited.has(receipt[0])) retainedOverlap++;
+      if (inherited) retainedOverlap++;
     } else if (receipt[2] !== undefined) {
       forgottenThrough = Math.max(forgottenThrough, receipt[2]);
-      if (inherited.has(receipt[0])) legacyUntil = Math.max(legacyUntil ?? -Infinity, receipt[2]);
+      if (inherited) legacyUntil = Math.max(legacyUntil ?? -Infinity, receipt[2]);
     }
   }
   return {
-    seen: receipts, legacyUntil, overlap: overlap === undefined ? undefined : retainedOverlap,
+    ...progress, seen: receipts, legacyUntil, overlap: overlap === undefined ? undefined : retainedOverlap,
     forgottenThrough: Number.isFinite(forgottenThrough) ? forgottenThrough : undefined,
   };
 }
@@ -170,6 +172,7 @@ interface CollectOptions {
   home?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  copyFile?: typeof copyFileSync;
   state?: BrowserState;
   since?: Date | null;
   now?: number;
@@ -216,17 +219,29 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
         const { next, records } = withHistoryDatabase(join(root, relativePath), (db, fileId) => {
           const engine = ENGINES[browser.engine];
           const visitIdentity = `SELECT v.id, ${engine.time} AS time, ${engine.url} AS url FROM ${engine.from}`;
-          const anchors = db.query<Pick<Visit, "id" | "time" | "url">, [number]>(
-            `${visitIdentity} WHERE v.id <= ? ORDER BY v.id DESC LIMIT 4`,
+          type VisitIdentity = Pick<Visit, "id" | "time" | "url">;
+          const anchors = db.query<VisitIdentity, [number]>(
+            `${visitIdentity} WHERE v.id <= ? ORDER BY v.id DESC LIMIT ${MAX_ANCHOR_ROWS}`,
           );
-          const cursorHash = (id: number) => digest(anchors.all(id));
           const progress = saved?.database;
+          const anchorsChanged = (progress: DatabaseProgress, cursor: number) => {
+            const rows = progress.anchorRows;
+            // Older checkpoints only have a combined hash. Keep that check
+            // until a successful read can save fingerprints by row ID.
+            if (!rows) return progress.anchors !== digest(anchors.all(cursor));
+            if (!rows.length) return false;
+            const current = db.query<VisitIdentity, number[]>(
+              `${visitIdentity} WHERE v.id IN (${rows.map(() => "?").join(", ")})`,
+            ).all(...rows.map(([id]) => id));
+            const expected = new Map(rows);
+            return current.some(row => expected.get(row.id) !== digest(row));
+          };
           let previous: ProfileState | undefined = saved;
           let overlap = progress?.overlap;
           let legacyUntil = progress?.legacyUntil;
           let forgottenThrough = progress?.forgottenThrough ?? -Infinity;
           const seen = new Map(progress?.seen.map(receipt => [receipt[0], receipt]));
-          const receiptRows = (id: number) => db.query<Pick<Visit, "id" | "time" | "url">, [number, number, number]>(
+          const receiptRows = (id: number) => db.query<VisitIdentity, [number, number, number]>(
             `${visitIdentity} WHERE ${engine.time} >= ? AND v.id <= ? ORDER BY ${engine.time} DESC, v.id DESC LIMIT ?`,
           ).all((receiptStart - engine.epoch) / engine.scale, id, MAX_VISIT_RECEIPTS + 1);
           const timeInMs = (time: number) => time * engine.scale + engine.epoch;
@@ -235,7 +250,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
               `SELECT v.id FROM ${engine.from} ORDER BY v.id DESC LIMIT 1`,
             ).get()?.id ?? 0;
             const rolledBack = last < saved.lastId;
-            if (progress && (rolledBack || progress.fileId !== fileId || progress.anchors !== cursorHash(saved.lastId))) {
+            if (progress && (rolledBack || progress.fileId !== fileId || anchorsChanged(progress, saved.lastId))) {
               previous = undefined;
             }
             const recent = new Map(saved.recent);
@@ -247,7 +262,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
               if (oldestExcluded) forgottenThrough = Math.max(forgottenThrough, timeInMs(oldestExcluded.time));
               // Check for evidence of continuity separately from the bounded
               // receipt query. The last saved page may predate the window.
-              const candidates = db.query<Pick<Visit, "id" | "time" | "url">, [number, number, number]>(
+              const candidates = db.query<VisitIdentity, [number, number, number]>(
                 `${visitIdentity} WHERE ${engine.time} BETWEEN ? AND ? AND v.id <= ?`,
               );
               const hasKnownVisit = [...new Set(recent.values())].some(time => {
@@ -291,6 +306,10 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             legacyUntil = Math.max(legacyUntil ?? -Infinity, forgottenThrough, recoveryStart - 1);
           }
           const inherited = new Set([...seen.keys()].slice(0, overlap ?? 0));
+          const receiptProgress = () => ({
+            seen: [...seen.values()], overlap, legacyUntil,
+            forgottenThrough: Number.isFinite(forgottenThrough) ? forgottenThrough : undefined,
+          });
 
           // Preserve the original grouping rules and keys within the first database.
           const groupedAfter = previous?.groupedAfter ?? previous?.lastId ?? 0;
@@ -374,9 +393,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             if (!cleaned) continue;
             const visitFingerprint = fingerprint(row.time, cleaned.url);
             if (inherited.has(visitFingerprint) || (row.id > previousLastId && seen.has(visitFingerprint))
-              || (overlap !== undefined && legacyUntil !== undefined && time <= legacyUntil)
-              || (options.since && row.id <= previousLastId && !oldVisit && time <= forgottenThrough
-                && !seen.has(visitFingerprint))) {
+              || (overlap !== undefined && legacyUntil !== undefined && time <= legacyUntil)) {
               // A previously consumed visit still marks a break in this run.
               close();
               continue;
@@ -422,9 +439,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
                 if (progress && !replacing) {
                   return {
                     next: {
-                      ...next, database: {
-                        ...progress, ...compactReceipts(seen, inherited, receiptStart, overlap, legacyUntil, forgottenThrough),
-                      },
+                      ...next, database: { ...progress, ...receiptProgress() },
                     },
                     records: [],
                   };
@@ -437,17 +452,18 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             if (id <= lastId && !seen.has(receipt[0])) seen.set(receipt[0], receipt);
           }
           const updatedBoundaries = lastId > (closedThrough.at(-1) ?? groupedAfter) ? [...closedThrough, lastId] : closedThrough;
+          const anchorRows = anchors.all(lastId);
           const next: ProfileState = {
             lastId, groupedAfter, ...(groupedSince === undefined ? {} : { groupedSince }),
             ...(updatedBoundaries.length ? { closedThrough: updatedBoundaries } : {}),
             recent: [...recent].filter(([, time]) => time >= latest - CONTINUOUS_GAP_MS),
             database: {
-              fileId, anchors: cursorHash(lastId),
-              ...compactReceipts(seen, inherited, receiptStart, overlap, legacyUntil, forgottenThrough),
+              fileId, anchors: digest(anchorRows), anchorRows: anchorRows.map(row => [row.id, digest(row)]),
+              ...receiptProgress(),
             },
           };
           return { next, records };
-        }, platform);
+        }, platform, options.copyFile);
         for (const record of records) options.onRecord(record);
         state.profiles[key] = next;
       } catch (error) {
@@ -469,12 +485,19 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
       }
     }
   }
+  for (const profile of Object.values(state.profiles)) {
+    if (profile.database) profile.database = compactReceipts(profile.database, receiptStart);
+  }
   return { state, failed };
 }
 
-function validDatabaseProgress(progress: DatabaseProgress): boolean {
+function validDatabaseProgress(progress: DatabaseProgress, lastId: number): boolean {
   const validHash = (hash: unknown) => typeof hash === "string" && /^[A-Za-z0-9_-]{43}$/.test(hash);
   return !!progress && /^[a-f0-9]{64}$/.test(progress.fileId) && validHash(progress.anchors)
+    && (progress.anchorRows === undefined || (Array.isArray(progress.anchorRows) && progress.anchorRows.length <= MAX_ANCHOR_ROWS
+      && progress.anchorRows.every((row, index, rows) => Array.isArray(row) && row.length === 2
+        && Number.isSafeInteger(row[0]) && row[0] <= lastId
+        && (index === 0 || row[0] < rows[index - 1]![0]) && validHash(row[1]))))
     && Array.isArray(progress.seen) && progress.seen.every(receipt => Array.isArray(receipt)
       && (receipt.length === 2 || (receipt.length === 3 && Number.isFinite(receipt[2]))) && validHash(receipt[0])
       && (receipt[1] === null || (Number.isSafeInteger(receipt[1]) && receipt[1] > 0)))
@@ -496,7 +519,7 @@ function loadState(file: string | null): BrowserState | undefined {
       || (entry.groupedSince !== undefined && !Number.isFinite(entry.groupedSince))
       || (entry.closedThrough !== undefined && (!Array.isArray(entry.closedThrough) || !entry.closedThrough.every((id, index, ids) =>
         Number.isSafeInteger(id) && id > (ids[index - 1] ?? entry.groupedAfter ?? 0) && id <= entry.lastId)))
-      || (entry.database !== undefined && !validDatabaseProgress(entry.database))
+      || (entry.database !== undefined && !validDatabaseProgress(entry.database, entry.lastId))
       || !entry.recent.every((pair) => Array.isArray(pair) && pair.length === 2
         && typeof pair[0] === "string" && /^[a-f0-9]{64}$/.test(pair[0]) && Number.isFinite(pair[1]))) {
       throw new Error("浏览器 checkpoint 进度无效");
