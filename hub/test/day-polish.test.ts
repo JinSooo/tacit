@@ -583,7 +583,7 @@ test("收尾只用已写好的二十段生成概述，不重发原文", async ()
   expect(overviewCalls()[0]!.prompt).not.toContain(records[0]![0]!.body);
 });
 
-test("手动重新整理过往的一天会整天重写，用尽的重试次数重新计", async () => {
+test("手动重新整理过往的一天只重试之前失败的段，已写好的段不动", async () => {
   setModes("after_segment", "nightly");
   const kept = session(410, "synthetic-kept", "[我] 已校对花架尺寸。");
   const dropped = session(470, "synthetic-dropped", "[我] 决定把水桶放到东门。");
@@ -598,20 +598,49 @@ test("手动重新整理过往的一天会整天重写，用尽的重试次数�
   expect(itemIds(view(1680))).toEqual([kept.id]);
   expect(draftIds(view(1680))).toEqual([dropped.id]);
   expect(store.day(date)?.needs_regen).toBe(0);
+  const written = view(1680).detail?.items.find((item: ReviewItem) => item.id === kept.id);
+  expect(written?.title).toBeTruthy();
+
+  // 模型这次还是漏写：已写好的那段不重发，文字原样留着。
+  const requests = new DistillRequests(ctx.db), state: LoopState = { lastRound: 0, enabledDefault: at(1700) };
+  const again = requests.create({ kind: "regen_days", from: date, to: date }, at(1700)).request;
+  await distillTick(deps(at(1700)), state);
+  expect(requests.get(again.id)?.status).toBe("failed");
+  expect(dayCalls()).toHaveLength(4);
+  expect(inputTexts(dayCalls()[3]!)).toEqual(["决定把水桶放到东门。"]);
+  expect(view(1700).detail?.items.find((item: ReviewItem) => item.id === kept.id)).toEqual(written);
+  expect(draftIds(view(1700))).toEqual([dropped.id]);
 
   dayResponse = undefined;
-  const requests = new DistillRequests(ctx.db), state: LoopState = { lastRound: 0, enabledDefault: at(1700) };
-  const request = requests.create({ kind: "regen_days", from: date, to: date }, at(1700)).request;
-  await distillTick(deps(at(1700)), state);
-  expect(requests.get(request.id)?.status).toBe("done");
-  expect(dayCalls()).toHaveLength(4);
-  // 已写好的段也重新交给模型，不只补之前失败的那一段。
-  expect(inputTexts(dayCalls()[3]!)).toEqual(["已校对花架尺寸。", "决定把水桶放到东门。"]);
-  expect(itemIds(view(1700))).toEqual([kept.id, dropped.id]);
-  expect(draftIds(view(1700))).toEqual([]);
+  await dayStep(deps(at(1715)), store, date, at(1715));
+  expect(dayCalls()).toHaveLength(5);
+  expect(itemIds(view(1715))).toEqual([kept.id, dropped.id]);
+  expect(draftIds(view(1715))).toEqual([]);
   // 常规轮次仍然只补变化的段。
   await dayStep(deps(at(1760)), store, date, at(1760));
-  expect(dayCalls()).toHaveLength(4);
+  expect(dayCalls()).toHaveLength(5);
+});
+
+test("当天排的补整理拖到次日才领取，不重置用尽的重试次数", async () => {
+  setModes("after_segment", "nightly");
+  const kept = session(410, "synthetic-kept", "[我] 已校对花架尺寸。");
+  const dropped = session(470, "synthetic-dropped", "[我] 决定把水桶放到东门。");
+  save(kept, dropped);
+  const requests = new DistillRequests(ctx.db), state: LoopState = { lastRound: 0, enabledDefault: at(1700) };
+  const queued = requests.create({ kind: "regen_days", from: date, to: date }, at(1430)).request;
+  dayResponse = (req, output) => {
+    const skip = materials(req).find(a => a.evidence.some(e => e.text.includes("东门")))?.key;
+    output.items = output.items.filter(item => item.activity !== skip);
+    return output;
+  };
+  for (const minute of [1500, 1560, 1620]) await dayStep(deps(at(minute)), store, date, at(minute));
+  expect(dayCalls()).toHaveLength(3);
+
+  await distillTick(deps(at(1700)), state);
+  expect(requests.get(queued.id)?.status).toBe("done");
+  expect(dayCalls()).toHaveLength(3);
+  expect(itemIds(view(1700))).toEqual([kept.id]);
+  expect(draftIds(view(1700))).toEqual([dropped.id]);
 });
 
 test("过往日期的概述同一份输入最多被拒 3 次，之后留用已有概述；限流不计次数", async () => {

@@ -1073,7 +1073,7 @@ const noAcceptedSegments = (outcomes: PolishOutcomes) =>
 const hasRetryBudget = (segment: PolishedSegment) => (segment.failure?.count ?? 0) < MAX_POLISH_FAILURES;
 
 export async function dayStep(d: Deps, store: DistillStore, date: string, now: number,
-  { rewrite = false } = {}): Promise<DayStepResult> {
+  { retryExhausted = false } = {}): Promise<DayStepResult> {
   const start = localDayStart(date);
   if (start === null || start > now) return { calls: 0, ok: false, error: "bad_request" };
   const next = localDayStartAt(start, 1);
@@ -1085,7 +1085,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     const lang = readGeneral(d.db).language;
     return { revision: contentRevision(d.db), previous, attribution, lang,
       input: daySummaryInput(store, date, start, end, attribution.ownership),
-      plan: closingReview(d.db, start, end, previous, attribution, lang, rewrite) };
+      plan: closingReview(d.db, start, end, previous, attribution, lang, retryExhausted) };
   })();
   const { segments, omittedRecordIds, dependencyRecordIds } = plan;
   const material = reviewMaterial(segments);
@@ -1145,7 +1145,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     polished_segments: [...snapshots, ...plan.carried],
     ...(fullDayOverview ? { overview_input: fullDayOverview, overview_checked_ms: now }
       : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
-    ...(previous?.overview_failure && !rewrite ? { overview_failure: previous.overview_failure } : {}),
+    ...(previous?.overview_failure && !retryExhausted ? { overview_failure: previous.overview_failure } : {}),
   };
   const overviewDue = !pending && plan.items.length > 0 && items.some(item => item.active_seconds > 0);
   let expected = input;
@@ -1552,7 +1552,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
             const at = clock();
             const result = date === localDateString(at)
               ? await todayStep(work, store, at, "manual", progress)
-              : await dayStep(work, store, date, at, { rewrite: true });
+              // 请求是在那天过完之后才排的，才算用户要求再来一次；当天排的补整理拖到次日领取不算。
+              : await dayStep(work, store, date, at, { retryExhausted: localDateString(Date.parse(req.created_at)) > date });
             calls += result.calls;
             if (!result.ok) checkpoint.error ??= result.error ?? "unknown";
           } catch (cause) {
