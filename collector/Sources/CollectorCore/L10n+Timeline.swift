@@ -313,10 +313,6 @@ public extension L10n {
     text(zh: "\(name)，还没确认", en: "\(name), unconfirmed")
   }
 
-  static func sourceCount(_ n: Int) -> String {
-    count(n, one: "%@ source", other: "%@ sources", zh: "\(n) 个数据源")
-  }
-
   static func timelineCutoff(_ time: String, hasDrafts: Bool, failed: Bool) -> String {
     let label = hasDrafts ? text(zh: "已整理到", en: "Summarized up to") : text(zh: "内容截至", en: "Up to")
     let suffix = failed ? text(zh: "，最近一次整理失败", en: ", last summary failed") : ""
