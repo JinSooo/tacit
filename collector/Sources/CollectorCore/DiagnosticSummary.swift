@@ -34,7 +34,7 @@ public enum DiagnosticSummary {
       case .db_key_missing: return L10n.text(zh: "记录库的密钥不见了。请用之前的密钥备份恢复。", en: "The database key is missing. Restore it from your key backup.")
       case .db_key_unreadable: return L10n.Settings.setupFailure(.database)
       case .db_open_failed: return L10n.text(zh: "记录库打开失败。请确认密钥与记录库匹配。", en: "The database could not be opened. Check that its key matches the database.")
-      case .db_migration_failed: return L10n.text(zh: "记录库升级失败。请保留记录库和迁移备份，并在设置 › 维护里复制诊断信息。", en: "The database upgrade failed. Keep the database and its backup, and copy diagnostics in Settings → Maintenance.")
+      case .db_migration_failed: return L10n.text(zh: "记录库升级失败。请保留记录库和迁移备份，并在设置 › 高级里复制诊断信息。", en: "The database upgrade failed. Keep the database and its backup, and copy diagnostics in Settings → Advanced.")
       case .port_in_use: return L10n.Settings.setupFailure(.portInUse)
       case .unknown: break
       }
