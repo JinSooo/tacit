@@ -206,7 +206,7 @@
     <string name="recording_notifications">Recording notification</string>
     <string name="recording_notifications_off">Recording notification is off</string>
     <string name="recording_off">Not recording</string>
-    <string name="recording_restart_hint">Open Tacit to resume recording after the phone restarts or stops it.</string>
+    <string name="recording_restart_hint">If the phone restarts or the system stops recording, open Tacit again to resume recording.</string>
     <string name="recording_save_failed">Couldn\'t save the recording. Check your storage and try again.</string>
     <string name="recording_speaker_playing">Recording is paused while audio plays through the phone speaker</string>
     <string name="recording_start_failed">Couldn\'t start recording. Try again later.</string>

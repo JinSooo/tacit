@@ -206,7 +206,7 @@
     <string name="recording_notifications">录音通知</string>
     <string name="recording_notifications_off">录音通知未开启</string>
     <string name="recording_off">录音没有开启</string>
-    <string name="recording_restart_hint">手机重启或被系统停止后，打开一次 Tacit 就会接着录。</string>
+    <string name="recording_restart_hint">手机重启或录音被系统停止后，需要打开 Tacit 才能继续录音。</string>
     <string name="recording_save_failed">录音未能保存，请检查存储空间后重试</string>
     <string name="recording_speaker_playing">手机正在外放声音，暂不录音</string>
     <string name="recording_start_failed">暂时无法开启录音，请稍后重试</string>
