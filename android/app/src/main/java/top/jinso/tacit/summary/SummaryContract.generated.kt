@@ -9,10 +9,14 @@ internal object SummaryRules {
     const val TRANSCRIPT_CHARS = 24000
     const val MAX_CHUNKS = 4
     const val MAX_SENTENCES = 4
+    const val CONSECUTIVE_SERVICE_FAILURES = 2
     const val ENGLISH_TITLE_WORDS = 8
     const val ENGLISH_SUMMARY_WORDS = 80
     val FAILURE_BACKOFF_HOURS = listOf(1, 6, 24)
-    const val SENTENCE_END_PATTERN = "(?:[。！？!?]|\\.(?![0-9])|(?<![0-9])\\.)+[\"'”’」』）)\\]】]*"
+    const val SENTENCE_END_PATTERN = "(?:[。！？!?]|\\.+(?=\$|[\\s\\p{Z}\\x85\\uFEFF\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]))+[\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]*"
+    val SENTENCE_ABBREVIATIONS = listOf("e.g.", "i.e.", "vs.", "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "No.", "a.m.", "p.m.", "U.S.")
+    const val CONTINUATION_ABBREVIATION = "etc."
+    const val ABBREVIATION_CONTINUATION_PATTERN = "^[\\s\\p{Z}\\x85\\uFEFF]+[\"'“‘«‹「『（(\\[【［〔〈《｛{〖〘〚]*\\p{Ll}"
     const val WORD_PATTERN = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*(?:[.'’_/:+\\-][\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*)*"
 }
 
