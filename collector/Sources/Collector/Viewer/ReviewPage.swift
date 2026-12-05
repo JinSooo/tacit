@@ -279,6 +279,7 @@ private struct ReviewDayContent: View {
   @ViewBuilder private var filterToken: some View {
     let active = activeFilters
     if !active.isEmpty {
+      let label = L10n.onlyShowing(active.joined(separator: L10n.comma))
       Button {
         Motion.animate {
           if density == .detailed { reading.detailed.lane = nil }
@@ -286,12 +287,12 @@ private struct ReviewDayContent: View {
         }
       } label: {
         HStack(spacing: 6) {
-          Text(L10n.onlyShowing(active.joined(separator: L10n.comma))).lineLimit(1)
+          Text(label).lineLimit(1)
           PhIcon("x", size: 11).foregroundStyle(Palette.muted)
         }
       }
-      .help(L10n.clearFilter)
-      .accessibilityLabel(L10n.onlyShowing(active.joined(separator: L10n.comma)))
+      .help(label + "\n" + L10n.clearFilter)
+      .accessibilityLabel(label)
       .accessibilityHint(L10n.clearFilter)
     }
   }
