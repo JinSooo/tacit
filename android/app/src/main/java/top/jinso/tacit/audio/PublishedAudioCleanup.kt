@@ -8,8 +8,9 @@ internal data class AudioCleanupProtection(
     val activeSince: Long? = null,
     val playingClip: String? = null,
     val busyConversations: Set<String> = emptySet(),
+    val playingTail: String? = null,
 ) {
-    fun blocks(clip: JSONObject): Boolean = clip.optString("id") == playingClip ||
+    fun blocks(clip: JSONObject): Boolean = clip.optString("id") == playingClip || clip.optString("id") == playingTail ||
         clip.optString("conversation") in busyConversations || activeSince?.let {
             clip.audioEnd() >= it
         } == true
