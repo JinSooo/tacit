@@ -309,6 +309,8 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     fun forgetMacPolicy(persist: () -> Unit) {
         synchronized(lock) {
+            // Keep the computer's retention as the phone's own, so a shorter old local value cannot silently delete audio.
+            macPolicy()?.optInt("retention_days", -1)?.takeIf { it >= 0 }?.let { app.prefs.retentionDays = it }
             invalidatePolicy()
             playback.stopTranscript { true }
             persist()
