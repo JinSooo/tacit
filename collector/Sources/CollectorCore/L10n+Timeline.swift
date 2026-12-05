@@ -14,20 +14,30 @@ public extension L10n {
   static var collapsed: String { text(zh: "已折叠", en: "Collapsed") }
   static var timeline: String { text(zh: "时间线", en: "Timeline") }
   static func firstAgentRead(_ tool: String) -> String {
-    text(zh: "\(tool) 第一次查了你的记录", en: "\(tool) read your records for the first time")
+    text(zh: "\(tool) 第一次向 Tacit 发出请求", en: "\(tool) sent its first request to Tacit")
   }
-  static var seeWhatItRead: String { text(zh: "看看读了什么", en: "See what it read") }
-  static func firstReadSearch(_ query: String, count: Int, lang: AppLanguage) -> String {
-    text(zh: "它搜了“\(query)”，读到 \(count) 条。", en: "It searched “\(query)” and read \(count).", lang: lang)
+  static var seeAgentRequest: String { text(zh: "查看这次请求", en: "View the request") }
+  static func firstReadResults(_ n: Int, query: String? = nil, lang: AppLanguage) -> String {
+    if let query {
+      return count(n, one: "It searched “\(query)” and found %@ result.",
+                   other: "It searched “\(query)” and found %@ results.", zh: "它搜了“\(query)”，找到 %@ 个结果。", lang: lang)
+    }
+    return count(n, one: "It found %@ result.", other: "It found %@ results.", zh: "找到 %@ 个结果。", lang: lang)
   }
   static func firstReadFoundNothing(lang: AppLanguage) -> String {
-    text(zh: "没有读到记录。", en: "It found nothing.", lang: lang)
+    text(zh: "此次查询没有匹配的结果。", en: "This query returned no matches.", lang: lang)
+  }
+  static func firstReadFailed(lang: AppLanguage) -> String {
+    text(zh: "这次请求未能完成。", en: "This request couldn't be completed.", lang: lang)
   }
   static func firstReadProject(lang: AppLanguage) -> String {
-    text(zh: "它看了这个项目的进展。", en: "It looked at this project’s progress.", lang: lang)
+    text(zh: "它查看了项目进展。", en: "It viewed the project’s progress.", lang: lang)
   }
-  static func firstReadRecords(_ count: Int, lang: AppLanguage) -> String {
-    text(zh: "它读了 \(count) 条记录。", en: count == 1 ? "It read 1 record." : "It read \(count) records.", lang: lang)
+  static func firstReadOriginal(lang: AppLanguage) -> String {
+    text(zh: "它读了一条原始记录。", en: "It read an original record.", lang: lang)
+  }
+  static func firstReadAppend(lang: AppLanguage) -> String {
+    text(zh: "它提交了一条记录。", en: "It submitted a record.", lang: lang)
   }
   static var search: String { text(zh: "搜索", en: "Search") }
   static var project: String { text(zh: "项目", en: "Project") }
@@ -124,19 +134,20 @@ public extension L10n {
   static var more: String { text(zh: "更多", en: "More") }
   static var backToSimple: String { text(zh: "回到简约", en: "Back to Simple") }
   static var addANoteMenu: String { text(zh: "补写…", en: "Add Note…") }
+  static var addTimelineNote: String { text(zh: "补写…", en: "Add note…") }
   static func onlyShowing(_ names: String) -> String { text(zh: "只看：\(names)", en: "Only: \(names)") }
   static var clearFilter: String { text(zh: "清除筛选", en: "Clear filter") }
   static var noTasksInProgress: String { text(zh: "现在没有正在推进的事。", en: "No tasks in progress.") }
   static var newSessionsGetContextForTheseTasks: String { text(zh: "AI 工具查项目进展时会看到这几件事。", en: "AI tools see these tasks when they check project progress.") }
   static var loadingTasksInProgress: String { text(zh: "正在读取正在推进的事", en: "Loading tasks in progress…") }
-  static var noSummaryToShowForThisProject: String { text(zh: "这个项目还没有可展示的整理结果。", en: "No summary to show for this project.") }
+  static var noRecentProjectActivity: String { text(zh: "这个项目还没有最近活动。", en: "No recent activity in this project yet.") }
   static var loadEarlierDays: String { text(zh: "加载更早的日期", en: "Load earlier days") }
   static var loadingProjectProgress: String { text(zh: "正在读取项目进展", en: "Loading project progress…") }
   static var collapseTaskHistory: String { text(zh: "收起这件事的经过", en: "Collapse task history") }
   static var expandTaskHistory: String { text(zh: "展开这件事的经过", en: "Expand task history") }
   static var whatAIRemembers: String { text(zh: "AI 记住的要点", en: "What AI remembers") }
   static var loadingTaskHistory: String { text(zh: "正在读取这件事的经过", en: "Loading task history…") }
-  static var noHistoryToShowForThisTask: String { text(zh: "这件事还没有可展示的经过。", en: "No history to show for this task.") }
+  static var noTaskActivity: String { text(zh: "这件事还没有活动记录。", en: "No activity for this task yet.") }
   static var taskInProgress: String { text(zh: "进行中", en: "In progress") }
   static var paused: String { text(zh: "已暂停", en: "Paused") }
   static var done: String { text(zh: "已完成", en: "Done") }
@@ -250,7 +261,6 @@ public extension L10n {
   static var confirmProject: String { text(zh: "是个项目", en: "Confirm project") }
   static var rename: String { text(zh: "改名…", en: "Rename…") }
   static var mergeIntoExistingProject: String { text(zh: "并入已有项目", en: "Merge into existing project") }
-  static var dismissProject: String { text(zh: "不是项目", en: "Dismiss project") }
   static var merge: String { text(zh: "合并", en: "Merge") }
   static var keepSeparate: String { text(zh: "保持分开", en: "Keep separate") }
   static var playSample: String { text(zh: "试听", en: "Play sample") }
@@ -273,10 +283,10 @@ public extension L10n {
   static var loading: String { text(zh: "正在读取…", en: "Loading…") }
   static var thisItemWasDeleted: String { text(zh: "这一项已经删除", en: "This item was deleted") }
   static var record: String { text(zh: "记录", en: "Record") }
-  static var contextAfterCompaction: String { text(zh: "对话压缩后重新带入", en: "Session context restored after compaction") }
-  static var contextAtSessionStart: String { text(zh: "新会话开始时带入", en: "Session context provided at start") }
-  static var contextOnRequest: String { text(zh: "查看项目进展", en: "Checked project progress") }
-  static var viewNow: String { text(zh: "查看此刻", en: "View Now") }
+  static var contextAfterCompaction: String { text(zh: "旧版在对话压缩后重新提供记录", en: "Earlier versions restored context after compaction") }
+  static var contextAtSessionStart: String { text(zh: "旧版在新会话开始时提供记录", en: "Earlier versions provided context at session start") }
+  static var contextOnRequest: String { text(zh: "查看项目进展", en: "View project progress") }
+  static var viewNow: String { text(zh: "查看此刻", en: "View now") }
   static var searchRecords: String { text(zh: "搜索历史记录", en: "Search records") }
   static var viewTimeline: String { text(zh: "查看时间线", en: "View timeline") }
   static var addToRecords: String { text(zh: "添加到历史记录", en: "Add to records") }

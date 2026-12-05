@@ -32,26 +32,31 @@ import CollectorCore
     let found = try read("search", kind: "search", query: query, results: ["record-a", "record-b"])
     let empty = try read("empty", kind: "search", query: query)
     let noQuery = try read("no-query", kind: "search", results: ["record-a"])
-    #expect(FirstAgentRead.detail(found, lang: .en) == "It searched “abcdefghijklmnop…” and read 2.")
-    #expect(FirstAgentRead.detail(found, lang: .zh) == "它搜了“abcdefghijklmnop…”，读到 2 条。")
-    #expect(FirstAgentRead.detail(empty, lang: .en) == "It found nothing.")
-    #expect(FirstAgentRead.detail(noQuery, lang: .en) == "It read 1 record.")
+    #expect(FirstAgentRead.detail(found, lang: .en) == "It searched “abcdefghijklmnop…” and found 2 results.")
+    #expect(FirstAgentRead.detail(found, lang: .zh) == "它搜了“abcdefghijklmnop…”，找到 2 个结果。")
+    #expect(FirstAgentRead.detail(empty, lang: .en) == "This query returned no matches.")
+    #expect(FirstAgentRead.detail(noQuery, lang: .en) == "It found 1 result.")
   }
 
-  @Test func projectAndOtherReadsHaveTheirOwnCopy() throws {
-    let project = try read("project", kind: "project")
-    let one = try read("one", results: ["record-a"])
-    let many = try read("many", results: ["record-a", "record-b"])
-    #expect(FirstAgentRead.detail(project, lang: .en) == "It looked at this project’s progress.")
-    #expect(FirstAgentRead.detail(one, lang: .en) == "It read 1 record.")
-    #expect(FirstAgentRead.detail(many, lang: .en) == "It read 2 records.")
+  @Test func onlyVerifiedOriginalRecordReadsUseReadLanguage() throws {
+    let project = try read("project", kind: "context", results: ["project-a"])
+    let brief = try read("brief", results: ["record-a"], args: ["target_kind": "record", "level": "brief"])
+    let full = try read("full", results: ["record-a", "version-a"], args: ["target_kind": "record", "level": "detail"])
+    let failed = try read("failed", kind: "search", ok: false)
+    #expect(FirstAgentRead.detail(project, lang: .en) == "It viewed the project’s progress.")
+    #expect(FirstAgentRead.detail(brief, lang: .en) == "It found 1 result.")
+    #expect(FirstAgentRead.detail(full, lang: .en) == "It read an original record.")
+    #expect(FirstAgentRead.detail(failed, lang: .en) == "This request couldn't be completed.")
   }
 
   private func read(_ id: String, at: String = "2026-12-05T00:00:00Z", kind: String = "get",
-                    query: String? = nil, results: [String] = []) throws -> AuditRead {
+                    query: String? = nil, results: [String] = [],
+                    args: [String: String] = [:], ok: Bool = true) throws -> AuditRead {
+    var args = args
+    if let query { args["q"] = query }
     let data = try JSONSerialization.data(withJSONObject: [
       "id": id, "at": at, "tool": "codex", "kind": kind,
-      "args": query.map { ["q": $0] } ?? [:], "result_ids": results, "bytes": 0, "ok": true,
+      "args": args, "result_ids": results, "bytes": 0, "ok": ok,
     ])
     return try HubJSON.decoder().decode(AuditRead.self, from: data)
   }

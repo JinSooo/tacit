@@ -75,10 +75,24 @@ private func identity(_ hub: Curve25519.KeyAgreement.PrivateKey) throws -> HubBi
 
   // The local-only endpoint really fails on this binding.
   await #expect(throws: HubError.self) { try await api.agentTools() }
-  let readiness = try await api.setupReadiness(includeLocalTools: false)
+  let health = try await api.distillHealth()
+  let readiness = SetupReadiness(health: health, tools: nil)
   #expect(readiness.health.state == .waiting)
   #expect(readiness.tools == nil)
-  #expect(SetupReadiness.unfinishedItems(health: readiness.health, tools: readiness.tools) == ["models"])
+  #expect(readiness.unfinishedItems == ["models"])
+}
+
+@Test func localRecordingSetupFinishesWithoutConnectingAnAITool() throws {
+  let decoder = JSONDecoder()
+  let working = try decoder.decode(DistillHealth.self, from: Data(#"{"lastOkAt":"2026-01-01T00:00:00Z"}"#.utf8))
+  let waiting = try decoder.decode(DistillHealth.self, from: Data("{}".utf8))
+  let disconnected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: false, partial: false)
+  let connected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: true, partial: false)
+
+  for tools in [nil, [], [disconnected], [connected]] as [[AgentToolState]?] {
+    #expect(SetupReadiness(health: working, tools: tools).unfinishedItems.isEmpty)
+    #expect(SetupReadiness(health: waiting, tools: tools).unfinishedItems == ["models"])
+  }
 }
 
 @Test func firstPreparationStampIsReadFromTheActiveDataDirectory() throws {
@@ -1281,6 +1295,28 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
                                       inStartupGrace: true, startupMessage: nil)
   #expect(failed == .failed(L10n.Settings.setupFailure(.backgroundBlocked)))
   #expect(!ReviewPage.allowsDayRecords(backendSetup: failed))
+}
+
+@Test @MainActor func dayRecordsLinkNeedsOriginalRecordsOrVisibleActivity() throws {
+  let emptyReview = try HubJSON.decoder().decode(DayDiary.self, from: Data(
+    #"{"date":"2026-01-01","detail":{"summary":"","items":[]}}"#.utf8
+  ))
+  let empty = TimelineDaySelection(diary: emptyReview, isToday: false)
+  #expect(empty.hasContent)
+  #expect(!empty.hasActivity)
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: nil, selection: empty))
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: false, selection: empty))
+  #expect(ReviewPage.showsDayRecordsLink(hasOriginalRecords: true, selection: empty))
+
+  let populatedReview = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-01-01","detail":{"summary":"Example","items":[{
+      "id":"example","title":"Example","description":"","t_start":"09:00","t_end":"09:15","active_seconds":900,
+      "sources":["manual.note"],"record_ids":["example-note"],"evidence":[]
+    }]}}
+    """.utf8))
+  let populated = TimelineDaySelection(diary: populatedReview, isToday: false)
+  #expect(ReviewPage.showsDayRecordsLink(hasOriginalRecords: nil, selection: populated))
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: false, selection: populated))
 }
 
 @Test func onlyServiceUnhealthyCanResumeAfterRecovery() {

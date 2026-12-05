@@ -251,7 +251,7 @@ struct RecordInspector: View {
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
     let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
-    let title = conversation.map { $0.title ?? SourceInfo.name(r.source) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
+    let title = conversation.map { $0.title ?? SourceInfo.name(r.source, catalog: store.capture.sources) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
     return VStack(alignment: .leading, spacing: 10) {
@@ -260,7 +260,7 @@ struct RecordInspector: View {
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
         SourceGlyph(record: r, size: 20).accessibilityHidden(true)
-        Text("\(SourceInfo.name(r.source)) · \(time)")
+        Text("\(SourceInfo.name(r.source, catalog: store.capture.sources)) · \(time)")
           .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
       }
     }
@@ -335,7 +335,7 @@ struct RecordInspector: View {
     var rows: [(key: String, label: String, value: String)] = []
     let inChat = ChatMessage.chat(r) != nil
     // 标题下面已经写着来源；AI 会话的应用只是借用的图标（Codex 会读成 ChatGPT）。
-    if AgentTools.session(source: r.source) == nil, !inChat, let name = TimelineSourceIdentity(record: r).appLabel, name != SourceInfo.name(r.source) {
+    if AgentTools.session(source: r.source) == nil, !inChat, let name = TimelineSourceIdentity(record: r).appLabel, name != SourceInfo.name(r.source, catalog: store.capture.sources) {
       rows.append(("app", L10n.app, name))
     }
     for (key, label) in [("window", L10n.window), ("url", L10n.url), ("repo", L10n.repository), ("cwd", L10n.folder), ("chat", L10n.conversation), ("place", L10n.location)] {

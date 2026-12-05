@@ -50,7 +50,8 @@ struct RootView: View {
       if let app = store.controls as? AppDelegate {
         RestoreBackupSheet(config: app.config, restore: app.restoreHistory, completed: {
           store.clearViewerCacheState()
-        }, finishInitial: app.finishInitialHistoryChoice)
+        }, finishInitial: app.finishInitialHistoryChoice,
+           downloadsSpeechModel: store.capture.recordingEnabled && store.capture.needsSpeechModel)
       }
     }
     .editSheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) { NoteSheet(onSaved: $0) }
@@ -61,13 +62,11 @@ struct RootView: View {
       if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
     }
     .toolbar(removing: .sidebarToggle)
-    .alert(L10n.removeProjectPrompt(store.projectToRemove?.name ?? ""),
-           isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
-           presenting: store.projectToRemove) { project in
-      Button(L10n.remove, role: .destructive) { Task { await store.confirmProjectRemoval(project) } }
-      Button(L10n.cancel, role: .cancel) {}
-    } message: { _ in
-      Text(L10n.projectRemovalExplanation)
+    .projectRemovalConfirmation(
+      isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
+      presenting: store.projectToRemove, name: { $0.name }
+    ) { project in
+      Task { await store.confirmProjectRemoval(project) }
     }
     .background(BehindWindowMaterial().ignoresSafeArea())
     .background {
@@ -423,8 +422,8 @@ struct CaptureFooter: View {
           }
         }
         .font(.system(size: TextSize.caption))
-        .foregroundStyle(c.hubError != nil ? Palette.attention : Palette.muted)
-        .lineLimit(c.state == .noPermission ? nil : 2)
+        .foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
+        .lineLimit(c.state == .noPermission || c.saveIssue != nil ? nil : 2)
         .fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -488,7 +487,7 @@ struct CaptureFooter: View {
 
   var subtitle: String? {
     let c = store.capture
-    if c.hubError != nil { return L10n.cantReachBackgroundService }
+    if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
@@ -525,5 +524,20 @@ private struct LiveEvidenceInspector: View {
 
   var body: some View {
     RecordInspector(id: id, reading: reading, pendingProject: project) { _ in close() }
+  }
+}
+
+
+extension View {
+  func projectRemovalConfirmation<Item>(
+    isPresented: Binding<Bool>, presenting item: Item?, name: (Item) -> String,
+    remove: @escaping (Item) -> Void
+  ) -> some View {
+    alert(L10n.removeProjectPrompt(item.map(name) ?? ""), isPresented: isPresented, presenting: item) { item in
+      Button(L10n.remove, role: .destructive) { remove(item) }
+      Button(L10n.cancel, role: .cancel) {}
+    } message: { _ in
+      Text(L10n.projectRemovalExplanation)
+    }
   }
 }
