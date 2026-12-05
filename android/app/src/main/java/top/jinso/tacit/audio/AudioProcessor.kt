@@ -14,6 +14,8 @@ import java.util.Locale
 
 internal interface SpeechEngine {
     fun segments(pcm: FloatArray): List<VoiceSegment>
+    fun detector(): SpeechDetector? = null
+    fun embedding(samples: FloatArray): FloatArray? = null
     fun transcribe(samples: FloatArray): String
     fun finishAnalysis() = Unit
     fun finishTranscription() = Unit
