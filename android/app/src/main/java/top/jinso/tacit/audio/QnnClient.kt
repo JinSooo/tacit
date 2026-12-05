@@ -96,6 +96,8 @@ internal class AcceleratedSpeechEngine(private val cpu: LocalSpeechEngine, priva
         return candidate
     }
     override fun segments(pcm: FloatArray) = cpu.segments(pcm)
+    override fun detector() = cpu.detector()
+    override fun embedding(samples: FloatArray) = cpu.embedding(samples)
     override fun transcribe(samples: FloatArray): String {
         val active = qnnForTranscription() ?: return cpu.transcribe(samples)
         return try { QnnPolicy.transcribe(samples) { active.transcribe(it) } }

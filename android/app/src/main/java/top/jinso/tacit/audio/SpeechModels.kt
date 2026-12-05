@@ -173,31 +173,36 @@ internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechE
         }
         return sum?.let { AudioPolicy.unit(it) }
     }
+    override fun detector(): SpeechDetector {
+        val native = vad()
+        return object : SpeechDetector {
+            override val speaking get() = native.isSpeechDetected()
+            override fun accept(frame: FloatArray) = native.acceptWaveform(frame)
+            override fun next(): DetectedSpeech? {
+                if (native.empty()) return null
+                val segment = native.front()
+                native.pop()
+                return DetectedSpeech(segment.start, segment.samples)
+            }
+            override fun reset() = native.reset()
+            override fun flush() = native.flush()
+        }
+    }
+
+    override fun embedding(samples: FloatArray): FloatArray? =
+        if (music(samples)) null else voiceprint(samples)
+
     /** VAD spans clamped to the recording, before any music or voiceprint decision. */
     internal fun spans(pcm: FloatArray): List<Pair<Int, FloatArray>> {
-        val detector = vad(); detector.reset()
         val result = mutableListOf<Pair<Int, FloatArray>>()
-        fun drain() {
-            while (!detector.empty()) {
-                val segment = detector.front(); detector.pop()
-                val start = segment.start.toInt()
-                val length = minOf(segment.samples.size, pcm.size - start)
-                if (length >= SAMPLE_RATE / 2) result += start to segment.samples.copyOf(length)
-            }
+        StreamingSpeech(detector()).use { stream ->
+            stream.accept(pcm, 0, pcm.size) { result += it.start.toInt() to it.samples.copyOf() }
+            stream.finish { result += it.start.toInt() to it.samples.copyOf() }
         }
-        var offset = 0
-        while (offset < pcm.size) {
-            val end = minOf(offset + 512, pcm.size)
-            // Pad the last VAD frame, then clamp returned spans to actual recording length.
-            val frame = FloatArray(512); pcm.copyInto(frame, 0, offset, end)
-            detector.acceptWaveform(frame); drain(); offset = end
-        }
-        detector.flush(); drain()
         return result
     }
     override fun segments(pcm: FloatArray): List<VoiceSegment> = spans(pcm).mapNotNull { (start, samples) ->
-        if (music(samples)) { samples.fill(0f); null }
-        else voiceprint(samples)?.let { VoiceSegment(start, samples, it) }
+        embedding(samples)?.let { VoiceSegment(start, samples, it) } ?: run { samples.fill(0f); null }
     }
     override fun transcribe(samples: FloatArray): String {
         val asr = recognizer(); val stream = asr.createStream()
