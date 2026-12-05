@@ -1,4 +1,4 @@
-import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, namedVersions, quoteBounds, sameResolutionScope } from "./decision-evidence.ts";
+import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
 import { redactString } from "../redact.ts";
 import { excerpt } from "./prompts.ts";
 import type { DistillStore } from "./store.ts";
@@ -10,6 +10,17 @@ export interface DecisionReplacement {
   old: Citation;
   newer: Citation;
   scope: { object: string; version: string | null };
+}
+
+function namedVersions(text: string, object: string) {
+  const result = new Set<string>();
+  for (const match of text.matchAll(/(?<![a-z0-9.])v?\d+(?:\.\d+)*(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9])/gi)) {
+    const token = match[0].toLowerCase(), before = text.slice(0, match.index).trimEnd();
+    // 日期、金额和章节号也可能含小数点；裸数字只有在版本标记或对象名之后才当版本。
+    if (token.startsWith("v") || /[-_+][a-z]/.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
+      || (token.includes(".") && before.endsWith(object))) result.add(token);
+  }
+  return result;
 }
 
 function matchesScope(turn: string, quote: string, { object, version }: DecisionReplacement["scope"]) {
@@ -151,7 +162,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         if (!matching.length || !matching.every(mentionsScope)) return null;
         const bounds = quoteBounds(matching, cite.quote);
         if (!bounds) return null;
-        return { fact, bounds, text: matching[0]!.confirmed_proposal ?? cite.quote, cite: decisionCitation(store, record.id, cite.quote) };
+        return { fact, bounds, cite: decisionCitation(store, record.id, cite.quote) };
       };
       const affected = new Set<string>();
       for (const link of replacements) {
@@ -161,7 +172,6 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const old = resolve(link.old_fact_id, link.old, link.scope), newer = resolve(link.new_fact_id, link.newer, link.scope);
         if (!old || !newer || old.fact.origin !== "llm" || !isDecision(newer.fact) || old.fact.id === newer.fact.id
           || newer.bounds.start <= old.bounds.end) continue;
-        if (!isDecision(old.fact) && !sameResolutionScope(old.fact.text, newer.fact.text, old.text, newer.text)) continue;
         store.invalidateFact(old.fact.id, newer.fact.id, "llm", new Date(newer.bounds.end).toISOString());
         store.setDecisionCitations(old.fact.id, newer.fact.id, { previous: old.cite, current: newer.cite });
         for (const row of store.supersessionDependents([old.fact.id])) if (row.thread_id && row.project_id === projectId) affected.add(row.thread_id);
