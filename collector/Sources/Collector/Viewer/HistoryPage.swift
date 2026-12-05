@@ -468,7 +468,7 @@ struct RecordRow: View {
       VStack(alignment: .leading, spacing: 4) {
         // 搜索结果先给原话：和时间线的描述同一字号、同一行距，标题和出处退到下面一行小字。
         if let snippet {
-          Text(SearchText.attributed(snippet, source: record.source, accent: accent))
+          Text(SearchText.attributed(snippet, accent: accent))
             .readingText(Palette.ink)
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
@@ -502,7 +502,7 @@ struct RecordRow: View {
     if includesOmissions { TimelineOmissionLabel() }
     if record.capture?.method == "ocr" { badge(L10n.screenText) }
     if record.sensitivity == "redacted" || (record.redactions ?? 0) > 0 { badge(L10n.secretsHidden) }
-    if record.sensitivity == "private" { PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp) }
+    if record.sensitivity == "private" { PrivateRecordIcon() }
   }
   func badge(_ text: String) -> some View {
     Text(text).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).fixedSize()

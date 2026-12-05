@@ -409,7 +409,7 @@ struct DeviceSettingsRow: View {
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 6) {
-          Text(device.name).lineLimit(1)
+          Text(device.name).lineLimit(1).help(device.name)
           if isCurrent {
             Text(L10n.Settings.thisDevice).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
