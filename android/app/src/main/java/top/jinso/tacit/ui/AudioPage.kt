@@ -14,12 +14,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -28,9 +33,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +58,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -188,6 +205,7 @@ import java.util.concurrent.CompletableFuture
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
+    val pageVisible = rememberMomentPageVisible()
     val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -226,6 +244,8 @@ import java.util.concurrent.CompletableFuture
         AnimatedContent(day, transitionSpec = {
             dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
         }, label = "day") { day ->
+            val dayVisible = pageVisible && transition.targetState == EnterExitState.Visible
+            val listState = rememberLazyListState()
             val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
             val projected = dayTimeline?.entries.orEmpty()
@@ -234,10 +254,21 @@ import java.util.concurrent.CompletableFuture
                 scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(phone) }.orEmpty())
                 .distinct().sorted()
             val visibleDevice = selectedDevice?.takeIf { it in devices }
+            val overview = dayTimeline?.overview?.takeIf { it.isNotBlank() }
+            val overviewInViewport by remember(listState) {
+                derivedStateOf {
+                    listState.layoutInfo.visibleItemsInfo.any { it.key == "overview" || it.key == "top" }
+                }
+            }
+            val overviewWrite = rememberOverviewWrite(
+                overview, eligible = dayVisible && visibleDevice == null && timeline.isNotEmpty() && !reduceMotion,
+                inViewport = overviewInViewport,
+            )
             val entries = (projected.filter { it.item.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
                 scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == phone) }
                     .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
-            LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
+            LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
+                contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
         item(key = "top") { Spacer(Modifier.height(1.dp)) }
         if (visibleDevice != null && devices.size > 1) item(key = "device") {
@@ -246,11 +277,15 @@ import java.util.concurrent.CompletableFuture
                 Icon(Icons.Outlined.Close, strings.text(R.string.all_devices), Modifier.padding(start = 6.dp).size(16.dp))
             }
         }
-        if (visibleDevice == null) dayTimeline?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+        if (visibleDevice == null && overview != null) {
             item(key = "overview") {
-                        Text(overview, Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp, bottom = 12.dp),
-                    style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Normal, color = tacitColors.ink)
+                val modifier = when {
+                    overviewWrite != null && overviewWrite.previous == null -> Modifier
+                    reduceMotion -> Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = null, fadeOutSpec = Motion.quick())
+                    else -> Modifier.itemMotion(this)
+                }
+                OverviewText(overview, overviewWrite?.takeIf { overviewInViewport && !it.finished },
+                    modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
             }
         }
         val notice = recordingNotice(
@@ -331,12 +366,16 @@ import java.util.concurrent.CompletableFuture
                     is TimelineEntry.Local -> summary == null
                     is TimelineEntry.Projected -> entry.item.draft
                 }
-                        val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft)
+                val rowInViewport by remember(listState, entry.key) {
+                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == entry.key } }
+                }
+                val visible = dayVisible && rowInViewport
+                val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft, visible)
                 when (entry) {
                     // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                     is TimelineEntry.Local -> RecordedConversation(entry.scene, summary, onConversation, axis,
-                        showsSource = dayTimeline != null)
-                    is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis) {
+                        showsSource = dayTimeline != null, visible = visible)
+                    is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis, visible) {
                         onTimelineItem(entry.value)
                     }
                 }
@@ -708,10 +747,102 @@ private sealed class TimelineEntry(val key: String, val start: Instant) {
     class Local(val scene: AudioConversationRow) : TimelineEntry("conversation-${scene.key}", Instant.ofEpochMilli(scene.start))
 }
 
+private class OverviewWrite(val previous: String?) {
+    var finished by mutableStateOf(false)
+}
+
+private class OverviewBaseline {
+    var text: String? = null
+    var visible = false
+}
+
+@Composable
+private fun rememberOverviewWrite(text: String?, eligible: Boolean, inViewport: Boolean): OverviewWrite? {
+    // Lives with the day, so an empty overview can be observed before the LazyColumn item exists.
+    val previous = remember { OverviewBaseline() }
+    val write = remember(text, eligible) {
+        if (eligible && previous.visible && inViewport && text != null && text != previous.text)
+            OverviewWrite(previous.text)
+        else null
+    }
+    SideEffect {
+        previous.text = text
+        previous.visible = eligible && inViewport
+    }
+    LaunchedEffect(write, inViewport) {
+        if (!inViewport) write?.finished = true
+    }
+    return write
+}
+
+@Composable
+private fun OverviewText(text: String, write: OverviewWrite?, modifier: Modifier) {
+    val style = MaterialTheme.typography.titleLarge
+    val ink = tacitColors.ink
+    if (write == null) {
+        Text(text, modifier, style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink)
+        return
+    }
+
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val elapsed = remember(write) { Animatable(0f) }
+    val oldFade = if (write.previous != null) Motion.OVERVIEW_OLD_OUT_MS else 0
+    LaunchedEffect(write) {
+        val lineCount = snapshotFlow { layout?.lineCount }.filterNotNull().first()
+        val end = oldFade + (lineCount - 1).coerceAtLeast(0) * Motion.OVERVIEW_LINE_STAGGER_MS +
+            Motion.OVERVIEW_SWEEP_MS + Motion.OVERVIEW_SETTLE_MS
+        elapsed.animateTo(end.toFloat(), tween(end, easing = LinearEasing))
+        write.finished = true
+    }
+    val showPrevious by remember(write) { derivedStateOf { elapsed.value < oldFade } }
+    Box(modifier.fillMaxWidth()) {
+        Text(
+            text,
+            Modifier.fillMaxWidth().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                val result = layout ?: return@drawWithContent
+                val time = elapsed.value - oldFade
+                if (time <= 0f) return@drawWithContent
+                drawContent()
+                val edge = 48.dp.toPx()
+                for (line in 0 until result.lineCount) {
+                    val left = result.getLineLeft(line)
+                    val right = result.getLineRight(line)
+                    val top = if (line == 0) 0f else result.getLineTop(line)
+                    val bottom = if (line == result.lineCount - 1) size.height else result.getLineTop(line + 1)
+                    val lineTime = time - line * Motion.OVERVIEW_LINE_STAGGER_MS
+                    val sweep = LinearEasing.at(lineTime, 0, Motion.OVERVIEW_SWEEP_MS)
+                    val settle = Motion.MomentEaseOut.at(lineTime, Motion.OVERVIEW_SWEEP_MS, Motion.OVERVIEW_SETTLE_MS)
+                    val front = left + (right - left) * sweep + edge * settle
+                    val origin = Offset(0f, top)
+                    val band = Size(size.width, bottom - top)
+                    if (lineTime <= 0f) drawRect(Color.Transparent, origin, band, blendMode = BlendMode.DstIn)
+                    else if (settle < 1f) drawRect(
+                        Brush.horizontalGradient(
+                            0f to Color.White,
+                            0.5f to Color.White.copy(alpha = Motion.MomentEaseOut.transform(0.5f)),
+                            1f to Color.Transparent,
+                            startX = front - edge, endX = front,
+                        ),
+                        origin, band, blendMode = BlendMode.DstIn,
+                    )
+                }
+            },
+            style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink,
+            onTextLayout = { layout = it },
+        )
+        if (showPrevious) write.previous?.let {
+            Text(it, Modifier.matchParentSize().wrapContentHeight(Alignment.Top, unbounded = true)
+                .graphicsLayer { alpha = 1f - Motion.MomentEaseOut.at(elapsed.value, 0, oldFade) }
+                .clearAndSetSemantics {},
+                style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink)
+        }
+    }
+}
+
 @Composable
 private fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
-    modifier: Modifier, showsSource: Boolean = false,
+    modifier: Modifier, showsSource: Boolean, visible: Boolean,
 ) {
     val format = uiFormat()
     val records = scene.records
@@ -728,17 +859,18 @@ private fun RecordedConversation(
             val title = summary?.title ?: if (showsSource) format.conversationTitle(scene.private)
                 else draftExcerpt.ifBlank { format.conversationTitle(scene.private) }
             val text = summary?.summary ?: draftExcerpt.takeIf { showsSource && it.isNotBlank() }
-            CrossSwap(title to text) { (title, text) ->
+            DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // The source and the lock sit at the end of the title's first line, as on the hub's rows.
                     Row {
-                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showsSource || scene.private) TitleLineMarks {
                             if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
                             if (scene.private) PrivacyLock()
                         }
                     }
-                    if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (text != null) Text(text, descriptionLayer, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
