@@ -30,6 +30,11 @@ import CollectorCore
     #expect(snippet.map(\.text).joined() == expected)
     #expect(snippet.filter(\.isMatch).map(\.text) == ["kettle"])
   }
+
+  // 搜的是说话人名字：标记已去掉，摘录不能因此消失。
+  let named = try record("mac.audio", body: "[09:00:00] 林店长：Put the purple kettle by the door.")
+  let preview = try #require(SearchResultRow.snippet(named, query: "林店长"))
+  #expect(preview.map(\.text).joined() == "Put the purple kettle by the door.")
 }
 
 @MainActor @Test func recordSearchInspectorRevealsAHitBeyondThePreview() async throws {

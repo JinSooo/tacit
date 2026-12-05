@@ -1138,6 +1138,18 @@ private final class FakeSwitchLaunchd {
   #expect(try !AppSetup.awaitInitialHistoryChoice(in: upgraded))
 }
 
+@Test private func anEstablishedInstallWithAnUnreadableConnectionFileStillLaunches() throws {
+  let dataDir = try tempSwitchDirectory()
+  defer { try? FileManager.default.removeItem(at: dataDir) }
+  try Data("{}".utf8).write(to: dataDir.appendingPathComponent("app-setup.json"))
+  try FileManager.default.createDirectory(at: dataDir.appendingPathComponent(HubBinding.fileName), withIntermediateDirectories: false)
+  #expect(throws: HubBinding.Failure.self) { try HubBinding.read(from: dataDir) }
+
+  var asked = false
+  #expect(AppSetup.awaitInitialHistoryChoice(in: dataDir) { asked = true; return false } == false)
+  #expect(!asked)
+}
+
 @Test private func initialHistoryChoiceStaysPendingWhenItsDirectoryBecomesWritable() throws {
   let root = try tempSwitchDirectory()
   defer { try? FileManager.default.removeItem(at: root) }
