@@ -352,7 +352,7 @@ import java.util.concurrent.CompletableFuture
         }
                 if ((!loaded && !loadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
                 if (loadFailed) item(key = "failed") {
-                    Caption(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp), color = tacitColors.attention)
+                    Text(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp, end = 12.dp), color = tacitColors.attention)
         } else if (loaded && day !in availableDays) item(key = "empty") {
                     Text(strings.text(R.string.timeline_empty), Modifier.itemMotion(this).padding(top = 48.dp, end = 12.dp),
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
@@ -612,7 +612,8 @@ internal fun recordingNotice(
 @Composable
 private fun NoticeAction(text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp),
+        // 按钮离右边和文字离左边一样都是 16dp；提示折成两行时也不会一边宽一边窄。
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(text, color = tacitColors.ink)
@@ -870,7 +871,7 @@ private fun RecordedConversation(
                             if (scene.private) PrivacyLock()
                         }
                     }
-                    if (text != null) Text(text, descriptionLayer, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

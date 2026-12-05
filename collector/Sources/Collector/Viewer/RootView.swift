@@ -19,28 +19,32 @@ struct RootView: View {
       Sidebar()
         .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
     } detail: {
-      if store.settingsPresented {
-        NavigationStack(path: store.pathBinding(for: .settings)) {
-          SettingsPage()
-            .toolbar { sidebarToggle; compactSettingsNavigation }
-            .navigationDestination(for: Route.self) { route in
-              destination(route, in: .settings)
-                .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
-                .toolbar { sidebarToggle; compactSettingsNavigation }
-            }
-        }
-      } else {
-        NavigationStack(path: store.pathBinding(for: .reading)) {
-          // Remount view-local loaders, sheets and inspectors with the new session.
-          page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
-            .toolbar { sidebarToggle; compactReadingNavigation }
-            .navigationDestination(for: Route.self) { route in
-              destination(route, in: .reading)
-                .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
-                .toolbar { sidebarToggle; compactReadingNavigation }
-            }
+      // 标题栏是透明的，阅读页和设置页的纸面一直铺到窗口顶端，标题栏下沿用渐隐代替分隔线。
+      Group {
+        if store.settingsPresented {
+          NavigationStack(path: store.pathBinding(for: .settings)) {
+            SettingsPage()
+              .toolbar { sidebarToggle; compactSettingsNavigation }
+              .navigationDestination(for: Route.self) { route in
+                destination(route, in: .settings)
+                  .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
+                  .toolbar { sidebarToggle; compactSettingsNavigation }
+              }
+          }
+        } else {
+          NavigationStack(path: store.pathBinding(for: .reading)) {
+            // Remount view-local loaders, sheets and inspectors with the new session.
+            page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+              .toolbar { sidebarToggle; compactReadingNavigation }
+              .navigationDestination(for: Route.self) { route in
+                destination(route, in: .reading)
+                  .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+                  .toolbar { sidebarToggle; compactReadingNavigation }
+              }
+          }
         }
       }
+      .paperTopEdge()
     }
     .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in })) {
       if let app = store.controls as? AppDelegate {
@@ -370,19 +374,22 @@ struct CaptureFooter: View {
             control
             Spacer(minLength: 0)
             settingsButton
-          }.padding(.leading, 20)
+          }.padding(.leading, 31)  // 和标题同一条左边线（5 + 16 + 10）
         }
       } else {
-        HStack(spacing: 8) {
+        // 文字和按钮之间最少留 8：外层间距为 0，免得 Spacer 两边各算一次间距、白白吃掉标题的宽度。
+        HStack(spacing: 0) {
           statusLabel
-          Spacer(minLength: 0)
-          control
-          settingsButton
+          Spacer(minLength: 8)
+          HStack(spacing: 8) {
+            control
+            settingsButton
+          }
         }
       }
     }
+    // 状态区贴在侧栏底部，不再画一条线和上面的项目列表隔开。
     .padding(.horizontal, 8).padding(.vertical, 12)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.hairline).frame(height: 1) }
     .padding(.horizontal, 8)
     // 暂停、继续、出错：圆点、标题和按钮一起淡过去，不一下子全换掉。
     .animation(Motion.standard, value: c.state)
@@ -393,12 +400,16 @@ struct CaptureFooter: View {
 
   private var statusLabel: some View {
     let c = store.capture
-    return HStack(spacing: 8) {
-      Circle().fill(dot).frame(width: 8, height: 8).padding(.leading, 4)
+    // 圆点占一列和上面侧栏行图标一样宽的位置：圆点对准图标的中线，标题对准行文字的左边；
+    // 圆点跟着标题那一行走，小字折成两行时也不往下沉。
+    return HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16).padding(.leading, 5)
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
       VStack(alignment: .leading, spacing: 2) {
+        // 英文在窄侧栏里（如 Not recording）宁可折成两行，也不截成省略号。
         Text(title).font(.system(size: TextSize.body, weight: .semibold))
           .foregroundStyle(c.state == .noPermission ? Palette.attention : Palette.ink)
-          .lineLimit(c.state == .noPermission ? nil : 1)
+          .lineLimit(c.state == .noPermission ? nil : 2)
           .fixedSize(horizontal: false, vertical: true)
         Group {
           if c.canShowAgentReads, let display = store.sidebarReadCounter.display {
@@ -467,15 +478,18 @@ struct CaptureFooter: View {
   }
   /// 侧栏窄，“需要辅助功能权限”加上授权按钮放不下一行，会截断或从词中间折开（2026-11-25 虚拟机实测），
   /// 所以缺权限时标题只写“需要授权”，缺的是哪项放到下面一行。
+  /// 暂停同理：“已暂停到 10:47”在默认宽度下就放不下，英文更长，标题只写“已暂停”，到几点放到下面一行。
   var title: String {
     let c = store.capture
     if c.state == .noPermission && c.hasEnabledSource { return L10n.permissionNeeded }
+    if case .paused = c.state { return L10n.recordingPaused }
     return c.statusTitle
   }
 
   var subtitle: String? {
     let c = store.capture
     if c.hubError != nil { return L10n.cantReachBackgroundService }
+    if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }

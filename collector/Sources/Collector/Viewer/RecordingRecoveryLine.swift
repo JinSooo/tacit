@@ -55,7 +55,7 @@ struct RecordingRecoveryLine: View {
           .padding(.top, 6)
         } label: {
           Text(text("本机有可补转的录音", "Recordings available to transcribe on this Mac"))
-            .font(.system(size: TextSize.caption))
+            .font(.system(size: TextSize.meta))
         }
         .disclosureGroupStyle(TimelineRecordDisclosureStyle())
       }

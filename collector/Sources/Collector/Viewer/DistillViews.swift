@@ -28,8 +28,8 @@ struct ThreadPage: View {
     ScrollView {
       Group {
         if let d = detail.value { content(d) }
-        else if let e = detail.error { Placeholder(kind: .error(e) { Task { await load() } }) }
-        else { Placeholder(kind: .loading) }
+        else if let e = detail.error { ReadingNote(text: e, tone: .problem) { Task { await load() } }.padding(.top, 24) }
+        else { DelayedProgress().frame(maxWidth: .infinity).padding(.top, 80) }
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
       .modifier(TimelineReadingWidth())
@@ -65,18 +65,18 @@ struct ThreadPage: View {
 
   func content(_ d: EntityDetail) -> some View {
     let facts = d.facts ?? []
-    return VStack(alignment: .leading, spacing: 24) {
-      VStack(alignment: .leading, spacing: 8) {
+    return VStack(alignment: .leading, spacing: 36) {
+      VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 12) {
           if let p = store.project(d.projectId), store.section != .project(p.id) {
             Button { store.section = .project(p.id) } label: { ProjectTag(name: p.name, unconfirmed: !p.confirmed.value) }.buttonStyle(.plain)
           }
           if d.status != "active", let s = threadStatus(d.status ?? "") {
-            Text(s).font(.system(size: TextSize.caption, weight: .medium)).foregroundStyle(Palette.muted)
+            Text(s).font(.system(size: TextSize.meta, weight: .medium)).foregroundStyle(Palette.muted)
           }
         }
         Text(d.title ?? L10n.task).font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
-          .textSelection(.enabled).accessibilityAddTraits(.isHeader)
+          .lineSpacing(4).textSelection(.enabled).accessibilityAddTraits(.isHeader)
         if let brief = d.brief, !brief.isEmpty {
           ReviewHeadline(text: brief, size: TextSize.title)
             .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).textSelection(.enabled)
@@ -87,7 +87,7 @@ struct ThreadPage: View {
       if facts.contains(where: \.isLive) {
         FactsView(thread: id, facts: facts, loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
       } else {
-        Text(L10n.text(zh: "还没有记住要点", en: "Nothing remembered yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.text(zh: "还没有记住要点", en: "Nothing remembered yet"), scale: .section)
       }
       let body = DetailBody(detail: d, progressLabel: L10n.progress, progress: d.detail?.progress)
       if !body.isEmpty { body }
@@ -96,7 +96,7 @@ struct ThreadPage: View {
         EvidenceList(loader: evidence) { Task { await loadEvidence() } }
       }
       .disclosureGroupStyle(TimelineRecordDisclosureStyle())
-      .font(.system(size: TextSize.body, weight: .semibold))
+      .font(.system(size: TextSize.meta, weight: .semibold))
     }
     .frame(maxWidth: 680, alignment: .leading)
   }
@@ -115,7 +115,7 @@ struct DetailBody: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 24) {
+    VStack(alignment: .leading, spacing: 32) {
       paragraph(L10n.goal, detail.detail?.goal)
       paragraph(progressLabel, progress)
       if let people = detail.detail?.people, !people.isEmpty { paragraph(L10n.people, people.joined(separator: L10n.listSeparator)) }
@@ -140,7 +140,7 @@ struct DetailBody: View {
     if let text, !text.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         Text(title).sectionTitle()
-        Text(text).font(.system(size: TextSize.body)).lineSpacing(TextSize.lineSpacing(TextSize.body)).foregroundStyle(Palette.ink).textSelection(.enabled)
+        Text(text).readingText().textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -163,7 +163,7 @@ struct ArtifactChip: View {
         PhIcon(symbol, size: 12).foregroundStyle(Palette.muted)
         // 等宽只给路径和命令，链接用正文字体。
         Text(text.hasPrefix("/") ? (text as NSString).abbreviatingWithTildeInPath : text)
-          .font(symbol == "link" ? .system(size: TextSize.caption) : .mono(TextSize.caption))
+          .font(symbol == "link" ? .system(size: TextSize.meta) : .mono(TextSize.meta))
           .foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
       }
       .padding(.horizontal, 8).padding(.vertical, 4)
@@ -188,7 +188,7 @@ struct FactsView: View {
 
   var body: some View {
     let live = facts.filter(\.isLive)
-    VStack(alignment: .leading, spacing: 24) {
+    VStack(alignment: .leading, spacing: 32) {
       ForEach(SourceInfo.factLabels, id: \.kind) { g in
         let rows = live.filter { $0.kind == g.kind }
         if !rows.isEmpty {
@@ -233,17 +233,17 @@ struct FactGroup: View {
   var body: some View {
     let newest = Array(rows.reversed())
     let shown = expanded ? newest : Array(newest.prefix(limit))
-    VStack(alignment: .leading, spacing: 0) {
+    // 一条一段，靠留白分开，不画线。
+    VStack(alignment: .leading, spacing: 6) {
       Text(label).sectionTitle().accessibilityAddTraits(.isHeader)
-      ForEach(Array(shown.enumerated()), id: \.element.id) { i, f in
-        if i > 0 { Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true) }
+      ForEach(shown) { f in
         FactRow(thread: thread, fact: f, evidence: evidence, loadEvidence: loadEvidence,
                 historyCheckedAt: history.flatMap { $0.ids.contains(f.id) ? $0.checkedAt : nil },
                 onCorrect: { onCorrect(f) }, onChanged: onChanged)
       }
       if rows.count > limit {
         Button(expanded ? L10n.collapse : L10n.showFacts(rows.count)) { Motion.animate { expanded.toggle() } }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
       }
     }
   }
@@ -269,11 +269,11 @@ struct FactRow: View {
   var canDetach: Bool { fact.threadId != nil }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(fact.text).font(.system(size: TextSize.body)).lineSpacing(TextSize.lineSpacing(TextSize.body)).foregroundStyle(Palette.ink)
+    VStack(alignment: .leading, spacing: 6) {
+      Text(fact.text).readingText(Palette.ink)
         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       if let r = fact.reason, !r.isEmpty {
-        Text(r).font(.system(size: TextSize.caption)).lineSpacing(3).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        Text(r).font(.system(size: TextSize.meta)).lineSpacing(4).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       }
       HStack(spacing: 16) {
         if fact.kind == "inference" { ConfidenceDots(value: fact.confidence) }
@@ -292,7 +292,7 @@ struct FactRow: View {
         .opacity(hovering || confirmDetach || detaching ? 1 : 0)
         if let detachError { Text(detachError).foregroundStyle(Palette.attention).lineLimit(2) }
       }
-      .font(.system(size: TextSize.caption))
+      .font(.system(size: TextSize.meta))
       if let historyCheckedAt {
         DecisionHistoryDisclosure(thread: thread, fact: fact.id, checkedAt: historyCheckedAt)
       }
@@ -326,7 +326,7 @@ struct FactRow: View {
     VStack(alignment: .leading, spacing: 4) {
       if let rows = evidence.value {
         let hits = rows.filter { fact.evidence.contains($0.id) }
-        if hits.isEmpty { Text(L10n.missingSupportingRecords).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(8) }
+        if hits.isEmpty { Text(L10n.missingSupportingRecords).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(8).fixedSize(horizontal: false, vertical: true) }
         ForEach(hits) { e in
           EvidenceRow(evidence: e) { showEvidence = false; store.path.append(.reviewRecord(e.id)) }
         }
@@ -370,7 +370,7 @@ struct EvidenceRow: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(title).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink).lineLimit(1)
           if let s = evidence.start {
-            Text("\(ViewerFormat.dayTitle(s)) \(ViewerFormat.clock(s))").font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+            Text("\(ViewerFormat.dayTitle(s)) \(ViewerFormat.clock(s))").font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
           }
         }
         Spacer()
@@ -392,7 +392,7 @@ struct EvidenceList: View {
   var body: some View {
     if let rows = loader.value {
       if rows.isEmpty {
-        Text(L10n.noSupportingRecordsYet).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.noSupportingRecordsYet, scale: .section)
       } else {
         LazyVStack(spacing: 0) {
           ForEach(rows.sorted { ($0.start ?? .distantPast) > ($1.start ?? .distantPast) }) { e in
@@ -401,7 +401,7 @@ struct EvidenceList: View {
         }
       }
     } else if let e = loader.error {
-      Placeholder(kind: .error(e, retry))
+      ReadingNote(text: e, tone: .problem, scale: .section, retry: retry)
     } else {
       DelayedProgress()
     }
@@ -425,7 +425,7 @@ struct FactCorrectionSheet: View {
         .fixedSize(horizontal: false, vertical: true)
       Text(L10n.replacement).font(.system(size: TextSize.body, weight: .semibold)).padding(.top, 4)
       TextEditor(text: $text).font(.system(size: TextSize.body)).scrollContentBackground(.hidden).padding(8).card(Radius.control).frame(minHeight: 120)
-      Text(L10n.factCorrectionExplanation).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+      Text(L10n.factCorrectionExplanation).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()

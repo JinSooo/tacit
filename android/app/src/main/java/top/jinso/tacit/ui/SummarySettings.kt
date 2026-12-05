@@ -141,7 +141,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
     }
-    Caption(strings.text(R.string.ai_summary_hint))
+    GroupNote(strings.text(R.string.ai_summary_hint))
     Reveal(enabled || setup) { GroupCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(base, { base = it.take(512) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,

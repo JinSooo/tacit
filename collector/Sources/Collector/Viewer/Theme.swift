@@ -165,8 +165,9 @@ extension View {
     background(Color.primary.opacity(0.03)).clipShape(.rect(cornerRadius: Radius.group))
   }
 
+  /// 分块的小标题：比正文小一级、加粗、淡色，靠上面的留白和下面的内容分开，不画线。
   func sectionTitle() -> some View {
-    font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.muted)
+    font(.system(size: TextSize.meta, weight: .semibold)).foregroundStyle(Palette.muted)
   }
 }
 
@@ -193,7 +194,7 @@ struct ProjectTag: View {
       PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12)
       Text(name).lineLimit(1)
     }
-    .font(.system(size: TextSize.caption, weight: .medium))
+    .font(.system(size: TextSize.meta, weight: .medium))
     .foregroundStyle(Palette.muted)
     .help(unconfirmed
       ? L10n.text(zh: "项目 \(name)，还没确认", en: "Project \(name), not yet confirmed", lang: language.resolved)
@@ -237,26 +238,80 @@ extension ButtonStyle where Self == AccentLinkStyle {
   static var accentLink: AccentLinkStyle { AccentLinkStyle() }
 }
 
-/// 加载中 / 出错 / 空，三种状态统一的占位。
+/// 加载中 / 出错 / 空，三种状态统一的占位：一句话，不放大图标（docs/ui.md 第 5 节）。
+/// 阅读栏里的用 ReadingNote 靠左排；这个用在没有阅读栏的地方（详细档的列表区、右侧详情），居中。
 struct Placeholder: View {
   enum Kind { case loading, error(String, () -> Void), empty(String, String) }
   let kind: Kind
-  @ObservedObject private var language = LanguageStore.shared
   var body: some View {
-    VStack(spacing: 12) {
+    Group {
       switch kind {
       case .loading:
         DelayedProgress()
       case .error(let message, let retry):
-        PhIcon("warning", size: 24).foregroundStyle(Palette.attention)
-        Text(message).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).multilineTextAlignment(.center).textSelection(.enabled)
-        Button(L10n.text(zh: "重试", en: "Retry", lang: language.resolved), action: retry).controlSize(.small)
-      case .empty(let symbol, let text):
-        PhIcon(symbol, size: 32).foregroundStyle(Palette.faint)
-        Text(text).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: message, tone: .problem, alignment: .center, retry: retry)
+      case .empty(_, let text):
+        ReadingNote(text: text, alignment: .center)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .padding(40)
+  }
+}
+
+/// 阅读页里“没有内容”“读不到”的那一句，排在内容本该出现的地方。
+/// 平时是宋体淡字，像页面自己在说话；出了问题用胭脂色的正文，后面跟一个“重试”。
+struct ReadingNote: View {
+  enum Tone { case quiet, problem }
+  /// page：整页（或一天）没有内容，宋体那一句；section：一页里的某一块没有内容，正文淡字。
+  enum Scale { case page, section }
+  let text: String
+  var tone: Tone = .quiet
+  var scale: Scale = .page
+  var alignment: HorizontalAlignment = .leading
+  var retry: (() -> Void)? = nil
+  @ObservedObject private var language = LanguageStore.shared
+
+  private var serif: Bool { tone == .quiet && scale == .page }
+
+  var body: some View {
+    VStack(alignment: alignment, spacing: 10) {
+      Text(text)
+        .font(serif ? .serif(TextSize.title) : .system(size: TextSize.reading))
+        .lineSpacing(serif ? TextSize.serifLineSpacing(TextSize.title) : TextSize.readingLineSpacing())
+        .foregroundStyle(tone == .quiet ? Palette.muted : Palette.attention)
+        .multilineTextAlignment(alignment == .center ? .center : .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+      if let retry {
+        Button(L10n.text(zh: "重试", en: "Retry", lang: language.resolved), action: retry)
+          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
+  }
+}
+
+extension View {
+  /// 阅读正文：15pt、约 1.8 倍行高（docs/ui.md 第 3 节）。
+  func readingText(_ color: Color = Palette.readingBody) -> some View {
+    font(.system(size: TextSize.reading)).lineSpacing(TextSize.readingLineSpacing()).foregroundStyle(color)
+  }
+
+  /// 标题栏和纸面连成一片：窗口标题栏是透明的（ViewerWindow），这里在它下面铺一层纸色，
+  /// 下沿往下渐隐 16pt。滚上去的内容在这里淡出，不和工具栏按钮叠在一起，也不画分隔线。
+  func paperTopEdge() -> some View {
+    overlay(alignment: .top) {
+      GeometryReader { geo in
+        VStack(spacing: 0) {
+          Palette.paper.frame(height: geo.safeAreaInsets.top)
+          LinearGradient(colors: [Palette.paper, Palette.paper.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 16)
+        }
+        .ignoresSafeArea(edges: .top)
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
   }
 }

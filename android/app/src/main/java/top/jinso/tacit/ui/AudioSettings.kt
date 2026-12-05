@@ -172,7 +172,7 @@ internal fun accelerationDisplay(
             )
         }
     }
-    Caption(strings.text(R.string.speech_models_hint))
+    GroupNote(strings.text(R.string.speech_models_hint))
     SpeakerSettings(app, audio, resumed, notify, offerUndo)
 }
 
@@ -282,7 +282,7 @@ private fun SpeakerSettings(
         }
     }
 
-    SectionLabel(strings.text(R.string.my_voice))
+    GroupLabel(strings.text(R.string.my_voice))
     val current = speakers
     when {
         loadFailed -> GroupCard { SettingsRow(strings.text(R.string.voices_unavailable)) }
@@ -370,7 +370,7 @@ private fun SpeakerSettings(
             }
         }
     }
-    Caption(strings.text(R.string.my_voice_hint))
+    GroupNote(strings.text(R.string.my_voice_hint))
 }
 
 @Composable
@@ -477,7 +477,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         }
         if (busy) ProgressLine()
     }
-    Caption(strings.text(R.string.retention_hint))
+    GroupNote(strings.text(R.string.retention_hint))
     if (storage?.canClear == true) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End) {
             TextAction(strings.text(R.string.delete_local_audio), { clear = true }, enabled = !busy, color = tacitColors.attention)

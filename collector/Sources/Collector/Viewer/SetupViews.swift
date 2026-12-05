@@ -294,7 +294,7 @@ struct AgentConnectionInstructions: View {
   }
 
   private func codeText(_ value: String) -> some View {
-    Text(verbatim: value).font(.system(size: TextSize.caption, design: .monospaced))
+    Text(verbatim: value).font(.system(size: TextSize.meta, design: .monospaced))
       .textSelection(.enabled)
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -528,12 +528,11 @@ struct SetupChecklist: View {
           step(done: done, title: L10n.Settings.backgroundService, detail: retryError ?? message) {
             VStack(alignment: .trailing, spacing: 4) {
               Button(L10n.Settings.prepareAgain) { Task { await retry() } }
-              OpenLogsButton().buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+              OpenLogsButton().buttonStyle(.accentLink).font(.system(size: TextSize.meta))
             }.fixedSize()
           }
         }
       }
-      Divider()
     }
     if required.isEmpty {
       step(done: true, title: L10n.Settings.grantSystemPermissions, detail: nil) { EmptyView() }
@@ -549,14 +548,12 @@ struct SetupChecklist: View {
       }
     }
     if let health {
-      Divider()
       step(done: health.state == .working, title: L10n.Settings.setupModels, detail: modelDetail(health.state)) {
         modelAction(health.state).fixedSize()
       }
     }
     if let tools {
       let ready = tools.contains(where: \.connected)
-      Divider()
       step(done: ready, title: L10n.Settings.setupTools, detail: ready ? nil : agentDetail(tools)) {
         if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.ai) } }
       }
@@ -630,14 +627,15 @@ struct SetupChecklist: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(done ? Palette.muted : Palette.ink)
         if !done, let detail {
-          Text(detail).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          Text(detail).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
       Spacer(minLength: 12)
       if !done { action().font(.system(size: TextSize.body)) }
     }
-    .padding(.vertical, 12)
+    // 各步之间不画线，靠留白分开。
+    .padding(.vertical, 10)
     .animation(inViewport && store.showsTimelineForMoments && store.momentWindowVisible ? Motion.standard : nil, value: done)
   }
 }
@@ -721,7 +719,7 @@ private struct BackupReminderLine: View {
           }
           .font(.system(size: TextSize.body))
           .foregroundStyle(accent)
-          if let error { SettingsMessage(text: error).font(.system(size: TextSize.caption)) }
+          if let error { SettingsMessage(text: error).font(.system(size: TextSize.meta)) }
         }
         .padding(.vertical, 4)
       }

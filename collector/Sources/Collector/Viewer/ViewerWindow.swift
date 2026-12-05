@@ -88,6 +88,9 @@ private final class ReaderWindow: NSWindow {
     w.page = { [store] in store.settingsReturnTitle }
     w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     w.toolbarStyle = .unified
+    // 标题栏不铺白底、不画分隔线：纸面一直铺到窗口顶端，下沿的渐隐由 RootView 画（docs/ui.md 第 4 节）。
+    w.titlebarAppearsTransparent = true
+    w.titlebarSeparatorStyle = .none
     // 首次打开就可能落在无标题页面。后续页面标题由 SwiftUI 桥接到窗口。
     w.title = ""
     w.contentMinSize = Self.minimumContentSize

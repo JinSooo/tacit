@@ -42,6 +42,8 @@ private val caption = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontFeatur
 private val body = caption.copy(fontSize = 15.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
+/** Reading prose (a segment's summary, originals, what was said): 15sp on a 26sp line, about 1.75, so Chinese paragraphs don't crowd. Same step as the Mac's reading text. */
+internal val readingTextStyle = body.copy(lineHeight = 26.sp)
 private val tacitTypography = Typography(
     displayLarge = heading, displayMedium = heading, displaySmall = heading,
     headlineLarge = heading, headlineMedium = heading, headlineSmall = heading,

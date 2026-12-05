@@ -137,17 +137,16 @@ internal fun RecordDetail(
             }
             original?.let { DetailLink(strings.text(R.string.view_original_record)) { onSelect(it) } }
             if (corrected.size > 1) {
-                GroupDivider()
-                SectionLabel(strings.text(R.string.later_corrections), Modifier.padding(top = 12.dp))
+                SectionLabel(strings.text(R.string.later_corrections), Modifier.padding(top = 24.dp))
                 corrected.asReversed().forEach { change ->
                     DetailLink(strings.text(R.string.correction_at, format.dateAndClock(change.start))) { onSelect(change) }
                 }
             }
             if (record.redactions > 0) Caption(strings.quantity(R.plurals.redactions_count, record.redactions, countLabel(record.redactions)), Modifier.padding(top = 12.dp))
         }
-        GroupDivider()
+        // No rule above the delete row: the text fades into the paper as it scrolls under it.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().paperFadeAbove(tacitColors.paper).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.End,
         ) {
             TextAction(strings.text(R.string.delete), { deleting = true }, color = tacitColors.attention)
@@ -195,15 +194,15 @@ internal fun DetailTitle(title: String) {
 @Composable
 internal fun ReadingBody(body: String, transcript: Boolean = false) {
     SelectionContainer {
-        if (!transcript) Text(body, color = tacitColors.readingBody)
-        else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (!transcript) Text(body, color = tacitColors.readingBody, style = readingTextStyle)
+        else Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             body.split(Regex("\\r?\\n[ \\t]*\\r?\\n")).filter { it.isNotBlank() }.forEach { paragraph ->
                 val turn = transcriptLine(paragraph)
                 val speaker = turn.speaker
                 if (speaker.isNotEmpty() && speaker.length <= 80 && '\n' !in speaker) Column {
                     TranscriptSpeaker(speaker)
-                    Text(turn.text, color = tacitColors.readingBody)
-                } else Text(paragraph, color = tacitColors.readingBody)
+                    Text(turn.text, color = tacitColors.readingBody, style = readingTextStyle)
+                } else Text(paragraph, color = tacitColors.readingBody, style = readingTextStyle)
             }
         }
     }
@@ -224,7 +223,7 @@ internal fun ReplyBody(text: String) {
             }
         }
     }
-    SelectionContainer { Text(body, color = tacitColors.readingBody) }
+    SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingTextStyle) }
 }
 
 @Composable
