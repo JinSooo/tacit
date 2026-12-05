@@ -386,6 +386,86 @@
       "count": 0
     }
   ],
+  "asciiBoundaries": [
+    {
+      "input": "示例ghp_00000000000000000000",
+      "text": "示例[已脱敏:GitHub]",
+      "count": 1
+    },
+    {
+      "input": "ghp_00000000000000000000结束",
+      "text": "[已脱敏:GitHub]结束",
+      "count": 1
+    },
+    {
+      "input": "示例AKIA0000000000000000结束",
+      "text": "示例[已脱敏:AWS]结束",
+      "count": 1
+    },
+    {
+      "input": "演示sk-ant-fixture000000000000值",
+      "text": "演示[已脱敏:Anthropic]值",
+      "count": 1
+    },
+    {
+      "input": "演示Bearer fixture000000000000结束",
+      "text": "演示Bearer [已脱敏:Bearer]结束",
+      "count": 1
+    },
+    {
+      "input": "演示Authorization: Basic dTpw结束",
+      "text": "演示Authorization: Basic [已脱敏:Basic]结束",
+      "count": 1
+    },
+    {
+      "input": "xghp_00000000000000000000 _ghp_00000000000000000000 AKIA0000000000000000x AKIA0000000000000000_",
+      "text": "xghp_00000000000000000000 _ghp_00000000000000000000 AKIA0000000000000000x AKIA0000000000000000_",
+      "count": 0
+    },
+    {
+      "input": "普通internationalization文字 counterrevolutionary interoperability disenfranchisement antidisestablishmentarianism",
+      "text": "普通internationalization文字 counterrevolutionary interoperability disenfranchisement antidisestablishmentarianism",
+      "count": 0
+    }
+  ],
+  "screenReads": [
+    {
+      "name": "inline words in a different row",
+      "input": [["前文", "-----END FIXTURE PRIVATE KEY-----", "说明 FixtureChunk0001+/ 中间 FixtureChunk0002+/ 后文"]],
+      "rows": [["前文", "[已脱敏:私钥]", "说明 [已脱敏:私钥] 中间 [已脱敏:私钥] 后文"]],
+      "count": 3
+    },
+    {
+      "name": "CRLF and adjacent marker-only rows",
+      "input": [["前文\r\n-----BEGIN FIXTURE PRIVATE KEY-----\r\n  FixtureChunk0001+/=  \r\n-----END FIXTURE PRIVATE KEY-----\r\n后文"]],
+      "rows": [["前文", "[已脱敏:私钥]", "后文"]],
+      "count": 1
+    },
+    {
+      "name": "same-row prose and adjacent placeholders",
+      "input": [["前文 FixtureChunk0001+/\t-----END PRIVATE KEY----------BEGIN PRIVATE KEY----- FixtureChunk0002+/ 后文"]],
+      "rows": [["前文 [已脱敏:私钥] 后文"]],
+      "count": 1
+    },
+    {
+      "name": "one read crosses field boundaries but preserves field order",
+      "input": [["草稿 FixtureChunk0001+/ 保留", "012345678901234"], ["-----BEGIN FIXTURE PRIVATE KEY-----", "FixtureChunk0002+/"]],
+      "rows": [["草稿 [已脱敏:私钥] 保留", "012345678901234"], ["[已脱敏:私钥]"]],
+      "count": 2
+    },
+    {
+      "name": "read without a boundary preserves fragments and row shape",
+      "input": [["草稿 FixtureChunk0001+/ 保留", "FixtureChunk0002+/\r\n后文"]],
+      "rows": [["草稿 FixtureChunk0001+/ 保留", "FixtureChunk0002+/\r\n后文"]],
+      "count": 0
+    },
+    {
+      "name": "long ordinary words in a read with a boundary follow the capture rule",
+      "input": [["-----END FIXTURE PRIVATE KEY-----", "备注 internationalization interoperability 保留"]],
+      "rows": [["[已脱敏:私钥]", "备注 [已脱敏:私钥] 保留"]],
+      "count": 2
+    }
+  ],
   "proxyCredentials": [
     {
       "input": "Authorization: Basic dTpw",

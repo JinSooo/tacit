@@ -935,9 +935,9 @@ mod tests {
         let current = s.current.as_ref().unwrap();
         assert_eq!(
             current.lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
-            ["Public notes", KEY_MARKER, "[已脱敏:私钥][已脱敏:私钥]"]
+            ["Public notes", KEY_MARKER]
         );
-        assert_key_redactions(&s.flush(), 3);
+        assert_key_redactions(&s.flush(), 1);
     }
 
     #[test]
@@ -959,8 +959,8 @@ mod tests {
         let line = format!("公开前缀 {END_KEY} {FAKE_A} 公开后缀");
         s.observe(text_obs(0, "fixture.txt", &[&line]));
         let records = s.flush();
-        assert_eq!(bodies(&records), [format!("公开前缀 {KEY_MARKER} {KEY_MARKER} 公开后缀")]);
-        assert_key_redactions(&records, 2);
+        assert_eq!(bodies(&records), [format!("公开前缀 {KEY_MARKER} 公开后缀")]);
+        assert_key_redactions(&records, 1);
     }
 
     #[test]

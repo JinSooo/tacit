@@ -5,16 +5,16 @@ import Foundation
 public enum RecordRedaction {
   private static let patterns: [(String, String)] = [
     ("私钥", #"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----"#),
-    ("AWS", #"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#),
-    ("GitHub", #"\b(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"#),
-    ("Anthropic", #"\bsk-ant-[A-Za-z0-9_-]{16,}"#),
-    ("OpenAI", #"\bsk-(?!ant-)[A-Za-z0-9_-]{16,}"#),
-    ("Slack", #"\bxox[a-z]-[A-Za-z0-9-]{10,}"#),
-    ("Stripe", #"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"#),
-    ("Google", #"\bAIza[0-9A-Za-z_-]{35}"#),
-    ("GitLab", #"\bglpat-[A-Za-z0-9_-]{20,}"#),
-    ("HuggingFace", #"\bhf_[A-Za-z0-9]{30,}\b"#),
-    ("JWT", #"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b"#),
+    ("AWS", #"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])"#),
+    ("GitHub", #"(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])"#),
+    ("Anthropic", #"(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}"#),
+    ("OpenAI", #"(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}"#),
+    ("Slack", #"(?<![A-Za-z0-9_])xox[a-z]-[A-Za-z0-9-]{10,}"#),
+    ("Stripe", #"(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"#),
+    ("Google", #"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}"#),
+    ("GitLab", #"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}"#),
+    ("HuggingFace", #"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])"#),
+    ("JWT", #"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])"#),
   ]
   private static func replace(_ input: String, pattern: String,
                               transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
@@ -31,11 +31,11 @@ public enum RecordRedaction {
   private static let privateKeyBoundary = try! NSRegularExpression(
     pattern: #"-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----"#
   )
-  private static let privateKeyBodyLine = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9+/=]{16,}\z"#)
-  private static let privateKeyInline = try! NSRegularExpression(
-    pattern: privateKeyBoundary.pattern + #"|(?<!\S)[A-Za-z0-9+/=]{16,}(?!\S)"#
-  )
+  private static let privateKeyWord = try! NSRegularExpression(pattern: #"(?<!\P{White_Space})[A-Za-z0-9+/=]{16,}(?!\P{White_Space})"#)
   private static let privateKeyMarker = "[已脱敏:私钥]"
+  private static let adjacentPrivateKeyMarkers = try! NSRegularExpression(
+    pattern: #"\[已脱敏:私钥\](?:\p{White_Space}*\[已脱敏:私钥\])+"#
+  )
   private static let redactionMarker = try! NSRegularExpression(pattern: #"\[已脱敏:[^\]\r\n]+\]"#)
 
   /// One AX or OCR read. Field order doesn't matter, and fields keep their own rows.
@@ -46,14 +46,28 @@ public enum RecordRedaction {
     }
     guard fields.contains(where: { $0.contains(where: hasBoundary) }) else { return fields }
     return fields.map { rows in
-      let clean = rows.flatMap { $0.components(separatedBy: "\n") }.map { line in
-        let range = NSRange(line.startIndex..., in: line)
-        if privateKeyBodyLine.firstMatch(in: line, range: range) != nil { return privateKeyMarker }
-        guard hasBoundary(line) else { return line }
-        return privateKeyInline.stringByReplacingMatches(in: line, range: range, withTemplate: privateKeyMarker)
-      }
-      return collapsePrivateKeyMarkerLines(clean)
+      let lines = rows.flatMap { $0.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") }
+      return collapsePrivateKeyMarkerLines(lines.map(maskPrivateKeyRow))
     }
+  }
+
+  private static func maskPrivateKeyRow(_ line: String) -> String {
+    let source = line as NSString
+    var masked = ""
+    var cursor = 0
+    func maskWords(until end: Int) -> String {
+      let part = source.substring(with: NSRange(location: cursor, length: end - cursor))
+      return privateKeyWord.stringByReplacingMatches(in: part, range: NSRange(part.startIndex..., in: part),
+                                                     withTemplate: privateKeyMarker)
+    }
+    let range = NSRange(location: 0, length: source.length)
+    for boundary in privateKeyBoundary.matches(in: line, range: range) {
+      masked += maskWords(until: boundary.range.location) + privateKeyMarker
+      cursor = NSMaxRange(boundary.range)
+    }
+    masked += maskWords(until: source.length)
+    return adjacentPrivateKeyMarkers.stringByReplacingMatches(in: masked, range: NSRange(masked.startIndex..., in: masked),
+                                                              withTemplate: privateKeyMarker)
   }
 
   static func collapsePrivateKeyMarkerLines(_ rows: [String]) -> [String] {
@@ -82,7 +96,7 @@ public enum RecordRedaction {
 
   public static func string(_ input: String) -> (text: String, count: Int) {
     // ICU 不支持 JS 的无限长 lookbehind，匹配时捕获前缀并原样保留。
-    var (text, count) = replace(input, pattern: #"(?i)(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
+    var (text, count) = replace(input, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
     }
     for (type, pattern) in patterns {
@@ -93,11 +107,11 @@ public enum RecordRedaction {
       s.substring(with: m.range(at: 1)) + "[已脱敏:地图密钥]"
     }
     text = mapKey.0; count += mapKey.1
-    let bearer = replace(text, pattern: #"(?i)(\b(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"#) { m, s in
+    let bearer = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Bearer]"
     }
     text = bearer.0; count += bearer.1
-    let basic = replace(text, pattern: #"(\bBasic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"#) { m, s in
+    let basic = replace(text, pattern: #"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"#) { m, s in
       let value = s.substring(with: m.range(at: 2))
       guard value.utf8.count % 4 == 0, let data = Data(base64Encoded: value),
             let decoded = String(data: data, encoding: .utf8), decoded.contains(":"),
@@ -105,11 +119,11 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
     }
     text = basic.0; count += basic.1
-    let url = replace(text, pattern: #"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"#) { m, s in
+    let url = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:URL密码]@"
     }
     text = url.0; count += url.1
-    let urlCredentials = replace(text, pattern: #"(?i)(\b(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+@(?=[^\s/@?#])"#) { m, s in
+    let urlCredentials = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+@(?=[^\s/@?#])"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:URL凭据]@"
     }
     text = urlCredentials.0; count += urlCredentials.1
@@ -119,11 +133,11 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:赋值密钥]" + quote
     }
     text = assignment.0; count += assignment.1
-    let pair = replace(text, pattern: #"(?i)((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})"#) { m, s in
+    let pair = replace(text, pattern: #"(?i)((?:账号|帐号|账户|用户名|(?<!(?-i:[A-Za-z0-9_]))(?:username|account))[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:账号密码]"
     }
     text = pair.0; count += pair.1
-    let short = replace(text, pattern: #"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#) { m, s in
+    let short = replace(text, pattern: #"(?i)((?:(?<!(?-i:[A-Za-z0-9_]))(?:password|passwd|pwd)(?!(?-i:[A-Za-z0-9_]))|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#) { m, s in
       let separator = s.substring(with: m.range(at: 2))
       if m.range(at: 5).length > 0 && (separator == "是" || separator == "为") { return nil }
       let value = s.substring(with: m.range(at: 4)), quote = s.substring(with: m.range(at: 3))
@@ -139,7 +153,7 @@ public enum RecordRedaction {
     let lines = replace(text, pattern: #"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"#) { m, s in
       let start = max(0, m.range.location - 300), end = min(s.length, NSMaxRange(m.range) + 100)
       let nearby = s.substring(with: NSRange(location: start, length: end - start))
-      guard clipboardPassword(s.substring(with: m.range(at: 3))), matches(nearby, #"(?i)账号|帐号|用户名|密码|口令|\b(?:password|login|sign in)\b"#) else { return nil }
+      guard clipboardPassword(s.substring(with: m.range(at: 3))), matches(nearby, #"(?i)账号|帐号|用户名|密码|口令|(?<!(?-i:[A-Za-z0-9_]))(?:password|login|sign in)(?!(?-i:[A-Za-z0-9_]))"#) else { return nil }
       return s.substring(with: m.range(at: 1)) + s.substring(with: m.range(at: 2)) + "[已脱敏:密码]" + s.substring(with: m.range(at: 4))
     }
     return (lines.0, count + lines.1)
