@@ -44,7 +44,7 @@ enum SourceInfo {
       let label = desktopAudio ? L10n.text(zh: "录音", en: "Recording") : name(source, catalog: catalog)
       let kind = source.drop { $0 != "." }
       guard let platform, all.contains((platform == "Mac" ? "windows" : "mac") + kind) else { return (source, label) }
-      return (source, "\(platform) · \(label)")
+      return (source, [label, platform].joined(separator: L10n.comma))
     }
     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }

@@ -98,7 +98,7 @@ private struct ModelCallRow: View {
         HStack(spacing:16) {
           VStack(alignment:.leading,spacing:4) {
             Text(call.title).font(.system(size:TextSize.body,weight:.medium)).foregroundStyle(Palette.ink)
-            Text("\(call.model ?? L10n.modelUnknown) · \(call.elapsed)")
+            Text([call.model ?? L10n.modelUnknown, call.elapsed].joined(separator: L10n.comma))
               .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
             if !call.isRoutine {
               Text(call.status).font(.system(size:TextSize.caption)).foregroundStyle(call.error == nil ? Palette.muted : Palette.attention)
