@@ -282,7 +282,7 @@
     <string name="sync_relay_rate_limited">中转信箱今日请求已达上限，稍后会自动重试</string>
     <string name="sync_relay_waiting">正在等待电脑响应，稍后会自动同步</string>
     <string name="sync_retry">同步未完成，将重试</string>
-    <string name="system_microphone_toggle">系统麦克风开关</string>
+    <string name="system_microphone_toggle">麦克风隐私设置</string>
     <string name="system_page_failed">无法打开系统设置，请从手机设置中找到 Tacit</string>
     <string name="system_page_unavailable">这台手机没有提供直接入口，请在应用信息中检查</string>
     <string name="test_connection">测试连接</string>
@@ -392,7 +392,7 @@
     <string name="acceleration_files_missing">加速模型缺少文件。</string>
     <string name="acceleration_unsupported">这台手机不支持本机加速。</string>
     <string name="acceleration_cleanup_failed">无法清理上次未完成的加速模型。</string>
-    <string name="models_import_folder_hint">手机不方便下载时，可以从文件夹导入。</string>
+    <string name="models_import_folder_hint">导入包含语音模型的文件夹。</string>
     <string name="model_folder_duplicate">文件夹里有多个同名项：%1$s。</string>
     <string name="go_to_system_settings">去系统设置</string>
     <string name="permission_blocked_hint">系统不会再弹出授权框，需要到系统设置里打开。</string>
