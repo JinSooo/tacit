@@ -22,7 +22,7 @@ import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.ThemeAccent
 import top.jinso.tacit.ui.components.GroupCard
 import top.jinso.tacit.ui.components.GroupDivider
-import top.jinso.tacit.ui.components.SectionLabel
+import top.jinso.tacit.ui.components.GroupLabel
 
 internal fun DisplayMode.title(): Int = when (this) {
     DisplayMode.SYSTEM -> R.string.appearance_system
@@ -35,7 +35,7 @@ internal fun AppearanceSettings(prefs: Preferences) {
     val appearance by prefs.appearance.collectAsState()
     val strings = uiStrings()
     val dark = appearance.mode.dark ?: isSystemInDarkTheme()
-    SectionLabel(strings.text(R.string.appearance_mode))
+    GroupLabel(strings.text(R.string.appearance_mode))
     GroupCard {
         Column(Modifier.selectableGroup()) {
             DisplayMode.entries.forEachIndexed { index, mode ->
@@ -44,7 +44,7 @@ internal fun AppearanceSettings(prefs: Preferences) {
             }
         }
     }
-    SectionLabel(strings.text(R.string.theme_accent))
+    GroupLabel(strings.text(R.string.theme_accent))
     GroupCard {
         Column(Modifier.selectableGroup()) {
             ThemeAccent.entries.forEachIndexed { index, accent ->

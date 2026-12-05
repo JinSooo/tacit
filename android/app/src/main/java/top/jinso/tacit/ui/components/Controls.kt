@@ -70,6 +70,19 @@ internal fun SectionLabel(text: String, modifier: Modifier = Modifier) {
         fontWeight = FontWeight.Medium, color = tacitColors.muted)
 }
 
+/** 卡片里每一行文字离卡片边的距离。卡片外的组标题和组下说明也缩进这么多，和行文字对齐（Mac 设置同样）。 */
+internal val GroupTextInset = 12.dp
+
+/** 卡片上方的组标题。 */
+@Composable
+internal fun GroupLabel(text: String, modifier: Modifier = Modifier) =
+    SectionLabel(text, modifier.padding(horizontal = GroupTextInset))
+
+/** 卡片外的一句说明（组下说明、连接状态），和卡片里的行文字对齐。 */
+@Composable
+internal fun GroupNote(text: String, modifier: Modifier = Modifier, color: Color = tacitColors.muted) =
+    Caption(text, modifier.padding(horizontal = GroupTextInset), color)
+
 @Composable
 internal fun SettingsRow(
     title: String,
@@ -86,7 +99,7 @@ internal fun SettingsRow(
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = GroupTextInset, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -95,7 +108,8 @@ internal fun SettingsRow(
                 Icon(icon, null, Modifier.size(18.dp), tint = tacitColors.ink)
             }
         } else leading?.invoke()
-        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+        // 两行的行（标题加一句说明）上下也留 12dp，和单行的行在 48dp 里居中时一样，不显得顶着边。
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             status?.let { Caption(it, color = if (problem) tacitColors.attention else tacitColors.muted) }
         }

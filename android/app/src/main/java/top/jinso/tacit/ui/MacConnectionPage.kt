@@ -143,9 +143,9 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
         }
     } else if (current != null) {
         if (current.removed) {
-            Caption(strings.text(R.string.mac_removed), color = tacitColors.attention)
+            GroupNote(strings.text(R.string.mac_removed), color = tacitColors.attention)
         } else {
-            Caption(strings.text(R.string.connection_hint))
+            GroupNote(strings.text(R.string.connection_hint))
         }
         GroupCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -166,11 +166,11 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
             }
         }
-        Caption(strings.text(R.string.pairing_transcript_scope))
+        GroupNote(strings.text(R.string.pairing_transcript_scope))
     }
 
     if (current != null) {
-        SectionLabel(strings.text(R.string.sync_methods))
+        GroupLabel(strings.text(R.string.sync_methods))
         GroupCard {
             SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
                 expanded = manualOpen, onClick = { manualOpen = !manualOpen })
@@ -198,19 +198,19 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
                 Caption(strings.text(R.string.relay_computer_hint), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
             }
         }
-        if (connected && current.relayDisabled) Caption(strings.text(R.string.relay_disabled))
+        if (connected && current.relayDisabled) GroupNote(strings.text(R.string.relay_disabled))
     }
 
     val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
     val shownProblem = rememberLatest(problem)
     Reveal(problem != null) {
         shownProblem?.let { (text, needsAttention) ->
-            Caption(text, color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+            GroupNote(text, color = if (needsAttention) tacitColors.attention else tacitColors.muted)
         }
     }
     if (busy || (current == null && message == null)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (connecting) Caption(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
+            if (connecting) GroupNote(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
             if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
             ProgressLine()
         }
