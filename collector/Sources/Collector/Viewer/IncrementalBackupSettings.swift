@@ -186,7 +186,7 @@ struct IncrementalBackupSettingsRows: View {
         }
       }.disabled(busy)
       if state != nil {
-        Button(L10n.text(zh: "立即备份", en: "Back up now")) { Task { await save([]) } }
+        Button(L10n.text(zh: "备份", en: "Back up")) { Task { await save([]) } }
           .disabled(busy)
       }
     } label: {
@@ -198,8 +198,10 @@ struct IncrementalBackupSettingsRows: View {
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
           if let last = state.last {
-            Text(L10n.text(zh: "最近备份 \(Fmt.dateTime(last.createdAt))，\(last.records) 条记录。",
-                           en: "Last backup \(Fmt.dateTime(last.createdAt)), \(last.records) records."))
+            let date = Fmt.dateTime(last.createdAt)
+            let count = L10n.Settings.recordCount(last.records)
+            Text(L10n.text(zh: "最近一次备份于 \(date) 保存了 \(count)记录。",
+                           en: "The last backup saved \(count) on \(date)."))
           }
         }
       }
@@ -441,7 +443,8 @@ struct RestoreBackupSheet: View {
     do {
       let count = try await restore(folder, point, format, key)
       restored = true
-      message = L10n.text(zh: "已恢复 \(count) 条记录。", en: "Restored \(count) records.")
+      let records = L10n.Settings.recordCount(count)
+      message = L10n.text(zh: "已恢复 \(records)记录。", en: "Restored \(records).")
     } catch { message = error.localizedDescription }
   }
 }
