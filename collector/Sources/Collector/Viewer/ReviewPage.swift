@@ -368,9 +368,11 @@ private struct ReviewDayContent: View {
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
     if filteredDevice == nil, let summary = review?.summary {
+      // 概述一行不超过三十几个字，读起来不用横扫整栏。
       ReviewHeadline(text: summary, size: TextSize.title)
         .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+        .frame(maxWidth: TimelineReadingLayout.headlineWidth, alignment: .leading)
     } else if density == .compact {
       compactStatus
     }
@@ -405,6 +407,9 @@ private struct ReviewDayContent: View {
 
   private var footer: some View {
     let selection = self.selection
+    // 左边没有截止时间时，“这一天的全部记录”靠左跟在页首下面，不孤零零挂在右端。
+    let emptyDay = selection.reviewedItems?.isEmpty == true && cutoff != nil && selection.drafts.isEmpty
+    let hasNote = emptyDay ? failed : (selection.reviewedItems != nil && cutoff != nil)
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
         if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
@@ -416,7 +421,7 @@ private struct ReviewDayContent: View {
             .foregroundStyle(failed ? Palette.attention : Palette.muted)
             .rollingNumber(at)
         }
-        Spacer(minLength: 0)
+        if hasNote { Spacer(minLength: 0) }
         if allowsDayRecords {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }

@@ -9,6 +9,8 @@ enum TimelineDensity: String {
 enum TimelineReadingLayout {
   // 与原始记录行共用时间列和轴心，展开后仍是同一条时间线。
   static let width: CGFloat = 800
+  /// 当天概述常有三四行，一行约 36 个字才好读（项目页的一句话概况不限，免得断出只剩几个字的尾行）。
+  static let headlineWidth: CGFloat = 660
   static let edge: CGFloat = 8
   static var timeWidth: CGFloat { AppLanguage.current == .zh ? 46 : 68 }
   static let markerWidth: CGFloat = 22
@@ -37,7 +39,7 @@ struct TimelineSegmentRow: View {
   @Environment(ViewerStore.self) private var store
   @State private var hovering = false
 
-  private static let rowPadding: CGFloat = 12
+  private static let rowPadding: CGFloat = 14
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -45,31 +47,31 @@ struct TimelineSegmentRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           TimelineTimeColumn(times: ReviewTime.times(item, on: day))
             .padding(.trailing, TimelineReadingLayout.gutter)
-          VStack(alignment: .leading, spacing: 8) {
-            // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
-            marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
-              .contentTransition(.interpolate)
-            description
-            HStack(spacing: 6) {
-              TimelineSourceIcons(item: item, size: 14).fixedSize()
-              projectLabel
+          VStack(alignment: .leading, spacing: 6) {
+            // 出处只占标题那一行的右端；描述在下面占满整栏，每段都在同一条右边线换行。
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+              // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
+              marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
+                .contentTransition(.interpolate)
+                .frame(maxWidth: .infinity, alignment: .leading)
+              sources.padding(.leading, 20)
             }
+            description
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          if isOrganizing {
-            ProgressView().controlSize(.mini).accessibilityHidden(true)
-              .padding(.leading, 12).transition(.opacity)
-          }
+          // 箭头只在指着、选中或展开时出现；不出现时仍占位，右端的图标不跟着挪。
           DisclosureChevron(expanded: expanded)
             .foregroundStyle(expanded ? accent : Palette.muted)
+            .opacity(hovering || expanded || selected ? 1 : 0)
+            .animation(Motion.quick, value: hovering)
             .padding(.leading, 12).accessibilityHidden(true)
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .padding(.vertical, Self.rowPadding)
-        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.6) : .clear,
-                    in: RoundedRectangle(cornerRadius: selected ? Radius.control : 0, style: .continuous))
+        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
+                    in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
@@ -120,24 +122,33 @@ struct TimelineSegmentRow: View {
     }
   }
 
-  @ViewBuilder private var projectLabel: some View {
-    if let projectName {
-      Text(projectName).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-        .fixedSize(horizontal: false, vertical: true)
+  private var sources: some View {
+    HStack(spacing: 8) {
+      if isOrganizing {
+        ProgressView().controlSize(.mini).accessibilityHidden(true).transition(.opacity)
+      }
+      if let projectName {
+        Text(projectName).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
+      }
+      TimelineSourceIcons(item: item, size: 16).fixedSize()
     }
+    // 图标的中线对准标题第一行的字心。
+    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
   }
 }
 
 /// 时间列：第一行开始时刻，下面一行结束时刻，数字左对齐。段和原始记录共用。
+/// 段的开始时刻用墨色，沿左边找时间时先看到它；结束时刻和展开后的原始记录用淡色。
 struct TimelineTimeColumn: View {
   let times: ReviewTime.Times
+  var nested = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(times.end == nil ? times.start : times.start + "–")
-      if let end = times.end { Text(end) }
+    VStack(alignment: .leading, spacing: 3) {
+      Text(times.start).fontWeight(nested ? .regular : .medium).foregroundStyle(nested ? Palette.muted : Palette.ink)
+      if let end = times.end { Text(end).foregroundStyle(Palette.muted) }
     }
-    .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+    .font(.system(size: TextSize.caption)).monospacedDigit()
     .fixedSize(horizontal: true, vertical: false)
     .frame(width: TimelineReadingLayout.timeWidth, alignment: .leading)
     .accessibilityElement(children: .ignore)
@@ -178,7 +189,8 @@ struct TimelineSourceIcons: View {
 
 struct TimelineRowStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.background(configuration.isPressed ? Palette.fill : Color.clear)
+    configuration.label.background(configuration.isPressed ? Palette.fill : Color.clear,
+                                   in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
       .pressFeedback(configuration.isPressed)
   }
 }

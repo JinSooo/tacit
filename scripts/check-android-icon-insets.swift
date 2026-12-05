@@ -1,7 +1,7 @@
 import AppKit
 
-// Pixel regression for the launcher ring touching the tile edge. Inspect rendered assets,
-// not the drawing constants: the 108dp layer is cropped to a 72dp launcher viewport.
+// Pixel regression for the adaptive icon mark. Inspect rendered assets, not the drawing constants:
+// the 108dp layer is cropped to a 72dp launcher viewport, and the ensō must sit centered inside it.
 let root = URL(fileURLWithPath: CommandLine.arguments.count > 1
   ? CommandLine.arguments[1] : "assets/icons/generated/android/res")
 var failures: [String] = []
@@ -23,10 +23,10 @@ for density in ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"] {
     }
     let viewport = Double(size) * 72 / 108
     let diameter = Double(max(right - left + 1, bottom - top + 1)) / viewport
-    // The accepted full icon has a ring spanning ~69% of its dark tile. Allow raster rounding.
+    // The Mac icon's ensō spans ~65% of its tile. Allow raster rounding.
     let centered = abs(left - (size - 1 - right)) <= 1 && abs(top - (size - 1 - bottom)) <= 1
-    if !(0.65...0.72).contains(diameter) || !centered || image.pixelsHigh != size {
-      failures.append("\(path): ring covers \(Int((diameter * 100).rounded()))% of viewport; expected 65–72%, centered")
+    if !(0.62...0.70).contains(diameter) || !centered || image.pixelsHigh != size {
+      failures.append("\(path): mark covers \(Int((diameter * 100).rounded()))% of viewport; expected 62–70%, centered")
     }
     checked += 1
   }

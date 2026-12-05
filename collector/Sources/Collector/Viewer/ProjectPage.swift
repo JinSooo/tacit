@@ -21,10 +21,9 @@ struct ProjectPage: View {
         projectOverview
         evidenceLinks
         VStack(alignment: .leading, spacing: 12) {
-          sectionTitle(L10n.inProgress)
+          sectionTitle(L10n.inProgress).padding(.horizontal, TimelineReadingLayout.edge)
           ongoingWork
         }
-        .padding(.horizontal, TimelineReadingLayout.edge)
         // “正在推进”就是 AI 查项目进展时看到的事项，随整理变化，和下面两块一样自己重读。
         .task(id: store.revision) {
           while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(30)) }
@@ -131,10 +130,12 @@ struct ProjectPage: View {
   @ViewBuilder private var ongoingWork: some View {
     if reading.contextRevision == store.revision, let error = context.error {
       Placeholder(kind: .error(error) { Task { await loadContext() } })
+        .padding(.horizontal, TimelineReadingLayout.edge)
     } else if reading.contextRevision == store.revision, let list = context.value {
       if list.isEmpty {
         Text(L10n.noTasksInProgress)
           .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(list) { thread in
@@ -145,9 +146,11 @@ struct ProjectPage: View {
         }
         Text(L10n.newSessionsGetContextForTheseTasks)
           .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          .padding(.horizontal, TimelineReadingLayout.edge)
       }
     } else {
       DelayedProgress(label: L10n.loadingTasksInProgress)
+        .padding(.horizontal, TimelineReadingLayout.edge)
     }
   }
 
@@ -264,14 +267,14 @@ private struct ProjectContextRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true)
       Button { Motion.animate { onToggle() } } label: {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(thread.title).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
+        // 和时间线的段同一种行：不画分隔线，指着时整行浅底，箭头只在指着或展开时出现（不出现时仍占位）。
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
             if let brief = thread.cardSummary {
               Text(brief).font(.system(size: TextSize.body)).foregroundStyle(Palette.readingBody)
-                .lineSpacing(TextSize.lineSpacing(TextSize.body))
+                .lineSpacing(TextSize.lineSpacing(TextSize.body) + 2)
             }
             if let open = thread.open, !open.isEmpty {
               VStack(alignment: .leading, spacing: 5) {
@@ -283,15 +286,22 @@ private struct ProjectContextRow: View {
                   }
                 }
               }
-              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).padding(.top, 3)
+              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).padding(.top, 2)
             }
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          DisclosureChevron(expanded: expanded).foregroundStyle(expanded ? accent : Palette.muted)
+          DisclosureChevron(expanded: expanded)
+            .foregroundStyle(expanded ? accent : Palette.muted)
+            .opacity(hovering || expanded ? 1 : 0)
+            .animation(Motion.quick, value: hovering)
+            .padding(.leading, 12)
         }
-        .multilineTextAlignment(.leading).padding(.vertical, 12)
-        .background(Palette.fill.opacity(hovering ? 1 : 0))
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, TimelineReadingLayout.edge)
+        .padding(.vertical, 14)
+        .background(hovering ? Palette.fill.opacity(0.7) : .clear,
+                    in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
@@ -304,7 +314,7 @@ private struct ProjectContextRow: View {
           Button(L10n.whatAIRemembers) { store.path.append(.thread(thread.id)) }
             .buttonStyle(.accentLink).font(.system(size: TextSize.caption))
         }
-        .padding(.leading, 16).padding(.bottom, 16)
+        .padding(.leading, TimelineReadingLayout.edge + 16).padding(.bottom, 16)
         .transition(.reveal)
       }
     }

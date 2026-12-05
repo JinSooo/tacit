@@ -54,7 +54,9 @@
   .items { position: relative; margin-top: 14px; }
   .items::before { content: ""; position: absolute; left: 63.5px; top: 8px; bottom: 26px; width: 1px; background: var(--line); }
   .item { display: grid; grid-template-columns: 52px 18px 1fr; column-gap: 4px; margin-bottom: 12px; }
-  .item time { font-size: 11.5px; color: var(--muted); padding-top: 2px; font-variant-numeric: tabular-nums; }
+  /* 起止时刻两行：开始墨色、结束淡色，和 App 时间线一样。 */
+  .item .times { display: grid; align-content: start; gap: 1px; padding-top: 2px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .item .times time:first-child { color: var(--ink); font-weight: 500; }
   .item .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); margin: 6px 0 0 4px; position: relative; }
   .item.old .dot { background: var(--dot-old); }
   .item h4 { font-size: 13.4px; font-weight: 600; }
@@ -101,10 +103,10 @@
     <div class="tl-head"><h3 class="serif" data-t="date"></h3><span class="chip" data-t="modes"></span></div>
     <p class="overview serif" data-t="overview"></p>
     <div class="items">
-      <div class="item"><time>15:10</time><span class="dot"></span><div><h4 data-t="i1"></h4><p data-t="i1d"></p></div></div>
-      <div class="item"><time>14:00</time><span class="dot"></span><div><h4 data-t="i2"></h4><p data-t="i2d"></p>
+      <div class="item"><span class="times"><time>15:10</time><time>15:42</time></span><span class="dot"></span><div><h4 data-t="i1"></h4><p data-t="i1d"></p></div></div>
+      <div class="item"><span class="times"><time>14:00</time><time>14:18</time></span><span class="dot"></span><div><h4 data-t="i2"></h4><p data-t="i2d"></p>
         <div class="evidence"><small data-t="evTitle"></small><span data-t="ev"></span></div></div></div>
-      <div class="item old"><time>11:20</time><span class="dot"></span><div><h4 data-t="i3"></h4><p data-t="i3d"></p></div></div>
+      <div class="item old"><span class="times"><time>11:20</time><time>11:48</time></span><span class="dot"></span><div><h4 data-t="i3"></h4><p data-t="i3d"></p></div></div>
     </div>
   </div>
 </section>

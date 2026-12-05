@@ -40,16 +40,21 @@ struct ExportIcons {
     NSError(domain: "IconExport", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
   }
 
+  /// 满底的方图（Apple touch、maskable、商店图）：和 Mac 图标同一比例，圆相约占 65%。
   static func fullBleed(_ rect: CGRect) {
     AppIconArt.drawBackground(in: rect)
-    AppIconArt.drawMark(in: rect.insetBy(dx: rect.width * 0.1, dy: rect.height * 0.1))
+    AppIconArt.drawMark(in: rect)
   }
 
   static func androidMark(_ layer: CGRect, monochrome: Bool = false) {
-    // 108dp 图层裁到桌面可见区域后，圆环仍应有清晰的深色留白。
-    // 圆环外径约 49dp；彩色、单色和预览使用同一比例。
-    AppIconArt.drawMark(in: layer.insetBy(dx: layer.width * 0.175, dy: layer.height * 0.175),
-                       monochrome: monochrome)
+    // 108dp 图层裁到桌面可见的 72dp 后，圆相约占 66%（约 47dp），落在 66dp 安全圆里；按外形边界居中。
+    (monochrome ? NSColor.white : AppIconArt.rgb(AppIconArt.ink)).setFill()
+    Enso.fit(in: layer, fraction: 0.44).path.fill()
+  }
+
+  /// 官网和 macOS 26 图标用的 SVG：同一组圆相参数。
+  static func svg(_ body: String, size: Int = 1024) -> String {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(size)\" height=\"\(size)\" viewBox=\"0 0 1024 1024\">\(body)</svg>\n"
   }
 
   static func status(_ state: StatusIconArt.State, in rect: CGRect, white: Bool = false, radiusRatio: CGFloat = 0.27) {
@@ -100,7 +105,7 @@ struct ExportIcons {
     for size in [16, 32, 48] {
       let data = try png("web/public/icons/favicon-\(size).png", size: size) { rect in
         AppIconArt.drawBackground(in: rect)
-        AppIconArt.drawMark(in: rect.insetBy(dx: rect.width * 0.1, dy: rect.height * 0.1), compact: true)
+        AppIconArt.drawMark(in: rect, compact: true)
       }
       favicons.append((size, data))
     }
@@ -130,7 +135,7 @@ struct ExportIcons {
     try text("""
     <?xml version="1.0" encoding="utf-8"?>
     <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-      <solid android:color="#211F1D" />
+      <solid android:color="#F6F3EC" />
     </shape>
     """, "\(base)/android/res/drawable/ic_launcher_background.xml")
     for version in [26, 33] {
@@ -146,6 +151,53 @@ struct ExportIcons {
       }
     }
     try png("\(base)/android/play-store-512.png", size: 512, draw: fullBleed)
+
+    // macOS 26 起的应用图标（Icon Composer 格式）：浅色纸底墨笔，深色炭底象牙白笔；系统负责光泽、染色和透明样式。
+    func srgb(_ v: UInt32) -> String {
+      String(format: "srgb:%.5f,%.5f,%.5f,1.00000", Double((v >> 16) & 0xff) / 255, Double((v >> 8) & 0xff) / 255, Double(v & 0xff) / 255)
+    }
+    func fill(_ light: UInt32, _ dark: UInt32, tinted: UInt32? = nil) -> String {
+      let tint = tinted.map { ", { \"appearance\" : \"tinted\", \"value\" : { \"solid\" : \"\(srgb($0))\" } }" } ?? ""
+      return "[ { \"value\" : { \"solid\" : \"\(srgb(light))\" } }, { \"appearance\" : \"dark\", \"value\" : { \"solid\" : \"\(srgb(dark))\" } }\(tint) ]"
+    }
+    let icon = "collector/Resources/AppIcon.icon"
+    try text(svg("<path fill=\"#000000\" fill-rule=\"evenodd\" d=\"\(Enso.svgPath())\"/>"), "\(icon)/Assets/enso.svg")
+    try text("""
+    {
+      "fill-specializations" : \(fill(AppIconArt.background, AppIconArt.darkBackground)),
+      "groups" : [
+        {
+          "layers" : [
+            { "fill-specializations" : \(fill(AppIconArt.ink, AppIconArt.darkInk, tinted: 0xFFFFFF)), "glass" : true, "image-name" : "enso.svg", "name" : "enso" }
+          ],
+          "shadow" : { "kind" : "neutral", "opacity" : 0.35 },
+          "specular" : true,
+          "translucency" : { "enabled" : false, "value" : 0 }
+        }
+      ],
+      "supported-platforms" : { "squares" : [ "macOS" ] }
+    }
+
+    """, "\(icon)/icon.json")
+
+    // 官网：标志、favicon 和 Apple touch 图标与应用图标同源。
+    let site = "site/src/assets"
+    let mark = { (style: Enso.Style) in
+      svg("<rect width=\"1024\" height=\"1024\" rx=\"230\" fill=\"#F6F3EC\"/><path fill=\"#1C1B1A\" fill-rule=\"evenodd\" d=\"\(Enso.svgPath(style))\"/>", size: 120)
+    }
+    try text(mark(.init()), "\(site)/mark.svg")
+    try text(mark(.init(weight: 1.45, tailFloor: 0.3, dryBrush: false)), "\(site)/mark-compact.svg")
+    var siteFavicons: [(Int, Data)] = []
+    for size in [16, 32, 48] {
+      let data = try png(size == 32 ? "\(site)/favicon-32.png" : "\(base)/site/favicon-\(size).png", size: size) { rect in
+        AppIconArt.drawBackground(in: rect)
+        AppIconArt.drawMark(in: rect, compact: true)
+      }
+      siteFavicons.append((size, data))
+    }
+    try write(ico(siteFavicons), "\(site)/favicon.ico")
+    try png("\(site)/apple-touch-icon.png", size: 180, draw: fullBleed)
+    try png("\(site)/icon-192.png", size: 192, draw: AppIconArt.draw)
 
     // 预览由同一绘图源产生，不使用生图稿；菜单栏按实际像素显示。
     try png("\(base)/preview.png", size: 1200, height: 670) { rect in
@@ -168,7 +220,7 @@ struct ExportIcons {
         label("\(size) px", CGFloat(590 + i * 145), 390, size: 14)
       }
       label("Menu bar / 18 px", 590, 330)
-      AppIconArt.rgb(AppIconArt.background).setFill()
+      AppIconArt.rgb(0x2A2A2C).setFill()
       CGRect(x: 825, y: 275, width: 220, height: 38).fill()
       for (i, state) in [StatusIconArt.State.recording, .paused, .warning].enumerated() {
         status(state, in: CGRect(x: 590 + i * 70, y: 285, width: 18, height: 18))
@@ -185,7 +237,8 @@ struct ExportIcons {
         NSGraphicsContext.saveGraphicsState()
         let mask = i == 0 ? NSBezierPath(ovalIn: tile) : NSBezierPath(roundedRect: tile, xRadius: i == 1 ? 28 : 8, yRadius: i == 1 ? 28 : 8)
         mask.addClip()
-        AppIconArt.drawBackground(in: tile)
+        // 单色层由系统着色，预览放在深色底上看轮廓。
+        if i == 2 { AppIconArt.rgb(0x2A2A2C).setFill(); tile.fill() } else { AppIconArt.drawBackground(in: tile) }
         // Launcher 的可见窗口是 72dp，原始前景图层 108dp。
         let layer = tile.insetBy(dx: -30, dy: -30)
         androidMark(layer, monochrome: i == 2)

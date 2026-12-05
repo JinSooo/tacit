@@ -25,9 +25,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -74,14 +76,18 @@ internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean
     }
 }
 
-/** When a segment started and, under it, when it ended. Digits line up, and a screen reader hears one range. */
+/**
+ * When a segment started and, under it, when it ended. Digits line up, and a screen reader hears one range.
+ * The start is in ink so the eye finds it when scanning down the left edge; the end is muted (same as the Mac).
+ */
 @Composable
 internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double) {
     val format = uiFormat()
     val (from, to) = format.segmentTimes(start, end, activeSeconds)
     Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp)
-        .clearAndSetSemantics { contentDescription = listOfNotNull(from, to).joinToString("–") }) {
-        Caption(if (to == null) from else "$from–")
+        .clearAndSetSemantics { contentDescription = listOfNotNull(from, to).joinToString("–") },
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.ink)
         if (to != null) Caption(to)
     }
 }
@@ -91,21 +97,31 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, onClic
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
         TimelineTimes(item.start, item.end, item.activeSeconds)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f)) {
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             CrossSwap(item.title to item.description) { (title, description) ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    // Sources sit at the end of the title's first line; the description below uses the full
+                    // width, so every row wraps at the same edge (same as the Mac timeline).
+                    Row {
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        if (item.sources.isNotEmpty()) TitleLineMarks {
+                            item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
+                        }
+                    }
                     if (description.isNotBlank()) Text(description, color = tacitColors.muted)
-                }
-            }
-            if (item.sources.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item.sources.distinct().forEach { SourceIcon(it, 14.dp) }
                 }
             }
         }
     }
+}
+
+/** 16dp marks (source icons, the privacy lock) centred on the first line of an 18/26 title, whatever the font scale. */
+@Composable
+internal fun TitleLineMarks(content: @Composable RowScope.() -> Unit) {
+    val line = with(LocalDensity.current) { MaterialTheme.typography.titleLarge.lineHeight.toDp() }
+    Row(Modifier.padding(start = 12.dp, top = ((line - 16.dp) / 2).coerceAtLeast(0.dp)),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
 @Composable

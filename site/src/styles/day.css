@@ -157,11 +157,18 @@
   border-right: 1.5px solid var(--muted);
   border-bottom: 1.5px solid var(--muted);
   transform: rotate(45deg);
+  opacity: 0;
   content: "";
 }
 
+.day-segment summary:hover::after,
+.day-segment summary:focus-visible::after,
+.day-segment[open] summary::after {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .day-segment summary::after { transition: transform var(--t-standard) var(--ease); }
+  .day-segment summary::after { transition: transform var(--t-standard) var(--ease), opacity var(--t-quick) var(--ease); }
 }
 
 .day-segment[open] summary::after {
@@ -221,23 +228,28 @@
   to { opacity: 1; transform: scaleX(1); }
 }
 
-.day-segment time {
-  padding-top: 2px;
-}
-
 .day-segment-text {
   display: grid;
-  gap: 2px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
   min-width: 0;
   padding-right: 24px;
 }
 
 .day-segment-text strong {
+  grid-area: 1 / 1;
   font-weight: 600;
   line-height: 1.4;
 }
 
+.day-segment-text > :not(strong, .day-sources) {
+  grid-column: 1 / -1;
+}
+
+/* 来源图标只占标题那一行的右端，描述在下面占满整栏。 */
 .day-sources {
+  grid-area: 1 / 2;
+  align-self: start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -355,12 +367,9 @@
   content: "";
 }
 
-.day-chart-lanes li:nth-child(1) { --day-source-color: color-mix(in oklab, var(--muted) 62%, oklch(61% .12 270)); }
-.day-chart-lanes li:nth-child(2) { --day-source-color: color-mix(in oklab, var(--muted) 62%, oklch(64% .13 315)); }
-.day-chart-lanes li:nth-child(3) { --day-source-color: color-mix(in oklab, var(--muted) 42%, var(--accent)); }
-.day-chart-lanes li:nth-child(4) { --day-source-color: color-mix(in oklab, var(--muted) 56%, oklch(68% .13 62)); }
-.day-chart-lanes li:nth-child(5) { --day-source-color: color-mix(in oklab, var(--muted) 62%, oklch(62% .12 12)); }
-.day-chart-lanes li:nth-child(6) { --day-source-color: color-mix(in oklab, var(--muted) 58%, oklch(65% .12 226)); }
+/* 按来源角色上色，和 App 详细档一致：AI 工具赭红，对话（聊天、录音）梅紫。 */
+.day-chart-lanes li[data-lane="ai"] { --day-source-color: var(--lane-ai); }
+.day-chart-lanes li[data-lane="talk"] { --day-source-color: var(--lane-talk); }
 
 .day-hour-list {
   margin-top: 16px;

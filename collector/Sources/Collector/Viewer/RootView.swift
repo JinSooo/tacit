@@ -269,7 +269,14 @@ struct SidebarLabel: View {
     Label {
       Text(title).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
     } icon: {
-      PhIcon(icon, size: 16).foregroundStyle(Palette.muted).frame(width: 16)
+      PhIcon(icon, size: 16).foregroundStyle(IconStyle()).frame(width: 16)
+    }
+  }
+
+  /// 平时浅灰；选中行是深灰底，图标跟文字一起反白，固定的浅灰在上面几乎看不见。
+  private struct IconStyle: ShapeStyle {
+    func resolve(in env: EnvironmentValues) -> some ShapeStyle {
+      env.backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.muted)
     }
   }
 }

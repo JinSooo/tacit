@@ -2,31 +2,34 @@ import AppKit
 
 func fail(_ message: String) -> Never { fputs(message + "\n", stderr); exit(1) }
 
-// 检查方案 A「墨轴纪事」菜单栏图标的实际渲染像素：左侧竖轴连贯、右侧三段活动条互不粘连。
-let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "assets/icons/generated/menubar")
-for size in [18, 36, 54] {
-  let url = root.appendingPathComponent("recording-\(size).png")
-  guard let data = try? Data(contentsOf: url), let image = NSBitmapImageRep(data: data) else {
-    fail("缺少菜单栏图标：\(size)px")
+/// 数连通块：filled 为 true 数笔画，为 false 数空白。
+func regions(_ image: NSBitmapImageRep, filled: Bool) -> Int {
+  let w = image.pixelsWide, h = image.pixelsHigh
+  var seen = [Bool](repeating: false, count: w * h), count = 0
+  func on(_ x: Int, _ y: Int) -> Bool { ((image.colorAt(x: x, y: y)?.alphaComponent ?? 0) >= 0.5) == filled }
+  for start in 0..<(w * h) where !seen[start] && on(start % w, start / w) {
+    count += 1
+    var stack = [start]; seen[start] = true
+    while let i = stack.popLast() {
+      let x = i % w, y = i / w
+      for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] where nx >= 0 && ny >= 0 && nx < w && ny < h {
+        let j = ny * w + nx
+        if !seen[j] && on(nx, ny) { seen[j] = true; stack.append(j) }
+      }
+    }
   }
-  // StatusIconArt.draw 有 5% 外边距，竖轴中心位于 0.05 + 0.90 * 0.22 = 24.8% 处。
-  let railX = Int(floor(Double(size) * 0.248))
-  let barX = Int(floor(Double(size) * 0.56))
-
-  var railRuns = 0, railPrev = false
-  for y in 0..<image.pixelsHigh {
-    let filled = (image.colorAt(x: railX, y: y)?.alphaComponent ?? 0) >= 0.45
-    if filled && !railPrev { railRuns += 1 }
-    railPrev = filled
-  }
-  guard railRuns == 1 else { fail("菜单栏 \(size)px 左侧时间轴应连续不断裂，实际检测到 \(railRuns) 段") }
-
-  var barRuns = 0, barPrev = false
-  for y in 0..<image.pixelsHigh {
-    let filled = (image.colorAt(x: barX, y: y)?.alphaComponent ?? 0) >= 0.45
-    if filled && !barPrev { barRuns += 1 }
-    barPrev = filled
-  }
-  guard barRuns == 3 else { fail("菜单栏 \(size)px 右侧应有 3 段独立活动条，实际检测到 \(barRuns) 段") }
+  return count
 }
-print("Mac 菜单栏墨轴图标：18 / 36 / 54px 像素回归通过。")
+
+// 菜单栏圆相：笔画连成一笔、开口真的开着（圈里的空白和外面连通），暂停和缺权限在圈里各多两块。
+let root = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "assets/icons/generated/menubar")
+for (name, strokes) in [("recording", 1), ("paused", 3), ("warning", 3)] {
+  for size in [18, 36, 54] {
+    guard let data = try? Data(contentsOf: root.appendingPathComponent("\(name)-\(size).png")),
+          let image = NSBitmapImageRep(data: data) else { fail("缺少菜单栏图标：\(name) \(size)px") }
+    let ink = regions(image, filled: true), blank = regions(image, filled: false)
+    guard ink == strokes else { fail("菜单栏 \(name) \(size)px 应有 \(strokes) 块笔画，实际 \(ink) 块") }
+    guard blank == 1 else { fail("菜单栏 \(name) \(size)px 的圆相开口被糊住了（空白分成 \(blank) 块）") }
+  }
+}
+print("Mac 菜单栏圆相图标：3 种状态 × 18 / 36 / 54px 像素回归通过。")

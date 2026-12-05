@@ -21,6 +21,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Tacit</string>
   <key>CFBundleExecutable</key><string>Tacit</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>NSAccentColorName</key><string>AccentColor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.12.0</string>
@@ -81,13 +82,15 @@ cp ../native/whisper/whisper-model-LICENSE.txt "$APP/Contents/Resources/licenses
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 ditto vendor/Sparkle-2.10.1/Sparkle.framework "$SPARKLE"
 rm -rf "$SPARKLE/Versions/B/XPCServices" "$SPARKLE/XPCServices"
-# 应用图标由采集端自己画（AppIconArt），这里导出成 icns。
+# 应用图标：Resources/AppIcon.icon（scripts/export-icons.sh 从 IconArt.swift 生成）编进 Assets.car，macOS 26 起随深色、
+# 染色、透明样式切换，14 / 15 用 actool 一并生成的位图；icns 由采集端自己画（小尺寸笔画加粗），留给只认 icns 的地方。
 mkdir -p "$APP/Contents/Resources"
 # 查看窗口和菜单栏的图标字体（Phosphor，MIT），启动时注册到进程。
 cp -R Resources/Phosphor "$APP/Contents/Resources/Phosphor"
 # 侧栏选中底色和侧栏图标跟随应用的 AccentColor，SwiftUI 的 .tint 管不到；使用暖灰选中态；内容区的强调色单独由 Palette 控制。
-xcrun actool Resources/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
-  --minimum-deployment-target 14.0 --output-partial-info-plist build/assets-info.plist >/dev/null
+xcrun actool Resources/AppIcon.icon Resources/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 14.0 --app-icon AppIcon --include-all-app-icons \
+  --output-partial-info-plist build/assets-info.plist >/dev/null
 rm -rf build/AppIcon.iconset
 "$APP/Contents/MacOS/Tacit" --render-icon build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"

@@ -54,7 +54,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 
 ## Visual direction
 
-The site looks like a sheet of paper that keeps filling in as the day goes on. The app icon sets the direction. A thin vertical line connects three activity bars of decreasing length, and the copper-green dot marks the activity in progress.
+The site looks like a sheet of paper that keeps filling in as the day goes on. The app icon sets the direction: a single ink circle drawn in one stroke on paper, left open where the unsaid part goes.
 
 - Use `--paper`, a subtle alternating `--band`, and thin rules to divide sections. On desktop, center each homepage section within the viewport. On mobile, let sections flow. Reserve the copper-green `--accent` for links, the current location, activity bars, and occasional emphasis.
 - The terminal in the `ai` section uses `.band-night`, the same warm charcoal as the icon. The rest of the section and the documentation code blocks stay on the paper background.

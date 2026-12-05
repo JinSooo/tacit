@@ -592,8 +592,8 @@ private struct SearchExcerptRow: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6).padding(.leading, inset).padding(.trailing, TimelineReadingLayout.edge)
-        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
+                    in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

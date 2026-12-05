@@ -1,5 +1,5 @@
 // 用本机 Chrome 无头模式和 ffmpeg把 assets/readme/hero.html 渲染成 README 首页的四张大图（2160×1212）。
-// 用法：bun scripts/render-readme-hero.ts [输出目录，默认 assets/readme；默认目录时同时更新官网中文分享封面]
+// 用法：bun scripts/render-readme-hero.ts [输出目录，默认 assets/readme；默认目录时同时更新官网中英文分享封面]
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -33,8 +33,10 @@ for (const [lang, theme, name] of targets) {
   console.log(file);
 }
 
-// 官网中文分享封面就是中文浅色版。只在输出到仓库默认目录时同步，避免试渲染覆盖官网资产。
+// 官网分享封面就是对应语言的浅色版，换图标时两种语言一起换。只在输出到仓库默认目录时同步，避免试渲染覆盖官网资产。
 if (out === join(root, "assets/readme")) {
-  copyFileSync(join(out, "hero-light.png"), join(root, "site/src/assets/og-cover.png"));
-  console.log(join(root, "site/src/assets/og-cover.png"));
+  for (const [from, to] of [["hero-light.png", "og-cover.png"], ["hero-en-light.png", "og-cover-en.png"]]) {
+    copyFileSync(join(out, from), join(root, "site/src/assets", to));
+    console.log(join(root, "site/src/assets", to));
+  }
 }
