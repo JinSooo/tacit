@@ -973,8 +973,10 @@ public extension L10n {
       switch status {
       case "无法解除录音启动保护，请重启 Tacit 再试。": return "Restart Tacit and try enabling recording again."
       case "音频存储不可用，请检查磁盘空间后重启 Tacit。": return "Audio storage is unavailable. Check disk space and restart Tacit."
-      case "录音启动失败，请检查麦克风权限和输入设备。", "麦克风启动失败，请检查麦克风权限和输入设备。":
+      case "录音启动失败，请检查麦克风权限和输入设备。":
         return "Recording couldn't start. Check microphone permission and the selected input."
+      case "麦克风启动失败，请检查麦克风权限和输入设备。":
+        return "The microphone couldn't start. Check its permission and the selected input."
       case "音频处理跟不上，已停止该路录音": return "Audio processing couldn't keep up, so this input stopped recording."
       case "麦克风处理失败，已停止录音。": return "Microphone processing failed and recording stopped."
       case "音频处理失败，已停止录音。": return "Audio processing failed and recording stopped."

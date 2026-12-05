@@ -134,19 +134,20 @@ public extension L10n {
   static var more: String { text(zh: "更多", en: "More") }
   static var backToSimple: String { text(zh: "回到简约", en: "Back to Simple") }
   static var addANoteMenu: String { text(zh: "补写…", en: "Add Note…") }
+  static var addTimelineNote: String { text(zh: "补写…", en: "Add note…") }
   static func onlyShowing(_ names: String) -> String { text(zh: "只看：\(names)", en: "Only: \(names)") }
   static var clearFilter: String { text(zh: "清除筛选", en: "Clear filter") }
   static var noTasksInProgress: String { text(zh: "现在没有正在推进的事。", en: "No tasks in progress.") }
   static var newSessionsGetContextForTheseTasks: String { text(zh: "AI 工具查项目进展时会看到这几件事。", en: "AI tools see these tasks when they check project progress.") }
   static var loadingTasksInProgress: String { text(zh: "正在读取正在推进的事", en: "Loading tasks in progress…") }
-  static var noSummaryToShowForThisProject: String { text(zh: "这个项目还没有可展示的整理结果。", en: "No summary to show for this project.") }
+  static var noRecentProjectActivity: String { text(zh: "这个项目还没有最近活动。", en: "No recent activity in this project yet.") }
   static var loadEarlierDays: String { text(zh: "加载更早的日期", en: "Load earlier days") }
   static var loadingProjectProgress: String { text(zh: "正在读取项目进展", en: "Loading project progress…") }
   static var collapseTaskHistory: String { text(zh: "收起这件事的经过", en: "Collapse task history") }
   static var expandTaskHistory: String { text(zh: "展开这件事的经过", en: "Expand task history") }
   static var whatAIRemembers: String { text(zh: "AI 记住的要点", en: "What AI remembers") }
   static var loadingTaskHistory: String { text(zh: "正在读取这件事的经过", en: "Loading task history…") }
-  static var noHistoryToShowForThisTask: String { text(zh: "这件事还没有可展示的经过。", en: "No history to show for this task.") }
+  static var noTaskActivity: String { text(zh: "这件事还没有活动记录。", en: "No activity for this task yet.") }
   static var taskInProgress: String { text(zh: "进行中", en: "In progress") }
   static var paused: String { text(zh: "已暂停", en: "Paused") }
   static var done: String { text(zh: "已完成", en: "Done") }

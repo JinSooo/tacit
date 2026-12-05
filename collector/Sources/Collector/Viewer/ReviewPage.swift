@@ -301,7 +301,7 @@ private struct ReviewDayContent: View {
     @Bindable var filter = reading.detailed
     let lanes = self.lanes, devices = self.devices
     Section {
-      Button(L10n.addANoteMenu) { store.addingNote = true }.keyboardShortcut("n")
+      Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
     }
     if density == .compact {
       Section {
