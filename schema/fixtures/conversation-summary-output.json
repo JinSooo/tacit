@@ -1,0 +1,160 @@
+[
+  {
+    "name": "one reliable fact and no points",
+    "lang": "zh",
+    "input": {
+      "title": "展柜颜色",
+      "summary": "决定用红色。",
+      "points": []
+    },
+    "output": {
+      "title": "展柜颜色",
+      "summary": "决定用红色。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "five sentences and five repetitive points",
+    "lang": "zh",
+    "input": {
+      "title": "  展柜试装安排 ",
+      "summary": "  确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。准备备件。 ",
+      "points": [
+        " 确认图纸。 ",
+        "确定周六试装！",
+        "  核对接线图 ",
+        "核对接线图",
+        "   "
+      ]
+    },
+    "output": {
+      "title": "展柜试装安排",
+      "summary": "确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。",
+      "points": [
+        "核对接线图"
+      ]
+    },
+    "problem": "摘要有 5 句，最多 4 句"
+  },
+  {
+    "name": "version and decimal dots with Chinese sentence ends",
+    "lang": "zh",
+    "input": {
+      "title": "试装版本",
+      "summary": "确认 v1.2.3。长度 2.5 米！周五复查？结果待核对。",
+      "points": [
+        "长度 2.5 米！"
+      ]
+    },
+    "output": {
+      "title": "试装版本",
+      "summary": "确认 v1.2.3。长度 2.5 米！周五复查？结果待核对。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "version and decimal dots with English sentence ends",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram. Set aside spare lights.",
+      "points": [
+        "We chose v1.2.3.",
+        "Confirm delivery",
+        "Confirm delivery",
+        "Can we test Friday?",
+        ""
+      ]
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram.",
+      "points": [
+        "Confirm delivery"
+      ]
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "punctuation alone is not a summary",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "?! ...",
+      "points": []
+    },
+    "output": null,
+    "problem": "Use a nonempty title and at least one summary sentence"
+  },
+  {
+    "name": "one sentence without terminal punctuation",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "We confirmed the width",
+      "points": []
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "We confirmed the width",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "quoted sentence ends",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "They asked “Red?” I agreed. The width is 2.5 meters. Bring the diagram.",
+      "points": [
+        "They asked “Red?”"
+      ]
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "They asked “Red?” I agreed. The width is 2.5 meters. Bring the diagram.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "eight English title words and eighty summary words are accepted",
+    "lang": "en",
+    "input": {
+      "title": "A trial layout for the new display case",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "output": {
+      "title": "A trial layout for the new display case",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "nine English title words exceed the limit",
+    "lang": "en",
+    "input": {
+      "title": "A trial layout for the new display case design",
+      "summary": "We confirmed the width.",
+      "points": []
+    },
+    "output": null,
+    "problem": "title must have at most 8 words"
+  },
+  {
+    "name": "eighty-one English summary words exceed the limit",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "output": null,
+    "problem": "summary must have at most 80 words"
+  }
+]

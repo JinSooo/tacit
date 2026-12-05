@@ -39,6 +39,7 @@ import { composePolish, composeReview, copyItemClaims, incrementalReview, overvi
 import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
+import { checkConversationOutput } from "./prompts/conversation-output.ts";
 
 export interface LLM { complete<T>(req: LLMRequest): Promise<LLMResult<T>> }
 export interface Deps { db: HubDB; llm: LLM; now?: () => number; log?: (line: string) => void; checkModelConfig?: () => string | null }
@@ -514,12 +515,15 @@ export async function conversationStep(d: Deps, now: number) {
     let applied = false;
     const summarize = async (req: LLMRequest) => {
       calls++;
-      const r = await complete<P.ConversationOutput>(d, req,
+      const r = await complete<P.ConversationOutput>(d, { ...req, recheck: (value, first) => {
+        const check = checkConversationOutput(value as P.ConversationOutput, lang);
+        // On the retry, a usable four-sentence prefix is sufficient.
+        return first && check.output ? null : check.problem;
+      } },
         lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined);
       if (!r.ok) return null;
       used.push(r.call_id);
-      const out = { title: r.data.title.trim(), summary: r.data.summary.trim(), points: r.data.points.map(p => p.trim()).filter(Boolean) };
-      return out.title && out.summary ? out : null;
+      return checkConversationOutput(r.data, lang).output;
     };
     try {
       const candidates: P.ConversationOutput[] = [];
