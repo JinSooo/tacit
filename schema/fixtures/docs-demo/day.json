@@ -154,7 +154,7 @@
       "title": { "en": "Print both photo layouts", "zh": "打印两种照片版式" },
       "recordIds": ["01KBEAC0000000000000000008"],
       "lines": [
-        { "time": "14:02", "speaker": "self", "text": { "en": "Print a single-page photo and a two-page layout before choosing the booklet cover.", "zh": "定访谈册封面前，先打印一张单页照片和一份双页版式。" } }
+        { "time": "14:02", "speaker": "self", "text": { "en": "Print both the single-page and two-page layouts.", "zh": "单页和双页版式都打印一份。" } }
       ]
     }
   ]
