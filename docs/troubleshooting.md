@@ -2,13 +2,13 @@ English | [简体中文](zh/troubleshooting.md)
 
 # Troubleshooting Tacit
 
-When reporting a problem, include what happened, when it happened, and your diagnostics. Open **Settings › Maintenance › Diagnostics** in Tacit, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
+When reporting a problem, include what happened, when it happened, and your diagnostics. In Tacit, open **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
 
 Keep your data directory, key backup, and links with access tokens private.
 
 ## Trace an operation
 
-On Mac or Windows, open **Settings › Maintenance › Diagnostics › Report a problem**. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
+Open **Settings › Advanced › Diagnostics › Report a problem** on Mac or **Settings › Maintenance › Diagnostics › Report a problem** on Windows. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
 
 If a device was offline, reconnect it to the same Hub and generate a fresh report for the original time range. The report can show the device queue, each delivery attempt and the Hub receipt. A successful retry remains visible alongside the earlier failure. Previously generated reports keep the evidence available at the time.
 
@@ -26,21 +26,21 @@ Check the **Setup checklist** at the top of the Timeline. While the service is s
 
 ## Records or a source are missing
 
-For a gap earlier in the day, open **Settings › Maintenance › Diagnostics › Report a problem**, choose **Capture state** and **Custom range**, and enter the local start and end times. Each device shows its last observed pause, source and permission states before the range, followed by observations inside it. For example, a microphone permission denial observed at 10:15 can explain missing recordings from that point. If a device was offline, generate a fresh report after it reconnects. An unobserved period or a marked gap leaves the cause uncertain.
+For a gap earlier in the day, open **Settings › Advanced › Diagnostics › Report a problem** on Mac (**Settings › Maintenance › Diagnostics › Report a problem** on Windows), choose **Capture state** and **Custom range**, and enter the local start and end times. Each device shows its last observed pause, source and permission states before the range, followed by observations inside it. For example, a microphone permission denial observed at 10:15 can explain missing recordings from that point. If a device was offline, generate a fresh report after it reconnects. An unobserved period or a marked gap leaves the cause uncertain.
 
-Open **Settings › Sources** and select the missing source. Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). On both Mac and Windows, **WeChat conversations** is optional—if it isn't in the list yet, add it from **Add source** (Mac) or **Add data source** (Windows). Include the source name and its status in your report.
+Open **Settings › Sources** and select the missing source (on Mac, Screen activity, Screen text, and Browser are under **Screen and web**). Check whether it's on, what permissions it has, its status, and when it last ran. You can also switch the Timeline to **Detailed** and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). On both Mac and Windows, **WeChat conversations** is optional—if it isn't in the list yet, add it from **Add source** (Mac) or **Add data source** (Windows). Include the source name and its status in your report.
 
 ## An AI search missed a record
 
-In **Settings › Maintenance › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
+In **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
 
 ## Summaries aren't updating
 
 1. Check the **Setup checklist** at the top of the Timeline. It opens automatically on first launch and shows what needs attention, such as neither Claude Code nor Codex being installed, an invalid key, or a usage limit. You can click **Test connection** right from the checklist.
-2. Open **Settings › AI models**. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
+2. Open **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
 3. On Mac, if you use a proxy, Tacit uses the macOS HTTP/HTTPS system proxy automatically. PAC auto-proxy isn't supported yet—switch your proxy app to System Proxy / Global or TUN mode and test again.
 
-When reporting the issue, send the text from **View reason** together with your diagnostics from **Settings › Maintenance › Diagnostics**.
+When reporting the issue, send the text from **View reason** together with your diagnostics from **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows.
 
 ## A recording hasn't been transcribed
 

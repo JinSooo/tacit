@@ -101,9 +101,9 @@ Tacit requires an Apple silicon Mac running macOS 14 or later.
 The **Setup checklist** at the top of the Timeline then opens automatically and shows what's left to do.
 
 - Grant the permissions you need from the checklist or under **Settings › Sources**.
-- Choose a Summary model in **Settings › AI models**, click **Test connection**, and click **Save**. Tacit uses your local Claude Code sign-in by default, or Codex automatically if only Codex is installed. You can also enter an API endpoint and key.
+- Choose a Summary model in **Settings › AI › Summary model**, click **Test connection**, and click **Save**. Tacit uses your local Claude Code sign-in by default, or Codex automatically if only Codex is installed. You can also enter an API endpoint and key.
 - Choose what to record under **Settings › Sources**. Enabling recording for the first time downloads about 270 MB of speech models.
-- Connect Claude Code or Codex under **Settings › AI tools**. Save a key backup under **Settings › Maintenance**.
+- Connect Claude Code or Codex under **Settings › AI**. Save a key backup under **Settings › General › Automatic backup**.
 
 See the [trial guide](docs/trial-guide.md) for a first-run walkthrough or [troubleshooting](docs/troubleshooting.md) if Tacit has trouble opening, recording, or transcribing.
 
@@ -124,23 +124,23 @@ Windows can host a shared timeline or use an Admin invitation to join an existin
 Tacit requires an arm64 phone running Android 9 or later.
 
 1. Download `Tacit-<version>.apk` from the latest `Tacit v<version> - Android` entry in [Releases](https://github.com/JinSooo/tacit/releases) and install it.
-2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Speech transcription**, then listen to a sample and confirm your voice once.
-3. **With a computer.** Create an invite QR code in **Settings › Devices & connections › Devices** on your Mac or Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
-4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › Phone conversation summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
+2. On first launch, enable recording and grant microphone access. Download the speech models in **Settings › Advanced › Speech transcription** (also shown on the Settings home until the models are ready), then listen to a sample and confirm your voice once.
+3. **With a computer.** Create an invite QR code in **Settings › Devices** on your Mac, or **Settings › Devices & connections › Devices** on a Windows PC. Scan it under **Settings › Connect to a computer** on the phone. With View permission, the phone can sync transcripts and display the full Timeline. A Relay mailbox can carry encrypted updates while you're away.
+4. **On its own.** Recordings and transcripts stay in encrypted storage on the phone. You can configure an OpenAI-compatible endpoint under **Settings › Advanced › Phone conversation summaries** to summarize individual conversations. See [Tacit for Android](android/README.md).
 
 <details>
 <summary><b>Run the Background service on a server with Docker</b></summary>
 
-The Mac app runs its Background service locally by default. If you want it to run on a Linux server or a Windows PC with Docker, use the public `ghcr.io/jinsooo/tacit-hub` image for `linux/amd64` or `linux/arm64`. After starting the container, generate an admin Invite link on the server and paste it under **Settings › Devices & connections › Connect to a remote service** on the Mac. See the [server deployment guide](docs/server-deployment.md).
+The Mac app runs its Background service locally by default. If you want it to run on a Linux server or a Windows PC with Docker, use the public `ghcr.io/jinsooo/tacit-hub` image for `linux/amd64` or `linux/arm64`. After starting the container, generate an admin Invite link on the server. On the Mac, open **Settings › Advanced › Background service**, click **Connect…** next to **Remote service**, and paste the link. See the [server deployment guide](docs/server-deployment.md).
 
 </details>
 
 > [!NOTE]
-> Tacit checks for work every 15 minutes. Model calls count toward your API or account usage. In **Settings › AI models**, you can change when activities and the Day overview update, and set a daily token limit. At the limit, Tacit pauses summary calls until the next day. Draft activities still appear.
+> Tacit checks for work every 15 minutes. Model calls count toward your API or account usage. In **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows), you can change when activities and the Day overview update, and set a daily token limit. At the limit, Tacit pauses summary calls until the next day. Draft activities still appear.
 
 ## Connect AI tools
 
-Connect Claude Code, Codex, or Claude Desktop in **Settings › AI tools** on Mac and Windows (Antigravity also supports one-click connect on Mac). For any other MCP-compatible AI tool, copy the standard MCP configuration from **Other AI tools** on the same page. Connected tools can check the current Project's progress, search records, and append records when you ask.
+Connect Claude Code, Codex, or Claude Desktop in **Settings › AI** on Mac or **Settings › AI tools** on Windows (Antigravity also supports one-click connect on Mac). For any other MCP-compatible AI tool, copy the standard MCP configuration from **Other AI tools** on the same page. Connected tools can check the current Project's progress, search records, and append records when you ask.
 
 For example, you can ask:
 
@@ -173,9 +173,9 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - Tacit detects private browser windows by title. Some browsers or languages may be missed. Pause recording before handling sensitive material.
 - App exclusions are built in. Custom exclusions are currently unavailable.
 - In local mode, management, Web view, and MCP listen on localhost. Pairing a device opens a separate encrypted device port.
-- Manage Collect, View, and Admin permissions under **Settings › Devices & connections › Devices**. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
-- Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Devices & connections › Relay mailbox** to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
-- On Mac and Windows, open **Settings › Sources** to add a local [file source plugin](docs/plugins.md). Review the files or folders it can read, then enable it. Windows supports the file-reading API used by the bundled examples and local drive paths.
+- Manage Collect, View, and Admin permissions under **Settings › Devices** on Mac or **Settings › Devices & connections › Devices** on Windows. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
+- Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Devices › Relay mailbox** on Mac (shown once you have a second device) or **Settings › Devices & connections › Relay mailbox** on Windows to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
+- To add a local [file source plugin](docs/plugins.md), open **Settings › Advanced › Install plugin from a folder…** on Mac or **Settings › Sources** on Windows. Review the files or folders it can read, then enable it. Windows supports the file-reading API used by the bundled examples and local drive paths.
 - Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>
