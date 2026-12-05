@@ -17,7 +17,7 @@ struct ProjectPage: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 32) {
+      VStack(alignment: .leading, spacing: 40) {
         projectOverview
         evidenceLinks
         VStack(alignment: .leading, spacing: 12) {
@@ -84,7 +84,7 @@ struct ProjectPage: View {
     let showsName = store.section != .project(id) || !sidebarVisible
     let brief = reading.overview?.revision == store.revision ? reading.overview?.brief : nil
     if showsName || brief != nil {
-      VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 10) {
         if showsName {
           Text(store.project(id)?.name ?? L10n.project)
             .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
@@ -120,7 +120,7 @@ struct ProjectPage: View {
             Text([time, source].compactMap { $0 }.joined(separator: " · "))
               .multilineTextAlignment(.leading)
           }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
         }
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -129,12 +129,11 @@ struct ProjectPage: View {
 
   @ViewBuilder private var ongoingWork: some View {
     if reading.contextRevision == store.revision, let error = context.error {
-      Placeholder(kind: .error(error) { Task { await loadContext() } })
+      ReadingNote(text: error, tone: .problem) { Task { await loadContext() } }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if reading.contextRevision == store.revision, let list = context.value {
       if list.isEmpty {
-        Text(L10n.noTasksInProgress)
-          .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.noTasksInProgress, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         VStack(alignment: .leading, spacing: 0) {
@@ -145,7 +144,7 @@ struct ProjectPage: View {
           }
         }
         Text(L10n.newSessionsGetContextForTheseTasks)
-          .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
     } else {
@@ -156,17 +155,17 @@ struct ProjectPage: View {
 
   @ViewBuilder private var results: some View {
     if current, let error = timeline.error {
-      Placeholder(kind: .error(error) { Task { await load() } })
+      ReadingNote(text: error, tone: .problem) { Task { await load() } }
+        .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let page = timeline.value {
       if page.days.isEmpty {
-        Text(L10n.noSummaryToShowForThisProject)
-          .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.noSummaryToShowForThisProject, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: 28) {
           ForEach(localTimelineGroups(page.days)) { group in
             if let day = TimelineDay.date(group.date) {
-              VStack(alignment: .leading, spacing: 6) {
+              VStack(alignment: .leading, spacing: 4) {
                 TimelineDayHeading(day: day).padding(.horizontal, TimelineReadingLayout.edge)
                 VStack(spacing: 0) {
                   ForEach(group.items, id: \.timelineRowKey) { item in
@@ -184,17 +183,18 @@ struct ProjectPage: View {
         }
         if let next = page.nextCursor {
           Button(L10n.loadEarlierDays) { Task { await loadMore(before: next) } }.buttonStyle(.accentLink)
-            .font(.system(size: TextSize.caption)).disabled(loadingMore)
+            .font(.system(size: TextSize.meta)).disabled(loadingMore)
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
         if let moreError {
-          Text(moreError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
+          Text(moreError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
             .padding(.horizontal, TimelineReadingLayout.edge)
             .transition(.notice)
         }
       }
     } else {
       DelayedProgress(label: L10n.loadingProjectProgress)
+        .padding(.horizontal, TimelineReadingLayout.edge)
     }
   }
 
@@ -273,11 +273,10 @@ private struct ProjectContextRow: View {
           VStack(alignment: .leading, spacing: 6) {
             Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
             if let brief = thread.cardSummary {
-              Text(brief).font(.system(size: TextSize.body)).foregroundStyle(Palette.readingBody)
-                .lineSpacing(TextSize.lineSpacing(TextSize.body) + 2)
+              Text(brief).readingText()
             }
             if let open = thread.open, !open.isEmpty {
-              VStack(alignment: .leading, spacing: 5) {
+              VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(open.prefix(2).enumerated()), id: \.offset) { _, fact in
                   Label {
                     Text(fact)
@@ -286,7 +285,7 @@ private struct ProjectContextRow: View {
                   }
                 }
               }
-              .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).padding(.top, 2)
+              .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).padding(.top, 2)
             }
           }
           .fixedSize(horizontal: false, vertical: true)
@@ -309,10 +308,10 @@ private struct ProjectContextRow: View {
       .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
       .accessibilityHint(expanded ? L10n.collapseTaskHistory : L10n.expandTaskHistory)
       if expanded {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
           StoryUpdates(threadId: thread.id, location: location)
           Button(L10n.whatAIRemembers) { store.path.append(.thread(thread.id)) }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+            .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
         }
         .padding(.leading, TimelineReadingLayout.edge + 16).padding(.bottom, 16)
         .transition(.reveal)

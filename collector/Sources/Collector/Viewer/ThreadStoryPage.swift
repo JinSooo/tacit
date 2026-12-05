@@ -10,17 +10,20 @@ struct ThreadStoryPage: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 28) {
         if reading.loadedRevision == store.revision, let error = title.error {
-          Placeholder(kind: .error(error) { Task { await load() } })
+          ReadingNote(text: error, tone: .problem) { Task { await load() } }
+            .padding(.horizontal, TimelineReadingLayout.edge)
         } else if reading.loadedRevision == store.revision, let name = title.value {
           Text(name)
             .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
+            .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, TimelineReadingLayout.edge)
             .accessibilityAddTraits(.isHeader)
-          StoryUpdates(threadId: id, location: location)
+          StoryUpdates(threadId: id, location: location, standalone: true)
         } else {
           DelayedProgress(label: L10n.loadingTaskHistory)
+            .padding(.horizontal, TimelineReadingLayout.edge)
         }
       }
       .modifier(TimelineReadingWidth())
@@ -47,14 +50,18 @@ struct ThreadStoryPage: View {
   }
 }
 
+/// 按天分组的页面里每一天的小标题：和时间线的大日期同一种宋体，星期用淡色小字。
+/// 天和天之间靠这一行和上面的留白分开，不画线。
 struct TimelineDayHeading: View {
   let day: Date
 
   var body: some View {
-    let title = AppLanguage.current == .zh ? "\(Fmt.date(day)) \(ViewerFormat.weekday(day))" : Fmt.date(day)
-    Text(title)
-      .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-      .accessibilityAddTraits(.isHeader)
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(Fmt.date(day)).font(.serif(TextSize.title)).foregroundStyle(Palette.ink)
+      Text(ViewerFormat.weekday(day)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
   }
 }
 
@@ -63,6 +70,8 @@ struct StoryUpdates: View {
   let threadId: String
   @Environment(ViewerStore.self) private var store
   var location = ReadingSession.Location()
+  /// 单独成页时没有经过就是整页没内容，用宋体那一句；嵌在项目页里只是这一件事没有经过，用正文小字。
+  var standalone = false
   private var reading: StoryUpdatesReading {
     store.session(in: location.stack).state(location.child("story/\(threadId)")) { StoryUpdatesReading() }
   }
@@ -71,16 +80,18 @@ struct StoryUpdates: View {
   var body: some View {
     Group {
       if reading.loadedRevision == store.revision, let error = story.error {
-        Placeholder(kind: .error(error) { Task { await load() } })
+        ReadingNote(text: error, tone: .problem) { Task { await load() } }
+          .padding(.horizontal, TimelineReadingLayout.edge)
       } else if reading.loadedRevision == store.revision, let days = story.value {
         if days.isEmpty {
-          Text(L10n.noHistoryToShowForThisTask)
-            .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+          ReadingNote(text: L10n.noHistoryToShowForThisTask, scale: standalone ? .page : .section)
+            .padding(.horizontal, TimelineReadingLayout.edge)
         } else {
           updates(days)
         }
       } else {
         DelayedProgress(label: L10n.loadingTaskHistory)
+          .padding(.horizontal, TimelineReadingLayout.edge)
       }
     }
     .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
@@ -88,10 +99,10 @@ struct StoryUpdates: View {
 
   private func updates(_ days: [HubAPI.TimelineResult.Day]) -> some View {
     // 一件事可能跨几百天，按天惰性排版。
-    LazyVStack(alignment: .leading, spacing: 12) {
+    LazyVStack(alignment: .leading, spacing: 28) {
       ForEach(localTimelineGroups(days).reversed()) { group in
         if let day = TimelineDay.date(group.date) {
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 4) {
             TimelineDayHeading(day: day).padding(.horizontal, TimelineReadingLayout.edge)
             VStack(spacing: 0) {
               ForEach(group.items.reversed(), id: \.timelineRowKey) { item in

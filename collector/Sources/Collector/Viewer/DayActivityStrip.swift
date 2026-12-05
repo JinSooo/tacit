@@ -35,10 +35,9 @@ struct DayActivityStrip: View {
         .frame(height: 14)
         Text(ReviewTime.clock(end, on: day))
       }
-      .font(.system(size: TextSize.caption).monospacedDigit())
+      .font(.system(size: TextSize.meta).monospacedDigit())
       .foregroundStyle(Palette.muted)
-      .padding(.vertical, 5).padding(.bottom, 8)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairline).frame(height: 1) }
+      .padding(.vertical, 4)
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isImage)
       .accessibilityLabel(L10n.confirmedActivityPeriods)

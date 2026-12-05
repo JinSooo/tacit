@@ -109,21 +109,19 @@ struct MenuBarPanel: View {
   }
 
   var panel: some View {
+    // 几块之间不画线，靠留白分开：状态、此刻和近 1 小时、最近几段、底部按钮。
     VStack(alignment: .leading, spacing: 0) {
       searchField.padding(.horizontal, 12).padding(.top, 12)
-      status.padding(.horizontal, 16).padding(.vertical, 14)
-      Divider()
+      status.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
       VStack(alignment: .leading, spacing: 16) {
         nowText
         if model.snapshot.hour?.isEmpty != true { hourStrip }
       }
       .padding(16)
-      Divider()
-      recentList.padding(.vertical, 6)
-      Divider()
+      recentList.padding(.bottom, 4)
       // 左右和顶部状态行一样留 16：右边的按钮和暂停按钮对齐，左边的文字和上面的文字对齐。
       // 图标按钮自带 8 的内边距：左右各留 8，图标和文字正好落在 16 的位置，和上面对齐。
-      footer.padding(.horizontal, 8).padding(.vertical, 8)
+      footer.padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
     }
     .frame(width: Self.width)
     .fixedSize(horizontal: false, vertical: true)

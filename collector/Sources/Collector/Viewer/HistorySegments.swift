@@ -68,7 +68,7 @@ struct SegmentRow: View {
     Button(action: action) {
       HStack(alignment: .top, spacing: 12) {
         Text(SegmentText.time(segment))
-          .font(.system(size: TextSize.caption)).monospacedDigit()
+          .font(.system(size: TextSize.meta)).monospacedDigit()
           .foregroundStyle(Palette.muted)
           .frame(width: RecordRow.timeWidth, alignment: .trailing)
           .lineLimit(1)
@@ -96,7 +96,7 @@ struct SegmentRow: View {
           if segment.apps.count > 1 { apps }
           else if segment.thread != nil, let app = segment.apps.first {
             // 只有一个应用时，图标在行首，时长在行尾。
-            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           }
         }
         Spacer(minLength: 8)
@@ -115,7 +115,7 @@ struct SegmentRow: View {
           .frame(minWidth: AppLanguage.current == .zh ? 44 : 72, alignment: .trailing)
           .help(block.records.count == 1 ? "" : expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
         }
-        .font(.system(size: TextSize.caption))
+        .font(.system(size: TextSize.meta))
         .foregroundStyle(Palette.muted)
         .fixedSize()
         .padding(.top, 2)
@@ -142,7 +142,7 @@ struct SegmentRow: View {
     ViewThatFits(in: .horizontal) {
       ForEach(Array(stride(from: min(4, segment.apps.count), through: 1, by: -1)), id: \.self) { n in chips(n) }
     }
-    .font(.system(size: TextSize.caption))
+    .font(.system(size: TextSize.meta))
     .foregroundStyle(Palette.muted)
   }
 
@@ -172,32 +172,33 @@ struct SegmentInspector: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 24) {
+      VStack(alignment: .leading, spacing: 28) {
         header
         if !items.isEmpty {
-          VStack(alignment: .leading, spacing: 16) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
+          VStack(alignment: .leading, spacing: 20) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
         } else if segment.thread == nil, let windows = SegmentText.windows(block, limit: 6) {
           text(windows)
         }
         if segment.apps.count > 1 { appList }
       }
-      .padding(20)
+      .padding(.horizontal, 24).padding(.vertical, 20)
     }
     .background(Palette.paper)
   }
 
   private func summary(_ item: DayDiary.Item) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: 6) {
       if item.title != SegmentText.title(block) {
-        Text(item.title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink)
+        Text(item.title).font(.system(size: TextSize.reading, weight: .medium)).foregroundStyle(Palette.ink)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
       if !item.description.isEmpty { text(item.description) }
     }
   }
 
+  /// 右侧详情和记录页一样是读的地方，用阅读正文的字号和行距。
   private func text(_ value: String) -> some View {
-    Text(value).font(.system(size: TextSize.body)).lineSpacing(TextSize.lineSpacing(TextSize.body)).foregroundStyle(Palette.readingBody)
+    Text(value).readingText()
       .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
   }
 
@@ -217,14 +218,14 @@ struct SegmentInspector: View {
               } else { ProjectTag(name: p) }
             }
             if let s = threadStatus(segment.thread?.status ?? ""), segment.thread?.status != "active" {
-              Text(s).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+              Text(s).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
             }
           }
-          Text(timeLine).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+          Text(timeLine).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
         }
       }
       Text(SegmentText.title(block)).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        .lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
   }
 
@@ -242,10 +243,10 @@ struct SegmentInspector: View {
         ForEach(segment.apps, id: \.self) { a in
           HStack(spacing: 8) {
             SourceGlyph(source: a.source, app: a.app, size: 16)
-            Text(SegmentText.appName(a, in: block)).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
+            Text(SegmentText.appName(a, in: block)).font(.system(size: TextSize.reading)).foregroundStyle(Palette.readingBody)
             Spacer()
             Text(a.seconds >= 60 ? Fmt.duration(a.seconds) : L10n.recordCount(a.records, grouped: false))
-              .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+              .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
           }
         }
       }
@@ -274,7 +275,7 @@ struct SegmentChat: View {
           RecordRow(record: record, run: nil, selected: record.id == selected, expanded: false, nested: true) { open(record) }
         case .chat(let name, let messages):
           ChatExcerpt(name: entries.count > 1 ? name : nil, messages: messages, selected: selected,
-                      timeWidth: RecordRow.timeWidth, gutter: 50, open: open)
+                      timeWidth: RecordRow.timeWidth, gutter: 50, textSize: TextSize.body, open: open)
         }
       }
     }
@@ -320,7 +321,7 @@ struct MinorSegmentsRow: View {
     Button(action: action) {
       HStack(alignment: .center, spacing: 12) {
         Text(span)
-          .font(.system(size: TextSize.caption)).monospacedDigit()
+          .font(.system(size: TextSize.meta)).monospacedDigit()
           .foregroundStyle(Palette.muted)
           .frame(width: RecordRow.timeWidth, alignment: .trailing)
           .lineLimit(1)
@@ -341,7 +342,7 @@ struct MinorSegmentsRow: View {
           Text(L10n.shortActivityCount(blocks.count)).monospacedDigit()
           DisclosureChevron(expanded: expanded, size: 10, sideways: true)
         }
-        .font(.system(size: TextSize.caption))
+        .font(.system(size: TextSize.meta))
         .foregroundStyle(Palette.muted)
         .fixedSize()
       }
@@ -362,7 +363,7 @@ struct MinorSegmentsRow: View {
 struct TimelineOmissionLabel: View {
   var body: some View {
     Text(L10n.notOnTimeline)
-      .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize()
+      .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).fixedSize()
       .help(L10n.notOnTimelineHelp)
   }
 }

@@ -17,6 +17,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -45,6 +49,15 @@ internal fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun GroupDivider() = HorizontalDivider(color = tacitColors.line)
+
+/** A bar under scrolling reading text: 16dp of paper fading in above it instead of a rule. */
+internal fun Modifier.paperFadeAbove(paper: Color): Modifier = drawBehind {
+    val fade = 16.dp.toPx()
+    drawRect(
+        Brush.verticalGradient(listOf(paper.copy(alpha = 0f), paper), startY = -fade, endY = 0f),
+        topLeft = Offset(0f, -fade), size = Size(size.width, fade),
+    )
+}.background(paper)
 
 @Composable
 internal fun Caption(text: String, modifier: Modifier = Modifier, color: Color = tacitColors.muted) {
