@@ -512,7 +512,15 @@ final class HubClient: @unchecked Sendable {
 /// runner 通过本地 HTTP 或设备通道把记录交给 hub，数据库只由 hub 打开。
 /// 所有运行排在一个串行队列里：常规增量、单个"立即运行"和维护导入互不并发，同一插件不会同时跑两份。
 final class PluginScheduler {
-  struct Outcome { let ok: Bool; let accepted: Int; let text: String; let at: Date }
+  struct Outcome {
+    let ok: Bool; let accepted: Int; let at: Date
+    /// 读的时候才按当前显示语言写出来：切换语言后，没再运行的来源也不留旧语言的字。
+    private let render: () -> String
+    var text: String { render() }
+    init(ok: Bool, accepted: Int, text: @autoclosure @escaping () -> String, at: Date) {
+      self.ok = ok; self.accepted = accepted; self.render = text; self.at = at
+    }
+  }
   let config: Config
   var plugins: [String] { DataSourceCatalog.plugins.map(\.id) + installedExtensions().map(\.id) }
   private var active = Set<String>()
@@ -764,8 +772,9 @@ final class PluginScheduler {
     trace?.record(.result, outcome, .init(duration: Date().timeIntervalSince(started),
                                           accepted: accepted.flatMap { $0 >= 0 ? $0 : nil },
                                           code: cancelled ? .interrupted : (ok ? nil : .unknown)))
-    let text = PluginImport.outcomeText(ok: ok, exitStatus: p.terminationStatus, accepted: accepted, elapsed: Date().timeIntervalSince(started), failure: failure, warnings: warnings)
-    return set(name, Outcome(ok: ok, accepted: accepted ?? 0, text: text, at: Date()))
+    let exitStatus = p.terminationStatus, elapsed = Date().timeIntervalSince(started)
+    return set(name, Outcome(ok: ok, accepted: accepted ?? 0, text: PluginImport.outcomeText(
+      ok: ok, exitStatus: exitStatus, accepted: accepted, elapsed: elapsed, failure: failure, warnings: warnings), at: Date()))
   }
 
   private func set(_ name: String, _ v: Outcome) -> Outcome { lock.lock(); last[name] = v; lock.unlock(); return v }

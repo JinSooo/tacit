@@ -35,12 +35,14 @@ extension DataSourceStatus {
   public var category: SourceCategory { SourceCategory.forID(id) }
   public var needsAttention: Bool { enabled && (!ok || needsPermission) }
   /// 开关已经说明启用与否，这里只写开关说明不了的：缺权限、出错、暂停和来源自己的进度。
+  /// 来源的进度按详情页同样的办法换成当前显示语言（微信、录音和旧快照存的是中文）。
   public func overviewStatus(paused: Bool) -> String {
     if !enabled { return "" }
     if needsPermission {
       return L10n.text(zh: "需要\(permissionName ?? "系统")权限",
                        en: permissionName.map { "\(L10n.permission($0)) permission required" } ?? "System permission required")
     }
+    let detail = L10n.Settings.sourceStatus(detail, source: id, succeeded: ok)
     if !ok { return detail.isEmpty ? L10n.text(zh: "运行失败", en: "Couldn't run") : detail }
     if paused { return L10n.text(zh: "记录暂停中", en: "Recording paused") }
     if running { return L10n.text(zh: "正在运行", en: "Running") }

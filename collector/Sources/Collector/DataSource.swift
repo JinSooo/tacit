@@ -28,7 +28,7 @@ final class PluginSource: DataSource {
   func runNow() { scheduler.run([descriptor.id], since: nil) }
   var running: Bool { scheduler.isRunning(descriptor.id) }
   var detail: (text: String, ok: Bool) {
-    if !scheduler.available { return ("安装不完整，请重新安装 Tacit", false) }
+    if !scheduler.available { return (L10n.Settings.reinstallTacit, false) }
     // 运行中、没运行过由“上次运行”那一行说，这里不重复。
     if running { return ("", true) }
     guard let o = scheduler.outcome(descriptor.id) else { return ("", true) }
