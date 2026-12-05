@@ -52,7 +52,7 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
     ? repositoryPath(session.cwd, "win32") : session.cwd;
   const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
   const ref = `${session.id}#${new Date(Number(hour)).toISOString()}`;
-  let body = "", firstUser: string | undefined, start = 0, end = 0;
+  let body = "", firstUser: string | undefined, start = 0, end = 0, redactions = 0;
   const flush = async () => {
     const part = bucket.part + 1;
     const record: RecordV1 = {
@@ -60,12 +60,13 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
       source_ref: part === 1 ? ref : `${ref}#${part}`,
       kind: "span", t_start: toLocalIso(start), t_end: toLocalIso(end),
       context: { app, cwd, repo }, title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
-      body, capture: { method: "file" }, sensitivity: "normal",
+      body, capture: { method: "file" }, sensitivity: redactions ? "redacted" : "normal",
+      ...(redactions ? { redactions } : {}),
     };
     if (!validateRecord(record).ok) throw new Error("记录不符合契约");
     await options.onRecord?.(record);
     bucket.part = part;
-    body = ""; firstUser = undefined;
+    body = ""; firstUser = undefined; redactions = 0;
   };
   for (const message of messages) {
     let text = message.text;
@@ -78,6 +79,7 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
     if (body && body.length + 2 + rendered.length > BODY_LIMIT) await flush();
     if (!body) start = message.time;
     end = message.time;
+    redactions += message.redactions ?? 0;
     if (firstUser === undefined && message.role === "user") firstUser = shorten(message.text, 40);
     body += body ? "\n\n" + rendered : rendered;
   }
@@ -308,8 +310,11 @@ if (import.meta.main) {
   try {
     const args = parsePluginArgs();
     if (args.since && !Number.isFinite(args.since.getTime())) throw new Error("--since 必须是有效的 RFC3339 时间");
-    // runner 首次运行也会传 --state，文件还不存在，按首次运行处理；文件存在但损坏时明确失败，不能默默当成首次运行导致增量丢失。
-    const state = args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) as State : undefined;
+    // The trusted runner sends decrypted state on a private pipe. Standalone reads
+    // still accept an explicit checkpoint file and fail if it is malformed.
+    const state = args.stateFile === "-"
+      ? (JSON.parse(fs.readFileSync(0, "utf8")) as State | null) ?? undefined
+      : args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) as State : undefined;
     let sessionWarnings: SessionWarnings | undefined;
     const checkpoint = await collect({
       device: args.device, since: args.since?.getTime(), state, lang: cliLanguage(),

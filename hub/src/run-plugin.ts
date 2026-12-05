@@ -10,6 +10,9 @@ import { spawn } from "node:child_process";
 import { HubDB, type IngestResult } from "./db.ts";
 import { pluginRecordPolicy } from "./plugin-policy.ts";
 import { jsonLines } from "./jsonl.ts";
+import { openSessionCheckpoint, SessionCheckpointError } from "./session-checkpoint.ts";
+import type { OpenSecretStoreOptions } from "./secrets/index.ts";
+import { parsePluginArgs, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 
 /** 中枢返回 503（库忙）时每次重试前等待的毫秒数，合计约 7.75 秒。 */
 const BUSY_RETRY_MS = [250, 500, 1000, 2000, 4000];
@@ -46,6 +49,8 @@ export async function runPlugin(options: {
   dataDir: string; name: string; command: string[]; device?: string;
   allowedSource?: string; sandbox?: PluginSandbox; env?: NodeJS.ProcessEnv; cwd?: string;
   report?: (summary: PluginSummary) => void; platform?: NodeJS.Platform;
+  /** Inject OS secret-store commands in tests. */
+  sessionSecrets?: Pick<OpenSecretStoreOptions, "run" | "runDpapi">;
 }): Promise<PluginSummary> {
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(options.name)) throw new Error("插件名称无效");
   if (!options.command.length) throw new Error("缺少插件命令");
@@ -104,23 +109,16 @@ export async function runPlugin(options: {
   const dir = join(options.dataDir, "plugins", options.name);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, "state.json");
-  const isolation = options.sandbox && { sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command };
-  const windowsSandbox = isolation && process.platform === "win32" ? windowsSandboxLaunch(isolation) : undefined;
-  const launch = windowsSandbox ?? (isolation ? sandboxLaunch(isolation) : options);
-  const args = launch.command.slice(1);
-  if (!windowsSandbox) args.push("--device", device, "--state", stateFile);
-  const child = spawn(launch.command[0]!, args,
-    { stdio: [windowsSandbox ? "pipe" : "ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd,
-      detached: process.platform !== "win32", windowsHide: true });
-  if (windowsSandbox) {
-    child.stdin!.on("error", () => {}); // Spawn/exit and the sandbox handshake report launch failures.
-    child.stdin!.end(windowsSandbox.input(device));
-  }
+  const isSession = options.name === "agent-sessions" && !options.sandbox;
+  let sessionState: ReturnType<typeof openSessionCheckpoint> | undefined;
+  let staged: ReturnType<ReturnType<typeof openSessionCheckpoint>["stage"]> | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  let exited: Promise<number> | undefined;
+  let windowsSandbox: ReturnType<typeof windowsSandboxLaunch> | undefined;
   let diagnostic = "";
-  child.stderr!.setEncoding("utf8");
-  child.stderr!.on("data", (chunk: string) => { diagnostic = (diagnostic + chunk).slice(0, 8192); });
   let interrupted = false;
   const kill = (signal: NodeJS.Signals) => {
+    if (!child) return;
     try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch {}
   };
   let forceStop: ReturnType<typeof setTimeout> | undefined;
@@ -129,17 +127,6 @@ export async function runPlugin(options: {
     forceStop ??= setTimeout(() => kill("SIGKILL"), 2000); forceStop.unref();
   };
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
-  const started = new Promise<void>((resolve, reject) => {
-    child.once("spawn", () => resolve());
-    child.once("error", reject);
-  });
-  // 立刻注册 error/close，避免很快退出的进程在读完 stdout 前丢失事件。
-  const exited = new Promise<number>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => resolve(code ?? 1));
-  });
-  // 在异步读取 stdout 时，启动失败也不会产生未处理的 rejection。
-  void exited.catch(() => {});
   const summary: PluginSummary = { accepted: 0, duplicates: 0, rejected: 0, exitCode: 1, filtered: 0, stateWritten: false, protocolErrors: 0, released: 0, releaseErrors: 0 };
   const batchLimit = isStdio ? STDIO_BATCH_LIMIT : 500;
   let batch: unknown[] = [];
@@ -160,10 +147,74 @@ export async function runPlugin(options: {
     batch = [];
     batchBytes = 0;
   };
+  const queue = async (value: unknown) => {
+    const record = (windowsHub || isSession) && value && typeof value === "object" && !Array.isArray(value) ? { ...value, device } : value;
+    if (isStdio) {
+      const size = Buffer.byteLength(JSON.stringify(record));
+      // 留出外层 JSON 键和记录数组开销，确保加密前的 body 不超过 4 MiB。
+      if (batch.length > 0 && batchBytes + size + 129 > STDIO_BYTE_LIMIT) await flush();
+      batchBytes += size + (batch.length ? 1 : 0);
+    }
+    batch.push(record);
+    if (batch.length === batchLimit) await flush();
+  };
+  const acknowledged = () => !interrupted && !storageFailed && !summary.rejected;
+  const deliver = () => sessionState!.deliver(async (record) => {
+    if (acknowledged()) await queue(record);
+    return acknowledged();
+  }, async () => {
+    if (acknowledged()) await flush();
+    return acknowledged();
+  });
+  const report = () => { options.report?.(summary); return summary; };
+  const sessionOperation = async <T>(op: () => T | Promise<T>): Promise<T> => {
+    try { return await op(); }
+    catch (error) {
+      if (error instanceof SessionCheckpointError) throw error;
+      throw new SessionCheckpointError("session_state_storage");
+    }
+  };
   try {
+    if (isSession) {
+      const since = parsePluginArgs(options.command.slice(1)).since?.getTime();
+      sessionState = await sessionOperation(() => openSessionCheckpoint(dir, {
+        env: options.env, dataDir: options.dataDir, platform: options.platform, ...options.sessionSecrets,
+      }, Number.isFinite(since) ? since : undefined));
+      summary.stateWritten = await sessionOperation(deliver);
+      if (!acknowledged()) {
+        summary.exitCode = interrupted ? 143 : 0;
+        summary.failure = interrupted ? "interrupted" : storageFailed ? "storage" : "rejected";
+        return report();
+      }
+      staged = await sessionOperation(() => sessionState!.stage());
+    }
+    const isolation = options.sandbox && { sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command };
+    windowsSandbox = isolation && process.platform === "win32" ? windowsSandboxLaunch(isolation) : undefined;
+    const launch = windowsSandbox ?? (isolation ? sandboxLaunch(isolation) : options);
+    const args = launch.command.slice(1);
+    if (!windowsSandbox) args.push("--device", device, "--state", sessionState ? "-" : stateFile);
+    const processChild = child = spawn(launch.command[0]!, args,
+      { stdio: [windowsSandbox || sessionState ? "pipe" : "ignore", "pipe", "pipe"], env: launch.env, cwd: launch.cwd,
+        detached: process.platform !== "win32", windowsHide: true });
+    processChild.stderr!.setEncoding("utf8");
+    processChild.stderr!.on("data", (chunk: string) => { diagnostic = (diagnostic + chunk).slice(0, 8192); });
+    const started = new Promise<void>((resolve, reject) => {
+      processChild.once("spawn", () => resolve());
+      processChild.once("error", reject);
+    });
+    // Register before consuming stdout, since the child can exit immediately.
+    exited = new Promise<number>((resolve, reject) => {
+      processChild.once("error", reject);
+      processChild.once("close", (code) => resolve(code ?? 1));
+    });
+    void exited.catch(() => {});
+    if (windowsSandbox || sessionState) {
+      processChild.stdin!.on("error", () => {}); // Spawn/exit and the sandbox handshake report launch failures.
+      processChild.stdin!.end(windowsSandbox ? windowsSandbox.input(device) : sessionState!.input());
+    }
     // Bun 在 ENOENT 时不会结束 stdout；必须先确认启动成功，再等待输出流。
     await started;
-    for await (const line of jsonLines(child.stdout!)) {
+    for await (const line of jsonLines(processChild.stdout!)) {
       try {
         if (interrupted) continue;
         const message = JSON.parse(line);
@@ -174,25 +225,18 @@ export async function runPlugin(options: {
             if (policy === "invalid") { summary.rejected++; continue; }
             if (policy === "blocked") { summary.filtered++; continue; }
           }
-          if (isStdio) {
-            const size = Buffer.byteLength(JSON.stringify(message.record)) + (batch.length ? 1 : 0);
-            // 留出外层 JSON 键和记录数组开销，确保加密前的 body 不超过 4 MiB。
-            if (batch.length > 0 && batchBytes + size + 128 > STDIO_BYTE_LIMIT) await flush();
-            batch.push(message.record);
-            batchBytes += Buffer.byteLength(JSON.stringify(message.record)) + (batch.length > 1 ? 1 : 0);
-          } else {
-            const record = message.record;
-            batch.push(windowsHub && record && typeof record === "object" && !Array.isArray(record) ? { ...record, device } : record);
-          }
-          if (batch.length === batchLimit) await flush();
+          if (staged) {
+            if (!validateRecord(message.record).ok) { summary.rejected++; continue; }
+            await sessionOperation(() => staged!.record(message.record as RecordV1));
+          } else await queue(message.record);
         } else if (message.type === "checkpoint" && Object.hasOwn(message, "state")) {
           if (message.release !== undefined && (!Array.isArray(message.release) || !message.release.every((p: unknown) => typeof p === "string"))) throw new Error();
           // Sandboxed plugins cannot write buffers, so they must not use the trusted runner as a deletion proxy.
-          if (options.sandbox && message.release?.length) throw new Error();
+          if ((options.sandbox || isSession) && message.release?.length) throw new Error();
           release = message.release ?? [];
           checkpoint = message.state; hasCheckpoint = true;
           // 内置会话插件只报告计数，第三方插件或日志内容不能借摘要进入采集端。
-          if (options.name === "agent-sessions" && !options.sandbox) {
+          if (isSession) {
             const { unrecognized, damaged } = message.sessionWarnings ?? {};
             const warnings: string[] = [];
             if (Number.isSafeInteger(unrecognized) && unrecognized >= 20) {
@@ -206,12 +250,20 @@ export async function runPlugin(options: {
             summary.warnings = warnings.length ? warnings : undefined;
           }
         } else throw new Error();
-      } catch { summary.protocolErrors++; }
+      } catch (error) {
+        if (error instanceof SessionCheckpointError) throw error;
+        summary.protocolErrors++;
+      }
     }
     await flush();
     summary.exitCode = await exited;
+    child = undefined;
     if (interrupted) summary.exitCode = 143;
-    if (summary.exitCode === 0 && !summary.rejected && !summary.protocolErrors && !storageFailed && hasCheckpoint) {
+    if (summary.exitCode === 0 && acknowledged() && !summary.protocolErrors && hasCheckpoint && staged) {
+      const written = await sessionOperation(() => staged!.publish(checkpoint));
+      summary.stateWritten = written || await sessionOperation(deliver) || summary.stateWritten;
+      if (interrupted) summary.exitCode = 143;
+    } else if (summary.exitCode === 0 && acknowledged() && !summary.protocolErrors && hasCheckpoint && !isSession) {
       const tempFile = join(dir, `.state-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
       try {
         writeFileSync(tempFile, JSON.stringify(checkpoint) + "\n", { mode: 0o600, flag: "wx" });
@@ -238,7 +290,14 @@ export async function runPlugin(options: {
     }
   } catch (e) {
     kill("SIGKILL");
-    await exited.catch(() => {});
+    await exited?.catch(() => {});
+    if (e instanceof SessionCheckpointError) {
+      logFailure("plugin.session_checkpoint", e);
+      summary.exitCode = 1;
+      summary.failure = "storage";
+      summary.warnings = [e.code];
+      return report();
+    }
     throw e;
   } finally {
     process.removeListener("SIGTERM", stop); process.removeListener("SIGINT", stop);
@@ -247,6 +306,7 @@ export async function runPlugin(options: {
       process.stdin.pause();
       (process.stdin as { unref?: () => void }).unref?.();
     }
+    try { staged?.discard(); } finally { sessionState?.close(); }
   }
   const sandboxFailed = windowsSandbox
     ? diagnostic.includes("TACIT_PLUGIN_SANDBOX") || !/TACIT_PLUGIN_READY|^EACCES/m.test(diagnostic)
@@ -259,6 +319,5 @@ export async function runPlugin(options: {
   else if (summary.protocolErrors) summary.failure = "protocol";
   else if (summary.rejected) summary.failure = "rejected";
   else if (summary.releaseErrors) summary.failure = "cleanup";
-  options.report?.(summary);
-  return summary;
+  return report();
 }

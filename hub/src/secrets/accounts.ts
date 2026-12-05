@@ -11,6 +11,7 @@ const RULES: Rule[] = [
   { account: /^db-key$/, value: /^[0-9a-f]{32,128}$/ },
   { account: /^agent-(?:device|context-cache)-key(?:\.[a-z2-7]{25}[aeimquy4])?(?![\s\S])/, value: /^[0-9a-f]{64}$/, localOnly: true },
   { account: /^device-key$/, value: /^[0-9a-f]{64}$/ },
+  { account: /^session-checkpoint-key$/, value: /^[0-9a-f]{64}$/ },
   { account: /^provider:[a-z][a-z0-9-]{0,39}$/, value: PROVIDER_KEY_PATTERN },
   { account: /^relay-space-[A-Za-z0-9_-]{22}$/, value: /^[A-Za-z0-9_-]{43}$/ },
   // 音频密钥只属于 Mac 采集端和本机钥匙串，服务端的 sealed-file 不持有。

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-export interface Message { time: number; role: "user" | "assistant"; text: string }
+export interface Message { time: number; role: "user" | "assistant"; text: string; redactions?: number }
 type Row = Omit<Message, "text"> & { text: Uint8Array };
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
@@ -20,14 +20,14 @@ export function messageBuffer() {
       PRAGMA temp.journal_mode = OFF;
       CREATE TEMP TABLE messages (
         bucket INTEGER NOT NULL, time INTEGER NOT NULL, role TEXT NOT NULL,
-        text BLOB NOT NULL, hash TEXT, UNIQUE(bucket, hash)
+        text BLOB NOT NULL, redactions INTEGER NOT NULL, hash TEXT, UNIQUE(bucket, hash)
       );
       CREATE INDEX messages_in_order ON messages(bucket, time);
       BEGIN;
     `);
     const key = randomBytes(32);
-    const insert = db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?) ON CONFLICT(bucket, hash) DO NOTHING");
-    const ordered = db.query<Row, [number]>("SELECT time, role, text FROM messages WHERE bucket = ? ORDER BY time, rowid");
+    const insert = db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(bucket, hash) DO NOTHING");
+    const ordered = db.query<Row, [number]>("SELECT time, role, text, redactions FROM messages WHERE bucket = ? ORDER BY time, rowid");
     const hashes = db.query<{ hash: string }, [number]>("SELECT hash FROM messages WHERE bucket = ? AND hash IS NOT NULL");
     const size = db.query<{ count: number; bytes: number; first: number | null }, [number]>(`SELECT count(*) AS count, COALESCE(sum(length(text) - ${HEADER_BYTES}), 0) AS bytes, min(time) AS first FROM messages WHERE bucket = ?`);
     return {
@@ -37,7 +37,7 @@ export function messageBuffer() {
         const cipher = createCipheriv("aes-256-gcm", key, nonce);
         const ciphertext = cipher.update(message.text, "utf16le");
         cipher.final();
-        insert.run(bucket, message.time, message.role, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]), hash);
+        insert.run(bucket, message.time, message.role, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]), message.redactions ?? 0, hash);
       },
       *messages(bucket: number): Generator<Message> {
         for (const row of ordered.iterate(bucket)) {
@@ -45,7 +45,7 @@ export function messageBuffer() {
           decipher.setAuthTag(row.text.subarray(NONCE_BYTES, HEADER_BYTES));
           const text = decipher.update(row.text.subarray(HEADER_BYTES));
           decipher.final();
-          yield { time: row.time, role: row.role, text: text.toString("utf16le") };
+          yield { time: row.time, role: row.role, text: text.toString("utf16le"), ...(row.redactions ? { redactions: row.redactions } : {}) };
         }
       },
       hashes: (bucket: number) => hashes.iterate(bucket),
