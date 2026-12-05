@@ -9,9 +9,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,6 +53,8 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private val originalReads = Mutex()
     private val originalRequests = ConcurrentHashMap.newKeySet<String>()
     private var timelineWorkerScheduled = false
+    // Outlives the page, so the computer hears about a disconnect even if you leave right away.
+    private val farewells = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val timelineSnapshots = timelineCache.snapshots
 
     suspend fun timelineCacheUsage() = withContext(Dispatchers.IO) { timelineCache.usage() }
@@ -123,13 +128,31 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
     }
 
+    /** The phone forgets the connection first. Telling the computer is best effort: it can still remove the phone itself. */
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val previous = vault.syncConnection()?.takeUnless { it.optBoolean("removed") }
             timeline.clear()
             AudioRuntime.get(app).forgetMacPolicy { vault.saveSyncConnection(null) }
             app.prefs.hubLanguage = null
             SyncWorker.cancel(app)
             timelineWorkerScheduled = false
+            if (previous != null) farewells.launch { leave(previous) }
+        }
+    }
+
+    private suspend fun leave(data: JSONObject) {
+        val device = data.getString("device")
+        val relay = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+        try {
+            deviceClient(data, findOrigin(data, networkBudget(), forceProbe = true), networkBudget()).send("leave")
+        } catch (_: Exception) {
+            if (relay != null) try {
+                RelayMailbox(relay, rateLimit = relayBackoff)
+                    .put(DeviceMessages(data.getString("hubKey"), restoreKeys(data), device).request("leave", JSONObject()))
+            } catch (_: Exception) {
+                // Offline. The computer keeps listing this phone until someone removes it there.
+            }
         }
     }
 

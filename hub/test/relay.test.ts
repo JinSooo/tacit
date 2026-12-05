@@ -458,6 +458,23 @@ test("信箱离线时移除设备并保留待吊销项，重连时吊销并删�
   }
 });
 
+test("手机经信箱断开：中枢移除它并删掉它的信箱，别的手机照常", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    const leaving = await hub.pair(), kept = await hub.pair();
+    await configure(hub, relay.url);
+    const box = await deviceConfig(leaving);
+    await submit(box, leaving, "leave", {}, hub.time());
+    await eventually(() => !hub.db.db.prepare("SELECT 1 FROM devices WHERE id=?").get(leaving.device) || undefined);
+    await eventually(() => !hub.db.db.prepare("SELECT 1 FROM relay_mailboxes WHERE device=?").get(leaving.device) || undefined);
+    await eventually(async () => (await remote(box, box.down)).status === 401 || undefined);
+    expect((await kept.send("sync", { cursor: 0 })).status).toBe(200);
+  } finally {
+    relay.stop(true);
+    await hub.dispose();
+  }
+});
+
 function projectionItem(record: ReturnType<typeof fixture>, project_id: string | null = null) {
   return {
     id: record.id, record_ids: [record.id], project_id,

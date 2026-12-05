@@ -697,6 +697,23 @@ test("互通向量可逐字节重建，base 和 auth 请求、回复均能解封
   expect(Buffer.from(await suite.kem.serializePublicKey(hub.publicKey)).toString("base64url")).toBe(vectors.hub.public_key_base64url);
 });
 
+test("手机断开时自己退出设备列表，记录留在中枢；电脑不能这样退出", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), other = await hub.pair("collect", "android"), mac = await hub.pair("admin");
+    const note = fixture({ device: phone.device!, source: "manual.note", body: "灯塔的备用钥匙在值班室" });
+    expect((await phone.send("ingest", { records: [note] })).body).toMatchObject({ accepted: 1 });
+    expect(await phone.send("leave", { id: other.device })).toEqual({ status: 200, body: { deleted: true } });
+
+    const listed = await (await hub.settings()).json() as { devices: { id: string }[] };
+    expect(listed.devices.map(d => d.id).sort()).toEqual([other.device!, mac.device!].sort());
+    expect(hub.db.get(note.id)).toMatchObject({ id: note.id, device: phone.device });
+    await expect(phone.send("sync", { cursor: 0 })).rejects.toThrow();
+    expect((await other.send("sync", { cursor: 0 })).status).toBe(200);
+    expect((await mac.send("leave", {})).status).toBe(403);
+  } finally { await hub.dispose(); }
+});
+
 test("手机只能取回自己那几场对话的总结", async () => {
   const hub = await runningHub();
   try {
@@ -1030,7 +1047,7 @@ test("v15 升级 v16，旧查看设备迁为 view、Android 保持 collect，验
 test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、删除和管理", () => {
   const roles: DeviceRole[] = ["collect", "view", "admin", "agent"];
   const groups: [string[], DeviceRole[]][] = [
-    [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish"], ["collect", "view", "admin"]],
+    [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish", "leave"], ["collect", "view", "admin"]],
     [["projection.pull", "projection.ack", "events.subscribe"], ["view", "admin", "agent"]],
     [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active"], ["view", "admin"]],
     // 回归（2026-11-24）：查看设备经 agent.* 能读到私密原文。
