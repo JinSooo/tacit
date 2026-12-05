@@ -38,6 +38,8 @@ function validateIngestResult(value: unknown, count: number): IngestResult {
     || !Number.isSafeInteger(result.accepted) || result.accepted < 0
     || !Number.isSafeInteger(result.duplicates) || result.duplicates < 0
     || !Array.isArray(result.rejected)
+    || result.rejected.some(item => !item || !Number.isSafeInteger(item.index) || item.index < 0 || item.index >= count)
+    || new Set(result.rejected.map(item => item.index)).size !== result.rejected.length
     || result.accepted + result.duplicates + result.rejected.length !== count) {
     throw new Error("Hub 响应无效");
   }
@@ -135,20 +137,27 @@ export async function runPlugin(options: {
   let release: string[] = [];
   let hasCheckpoint = false;
   let storageFailed = false;
-  const flush = async () => {
-    if (!batch.length) return;
-    if (interrupted) { batch = []; batchBytes = 0; return; }
+  const send = async (records: unknown[]) => {
     try {
-      const result: IngestResult = await ingest(batch);
+      const result = await ingest(records);
       summary.accepted += result.accepted;
       summary.duplicates += result.duplicates;
       summary.rejected += result.rejected.length;
-    } catch (error) { logFailure("plugin.ingest", error); storageFailed = true; summary.rejected += batch.length; }
+      return result;
+    } catch (error) {
+      logFailure("plugin.ingest", error);
+      storageFailed = true;
+      summary.rejected += records.length;
+    }
+  };
+  const flush = async () => {
+    if (!batch.length) return;
+    if (!interrupted) await send(batch);
     batch = [];
     batchBytes = 0;
   };
   const queue = async (value: unknown) => {
-    const record = (windowsHub || isSession) && value && typeof value === "object" && !Array.isArray(value) ? { ...value, device } : value;
+    const record = windowsHub && value && typeof value === "object" && !Array.isArray(value) ? { ...value, device } : value;
     if (isStdio) {
       const size = Buffer.byteLength(JSON.stringify(record));
       // 留出外层 JSON 键和记录数组开销，确保加密前的 body 不超过 4 MiB。
@@ -158,13 +167,19 @@ export async function runPlugin(options: {
     batch.push(record);
     if (batch.length === batchLimit) await flush();
   };
-  const acknowledged = () => !interrupted && !storageFailed && !summary.rejected;
-  const deliver = () => sessionState!.deliver(async (record) => {
-    if (acknowledged()) await queue(record);
-    return acknowledged();
-  }, async () => {
-    if (acknowledged()) await flush();
-    return acknowledged();
+  const running = () => !interrupted && !storageFailed;
+  let loggedRejection = false;
+  let loggedRestart = false;
+  const deliver = () => sessionState!.deliver({
+    device, batchLimit, byteLimit: isStdio ? STDIO_BYTE_LIMIT - 128 : undefined, running,
+    async send(records) {
+      const result = await send(records);
+      if (result?.rejected.length && !loggedRejection) {
+        logFailure("plugin.session_checkpoint_rejected", { code: "session_record_rejected" });
+        loggedRejection = true;
+      }
+      return result;
+    },
   });
   const report = () => { options.report?.(summary); return summary; };
   const sessionOperation = async <T>(op: () => T | Promise<T>): Promise<T> => {
@@ -175,20 +190,27 @@ export async function runPlugin(options: {
     }
   };
   try {
+    let priorRejections = 0;
     if (isSession) {
       const since = parsePluginArgs(options.command.slice(1)).since?.getTime();
       sessionState = await sessionOperation(() => openSessionCheckpoint(dir, {
         env: options.env, dataDir: options.dataDir, platform: options.platform, ...options.sessionSecrets,
-      }, Number.isFinite(since) ? since : undefined));
+      }, Number.isFinite(since) ? since : undefined, () => {
+        if (!loggedRestart) {
+          logFailure("plugin.session_checkpoint_restarted", { code: "session_state_restarted" });
+          loggedRestart = true;
+        }
+      }));
       summary.stateWritten = await sessionOperation(deliver);
-      if (sessionState.restarted()) logFailure("plugin.session_checkpoint_restarted", new SessionCheckpointError("session_state_key"));
-      if (!acknowledged()) {
+      if (!running()) {
         summary.exitCode = interrupted ? 143 : 0;
-        summary.failure = interrupted ? "interrupted" : storageFailed ? "storage" : "rejected";
+        summary.failure = interrupted ? "interrupted" : "storage";
         return report();
       }
+      priorRejections = summary.rejected;
       staged = await sessionOperation(() => sessionState!.stage());
     }
+    const sessionInput = sessionState && await sessionOperation(() => sessionState!.input());
     const isolation = options.sandbox && { sandbox: options.sandbox, dataDir: options.dataDir, stateFile, command: options.command };
     windowsSandbox = isolation && process.platform === "win32" ? windowsSandboxLaunch(isolation) : undefined;
     const launch = windowsSandbox ?? (isolation ? sandboxLaunch(isolation) : options);
@@ -211,7 +233,7 @@ export async function runPlugin(options: {
     void exited.catch(() => {});
     if (windowsSandbox || sessionState) {
       processChild.stdin!.on("error", () => {}); // Spawn/exit and the sandbox handshake report launch failures.
-      processChild.stdin!.end(windowsSandbox ? windowsSandbox.input(device) : sessionState!.input());
+      processChild.stdin!.end(windowsSandbox ? windowsSandbox.input(device) : sessionInput);
     }
     // Bun 在 ENOENT 时不会结束 stdout；必须先确认启动成功，再等待输出流。
     await started;
@@ -228,7 +250,7 @@ export async function runPlugin(options: {
           }
           if (staged) {
             if (!validateRecord(message.record).ok) { summary.rejected++; continue; }
-            await sessionOperation(() => staged!.record(message.record as RecordV1));
+            await sessionOperation(() => staged!.record(message.record as RecordV1, message.receipt));
           } else await queue(message.record);
         } else if (message.type === "checkpoint" && Object.hasOwn(message, "state")) {
           if (message.release !== undefined && (!Array.isArray(message.release) || !message.release.every((p: unknown) => typeof p === "string"))) throw new Error();
@@ -260,11 +282,11 @@ export async function runPlugin(options: {
     summary.exitCode = await exited;
     child = undefined;
     if (interrupted) summary.exitCode = 143;
-    if (summary.exitCode === 0 && acknowledged() && !summary.protocolErrors && hasCheckpoint && staged) {
+    if (summary.exitCode === 0 && running() && summary.rejected === priorRejections && !summary.protocolErrors && hasCheckpoint && staged) {
       const written = await sessionOperation(() => staged!.publish(checkpoint));
       summary.stateWritten = written || await sessionOperation(deliver) || summary.stateWritten;
       if (interrupted) summary.exitCode = 143;
-    } else if (summary.exitCode === 0 && acknowledged() && !summary.protocolErrors && hasCheckpoint && !isSession) {
+    } else if (summary.exitCode === 0 && running() && !summary.rejected && !summary.protocolErrors && hasCheckpoint && !isSession) {
       const tempFile = join(dir, `.state-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
       try {
         writeFileSync(tempFile, JSON.stringify(checkpoint) + "\n", { mode: 0o600, flag: "wx" });
