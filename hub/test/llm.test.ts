@@ -537,6 +537,22 @@ for (const provider of ["anthropic", "openai-compatible"] as const) {
   });
 }
 
+test("English conversation schema retries give a localized format reason", async () => {
+  const dir = await directory();
+  await configure(dir, "openai-compatible", { base_url: "https://summary.synthetic.invalid/v1" });
+  const prompts: string[] = [];
+  globalThis.fetch = (async (_url: string, opts: RequestInit) => {
+    prompts.push(JSON.parse(String(opts.body)).messages.at(-1).content);
+    const content = prompts.length === 1 ? '{"text":42}' : '{"text":"trial complete"}';
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }] });
+  }) as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} });
+  const out = await llm.complete({ ...request, task: "conversation_summary", system: CONVERSATION_SYSTEM_EN });
+  expect(out.ok && out.data).toEqual({ text: "trial complete" });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toEndWith("The previous reply did not match the schema: the reply did not match the required format. Return only a matching JSON object.");
+});
+
 // 本机模型（Ollama、LM Studio）不需要 key；钥匙串里给中转站的 key 也不能发给本机服务。
 test("OpenAI 兼容后端指向本机地址时不读也不发 API key", async () => {
   const dir = await directory(); await configure(dir, "openai-compatible", { base_url: "http://127.0.0.1:11434/v1" });

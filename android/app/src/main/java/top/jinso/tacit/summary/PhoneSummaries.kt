@@ -226,12 +226,14 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
-    fun summarize(start: Long, end: Long, transcript: String, beforeRequest: () -> Unit = {}): WrittenSummary =
-        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang), beforeRequest)
+    fun summarize(start: Long, end: Long, transcript: String,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit = {}): WrittenSummary =
+        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang), beforeRequest, onRetryPause)
 
-    fun summarize(start: Long, end: Long, input: SummaryChunks, beforeRequest: () -> Unit): WrittenSummary {
+    fun summarize(start: Long, end: Long, input: SummaryChunks,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit): WrittenSummary {
         if (input.total == 1 && !input.omitted) {
-            return summarize(start, end, input.chunks.single().text, beforeRequest)
+            return summarize(start, end, input.chunks.single().text, onRetryPause, beforeRequest)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
         val candidates = input.chunks.map { (index, text) ->
@@ -241,10 +243,11 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         val data = JSONArray(candidates.map {
             JSONObject().put("title", it.title).put("summary", it.summary).put("points", JSONArray(it.points))
         })
-        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}", beforeRequest)
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}", beforeRequest, onRetryPause)
     }
 
-    private fun summarizePrompt(user: String, beforeRequest: () -> Unit): WrittenSummary {
+    private fun summarizePrompt(user: String, beforeRequest: () -> Unit,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
         val system = SummaryPrompt.system(lang)
         fun request(prompt: String): Pair<WrittenSummary?, String?> {
             beforeRequest()
@@ -260,11 +263,20 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         val (first, why) = request(user)
         if (first != null && why == null) return first
         val retry = SummaryPrompt.retry(requireNotNull(why), lang)
-        val (written, _) = request("$user\n\n$retry")
+        val (written, _) = try {
+            request("$user\n\n$retry")
+        } catch (error: SummaryFailure) {
+            if (first == null || error.error == SummaryError.REFUSED) throw error
+            if (error.pausesRound) onRetryPause(error)
+            return first
+        }
         return written ?: first ?: throw SummaryFailure(SummaryError.FORMAT)
     }
 
-    fun test() { chat(if (lang == AppLang.ZH) "只回复 ok。" else "Reply only with ok.", "ok") }
+    fun test(onSuccess: () -> Unit = { PhoneSummarizer.clearBackoff() }) {
+        chat(if (lang == AppLang.ZH) "只回复 ok。" else "Reply only with ok.", "ok")
+        onSuccess()
+    }
 
     private fun chat(system: String, user: String): String {
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()

@@ -156,5 +156,120 @@
     },
     "output": null,
     "problem": "summary must have at most 80 words"
+  },
+  {
+    "name": "Chinese sentences with filenames",
+    "lang": "zh",
+    "input": {
+      "title": "工具升级",
+      "summary": "讨论升级 Node.js。决定先改 package.json 和 README.md。下周三复查。",
+      "points": [
+        "下周三复查。"
+      ]
+    },
+    "output": {
+      "title": "工具升级",
+      "summary": "讨论升级 Node.js。决定先改 package.json 和 README.md。下周三复查。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "English sentences with titles and abbreviations",
+    "lang": "en",
+    "input": {
+      "title": "Hinge order",
+      "summary": "Spoke with Dr. Vale about parts, e.g. hinges. The order was canceled.",
+      "points": [
+        "The order was canceled."
+      ]
+    },
+    "output": {
+      "title": "Hinge order",
+      "summary": "Spoke with Dr. Vale about parts, e.g. hinges. The order was canceled.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "web address and a final dot before a closing bracket",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Notes are at https://example.test/plan.v2. (The date is set.) Please bring printed notes. Meet at noon.",
+      "points": [
+        "(The date is set.)"
+      ]
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Notes are at https://example.test/plan.v2. (The date is set.) Please bring printed notes. Meet at noon.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "truncate at the original fourth sentence boundary",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Check the latches.\t  Confirm the labels!\nAsk about paint?  They said “Use blue.”\nOrder more stock.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Check the latches.\t  Confirm the labels!\nAsk about paint?  They said “Use blue.”",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "initials, punctuation, time abbreviations, and lowercase after etc",
+    "lang": "en",
+    "input": {
+      "title": "Delivery schedule",
+      "summary": "Prof. Vale listed screws, washers, etc. for lot No. 12 in the U.S. at 2 p.m. today. Mr. Grey and Ms. Pine arrive at 9 a.m.! Mrs. West prefers steel vs. brass, i.e. the original plan.",
+      "points": [
+        "Mrs. West prefers steel vs. brass, i.e. the original plan."
+      ]
+    },
+    "output": {
+      "title": "Delivery schedule",
+      "summary": "Prof. Vale listed screws, washers, etc. for lot No. 12 in the U.S. at 2 p.m. today. Mr. Grey and Ms. Pine arrive at 9 a.m.! Mrs. West prefers steel vs. brass, i.e. the original plan.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "etc counts as a sentence end before an uppercase word",
+    "lang": "en",
+    "input": {
+      "title": "Display supplies",
+      "summary": "Bring labels, tape, etc. Then sort the crates. Pack the tools. Check the lock. Leave by noon.",
+      "points": []
+    },
+    "output": {
+      "title": "Display supplies",
+      "summary": "Bring labels, tape, etc. Then sort the crates. Pack the tools. Check the lock.",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "decimal, version and a dot next to a slash",
+    "lang": "en",
+    "input": {
+      "title": "Sample measurements",
+      "summary": "We chose v2.14.7 and measured 3.75 cm. The relevant path is sample./notes. Bring a copy. Keep the original.",
+      "points": [
+        "The relevant path is sample./notes."
+      ]
+    },
+    "output": {
+      "title": "Sample measurements",
+      "summary": "We chose v2.14.7 and measured 3.75 cm. The relevant path is sample./notes. Bring a copy. Keep the original.",
+      "points": []
+    },
+    "problem": null
   }
 ]
