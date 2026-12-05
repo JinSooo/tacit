@@ -158,6 +158,10 @@ struct RuntimeSnapshotView: View {
       while !Task.isCancelled {
         do { let value = try await store.api.callSnapshot(id); if !Task.isCancelled { snapshot = value; error = nil } }
         catch is CancellationError { break }
+        catch let failure as HubError where failure.status == 404 {
+          snapshot = nil
+          error = CallSnapshot.missing("missing")
+        }
         catch { snapshot = nil; self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
         await WindowVisibility.pause(.seconds(5))
       }
@@ -173,21 +177,35 @@ struct RuntimeSnapshotView: View {
 
 private struct BackgroundCallsPage: View {
   @Environment(ViewerStore.self) private var store
-  @State private var source = "hub"
+  private enum Source: String, CaseIterable, Identifiable {
+    case service = "hub", summaries = "distill", capture = "collector"
+
+    var id: Self { self }
+    var title: String {
+      switch self {
+      case .service: return L10n.backgroundService
+      case .summaries: return L10n.summaries
+      case .capture: return L10n.activityCapture
+      }
+    }
+  }
+
+  @State private var source = Source.service
   @State private var page: BackgroundLogPage?
   @State private var error: String?
   var body: some View {
     ScrollView {
       VStack(alignment:.leading,spacing:16) {
         RuntimeHeader(note: L10n.backgroundLogExplanation) {
-          Picker(L10n.source,selection:$source) { Text(L10n.backgroundService).tag("hub"); Text(L10n.summaries).tag("distill"); Text(L10n.activityCapture).tag("collector") }
+          Picker(L10n.source, selection: $source) {
+            ForEach(Source.allCases) { Text($0.title).tag($0) }
+          }
         }
         if let error { Text(error).foregroundStyle(Palette.attention) }
         else if let page {
           if page.events.isEmpty { Placeholder(kind:.empty("clock",L10n.emptyBackgroundLog)).frame(height:240) }
           ForEach(Array(page.events.enumerated()),id:\.offset) { _,event in
-            Text(event.prettyJSON).font(.system(size:TextSize.caption,design:.monospaced)).textSelection(.enabled)
-              .frame(maxWidth:.infinity,alignment:.leading).padding(16).settingsGroup()
+            eventRow(event).id(event)
           }
         } else { ProgressView().frame(maxWidth:.infinity) }
       }.modifier(RuntimeColumn())
@@ -195,10 +213,32 @@ private struct BackgroundCallsPage: View {
       page = nil; error = nil
       // 运行状态自己刷新，不放刷新按钮。
       while !Task.isCancelled {
-        do { let value = try await store.api.backgroundLog(source); if !Task.isCancelled { page = value; error = nil } }
+        do { let value = try await store.api.backgroundLog(source.rawValue); if !Task.isCancelled { page = value; error = nil } }
         catch is CancellationError {} catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
         await WindowVisibility.pause(.seconds(15))
       }
     }
+  }
+
+  private func eventRow(_ event: JSONValue) -> some View {
+    let summary = BackgroundLogEvent(event)
+    return DisclosureGroup {
+      Text(event.prettyJSON).font(.system(size: TextSize.caption, design: .monospaced)).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+    } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(summary.title).font(.system(size: TextSize.body, weight: .medium))
+          if let result = summary.result {
+            Text(result).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          }
+        }
+        Spacer(minLength: 0)
+        if let date = summary.date {
+          Text(Fmt.dateTime(date)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        }
+      }
+    }
+    .padding(16).settingsGroup()
   }
 }
