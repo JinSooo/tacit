@@ -125,7 +125,21 @@ internal class AudioLedger(private val store: AudioStore) {
         val changedSpeakers = speakers.toMutableSet()
         val observed = mutableMapOf<String, MutableSet<String>>()
         val published = store.transcripts().mapTo(mutableSetOf()) { it.getString("recordId") }
-        for (clip in store.clips().sortedBy { it.getLong("start") }) {
+        val retained = store.clips()
+        // Older cross-block builds included successor IDs even when their own speech had not been analyzed.
+        // There is no way to distinguish those IDs from an explicit selection of an analyzed successor.
+        val legacyConfirmations = conversations.objects().filter {
+            it.has("userConfirmedClips") && !it.optBoolean("confirmedOwnersOnly")
+        }
+        if (legacyConfirmations.isNotEmpty()) {
+            val successors = retained.filter { it.has("previousAudio") }.mapTo(HashSet()) { it.audioClipId() }
+            for (conversation in legacyConfirmations) {
+                conversation.put("userConfirmedClips", JSONArray((confirmedClipIds(conversation) - successors).sorted()))
+                    .put("confirmedOwnersOnly", true)
+            }
+            changed = true
+        }
+        for (clip in retained.sortedBy { it.getLong("start") }) {
             val rows = utterances(clip)
             if (!clip.getBoolean("analyzed") || rows.isEmpty()) continue
             if (clip.optString("conversation").isEmpty()) {
@@ -253,11 +267,6 @@ internal class AudioLedger(private val store: AudioStore) {
         return clip.getString("id") in confirmedClipIds(conversation(conversationId))
     }
 
-    fun confirmationIncludesAudio(clip: JSONObject, rows: List<JSONObject>): Boolean {
-        val selected = confirmedClipIds(conversation(clip.getString("conversation")))
-        return rows.all { it.audioContinuation()?.clipId?.let { id -> id in selected } != false }
-    }
-
     fun isConversationConfirmed(conversationId: String): Boolean =
         conversationId.isNotEmpty() && confirmedClipIds(conversation(conversationId)).isNotEmpty()
 
@@ -287,22 +296,19 @@ internal class AudioLedger(private val store: AudioStore) {
     fun confirmConversation(conversationId: String, clipIds: Set<String>): Set<String> {
         val target = requireNotNull(conversation(conversationId)) { "对话已不存在" }
         require(clipIds.isNotEmpty()) { "这段录音已过保留期" }
-        val clips = store.clips()
-        val continuations = clips.filter {
-            it.optString("conversation") == conversationId && it.audioClipId() in clipIds &&
-                store.exists(it.audioClipId()) && utterances(it).none { row -> row.has("record") }
-        }.flatMap { clip -> utterances(clip).mapNotNull { it.audioContinuation()?.clipId } }.toSet()
-        val eligibleClips = clips.filter { clip ->
-            val id = clip.getString("id")
-            id in clipIds && store.exists(id) && (id in continuations ||
-                (clip.optString("conversation") == conversationId &&
-                    utterances(clip).none { it.optString("record").isNotEmpty() }))
-        }.map { it.getString("id") }
+        prepare()
+        val eligibleClips = store.clips().filter { clip ->
+            val id = clip.audioClipId()
+            val rows = utterances(clip)
+            id in clipIds && store.exists(id) && clip.getBoolean("analyzed") &&
+                clip.optString("conversation") == conversationId && rows.isNotEmpty() &&
+                rows.none { it.optString("record").isNotEmpty() }
+        }.map { it.audioClipId() }
         require(eligibleClips.isNotEmpty()) { "这段录音已过保留期" }
         val merged = confirmedClipIds(target).toMutableSet()
         val added = merged.addAll(eligibleClips)
         if (added || target.has("userConfirmed")) {
-            target.put("userConfirmedClips", JSONArray(merged.sorted()))
+            target.put("userConfirmedClips", JSONArray(merged.sorted())).put("confirmedOwnersOnly", true)
             target.remove("userConfirmed")
             store.save()
         }
@@ -349,10 +355,11 @@ internal class AudioLedger(private val store: AudioStore) {
                 other.optString("conversation") == conversation && store.exists(other.getString("id"))
             }.sumOf { other ->
                 utterances(other).filter { u ->
-                    isMeSpeaker(speakers[u.getString("speaker")], mac) && u.audioContinuation()?.let { tail ->
-                        store.exists(tail.clipId) && byId[tail.clipId]?.let { validContinuation(other, u, it) } == true
-                    } != false
-                }.sumOf { u -> u.spokenSamples().toDouble() / SAMPLE_RATE }
+                    isMeSpeaker(speakers[u.getString("speaker")], mac)
+                }.sumOf { u ->
+                    val tail = retainedContinuation(other, u, byId, store::exists)
+                    (u.getInt("length") + (tail?.samples ?: 0)).toDouble() / SAMPLE_RATE
+                }
             })
         }
         return store.exists(clip.getString("id")) && AudioPolicy.conversationAllowed(
@@ -513,9 +520,7 @@ internal class AudioLedger(private val store: AudioStore) {
             val transcribed = hasRecord || (rows.all { it.optBoolean("done") } &&
                 (clipId !in confirmedClips || rows.isEmpty() && clip.has("previousAudio")))
             if (exists && !transcribed) {
-                val needed = untranscribedClipIdsByConv.getOrPut(id) { ArrayList() }
-                needed += clipId
-                rows.mapNotNull { it.audioContinuation()?.clipId }.filterTo(needed, store::exists)
+                untranscribedClipIdsByConv.getOrPut(id) { ArrayList() } += clipId
                 untranscribedStartByConv.merge(id, clipStart, ::minOf)
                 untranscribedEndByConv.merge(id, clipEnd, ::maxOf)
                 if (rows.isNotEmpty()) untranscribedPlayableIds += id
