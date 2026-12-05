@@ -557,7 +557,7 @@ private struct ChatLine: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       if message.sensitivity == "private" {
-        PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
+        PrivateRecordIcon()
       }
     }
     .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 4)

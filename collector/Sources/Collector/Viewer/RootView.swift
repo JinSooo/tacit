@@ -314,6 +314,7 @@ struct Sidebar: View {
   // 还没确认的项目用虚线文件夹，和待确认里"新项目"同一个图标。
   private func projectRow(_ p: Project) -> some View {
     SidebarLabel(title: p.name, icon: p.confirmed.value ? "folder" : "folder-dashed")
+      .accessibilityValue(p.confirmed.value ? "" : L10n.unconfirmedProjectStatus)
       .help(p.confirmed.value ? p.name : L10n.unconfirmedProject(p.name))
       .contextMenu {
         Button(L10n.removeProject, role: .destructive) { store.projectToRemove = p }

@@ -196,7 +196,8 @@ struct ProjectTag: View {
   @ObservedObject private var language = LanguageStore.shared
   var body: some View {
     HStack(spacing: 4) {
-      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12)
+      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12,
+             label: unconfirmed ? L10n.unconfirmedProjectStatus : nil)
       Text(name).lineLimit(1)
     }
     .font(.system(size: TextSize.meta, weight: .medium))

@@ -88,7 +88,10 @@ struct SegmentRow: View {
               .layoutPriority(1)
             if let p = segment.thread?.projectName { ProjectTag(name: p) }
             if includesOmissions { TimelineOmissionLabel() }
-            if segment.privateCount > 0 { PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords) }
+            if segment.privateCount > 0 {
+              PhIcon("lock", size: 12, label: L10n.includesPrivateRecords)
+                .foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords)
+            }
           }
           if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
             Text(w).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).lineLimit(1)
