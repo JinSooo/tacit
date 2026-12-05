@@ -305,8 +305,8 @@ public extension L10n {
     public static var hideMailboxSettings: String { L10n.text(zh: "收起设置", en: "Hide settings") }
     public static var tailscaleInstructions: String {
       L10n.text(
-        zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口（默认 47824）。",
-        en: "Open Tailscale on the phone and computer, join the same network, and allow both devices to reach each other. While the computer is online, use the invite from Add device to pair. On a paired phone, enter the computer’s Tailscale address and device port (47824 by default) under Direct address."
+        zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口，默认端口为 47824。",
+        en: "Open Tailscale on the phone and computer, join the same network, and allow both devices to reach each other. While the computer is online, use the invite from Add device to pair. On a paired phone, enter the computer’s Tailscale address and device port under Direct address, using 47824 if the computer still uses the default."
       )
     }
     public static var editRelay: String { L10n.text(zh: "编辑信箱", en: "Edit mailbox") }
@@ -344,8 +344,8 @@ public extension L10n {
     public static var devicePermissions: String { L10n.text(zh: "设备权限", en: "Device permissions") }
     public static var devicesNote: String {
       L10n.text(
-        zh: "采集：只上传本机记录，看不到时间线。\n查看：上传记录并查看时间线与非私密原文（手机默认）。\n管理：完整访问，含私密原文、设备管理和后台设置（Mac 或 Windows）。",
-        en: "Collect: Upload this device’s records only; cannot view the timeline.\nView: Upload records and view the timeline and non-private originals (default for phones).\nManage: Full access to private originals, devices, and backend settings (Mac or Windows)."
+        zh: "采集：只上传本机记录，看不到时间线。\n查看：这是手机的默认权限，可上传记录、查看时间线和非私密原文。\n管理：Mac 和 Windows 可查看私密原文、管理设备和后台设置。",
+        en: "Collect: Upload this device’s records only.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings."
       )
     }
     public static func deviceRelayPending(_ count: Int) -> String {

@@ -117,7 +117,7 @@ struct ProjectPage: View {
           Button {
             store.path.append(.projectEvidenceRecord(project: id, record: record.id))
           } label: {
-            Text([time, source].compactMap { $0 }.joined(separator: " · "))
+            Text([time, source].compactMap { $0 }.joined(separator: L10n.comma))
               .multilineTextAlignment(.leading)
           }
           .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
