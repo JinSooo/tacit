@@ -212,7 +212,6 @@ public extension L10n {
     public static var low: String { L10n.text(zh: "低", en: "Low") }
     public static var medium: String { L10n.text(zh: "中", en: "Medium") }
     public static var high: String { L10n.text(zh: "高", en: "High") }
-    public static var summaryModel: String { L10n.text(zh: "整理模型", en: "Summary model") }
     public static var sharedModelNote: String { L10n.text(zh: "实时整理、每小时汇总和每日时间线都用它。", en: "Live, Hourly roundup, and Daily timeline all use this model.") }
     public static var separateModels: String { L10n.text(zh: "按任务分别设置", en: "Set up each task separately") }
     public static var separateProviders: String { L10n.text(zh: "分别选提供商", en: "Use different providers") }

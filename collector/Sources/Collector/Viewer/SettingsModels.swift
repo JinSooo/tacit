@@ -173,7 +173,8 @@ struct ModelSettingsView: View {
       }
       statusRow(scope, info: info, first: together || tier == Self.tiers[0])
     } header: {
-      Text(together ? L10n.Settings.summaryModel : taskName(tier, info))
+      // 合成一组时页标题已经写着“整理用的模型”，不再重复一个组标题。
+      if !together { Text(taskName(tier, info)) }
     } footer: {
       if together {
         HStack(alignment: .firstTextBaseline) {
