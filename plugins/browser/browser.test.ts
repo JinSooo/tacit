@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { BROWSERS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, withDatabaseCopy, type Browser, type BrowserState } from "./main.ts";
+import { withHistoryDatabase } from "./sqlite.ts";
+import { BROWSERS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, type Browser, type BrowserState } from "./main.ts";
 
 const homes: string[] = [];
 const databases: Database[] = [];
@@ -236,15 +237,67 @@ describe.each([BROWSERS[0]!, BROWSERS[3]!, BROWSERS[4]!])("$name 引擎", (brows
     expect(all.records.map((r) => r.source_ref?.split(":").at(-1))).toEqual(["7", "1", "5"]);
   });
 
-  test("读取未 checkpoint 的 WAL，复制后源库不变", async () => {
-    const f = fixture(browser);
-    f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
-    f.add(1, NOW);
-    expect(existsSync(f.file + "-wal")).toBe(true);
-    const before = ["", "-wal", "-shm"].map((suffix) => readFileSync(f.file + suffix));
-    expect((await collect(f.home, [browser])).records).toHaveLength(1);
-    expect(["", "-wal", "-shm"].map((suffix) => readFileSync(f.file + suffix))).toEqual(before);
+
+});
+
+test.each([...BROWSERS, ...WINDOWS_BROWSERS])("$name 在独立进程读取未 checkpoint 的 WAL，三个源文件逐字节不变", async (browser) => {
+  const f = fixture(browser, "synthetic #? profile".replace("?", process.platform === "win32" ? "_" : "?"));
+  f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
+  f.add(1, Date.now() - 60_000);
+  const files = ["", "-wal", "-shm"].map(suffix => f.file + suffix);
+  const before = files.map(file => readFileSync(file));
+  // SQLite connections in the same process may share a writable SHM mapping.
+  // The built-in plugin runs in its own process, separate from browser writers.
+  const proc = Bun.spawn([process.execPath, "--eval", `
+    import { collectBrowserHistory } from ${JSON.stringify(join(import.meta.dir, "main.ts"))};
+    const result = await collectBrowserHistory({
+      home: ${JSON.stringify(f.home)}, device: "wal-fixture", browsers: [${JSON.stringify(browser)}],
+      onRecord: record => console.log(JSON.stringify(record)),
+    });
+    process.exitCode = Number(result.failed);
+  `], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  expect([code, stderr]).toEqual([0, ""]);
+  expect(JSON.parse(stdout).context.url).toBe("https://example.org/1");
+  expect(files.map(file => readFileSync(file))).toEqual(before);
+});
+
+test("空闲 WAL 数据库没有旁文件时读取成功且不新建旁文件", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.db.exec("PRAGMA journal_mode=WAL;");
+  f.add(1, NOW);
+  f.db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
+  f.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  databases.splice(databases.indexOf(f.db), 1);
+  f.db.close();
+  expect(readdirSync(dirname(f.file))).toEqual(["History"]);
+  const before = readFileSync(f.file);
+  const result = await collect(f.home, [chrome]);
+  expect(result.records.map(record => record.source_ref)).toEqual(["Chrome:Default:1"]);
+  expect(readdirSync(dirname(f.file))).toEqual(["History"]);
+  expect(readFileSync(f.file)).toEqual(before);
+});
+
+test("读取事务只看见开始时已提交的行，并发提交由下一轮读取", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+  f.add(1, NOW, "https://first.example/a");
+  const initial = await collect(f.home, [chrome]);
+  withHistoryDatabase(f.file, db => {
+    const query = db.query<{ id: number }, []>("SELECT id FROM visits ORDER BY id");
+    expect(query.all()).toEqual([{ id: 1 }]);
+    const writer = Bun.spawnSync([process.execPath, "--eval", `
+      import { Database } from "bun:sqlite";
+      const db = new Database(${JSON.stringify(f.file)});
+      db.exec("BEGIN; INSERT INTO urls VALUES (2, 'https://second.example/b', 'Fictional page'); INSERT INTO visits VALUES (2, 2, ${(NOW - Date.UTC(1601, 0, 1)) * 1000}, 0); COMMIT");
+      db.close();
+    `]);
+    expect([writer.exitCode, writer.stderr.toString()]).toEqual([0, ""]);
+    expect(query.all()).toEqual([{ id: 1 }]);
   });
+  const after = await collect(f.home, [chrome], initial.state);
+  expect(after.records.map(record => record.source_ref)).toEqual(["Chrome:Default:2"]);
+  expect(after.state.profiles["Chrome:Default"]?.lastId).toBe(2);
 });
 
 test("所有 Chromium 路径均可发现，profile 独立推进及去重", async () => {
@@ -260,28 +313,78 @@ test("所有 Chromium 路径均可发现，profile 独立推进及去重", async
   expect((await collect(first.home, BROWSERS.slice(0, 3), result.state)).records).toHaveLength(0);
 });
 
-test("临时副本在正常、回调异常、复制异常和损坏库路径均删除", () => {
-  const f = fixture(BROWSERS[0]!);
-  const tempDirs = () => readdirSync(tmpdir()).filter((name) => name.startsWith("ra-browser-")).sort();
-  const before = tempDirs();
-  let copied = "";
-  withDatabaseCopy(f.file, (db) => { copied = db.filename; expect(existsSync(copied)).toBe(true); });
-  expect(existsSync(dirname(copied))).toBe(false);
-  expect(() => withDatabaseCopy(f.file, () => { throw new Error("合成异常"); })).toThrow("合成异常");
-  expect(() => withDatabaseCopy(f.file + ".missing", () => {})).toThrow();
-  const broken = join(f.home, "broken.db");
-  writeFileSync(broken, "合成损坏数据库");
-  expect(() => withDatabaseCopy(broken, (db) => db.query("SELECT * FROM visits").all())).toThrow();
-  expect(tempDirs()).toEqual(before);
+test.skipIf(process.platform === "win32")("SIGKILL 不留明文副本，下一轮从已保存的 ID 续读", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+  f.add(1, NOW - 60_000);
+  const initial = await collect(f.home, [chrome]);
+  const secret = "https://fictional.example/path?raw=crash-fixture";
+  f.add(2, NOW, secret);
+  f.add(3, NOW + 1_000, "https://another.example/next");
+  const scratch = join(f.home, "scratch");
+  mkdirSync(scratch);
+  const child = Bun.spawn([process.execPath, "--eval", `
+    import { collectBrowserHistory, BROWSERS } from ${JSON.stringify(join(import.meta.dir, "main.ts"))};
+    await collectBrowserHistory({
+      home: ${JSON.stringify(f.home)}, browsers: [BROWSERS[0]], device: "crash-fixture",
+      state: ${JSON.stringify(initial.state)}, now: ${NOW + 120_000},
+      onRecord: () => {
+        process.stdout.write("read\\n");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      },
+    });
+  `], { env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch }, stdout: "pipe", stderr: "inherit" });
+  const reader = child.stdout.getReader();
+  let tempFiles: string[] = [];
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("read\n");
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+    tempFiles = readdirSync(scratch, { recursive: true }) as string[];
+    await reader.cancel();
+  }
+  expect(child.signalCode).toBe("SIGKILL");
+  expect(readFileSync(f.file + "-wal").includes(secret)).toBe(true);
+  expect(tempFiles).toEqual([]);
+  const resumed = await collect(f.home, [chrome], initial.state);
+  expect(resumed.records.map(r => r.context?.url)).toEqual([secret, "https://another.example/next"]);
+  expect(resumed.state.profiles["Chrome:Default"]?.lastId).toBe(3);
 });
 
-test("Safari 读取失败时给权限提示，其他浏览器仍正常工作", async () => {
+test("Safari 缺少历史库时给出固定诊断，其他浏览器仍正常工作", async () => {
   const f = fixture(BROWSERS[0]!);
   f.add(1, NOW);
   const result = await collect(f.home, [BROWSERS[4]!, BROWSERS[0]!]);
   expect(result.records).toHaveLength(1);
   expect(result.failed).toBe(false);
-  expect(result.logs.join("\n")).toContain("完全磁盘访问");
+  expect(result.logs).toEqual(["Safari：历史库不存在（ENOENT），已跳过。"]);
+});
+
+test.skipIf(process.platform !== "darwin")("系统沙箱拒绝 Safari，允许 Chrome 只读 WAL 并继续产出", async () => {
+  const safari = BROWSERS[4]!, chrome = BROWSERS[0]!;
+  const f = fixture(safari);
+  const allowed = fixture(chrome, "Default", f.home);
+  allowed.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+  allowed.add(1, Date.now() - 60_000);
+  const files = ["", "-wal", "-shm"].map(suffix => allowed.file + suffix);
+  const before = files.map(file => readFileSync(file));
+  const profile = `(version 1)(allow default)(deny file-write*)(deny file-read-data (literal ${JSON.stringify(realpathSync(f.file))}))`;
+  const proc = Bun.spawn([
+    "/usr/bin/sandbox-exec", "-p", profile, process.execPath, join(import.meta.dir, "main.ts"), "--device", "sandbox-fixture",
+  ], { env: { ...process.env, RA_BROWSER_HOME: f.home }, stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  expect(code).toBe(1);
+  expect(stderr).toMatch(/Safari.*EACCES/);
+  expect(stdout.trim().split("\n").map(line => JSON.parse(line).record?.source_ref)).toEqual(["Chrome:Default:1"]);
+  expect(files.map(file => readFileSync(file))).toEqual(before);
+});
+
+test("损坏的 Safari 库给出库错误而不是权限提示", async () => {
+  const safari = BROWSERS[4]!, f = fixture(safari);
+  writeFileSync(f.file, "fictional corrupt database");
+  const result = await collect(f.home, [safari]);
+  expect(result).toMatchObject({ failed: true, records: [], logs: ["Safari：历史库错误或无法输出记录，已跳过。"] });
 });
 
 test("其他浏览器损坏时保留原游标，继续处理其余浏览器", async () => {
@@ -375,17 +478,14 @@ test("Windows 被锁的历史库写固定诊断并跳过，其他浏览器继续
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW);
   edge.add(1, NOW);
+  chrome.db.exec("BEGIN EXCLUSIVE");
   const records: RecordV1[] = [], logs: string[] = [];
   const result = await collectBrowserHistory({
     platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
     device: "win-fixture", onRecord: record => records.push(record), log: message => logs.push(message),
-    copyFile: (from, to, mode) => {
-      if (from === chrome.file) throw Object.assign(new Error("unredacted fixture"), { code: "EBUSY" });
-      copyFileSync(from, to, mode);
-    },
   });
   expect(records.map(record => record.context?.app)).toEqual(["msedge.exe"]);
   expect(result).toMatchObject({ failed: true, state: { profiles: { "Edge:Default": { lastId: 1 } } } });
   expect(Object.keys(result.state.profiles)).toEqual(["Edge:Default"]);
-  expect(logs).toEqual(["Chrome: Could not read history or emit records for this profile. The checkpoint was not saved."]);
+  expect(logs).toEqual(["Chrome: History database is busy or awaiting recovery. Will retry."]);
 });

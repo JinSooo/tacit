@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   clampTitle, emitCheckpoint, emitRecord, parsePluginArgs, toLocalIso, ulid, validateRecord,
@@ -12,6 +11,7 @@ import {
 } from "../../packages/record/index.ts";
 
 import { browserSource } from "../../packages/record/desktop-sources.ts";
+import { historyReadFailure, withHistoryDatabase } from "./sqlite.ts";
 
 type Engine = "chromium" | "firefox" | "safari";
 export interface Browser {
@@ -110,32 +110,11 @@ export function cleanUrl(raw: string | null): { url: string; hostname: string } 
   }
 }
 
-/** 只读副本；即使复制、查询或下游输出失败，也清除 DB 和旁文件。 */
-export function withDatabaseCopy<T>(source: string, read: (db: Database) => T, copy = copyFileSync): T {
-  const dir = mkdtempSync(join(tmpdir(), "ra-browser-"));
-  let db: Database | undefined;
-  try {
-    const destination = join(dir, basename(source));
-    copy(source, destination);
-    for (const suffix of ["-wal", "-shm"]) {
-      try { copy(source + suffix, destination + suffix); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-    }
-    db = new Database(destination, { readonly: true });
-    return read(db);
-  } finally {
-    try { db?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
-  }
-}
-
 interface CollectOptions {
   device: string;
   home?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-  copyFile?: typeof copyFileSync;
   state?: BrowserState;
   since?: Date | null;
   now?: number;
@@ -180,9 +159,8 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
       const groupedAfter = previous?.groupedAfter ?? previous?.lastId ?? 0;
       const groupedSince = previous ? previous.groupedSince : cutoff;
       const closedThrough = previous?.closedThrough ?? [];
-      let next: ProfileState;
       try {
-        next = withDatabaseCopy(join(root, relativePath), (db) => {
+        const { next, records } = withHistoryDatabase(join(root, relativePath), (db) => {
           const engine = ENGINES[browser.engine];
           const groupingStart = groupedSince === undefined ? null : (groupedSince - engine.epoch) / engine.scale;
           const rows = db.query<Visit, [number, number | null, number]>(
@@ -197,14 +175,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
           const visits = rows.map(row => ({ row, batch: row.legacy ? -1 : replaying ? replayBatch(row.id, closedThrough) : 0 }));
           if (replaying) visits.sort((a, b) => a.batch - b.batch || a.row.time - b.row.time || a.row.id - b.row.id);
           const previousLastId = previous?.lastId ?? 0;
-          let highestVisitId = previousLastId;
-          const outOfOrder = visits.some(({ row }) => {
-            if (row.id <= previousLastId) return false;
-            const reordered = row.id < highestVisitId;
-            highestVisitId = row.id;
-            return reordered;
-          });
-          const buffered: RecordV1[] = [];
+          const records: RecordV1[] = [];
           let lastId = previousLastId;
           const recent = new Map(options.since ? [] : previous?.recent ?? []);
           let latest = Math.max(-Infinity, ...recent.values());
@@ -229,8 +200,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
                 capture: { method: "db" }, sensitivity: "normal",
               };
               if (!validateRecord(record).ok) throw new Error("浏览记录不符合记录契约");
-              if (outOfOrder) buffered.push(record);
-              else options.onRecord(record);
+              records.push(record);
             }
             for (const [hash, time] of openRecent) recent.set(hash, time);
             latest = Math.max(latest, last.time);
@@ -290,27 +260,35 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             else {
               lastId = Math.max(previousLastId, minOpenId - 1);
               // 时间早但 ID 较晚的访问跨过游标时，等片段关闭再一起提交。
-              if (maxIdBeforeOpen > lastId) return previous ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince };
+              if (maxIdBeforeOpen > lastId) return {
+                next: previous ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince },
+                records: [],
+              };
             }
           }
-          for (const record of buffered) options.onRecord(record);
           const updatedBoundaries = lastId > (closedThrough.at(-1) ?? groupedAfter) ? [...closedThrough, lastId] : closedThrough;
-          return {
+          const next: ProfileState = {
             lastId, groupedAfter, ...(groupedSince === undefined ? {} : { groupedSince }),
             ...(updatedBoundaries.length ? { closedThrough: updatedBoundaries } : {}),
             recent: [...recent].filter(([, time]) => time >= latest - CONTINUOUS_GAP_MS),
           };
-        }, options.copyFile);
-      } catch {
-        if (browser.engine === "safari") {
-          log(t("Safari：无法读取历史库，请检查是否存在及采集端的完全磁盘访问权限，已跳过。", "Skipped Safari history. Check that it exists and Tacit has Full Disk Access."));
-        } else {
-          log(t(`${browser.name}：历史库读取或记录输出失败，已跳过该 profile；本次 checkpoint 不应保存。`, `${browser.name}: Could not read history or emit records for this profile. The checkpoint was not saved.`));
-          failed = true;
-        }
-        continue;
+          return { next, records };
+        });
+        for (const record of records) options.onRecord(record);
+        state.profiles[key] = next;
+      } catch (error) {
+        const reasons = {
+          missing: t("历史库不存在（ENOENT），已跳过。", "History database not found (ENOENT). Skipped."),
+          permission: browser.engine === "safari"
+            ? t("没有读取历史库的权限（EACCES），请检查完全磁盘访问权限。", "Permission to read history denied (EACCES). Check Full Disk Access.")
+            : t("没有读取历史库的权限（EACCES），已跳过。", "Permission to read history denied (EACCES). Skipped."),
+          busy: t("历史库正忙或尚未完成写入，下次重试。", "History database is busy or awaiting recovery. Will retry."),
+          database: t("历史库错误或无法输出记录，已跳过。", "History database error or record output failed. Skipped."),
+        };
+        const failure = historyReadFailure(error);
+        log(browser.name + t("：", ": ") + reasons[failure]);
+        if (failure !== "missing" || browser.engine !== "safari") failed = true;
       }
-      state.profiles[key] = next;
     }
   }
   return { state, failed };
