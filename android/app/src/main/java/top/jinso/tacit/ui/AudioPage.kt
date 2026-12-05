@@ -730,13 +730,16 @@ private fun RecordedConversation(
             val text = summary?.summary ?: draftExcerpt.takeIf { showsSource && it.isNotBlank() }
             CrossSwap(title to text) { (title, text) ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // The source and the lock sit at the end of the title's first line, as on the hub's rows.
+                    Row {
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (showsSource || scene.private) TitleLineMarks {
+                            if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
+                            if (scene.private) PrivacyLock()
+                        }
+                    }
                     if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
-            }
-            if (showsSource || scene.private) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (showsSource) SourceIcon(AUDIO_SOURCE, 14.dp)
-                if (scene.private) PrivacyLock()
             }
         }
     }

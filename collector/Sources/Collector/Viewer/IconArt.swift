@@ -1,10 +1,122 @@
 import AppKit
 
-/// 方案 A「墨轴纪事」：左侧连续细时间轴串联三段活动，顶部此刻段以铜绿高亮，底板为暖炭灰。
+/// 圆相：一笔画成、留一道开口的墨圈（禅宗“以心传心”，不说出口也懂，就是 Tacit 的意思）。
+/// 参数都在 1024×1024、y 向下的画布上，和 assets/icons/AppIcon.icon 里的 SVG 是同一组数字。
+enum Enso {
+  struct Style {
+    /// 笔画粗细倍数。小图标和菜单栏加粗，免得细处糊掉。
+    var weight: CGFloat = 1
+    /// 收笔最细处不低于最粗处的这个比例；0 表示收成尖。
+    var tailFloor: CGFloat = 0
+    /// 收笔处的几道飞白，只在大图上看得见。
+    var dryBrush = true
+  }
+
+  static let center = CGPoint(x: 520, y: 514)
+  static let radius: CGFloat = 276
+  static let startAngle: CGFloat = 124
+  static let sweep: CGFloat = 344
+  static let tilt: CGFloat = -9
+  static let squash: CGFloat = 0.958
+  /// 起笔最重，往上越写越轻，到右下收笔。
+  static let widths: [(CGFloat, CGFloat)] = [(0, 114), (0.05, 118), (0.16, 108), (0.3, 92), (0.42, 78), (0.55, 82),
+                                             (0.68, 76), (0.8, 58), (0.9, 36), (1, 0)]
+  /// 半径微微起伏，收笔往里收一点，从起笔里侧擦过去。
+  static let drift: [(CGFloat, CGFloat)] = [(0, 4), (0.3, 10), (0.6, 4), (0.85, -14), (1, -40)]
+  static let dryStreaks: [(at: CGFloat, from: CGFloat, to: CGFloat, width: CGFloat)] = [
+    (0.44, 0.72, 0.975, 0.07), (0.74, 0.80, 1.0, 0.055), (0.22, 0.86, 0.985, 0.04)]
+
+  static func smooth(_ stops: [(CGFloat, CGFloat)], _ t: CGFloat) -> CGFloat {
+    for (a, b) in zip(stops, stops.dropFirst()) where t >= a.0 && t <= b.0 {
+      var u = b.0 > a.0 ? (t - a.0) / (b.0 - a.0) : 0
+      u = u * u * (3 - 2 * u)
+      return a.1 + (b.1 - a.1) * u
+    }
+    return stops.last?.1 ?? 0
+  }
+
+  /// 轮廓的点，画布坐标（y 向下）。第一组是笔画外形，其余是要挖空的飞白。
+  static func outlines(_ style: Style = .init()) -> [[CGPoint]] {
+    let ct = cos(tilt * .pi / 180), st = sin(tilt * .pi / 180)
+    let heaviest = widths.map(\.1).max() ?? 1
+    func point(_ t: CGFloat, _ offset: CGFloat) -> CGPoint {
+      let angle = (startAngle + sweep * t) * .pi / 180
+      let r = radius + smooth(drift, t) + offset + sin(t * .pi * 5 + 0.7) * (1 - t)
+      let x = r * cos(angle), y = r * sin(angle) * squash
+      return CGPoint(x: center.x + x * ct - y * st, y: center.y + x * st + y * ct)
+    }
+    let length = sweep * .pi / 180 * radius
+    func base(_ t: CGFloat) -> CGFloat { max(smooth(widths, t), heaviest * style.tailFloor) * style.weight }
+    // 起笔是斜切的圆头：外沿先落笔，里沿晚一点。
+    func half(_ t: CGFloat, outer: Bool) -> CGFloat {
+      var w = base(t) / 2
+      let reach = base(0) / 2 / length * (outer ? 0.9 : 1.7)
+      if t < reach { w *= (max(0, 1 - pow((reach - t) / reach, 2))).squareRoot() }
+      return w
+    }
+    let steps = 1100
+    let ts = (0...steps).map { CGFloat($0) / CGFloat(steps) }
+    var shapes = [ts.map { point($0, half($0, outer: true)) } + ts.reversed().map { point($0, -half($0, outer: false)) }]
+    if style.dryBrush {
+      for streak in dryStreaks {
+        var a: [CGPoint] = [], b: [CGPoint] = []
+        for i in 0...220 {
+          let u = CGFloat(i) / 220, t = streak.from + (streak.to - streak.from) * u
+          let profile = streak.to < 1 ? pow(sin(.pi * u), 0.9) : pow(min(1, u * 2.2), 0.9)
+          let inner = half(t, outer: false), w = half(t, outer: true) + inner
+          let h = streak.width * w * profile / 2
+          a.append(point(t, -inner + w * streak.at + h)); b.append(point(t, -inner + w * streak.at - h))
+        }
+        shapes.append(a + b.reversed())
+      }
+    }
+    return shapes
+  }
+
+  /// 放进 tile：画布的 1024 对应 tile 的宽，y 翻成向上。
+  static func path(in tile: CGRect, style: Style = .init()) -> NSBezierPath {
+    let k = tile.width / 1024
+    return polygon(outlines(style).map { $0.map { CGPoint(x: tile.minX + $0.x * k, y: tile.maxY - $0.y * k) } })
+  }
+
+  /// 按外形的边界居中、缩放到 rect 的 fraction；同时给出圆心的位置，供菜单栏在圈里加符号。
+  static func fit(in rect: CGRect, fraction: CGFloat, style: Style = .init()) -> (path: NSBezierPath, center: CGPoint) {
+    let shapes = outlines(style)
+    let all = shapes[0]
+    let minX = all.map(\.x).min()!, maxX = all.map(\.x).max()!, minY = all.map(\.y).min()!, maxY = all.map(\.y).max()!
+    let k = min(rect.width, rect.height) * fraction / max(maxX - minX, maxY - minY)
+    let ox = rect.midX - (minX + maxX) / 2 * k, oy = rect.midY + (minY + maxY) / 2 * k
+    func map(_ p: CGPoint) -> CGPoint { CGPoint(x: ox + p.x * k, y: oy - p.y * k) }
+    return (polygon(shapes.map { $0.map(map) }), map(center))
+  }
+
+  /// SVG 路径（画布坐标），给 AppIcon.icon 和官网用。
+  static func svgPath(_ style: Style = .init()) -> String {
+    outlines(style).map { shape in
+      "M" + shape.map { String(format: "%.1f %.1f", $0.x, $0.y) }.joined(separator: "L") + "Z"
+    }.joined()
+  }
+
+  private static func polygon(_ shapes: [[CGPoint]]) -> NSBezierPath {
+    let path = NSBezierPath()
+    path.windingRule = .evenOdd
+    for shape in shapes {
+      guard let first = shape.first else { continue }
+      path.move(to: first)
+      for p in shape.dropFirst() { path.line(to: p) }
+      path.close()
+    }
+    return path
+  }
+}
+
+/// 应用图标：纸色底上一笔墨色圆相，全是纯色，不用渐变。
+/// macOS 26 起系统读 assets/icons/AppIcon.icon（另有深色外观）；这里画的是更早系统用的 icns、网页和 Android 图标。
 enum AppIconArt {
-  static let background: UInt32 = 0x211F1D
-  static let backgroundTop: UInt32 = 0x2C2926
-  static let backgroundBottom: UInt32 = 0x191816
+  static let background: UInt32 = 0xF6F3EC
+  static let ink: UInt32 = 0x1C1B1A
+  static let darkBackground: UInt32 = 0x1E1D1B
+  static let darkInk: UInt32 = 0xECE7DE
 
   static func image(size: CGFloat) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
@@ -33,7 +145,7 @@ enum AppIconArt {
 
     NSGraphicsContext.saveGraphicsState()
     let shadow = NSShadow()
-    shadow.shadowColor = .black.withAlphaComponent(0.18)
+    shadow.shadowColor = .black.withAlphaComponent(0.16)
     shadow.shadowBlurRadius = s * 0.016
     shadow.shadowOffset = NSSize(width: 0, height: -s * 0.006)
     shadow.set()
@@ -43,203 +155,19 @@ enum AppIconArt {
 
     NSGraphicsContext.saveGraphicsState()
     shape.addClip()
-    drawBackground(in: tile)
     drawMark(in: tile, compact: compact)
-
-    // 极克制的顶部微光描边，提升 macOS Dock 中的材质层次。
-    let rimInset = max(0.5, tile.width * 0.007)
-    let rimRect = tile.insetBy(dx: rimInset, dy: rimInset)
-    let rimPath = NSBezierPath(roundedRect: rimRect, xRadius: max(0, radius - rimInset), yRadius: max(0, radius - rimInset))
-    if let cg = NSGraphicsContext.current?.cgContext,
-       let grad = CGGradient(
-         colorsSpace: CGColorSpaceCreateDeviceRGB(),
-         colors: [rgb(0xFFFAF2, 0.22).cgColor, rgb(0xFFFAF2, 0.03).cgColor] as CFArray,
-         locations: [0, 1]
-       ) {
-      cg.saveGState()
-      cg.addPath(rimPath.cgPath)
-      cg.setLineWidth(max(1, tile.width * 0.014))
-      cg.replacePathWithStrokedPath()
-      cg.clip()
-      cg.drawLinearGradient(
-        grad,
-        start: CGPoint(x: tile.midX, y: tile.maxY),
-        end: CGPoint(x: tile.midX, y: tile.minY),
-        options: []
-      )
-      cg.restoreGState()
-    }
     NSGraphicsContext.restoreGraphicsState()
   }
 
   static func drawBackground(in rect: CGRect) {
-    guard let cg = NSGraphicsContext.current?.cgContext,
-          let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: [rgb(backgroundTop).cgColor, rgb(backgroundBottom).cgColor] as CFArray,
-            locations: [0, 1]
-          ) else {
-      rgb(background).setFill()
-      rect.fill()
-      return
-    }
-    cg.saveGState()
-    cg.clip(to: rect)
-    cg.drawLinearGradient(
-      grad,
-      start: CGPoint(x: rect.midX, y: rect.maxY),
-      end: CGPoint(x: rect.midX, y: rect.minY),
-      options: []
-    )
-    cg.restoreGState()
+    rgb(background).setFill()
+    rect.fill()
   }
 
-  /// 各端导出复用同一图形，tile 是图标底板范围；外接框严格居中并占 tile 的 68%。
-  /// 单色版用白色 alpha 轮廓由系统着色（不擦除底板，兼容预览与自适应图层）。
+  /// tile 是图标底板的范围。小尺寸加粗、不画飞白；单色版用白色，由系统着色。
   static func drawMark(in tile: CGRect, monochrome: Bool = false, compact: Bool = false) {
-    let s = tile.width
-    let c = CGPoint(x: tile.midX, y: tile.midY)
-    guard let cg = NSGraphicsContext.current?.cgContext else { return }
-
-    if compact {
-      drawCompactMark(in: tile, monochrome: monochrome)
-      return
-    }
-
-    let halfSpan = s * 0.340
-    let topRingR = s * 0.062
-    let topRingW = s * 0.028
-    let topOuterR = topRingR + topRingW / 2 // 0.076s
-    let railX = c.x - halfSpan + topOuterR  // -0.264s，保证外接框左缘严格在 -halfSpan
-    let railW = s * 0.028
-    let railMinY = c.y - halfSpan + railW / 2
-    let railMaxY = c.y + halfSpan - railW / 2
-
-    let y1 = c.y + s * 0.195
-    let y2 = c.y - s * 0.015
-    let y3 = c.y - s * 0.215
-
-    // 1. 左侧连续时间细轴：在顶环处自然断开（避免单色模式穿透空心环）
-    cg.saveGState()
-    let railPath = CGMutablePath()
-    railPath.move(to: CGPoint(x: railX, y: railMaxY))
-    railPath.addLine(to: CGPoint(x: railX, y: y1 + topOuterR - railW * 0.25))
-    railPath.move(to: CGPoint(x: railX, y: y1 - topOuterR + railW * 0.25))
-    railPath.addLine(to: CGPoint(x: railX, y: railMinY))
-    cg.addPath(railPath)
-    cg.setLineWidth(railW)
-    cg.setLineCap(.round)
-    if monochrome {
-      cg.setStrokeColor(NSColor.white.withAlphaComponent(0.8).cgColor)
-      cg.strokePath()
-    } else if let grad = CGGradient(
-      colorsSpace: CGColorSpaceCreateDeviceRGB(),
-      colors: [rgb(0x8FD0BF).cgColor, rgb(0xA8A197).cgColor, rgb(0x4A4540).cgColor] as CFArray,
-      locations: [0, 0.55, 1]
-    ) {
-      cg.replacePathWithStrokedPath()
-      cg.clip()
-      cg.drawLinearGradient(
-        grad,
-        start: CGPoint(x: railX, y: railMaxY + railW / 2),
-        end: CGPoint(x: railX, y: railMinY - railW / 2),
-        options: []
-      )
-    }
-    cg.restoreGState()
-
-    let barX = c.x - s * 0.115
-    let barRight = c.x + halfSpan
-
-    // 2. 顶部「此刻」活动段：精致铜绿空心环 + 亮芯 + 铜绿渐变胶囊条
-    let ringRect = CGRect(x: railX - topRingR, y: y1 - topRingR, width: topRingR * 2, height: topRingR * 2)
-    let ring = NSBezierPath(ovalIn: ringRect)
-    ring.lineWidth = topRingW
-    (monochrome ? NSColor.white : rgb(0x8FD0BF)).setStroke()
-    ring.stroke()
-
-    if !monochrome {
-      let coreR = s * 0.022
-      rgb(0xE7F5F1).setFill()
-      NSBezierPath(ovalIn: CGRect(x: railX - coreR, y: y1 - coreR, width: coreR * 2, height: coreR * 2)).fill()
-    }
-
-    let h1 = s * 0.112
-    let bar1Rect = CGRect(x: barX, y: y1 - h1 / 2, width: barRight - barX, height: h1)
-    let bar1Path = NSBezierPath(roundedRect: bar1Rect, xRadius: h1 / 2, yRadius: h1 / 2)
-    if monochrome {
-      NSColor.white.setFill()
-      bar1Path.fill()
-    } else if let grad = CGGradient(
-      colorsSpace: CGColorSpaceCreateDeviceRGB(),
-      colors: [rgb(0x9AD4C5).cgColor, rgb(0x5CA494).cgColor] as CFArray,
-      locations: [0, 1]
-    ) {
-      cg.saveGState()
-      cg.addPath(bar1Path.cgPath)
-      cg.clip()
-      cg.drawLinearGradient(
-        grad,
-        start: CGPoint(x: bar1Rect.minX, y: bar1Rect.midY),
-        end: CGPoint(x: bar1Rect.maxX, y: bar1Rect.midY),
-        options: []
-      )
-      cg.restoreGState()
-    }
-
-    // 3. 中部「已整理」活动段：暖白节点 + 中等胶囊条
-    let r2 = s * 0.048
-    (monochrome ? NSColor.white : rgb(0xEEEAE3)).setFill()
-    NSBezierPath(ovalIn: CGRect(x: railX - r2, y: y2 - r2, width: r2 * 2, height: r2 * 2)).fill()
-
-    let h2 = s * 0.104
-    let bar2Rect = CGRect(x: barX, y: y2 - h2 / 2, width: (barRight - barX) * 0.78, height: h2)
-    (monochrome ? NSColor.white.withAlphaComponent(0.9) : rgb(0xE7E3DC, 0.92)).setFill()
-    NSBezierPath(roundedRect: bar2Rect, xRadius: h2 / 2, yRadius: h2 / 2).fill()
-
-    // 4. 底部「更早」活动段：暖灰节点 + 短胶囊条
-    let r3 = s * 0.040
-    (monochrome ? NSColor.white.withAlphaComponent(0.75) : rgb(0x8B847B)).setFill()
-    NSBezierPath(ovalIn: CGRect(x: railX - r3, y: y3 - r3, width: r3 * 2, height: r3 * 2)).fill()
-
-    let h3 = s * 0.096
-    let bar3Rect = CGRect(x: barX, y: y3 - h3 / 2, width: (barRight - barX) * 0.52, height: h3)
-    (monochrome ? NSColor.white.withAlphaComponent(0.65) : rgb(0x6D6760)).setFill()
-    NSBezierPath(roundedRect: bar3Rect, xRadius: h3 / 2, yRadius: h3 / 2).fill()
-  }
-
-  /// 小尺寸（16px / 32px）采用两段疏版墨轴，保证低分辨率下依然清晰锐利。
-  private static func drawCompactMark(in tile: CGRect, monochrome: Bool) {
-    let s = tile.width
-    let c = CGPoint(x: tile.midX, y: tile.midY)
-    let halfSpan = s * 0.345
-    let railX = c.x - s * 0.24
-    let railW = max(1, s * 0.07)
-
-    let rail = NSBezierPath()
-    rail.move(to: CGPoint(x: railX, y: c.y + halfSpan - railW / 2))
-    rail.line(to: CGPoint(x: railX, y: c.y - halfSpan + railW / 2))
-    rail.lineWidth = railW
-    rail.lineCapStyle = .round
-    (monochrome ? NSColor.white.withAlphaComponent(0.75) : rgb(0x8E877E)).setStroke()
-    rail.stroke()
-
-    let barX = c.x - s * 0.06
-    let barRight = c.x + halfSpan
-
-    let y1 = c.y + s * 0.145
-    let r1 = s * 0.105
-    (monochrome ? NSColor.white : rgb(0x93CBBD)).setFill()
-    NSBezierPath(ovalIn: CGRect(x: railX - r1, y: y1 - r1, width: r1 * 2, height: r1 * 2)).fill()
-    let h1 = s * 0.175
-    NSBezierPath(roundedRect: CGRect(x: barX, y: y1 - h1 / 2, width: barRight - barX, height: h1), xRadius: h1 / 2, yRadius: h1 / 2).fill()
-
-    let y2 = c.y - s * 0.155
-    let r2 = s * 0.088
-    (monochrome ? NSColor.white.withAlphaComponent(0.85) : rgb(0xE7E3DC)).setFill()
-    NSBezierPath(ovalIn: CGRect(x: railX - r2, y: y2 - r2, width: r2 * 2, height: r2 * 2)).fill()
-    let h2 = s * 0.155
-    NSBezierPath(roundedRect: CGRect(x: barX, y: y2 - h2 / 2, width: (barRight - barX) * 0.68, height: h2), xRadius: h2 / 2, yRadius: h2 / 2).fill()
+    (monochrome ? NSColor.white : rgb(ink)).setFill()
+    Enso.path(in: tile, style: compact ? .init(weight: 1.45, tailFloor: 0.3, dryBrush: false) : .init()).fill()
   }
 
   /// 构建脚本调用：把各尺寸 PNG 写进 iconset 目录，再由 iconutil 打包。
@@ -263,9 +191,12 @@ enum AppIconArt {
   }
 }
 
-/// 菜单栏与通知单色模板图：正常记录为无框三段墨轴；暂停与异常保留圆环语义以便一眼区分。
+/// 菜单栏与通知的单色模板图：正常是圆相；暂停在圈里加两道竖线，缺权限加一个感叹号。
 enum StatusIconArt {
   enum State { case recording, paused, warning }
+
+  /// 菜单栏的笔画比应用图标重一档，收笔不收成尖，18pt 下也不糊。
+  static let style = Enso.Style(weight: 1.3, tailFloor: 0.42, dryBrush: false)
 
   static func image(_ state: State, size: CGFloat = 18) -> NSImage {
     let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
@@ -277,75 +208,24 @@ enum StatusIconArt {
 
   static func draw(_ state: State, in rect: CGRect, radiusRatio: CGFloat = 0.27) {
     _ = radiusRatio
-    let s = rect.width
-    let c = CGPoint(x: rect.midX, y: rect.midY)
-    NSColor.black.setStroke()
     NSColor.black.setFill()
-
+    let ring = Enso.fit(in: rect, fraction: 1, style: style)
+    ring.path.fill()
+    let s = rect.width, c = ring.center
     switch state {
     case .recording:
-      // 左侧竖轴 + 三段由长到短的活动胶囊，无外环干扰，18px 轮廓鲜明。
-      let railX = rect.minX + s * 0.22
-      let railW = max(1.2, s * 0.095)
-      let rail = NSBezierPath()
-      rail.move(to: CGPoint(x: railX, y: rect.maxY - s * 0.11))
-      rail.line(to: CGPoint(x: railX, y: rect.minY + s * 0.11))
-      rail.lineWidth = railW
-      rail.lineCapStyle = .round
-      rail.stroke()
-
-      let barX = rect.minX + s * 0.45
-      let rows: [(yFrac: CGFloat, dotR: CGFloat, barW: CGFloat, barH: CGFloat)] = [
-        (0.75, 0.120, 0.45, 0.160),
-        (0.49, 0.092, 0.33, 0.142),
-        (0.24, 0.078, 0.20, 0.128),
-      ]
-      for row in rows {
-        let y = rect.minY + s * row.yFrac
-        let r = s * row.dotR
-        NSBezierPath(ovalIn: CGRect(x: railX - r, y: y - r, width: r * 2, height: r * 2)).fill()
-        let h = s * row.barH
-        let w = s * row.barW
-        NSBezierPath(roundedRect: CGRect(x: barX, y: y - h / 2, width: w, height: h), xRadius: h / 2, yRadius: h / 2).fill()
-      }
-
+      break
     case .paused:
-      let ringR = s * 0.42
-      let ring = NSBezierPath(ovalIn: CGRect(x: c.x - ringR, y: c.y - ringR, width: ringR * 2, height: ringR * 2))
-      ring.lineWidth = s * 0.065
-      ring.stroke()
-      let h = s * 0.105
+      let w = max(1, s * 0.105), h = s * 0.3
       for dx: CGFloat in [-1, 1] {
-        let bar = CGRect(x: c.x + dx * s * 0.105 - h / 2, y: c.y - s * 0.17, width: h, height: s * 0.34)
-        NSBezierPath(roundedRect: bar, xRadius: h / 2, yRadius: h / 2).fill()
+        let bar = CGRect(x: c.x + dx * s * 0.085 - w / 2, y: c.y - h / 2, width: w, height: h)
+        NSBezierPath(roundedRect: bar, xRadius: w / 2, yRadius: w / 2).fill()
       }
-
     case .warning:
-      let ringR = s * 0.42
-      let ring = NSBezierPath(ovalIn: CGRect(x: c.x - ringR, y: c.y - ringR, width: ringR * 2, height: ringR * 2))
-      ring.lineWidth = s * 0.065
-      ring.stroke()
-      let h = s * 0.105
-      NSBezierPath(roundedRect: CGRect(x: c.x - h / 2, y: c.y - s * 0.02, width: h, height: s * 0.22), xRadius: h / 2, yRadius: h / 2).fill()
-      NSBezierPath(ovalIn: CGRect(x: c.x - h * 0.6, y: c.y - s * 0.2, width: h * 1.2, height: h * 1.2)).fill()
+      // 竖线和点之间至少留一个像素，18pt 下不粘成一根。
+      let w = max(1, s * 0.11), dot = w * 1.15
+      NSBezierPath(roundedRect: CGRect(x: c.x - w / 2, y: c.y + s * 0.02, width: w, height: s * 0.2), xRadius: w / 2, yRadius: w / 2).fill()
+      NSBezierPath(ovalIn: CGRect(x: c.x - dot / 2, y: c.y - s * 0.06 - dot, width: dot, height: dot)).fill()
     }
-  }
-}
-
-private extension NSBezierPath {
-  var cgPath: CGPath {
-    let path = CGMutablePath()
-    var pts = [NSPoint](repeating: .zero, count: 3)
-    for i in 0..<elementCount {
-      switch element(at: i, associatedPoints: &pts) {
-      case .moveTo: path.move(to: pts[0])
-      case .lineTo: path.addLine(to: pts[0])
-      case .curveTo, .cubicCurveTo: path.addCurve(to: pts[2], control1: pts[0], control2: pts[1])
-      case .quadraticCurveTo: path.addQuadCurve(to: pts[1], control: pts[0])
-      case .closePath: path.closeSubpath()
-      @unknown default: break
-      }
-    }
-    return path
   }
 }

@@ -163,8 +163,20 @@ html[lang="en"] .hero-actions .btn {
   background: var(--reading);
 }
 
-.hero-timeline time {
-  padding-top: 2px;
+/* 来源图标只占标题那一行的右端，描述在下面占满整栏。 */
+.hero-timeline li > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-content: start;
+}
+
+.hero-timeline li > div > h3 {
+  grid-area: 1 / 1;
+}
+
+.hero-timeline li > div > :not(h3, .hero-sources) {
+  grid-column: 1 / -1;
 }
 
 .hero-timeline h3 {
@@ -181,10 +193,12 @@ html[lang="en"] .hero-actions .btn {
 }
 
 .hero-sources {
+  grid-area: 1 / 2;
+  align-self: start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 4px;
   color: var(--muted);
 }
 

@@ -226,9 +226,11 @@ struct DayStrata: View {
   }
 
   // 来源色只用于时间轴上的记录。选中项与交互仍用铜绿。
+  // 颜色跟来源的角色走：AI 会话和对话是主体，用暖色；屏幕和浏览只是时间骨架，用暖灰和石板灰退到后面，
+  // 也不和铜绿的选中色撞。
   private static let laneColors: [Lane: Color] = [
-    .screen: Palette.dynamic(0x65599B, 0xA79ACC),
-    .browser: Palette.dynamic(0x3B718D, 0x83AFC9),
+    .screen: Palette.dynamic(0x8F887E, 0x8E887F),
+    .browser: Palette.dynamic(0x62737F, 0x98A8B3),
     .agent: Palette.dynamic(0x965C45, 0xCF947A),
     .terminal: Palette.dynamic(0x836A31, 0xC6AB6A),
     .voice: Palette.dynamic(0x8E5574, 0xC791B0),

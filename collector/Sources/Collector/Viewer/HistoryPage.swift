@@ -445,7 +445,7 @@ struct RecordRow: View {
     if compactTime {
       let start = ViewerFormat.clock(record.start)
       let end = record.end.map { ViewerFormat.clock($0) }
-      TimelineTimeColumn(times: .init(start: start, end: end == start || (nested && !record.isSpan) ? nil : end))
+      TimelineTimeColumn(times: .init(start: start, end: end == start || (nested && !record.isSpan) ? nil : end), nested: nested)
     } else {
       Text(timeText).font(.system(size: TextSize.caption).monospacedDigit()).foregroundStyle(Palette.muted)
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -484,11 +484,10 @@ struct RecordRow: View {
     }
     .multilineTextAlignment(.leading)
     .padding(.horizontal, TimelineReadingLayout.edge)
-    .padding(.vertical, 10)
-    .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control))
-    .overlay(alignment: .bottom) {
-      Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, TimelineReadingLayout.edge)
-    }
+    .padding(.vertical, 12)
+    // 和上面的段一样不画分隔线，靠留白分开；指着、键盘选中时整行圆角底色。
+    .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
+                in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
     .contentShape(Rectangle())
   }
 

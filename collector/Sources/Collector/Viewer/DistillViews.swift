@@ -83,11 +83,14 @@ struct ThreadPage: View {
         }
       }
       .fixedSize(horizontal: false, vertical: true)
-      if !facts.contains(where: \.isLive) {
+      // 没有内容的块整块不出现：空着的块也会占一份间距，页面中间留出一大段空白。
+      if facts.contains(where: \.isLive) {
+        FactsView(thread: id, facts: facts, loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
+      } else {
         Text(L10n.text(zh: "还没有记住要点", en: "Nothing remembered yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
       }
-      FactsView(thread: id, facts: facts, loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
-      DetailBody(detail: d, progressLabel: L10n.progress, progress: d.detail?.progress)
+      let body = DetailBody(detail: d, progressLabel: L10n.progress, progress: d.detail?.progress)
+      if !body.isEmpty { body }
       DisclosureGroup(L10n.text(zh: "依据的原始记录", en: "Supporting records"),
                       isExpanded: Binding(get: { reading.showsEvidence }, set: { reading.showsEvidence = $0 })) {
         EvidenceList(loader: evidence) { Task { await loadEvidence() } }
@@ -103,6 +106,13 @@ struct DetailBody: View {
   let detail: EntityDetail
   let progressLabel: String
   let progress: String?
+
+  /// 目标、进展、相关的人和链接一样都没有。
+  var isEmpty: Bool {
+    let artifacts = detail.detail?.artifacts
+    return (detail.detail?.goal ?? "").isEmpty && (progress ?? "").isEmpty && (detail.detail?.people ?? []).isEmpty
+      && ["urls", "files", "commands"].allSatisfy { (artifacts?[$0]?.strings ?? []).isEmpty }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 24) {

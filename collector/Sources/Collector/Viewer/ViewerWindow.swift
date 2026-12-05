@@ -35,7 +35,8 @@ private final class ReaderWindow: NSWindow {
     }
     if window == nil { window = makeWindow() }
     NSApp.setActivationPolicy(.regular)
-    NSApp.applicationIconImage = AppIconArt.image(size: 512)
+    // 打包的应用用包里的图标（macOS 26 起随外观切换深色、染色）；只有直接跑源码时没有图标，才自己画一个。
+    if Bundle.main.object(forInfoDictionaryKey: "CFBundleIconName") == nil { NSApp.applicationIconImage = AppIconArt.image(size: 512) }
     rebuildMenu()
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate()
