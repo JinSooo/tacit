@@ -47,7 +47,13 @@ internal interface AudioStore {
     fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult
 }
 
-internal class EncryptedAudioStore(context: Context) : AudioStore {
+/** The file operations used by explicit record deletion, under the runtime audio lock. */
+internal interface AudioErasureStore : AudioStore {
+    fun silenceSamples(id: String, ranges: List<IntRange>): Boolean
+    fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean, removeTranscript: (JSONObject) -> Boolean)
+}
+
+internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
     private val dir = File(context.noBackupFilesDir, "audio").apply { mkdirs() }
     private val keystoreKey: SecretKey by lazy {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -156,7 +162,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         return id
     }
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
-    override fun discard(clipId: String) = erase(setOf(clipId)) { false }
+    override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
     override fun pcm(id: String): FloatArray {
         val bytes = read(file(id))
         try {
@@ -277,40 +283,38 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         drop.forEach { removeAtomic(itemFile(it.getString("id"), SPEAKER)) }
     }
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
-        val transcriptClips = transcripts().filter { it.getString("recordId") == recordId }
-            .map { it.getString("clipId") }.toSet()
-        val selected = clips().filter { clip ->
-            val id = clip.getString("id")
-            id in transcriptClips || matchRef(id) ||
-                clip.getJSONArray("utterances").objects().any { it.optString("record") == recordId }
-        }.map { it.getString("id") }.toSet()
-        erase(selected) { it.getString("recordId") == recordId }
+        eraseRecord(recordId, matchRef)
+        dropUnusedSpeakers()
     }
 
-    /** Removes every recording and published text that touches the period, with voices and groups only they had. */
     fun deleteBetween(from: Long, until: Long) {
-        fun inside(start: Long, end: Long) = start < until && end > from
-        val (goneClips, keptClips) = clips().partition { inside(it.getLong("start"), it.audioEnd()) }
-        val (goneText, keptText) = transcripts().partition { inside(it.getLong("start"), it.getLong("end")) }
-        val emptied = (goneClips.map { it.optString("conversation") } + goneText.map { it.getString("conversationId") }).toSet() -
-            keptClips.map { it.optString("conversation") }.toSet() - keptText.map { it.getString("conversationId") }.toSet()
-        erase(goneClips.mapTo(HashSet()) { it.getString("id") }, { it.getString("id") in emptied }) {
-            inside(it.getLong("start"), it.getLong("end"))
-        }
+        erasePeriod(from, until)
         dropUnusedSpeakers()
     }
 
     fun applyRemoteCleanup(days: Int, before: Long?, refs: Set<String>, wireRef: (String) -> String) {
-        fun matches(row: JSONObject, clipId: String, conversation: String): Boolean =
-            refs.isNotEmpty() && (row.optString(conversation) in refs || wireRef(clipId) in refs)
+        eraseRemoteRecords(refs, wireRef)
         val now = System.currentTimeMillis()
-        val removed = clips().filter { clip ->
+        val expired = clips().filter { clip ->
             val start = clip.getLong("start")
-            matches(clip, clip.getString("id"), "conversation") ||
-                (before != null && start < before) || AudioPolicy.expired(start, now, days)
-        }.map { it.getString("id") }.toSet()
-        erase(removed) { matches(it, it.getString("clipId"), "conversationId") }
+            (before != null && start < before) || AudioPolicy.expired(start, now, days)
+        }.mapTo(HashSet()) { it.audioClipId() }
+        erase(expired, { false }, { false })
         sweep()
+    }
+
+    /** Overwrite only the selected PCM bytes, preserving exact sample positions and the file's length. */
+    override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
+        val target = file(id)
+        val bytes = read(target)
+        try {
+            for (range in ranges) {
+                require(range.first >= 0 && range.last < bytes.size / 2)
+                bytes.fill(0, range.first * 2, (range.last + 1) * 2)
+            }
+            write(target, bytes)
+            return bytes.all { it == 0.toByte() }
+        } finally { bytes.fill(0) }
     }
 
     private fun removeUnindexedPcm(retained: Set<String>) {
@@ -357,9 +361,9 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         return DeleteConversationAudioResult.DELETED
     }
 
-    private fun erase(
+    override fun erase(
         clipIds: Set<String>,
-        removeConversation: (JSONObject) -> Boolean = { false },
+        removeConversation: (JSONObject) -> Boolean,
         removeTranscript: (JSONObject) -> Boolean,
     ) {
         val previous = index

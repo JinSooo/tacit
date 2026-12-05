@@ -3,7 +3,7 @@ package top.jinso.tacit.audio
 import org.junit.Assert.*
 import org.junit.Test
 
-internal class SampleSpeechDetector : SpeechDetector {
+internal class SampleSpeechDetector(private val onsetSamples: Int = 1) : SpeechDetector {
     private var read = 0L
     private var start = 0L
     private var silence = 0
@@ -11,15 +11,15 @@ internal class SampleSpeechDetector : SpeechDetector {
     private val ready = ArrayDeque<DetectedSpeech>()
     var flushes = 0
         private set
-    override val speaking get() = samples.isNotEmpty()
+    override val speaking get() = samples.size >= onsetSamples
     override fun accept(frame: FloatArray) {
         for (sample in frame) {
             if (sample != 0f) {
-                if (!speaking) start = read
+                if (samples.isEmpty()) start = read
                 repeat(silence) { samples += 0f }
                 samples += sample
                 silence = 0
-            } else if (speaking && ++silence == MIN_VOICE_SAMPLES) finishSegment()
+            } else if (samples.isNotEmpty() && ++silence == MIN_VOICE_SAMPLES) finishSegment()
             read++
         }
     }

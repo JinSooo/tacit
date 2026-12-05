@@ -191,9 +191,8 @@ class AudioController internal constructor(
         return runtime.read {
             val pcm = synchronized(runtime.lock) {
                 val span = requireNotNull(runtime.sample(id)) { "试听已过保留期" }
-                runtime.playback.selectClip(request, span.first)
-                val all = runtime.store.pcm(span.first)
-                try { all.copyOfRange(span.second, span.third) } finally { all.fill(0f) }
+                runtime.playback.selectClip(request, span.clipId, span.tail?.clipId)
+                span.read(runtime.store)
             }
             try { runtime.play(request, pcm) } finally { pcm.fill(0f) }
         }.whenComplete { _, error -> if (error != null) runtime.playback.finish(request) }
@@ -263,6 +262,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             System.currentTimeMillis() - AudioPolicy.CONVERSATION_GAP_MS - AUDIO_CLIP_SECONDS * 1000L
         } else null,
         playingClip = playback.playingClip(includeTranscript = false),
+        playingTail = playback.playingTail(),
         busyConversations = manualTranscriptions.value.keys + pendingDeletes,
     )
     private fun macPolicy() = app.vault.macAudioPolicy()
@@ -274,14 +274,14 @@ internal class AudioRuntime private constructor(val context: Context) {
             invalidatePolicy()
             val deadlineChanged = retentionDays != retentionDays()
             val beforeMillis = purgeBefore?.toEpochMilli()
-            playback.stopTranscript { target ->
-                deadlineChanged || target.usesClip { id ->
-                    val clip = store.clips().firstOrNull { it.audioClipId() == id }
-                    clip == null || AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
-                        (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
-                        clip.optString("conversation") in deleted || app.vault.audioSourceRef(id) in deleted
-                }
+            fun removes(id: String): Boolean {
+                val clip = store.clips().firstOrNull { it.audioClipId() == id } ?: return true
+                return AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
+                    (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
+                    clip.optString("conversation") in deleted || app.vault.audioSourceRef(id) in deleted
             }
+            playback.stopTranscript { target -> deadlineChanged || target.usesClip(::removes) }
+            playback.stopSampleUsing(::removes)
             store.applyRemoteCleanup(retentionDays, purgeBefore?.toEpochMilli(), deleted, app.vault::audioSourceRef)
             persist()
         }
@@ -305,6 +305,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             playback.stopTranscript { target ->
                 target.recordId == deletion.id || target.usesClip { app.vault.audioSourceRef(it) == deletion.sourceRef }
             }
+            playback.stopSampleUsing { app.vault.audioSourceRef(it) == deletion.sourceRef }
             store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.sourceRef }
         }
         persist()
@@ -486,6 +487,7 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     private val queued = AtomicBoolean(false)
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingWrites = PendingAudioWrites()
     @Volatile private var forgotten: LongRange? = null
     /** Whether audio from this period was deleted by the user while it was still being captured or saved. */
     fun isForgotten(start: Long, end: Long) = forgotten?.let { start < it.last && end > it.first } == true
@@ -522,6 +524,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         if (token != generation || (!requested && !final) || !allowed()) return
         val copy = pcm.copyOf()
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
+        pendingWrites.queued(captureRun, start, token)
         submit {
             try {
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
@@ -537,9 +540,12 @@ internal class AudioRuntime private constructor(val context: Context) {
                         audioCaptured(clip, copy.size * 1000L / SAMPLE_RATE, scope, System.currentTimeMillis())
                     }
                 }
-            } finally { copy.fill(0) }
-            changed()
-            schedule()
+            } finally {
+                copy.fill(0)
+                pendingWrites.completed(captureRun, start, token)
+                changed()
+                schedule()
+            }
         }.whenComplete { _, error ->
             if (error != null) reportProcessingProblem(token, R.string.recording_save_failed)
         }
@@ -556,8 +562,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val tailHandler = Handler(context.mainLooper)
     private val retryTail = Runnable { schedule() }
 
-    private fun waitForNext(clip: JSONObject): Long? = audioTailDeadline(clip,
-        activeCaptureRun, SystemClock.elapsedRealtime())
+    private fun waitForNext(clip: JSONObject): Long? =
+        pendingWrites.deadline(clip, activeCaptureRun, generation, SystemClock.elapsedRealtime())
 
     private fun reportProcessingProblem(token: Long, problem: Int?) {
         synchronized(control) {
@@ -648,15 +654,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
         return found
     }
-    fun sample(id: String): Triple<String, Int, Int>? {
-        for (clip in store.clips().asReversed()) for (u in clip.getJSONArray("utterances").objects()) {
-            if (u.getString("speaker") == id && store.exists(clip.getString("id"))) {
-                val start = u.getInt("start")
-                return Triple(clip.getString("id"), start, minOf(clip.getInt("samples"), start + u.getInt("length"), start + SAMPLE_RATE * 10))
-            }
-        }
-        return null
-    }
+    fun sample(id: String): SpeakerSample? = pickSpeakerSample(store.clips(), id, store::exists)
     fun conversationSample(conversationId: String): Triple<String, Int, Int>? =
         pickConversationSample(store.clips(), conversationId, store::exists, untranscribedOnly = true)
     fun play(request: SamplePlayback.Request, pcm: FloatArray, expiresAt: Long? = null) {
