@@ -72,15 +72,15 @@ On first launch, if no model is configured yet, Tacit automatically checks your 
 Tacit runs three summary tasks: **Live** (polishing individual activities and conversation summaries), **Hourly roundup** (updating tasks and project overviews), and **Daily timeline** (Day overview and daily wrap-up).
 
 - When all three tasks use the same provider and model, Settings combines them into a single **Summary model** card so edits apply to all three at once.
-- Click **Configure per task** at the bottom of the card if you want different models—for example, a faster model for Live and a stronger model for Daily timeline. You can collapse back anytime with **Use this setup for all tasks**.
+- Click **Set up each task separately** at the bottom of the card if you want different models—for example, a faster model for Live and a stronger model for Daily timeline. You can collapse back anytime with **Use this setup for all tasks**.
 - After editing any model setting, click **Test connection** and then **Save**. Changes take effect only after saving.
 
 ### Frequency, daily token limit, and cooldowns
 
 Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summarization** on Windows), you control how often Tacit calls your model:
 
-- **Timeline polish**: After each activity (30 min quiet), Hourly, or Evening only.
-- **Day overview**: Hourly, Every 3 hours, or Evening only.
+- **Summarize timeline**: After each activity (once it has been quiet for 30 minutes), Hourly, or Only at night.
+- **Day overview**: Hourly, Every 3 hours, or Only at night.
 - **Daily token limit**: Unlimited by default, or set a daily token cap. When the cap is reached, all background summary calls pause until the next day while draft activities continue normally and **Test connection** remains usable.
 
 Next to these controls, Tacit shows your **7-day average daily token usage** and how much of it goes to the Timeline.

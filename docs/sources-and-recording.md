@@ -77,11 +77,11 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 - Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title, 2–4 sentence summary, and up to 5 key points.
 - On Android, you can optionally enable on-phone conversation summaries so standalone recordings get summaries without a Mac; when paired, Tacit never summarizes the same conversation twice.
 
-### Speech models and optional cloud transcription
+### Speech models
 
 On first use, Tacit downloads about 270 MB of local speech models (voice activity detection, speaker embedding, and SenseVoice speech recognition) and verifies every file with SHA-256. Before downloading, Tacit speed-tests mirrors—ModelScope, the project's own GitHub Release (`models-v1`), and upstream sources—and picks the fastest one automatically.
 
-If you prefer a cloud transcription API instead of local models, you can configure one in **Settings › Sources › Recording** (off by default). When enabled, audio to be transcribed is sent directly from that device to your configured transcription endpoint; the background service still never receives raw audio.
+Transcription always runs on the device that recorded the audio. Tacit doesn't send audio to a cloud transcription service.
 
 ## WeChat conversations (Mac & Windows, optional)
 
