@@ -10,6 +10,8 @@ struct HistoryPage<Header: View>: View {
   @Environment(ViewerStore.self) private var store
   @Bindable var reading: HistoryPageReading
   @State private var scrollTarget: String?
+  /// 要滚到的那句聊天。每句话读到正文才出现，出现后再滚过去。
+  @State private var awaitedMessage: String?
 
   let day: Date
   let diary: DayDiary?
@@ -55,6 +57,7 @@ struct HistoryPage<Header: View>: View {
       guard let block = blocks.first(where: { $0.segment.recordIds.contains(id) }) else { return nil }
       if block.records.count == 1 { return block.id }
       guard expanded.contains(block.id) else { return nil }
+      if isChat(block) { return id }
       return RecordRuns.collapse(block.records, conversations: conversations)
         .first(where: { $0.records.contains { $0.id == id } })?.id
     case nil: return nil
@@ -73,8 +76,14 @@ struct HistoryPage<Header: View>: View {
           expanded.insert(SegmentListItem.minor(group).id)
         }
       }
-      scrollTarget = selectedRowID() ?? block.id
+      let chat = isChat(block)
+      awaitedMessage = chat ? id : nil
+      scrollTarget = chat ? block.id : selectedRowID() ?? block.id
     }
+  }
+
+  private func isChat(_ block: SegmentBlock) -> Bool {
+    block.records.count > 1 && block.records.allSatisfy { ChatMessage.chat($0) != nil }
   }
 
   var body: some View {
@@ -296,8 +305,11 @@ struct HistoryPage<Header: View>: View {
     }
     .padding(.horizontal, HistoryLayout.inset)
     .id(block.id)
-    if only == nil, expanded.contains(block.id), block.records.allSatisfy({ ChatMessage.chat($0) != nil }) {
-      SegmentChat(records: block.records, selected: selectedRecord) { selection = .record($0.id) }
+    if expanded.contains(block.id), isChat(block) {
+      SegmentChat(records: block.records, selected: selectedRecord, awaited: awaitedMessage, arrived: {
+        scrollTarget = awaitedMessage
+        awaitedMessage = nil
+      }) { selection = .record($0.id) }
         .padding(.horizontal, HistoryLayout.inset).padding(.bottom, 8)
         .transition(.reveal)
     } else if only == nil, expanded.contains(block.id) {

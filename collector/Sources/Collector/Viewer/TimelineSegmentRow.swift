@@ -365,9 +365,12 @@ struct TimelineSegmentRecords: View {
 
 /// 一段聊天：每行是谁说了什么，点开看那条记录。
 struct ChatExcerpt: View {
+  /// 正在单独看的那一句：显示全文，能选中文字，标出命中的几个字。
+  struct Focus { let text: String; let hit: NSRange? }
   let name: String?
   let messages: [HistoryRecord]
   var selected: String? = nil
+  var focus: Focus? = nil
   let timeWidth: CGFloat
   var gutter = TimelineReadingLayout.gutter
   let open: (HistoryRecord) -> Void
@@ -386,7 +389,7 @@ struct ChatExcerpt: View {
         let time = ViewerFormat.clock(message.start)
         let repeated = index > 0 && ViewerFormat.clock(messages[index - 1].start) == time
         ChatLine(message: message, time: repeated ? nil : time, selected: message.id == selected,
-                 timeWidth: timeWidth, gutter: gutter) { open(message) }
+                 focus: message.id == selected ? focus : nil, timeWidth: timeWidth, gutter: gutter) { open(message) }
           .id(message.id)
       }
       if messages.count > Self.limit {
@@ -394,6 +397,10 @@ struct ChatExcerpt: View {
           .buttonStyle(.accentLink)
           .padding(.leading, contentInset).padding(.vertical, 4)
       }
+    }
+    // 选中的那句排在后面时，直接展开到能看见它。
+    .onChange(of: selected, initial: true) {
+      if messages.dropFirst(Self.limit).contains(where: { $0.id == selected }) { showAll = true }
     }
   }
 
@@ -405,33 +412,46 @@ private struct ChatLine: View {
   let message: HistoryRecord
   let time: String?
   let selected: Bool
+  let focus: ChatExcerpt.Focus?
   let timeWidth: CGFloat
   let gutter: CGFloat
   let action: () -> Void
   @State private var hovering = false
 
   var body: some View {
-    Button(action: action) {
-      HStack(alignment: .firstTextBaseline, spacing: gutter) {
-        Text(time ?? "").font(.system(size: TextSize.caption).monospacedDigit()).foregroundStyle(Palette.muted)
-          .fixedSize().frame(width: timeWidth, alignment: timeWidth == RecordRow.timeWidth ? .trailing : .leading)
-        (Text(ChatMessage.speaker(message).map { $0 + "　" } ?? "").foregroundStyle(Palette.muted)
-          + Text(message.body ?? "").foregroundStyle(Palette.readingBody))
-          .font(.system(size: TextSize.body)).lineSpacing(3).lineLimit(8)
-          .multilineTextAlignment(.leading)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        if message.sensitivity == "private" {
-          PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
-        }
-      }
-      .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 4)
-      .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
-                  in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-      .contentShape(Rectangle())
+    Group {
+      if focus != nil { line.textSelection(.enabled) }
+      else { Button(action: action) { line }.buttonStyle(.plain).hoverState($hovering) }
     }
-    .buttonStyle(.plain)
-    .hoverState($hovering)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private var line: some View {
+    HStack(alignment: .firstTextBaseline, spacing: gutter) {
+      Text(time ?? "").font(.system(size: TextSize.caption).monospacedDigit()).foregroundStyle(Palette.muted)
+        .textSelection(.disabled)
+        .fixedSize().frame(width: timeWidth, alignment: timeWidth == RecordRow.timeWidth ? .trailing : .leading)
+      (Text(ChatMessage.speaker(message).map { $0 + "　" } ?? "").foregroundStyle(Palette.muted) + words)
+        .font(.system(size: TextSize.body)).lineSpacing(3).lineLimit(focus == nil ? 8 : nil)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if message.sensitivity == "private" {
+        PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
+      }
+    }
+    .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 4)
+    .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
+                in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+    .contentShape(Rectangle())
+  }
+
+  private var words: SwiftUI.Text {
+    let text = (focus?.text ?? message.body ?? "") as NSString
+    let hit = focus?.hit ?? NSRange(location: 0, length: 0)
+    return Text(text.substring(to: hit.location)).foregroundStyle(Palette.readingBody)
+      + Text(text.substring(with: hit)).foregroundStyle(accent).bold()
+      + Text(text.substring(from: NSMaxRange(hit))).foregroundStyle(Palette.readingBody)
   }
 }
 

@@ -438,6 +438,9 @@ extension HistoryPageReading: ReadingPlace {
   var loadedBinding: HubBinding.Route?
   var detail: RecordDetail?
   var conversation: ConversationDetail?
+  /// 聊天里这句话和它前后的几句，以及在其中改看的另一句。
+  var chat: [HistoryRecord] = []
+  var message: String?
   var error: String?
   var loadedRevision: Int?
   var showOriginal: Bool?
@@ -448,6 +451,7 @@ extension RecordReading: ReadingPlace {
   fileprivate func samePlace(keepingSelection: Bool) -> RecordReading {
     let next = RecordReading()
     next.position = .init(at: position)
+    next.message = message
     next.showOriginal = showOriginal
     return next
   }

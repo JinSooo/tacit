@@ -52,7 +52,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let tEnd: String?
   public let title: String
   public let searchSnippet: SearchSnippet?
-  public let body: String?
+  public internal(set) var body: String?
   public let context: [String: JSONValue]?
   public let capture: Capture?
   public let sensitivity: String?
@@ -105,6 +105,12 @@ public struct RecordDetail: Decodable, Equatable, Sendable {
   /// 显示以最新的修正为准。
   public var current: HistoryRecord {
     corrections.max { ($0.start, $0.id) < ($1.start, $1.id) } ?? record
+  }
+  /// 列在时间线和聊天里的样子：时间和来源是原来那条的，文字是改过的。
+  public var listed: HistoryRecord {
+    var row = record
+    row.body = current.body
+    return row
   }
 }
 

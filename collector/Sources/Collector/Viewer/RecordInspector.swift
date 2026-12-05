@@ -33,6 +33,8 @@ struct RecordInspector: View {
     return reading.detail
   }
   private var conversation: ConversationDetail? { reading.conversation }
+  /// 打开的那条；在聊天里点了别的一句时是那一句。
+  private var shown: String { reading.message ?? id }
   @State private var correcting = false
   @State private var confirmDelete = false
   @State private var busy = false
@@ -52,9 +54,10 @@ struct RecordInspector: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false; verifiedMark = nil }
     .onDisappear { verifiedMark = nil }
-    .task(id: [reload, store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0, markAvailable ? 1 : 0]) {
+    .task(id: [reload, store.revision, pendingProject == nil || store.canReadLiveProjectEvidence ? 1 : 0, markAvailable ? 1 : 0, reading.message.hashValue]) {
       guard pendingProject != nil || marked != nil else {
-        if reading.loadedRevision != store.revision || reload > 0 { await load() }
+        let moved = reading.message != nil && reading.message != reading.detail?.record.id
+        if reading.loadedRevision != store.revision || reload > 0 || moved { await load() }
         return
       }
       verifiedMark = nil
@@ -78,11 +81,14 @@ struct RecordInspector: View {
     do {
       let d: RecordDetail
       let transcript: ConversationDetail?
+      var chat: [HistoryRecord] = []
       if let pendingProject {
         d = try await store.dataSource.projectEvidenceRecord(id, project: pendingProject)
         transcript = nil
       } else {
-        d = try await store.dataSource.record(id)
+        d = try await store.dataSource.record(shown)
+        // 右侧栏旁边的列表里已经有整段聊天。
+        if !docked { chat = (try? await surroundings(of: d.record)) ?? [] }
         // 读不到整场对话时退回显示这条记录的原文，不报错。
         transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
       }
@@ -98,6 +104,7 @@ struct RecordInspector: View {
       verifiedMark = mark
       withAnimation(detail == nil ? Motion.standard : nil) {
         reading.conversation = transcript
+        reading.chat = chat
         reading.detail = d
         reading.error = nil
         reading.loadedRevision = revision
@@ -117,6 +124,32 @@ struct RecordInspector: View {
         reading.error = message
       }
     }
+  }
+
+  /// 聊天里的一句话单独看不出在说什么，带上同一个聊天里前后各几句。只有这一句时不算聊天。
+  private func surroundings(of record: HistoryRecord) async throws -> [HistoryRecord] {
+    guard let chat = ChatMessage.chat(record) else { return [] }
+    // 改看中间的一句时列表不动，点到头或尾那句再往那边多带几句。
+    let listed = reading.message == nil ? [] : reading.chat
+    if listed.dropFirst().dropLast().contains(where: { $0.id == record.id }) { return listed }
+    var query = HubAPI.RecordQuery()
+    query.source = record.source
+    query.from = LocalTime.iso(record.start.addingTimeInterval(-3600))
+    query.to = LocalTime.iso(record.start.addingTimeInterval(3600))
+    query.limit = 500
+    let ids = try await store.dataSource.records(query, cursor: nil).records
+      .filter { ChatMessage.chat($0) == chat }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.map(\.id)
+    guard let at = ids.firstIndex(of: record.id) else { return [] }
+    let near = Set(ids[max(0, at - 8)..<min(ids.count, at + 9)]).subtracting(listed.map(\.id))
+    let messages = try await store.dataSource.recordsByIDs(Array(near)).filter { $0.body?.isEmpty == false } + listed
+    return messages.count > 1 ? messages.sorted { ($0.start, $0.id) < ($1.start, $1.id) } : []
+  }
+
+  private func show(_ message: HistoryRecord) {
+    // 重点原话那一页只核对它自己那句，别的另开一页。
+    guard marked == nil else { return store.path.append(.reviewRecord(message.id)) }
+    reading.showOriginal = nil
+    reading.message = message.id
   }
 
   func content(_ d: RecordDetail, scroll: ScrollViewProxy) -> some View {
@@ -143,7 +176,7 @@ struct RecordInspector: View {
         }
         VStack(alignment: .leading, spacing: 8) {
           header(d)
-          actions(d, quoting: version?.id ?? (id == r.id ? cur.id : id))
+          actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
         }
         if cur.id != r.id {
           // cur.start 是修正记录写入的时间。
@@ -160,7 +193,14 @@ struct RecordInspector: View {
         }
         if let c = conversation { ConversationBody(conversation: c) }
         if conversation == nil || matched == cur.id {
-          RecordBodyText(text: cur.body ?? "", source: r.source, searchRange: matched == cur.id ? range : nil)
+          let hit = matched == cur.id ? range : nil
+          if reading.chat.isEmpty {
+            RecordBodyText(text: cur.body ?? "", source: r.source, searchRange: hit)
+          } else {
+            ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
+                        timeWidth: TimelineReadingLayout.timeWidth, gutter: 12, open: show)
+              .padding(.horizontal, -TimelineReadingLayout.edge)
+          }
         }
         if showOriginal, cur.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
@@ -195,7 +235,7 @@ struct RecordInspector: View {
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
     let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
-    let title = conversation.map { $0.title ?? SourceInfo.name(r.source) }
+    let title = conversation.map { $0.title ?? SourceInfo.name(r.source) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     return VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
@@ -261,12 +301,14 @@ struct RecordInspector: View {
 
   func contextRows(_ r: HistoryRecord) -> [(key: String, label: String, value: String)] {
     var rows: [(key: String, label: String, value: String)] = []
+    let inChat = ChatMessage.chat(r) != nil
     // 标题下面已经写着来源；AI 会话的应用只是借用的图标（Codex 会读成 ChatGPT）。
-    if AgentTools.session(source: r.source) == nil, let name = TimelineSourceIdentity(record: r).appLabel, name != SourceInfo.name(r.source) {
+    if AgentTools.session(source: r.source) == nil, !inChat, let name = TimelineSourceIdentity(record: r).appLabel, name != SourceInfo.name(r.source) {
       rows.append(("app", L10n.app, name))
     }
     for (key, label) in [("window", L10n.window), ("url", L10n.url), ("repo", L10n.repository), ("cwd", L10n.folder), ("chat", L10n.conversation), ("place", L10n.location)] {
-      if let v = r.contextText(key) {
+      // 聊天的标题就是会话名。
+      if !(inChat && key == "chat"), let v = r.contextText(key) {
         let shown = key == "repo" || key == "cwd" ? (v as NSString).abbreviatingWithTildeInPath : v
         if key == "cwd", rows.contains(where: { $0.value == shown }) { continue }
         rows.append((key, label, shown))

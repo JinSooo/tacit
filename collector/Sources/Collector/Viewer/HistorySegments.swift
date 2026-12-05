@@ -257,6 +257,9 @@ struct SegmentInspector: View {
 struct SegmentChat: View {
   let records: [HistoryRecord]
   let selected: String?
+  /// 等着滚到的那一句，读好了才有这一行。
+  let awaited: String?
+  let arrived: () -> Void
   let open: (HistoryRecord) -> Void
   @Environment(ViewerStore.self) private var store
   @State private var messages: [HistoryRecord]?
@@ -280,6 +283,9 @@ struct SegmentChat: View {
       let loaded = try? await store.dataSource.recordsByIDs(records.map(\.id))
       guard !Task.isCancelled else { return }
       messages = (loaded ?? records).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+    .onChange(of: messages == nil ? nil : awaited, initial: true) { _, id in
+      if let id, records.contains(where: { $0.id == id }) { arrived() }
     }
   }
 }
