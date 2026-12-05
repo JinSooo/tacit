@@ -1,10 +1,19 @@
-import CollectorCore
+@testable import CollectorCore
 import CryptoKit
 import Foundation
 import Testing
 @testable import Collector
 
 @Suite struct PluginSourcesTests {
+  // 2026-12-05：运行结果的字在运行时就定了语言，切换语言后要等这个来源下次运行才变。
+  @Test func runResultIsWrittenInTheLanguageShownNow() {
+    let outcome = AppLanguage.$scopedLanguage.withValue(.zh) {
+      PluginScheduler.Outcome(ok: true, accepted: 3, text: PluginImport.outcomeText(ok: true, exitStatus: 0, accepted: 3, elapsed: 2), at: Date())
+    }
+    AppLanguage.$scopedLanguage.withValue(.en) { #expect(outcome.text == "3 new records, took 2 sec") }
+    AppLanguage.$scopedLanguage.withValue(.zh) { #expect(outcome.text == "新增 3 条，用时 2 秒") }
+  }
+
   @Test(arguments: [false, true]) func localPluginCanBeManagedWithEitherBackend(remote: Bool) async throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()

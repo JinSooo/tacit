@@ -234,3 +234,11 @@ private final class Probe {
   #expect(probe.events == ["browser.stop"])
   #expect(registry.statuses().isEmpty)
 }
+
+// 2026-12-05：切换到英文后，“记录”页每个来源下面的小字还是中文（详情页已经是英文），要等来源下次运行。
+@Test func sourceOverviewUsesTheDisplayLanguageLikeTheDetailPage() {
+  let wechat = DataSourceStatus(id: "wechat", title: "WeChat", kind: .builtin, enabled: true, permission: .granted,
+    permissionName: nil, lastRun: nil, detail: "“研发讨论”新增 12 条", ok: true, canRunNow: false)
+  AppLanguage.$scopedLanguage.withValue(.en) { #expect(wechat.overviewStatus(paused: false) == "12 new messages in “研发讨论”") }
+  AppLanguage.$scopedLanguage.withValue(.zh) { #expect(wechat.overviewStatus(paused: false) == "“研发讨论”新增 12 条") }
+}
