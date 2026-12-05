@@ -37,6 +37,8 @@ public extension L10n {
   static var pauseRecording: String { text(zh: "暂停记录", en: "Pause recording") }
   static var grantAccess: String { text(zh: "授权…", en: "Grant access…") }
   static var permissionNeeded: String { text(zh: "需要授权", en: "Permission needed") }
+  static var recordingPaused: String { text(zh: "已暂停", en: "Paused") }
+  static func pausedUntil(_ clock: String) -> String { text(zh: "直到 \(clock)", en: "Until \(clock)") }
   static var cantReachBackgroundService: String { text(zh: "连不上后台服务", en: "Can't reach background service") }
   static var accessibilityPermission: String { text(zh: "辅助功能权限", en: "Accessibility permission") }
   static var allSourcesAreOff: String { text(zh: "所有数据源都已关闭", en: "All sources are off") }

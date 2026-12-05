@@ -300,6 +300,8 @@ extension ReviewDayReading: ReadingPlace {
 
 @MainActor @Observable final class TimelineSegmentRecordsReading {
   let records = Loader<[HistoryRecord]>(animated: true)
+  /// 段里录音所在的几场对话（整理过的原文），展开时按发言人列出来。
+  var conversations: [ConversationDetail] = []
   var showsBackgroundRecords = false
   var loadedKey: TimelineSegmentRecords.LoadKey?
 }

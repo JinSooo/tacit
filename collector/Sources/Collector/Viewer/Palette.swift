@@ -28,10 +28,14 @@ enum Palette {
   // 来源、项目、事实类型不再各配一种颜色：时间轴每行写了来源名，项目和事实类型有文字和图标。
 }
 
-/// 字号只有这 5 级，一页最多用 4 级（docs/ui.md 第 3 节）。
+/// 字号级别见 docs/ui.md 第 3 节，一页最多用 4 级。
 enum TextSize {
   static let caption: CGFloat = 11
+  /// 阅读页的时刻、日期旁的星期、出处和页脚。中文 11pt 笔画挤在一起，阅读页用 12。
+  static let meta: CGFloat = 12
   static let body: CGFloat = 13
+  /// 阅读正文：段的描述、原文、对话。中文 15pt 配约 1.8 倍行高，一行约 40 字最好读。
+  static let reading: CGFloat = 15
   static let title: CGFloat = 17
   static let heading: CGFloat = 22
   static let display: CGFloat = 26
@@ -39,4 +43,7 @@ enum TextSize {
   /// 行距：正文行高约 1.5，宋体摘要约 1.6（系统默认行高之外再加的部分）。
   static func lineSpacing(_ size: CGFloat) -> CGFloat { (size * 0.3).rounded() }
   static func serifLineSpacing(_ size: CGFloat) -> CGFloat { (size * 0.35).rounded() }
+  /// 阅读正文的行距。系统字体的行高按西文算，只有字号的 1.2 倍左右，汉字借用苹方也不会撑高；
+  /// 再加 0.5 倍，合起来约 1.75 倍，15pt 时两行基线相距约 26pt。
+  static func readingLineSpacing(_ size: CGFloat = reading) -> CGFloat { (size * 0.5).rounded() }
 }

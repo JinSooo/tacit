@@ -63,8 +63,8 @@ struct FirstAgentReadLine<Header: View>: View {
     let trigger = Trigger(read: store.firstAgentRead, onToday: onToday,
                           windowVisible: store.momentWindowVisible, anchorInViewport: anchorInViewport)
     let countsAsSeen = onToday && trigger.windowVisible && rowInViewport && presentation != nil
-    VStack(alignment: .leading, spacing: 12) {
-      VStack(alignment: .leading, spacing: 12, content: header)
+    VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 16, content: header)
         .overlay(alignment: .bottom) {
           Color.clear.frame(height: 1).allowsHitTesting(false)
             .onMomentViewportChange { anchorInViewport = $0; update(currentTrigger(anchor: $0)) }
@@ -139,7 +139,7 @@ struct FirstAgentReadLine<Header: View>: View {
           }
           .buttonStyle(.accentLink).fixedSize()
         }
-        .font(.system(size: TextSize.caption))
+        .font(.system(size: TextSize.meta))
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)

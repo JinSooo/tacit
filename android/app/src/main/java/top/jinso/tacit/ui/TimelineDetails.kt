@@ -202,7 +202,7 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visibl
                             item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
                         }
                     }
-                    if (!description.isNullOrBlank()) Text(description, descriptionLayer, color = tacitColors.muted)
+                    if (!description.isNullOrBlank()) Text(description, descriptionLayer, color = tacitColors.readingBody, style = readingTextStyle)
                 }
             }
         }
@@ -310,16 +310,16 @@ internal fun TimelineDetails(
             // Keyed so the loading line fades out as the originals fade in.
             when {
                 remoteIds?.isEmpty() == true && local.orEmpty().isNotEmpty() -> Unit
-                remoteIds?.isEmpty() == true -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap)) }
+                remoteIds?.isEmpty() == true -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
                 offline -> item(key = "offline") {
                     Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Caption(strings.text(R.string.originals_unavailable))
+                        Text(strings.text(R.string.originals_unavailable), color = tacitColors.muted)
                         TextAction(strings.text(R.string.retry), { retries.trySend(Unit) })
                     }
                 }
                 originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).then(gap).fillMaxWidth()) }
-                originals.isNullOrEmpty() -> item(key = "none") { Caption(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap)) }
+                originals.isNullOrEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
                 else -> {
                     val (main, backdrop) = splitBackdrop(originals, local.orEmpty().isNotEmpty()) { it.source }
                     val chats = main.filter { it.body.isNotBlank() && chatOf(it.source, it.title) != null }
@@ -374,7 +374,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
                 withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
                 append("　")
                 append(record.body)
-            }, color = tacitColors.readingBody)
+            }, color = tacitColors.readingBody, style = readingTextStyle)
         }
     }
 }

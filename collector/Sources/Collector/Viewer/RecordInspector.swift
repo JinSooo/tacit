@@ -47,11 +47,11 @@ struct RecordInspector: View {
   var body: some View {
     Group {
       if !markAvailable || pendingProject != nil && !store.canReadLiveProjectEvidence {
-        Placeholder(kind: .empty("file-text", L10n.recordNotFound))
+        pageNote(ReadingNote(text: L10n.recordNotFound))
       }
       else if let detail { ScrollViewReader { scroll in content(detail, scroll: scroll) } }
-      else if let error = reading.error { Placeholder(kind: .error(error) { reload += 1 }) }
-      else { Placeholder(kind: .loading) }
+      else if let error = reading.error { pageNote(ReadingNote(text: error, tone: .problem) { reload += 1 }) }
+      else { pageNote(DelayedProgress()) }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false; verifiedMark = nil }
@@ -165,7 +165,7 @@ struct RecordInspector: View {
     let showOriginal = reading.showOriginal ?? (matched == r.id)
     let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
     return ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
+      VStack(alignment: .leading, spacing: 28) {
         if let back {
           Button(action: back.action) {
             HStack(spacing: 4) {
@@ -174,9 +174,9 @@ struct RecordInspector: View {
             }
           }
           .buttonStyle(.accentLink).font(.system(size: TextSize.body))
-          .padding(.bottom, -8)
+          .padding(.bottom, -16)
         }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
           header(d)
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
         }
@@ -219,7 +219,8 @@ struct RecordInspector: View {
         }
         contextGrid(r)
       }
-      .frame(maxWidth: 680, alignment: .leading)
+      // 原文一行约 40 个汉字；右侧栏本来就窄，占满它。
+      .frame(maxWidth: docked ? 680 : Self.measure, alignment: .leading)
       .padding(.horizontal, docked ? 0 : TimelineReadingLayout.edge)
       .modifier(ReviewWidth(maxWidth: docked ? 680 : TimelineReadingLayout.width))
       .rememberReadingPosition(reading.position)
@@ -234,18 +235,33 @@ struct RecordInspector: View {
     .background(Palette.paper)
   }
 
+  /// 原文的行宽：15pt 的汉字一行约 40 个。
+  static let measure: CGFloat = 620
+
+  /// 读不到、正在读：一句话排在标题本该出现的地方，不在页面正中摆一个图标。
+  private func pageNote<Note: View>(_ note: Note) -> some View {
+    ScrollView {
+      note.frame(maxWidth: docked ? 680 : Self.measure, alignment: .leading)
+        .padding(.horizontal, docked ? 0 : TimelineReadingLayout.edge)
+        .modifier(ReviewWidth(maxWidth: docked ? 680 : TimelineReadingLayout.width))
+    }
+    .background(Palette.paper)
+  }
+
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
     let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
     let title = conversation.map { $0.title ?? SourceInfo.name(r.source) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
-    return VStack(alignment: .leading, spacing: 8) {
-      Text(title).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
+    // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
+    return VStack(alignment: .leading, spacing: 10) {
+      Text(title).font(.system(size: docked ? TextSize.title : TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
+        .lineSpacing(docked ? 2 : 4)
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
         SourceGlyph(record: r, size: 20).accessibilityHidden(true)
         Text("\(SourceInfo.name(r.source)) · \(time)")
-          .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+          .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
       }
     }
   }
@@ -287,7 +303,7 @@ struct RecordInspector: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
               let (key, label, value) = row
               GridRow {
-                Text(label).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+                Text(label).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
                   .fixedSize().gridColumnAlignment(.leading)
                 if key == "url", let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") {
                   Link(destination: url) {
@@ -364,7 +380,7 @@ struct RecordInspector: View {
         RecordActionRow(showsMenu: pendingProject == nil) { copyButton(d) } menu: { correctItem; deleteItem }
       }
       if let deleteError {
-        Text(deleteError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention).textSelection(.enabled)
+        Text(deleteError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).textSelection(.enabled)
           .transition(.notice)
       }
     }
@@ -467,7 +483,7 @@ private struct RecordBodyText: View {
     } else if let searchRange {
       searchText(text, searchRange)
     } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      Text(L10n.thisRecordHasNoText).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+      ReadingNote(text: L10n.thisRecordHasNoText)
     } else {
       let lines = RecordReadingLines.display(AudioSource.isAudio(source) ? L10n.transcript(text) : text, source: source)
       VStack(alignment: .leading, spacing: 8) {
@@ -500,11 +516,11 @@ private struct RecordBodyText: View {
       shown.append((turn, lines.prefix(left).joined(separator: "\n")))
       left -= lines.count
     }
-    return VStack(alignment: .leading, spacing: 12) {
+    return VStack(alignment: .leading, spacing: 20) {
       ForEach(Array(shown.enumerated()), id: \.offset) { index, part in
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           if let speaker = part.turn.speaker, index == 0 || shown[index - 1].turn.speaker != speaker {
-            SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker))
+            SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker), me: speaker == "我")
           }
           if let hit = searchRange, NSIntersectionRange(part.turn.range, hit) == hit {
             searchText(body.substring(with: part.turn.range), NSRange(location: hit.location - part.turn.range.location, length: hit.length))
@@ -535,18 +551,21 @@ private struct RecordBodyText: View {
   }
 }
 
-/// 正文里的说话人。
-private struct SpeakerName: View {
+/// 正文里的说话人：小字淡色，像剧本里的人名，让话本身当主角。
+/// “我”用主题色，和手机一样：用户自己说的话最该先看到。
+struct SpeakerName: View {
+  @Environment(\.viewerAccent) private var accent
   let name: String
-  init(_ name: String) { self.name = name }
-  var body: some View { Text(name).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink) }
+  let me: Bool
+  init(_ name: String, me: Bool) { self.name = name; self.me = me }
+  var body: some View {
+    Text(name).font(.system(size: TextSize.meta, weight: .semibold)).foregroundStyle(me ? accent : Palette.muted)
+  }
 }
 
 private extension SwiftUI.Text {
   func recordReadingStyle() -> some View {
-    font(.system(size: TextSize.body))
-      .foregroundStyle(Palette.readingBody)
-      .lineSpacing(TextSize.lineSpacing(TextSize.body))
+    readingText()
       .textSelection(.enabled)
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -711,12 +730,12 @@ struct ConversationBody: View {
 
   var body: some View {
     let c = conversation
-    VStack(alignment: .leading, spacing: 20) {
+    VStack(alignment: .leading, spacing: 32) {
       summary(c)
       if c.turns.isEmpty {
-        Text(L10n.noReadableTranscript).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.noReadableTranscript)
       } else {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 20) {
           Text(L10n.conversationContent).sectionTitle()
           let shown = showAll ? c.turns : Array(c.turns.prefix(80))
           ForEach(Array(shown.enumerated()), id: \.offset) { _, t in turn(t) }
@@ -740,19 +759,19 @@ struct ConversationBody: View {
   @ViewBuilder func summary(_ c: ConversationDetail) -> some View {
     switch c.state {
     case "ready":
-      VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 10) {
         if let s = c.summary {
           Text(s).recordReadingStyle()
         }
         ForEach(c.points, id: \.self) { p in
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
             Text(p).recordReadingStyle()
           }
         }
       }
-    case "waiting": Text(L10n.theSummaryWillAppearLater).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-    case "private": Text(L10n.privateConversation).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+    case "waiting": ReadingNote(text: L10n.theSummaryWillAppearLater)
+    case "private": ReadingNote(text: L10n.privateConversation)
     default: EmptyView()
     }
   }
@@ -763,10 +782,10 @@ struct ConversationBody: View {
   }
 
   func turn(_ t: ConversationDetail.Turn) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        SpeakerName(L10n.speaker(t.speaker))
-        if let d = ViewerTime.parse(t.at) { Text(ViewerFormat.clock(d)).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted) }
+        SpeakerName(L10n.speaker(t.speaker), me: t.speaker == "我")
+        if let d = ViewerTime.parse(t.at) { Text(ViewerFormat.clock(d)).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted) }
       }
       Text(t.text).recordReadingStyle()
     }

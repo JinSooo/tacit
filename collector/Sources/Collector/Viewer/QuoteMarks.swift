@@ -138,7 +138,7 @@ struct QuoteMarkSearchResults: View {
             if let day = TimelineDay.date(key) {
               VStack(alignment: .leading, spacing: 0) {
                 Text("\(Fmt.date(day)) \(ViewerFormat.weekday(day))")
-                  .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+                  .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
                   .padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
                 ForEach(byDay[key] ?? []) { mark in
                   RecordRow(record: mark.record, run: nil, selected: false, expanded: false, search: true,
@@ -154,7 +154,7 @@ struct QuoteMarkSearchResults: View {
         if result.nextCursor != nil {
           Button(L10n.loadMoreResults) { pages += 1 }
             .disabled(loadedPages != pages)
-            .buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+            .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
       } else if active {

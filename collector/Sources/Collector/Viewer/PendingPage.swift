@@ -41,7 +41,7 @@ struct PendingCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       content
-      if let error { Text(error).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention) }
+      if let error { Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention) }
       Spacer(minLength: 0)
       actions
         .disabled(busy)
@@ -91,22 +91,22 @@ struct PendingCard: View {
       // conversations：这个声音出现过的对话数；seconds：它在这些对话里一共说了多久。
       Text([p.label.map { L10n.speaker($0) }, L10n.spokeInConversations(p.conversations ?? 0, duration: Fmt.speech(p.seconds ?? 0))]
         .compactMap { $0 }.joined(separator: L10n.comma))
-        .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+        .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
       VStack(spacing: 4) {
         ForEach(p.samples ?? [], id: \.id) { s in
           VStack(alignment: .leading, spacing: 2) {
             SamplePlayer(sample: s)
             // 一段模糊的录音很难凭音色认人，配上时间和他当时说的话（用户报告）。
-            Text(SampleNote.line(at: s.at, said: s.said)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+            Text(SampleNote.line(at: s.at, said: s.said)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
               .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
           }
         }
         if p.samplesPending == true {
-          Text(L10n.samplePending).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          Text(L10n.samplePending).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if (p.samples ?? []).isEmpty {
           // 录音过了保留期已经清掉，不会再有试听片段（以前一直写"还在路上"）。
-          Text(L10n.sampleExpired).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          Text(L10n.sampleExpired).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
@@ -223,7 +223,7 @@ struct SamplePlayer: View {
       .frame(height: 24)
       // 读到真实波形时从平线淡换过去。
       .id(peaks.isEmpty).transition(.opacity)
-      if let error { Text(error).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention).fixedSize() }
+      if let error { Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).fixedSize() }
     }
     .animation(Motion.quick, value: playing)
     .animation(Motion.standard, value: peaks.isEmpty)
