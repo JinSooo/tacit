@@ -544,10 +544,11 @@ export class AgentReads {
     }
     const json = JSON.stringify(value);
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
-    // Raw results (strict, then approximate) follow the summary IDs in search audit.
+    // Raw results (strict, then approximate) follow the summary IDs in search audit. The count is
+    // strict matches only, so a page that found nothing but approximate rows still reads as a miss.
     if (status === 200 && kind === "search") {
       const output = value as Item, approximate: Item[] = output.approximate_records ?? [];
-      args.record_result_count = output.records.length + approximate.length;
+      args.record_result_count = output.records.length;
       if (approximate.length) args.approximate_result_ids = approximate.map(row => row.version_id);
       if ((value as Item).next_cursor) args.has_more = true;
     }
