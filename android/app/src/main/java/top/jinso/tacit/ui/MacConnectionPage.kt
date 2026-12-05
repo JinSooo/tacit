@@ -6,18 +6,32 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -44,7 +58,11 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
     else -> R.string.relay_status_off
 }
 
-@Composable internal fun MacConnectionPage(app: TacitApp) {
+private val MacStatus.connected: Boolean get() = name != null && !removed
+
+private data class PairingMoment(val previous: MacStatus, val computer: String)
+
+@Composable internal fun AnimatedContentScope.MacConnectionPage(app: TacitApp) {
     val format = uiFormat()
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
@@ -57,6 +75,11 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
     var relayWaiting by remember { mutableStateOf(false) }
     var longWait by remember { mutableStateOf(false) }
     var actionJob by remember { mutableStateOf<Job?>(null) }
+    var waitingForPairStatus by remember { mutableStateOf(false) }
+    var pairingMoment by remember { mutableStateOf<PairingMoment?>(null) }
+    val pageVisible = rememberMomentPageVisible() && transition.targetState == EnterExitState.Visible
+    val canAnimate = pageVisible && !LocalReduceMotion.current
+    val animatePairing by rememberUpdatedState(canAnimate)
     LaunchedEffect(relayWaiting) {
         if (relayWaiting) { delay(30_000); longWait = true }
     }
@@ -65,7 +88,18 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
     LaunchedEffect(app, expanded) {
         try {
             val vault = withContext(Dispatchers.IO) { app.vault }
-            merge(vault.changes, vault.syncChanges).collectLatest { status = app.sync.status(expanded) }
+            merge(vault.changes, vault.syncChanges).collectLatest {
+                val next = app.sync.status(expanded)
+                val previous = status
+                val computer = next.name
+                if (waitingForPairStatus && next.connected && computer != null) {
+                    waitingForPairStatus = false
+                    if (animatePairing && previous != null && !previous.connected) {
+                        pairingMoment = PairingMoment(previous, computer)
+                    }
+                }
+                status = next
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -95,7 +129,13 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
     }
     fun pair(value: String) = action(pairing = true) {
         invite = value
-        app.sync.pair(value, displayAddress) { withContext(Dispatchers.Main) { relayWaiting = true } }
+        waitingForPairStatus = status?.connected == false
+        try {
+            app.sync.pair(value, displayAddress) { withContext(Dispatchers.Main) { relayWaiting = true } }
+        } catch (error: Exception) {
+            waitingForPairStatus = false
+            throw error
+        }
         invite = ""
         address = null
     }
@@ -116,141 +156,200 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
     var manualOpen by rememberSaveable { mutableStateOf(false) }
     var tailscaleOpen by rememberSaveable { mutableStateOf(false) }
     var mailboxOpen by rememberSaveable { mutableStateOf(false) }
-    val current = status
-    val connected = current?.name != null && !current.removed
-    if (current != null && connected) {
-        GroupCard {
-            SettingsRow(strings.text(R.string.last_sync),
-                value = if (current.lastSync == 0L) strings.text(R.string.not_yet_synced) else format.dateAndClock(current.lastSync))
-            if (current.pending > 0) {
-                GroupDivider()
-                SettingsRow(strings.text(R.string.pending_upload), value = strings.quantity(R.plurals.record_count, current.pending, countLabel(current.pending)))
-            }
-            val rejected = current.rejected.values.sum()
-            if (rejected > 0) {
-                GroupDivider()
-                SettingsRow(strings.text(R.string.upload_rejected), value = strings.quantity(R.plurals.record_count, rejected, countLabel(rejected)), problem = true,
-                    expanded = expanded, onClick = { expanded = !expanded })
-                val reasons = remember(current.rejected) { rejectedRecordCategories(current.rejected.filterKeys(String::isNotEmpty)) }
-                val shownReasons = rememberLatest(reasons.takeIf { it.isNotEmpty() })
-                Reveal(expanded) {
-                    shownReasons.orEmpty().forEach { (reason, count) ->
-                        GroupDivider()
-                        SettingsRow(strings.text(reason), value = strings.quantity(R.plurals.record_count, count, countLabel(count)))
-                    }
-                }
-            }
-        }
-    } else if (current != null) {
-        if (current.removed) {
-            Caption(strings.text(R.string.mac_removed), color = tacitColors.attention)
-        } else {
-            Caption(strings.text(R.string.connection_hint))
-        }
-        GroupCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PrimaryButton(strings.text(R.string.connect_scan), {
-                    if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-                    else permission.launch(Manifest.permission.CAMERA)
-                }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
-                val link = invite.trim()
-                val linkValid = link.startsWith("tacit://pair?d=") && link.length > "tacit://pair?d=".length
-                val linkInvalid = link.isNotEmpty() && !linkValid
-                OutlinedTextField(invite, { invite = it.take(16_400) }, Modifier.fillMaxWidth(),
-                    enabled = !busy, label = { Text(strings.text(R.string.invite_link)) }, placeholder = { Text(strings.text(R.string.invite_paste)) },
-                    singleLine = true, isError = linkInvalid,
-                    supportingText = if (linkInvalid) {{ Text(strings.text(R.string.invite_format_hint)) }} else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done,
-                        autoCorrectEnabled = false))
-                if (linkValid) PrimaryButton(strings.text(R.string.connect), { pair(link) }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
-            }
-        }
-        Caption(strings.text(R.string.pairing_transcript_scope))
-    }
-
-    if (current != null) {
-        SectionLabel(strings.text(R.string.sync_methods))
-        GroupCard {
-            SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
-                expanded = manualOpen, onClick = { manualOpen = !manualOpen })
-            Reveal(manualOpen) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MacAddressField(displayAddress, { address = it }, busy)
-                    if (connected && displayAddress != current.manual) {
-                        TonalButton(strings.text(R.string.save_address), { action { app.sync.updateManual(displayAddress); address = null } }, enabled = !busy)
-                    }
-                }
-            }
-            GroupDivider()
-            SettingsRow(strings.text(R.string.tailscale_connect), expanded = tailscaleOpen, onClick = { tailscaleOpen = !tailscaleOpen })
-            Reveal(tailscaleOpen) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Caption(strings.text(R.string.tailscale_setup))
-                    Caption(strings.text(R.string.mac_address_tailscale_hint))
-                }
-            }
-            GroupDivider()
-            val relayState = mailboxStatusLabel(connected, current.relayConfigured, current.relayDisabled)
-            SettingsRow(strings.text(R.string.relay_mailbox), value = strings.text(relayState), expanded = mailboxOpen,
-                onClick = { mailboxOpen = !mailboxOpen })
-            Reveal(mailboxOpen) {
-                Caption(strings.text(R.string.relay_computer_hint), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
-            }
-        }
-        if (connected && current.relayDisabled) Caption(strings.text(R.string.relay_disabled))
-    }
-
-    val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
-    val shownProblem = rememberLatest(problem)
-    Reveal(problem != null) {
-        shownProblem?.let { (text, needsAttention) ->
-            Caption(text, color = if (needsAttention) tacitColors.attention else tacitColors.muted)
-        }
-    }
-    if (busy || (current == null && message == null)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (connecting) Caption(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
-            if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
-            ProgressLine()
-        }
-    }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
-    if (connected) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-            TextAction(strings.text(R.string.disconnect), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
+    val form: @Composable (MacStatus?, Modifier) -> Unit = { current, modifier ->
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val connected = current?.connected == true
+            if (current != null && connected) {
+                GroupCard {
+                    SettingsRow(strings.text(R.string.last_sync),
+                        value = if (current.lastSync == 0L) strings.text(R.string.not_yet_synced) else format.dateAndClock(current.lastSync))
+                    if (current.pending > 0) {
+                        GroupDivider()
+                        SettingsRow(strings.text(R.string.pending_upload), value = strings.quantity(R.plurals.record_count, current.pending, countLabel(current.pending)))
+                    }
+                    val rejected = current.rejected.values.sum()
+                    if (rejected > 0) {
+                        GroupDivider()
+                        SettingsRow(strings.text(R.string.upload_rejected), value = strings.quantity(R.plurals.record_count, rejected, countLabel(rejected)), problem = true,
+                            expanded = expanded, onClick = { expanded = !expanded })
+                        val reasons = remember(current.rejected) { rejectedRecordCategories(current.rejected.filterKeys(String::isNotEmpty)) }
+                        val shownReasons = rememberLatest(reasons.takeIf { it.isNotEmpty() })
+                        Reveal(expanded) {
+                            shownReasons.orEmpty().forEach { (reason, count) ->
+                                GroupDivider()
+                                SettingsRow(strings.text(reason), value = strings.quantity(R.plurals.record_count, count, countLabel(count)))
+                            }
+                        }
+                    }
+                }
+            } else if (current != null) {
+                if (current.removed) {
+                    Caption(strings.text(R.string.mac_removed), color = tacitColors.attention)
+                } else {
+                    Caption(strings.text(R.string.connection_hint))
+                }
+                GroupCard {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PrimaryButton(strings.text(R.string.connect_scan), {
+                            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
+                            else permission.launch(Manifest.permission.CAMERA)
+                        }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
+                        val link = invite.trim()
+                        val linkValid = link.startsWith("tacit://pair?d=") && link.length > "tacit://pair?d=".length
+                        val linkInvalid = link.isNotEmpty() && !linkValid
+                        OutlinedTextField(invite, { invite = it.take(16_400) }, Modifier.fillMaxWidth(),
+                            enabled = !busy, label = { Text(strings.text(R.string.invite_link)) }, placeholder = { Text(strings.text(R.string.invite_paste)) },
+                            singleLine = true, isError = linkInvalid,
+                            supportingText = if (linkInvalid) {{ Text(strings.text(R.string.invite_format_hint)) }} else null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done,
+                                autoCorrectEnabled = false))
+                        if (linkValid) PrimaryButton(strings.text(R.string.connect), { pair(link) }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
+                    }
+                }
+                Caption(strings.text(R.string.pairing_transcript_scope))
+            }
+
+            if (current != null) {
+                SectionLabel(strings.text(R.string.sync_methods))
+                GroupCard {
+                    SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
+                        expanded = manualOpen, onClick = { manualOpen = !manualOpen })
+                    Reveal(manualOpen) {
+                        Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MacAddressField(displayAddress, { address = it }, busy)
+                            if (connected && displayAddress != current.manual) {
+                                TonalButton(strings.text(R.string.save_address), { action { app.sync.updateManual(displayAddress); address = null } }, enabled = !busy)
+                            }
+                        }
+                    }
+                    GroupDivider()
+                    SettingsRow(strings.text(R.string.tailscale_connect), expanded = tailscaleOpen, onClick = { tailscaleOpen = !tailscaleOpen })
+                    Reveal(tailscaleOpen) {
+                        Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Caption(strings.text(R.string.tailscale_setup))
+                            Caption(strings.text(R.string.mac_address_tailscale_hint))
+                        }
+                    }
+                    GroupDivider()
+                    val relayState = mailboxStatusLabel(connected, current.relayConfigured, current.relayDisabled)
+                    SettingsRow(strings.text(R.string.relay_mailbox), value = strings.text(relayState), expanded = mailboxOpen,
+                        onClick = { mailboxOpen = !mailboxOpen })
+                    Reveal(mailboxOpen) {
+                        Caption(strings.text(R.string.relay_computer_hint), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+                    }
+                }
+                if (connected && current.relayDisabled) Caption(strings.text(R.string.relay_disabled))
+            }
+
+            val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
+            val shownProblem = rememberLatest(problem)
+            Reveal(problem != null) {
+                shownProblem?.let { (text, needsAttention) ->
+                    Caption(text, color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+                }
+            }
+            if (busy || (current == null && message == null)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (connecting) Caption(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
+                    if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
+                    ProgressLine()
+                }
+            }
+            if (connected) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextAction(strings.text(R.string.disconnect), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
+                }
+                if (confirmDisconnect) AlertDialog(
+                    onDismissRequest = { confirmDisconnect = false },
+                    title = { Text(strings.text(R.string.disconnect_title)) },
+                    text = { Text(strings.text(R.string.disconnect_message)) },
+                    confirmButton = {
+                        TextAction(strings.text(R.string.disconnect_confirm), {
+                            confirmDisconnect = false
+                            action { app.sync.disconnect(); address = null; expanded = false }
+                        }, enabled = !busy, color = tacitColors.attention)
+                    },
+                    dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDisconnect = false }) },
+                )
+            }
+            // 被 Mac 移除后不想再连回去时，能清掉旧连接回到手机单独用，不然首页一直挂着提示。
+            if (current?.removed == true) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextAction(strings.text(R.string.delete_old_connection), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
+                }
+                if (confirmDisconnect) AlertDialog(
+                    onDismissRequest = { confirmDisconnect = false },
+                    title = { Text(strings.text(R.string.delete_old_connection_title)) },
+                    text = { Text(strings.text(R.string.delete_old_connection_message)) },
+                    confirmButton = {
+                        TextAction(strings.text(R.string.delete), {
+                            confirmDisconnect = false
+                            action { app.sync.disconnect(); address = null; expanded = false }
+                        }, enabled = !busy, color = tacitColors.attention)
+                    },
+                    dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDisconnect = false }) },
+                )
+            }
         }
-        if (confirmDisconnect) AlertDialog(
-            onDismissRequest = { confirmDisconnect = false },
-            title = { Text(strings.text(R.string.disconnect_title)) },
-            text = { Text(strings.text(R.string.disconnect_message)) },
-            confirmButton = {
-                TextAction(strings.text(R.string.disconnect_confirm), {
-                    confirmDisconnect = false
-                    action { app.sync.disconnect(); address = null; expanded = false }
-                }, enabled = !busy, color = tacitColors.attention)
-            },
-            dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDisconnect = false }) },
-        )
     }
-    // 被 Mac 移除后不想再连回去时，能清掉旧连接回到手机单独用，不然首页一直挂着提示。
-    if (current?.removed == true) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-            TextAction(strings.text(R.string.delete_old_connection), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
+
+    val moment = pairingMoment
+    val elapsed = remember(moment) { Animatable(0f) }
+    LaunchedEffect(moment, canAnimate, status?.connected) {
+        if (moment == null) return@LaunchedEffect
+        if (canAnimate && status?.connected == true) {
+            val end = Motion.PAIR_CONNECTED_DELAY_MS + Motion.PAIR_CONNECTED_MS
+            elapsed.animateTo(end.toFloat(), tween(end, easing = LinearEasing))
         }
-        if (confirmDisconnect) AlertDialog(
-            onDismissRequest = { confirmDisconnect = false },
-            title = { Text(strings.text(R.string.delete_old_connection_title)) },
-            text = { Text(strings.text(R.string.delete_old_connection_message)) },
-            confirmButton = {
-                TextAction(strings.text(R.string.delete), {
-                    confirmDisconnect = false
-                    action { app.sync.disconnect(); address = null; expanded = false }
-                }, enabled = !busy, color = tacitColors.attention)
-            },
-            dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDisconnect = false }) },
-        )
+        pairingMoment = null
     }
+    if (moment != null && canAnimate && status?.connected == true) {
+        val showPrevious by remember(elapsed) { derivedStateOf { elapsed.value < Motion.QUICK_MS } }
+        val showConnected by remember(elapsed) { derivedStateOf { elapsed.value >= Motion.PAIR_CONNECTED_DELAY_MS } }
+        // Settings hosts this page in a scroll column. Center in its visible viewport, even if the form is taller.
+        var viewportHeight by remember { mutableStateOf(0.dp) }
+        val density = LocalDensity.current
+        Box(Modifier.fillMaxWidth().heightIn(min = viewportHeight).onGloballyPositioned { coordinates ->
+            coordinates.parentLayoutCoordinates?.boundsInRoot()?.height?.let {
+                viewportHeight = with(density) { it.toDp() }
+            }
+        }) {
+            if (showPrevious) form(moment.previous, Modifier.graphicsLayer {
+                alpha = 1f - Motion.MomentEaseOut.at(elapsed.value, 0, Motion.QUICK_MS)
+            })
+            if (showConnected) form(status, Modifier.graphicsLayer {
+                alpha = Motion.MomentEase.at(elapsed.value, Motion.PAIR_CONNECTED_DELAY_MS, Motion.PAIR_CONNECTED_MS)
+            })
+            Box(Modifier.fillMaxWidth().height(viewportHeight).graphicsLayer {
+                val enter = Motion.MomentEase.at(elapsed.value, Motion.PAIR_SUCCESS_IN_DELAY_MS, Motion.PAIR_SUCCESS_IN_MS)
+                val exit = Motion.MomentEase.at(elapsed.value, Motion.PAIR_SUCCESS_OUT_DELAY_MS, Motion.PAIR_SUCCESS_OUT_MS)
+                alpha = enter * (1f - exit)
+            }, contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EnsoMark(60.dp, animated = true, color = tacitColors.ink,
+                        delayMillis = Motion.PAIR_ENSO_DELAY_MS, durationMillis = Motion.PAIR_ENSO_MS)
+                    Spacer(Modifier.height(18.dp))
+                    Text(strings.text(R.string.pair_connected), Modifier.pairText(elapsed, Motion.PAIR_TITLE_DELAY_MS),
+                        color = tacitColors.ink, style = MaterialTheme.typography.titleMedium,
+                        fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Caption(moment.computer, Modifier.pairText(elapsed, Motion.PAIR_NAME_DELAY_MS))
+                }
+            }
+        }
+    } else {
+        form(status, Modifier)
+    }
+}
+
+private fun Modifier.pairText(
+    elapsed: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>, delayMs: Int,
+) = graphicsLayer {
+    val progress = Motion.MomentEase.at(elapsed.value, delayMs, Motion.PAIR_TEXT_MS)
+    alpha = progress
+    translationY = 4.dp.toPx() * (1f - progress)
 }
 
 @Composable
