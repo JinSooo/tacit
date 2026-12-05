@@ -15,6 +15,7 @@ import { identityFromRaw, openRequest, readEnvelope, responseSealer } from "../s
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const token = "synthetic-agent-cli-secret";
+const testPort = 48311;
 const bindDenied = await networkDenied();
 const rpc = (id: number, method: string, params?: unknown) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
 const call = (id: number, name: string, args = {}) => rpc(id, "tools/call", { name, arguments: args });
@@ -44,7 +45,10 @@ function preload(dir: string) {
     if (url.searchParams.get('id') === 'fail') return new Response('${token}', {status: 503});
     if (url.searchParams.get('id') === 'missing') return new Response('${token}', {status: 404});
     if (url.searchParams.get('cwd') === '/slow') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Error('超时'))));
-    if (url.pathname.endsWith('/context')) return Response.json({text: url.searchParams.get('cwd') === '/empty' ? '' : '合成上下文\\n第二行', event: url.searchParams.get('event')});
+    if (url.pathname.endsWith('/context')) {
+      const empty = url.searchParams.get('cwd') === '/empty';
+      return Response.json({text: empty ? '' : '合成上下文\\n第二行', project_id: empty ? null : 'synthetic', event: url.searchParams.get('event')});
+    }
     return Response.json({path: url.pathname, args: Object.fromEntries(url.searchParams), text: url.searchParams.get('id') === 'long' ? '合'.repeat(45000) : '合成响应'});
   };`);
   return file;
@@ -130,7 +134,7 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     expect(messages[7].result.isError).toBe(true); expect(messages[7].result.content[0].text).toContain("404");
     // project 查 /v1/agent/context，不带 event，直接给 AI 文字；没有项目时说明一句，相对路径拒绝。
     expect(messages[8].result.content[0].text).toBe("合成上下文\n第二行");
-    expect(messages[9].result.content[0].text).toBe("Tacit has no recorded progress for a project in this directory.");
+    expect(messages[9].result.content[0].text).toBe("No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.");
     expect(messages[10].result).toEqual({ isError: true, content: [{ type: "text", text: "cwd must be an absolute path" }] });
   } finally { ctx.cleanup(); }
 });
@@ -182,12 +186,14 @@ test("hub 不可达：MCP 返回 isError", async () => {
 test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展及空内容和审计", async () => {
   const ctx = setup();
   let handler: ReturnType<typeof createHandler>;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => handler(request) });
+  let server: Bun.Server<unknown> | undefined;
   try {
+    server = Bun.serve({ hostname: "127.0.0.1", port: testPort, fetch: request => handler(request) });
     writeFileSync(join(ctx.dir, "agent-token"), token);
     handler = createHandler({ db: ctx.db, token, port: server.port });
     const store = new DistillStore(ctx.db);
     store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic"], hosts: [], chats: [] }, brief: "合成摘要", last_ms: 1000 });
+    store.upsertProject({ id: "empty", name: "合成空项目", confirmed: 1, keys: { repos: ["/synthetic-empty"], hosts: [], chats: [] } });
     store.upsertThread({ id: "t", title: "合成事项", brief: "合成事项摘要", project_id: "p", domain: "work", status: "active" });
     const pending = reviewEvidence(store, "t");
     const source = fixture({ title: "needle 合成活动" });
@@ -240,13 +246,16 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(desktopMessages[2].content[0].text).toContain("合成当前状态");
     const project = await run(ctx.dir, ["mcp", "--tool", "claude-code"],
       [call(1, "project", { cwd: "/synthetic/src" }), call(2, "project", { cwd: "/synthetic-other" }),
-        call(3, "get", { id: pending.id, level: "detail" })].join("\n") + "\n", env);
+        call(3, "project", { cwd: "/synthetic-empty" }), call(4, "get", { id: pending.id, level: "detail" })].join("\n") + "\n", env);
     expect(project.code).toBe(0); expect(project.stderr).toBe("");
-    const [found, none, original] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+    const projectResults = project.stdout.trim().split("\n").map(line => JSON.parse(line).result);
+    expect(projectResults.every(result => result.isError === undefined)).toBe(true);
+    const [found, none, empty, original] = projectResults.map(result => result.content[0].text);
     expect(found).toContain("合成事项摘要"); expect(found).not.toContain("可用 MCP 工具");
     expect(found).toContain(`"id":"${pending.id}"`);
     expect(JSON.parse(original)).toMatchObject({ kind: "record", item: { id: pending.id, body: "这是合成的测试内容" } });
-    expect(none).toBe("Tacit has no recorded progress for a project in this directory.");
+    expect(none).toBe("No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.");
+    expect(empty).toBe("Tacit found a project for this directory. No progress summary is available yet. Use search with a project keyword or timeline with a date range to find source records.");
     const other = await run(ctx.dir, ["mcp", "--tool", "mcp"],
       [rpc(1, "initialize", { clientInfo: { name: " OpenCode " } }), call(2, "now")].join("\n") + "\n", env);
     expect(other.code).toBe(0);
@@ -262,9 +271,13 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(new Set(codexReads.map(a => a.session)).size).toBe(1); expect(codexReads[0].session).toMatch(/^[0-9a-f-]{36}$/);
     expect(codexReads.every(a => typeof a.cwd === "string")).toBe(true);
     const contexts = audit.filter(r => r.kind === "context").map(r => ({ tool: r.tool, ...JSON.parse(r.args) }));
-    expect(contexts.map(a => [a.tool, a.cwd, a.project, a.event])).toEqual([["claude-code", "/synthetic/src", "p", undefined], ["claude-code", "/synthetic-other", undefined, undefined]]);
+    expect(contexts.map(a => [a.tool, a.cwd, a.project, a.event])).toEqual([
+      ["claude-code", "/synthetic/src", "p", undefined],
+      ["claude-code", "/synthetic-other", undefined, undefined],
+      ["claude-code", "/synthetic-empty", "empty", undefined],
+    ]);
     expect(contexts[0].session).toMatch(/^[0-9a-f-]{36}$/);
-  } finally { await server.stop(true); ctx.cleanup(); }
+  } finally { await server?.stop(true); ctx.cleanup(); }
 }, process.platform === "win32" ? 20_000 : undefined);
 
 test.skipIf(bindDenied)("Agent 跟随远端绑定，私钥和端口与本机隔离，旧的离线摘要缓存被删掉", async () => {
