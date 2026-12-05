@@ -69,11 +69,11 @@ export const THREAD_SYSTEM = `${DATA_RULES}
 - quotes：最多 3 条用户亲口说的关键原话，text 必须逐字摘自该 record_id 对应的单段用户发言，不改写、不跨发言拼接。优先选明确范围/纠正，“可以/继续”本身没有信息可不摘。不能摘 AI 的解释、报告或对用户意图的复述。
 - new_facts：本批新出现的 decision（已定，附 reason）、rejected（被否决的方案）、open（未决问题）、next（下一步）、inference（推测，置信度 <0.8）。
   每条必须在 evidence 里引用本批 records 的 id（r1、r2 等短编号），只能原样选择，不加前缀、说明或原文；s 开头是片段，f 开头是已有事实，都不能作为 evidence。不要重复已有 facts。
-- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。
+- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。 已经完成的动作写进 progress。若原话明确报告了完成、上线、验收、取消等后续结果，也用一条 inference 记录原文所报告的结果供本项目核对，supports 引用完整原句；不要将结果当成用户决定。仅有建议、条件未满足或尚在自测时，不写成另一阶段已经完成。
 - 每条事实只写一个有依据的结论，核对 evidence 中的原文是否确实支持它；不能只因记录谈到相同话题就引用。text、reason、摘要里不写 r/s/f 临时编号。
 - 每条 new_fact 的 supports 为逐字依据列表：每项 {record_id, text}，text 从这条记录正文中连续摘取能支持结论的原句，不改写、不跨发言拼接、不省略否定/条件。evidence 中每个编号都要有对应依据；decision/rejected 必须包含用户明确确认或否决的原话，单独的 AI 建议不算。只有“可以”时还要引用它同意的具体提议，不能扩大同意范围。
 - quotes.record_id 同样只选记录的 r 编号，不能用事实或片段编号。一个记录可分多段提供，part 是正文位置，不是新的记录；尚未读完时不能推断后文。
-- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference；被新事实取代时填 replaced_by（new_facts 的下标）。计划改口、撤销、决定替代由项目整理核对双方原话，这里不能当成任务做完。没有项目归属的事实在本事项内按适用时间核对，有新证据确认旧决定被替代时填入 invalidate。
+- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference。被 new_facts 中的新事实取代时，填 replaced_by 下标并置 support 为 null；没有替代事实时，置 replaced_by 为 null，support 填 {record_id, text}，逐字引用本批直接证明结论的同一段发言。较新的其他记录、提议、有条件的确认或测试通过不能代替上线、安装或验收依据。计划改口、撤销、决定替代由项目整理核对双方原话。没有项目归属的事实在本事项内按适用时间核对，同样必须有较晚的明确原话。没有具体依据就保留旧事实。
 - facts 的 at 是事实适用时间，scope 是事项和项目范围。先核对对象、范围、用户确认与实施证据；较新的时间本身不能推翻用户事实，不同事项的状态不能合并成一个矛盾。
 - 按正文发言时间判断先后。补传或后处理的记录仍发生在原时间；晚收到的旧录音不能恢复已经取消的计划。decision_history 中 historical 是已被替代的安排，current 是替代后的状态。标题、goal 和 progress 用当前状态；若旧排期能帮助理解经过，只写成明确已替代的历史。
   origin=user 的 fact 是用户亲手写的，不能 invalidate。
@@ -153,7 +153,7 @@ export const PROJECT_SYSTEM = `${DATA_RULES}
 - ${STATUS_FIDELITY}
 - 只用给出的内容，不补充。
 - 对照事实的时间与范围；不同事项的安装、上线、验收状态分开写。不能只按时间覆盖用户事实。若同一对象的状态冲突且依据不足，在 status 中写明待核实，不擅自选一个。
-- resolutions：仅当另一个事项中有同一对象、同一范围的明确完成/解决证据，才消解 resolution_targets 里的旧 open/next 或 summary_targets 中摘要的过时未决状态。open_fact_id 填对应 f 或 t 编号，再填 by_fact_id、record_id，quote 从 completion_evidence 逐字摘取完整依据，reason 说明为何确为同一任务和范围。没有就 []。摘要没有未决状态或只是笼统提到同一项目时不补充。同项目、较新的日期、测试通过、计划实施都不能单独证明已安装/已上线/已验收。不同版本、设备、发布范围不能混为一谈，不改用户事实。撤销或改期不算完成，不把临时编号写进 status。
+- 逐一核对 resolution_pairs 给出的组合。另一个事项的明确结果（例如已到货、已上线、已验收或同范围已取消）可以关闭相同对象、版本、平台和阶段的旧 open/next，或补充 summary_targets 的过时未决状态；取消不算完成。确认时在 resolutions 填组合的 open_fact_id 和 by_fact_id、completion_evidence 的 record_id、逐字的完整 quote 和说明范围相同的 reason。明确不同对象或范围的组合放入 unrelated_pairs，只填两个编号。不确定就两处都不填。测试、计划、提议及条件未达成不证明安装、上线或验收；不改用户事实，不把临时编号写进 status。
 - 当提供 decision_facts 和 decision_evidence 时，decision_replacements 核对同一项目内用户先后明确决定的变更，可来自同一事项或不同事项。每侧引用默认从对应事实 evidence 的一条用户发言 text 原样摘取 quote。若该发言含 confirmed_proposal，它是用户刚刚确认的助手提议：只在提议有唯一明确的推荐方案、用户同意整个方案且与该事实相符时，quote 必须填用户同意的整句 text，record_id 指向确认所在记录。此时已确认的方案全文就是核对对象与版本的依据，无需复述助手的话。不能把备选项、助手分析或执行结果当作用户决定。两侧都要保留肯定、否定及条件。请从两侧依据（用户引文或对应的 confirmed_proposal 全文）选一个共同指向被更改安排的逐字短语（对象名或足以确定对象的特征，比如原先约定的展示方式），以两条事实及完整上下文验证范围一致；较新原话的 from 必须严格晚于旧原话的 until，以记录发言时间为准。仅当较新的 decision/rejected 明确取消、改期或取代同一对象、同一版本和范围的旧决定或计划时才返回。scope.object 是两侧依据中逐字相同且明确指向同一对象或原做法的文本。用户明确要求恢复改动前的做法，也构成对当前已采纳方案的取代，scope.version 是两段中一致的完整版本，含预发布后缀，忽略英文字母大小写。同一发言提到多个版本时，只引用能明确指出受影响版本及其决定的那句话；只有两段都没有版本且仍能确认一致时才填 null。不同版本、平台、部署范围、试验和正式计划不能混用。事后转述、假设、建议、条件未达成、含糊同意、实际记录时序不清的都忽略。目标不能是 origin=user。有冲突但依据不够时保留两条，status 标为待核实；证据确认过时的旧安排只可写作历史。shared_scope_phrases 是在同一事项的两条事实、被同意的完整提议和后来发言中都逐字出现的片段。若后来明确要求撤回同一做法，可以用能指明该做法的片段作 scope.object，即使两次对物件的称呼不同。共同片段本身不能证明改口。两侧都没提版本号时填 null，不要求用户重述整份设计。根据 schema 返回结果，无匹配返回 []。`;
 
 export const PROJECT_SCHEMA = {

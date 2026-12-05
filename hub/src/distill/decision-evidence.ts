@@ -9,6 +9,7 @@ import { sessionDialogue } from "./quotes.ts";
 import { spokenByUser } from "../../../packages/record/session-text.ts";
 import type { DistillStore, Fact } from "./store.ts";
 import { excludedDistillRecord } from "./segment-exclusion.ts";
+import { excludedSession } from "./session-purpose.ts";
 
 export interface DecisionExcerpt { text: string; start: number; end: number; confirmed_proposal?: string }
 
@@ -76,7 +77,8 @@ function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExce
 export function publicEvidenceRecord(hub: HubDB, id: string) {
   if (excludedDistillRecord(hub, id)) return null;
   const record = hub.effective(id);
-  return record?.id === id && record.sensitivity !== "private" ? record : null;
+  if (record?.id !== id || record.sensitivity === "private") return null;
+  return AGENT_SESSION_SOURCES.has(record.source) && excludedSession(record.body, record.context) ? null : record;
 }
 
 export function decisionEvidenceReader(store: DistillStore) {
@@ -132,5 +134,101 @@ export function decisionExcerpts(turns: DecisionExcerpt[]) {
   return selected.map(({ text, start, end, confirmed_proposal }) => ({
     text: excerpt(text, 160), from: new Date(start).toISOString(), until: new Date(end).toISOString(),
     ...(confirmed_proposal ? { confirmed_proposal } : {}),
+  }));
+}
+
+export function namedVersions(text: string, object = "") {
+  const result = new Set<string>();
+  for (const match of text.matchAll(/(?<![a-z0-9.])v?\d+(?:\.\d+)*(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9])/gi)) {
+    const token = match[0].toLowerCase(), before = text.slice(0, match.index).trimEnd();
+    // 日期、金额和章节号也可能含小数点；裸数字只有在版本标记或对象名之后才当版本。
+    if (token.startsWith("v") || /[-_+][a-z]/.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
+      || (token.includes(".") && object && before.endsWith(object))) result.add(token);
+  }
+  return result;
+}
+
+
+const platforms = [
+  /\b(?:mac|macos|os x)\b|苹果电脑/iu, /\bandroid\b|安卓/iu, /\b(?:windows|win32)\b/iu, /\bios\b|苹果手机/iu,
+  /\blinux\b/iu, /\b(?:web|browser)\b|网页端|浏览器端/iu,
+];
+const environments = [
+  /\b(?:production|prod)\b|生产(?:环境)?|正式(?:环境|服|发布|上线|部署)/iu,
+  /\b(?:staging|preprod(?:uction)?)\b|预发(?:环境)?/iu,
+  /\b(?:sandbox|test environment)\b|(?:测试|沙盒)环境/iu,
+  /\b(?:pilot|canary|beta|internal rollout)\b|灰度|试点|内测/iu,
+];
+const stages = [
+  { name: /安装|装上|\binstall\w*\b/iu, achieved: /(?:已(?:经)?|刚刚)(?:成功)?(?:装上|安装)|安装(?:已经?|已)?(?:完成|成功)|\binstalled\b/iu },
+  { name: /上线|部署|发布|发版|\b(?:deploy\w*|releas\w*|rollout|went live|live in)\b/iu,
+    achieved: /(?:已(?:经)?|刚刚)(?:正式|成功)?(?:上线|部署|发布|发版)|(?:上线|部署|发布|发版)(?:已经?|已)?(?:完成|成功)|\b(?:deployed|released|went live|is live)\b/iu },
+  { name: /验收|\baccept(?:ance|ed)\b|\bsign[- ]?off\b/iu, achieved: /已(?:经)?(?:通过)?验收|验收(?:已经?|已)?(?:通过|完成)|通过验收|\b(?:accepted|signed off|passed acceptance)\b/iu },
+  { name: /到货|签收|\b(?:arriv\w*|deliver\w*|receiv\w*)\b/iu, achieved: /已(?:经)?(?:到货|签收)|到货并签收|\b(?:arrived|delivered|received)\b/iu },
+  { name: /测试|构建|\b(?:test\w*|build\w*)\b/iu, achieved: /(?:测试|构建)[^。！？]{0,12}(?:成功|通过|完成)|\b(?:passed (?:the )?(?:test|build)|(?:tests?|builds?) (?:have )?(?:passed|succeeded))\b/iu },
+];
+const outcome = /(?:已(?:经)?|现已|刚刚)(?!确认要|批准|同意|决定|计划|准备|建议|提议).{0,25}(?:完成|解决|通过|装上|安装|上线|部署|发布|验收|到货|签收|取消|撤销|否决|核对|答复)|(?:完成|核对|取消|否决|撤销)[了。]|\b(?:completed|resolved|finished|passed)\b/iu;
+const tentative = /若|如果|前提是|条件是|只要|等到|待确认|尚未|仍未|没有|并未|还没|未能|未通过|(?:不|未)(?:安装|上线|部署|发布|验收|到货|签收|取消)|将要|准备|预计|计划|提议|建议|可能|可以先|假设|是否|[？?]|\b(?:if|unless|once|would|could|should|might|will|plan(?:s|ned)? to|propos\w*|suggest\w*|not|never|pending|pretend|hypothetical)\b/iu;
+const cancellation = /已(?:经)?(?:取消|撤销|否决)|(?:取消|撤销|否决)了|\b(?:cancelled|canceled|rejected)\b/iu;
+
+function matchingLabels(text: string, labels: RegExp[]) {
+  return labels.flatMap((pattern, index) => pattern.test(text) ? [index] : []);
+}
+
+/** Explicit scope clues must agree. The model still has to check the actual object. */
+export function sameResolutionScope(old: string, newer: string, oldQuote = "", newQuote = "") {
+  const same = (a: Array<string | number>, b: Array<string | number>) =>
+    !a.length || b.length === a.length && a.every(item => b.includes(item));
+  const left = old + "\n" + oldQuote, right = newer + "\n" + newQuote;
+  const identifiers = (text: string) => [...new Set(text.toLowerCase().match(/\b[a-z]+[0-9][a-z0-9_-]*\b/g) ?? [])].filter(word => !/^v[0-9]/.test(word));
+  return same([...namedVersions(left)], [...namedVersions(right)])
+    && same(identifiers(left), identifiers(right))
+    && same(matchingLabels(left, platforms), matchingLabels(right, platforms))
+    && same(matchingLabels(left, environments), matchingLabels(right, environments));
+}
+
+export function addressesStage(target: string, result: string) {
+  return cancellation.test(result) || stages.every(({ name, achieved }) => !name.test(target) || achieved.test(result));
+}
+
+const resultClauses = /(?<=[。！？!?；;])\s*|(?<=\.)[ \t]+|\n+/u;
+
+export function containsReportedResult(text: string) {
+  return text.split(resultClauses).some(isReportedResult);
+}
+
+export function isReportedResult(text: string) {
+  return !tentative.test(text) && (outcome.test(text) || cancellation.test(text) || stages.some(({ achieved }) => achieved.test(text)));
+}
+
+/** Match the quoted part of one utterance, including any surrounding negation or condition. */
+export function resultQuoteBounds(record: StoredRecord, quote: string, target?: string, requireResult = true) {
+  const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
+  if (!Number.isFinite(start) || !(end >= start) || !record.body.includes(quote) || requireResult && !isReportedResult(quote)) return null;
+  const body = materialBody(record);
+  const turns: DecisionExcerpt[] = AUDIO_SOURCES.has(record.source)
+    ? parseTranscript(body, record.t_start, record.source).map(turn => {
+      const at = turn.clock && turn.at_ms >= Math.floor(start / 1000) * 1000 && turn.at_ms <= end ? Math.max(start, turn.at_ms) : null;
+      return { text: turn.text, start: at ?? start, end: at ?? end };
+    })
+    : AGENT_SESSION_SOURCES.has(record.source)
+      ? sessionDialogue(body).map(turn => ({ text: turn.text, start, end }))
+      : [{ text: body, start, end }];
+  const matching = turns.filter(turn => turn.text.includes(quote));
+  if (!matching.length || matching.some(({ text }) => {
+    const clauses = text.split(resultClauses).filter(clause => clause.includes(quote));
+    const context = clauses.length ? clauses : [text];
+    return context.some(clause => requireResult && !isReportedResult(clause)
+      || target !== undefined && !sameResolutionScope(target, quote, "", clause));
+  })) return null;
+  return quoteBounds(matching, quote);
+}
+
+/** Prefer the actual turn timestamp when the fact text appears verbatim. Otherwise
+ * require the closing statement to come after the entire supporting record. */
+export function factEvidenceEnd(fact: Fact, read: (id: string) => StoredRecord | null | undefined) {
+  return Math.max(Date.parse(fact.valid_at), ...fact.evidence.map(id => {
+    const record = read(id);
+    return record ? resultQuoteBounds(record, fact.text, undefined, false)?.end ?? Date.parse(record.t_end ?? record.t_start) : NaN;
   }));
 }
