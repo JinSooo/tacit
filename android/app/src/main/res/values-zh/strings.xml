@@ -8,7 +8,7 @@
     <string name="acceleration_size">用手机 NPU 加快本机转写并更省电（约 162 MB，可选）</string>
     <string name="acceleration_storage">存储空间不足，请至少腾出 480 MB 后重试</string>
     <string name="acceleration_validating">正在验证芯片加速转写</string>
-    <string name="activity_notifications">运行通知</string>
+    <string name="activity_notifications">Tacit 通知</string>
     <string name="address_empty_hint">留空自动发现</string>
     <string name="mac_address_tailscale_hint">连不上时，在「直连地址」填电脑的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
     <string name="ai_summaries">手机对话总结</string>
@@ -171,7 +171,7 @@
     <string name="next_month">下个月</string>
     <string name="not_connected">未连接</string>
     <string name="not_yet_synced">尚未同步</string>
-    <string name="notifications_channel_disabled">通知已关闭</string>
+    <string name="notifications_channel_disabled">录音通知已被禁用</string>
     <string name="notifications_disabled">通知未开启</string>
     <string name="open">打开</string>
     <string name="operation_failed">操作未完成，请稍后重试</string>

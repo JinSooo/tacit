@@ -8,7 +8,7 @@
     <string name="acceleration_size">Uses your phone\'s NPU for faster, lower-power transcription (~162 MB, optional)</string>
     <string name="acceleration_storage">Free at least 480 MB of storage and try again</string>
     <string name="acceleration_validating">Checking hardware acceleration</string>
-    <string name="activity_notifications">Background notifications</string>
+    <string name="activity_notifications">App notifications</string>
     <string name="address_empty_hint">Leave blank for automatic discovery</string>
     <string name="mac_address_tailscale_hint">If needed, enter the computer’s Tailscale address and device port under Direct address, for example 100.101.102.103:47824.</string>
     <string name="ai_summaries">Phone conversation summaries</string>
@@ -171,7 +171,7 @@
     <string name="next_month">Next month</string>
     <string name="not_connected">Not connected</string>
     <string name="not_yet_synced">Not yet synced</string>
-    <string name="notifications_channel_disabled">Notifications are blocked</string>
+    <string name="notifications_channel_disabled">Recording notification is blocked</string>
     <string name="notifications_disabled">Notifications are off</string>
     <string name="open">Open</string>
     <string name="operation_failed">Couldn\'t complete the action. Try again later.</string>
@@ -202,8 +202,8 @@
     <string name="recording_models_missing">Prepare the speech models to transcribe recordings</string>
     <string name="recording_notification_body">Encrypted audio stays on this phone</string>
     <string name="recording_notification_title">Tacit is recording</string>
-    <string name="recording_notifications">Recording notifications</string>
-    <string name="recording_notifications_off">Recording notifications are off</string>
+    <string name="recording_notifications">Recording notification</string>
+    <string name="recording_notifications_off">Recording notification is off</string>
     <string name="recording_off">Not recording</string>
     <string name="recording_restart_hint">Open Tacit to resume recording after the phone restarts or stops it.</string>
     <string name="recording_save_failed">Couldn\'t save the recording. Check your storage and try again.</string>
