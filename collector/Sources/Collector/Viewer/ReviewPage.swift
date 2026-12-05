@@ -374,14 +374,10 @@ private struct ReviewDayContent: View {
   }
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
-    if filteredDevice == nil, let summary = review?.summary {
-      // 概述一行不超过三十几个字，读起来不用横扫整栏。
-      ReviewHeadline(text: summary, size: TextSize.title)
-        .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
-        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
-        .frame(maxWidth: TimelineReadingLayout.headlineWidth, alignment: .leading)
-    } else if density == .compact {
-      compactStatus
+    let overview = InkOverviewSnapshot(day: day, text: review?.summary, unfiltered: filteredDevice == nil,
+                                       loaded: diary.value != nil && day == selectedDay)
+    InkOverview(snapshot: overview) {
+      if density == .compact { compactStatus }
     }
   }
 
