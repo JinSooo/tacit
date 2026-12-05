@@ -765,6 +765,11 @@ struct PanelButtonStyle: ButtonStyle {
     }
   }
 
+  static func shouldHandleEscape(in panel: NSPanel, eventWindowNumber: Int) -> Bool {
+    guard panel.isKeyWindow, eventWindowNumber == panel.windowNumber else { return false }
+    return (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+  }
+
   private func installMonitors() {
     guard monitors.isEmpty else { return }
     // 别的 App 里的点击。菜单栏图标的点击也可能从这里进来，同样交给图标自己。
@@ -781,7 +786,11 @@ struct PanelButtonStyle: ButtonStyle {
       let window = event.windowNumber
       let consume = MainActor.assumeIsolated { () -> Bool in
         guard let self else { return false }
-        if isEscape { self.close(); return true }
+        if isEscape {
+          guard let panel = self.panel, Self.shouldHandleEscape(in: panel, eventWindowNumber: window) else { return false }
+          self.close()
+          return true
+        }
         if !isKey, window != self.panel?.windowNumber, !self.anchor.contains(NSEvent.mouseLocation) { self.close() }
         return false
       }
