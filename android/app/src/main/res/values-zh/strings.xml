@@ -137,7 +137,8 @@
     <string name="model_download_no_permission">无法联网下载，请检查应用网络权限，也可手动导入</string>
     <string name="model_download_timeout">下载超时，请检查网络后重试</string>
     <string name="model_download_unreachable">无法连接模型站点，请检查网络后重试，也可手动导入</string>
-    <string name="model_downloading_file">正在下载 %1$s</string>
+    <string name="model_downloading">正在下载语音模型</string>
+    <string name="model_download_progress">%1$s %2$d%%</string>
     <string name="model_error_auth">API key 没设置或无效。</string>
     <string name="model_error_config">模型设置有问题，请检查后重新保存。</string>
     <string name="model_error_format">模型返回的内容不合格式，可以换个模型试试。</string>
@@ -148,7 +149,7 @@
     <string name="model_error_rejected">模型服务拒绝了请求，请检查模型名和地址。</string>
     <string name="model_error_server">模型服务暂时出错，稍后会自动重试。</string>
     <string name="model_error_timeout">模型服务一直没有回应，请检查网络或稍后再试。</string>
-    <string name="model_folder_incomplete">缺少模型文件：%1$s</string>
+    <string name="model_folder_incomplete">请选择包含 sense-voice 和 silero_vad.onnx 的上一级文件夹，当前所选文件夹缺少 %1$s。</string>
     <string name="model_folder_required">请选择模型文件夹</string>
     <string name="model_importing">正在导入并验证模型</string>
     <string name="model_name">模型名</string>
@@ -260,7 +261,7 @@
     <string name="speaker_number">对方 %1$s</string>
     <string name="speaker_others">其他人</string>
     <string name="speech_models">语音模型</string>
-    <string name="speech_models_hint">语音模型从官方发布页下载并校验，转写在手机本地完成。</string>
+    <string name="speech_models_hint">Tacit 会校验下载或导入的语音模型，并在本机转写。</string>
     <string name="speech_transcription">语音转写</string>
     <string name="status_unknown">暂时无法检查</string>
     <string name="stop">停止</string>

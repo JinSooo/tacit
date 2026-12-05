@@ -412,8 +412,9 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun downloadModels(): CompletableFuture<Unit> {
         val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
         return CompletableFuture.supplyAsync({
-            val stage = models.download(cancellation) { bytes, path ->
-                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, if (bytes == 0L) UiMessage(R.string.model_connecting_download) else UiMessage(R.string.model_downloading_file, path))
+            val stage = models.download(cancellation) { bytes, _ ->
+                val label = if (bytes == 0L) R.string.model_connecting_download else R.string.model_downloading
+                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(label))
             }
             try {
                 cancellation.check()
