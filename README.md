@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Tacit turns activity and conversations across your devices into a Timeline you can revisit and your AI tools can search through MCP.</b>
+  <b>Tacit turns activity and conversations across your devices into a Timeline you can revisit and AI tools that support MCP can search.</b>
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@ Starting a new AI session often means explaining where a Project stands, what yo
 
 ### A Timeline for each day
 
-New records appear as draft activities with a start time, a short description, and source icons. Tacit can summarize an activity after 30 minutes of quiet. The Day overview is two to four sentences and updates hourly by default. Opening today's Timeline can also queue an update. Expand an Activity to read its original records in place, or switch from Simple to Detailed for a full day of records grouped by source.
+New records appear as draft activities with a start time, a short description, and source icons. Tacit can summarize an activity after 30 minutes of quiet. The Day overview is two to four sentences and updates hourly by default. Opening today’s Timeline can also queue an update if it has new drafts and more than 30 minutes have passed since the last summary. Expand an Activity to read its original records in place, or open **All records for this day** from the Mac toolbar’s **…** menu or the bottom of the Timeline to browse the full day by source.
 
 ### Where a Project stands
 
@@ -64,7 +64,7 @@ Search Screen text and browser records. Filter by date, source, or device and op
 
 ### Meetings and chats
 
-Mac, Windows, and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is optional on Mac and Windows: add it on demand under **Settings › Sources › Add Source** (Mac) or **Add data source** (Windows) to start saving chats as individual messages.
+Mac, Windows, and Android transcribe recordings on the device by default. Tacit groups recordings by conversation, cleans up filler words in the transcript, and uses speaker labels such as Me and Speaker N. WeChat capture is optional on Mac and Windows: add it on demand under **Settings › Sources › Add source › WeChat conversations** on Mac or **Settings › Sources › Add data source › WeChat conversations** on Windows to start saving chats as individual messages.
 
 ### Record and read on Android
 
@@ -103,7 +103,7 @@ The **Setup checklist** at the top of the Timeline then opens automatically and 
 - Grant the permissions you need from the checklist or under **Settings › Sources**.
 - Choose a Summary model in **Settings › AI › Summary model**, click **Test connection**, and click **Save**. Tacit uses your local Claude Code sign-in by default, or Codex automatically if only Codex is installed. You can also enter an API endpoint and key.
 - Choose what to record under **Settings › Sources**. Enabling recording for the first time downloads the basic speech models (about 280 MB).
-- Connect Claude Code or Codex under **Settings › AI**. Save a key backup under **Settings › General › Automatic backup**.
+- Connecting Claude Code or Codex under **Settings › AI** is optional. Save a key backup under **Settings › General › Automatic backup**.
 
 See the [trial guide](docs/trial-guide.md) for a first-run walkthrough or [troubleshooting](docs/troubleshooting.md) if Tacit has trouble opening, recording, or transcribing.
 
@@ -162,7 +162,7 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - **Encrypted storage.** The database, original audio, and outgoing records are encrypted at rest. macOS Keychain, Windows DPAPI, or Android Keystore protects the keys. Keep a key backup. Losing the keys makes the data unreadable.
 - **Screenshots and audio.** Tacit discards screenshots after extracting text in memory. You can change the default seven-day audio retention period. Transcripts, Tasks, and the Timeline are kept separately.
 - **Recording.** Transcription runs on the device by default. Tacit transcribes conversations that contain your voice, with an exception for meetings on Mac and Windows. Follow local recording laws and tell people before recording.
-- **Private records.** Tacit excludes `private` records from summaries and Project progress by default. AI tools can still retrieve them through a direct query.
+- **Private records.** Tacit excludes `private` records from summaries and Project progress. AI tools can still retrieve them through a direct query.
 - **Secret filtering.** Tacit blocks known key and token formats before writing records. Some secret formats may go undetected.
 - **Update checks.** The Mac, Windows, and Android apps read the website's `latest.json` once a day and show Update available on the Timeline when a new version is available (Windows also reads `windows-update.json` when installing a signed update). You can also check from Settings. The request contains no cookies or device details. The website host can see the source IP address.
 
@@ -174,8 +174,8 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 - App exclusions are built in. Custom exclusions are currently unavailable.
 - In local mode, management, Web view, and MCP listen on localhost. Pairing a device opens a separate encrypted device port.
 - Manage Collect, View, and Admin permissions under **Settings › Devices** on Mac or **Settings › Devices & connections › Devices** on Windows. Phones start with View and can switch between View and Collect. AI tools use restricted credentials for reading and appending. Large batches of remote deletions must be done on the Mac.
-- Set a self-hosted [Relay mailbox](relay/README.md) in **Settings › Devices › Relay mailbox** on Mac (shown once you have a second device) or **Settings › Devices & connections › Relay mailbox** on Windows to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
-- To add a local [file source plugin](docs/plugins.md), open **Settings › Advanced › Install plugin from a folder…** on Mac or **Settings › Sources** on Windows. Review the files or folders it can read, then enable it. Windows supports the file-reading API used by the bundled examples and local drive paths.
+- Use the optional public [Relay mailbox](docs/android-and-sync.md), or set a self-hosted mailbox in **Settings › Devices › Relay mailbox** on Mac (shown once you have a second device) or **Settings › Devices & connections › Relay mailbox** on Windows to sync when your phone is on a different network or your Mac is asleep. The mailbox can see message times and sizes. Message content stays end-to-end encrypted.
+- To add a local [file source plugin](docs/plugins.md), open **Settings › Advanced › Install plugin from a folder…** on Mac or **Settings › Sources › Add data source** on Windows. Review the files or folders it can read, then enable it. Windows supports the file-reading API used by the bundled examples and local drive paths.
 - Data is stored in `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows, outside the checkout. Keep record text, keys, audio, and other people's private material out of GitHub issues.
 
 </details>

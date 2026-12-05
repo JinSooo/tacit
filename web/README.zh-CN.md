@@ -1,10 +1,10 @@
-<!-- source: web/README.md @ 5528eaf46fb8e4da3330af5184d0fd06830ed229 -->
+<!-- source: web/README.md @ 3e8d874c0b05bf614b8d4120f96261fe1c05b0a9 -->
 
 [English](README.md) | 简体中文
 
-# Tacit 网页备用入口
+# Tacit 网页状态页
 
-Mac 原生窗口是主要查看入口，网页从同机后台读取记录。所有接口和鉴权规则见 [接口契约](../docs/contracts.md)。
+在桌面应用里浏览记录。网页显示同一台设备上的后台服务状态。所有接口和鉴权规则见 [接口契约](../docs/contracts.md)。
 
 在仓库根目录运行：
 

@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Tacit Web view
 
-The Mac app is the main place to browse your records. The Web view reads records from the Background service on the same machine. See the [API contracts](../docs/contracts.md) (Chinese) for endpoints and authentication.
+Browse records in the desktop app. The Web view shows the status of the Background service on the same machine. See the [API contracts](../docs/contracts.md) (Chinese) for endpoints and authentication.
 
 Run these commands from the repository root.
 
