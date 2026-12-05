@@ -35,7 +35,8 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
 import { nowSummary } from "../now-status.ts";
-import { composePolish, composeReview, copyItemClaims, incrementalReview, overviewFromDayItems, reviewAttribution, reviewPlan, reviewMaterial, reviewWindowChanged, type ReviewDetail } from "./day-review.ts";
+import { closingReview, composePolish, composeReview, copyItemClaims, incrementalReview, MAX_POLISH_FAILURES,
+  overviewFromDayItems, reviewAttribution, reviewMaterial, reviewWindowChanged, type PolishedSegment, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
@@ -62,7 +63,8 @@ async function complete<T>(d: Deps, req: LLMRequest, languageProblem?: (value: T
 }
 
 function englishDayProblem(output: P.DayOutput): string | null {
-  if (output.items.some(({ title, description }) => hasCjkLeakage(title) || hasCjkLeakage(description))
+  // A single bad segment must reach per-segment validation along with its valid siblings.
+  if ((output.items.length > 0 && output.items.every(({ title, description }) => hasCjkLeakage(title) || hasCjkLeakage(description)))
     || (output.highlight && hasCjkLeakage(output.highlight.text))) return P.EN_LANGUAGE_REMINDER;
   return null;
 }
@@ -912,20 +914,55 @@ export function lifecycleStep(store: DistillStore, now: number) {
 
 type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode };
 
+type PolishOutcomes = ReturnType<typeof composePolish>["outcomes"];
+
+function settleSegments(pending: { snapshot: PolishedSegment }[], outcomes: PolishOutcomes | undefined,
+  modelDependencies: string[]) {
+  const exhausted: { id: string; reason: string; count: number }[] = [];
+  const snapshots = pending.map(({ snapshot }) => {
+    const outcome = outcomes?.get(snapshot.id);
+    if (!outcome) return snapshot;
+    const { pending: _pending, failure, ...entry } = snapshot;
+    if (outcome.status !== "retry") return { ...entry, outcome: outcome.status, model_dependencies: modelDependencies,
+      ...(outcome.status === "omitted" ? { omission_reason: outcome.reason } : {}) };
+    const next = { reason: outcome.reason, count: (failure?.count ?? 0) + 1 };
+    if (next.count === MAX_POLISH_FAILURES) exhausted.push({ id: snapshot.id, ...next });
+    return { ...snapshot, failure: next };
+  });
+  return { snapshots, exhausted };
+}
+
+function logPolishResult(d: Deps, step: "day" | "day_polish", callId: string | undefined, warnings: string[],
+  exhausted: ReturnType<typeof settleSegments>["exhausted"]) {
+  appliedCall(d.db, callId);
+  if (warnings.length) {
+    if (callId) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(callId);
+    d.log?.(JSON.stringify({ step, category: "schema_mismatch", count: warnings.length }));
+  }
+  for (const { id, reason, count } of exhausted) {
+    (d.log ?? console.log)(JSON.stringify({ step, segment_id: id, reason, count }));
+  }
+}
+
+const noAcceptedSegments = (outcomes: PolishOutcomes) =>
+  outcomes.size > 0 && [...outcomes.values()].every(outcome => outcome.status === "retry");
+const hasRetryBudget = (segment: PolishedSegment) => (segment.failure?.count ?? 0) < MAX_POLISH_FAILURES;
+
 export async function dayStep(d: Deps, store: DistillStore, date: string, now: number): Promise<DayStepResult> {
   const start = localDayStart(date);
   if (start === null || start > now) return { calls: 0, ok: false, error: "bad_request" };
   const next = localDayStartAt(start, 1);
   const bounds = localDayBounds(start);
   const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
-  const { revision, previous, retained, input, lang, segments, omittedRecordIds, dependencyRecordIds } = d.db.db.transaction(() => {
+  const { revision, previous, attribution, input, lang, plan } = d.db.db.transaction(() => {
     const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
-    const { retained, ownership } = reviewAttribution(d.db, date, start, end, previous, next);
+    const attribution = reviewAttribution(d.db, date, start, end, previous, next);
     const lang = readGeneral(d.db).language;
-    return { revision: contentRevision(d.db), previous, retained, lang,
-      input: daySummaryInput(store, date, start, end, ownership),
-      ...reviewPlan(d.db, start, end, undefined, lang, ownership) };
+    return { revision: contentRevision(d.db), previous, attribution, lang,
+      input: daySummaryInput(store, date, start, end, attribution.ownership),
+      plan: closingReview(d.db, start, end, previous, attribution, lang) };
   })();
+  const { segments, omittedRecordIds, dependencyRecordIds } = plan;
   const material = reviewMaterial(segments);
   const failed = (calls: number, discarded = false, error?: ModelErrorCode) => {
     store.hub.db.transaction(() => {
@@ -938,49 +975,74 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     prompt: P.dayPrompt(date, material, cutoff, lang), schema: P.daySchema(lang),
     normalizeOutput: value => P.normalizeDayOutput(value, lang),
     ...(lang === "en" ? { recheck: (value: unknown) => {
-      const text = (value as P.DayOutput).highlight?.text;
-      return text ? P.summaryProblem(text, lang) : null;
+      const output = value as P.DayOutput;
+      return englishDayProblem(output) ?? (output.highlight?.text ? P.summaryProblem(output.highlight.text, lang) : null);
     } } : {}),
-  },
-    lang === "en" ? englishDayProblem : undefined) : null;
+  }) : null;
   const calls = Number(!!result);
   if (result?.ok === false) return result.discarded ? failed(calls, true) : failed(calls, false, classifyModelError(result.error));
+
   const warnings: string[] = [];
-  const detail = composeReview(segments, result?.data ?? { highlight: null, items: [] },
-    next, cutoff, omittedRecordIds, dependencyRecordIds, activity => warnings.push(activity), lang);
-  if (!detail) {
-    discardedCall(d.db, result?.call_id);
-    return failed(calls, false, "schema_mismatch");
+  const { outcomes, itemIds, ...composed } = composeReview(segments, result?.data ?? { highlight: null, items: [] },
+    next, cutoff, omittedRecordIds, dependencyRecordIds, activity => warnings.push(activity), lang, plan);
+  const rejected = noAcceptedSegments(outcomes);
+  const modelDependencies = [...new Set(segments.flatMap(segment =>
+    [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]))];
+  const settled = settleSegments(plan.pending, outcomes, modelDependencies);
+  const snapshots = [...plan.preserved.map(({ snapshot }) => snapshot), ...settled.snapshots];
+  // A merged item depends on every call that contributed text to it.
+  const groupDependencies = new Map<string, Set<string>>();
+  for (const segment of snapshots) {
+    const id = itemIds.get(segment.id);
+    if (!id) continue;
+    const deps = groupDependencies.get(id) ?? new Set<string>();
+    for (const dep of segment.model_dependencies ?? segment.dependencies) deps.add(dep);
+    groupDependencies.set(id, deps);
   }
-  return store.hub.db.transaction(() => {
-    if (localDayStart(date) !== start || localDayStartAt(start, 1) !== next ||
-        revision !== contentRevision(d.db) || input !== daySummaryInput(store, date, start, end)) {
+  for (const segment of snapshots) {
+    const id = itemIds.get(segment.id);
+    if (id) segment.model_dependencies = [...groupDependencies.get(id)!];
+    segment.item_id = id && id !== segment.id ? id : undefined;
+  }
+  const pending = settled.snapshots.some(segment => segment.pending && hasRetryBudget(segment));
+  const items = [...composed.items, ...attribution.retained].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+  const members = new Set(items.flatMap(item => [...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)]));
+  const cachedOverview = !reviewWindowChanged(previous, bounds) ? previous?.overview_input : undefined;
+  const fullDayOverview = result?.ok && !pending && !plan.items.length
+    ? dayOverviewInput(store, date, items).input : undefined;
+  const detail: ReviewDetail = {
+    ...composed, ...bounds, items,
+    summary: rejected || cachedOverview && plan.items.length === items.length ? previous?.summary ?? composed.summary
+      : composed.summary ?? overviewFromDayItems(store.correctedTimelineItems(date, items), bounds, lang),
+    item_claims: { ...composed.item_claims, ...copyItemClaims(previous, attribution.retained) },
+    omitted_record_ids: composed.omitted_record_ids.filter(id => !members.has(id)),
+    record_ids: [...new Set([...composed.record_ids, ...members])],
+    polished_segments: [...snapshots, ...plan.carried],
+    ...(fullDayOverview ? { overview_input: fullDayOverview, overview_checked_ms: now }
+      : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
+  };
+  const overviewDue = !pending && plan.items.length > 0 && items.some(item => item.active_seconds > 0);
+  let expected = input;
+  const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === next &&
+    revision === contentRevision(d.db) && expected === daySummaryInput(store, date, start, end);
+  const saved = store.hub.db.transaction(() => {
+    if (!stillCurrent()) {
       discardedCall(d.db, result?.call_id);
-      return failed(calls, true);
+      return false;
     }
-    if (retained.length) {
-      const carried = new Set(retained.map(item => item.id));
-      const members = new Set(retained.flatMap(item => [...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)]));
-      const dependencies = previous?.polished_segments
-        ?.filter(segment => carried.has(segment.id)).flatMap(segment => segment.model_dependencies ?? segment.dependencies)
-        ?? previous?.record_ids ?? [];
-      detail.items = [...detail.items, ...retained].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
-      detail.item_claims = { ...detail.item_claims, ...copyItemClaims(previous, retained) };
-      detail.omitted_record_ids = detail.omitted_record_ids.filter(id => !members.has(id));
-      detail.record_ids = [...new Set([...detail.record_ids, ...dependencies, ...members])];
-      detail.summary ??= overviewFromDayItems(store.correctedTimelineItems(date, retained), bounds, lang);
-    }
-    store.upsertDay({ date, detail: { ...detail, ...bounds }, brief: detail.summary, needs_regen: 0, updated_at: toLocalIso(now) });
-    store.setState(`day_failed:${date}`, null);
-    if (result?.ok) {
-      appliedCall(d.db, result.call_id);
-      if (warnings.length) {
-        if (result.call_id) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(result.call_id);
-        d.log?.(JSON.stringify({ step: "day", category: "schema_mismatch", count: warnings.length }));
-      }
-    }
-    return { calls, ok: true };
+    store.upsertDay({ date, detail, brief: detail.summary, needs_regen: Number(pending || overviewDue),
+      ...(!rejected ? { updated_at: toLocalIso(now) } : {}) });
+    store.setState(`day_failed:${date}`, rejected && pending ? true : null);
+    if (result?.ok) logPolishResult(d, "day", result.call_id, warnings, settled.exhausted);
+    if (overviewDue) expected = daySummaryInput(store, date, start, end);
+    return true;
   }).immediate();
+  if (!saved) return failed(calls, true);
+  if (overviewDue) {
+    const overview = await overviewStep(d, store, date, now, detail, stillCurrent, lang, true);
+    return { ...overview, calls: calls + overview.calls };
+  }
+  return rejected && pending ? { calls, ok: false, error: "schema_mismatch" } : { calls, ok: true };
 }
 
 /** 今天的文本逐段发布。独立保存概述，保证概述失败时段落仍可读。 */
@@ -1005,20 +1067,22 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   let calls = 0, error: ModelErrorCode | undefined;
   const mayPolish = polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const segments = mayPolish ? plan.segments() : [];
+  const material = reviewMaterial(segments);
   const recentItems = store.correctedTimelineItems(date, plan.items.filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5));
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
-  if (segments.length) progress.step = "day_polish";
-  const result = segments.length ? await complete<P.DayOutput>(d, {
+  if (material.length) progress.step = "day_polish";
+  const result = material.length ? await complete<P.DayOutput>(d, {
     tier: "day", task: "day_polish", system: P.getPrompts(lang).DAY_POLISH_SYSTEM, timeoutMs: 300_000,
-    prompt: P.dayPolishPrompt(date, reviewMaterial(segments), recent, lang),
+    prompt: P.dayPolishPrompt(date, material, recent, lang),
     schema: P.daySchema(lang), normalizeOutput: value => P.normalizeDayOutput(value, lang),
-  }, lang === "en" ? englishDayProblem : undefined) : null;
+    ...(lang === "en" ? { recheck: (value: unknown) => englishDayProblem(value as P.DayOutput) } : {}),
+  }) : null;
   const warnings: string[] = [];
-  const polished = result?.ok ? composePolish(segments, result.data, key => warnings.push(key), lang) : null;
+  const polished = segments.length && result?.ok !== false
+    ? composePolish(segments, result?.data ?? { highlight: null, items: [] }, key => warnings.push(key), lang) : null;
   if (result) {
     calls++;
     if (!result.ok) error = classifyModelError(result.error);
-    else if (!polished) error = "schema_mismatch";
   }
   // All segments in this model call share its input, including any earlier polished context.
   const older = new Map(plan.preserved.map(segment => [segment.id, segment]));
@@ -1026,11 +1090,12 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     ...segments.flatMap(segment => [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]),
     ...recentItems.flatMap(item => older.get(item.id)?.model_dependencies ?? previous?.record_ids ?? item.record_ids ?? []),
   ])];
-  const completed = polished ? plan.ready.map(({ snapshot }) => ({ ...snapshot, model_dependencies: modelDependencies })) : [];
+  const settled = settleSegments(plan.pending, polished?.outcomes, modelDependencies);
+  if (polished && noAcceptedSegments(polished.outcomes) &&
+      settled.snapshots.some(segment => polished.outcomes.has(segment.id) && hasRetryBudget(segment))) error = "schema_mismatch";
+  const completed = settled.snapshots.filter(segment => !segment.pending);
   const processed = [...plan.preserved, ...completed];
-  const snapshots = [...processed.map(({ pending: _pending, ...entry }) => entry),
-    ...plan.pending.map(entry => entry.snapshot).filter(entry => entry.pending && !completed.some(segment => segment.id === entry.id))]
-    .sort((a, b) => a.start - b.start);
+  const snapshots = [...plan.preserved, ...settled.snapshots].sort((a, b) => a.start - b.start);
   const items = [...plan.items, ...(polished?.items ?? [])].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
   const windowChanged = reviewWindowChanged(previous, bounds);
   const detail: ReviewDetail = {
@@ -1040,7 +1105,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     timeline: items.map(item => ({ start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title }))
       .filter(item => item.start !== item.end),
     cutoff: toLocalIso(Math.max(Date.parse(previous?.cutoff ?? "") || start,
-      ...(polished ? plan.ready.map(({ snapshot }) => snapshot.end) : []))),
+      ...completed.map(snapshot => snapshot.end))),
     omitted_record_ids: plan.omittedIds(items, processed),
     polished_segments: snapshots,
     record_ids: [],
@@ -1061,17 +1126,12 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     }
     if (JSON.stringify(previous) !== JSON.stringify(detail) || polished) {
       store.upsertDay({ date, detail, brief: detail.summary, needs_regen: 1,
-        ...(polished ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
+        ...(completed.length ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     }
     if (result) {
       store.setState(`day_failed:${date}`, error ? true : null);
-      if (polished) {
-        appliedCall(d.db, result.call_id);
-        if (warnings.length) {
-          if (result.call_id) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(result.call_id);
-          d.log?.(JSON.stringify({ step: "day_polish", category: "schema_mismatch", count: warnings.length }));
-        }
-      } else discardedCall(d.db, result.call_id);
+      if (polished) logPolishResult(d, "day_polish", result.call_id, warnings, settled.exhausted);
+      else discardedCall(d.db, result.call_id);
     }
     if (overviewDue) input = daySummaryInput(store, date, start, end);
     return true;
@@ -1087,11 +1147,10 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   return { calls, ok: !error, ...(error ? { error } : {}) };
 }
 
-async function overviewStep(d: Deps, store: DistillStore, date: string, now: number,
-  detail: ReviewDetail, stillCurrent: () => boolean, lang: Lang): Promise<DayStepResult> {
+function dayOverviewInput(store: DistillStore, date: string, items: ReviewDetail["items"]) {
   const projects = new Map<string, string | null>();
   // 带上开始时刻并按时间排：同一件事后来解决了，模型才能分清哪句是最新状态。
-  const activities = store.correctedTimelineItems(date, detail.items).filter(item =>
+  const activities = store.correctedTimelineItems(date, items).filter(item =>
     item.active_seconds > 0 && localDateString(Date.parse(item.t_start)) === date)
     .sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start))
     .map(({ t_start, title, description, project_id }) => {
@@ -1100,6 +1159,12 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
     });
   const prompt = P.dayOverviewPrompt(activities);
   const input = createHash("sha256").update(prompt).digest("hex");
+  return { activities, prompt, input };
+}
+
+async function overviewStep(d: Deps, store: DistillStore, date: string, now: number,
+  detail: ReviewDetail, stillCurrent: () => boolean, lang: Lang, closeDay = false): Promise<DayStepResult> {
+  const { activities, prompt, input } = dayOverviewInput(store, date, detail.items);
   const changed = input !== detail.overview_input;
   const result = changed && activities.length ? await complete<{ summary: string | null }>(d, {
     tier: "day", task: "day_brief", system: P.getPrompts(lang).DAY_OVERVIEW_SYSTEM, timeoutMs: 300_000,
@@ -1127,7 +1192,7 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
       return { calls, ok: false, error: "unknown" };
     }
     const next = { ...detail, summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
-    store.upsertDay({ date, detail: next, brief: next.summary, ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
+    store.upsertDay({ date, detail: next, brief: next.summary, ...(closeDay ? { needs_regen: 0 } : {}), ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     appliedCall(d.db, result?.call_id);
     return { calls, ok: true };
   }).immediate();
@@ -1236,7 +1301,7 @@ async function pastDaysStep(d: Deps, store: DistillStore, now: number, progress:
   for (const date of days) {
     const result = await dayStep(d, store, date, now);
     calls += result.calls;
-    if (result.ok) done++;
+    if (result.ok && !store.day(date)?.needs_regen) done++;
   }
   return { calls, done, pending: days.length - done };
 }

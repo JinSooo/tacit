@@ -121,8 +121,13 @@ test("English day and conversation send one language retry through the model ada
     expect(requests[1]!.content).toContain("Write the generated prose in English.");
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 
+    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 0, ok: true });
+    expect(requests).toHaveLength(2);
+
     keepLeaking = true;
-    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
+    expect(ctx.db.ingest([chat(505, "Checked the backup export.", 1, "Fictional backup"),
+      chat(507, "Signed off on the backup file.", 1, "Fictional backup")]).accepted).toBe(2);
+    expect(await dayStep(deps, store, date, Date.parse(at(530)))).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
     expect(requests).toHaveLength(4);
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 
