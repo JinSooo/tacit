@@ -135,7 +135,11 @@ function deliveryProgress(file: string) {
       }),
       finish: db.transaction((cutoff?: number) => {
         db.exec("DELETE FROM cursor; DELETE FROM rejected_hash");
-        if (cutoff !== undefined) db.query("DELETE FROM confirmed WHERE hour < ?").run(cutoff);
+        // Hours inside a recovery window are renumbered by content on a later full import, so only
+        // these receipts keep already delivered (and since deleted) messages from coming back.
+        if (cutoff !== undefined) db.query(`DELETE FROM confirmed WHERE hour < ?1 AND NOT EXISTS (
+          SELECT 1 FROM recovery_window WHERE confirmed.hour <= recovery_window.end AND confirmed.hour + ?2 > recovery_window.start
+        )`).run(cutoff, HOUR);
       }),
     };
   } catch (error) {
@@ -454,7 +458,14 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       }
       if (lost) restart();
     }
-    if (recoverProgress && !restarted) restart(true);
+    if (recoverProgress && !restarted) {
+      if (state) {
+        // Only the receipts were lost. Offsets and part counters are intact, so history keeps its
+        // ordinary references and the receiver still recognises replays and deletions.
+        getProgress().saveWindows(state.recoveryWindows ?? []);
+        onRestart?.();
+      } else restart(true);
+    }
     for (const file of files) {
       if (/^\.session-stage-[0-9a-f]{32}$/.test(file)) removeFile(join(dir, file), { force: true });
     }

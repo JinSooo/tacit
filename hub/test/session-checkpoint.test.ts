@@ -248,8 +248,8 @@ test("reimporting a recovered hour after its part counter expires does not reuse
   const appended = "synthetic late historical entry";
   s.append(appended, 2, later);
   const command = [...s.command, "--since", new Date(hour).toISOString()];
-  // The old receipt was pruned. The receiver recognizes the unchanged reference.
-  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 1, duplicates: 1, stateWritten: true });
+  // The receipt inside the recovery window is kept, so the delivered message is not sent again.
+  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
   expect(s.stored()).toEqual(expect.arrayContaining([
     expect.objectContaining({ body: `[我] ${pendingText}` }),
     expect.objectContaining({ body: `[我] ${appended}` }),
@@ -286,6 +286,50 @@ test("a reset after old receipts expire preserves history references and tombsto
   }
 });
 
+test.each(["lost key", "damaged delivery database"] as const)("after a %s, a later full import neither duplicates nor revives the week before the reset", async cause => {
+  const s = setup();
+  const recent = -2 * 24 * 60, later = 10 * 24 * 60;
+  s.append("synthetic erased recent note", recent, recent, "synthetic-erased");
+  s.append("synthetic retained recent note", recent, recent, "synthetic-retained");
+  expect(await s.run(5)).toMatchObject({ accepted: 2, stateWritten: true });
+  const erased = s.db.db.prepare("SELECT id FROM records WHERE source_ref LIKE 'synthetic-erased#%'").get() as { id: string };
+  expect(s.db.delete(erased.id)).toBe(true);
+  if (cause === "lost key") openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  else fs.writeFileSync(join(s.stateDir, "delivery.sqlite"), Buffer.alloc(4096, 0x41));
+  collectLogs();
+  expect(await s.run(11)).toMatchObject({ accepted: 0, stateWritten: true });
+  // Ordinary runs past the replay range used to drop the receipts that hide this week.
+  s.append("synthetic note after the reset", later, later, "synthetic-current");
+  expect(await s.run(later + 4)).toMatchObject({ accepted: 1, stateWritten: true });
+  const kept = s.stored();
+  expect(kept).toHaveLength(2);
+  const command = [...s.command, "--since", new Date(hour - 30 * 24 * 60 * MINUTE).toISOString()];
+  expect(await s.run(later + 9, { command })).toMatchObject({ accepted: 0, stateWritten: true });
+  expect(s.stored()).toEqual(kept);
+});
+
+test("parts sent after a reset stay deleted when the hour is imported again later", async () => {
+  const s = setup();
+  s.append("synthetic baseline note", -90);
+  expect(await s.run(-80)).toMatchObject({ accepted: 1, stateWritten: true });
+  openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  collectLogs();
+  s.append("synthetic first part", 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  s.append("synthetic second part", 10);
+  expect(await s.run(14)).toMatchObject({ accepted: 1, stateWritten: true });
+  const first = s.db.db.prepare("SELECT id FROM records WHERE body LIKE '%synthetic first part%'").get() as { id: string };
+  expect(s.db.delete(first.id)).toBe(true);
+  const later = 10 * 24 * 60;
+  s.append("synthetic note after the reset", later, later, "synthetic-current");
+  expect(await s.run(later + 4)).toMatchObject({ accepted: 1, stateWritten: true });
+  const kept = s.stored();
+  const command = [...s.command, "--since", new Date(hour - 24 * 60 * MINUTE).toISOString()];
+  expect(await s.run(later + 9, { command })).toMatchObject({ accepted: 0, stateWritten: true });
+  expect(s.stored()).toEqual(kept);
+  expect(kept.some(row => (row as { body: string }).body.includes("synthetic first part"))).toBe(false);
+});
+
 test("confirmed hashes age out after recovery and new hours use the ordinary reference", async () => {
   const s = setup();
   s.append(pendingText, 1);
@@ -304,7 +348,8 @@ test("confirmed hashes age out after recovery and new hours use the ordinary ref
   s.append("synthetic newest note", later, later);
   expect(await s.run(later + 4)).toMatchObject({ accepted: 1, stateWritten: true });
   const newHour = hour + later * MINUTE;
-  expect(confirmations()).toEqual([{ hour: newHour }]);
+  // The receipt inside the recovery window stays; it is bounded by the 16 retained windows.
+  expect(confirmations()).toEqual([{ hour }, { hour: newHour }]);
   expect(s.stored()).toContainEqual(expect.objectContaining({
     source_ref: `synthetic-session#${new Date(newHour).toISOString()}`, body: "[我] synthetic newest note",
   }));
