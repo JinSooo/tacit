@@ -1,20 +1,23 @@
 // bun scripts/benchmark-record-search.ts --rows 1000000 --runs 5
 // Use --implementation /path/to/checkout/hub/src/db.ts to compare another revision.
+// Use --compare-to /path/to/checkout/hub/src/db.ts for interleaved strict timings on the same database.
 // Add --measure-upgrade to time opening that synthetic database with this checkout.
 // Each run creates and removes its own encrypted database of synthetic records.
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import type * as Implementation from "../hub/src/db.ts";
+import type * as RecordSearch from "../hub/src/record-search.ts";
 
 const { values } = parseArgs({ options: {
   rows: { type: "string", default: "100000" },
   runs: { type: "string", default: "5" },
   warmup: { type: "string", default: "1" },
   implementation: { type: "string" },
+  "compare-to": { type: "string" },
   explain: { type: "boolean" },
   "measure-upgrade": { type: "boolean" },
 } });
@@ -26,6 +29,11 @@ if (!Number.isSafeInteger(rowCount) || rowCount < 1000 || !Number.isSafeInteger(
 const { HubDB, bigram, recordListCursor }: typeof Implementation = values.implementation
   ? await import(pathToFileURL(resolve(values.implementation)).href)
   : await import("../hub/src/db.ts");
+const search: Partial<typeof RecordSearch> = values.implementation
+  ? await import(pathToFileURL(join(dirname(resolve(values.implementation)), "record-search.ts")).href)
+  : await import("../hub/src/record-search.ts");
+const comparison: typeof Implementation | undefined = values["compare-to"]
+  ? await import(pathToFileURL(resolve(values["compare-to"])).href) : undefined;
 const dir = mkdtempSync(join(tmpdir(), "tacit-record-search-"));
 const file = join(dir, "history.db");
 const key = "synthetic benchmark database";
@@ -75,25 +83,53 @@ try {
   const agent = { collapseScreenMatches: true, prioritizeContent: true };
   const visibleAgent = { ...agent, recordFilter: "r.sensitivity <> 'private'" };
   type ListOptions = Parameters<typeof connection.list>[1];
+  const currentList = connection.list.bind(connection);
+  const baselineList = comparison?.HubDB.prototype.list.bind(connection);
+  const pairedIterations = 64;
   function measure(label: string, params: URLSearchParams, options?: ListOptions, pages = 1) {
-    const times: number[] = [];
-    let resultIds: (string | undefined)[] = [];
-    for (let run = 0; run < runs + warmup; run++) {
+    function list(read: typeof currentList) {
       const p = new URLSearchParams(params);
-      const t = performance.now();
-      resultIds = [];
+      const ids: (string | undefined)[] = [];
       for (let page = 0; page < pages; page++) {
-        const result = connection.list(p, options);
-        resultIds.push(...result.records.map(item => item.id));
+        const result = read(p, options);
+        ids.push(...result.records.map(item => item.id));
         if (!result.next_cursor) break;
         p.set("cursor", result.next_cursor);
       }
-      if (run >= warmup) times.push(performance.now() - t);
+      return ids;
+    }
+    const times: number[] = [];
+    let resultIds: (string | undefined)[] = [];
+    const baselineTimes: number[] = [];
+    for (let run = 0; run < runs + warmup; run++) {
+      if (!baselineList) {
+        const t = performance.now();
+        resultIds = list(currentList);
+        if (run >= warmup) times.push(performance.now() - t);
+        continue;
+      }
+      let current = 0, baseline = 0;
+      let baselineIds: (string | undefined)[] = [];
+      for (let i = 0; i < pairedIterations; i++) {
+        for (const useBaseline of i % 2 === 0 ? [true, false] : [false, true]) {
+          const t = performance.now();
+          if (useBaseline) { baselineIds = list(baselineList); baseline += performance.now() - t; }
+          else { resultIds = list(currentList); current += performance.now() - t; }
+        }
+      }
+      if (JSON.stringify(resultIds) !== JSON.stringify(baselineIds)) throw new Error(`Strict IDs changed in ${label}`);
+      if (run >= warmup) { times.push(current / pairedIterations); baselineTimes.push(baseline / pairedIterations); }
     }
     times.sort((a, b) => a - b);
     const percentile = (p: number) => Number(times[Math.ceil(runs * p) - 1]!.toFixed(2));
     console.log(JSON.stringify({ label, p50_ms: percentile(0.5), p95_ms: percentile(0.95), count: resultIds.length,
       digest: createHash("sha256").update(JSON.stringify(resultIds)).digest("hex") }));
+    if (baselineList) {
+      baselineTimes.sort((a, b) => a - b);
+      const baselineP95 = baselineTimes[Math.ceil(runs * 0.95) - 1]!, p95 = times[Math.ceil(runs * 0.95) - 1]!;
+      console.log(JSON.stringify({ label, paired_iterations: pairedIterations, baseline_p95_ms: +baselineP95.toFixed(4),
+        current_p95_ms: +p95.toFixed(4), p95_change_percent: +(100 * (p95 / baselineP95 - 1)).toFixed(2) }));
+    }
     if (new Set(resultIds).size !== resultIds.length) throw new Error(`Duplicate record in ${label}`);
     if (values.explain) {
       const original = connection.db.prepare;
@@ -129,6 +165,41 @@ try {
   measure("rare FTS AND", new URLSearchParams({ limit: "30", q: "稀有蓝标签 orchid", body: "1" }), visibleAgent);
   measure("common FTS deep 5 pages", new URLSearchParams({ limit: "30", q: "温室育苗", cursor: tierCursor, body: "1" }), visibleAgent, 5);
   measure("single character deep 5 pages", new URLSearchParams({ limit: "30", q: "苗", cursor: tierCursor, body: "1" }), visibleAgent, 5);
+  if (search.selectApproximateRecordMatches) {
+    const approximate = search.selectApproximateRecordMatches;
+    const hitRow = Math.floor((rowCount - 1) / 127) * 127;
+    const partial = "稀有蓝标签 orchid absentmarker";
+    const cases = [
+      { label: "approximate rare postings", q: partial },
+      { label: "approximate common postings", q: "温室育苗 garden inventory absentmarker" },
+      { label: "approximate narrow scope", q: partial, from: new Date(time(hitRow)).toISOString(), to: new Date(time(hitRow)).toISOString() },
+      { label: "approximate one Han substitution", q: "温室育苗培土" },
+    ];
+    // Keep these controlled typo rows out of the strict baseline and its result digests.
+    const quote = "温室育苗陪土";
+    const at = new Date(time(rowCount)).toISOString();
+    const inserted = connection.ingest([{ id: id(rowCount), schema: 1, device: "mac", source: "manual.note", kind: "event",
+      t_start: at, title: "Workshop synthetic transcript", body: quote, capture: { method: "manual" }, sensitivity: "normal" }]);
+    if (inserted.accepted !== 1) throw new Error(`Unable to seed synthetic quote: ${JSON.stringify(inserted)}`);
+    for (const { label, q, from, to } of cases) {
+      const params = new URLSearchParams({ q, limit: "3", ...(from && to ? { from, to } : {}) });
+      const times: number[] = [];
+      let matches: ReturnType<typeof approximate> = [];
+      for (let run = 0; run < runs + warmup; run++) {
+        const t = performance.now();
+        const strict = connection.list(params, visibleAgent);
+        matches = approximate(connection, params, visibleAgent, strict.records.map(row => row.id!));
+        if (run >= warmup) times.push(performance.now() - t);
+      }
+      times.sort((a, b) => a - b);
+      const percentile = (p: number) => Number(times[Math.ceil(runs * p) - 1]!.toFixed(2));
+      if (!matches.length || label.includes("substitution") && matches[0]?.matched_text !== quote) {
+        throw new Error(`Missing expected hit in ${label}`);
+      }
+      console.log(JSON.stringify({ label, p50_ms: percentile(0.5), p95_ms: percentile(0.95), count: matches.length,
+        modes: [...new Set(matches.map(match => match.match_mode))] }));
+    }
+  }
   if (values["measure-upgrade"]) {
     const { HubDB: CurrentHubDB } = await import("../hub/src/db.ts");
     connection.close();
