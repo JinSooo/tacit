@@ -145,6 +145,7 @@ struct HistoryRecordFocus: Equatable {
 
   private func openReading(_ page: Page) {
     guard readingPage != page else { return }
+    deletedRecords = nil
     parked.append(.init(page: readingPage, path: readingPath, session: reading))
     let returning = parked.firstIndex { $0.page == page }.map { parked.remove(at: $0) }
     if parked.count > Self.parkedLimit { parked.removeFirst() }
@@ -245,6 +246,8 @@ struct HistoryRecordFocus: Equatable {
   var timelineSearch = ""
   /// 最近搜过、有结果的词，新的在前。只留在内存里，退出 Tacit 就没有。
   var recentSearches: [String] = []
+  /// 刚删了几条最近记录，时间线上方说一声。换一天或换一页就收起。
+  var deletedRecords: Int?
   /// ⌘F：切到搜索页并把光标放进搜索框。
   var wantsSearchFocus = false
   var timelinePendingExpanded = false

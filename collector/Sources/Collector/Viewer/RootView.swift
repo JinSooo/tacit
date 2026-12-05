@@ -111,9 +111,9 @@ struct RootView: View {
             }
           }
         } label: {
-          PhIcon("list-bullets", size: PhIcon.toolbar)
+          PhIcon("list-bullets", size: PhIcon.toolbar, label: L10n.settingsCategories)
         }
-        .help(L10n.settingsCategories).accessibilityLabel(L10n.settingsCategories)
+        .help(L10n.settingsCategories)
         .accessibilityValue(store.settingsGroup.title)
       }
     }
@@ -341,10 +341,10 @@ struct CaptureFooter: View {
         Menu {
           Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
           Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
-        } label: { PhIcon("pause-circle", size: 18).frame(width: 28, height: 28).contentShape(Rectangle()) }
+        } label: { PhIcon("pause-circle", size: 18, label: L10n.pauseRecording).frame(width: 28, height: 28).contentShape(Rectangle()) }
           .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
           .foregroundStyle(Palette.muted)
-          .help(L10n.pauseRecording).accessibilityLabel(L10n.pauseRecording)
+          .help(L10n.pauseRecording)
       }
     case .paused:
       Button { store.perform(.resume) } label: { PhIcon("play", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
