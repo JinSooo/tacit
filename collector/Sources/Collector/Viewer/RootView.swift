@@ -68,6 +68,13 @@ struct RootView: View {
     .background(BehindWindowMaterial().ignoresSafeArea())
     .tint(accent)
     .accentColor(accent)
+    .onAppear { store.momentWindowVisible = WindowVisibility.visible }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+      .receive(on: DispatchQueue.main)) { _ in
+        // The window delegate has already updated WindowVisibility by this point.
+        let visible = WindowVisibility.visible
+        if store.momentWindowVisible != visible { store.momentWindowVisible = visible }
+      }
     .task {
       while !Task.isCancelled {
         store.refreshCapture()
@@ -172,6 +179,17 @@ struct RootView: View {
     case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
     case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
     }
+  }
+}
+
+extension View {
+  /// Only react to crossing the viewport boundary, even during a long scroll.
+  func onMomentViewportChange(_ update: @escaping (Bool) -> Void) -> some View {
+    onGeometryChange(for: Bool.self) { proxy in
+      guard let scrollBounds = proxy.bounds(of: .scrollView) else { return false }
+      let visible = CGRect(origin: .zero, size: scrollBounds.size).intersection(proxy.frame(in: .scrollView))
+      return !visible.isEmpty
+    } action: { update($0) }
   }
 }
 

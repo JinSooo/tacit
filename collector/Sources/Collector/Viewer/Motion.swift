@@ -35,6 +35,13 @@ enum Motion {
   static let welcomeActionsDelay = 1.0
   static let welcomeReveal = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.36)
 
+  static let setupCheckFill = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.15)
+  static let setupCheckStroke = Animation.timingCurve(0.5, 0, 0.3, 1, duration: 0.32).delay(0.09)
+  static let setupChecksHold: Duration = .milliseconds(550)
+  static let setupReadyDelay = 0.09
+  static let setupInkDuration = 0.76
+  static let setupReadyHold: Duration = .milliseconds(2490)
+
   /// 包一层 withAnimation，统一从这里走。
   static func animate<Result>(_ animation: Animation? = standard, _ body: () throws -> Result) rethrows -> Result {
     try withAnimation(animation, body)
