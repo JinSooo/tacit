@@ -81,3 +81,18 @@ func audioRetentionUsesTheSameValuesInBothLanguages(_ language: AppLanguage) {
     #expect(L10n.Settings.relayConnection(settings) == RelaySettingsText.connection(settings))
   }
 }
+
+@Test(arguments: AppLanguage.allCases)
+func agentConnectionFailuresKeepKnownAdviceAndHideUnexpectedText(_ language: AppLanguage) {
+  AppLanguage.$scopedLanguage.withValue(language) {
+    let tool = "Codex"
+    let launch = HubError(serviceMessage: "没能连接 Codex，请确认它能正常启动后重试。", status: 500)
+    let config = HubError(serviceMessage: "没能更新 Codex 的配置文件，请检查它是否损坏后重试。", status: 500)
+    let unknown = HubError(serviceMessage: "错误详细信息 /private/example.json", status: 500)
+    #expect(L10n.Settings.agentConnectionError(launch, tool: tool, connecting: true) ==
+      (language == .zh ? "确认 Codex 能正常启动后再试。" : "Check that Codex opens normally, then try again."))
+    #expect(L10n.Settings.agentConnectionError(config, tool: tool, connecting: false) ==
+      (language == .zh ? "检查 Codex 的配置文件后再试。" : "Check the Codex configuration file, then try again."))
+    #expect(L10n.Settings.agentConnectionError(unknown, tool: tool, connecting: true) == L10n.Settings.agentOperationFailed)
+  }
+}

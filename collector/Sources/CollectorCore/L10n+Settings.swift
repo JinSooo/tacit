@@ -863,6 +863,35 @@ public extension L10n {
       L10n.text(zh: "无法更新 AI 工具的连接，请重试。", en: "Couldn't update the AI tool connection. Try again.")
     }
 
+    public static func agentConnectionError(_ error: Error, tool: String, connecting: Bool) -> String {
+      guard let hub = error as? HubError, hub.status != 0 else {
+        return UserFacingError.message(for: error, fallback: agentOperationFailed)
+      }
+      // Older services return fixed messages here. Match only known templates and never echo
+      // their text, since other failures can contain configuration details.
+      if hub.status == 409, connecting,
+         hub.hasServiceMessage("这台 Mac 上没找到 \(tool)，装好并登录后再连接。") ||
+           hub.hasServiceMessage("这台 Windows 电脑上没找到 \(tool)，装好并登录后再连接。") {
+        return L10n.text(zh: "安装并登录 \(tool) 后再连接。", en: "Install and sign in to \(tool) before connecting.")
+      }
+      if hub.status == 500 {
+        let verb = connecting ? "连接" : "断开"
+        if hub.hasServiceMessage("没能\(verb) \(tool)，请确认它能正常启动后重试。") {
+          return L10n.text(zh: "确认 \(tool) 能正常启动后再试。", en: "Check that \(tool) opens normally, then try again.")
+        }
+        if hub.hasServiceMessage("没能更新 \(tool) 的配置文件，请检查它是否损坏后重试。") {
+          return L10n.text(zh: "检查 \(tool) 的配置文件后再试。", en: "Check the \(tool) configuration file, then try again.")
+        }
+        if hub.hasServiceMessage("\(tool) 中的 tacit 名称已被其他配置占用，请先在 \(tool) 中检查该配置") ||
+             hub.hasServiceMessage("Another \(tool) connection already uses the name tacit. Check that connection first.") {
+          return L10n.text(zh: "请先检查 \(tool) 中名为 tacit 的现有连接。",
+                           en: "Check the existing connection named tacit in \(tool) first.")
+        }
+        return agentOperationFailed
+      }
+      return UserFacingError.message(for: HubError(status: hub.status, kind: hub.reason), fallback: agentOperationFailed)
+    }
+
     public static func agentNote(_ note: String) -> String {
       switch note {
       case "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。":

@@ -141,7 +141,7 @@ struct AgentSettingsView: View {
       let result = try await store.api.setAgent(t.id, connected: on)
       tools = result.tools
       note = result.note.map(L10n.Settings.agentNote).flatMap { $0.isEmpty ? nil : $0 }
-    } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.agentOperationFailed) }
+    } catch { self.error = L10n.Settings.agentConnectionError(error, tool: t.label, connecting: on) }
   }
 }
 
