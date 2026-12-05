@@ -154,7 +154,7 @@ const platforms = [
   /\blinux\b/iu, /\b(?:web|browser)\b|网页端|浏览器端/iu,
 ];
 const environments = [
-  /\b(?:production|prod)\b|生产(?:环境)?|正式(?:环境|服|发布)/iu,
+  /\b(?:production|prod)\b|生产(?:环境)?|正式(?:环境|服|发布|上线|部署)/iu,
   /\b(?:staging|preprod(?:uction)?)\b|预发(?:环境)?/iu,
   /\b(?:sandbox|test environment)\b|(?:测试|沙盒)环境/iu,
   /\b(?:pilot|canary|beta|internal rollout)\b|灰度|试点|内测/iu,

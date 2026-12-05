@@ -292,6 +292,7 @@ test.each([
   { waiting: "等 macOS v1 样机上线", result: "Android v1 样机已上线" },
   { waiting: "等 v1 样机上线", result: "v1.1 样机已上线" },
   { waiting: "等样机正式上线", result: "样机测试通过，明天上线" },
+  { waiting: "等样机正式上线", result: "样机预发环境已上线" },
   { waiting: "等样机上线", result: "提议等测试通过后上线样机" },
   { waiting: "等样机上线", result: "如果验收通过，样机已上线" },
   { private: true },
