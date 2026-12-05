@@ -1,5 +1,30 @@
 import type { RecordV1 } from "../../packages/record/index.ts";
 
+const privateKeyBoundary = /-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
+const privateKeyWord = /(?<!\P{White_Space})[A-Za-z0-9+/=]{16,}(?!\P{White_Space})/gu;
+const privateKeyMarker = "[已脱敏:私钥]";
+const adjacentPrivateKeyMarkers = /\[已脱敏:私钥\](?:\p{White_Space}*\[已脱敏:私钥\])+/gu;
+
+/** Apply to fields from the same screen read, before joining reads into a record. */
+export function redactScreenRead(fields: string[][]): string[][] {
+  if (!fields.some(rows => rows.some(row => privateKeyBoundary.test(row)))) return fields;
+  return fields.map(rows => {
+    const clean: string[] = [];
+    for (const row of rows.flatMap(text => text.split(/\r?\n/u))) {
+      const masked = row.split(privateKeyBoundary)
+        .map(part => part.replace(privateKeyWord, privateKeyMarker))
+        .join(privateKeyMarker)
+        .replace(adjacentPrivateKeyMarkers, privateKeyMarker);
+      if (masked.includes(privateKeyMarker) && !/\P{White_Space}/u.test(masked.replaceAll(privateKeyMarker, ""))) {
+        if (clean.at(-1) !== privateKeyMarker) clean.push(privateKeyMarker);
+      } else {
+        clean.push(masked);
+      }
+    }
+    return clean;
+  });
+}
+
 /** Shannon 熵（bit/字符）。赋值型秘密至少 16 字符、熵 >= 3.5，且含两类字符；避免误伤普通单词。 */
 export function entropy(value: string): number {
   const counts = new Map<string, number>();
@@ -13,24 +38,25 @@ export function redactString(input: string): { text: string; count: number } {
   let text = input;
   const patterns: [string, RegExp][] = [
     ["私钥", /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g],
-    ["Basic", /(?<=\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*/gi],
-    ["AWS", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
-    ["GitHub", /\b(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g],
-    ["Anthropic", /\bsk-ant-[A-Za-z0-9_-]{16,}/g],
-    ["OpenAI", /\bsk-(?!ant-)[A-Za-z0-9_-]{16,}/g],
-    ["Slack", /\bxox[a-z]-[A-Za-z0-9-]{10,}/g],
-    ["Stripe", /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g],
-    ["Google", /\bAIza[0-9A-Za-z_-]{35}/g],
-    ["GitLab", /\bglpat-[A-Za-z0-9_-]{20,}/g],
-    ["HuggingFace", /\bhf_[A-Za-z0-9]{30,}\b/g],
-    ["JWT", /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b/g],
+    // Match ASCII word boundaries explicitly so adjacent Han text behaves the same in every engine.
+    ["Basic", /(?<=(?<![A-Za-z0-9_])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*/gi],
+    ["AWS", /(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])/g],
+    ["GitHub", /(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+    ["Anthropic", /(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}/g],
+    ["OpenAI", /(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}/g],
+    ["Slack", /(?<![A-Za-z0-9_])xox[a-z]-[A-Za-z0-9-]{10,}/g],
+    ["Stripe", /(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g],
+    ["Google", /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}/g],
+    ["GitLab", /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}/g],
+    ["HuggingFace", /(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g],
+    ["JWT", /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])/g],
     // curl -H "Authorization: Bearer …" 这类命令行里最常见；只要求长度，不要求熵，Bearer 后面的值几乎总是凭据。
-    ["Bearer", /(?<=\b(?:Bearer|Token)\s+)[A-Za-z0-9._~+\/-]{16,}=*/gi],
+    ["Bearer", /(?<=(?<![A-Za-z0-9_])(?:Bearer|Token)\s+)[A-Za-z0-9._~+\/-]{16,}=*/gi],
   ];
   for (const [type, pattern] of patterns) text = text.replace(pattern, () => replace(type));
   // 没有 Authorization 前缀的 "Basic <值>"：只有值确实是 base64 且解出“用户:密码”时才算凭据，
   // 否则 "basic authentication" 这类普通英文会被误遮（2026-11-27 第 2 轮审查）。
-  text = text.replace(/(?<=\bBasic[ \t]+)[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])/g, value => {
+  text = text.replace(/(?<=(?<![A-Za-z0-9_])Basic[ \t]+)[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])/g, value => {
     if (value.length % 4 !== 0) return value;
     let decoded = "";
     try { decoded = Buffer.from(value, "base64").toString("utf8"); } catch { return value; }
@@ -39,10 +65,10 @@ export function redactString(input: string): { text: string; count: number } {
   // 地图瓦片请求常只采到 DataServer?...&tk=…；限定查询参数和 32 位十六进制格式，普通哈希不动。
   text = text.replace(/([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])/gi,
     (_, prefix: string) => prefix + replace("地图密钥"));
-  text = text.replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)([^\s/@]+)(@)/gi,
+  text = text.replace(/((?<![A-Za-z0-9_])[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)([^\s/@]+)(@)/gi,
     (_, prefix, _password, suffix) => prefix + replace("URL密码") + suffix);
   // 单段用户信息只在网页、代理和 WebSocket 地址里当凭据；ssh://git@host 的 git 是用户名，不遮。
-  text = text.replace(/(\b(?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^\s\/@:?#]+(@)(?=[^\s\/@?#])/gi,
+  text = text.replace(/((?<![A-Za-z0-9_])(?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^\s\/@:?#]+(@)(?=[^\s\/@?#])/gi,
     (_, prefix, suffix) => prefix + replace("URL凭据") + suffix);
   text = text.replace(/((?:["']?)(?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)["']?\s*[:=]\s*)(["']?)([A-Za-z0-9_+\/.=~%!@#$^&*?:-]{16,})\2/gi,
     (whole, prefix: string, quote: string, value: string) => {
@@ -50,10 +76,10 @@ export function redactString(input: string): { text: string; count: number } {
       return classes >= 2 && entropy(value) >= 3.5 ? prefix + quote + replace("赋值密钥") + quote : whole;
     });
   // 明确的账号/密码标签不靠长密钥熵值判断；屏幕和聊天中常出现短密码或纯数字密码。
-  text = text.replace(/((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:-]{1,128})/gi,
+  text = text.replace(/((?:账号|帐号|账户|用户名|(?<![A-Za-z0-9_])(?:username|account))[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:-]{1,128})/gi,
     (_whole, label: string) => label + replace("账号密码"));
   // 没有标点的“是/为”后，紧跟汉字的值通常是年份、金额或编码等叙述。
-  text = text.replace(/((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})(?=([㐀-鿿]?))\3/gi,
+  text = text.replace(/((?:(?<![A-Za-z0-9_])(?:password|passwd|pwd)(?![A-Za-z0-9_])|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:-]{4,128})(?=([㐀-鿿]?))\3/gi,
     (whole, label: string, separator: string, quote: string, value: string, followingHan: string) => {
       if (followingHan && (separator === "是" || separator === "为")) return whole;
       const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(r => r.test(value)).length;
@@ -70,7 +96,7 @@ export function redactString(input: string): { text: string; count: number } {
   text = text.replace(/(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)/g,
     (whole, line: string, indent: string, value: string, suffix: string, offset: number) => {
       const nearby = context.slice(Math.max(0, offset - 300), offset + whole.length + 100);
-      return isClipboardPassword(value) && /账号|帐号|用户名|密码|口令|\b(?:password|login|sign in)\b/i.test(nearby)
+      return isClipboardPassword(value) && /账号|帐号|用户名|密码|口令|(?<![A-Za-z0-9_])(?:password|login|sign in)(?![A-Za-z0-9_])/i.test(nearby)
         ? line + indent + replace("密码") + suffix : whole;
     });
   return { text, count };
