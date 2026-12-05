@@ -202,6 +202,9 @@
     <string name="recording_mic_revoked">Microphone access was revoked</string>
     <string name="recording_models_missing">Prepare the speech models to transcribe recordings</string>
     <string name="recording_notification_body">Encrypted audio stays on this phone</string>
+    <string name="recording_notification_mic_busy">Microphone in use</string>
+    <string name="recording_notification_paused">Recording paused while audio plays aloud</string>
+    <string name="recording_notification_starting">Tacit is starting recording</string>
     <string name="recording_notification_title">Tacit is recording</string>
     <string name="recording_notifications">Recording notification</string>
     <string name="recording_notifications_off">Recording notification is off</string>
