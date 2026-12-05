@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import androidx.activity.compose.LocalActivity
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -22,7 +23,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
 
 /**
  * Tacit's one motion language, shared with the Mac (Motion.swift) and the site: three tempos, no bounce, nothing
@@ -43,6 +48,44 @@ internal object Motion {
     const val PAGE_PUSH_MS = 320
     const val PAGE_RETURN_MS = 260
     const val PAGE_LEAVE_MS = 200
+
+    const val ENSO_MS = 1100
+    const val SMALL_ENSO_MS = 900
+
+    const val PAIR_SUCCESS_IN_DELAY_MS = 60
+    const val PAIR_SUCCESS_IN_MS = 200
+    const val PAIR_ENSO_DELAY_MS = 140
+    const val PAIR_ENSO_MS = 1000
+    const val PAIR_TITLE_DELAY_MS = 820
+    const val PAIR_NAME_DELAY_MS = 940
+    const val PAIR_TEXT_MS = 340
+    const val PAIR_SUCCESS_OUT_DELAY_MS = 2700
+    const val PAIR_SUCCESS_OUT_MS = 200
+    const val PAIR_CONNECTED_DELAY_MS = 2800
+    const val PAIR_CONNECTED_MS = 260
+
+    const val INK_FILL_MS = 440
+    const val INK_DRY_MS = 300
+    const val INK_RING_OUT_DELAY_MS = 260
+    const val INK_RING_OUT_MS = 260
+    const val INK_RIPPLE_DELAY_MS = 60
+    const val INK_RIPPLE_MS = 900
+    const val INK_TEXT_OUT_MS = 140
+    const val INK_TITLE_DELAY_MS = 120
+    const val INK_DESCRIPTION_DELAY_MS = 190
+    const val INK_TEXT_IN_MS = 480
+
+    const val OVERVIEW_OLD_OUT_MS = 120
+    const val OVERVIEW_LINE_STAGGER_MS = 170
+    const val OVERVIEW_SWEEP_MS = 430
+    const val OVERVIEW_SETTLE_MS = 360
+
+    val MomentEase = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
+    val MomentEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
+    val MomentEaseOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
+    val InkFillEase = CubicBezierEasing(0.25f, 0.7f, 0.3f, 1f)
+    val InkRippleEase = CubicBezierEasing(0.15f, 0.6f, 0.3f, 1f)
+    val BrushEase = Easing(::brushEase)
 
     /** Local reads are usually instant; a loading mark waits this long so fast reads show nothing at all. */
     const val LOADING_DELAY_MS = 300L
@@ -65,6 +108,26 @@ internal object Motion {
 
     /** Follows a value polled every 250 ms (download progress) so the bar moves instead of stepping. */
     fun <T> polled(): FiniteAnimationSpec<T> = tween(ENTER_MS, easing = LinearEasing)
+}
+
+internal fun brushEase(x: Float): Float {
+    val land = 0.1f
+    if (x <= land) {
+        val remaining = 1 - x / land
+        return 0.03f * (1 - remaining * remaining)
+    }
+    val u = (x - land) / (1 - land)
+    return 0.03f + 0.97f * ((1 - cos(PI * u)) / 2).toFloat()
+}
+
+internal fun Easing.at(elapsed: Float, delayMs: Int, durationMs: Int): Float =
+    transform(((elapsed - delayMs) / durationMs).coerceIn(0f, 1f))
+
+@Composable
+internal fun rememberMomentPageVisible(): Boolean {
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle ?: return false
+    val state by lifecycle.currentStateFlow.collectAsState()
+    return state.isAtLeast(Lifecycle.State.RESUMED) && LocalContentActive.current
 }
 
 /**

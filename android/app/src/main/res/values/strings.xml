@@ -56,6 +56,7 @@
     <string name="connect_mac">Connect to a computer</string>
     <string name="connect_scan">Scan to connect</string>
     <string name="connecting_mac">Connecting to computer…</string>
+    <string name="pair_connected">Connected</string>
     <string name="connection_hint">In Tacit on your computer, open Settings › Devices › Add device (under Devices &amp; connections on Windows), then scan the code there.</string>
     <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
