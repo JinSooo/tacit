@@ -423,8 +423,8 @@ struct CaptureFooter: View {
           }
         }
         .font(.system(size: TextSize.caption))
-        .foregroundStyle(c.hubError != nil ? Palette.attention : Palette.muted)
-        .lineLimit(c.state == .noPermission ? nil : 2)
+        .foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
+        .lineLimit(c.state == .noPermission || c.saveIssue != nil ? nil : 2)
         .fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -488,7 +488,7 @@ struct CaptureFooter: View {
 
   var subtitle: String? {
     let c = store.capture
-    if c.hubError != nil { return L10n.cantReachBackgroundService }
+    if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }

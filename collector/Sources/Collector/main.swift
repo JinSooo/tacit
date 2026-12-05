@@ -1175,9 +1175,11 @@ extension AppDelegate: CaptureControlling {
   func captureSnapshot() -> CaptureSnapshot {
     var c = CaptureSnapshot()
     if missingAX { c.state = .noPermission } else if let p = pausedUntil, paused { c.state = .paused(p) }
-    c.queue = hub.pendingCount
+    let delivery = hub.captureDelivery
+    c.queue = delivery.pending
     c.sent = hub.sent
-    c.hubError = hub.lastError
+    c.saveIssue = delivery.issue
+    c.hubError = delivery.diagnostic
     c.sources = sources.statuses()
     c.installedExtensions = installedExtensions
     c.canDeleteExtensionRecords = config.allowsLocalHub
