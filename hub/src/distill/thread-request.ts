@@ -3,8 +3,10 @@ import { threadPrompt, THREAD_SCHEMA, type FactView, type FrameView, type Projec
 import { groundedQuote, knownUserTexts, withUserStatements } from "./quotes.ts";
 import { isDecision } from "./decision-evidence.ts";
 
-export type ThreadModelOutput = Omit<ThreadOutput, "new_facts"> & {
-  new_facts: (ThreadOutput["new_facts"][number] & { supports: { record_id: string; text: string }[] })[];
+interface Support { record_id: string; text: string }
+export type ThreadModelOutput = Omit<ThreadOutput, "new_facts" | "invalidate"> & {
+  new_facts: (ThreadOutput["new_facts"][number] & { supports: Support[] })[];
+  invalidate: (ThreadOutput["invalidate"][number] & { support?: Support | null })[];
 };
 
 /** 引用只在本次请求内有效。长存储 ID 不交给模型抄写，输出也不做模糊纠错。 */
@@ -33,6 +35,8 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
   });
   const invalidatable = inputFacts.filter(f => f.origin === "llm" && (!f.scope?.project_id || !isDecision(f))).map(f => f.id);
   const refSchema = (values: string[]) => ({ type: "string", ...(values.length ? { enum: values } : {}) });
+  const supportSchema = { type: "object", additionalProperties: false, required: ["record_id", "text"],
+    properties: { record_id: refSchema([...current]), text: { type: "string", minLength: 1 } } };
   const base = THREAD_SCHEMA.properties;
   const schema = {
     ...THREAD_SCHEMA,
@@ -47,23 +51,28 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
       new_facts: { ...base.new_facts, ...(current.size ? {} : { maxItems: 0 }), items: {
         ...base.new_facts.items, required: [...base.new_facts.items.required, "supports"], properties: { ...base.new_facts.items.properties,
           evidence: { ...base.new_facts.items.properties.evidence, items: refSchema([...current]) },
-          supports: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false,
-            required: ["record_id", "text"], properties: { record_id: refSchema([...current]), text: { type: "string", minLength: 1 } },
-          } },
+          supports: { type: "array", minItems: 1, items: supportSchema },
         },
       } },
       invalidate: { ...base.invalidate, ...(invalidatable.length ? {} : { maxItems: 0 }), items: {
-        ...base.invalidate.items, properties: { ...base.invalidate.items.properties, fact_id: refSchema(invalidatable) },
+        ...base.invalidate.items, required: [...base.invalidate.items.required, "support"], properties: {
+          ...base.invalidate.items.properties, fact_id: refSchema(invalidatable),
+          support: { anyOf: [supportSchema, { type: "null" }] },
+        },
       } },
     },
   };
   const recordsByRef = new Map([...recordRefs].map(([id, ref]) => [ref, id]));
   const factsByRef = new Map([...factRefs].map(([id, ref]) => [ref, id]));
   const currentIDs = new Set([...recordRefs].filter(([, ref]) => current.has(ref)).map(([id]) => id));
+  const validSupport = (support: Support) => current.has(support.record_id) && !!support.text.trim()
+    && excerpts.get(support.record_id)?.some(r => r.body.includes(support.text))
+    && (!readRecord || !!readRecord(recordsByRef.get(support.record_id)!)?.body.includes(support.text));
+  const decodeSupport = (support: Support): Support => ({ ...support, record_id: recordsByRef.get(support.record_id)! });
   return {
     refs: Object.fromEntries([...recordsByRef, ...factsByRef, ...frames.map((f,i) => [`s${i+1}`,f.id] as const)]),
     prompt: threadPrompt({ ...thread, detail: { ...oldDetail, quotes } }, inputFacts, inputFrames, project, lang), schema,
-    decode(out: ThreadModelOutput): ThreadOutput {
+    decode(out: ThreadModelOutput): ThreadModelOutput {
       return { ...out,
         detail: { ...out.detail, quotes: out.detail.quotes.flatMap(q => {
           const record_id = recordsByRef.get(q.record_id);
@@ -73,8 +82,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
         new_facts: out.new_facts.map(({ supports, ...f }) => {
           // 不猜测或重挂错误引用。一条事实的每个证据都须有逐字依据；有任一错引就整条丢弃。
           const backed = supports?.length > 0 && f.evidence.length > 0
-            && supports.every(s => f.evidence.includes(s.record_id) && !!s.text.trim() && excerpts.get(s.record_id)?.some(r => r.body.includes(s.text))
-              && (!readRecord || !!readRecord(recordsByRef.get(s.record_id)!)?.body.includes(s.text)))
+            && supports.every(s => f.evidence.includes(s.record_id) && validSupport(s))
             && f.evidence.every(ref => current.has(ref) && supports.some(s => s.record_id === ref));
           const sourceRecords = f.evidence.flatMap(ref => excerpts.get(ref) ?? []);
           const rolesKnown = sourceRecords.length > 0 && sourceRecords.every(r => knownUserTexts(r.source, r.body) !== null);
@@ -83,14 +91,15 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
             const original = recordId ? readRecord?.(recordId) : undefined;
             return original ? groundedQuote(original, s.text) : excerpts.get(s.record_id)?.some(r => groundedQuote(r, s.text));
           });
-          return { ...f, evidence: backed && confirmed ? [...new Set(f.evidence.flatMap(ref => {
+          return { ...f, supports: backed && confirmed ? supports.map(decodeSupport) : [], evidence: backed && confirmed ? [...new Set(f.evidence.flatMap(ref => {
             const id = recordsByRef.get(ref);
             return id && currentIDs.has(id) ? [id] : [];
           }))] : [] };
         }),
-        invalidate: out.invalidate.flatMap(inv => {
+        invalidate: out.invalidate.flatMap(({ support, ...inv }) => {
           const fact_id = invalidatable.includes(inv.fact_id) ? factsByRef.get(inv.fact_id) : undefined;
-          return fact_id ? [{ ...inv, fact_id }] : [];
+          if (!fact_id || inv.replaced_by === null && (!support || !validSupport(support))) return [];
+          return [{ ...inv, fact_id, ...(support && validSupport(support) ? { support: decodeSupport(support) } : {}) }];
         }),
       };
     },
