@@ -502,7 +502,7 @@ struct RecordRow: View {
     if includesOmissions { TimelineOmissionLabel() }
     if record.capture?.method == "ocr" { badge(L10n.screenText) }
     if record.sensitivity == "redacted" || (record.redactions ?? 0) > 0 { badge(L10n.secretsHidden) }
-    if record.sensitivity == "private" { PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.privateRecordHelp) }
+    if record.sensitivity == "private" { PrivateRecordIcon() }
   }
   func badge(_ text: String) -> some View {
     Text(text).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).fixedSize()

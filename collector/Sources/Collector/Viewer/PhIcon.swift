@@ -78,3 +78,10 @@ struct PhIcon: View {
 extension PhIcon {
   static let toolbar: CGFloat = 19
 }
+
+struct PrivateRecordIcon: View {
+  var body: some View {
+    PhIcon("lock", size: 12, label: L10n.privateRecordStatus)
+      .foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
+  }
+}
