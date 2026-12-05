@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ 5198e7e43aa4b3b8187ae1f6656ee0ca10ca84e7 -->
+<!-- source: docs/server-deployment.md @ 96dfcc64f899c8ca222d39674b7428aa5a49a490 -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -131,7 +131,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://
 
 不加 `--address` 时，邀请里只有容器自己看到的地址（如 `172.17.0.3`），设备连不上。
 
-命令会输出一条一次性的 `tacit://pair?d=...` 配对链接（`admin` 邀请 **5 分钟**内有效；`collect` 和 `view` 邀请 10 分钟内有效）。在 Mac 上打开 Tacit，在 **设置 › 设备与连接 › 连接远端后台** 中粘贴这条链接，按向导完成切换，这台 Mac 即成为管理设备。
+命令会输出一条一次性的 `tacit://pair?d=...` 配对链接（`admin` 邀请 **5 分钟**内有效；`collect` 和 `view` 邀请 10 分钟内有效）。在 Mac 上打开 Tacit，在 **设置 › 高级 › 后台服务** 的“远端后台”一行点 **连接…**，粘贴这条链接，按向导完成切换，这台 Mac 即成为管理设备。
 
 如果希望配对时同时开通或附带中转信箱，可加 `--relay` 参数：
 
@@ -172,7 +172,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
    - 将旧 Mac 的 `~/Library/Application Support/tacit/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
    - 如果此前已在 Mac 上配置过 API 模型，也可以按需把 `models.json` 拷过去（确保其中只使用 `anthropic` 或 `openai-compatible`，不含 `claude-cli`/`codex-cli`）。
 
-   这一步也可以使用整库备份包。在旧 Mac 的「设置 › 维护 › 整库备份」创建备份包，复制到服务器。确保容器用户（UID 1000）可读备份包、可写空的数据目录。在下面的 Bash 提示中输入第 1 步导出的数据库密钥。
+   这一步也可以使用整库备份包。在旧 Mac 的「设置 › 高级 › 整库备份与核验 › 整库备份」创建备份包，复制到服务器。确保容器用户（UID 1000）可读备份包、可写空的数据目录。在下面的 Bash 提示中输入第 1 步导出的数据库密钥。
 
    ```bash
    read -rs -p '旧 Mac 数据库密钥: ' tacit_db_key
@@ -240,4 +240,4 @@ Windows 10/11 可以用 Docker Desktop（WSL 2 后端）运行同一个镜像。
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
    ```
 
-5. 连上后在 Mac 设置的“AI 模型”里配置 API 模型和 Key，写入的是这台服务器。
+5. 连上后在 Mac 的“设置 › AI › 整理用的模型”里配置 API 模型和 Key，写入的是这台服务器。

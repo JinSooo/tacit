@@ -120,7 +120,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://
 
 Without `--address`, the Invite link contains the address seen inside the container, such as `172.17.0.3`. Devices outside the container cannot reach that address.
 
-The command prints a single-use Invite link that starts with `tacit://pair?d=...`. An `admin` invitation expires after 5 minutes. `collect` and `view` invitations expire after 10 minutes. On the Mac, paste the link under **Settings › Devices & connections › Connect to a remote service**, then follow the setup prompts. That Mac becomes an Admin device.
+The command prints a single-use Invite link that starts with `tacit://pair?d=...`. An `admin` invitation expires after 5 minutes. `collect` and `view` invitations expire after 10 minutes. On the Mac, open **Settings › Advanced › Background service**, click **Connect…** next to **Remote service**, paste the link, then follow the setup prompts. That Mac becomes an Admin device.
 
 To set up or include a Relay mailbox in the invitation, add `--relay`.
 
@@ -155,7 +155,7 @@ To keep all existing records and summaries, perform these steps in order.
 2. Quit Tacit on the old Mac or stop the Background service. Check that no `hub` or `distill` process is using `history.db` before copying it.
 3. Copy `~/Library/Application Support/tacit/history.db` from the old Mac to `/srv/tacit-data/history.db` on the server. Set permissions to `0600` and ownership to `1000:1000`. If you use API models on the Mac, you can also copy `models.json` as long as all providers are `anthropic` or `openai-compatible`.
 
-   To use a full backup bundle for this step, create it in **Settings › Maintenance › Full data backup** on the old Mac and copy it to the server. Give the container user (UID 1000) read access to the bundle and write access to the empty data directory. At the Bash prompt below, enter the database key exported in step 1.
+   To use a full backup bundle for this step, create it in **Settings › Advanced › Full backup and verification › Full data backup** on the old Mac and copy it to the server. Give the container user (UID 1000) read access to the bundle and write access to the empty data directory. At the Bash prompt below, enter the database key exported in step 1.
 
    ```bash
    read -rs -p 'Old Mac database key: ' tacit_db_key
@@ -224,4 +224,4 @@ Windows 10 and 11 can run the same Linux image in Docker Desktop with the WSL 2 
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
    ```
 
-5. Once connected, configure your API model and key in **Settings › AI models** on the Mac. Tacit saves the settings to the server.
+5. Once connected, configure your API model and key in **Settings › AI › Summary model** on the Mac. Tacit saves the settings to the server.

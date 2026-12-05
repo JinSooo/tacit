@@ -14,7 +14,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
 | **Raw audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). Only leaves the device if you explicitly enable a cloud transcription service. |
-| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI models** (Anthropic, OpenAI-compatible API, locally signed-in Claude Code / Codex, or a self-hosted local model). |
+| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, locally signed-in Claude Code / Codex, or a self-hosted local model). |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
 | **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
@@ -29,21 +29,21 @@ Tacit is designed to keep your personal history under your own control while bei
 > [!WARNING]
 > If your encryption key is lost and you do not have a backup, Tacit cannot recover your encrypted database. If the database exists but its key is missing, Tacit refuses to overwrite it with a new key and prompts you to restore from backup.
 
-Export a key backup from **Settings › Maintenance** on Mac or Windows and keep it in a password manager or offline storage separate from your data directory.
+Export a key backup from **Settings › General › Automatic backup** on Mac or **Settings › Maintenance** on Windows and keep it in a password manager or offline storage separate from your data directory.
 
-To check an existing backup, open **Settings › Maintenance › Verify text backup** and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
+To check an existing backup, open **Settings › Advanced › Full backup and verification › Verify text backup** on Mac or **Settings › Maintenance › Verify text backup** on Windows and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
 ## Daily backups and moving to a new computer
 
-1. On the old Mac or Windows PC, open **Settings › Maintenance › Automatic backup** and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
+1. On the old Mac, open **Settings › General › Automatic backup** (on an old Windows PC, **Settings › Maintenance › Automatic backup**) and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
 2. Save the old computer’s key separately. Back up original recordings from each recording device if you want to keep them.
-3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › Maintenance** while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
+3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › General › Automatic backup** on Mac (**Settings › Maintenance** on Windows) while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
 
 A restore point contains the library as it was when saved, including quote marks, summary exclusions and deletion markers. An older point may still contain something you deleted later. Keep the whole **Tacit Backups** folder together because points share blocks. Tacit refuses to replace a destination that already has history, deletion markers or remote device pairings. A version 1 full backup bundle can also be selected for desktop restore.
 
 ## Full backup bundles and command-line restore
 
-Use **Settings › Maintenance › Full data backup** to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
+Use **Settings › Advanced › Full backup and verification › Full data backup** on Mac or **Settings › Maintenance › Full data backup** on Windows to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
 
 The same format is available from the CLI:
 
@@ -82,7 +82,7 @@ Records marked **Private**:
 
 ### Free up space on this device
 
-In Settings, **Free up space** shows how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
+In Settings, **Free up space** (under **Advanced** on a Mac or Android phone, under **Maintenance** on Windows) shows how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
 
 ### True deletion
 
@@ -113,7 +113,7 @@ Select text in a public original on Mac or Windows and mark the passage. Open it
 
 ### Run log retention
 
-**Settings › Maintenance › Run log** shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
+**Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows) shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
 
 Your Hub keeps encrypted operation events for up to **30 days**. They contain times, steps, counters, error categories, and opaque IDs. Under **Report a problem**, choose a time range and operation type, preview the metadata, and decide whether to copy it. The report expires with its oldest evidence. You control any copies you share.
 
@@ -121,4 +121,4 @@ Your Hub keeps encrypted operation events for up to **30 days**. They contain ti
 
 Tacit stores its data under `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows. Nothing is written into your source repositories.
 
-When reporting an issue, use **Settings › Maintenance › Diagnostics › Preview and copy…**. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.
+When reporting an issue, use **Settings › Advanced › Diagnostics › Preview and copy…** on Mac or **Settings › Maintenance › Diagnostics › Preview and copy…** on Windows. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.
