@@ -112,7 +112,7 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun start(clip: JSONObject) = clip.getLong("start") +
         (utterances(clip).minOfOrNull { it.getInt("start") } ?: 0) * 1000L / SAMPLE_RATE
     private fun end(clip: JSONObject) = clip.getLong("start") +
-        (utterances(clip).maxOfOrNull { it.getInt("start") + it.getInt("length") } ?: 0) * 1000L / SAMPLE_RATE
+        (utterances(clip).maxOfOrNull { it.getInt("start") + it.spokenSamples() } ?: 0) * 1000L / SAMPLE_RATE
 
     /**
      * Migrates legacy indexes conservatively; legacy VAD counts never qualify as conversation counts.
@@ -253,6 +253,11 @@ internal class AudioLedger(private val store: AudioStore) {
         return clip.getString("id") in confirmedClipIds(conversation(conversationId))
     }
 
+    fun confirmationIncludesAudio(clip: JSONObject, rows: List<JSONObject>): Boolean {
+        val selected = confirmedClipIds(conversation(clip.getString("conversation")))
+        return rows.all { it.audioContinuation()?.clipId?.let { id -> id in selected } != false }
+    }
+
     fun isConversationConfirmed(conversationId: String): Boolean =
         conversationId.isNotEmpty() && confirmedClipIds(conversation(conversationId)).isNotEmpty()
 
@@ -282,12 +287,16 @@ internal class AudioLedger(private val store: AudioStore) {
     fun confirmConversation(conversationId: String, clipIds: Set<String>): Set<String> {
         val target = requireNotNull(conversation(conversationId)) { "对话已不存在" }
         require(clipIds.isNotEmpty()) { "这段录音已过保留期" }
-        val eligibleClips = store.clips().filter { clip ->
+        val clips = store.clips()
+        val continuations = clips.filter {
+            it.optString("conversation") == conversationId && it.audioClipId() in clipIds &&
+                store.exists(it.audioClipId()) && utterances(it).none { row -> row.has("record") }
+        }.flatMap { clip -> utterances(clip).mapNotNull { it.audioContinuation()?.clipId } }.toSet()
+        val eligibleClips = clips.filter { clip ->
             val id = clip.getString("id")
-            clip.optString("conversation") == conversationId &&
-                id in clipIds &&
-                store.exists(id) &&
-                utterances(clip).none { it.optString("record").isNotEmpty() }
+            id in clipIds && store.exists(id) && (id in continuations ||
+                (clip.optString("conversation") == conversationId &&
+                    utterances(clip).none { it.optString("record").isNotEmpty() }))
         }.map { it.getString("id") }
         require(eligibleClips.isNotEmpty()) { "这段录音已过保留期" }
         val merged = confirmedClipIds(target).toMutableSet()
@@ -334,11 +343,16 @@ internal class AudioLedger(private val store: AudioStore) {
         // short lines from someone else's game or video still join a me voice at the .6 clustering bar.
         val present = !confirmed && voice != null && allowed && conversation.isNotEmpty() && presence.getOrPut(conversation) {
             val speakers = store.speakers().associateBy { it.getString("id") }
-            AudioPolicy.mePresent(store.clips().filter { other ->
+            val clips = store.clips()
+            val byId = clips.associateBy { it.audioClipId() }
+            AudioPolicy.mePresent(clips.filter { other ->
                 other.optString("conversation") == conversation && store.exists(other.getString("id"))
             }.sumOf { other ->
-                utterances(other).filter { u -> isMeSpeaker(speakers[u.getString("speaker")], mac) }
-                    .sumOf { u -> u.getInt("length").toDouble() / SAMPLE_RATE }
+                utterances(other).filter { u ->
+                    isMeSpeaker(speakers[u.getString("speaker")], mac) && u.audioContinuation()?.let { tail ->
+                        store.exists(tail.clipId) && byId[tail.clipId]?.let { validContinuation(other, u, it) } == true
+                    } != false
+                }.sumOf { u -> u.spokenSamples().toDouble() / SAMPLE_RATE }
             })
         }
         return store.exists(clip.getString("id")) && AudioPolicy.conversationAllowed(
@@ -396,7 +410,10 @@ internal class AudioLedger(private val store: AudioStore) {
         if (store.transcripts().any { it.getString("recordId") == record }) return
         val rows = utterances(clip).map { u -> JSONObject().put("start", u.getInt("start"))
             .put("length", u.getInt("length")).put("speaker", u.getString("speaker"))
-            .put("label", label(clip, u.getString("speaker"))).apply { if (u.has("text")) put("text", u.getString("text")) } }
+            .put("label", label(clip, u.getString("speaker"))).apply {
+                if (u.has("text")) put("text", u.getString("text"))
+                u.optJSONObject("nextAudio")?.let { put("nextAudio", it) }
+            } }
         val transcripts = store.index.optJSONArray("transcripts")
             ?: JSONArray().also { store.index.put("transcripts", it) }
         transcripts.put(JSONObject().put("recordId", record)
@@ -446,7 +463,7 @@ internal class AudioLedger(private val store: AudioStore) {
             }
             val clip = if (hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
             val audio = if (clip == null || hasPlayableRecord == null) emptyMap()
-                else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord)
+                else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord, clipsById::get)
             TranscriptDetail(lines.joinToString("\n"), buildMap {
                 published.forEachIndexed { line, (index, _) -> audio[index]?.let { put(line, it) } }
             })
@@ -455,8 +472,9 @@ internal class AudioLedger(private val store: AudioStore) {
 
     fun retainedUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean): RetainedUtterance? {
         val row = store.transcripts().singleOrNull { it.getString("recordId") == target.recordId } ?: return null
-        val clip = store.clips().singleOrNull { it.getString("id") == target.clipId } ?: return null
-        return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord)
+        val clips = store.clips().associateBy { it.audioClipId() }
+        val clip = clips[target.clipId] ?: return null
+        return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord, clips::get)
             .get(target.utterance)?.takeIf { it.audio == target }
     }
 
@@ -492,9 +510,12 @@ internal class AudioLedger(private val store: AudioStore) {
             if (exists && rows.isNotEmpty()) playableIds += id
             val confirmedClips = confirmedByConv[id].orEmpty()
             // Noise leaves no record once transcribed; only a clip the user asked for still reports that it had no text.
-            val transcribed = hasRecord || rows.all { it.optBoolean("done") } && clipId !in confirmedClips
+            val transcribed = hasRecord || (rows.all { it.optBoolean("done") } &&
+                (clipId !in confirmedClips || rows.isEmpty() && clip.has("previousAudio")))
             if (exists && !transcribed) {
-                untranscribedClipIdsByConv.getOrPut(id) { ArrayList() }.add(clipId)
+                val needed = untranscribedClipIdsByConv.getOrPut(id) { ArrayList() }
+                needed += clipId
+                rows.mapNotNull { it.audioContinuation()?.clipId }.filterTo(needed, store::exists)
                 untranscribedStartByConv.merge(id, clipStart, ::minOf)
                 untranscribedEndByConv.merge(id, clipEnd, ::maxOf)
                 if (rows.isNotEmpty()) untranscribedPlayableIds += id
