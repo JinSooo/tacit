@@ -72,6 +72,8 @@ struct RootView: View {
     .tint(accent)
     .accentColor(accent)
     .onAppear { store.momentWindowVisible = WindowVisibility.visible }
+    // Leaving the timeline ends the first-read line for this run; a rebuilt page keeps it.
+    .onChange(of: store.showsTimelineForMoments) { _, shows in if !shows { store.retireFirstAgentRead() } }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
       .receive(on: DispatchQueue.main)) { _ in
         // The window delegate has already updated WindowVisibility by this point.
