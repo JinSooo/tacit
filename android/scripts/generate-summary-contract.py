@@ -30,6 +30,13 @@ def render(contract: dict) -> str:
         f'    const val WINDOW_MS = {rules["windowMs"]}L',
         f'    const val PER_ROUND = {rules["perRound"]}',
         f'    const val TRANSCRIPT_CHARS = {rules["transcriptChars"]}',
+        f'    const val MAX_CHUNKS = {rules["maxChunks"]}',
+        f'    const val MAX_SENTENCES = {rules["maxSentences"]}',
+        f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
+        f'    const val ENGLISH_SUMMARY_WORDS = {rules["englishSummaryWords"]}',
+        f'    val FAILURE_BACKOFF_HOURS = listOf({", ".join(map(str, rules["failureBackoffHours"]))})',
+        f'    const val SENTENCE_END_PATTERN = {kotlin_string(contract["sentenceEndPattern"])}',
+        f'    const val WORD_PATTERN = {kotlin_string(contract["wordPattern"])}',
         "}",
         "",
         "internal object SummaryContract {",
@@ -45,6 +52,16 @@ def render(contract: dict) -> str:
             f"    const val SYSTEM_{lang.upper()} =\n        {system}",
             f"    const val SCHEMA_{lang.upper()} = {kotlin_string(schema)}",
         ]
+        for key, name in (
+            ("chunkInstruction", "CHUNK_INSTRUCTION"),
+            ("omissionNotice", "OMISSION_NOTICE"),
+            ("mergeInstruction", "MERGE_INSTRUCTION"),
+            ("retryInstruction", "RETRY_INSTRUCTION"),
+            ("invalidJson", "INVALID_JSON"),
+            ("invalidFormat", "INVALID_FORMAT"),
+            ("truncated", "TRUNCATED"),
+        ):
+            lines.append(f"    const val {name}_{lang.upper()} = {kotlin_string(contract[lang][key])}")
     return "\n".join([*lines, "}", ""])
 
 

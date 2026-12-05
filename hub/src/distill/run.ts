@@ -8,11 +8,11 @@ import type { HubDB, StoredRecord } from "../db.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { ulid, toLocalIso } from "../../../packages/record/index.ts";
-import { classifyModelError, ModelError, type ModelErrorCode } from "../llm/error-category.ts";
+import { classifyModelError, modelErrorCategory, ModelError, type ModelErrorCode } from "../llm/error-category.ts";
 import { exceptionLocation } from "../diagnostics.ts";
 import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
-import { activeCooldown, ModelCooldown, withModelCooldown } from "./cooldown.ts";
+import { activeCooldown, cachedContentRefusals, ModelCooldown, rememberContentRefusal, withModelCooldown } from "./cooldown.ts";
 import type { LLMRequest, LLMResult } from "../llm/index.ts";
 import { DistillStore, type Thread } from "./store.ts";
 import type { Frame } from "./frames.ts";
@@ -37,10 +37,14 @@ import { readGeneral, readTimelineSettings } from "../general-settings.ts";
 import { nowSummary } from "../now-status.ts";
 import { composePolish, composeReview, copyItemClaims, incrementalReview, overviewFromDayItems, reviewAttribution, reviewPlan, reviewMaterial, reviewWindowChanged, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
-import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
+import { checkConversationOutput } from "./prompts/conversation-output.ts";
 
-export interface LLM { complete<T>(req: LLMRequest): Promise<LLMResult<T>> }
+export interface LLM {
+  complete<T>(req: LLMRequest): Promise<LLMResult<T>>;
+  conversationModelKey?(): Promise<string | null>;
+}
 export interface Deps { db: HubDB; llm: LLM; now?: () => number; log?: (line: string) => void; checkModelConfig?: () => string | null }
 
 /** 事务外等待模型时用户可能删除/修正内容：丢弃旧快照的响应，下一轮重试。 */
@@ -472,20 +476,46 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
 /** 没有新片段的存量线程走轻量判断；有新片段的留给 digest 一起判断。 */
 // ---------------- 对话总结（minute 档） ----------------
 
-/** 整理过的原文给模型；太长时留开头三分之二、结尾三分之一。 */
-export function conversationTranscript(turns: { at: string; speaker: string; text: string }[], budget = conversationSummary.rules.transcriptChars): string {
-  const text = turns.map(t => `${hhmm(Date.parse(t.at))} ${t.speaker}：${t.text}`).join("\n");
-  const cps = Array.from(text);
-  if (cps.length <= budget) return text;
-  const head = Math.floor(budget * 2 / 3);
-  return `${cps.slice(0, head).join("")}\n（中间省略）\n${cps.slice(cps.length - (budget - head)).join("")}`;
+function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof groupTurns>, lang: Lang) {
+  const input = summaryChunks(turns.map(t => `${hhmm(Date.parse(t.at))} ${t.speaker}：${t.text}`));
+  const contract = conversationSummary[lang];
+  const meta = { start: clock(g.start_ms), end: clock(g.end_ms), app: g.app };
+  const request = (prompt: string): LLMRequest => ({ tier: "minute", task: "conversation_summary",
+    system: P.getPrompts(lang).CONVERSATION_SYSTEM, prompt, schema: contract.schema });
+  const partial = input.total > 1 || input.omitted;
+  const notice = input.omitted ? `\n${contract.omissionNotice}` : "";
+  return {
+    parts: input.chunks.map(({ index, text }) => {
+      const prompt = P.conversationPrompt(meta, text, lang);
+      if (!partial) return request(prompt);
+      const instruction = contract.chunkInstruction.replace("{index}", String(index)).replace("{total}", String(input.total));
+      return request(`${instruction}${notice}\n${prompt}`);
+    }),
+    merge: partial ? (candidates: P.ConversationOutput[]) => request(`${contract.mergeInstruction}${notice}\n${P.conversationPrompt(meta, JSON.stringify(candidates), lang)}`) : null,
+  };
 }
+
+type ConversationFailure = { key: string; count: number; at: number; until: number };
+const conversationFailures = new WeakMap<HubDB, Map<string, ConversationFailure>>();
+
+function conversationBackoff(db: HubDB, now: number) {
+  let failures = conversationFailures.get(db);
+  if (!failures) conversationFailures.set(db, failures = new Map());
+  for (const [id, failure] of failures) {
+    if (now - failure.at >= conversationSummary.rules.windowMs) failures.delete(id);
+  }
+  return failures;
+}
+
+const conversationGlobalErrors = new Set([
+  "auth", "config_error", "rate_limited", "quota",
+  "cli_missing", "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing",
+]);
 
 /** 结束超过 10 分钟（不会再接上新的一段）、还没有总结或组成变了的对话，各写一段总结。私密的不发给模型；自己写总结的设备跳过。 */
 export async function conversationStep(d: Deps, now: number) {
   const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
-  const schema = P.conversationSchema(lang);
   const groups = conversationsIn(d.db, now - conversationSummary.rules.windowMs, now);
   const namer = speakerNamer(d.db);
   // 自己写总结的设备由它写、跟着记录传上来（见 devices/service.ts 的 conversations.put），这里不重复花一次钱。
@@ -497,29 +527,84 @@ export async function conversationStep(d: Deps, now: number) {
   });
   // 新的先写：刚结束的对话最可能马上被打开看。
   todo.sort((a, b) => b.g.start_ms - a.g.start_ms);
-  let calls = 0, done = 0;
-  for (const { g, turns } of todo.slice(0, conversationSummary.rules.perRound)) {
-    if (revision !== contentRevision(d.db)) break;
-    calls++;
-    const r = await complete<P.ConversationOutput>(d, { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
-      prompt: P.conversationPrompt({ start: clock(g.start_ms), end: clock(g.end_ms), app: g.app }, conversationTranscript(turns), lang), schema },
-      lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined);
-    if (!r.ok) continue;
-    const out = { title: r.data.title.trim(), summary: r.data.summary.trim(), points: r.data.points.map(p => p.trim()).filter(Boolean).slice(0, schema.properties.points.maxItems) };
-    if (!out.title || !out.summary) { discardedCall(d.db,r.call_id); continue; }
-    // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
-    const applied = d.db.db.transaction(() => {
-      const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
-      if (revision !== contentRevision(d.db) || !current || current.private ||
-          JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids) ||
-          JSON.stringify(groupTurns(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, out)) {
-        discardedCall(d.db, r.call_id);
-        return false;
+  const store = new DistillStore(d.db);
+  const clock = d.now ?? (() => now);
+  const cached = cachedContentRefusals(store, clock());
+  const backoff = conversationBackoff(d.db, now);
+  const model = todo.length ? await d.llm.conversationModelKey?.() : undefined;
+  let calls = 0, done = 0, attempted = 0;
+  for (const { g, turns } of todo) {
+    if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
+    const { parts, merge } = conversationRequests(g, turns, lang);
+    const first = parts[0];
+    if (!first) continue; // No whole turn fits in the input budget.
+    const material = createHash("sha256").update(JSON.stringify([g.record_ids, turns])).digest("hex");
+    const key = JSON.stringify([model, lang, material]);
+    // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
+    const sessionRequest = merge ? { ...first, prompt: `conversation input ${material}` } : null;
+    if ((sessionRequest && cached(sessionRequest)) ||
+        parts.some(req => cached({ ...req, system: redactString(req.system).text, prompt: redactString(req.prompt).text }))) continue;
+    const previous = backoff.get(g.id);
+    if (previous?.key === key && model !== null && previous.until > now) continue;
+    attempted++;
+    const used: (string | undefined)[] = [];
+    let applied = false;
+    let failure: { error: ModelErrorCode; discarded?: boolean } | undefined;
+    const summarize = async (req: LLMRequest) => {
+      calls++;
+      const r = await complete<P.ConversationOutput>(d, { ...req, recheck: (value, first) => {
+        const check = checkConversationOutput(value as P.ConversationOutput, lang);
+        // On the retry, a usable four-sentence prefix is sufficient.
+        return first && check.output ? null : check.problem;
+      } },
+        lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined);
+      if (!r.ok) {
+        failure = { error: classifyModelError(r.error), discarded: r.discarded };
+        return null;
       }
-      appliedCall(d.db, r.call_id);
-      return true;
-    }).immediate();
-    if (applied) done++;
+      used.push(r.call_id);
+      const output = checkConversationOutput(r.data, lang).output;
+      if (!output) failure = { error: "schema_mismatch" };
+      return output;
+    };
+    try {
+      const candidates: P.ConversationOutput[] = [];
+      for (const req of parts) {
+        const candidate = await summarize(req);
+        if (!candidate) break;
+        candidates.push(candidate);
+      }
+      const out = candidates.length !== parts.length ? null : merge ? await summarize(merge(candidates)) : candidates[0]!;
+      if (!out) {
+        if (!failure || failure.discarded) continue;
+        const category = modelErrorCategory(failure.error);
+        if (category === "content_refused") {
+          backoff.delete(g.id);
+          if (sessionRequest) rememberContentRefusal(store, sessionRequest, clock());
+        } else if (conversationGlobalErrors.has(category)) {
+          break;
+        } else {
+          const hours = conversationSummary.rules.failureBackoffHours;
+          const count = previous?.key === key ? Math.min(previous.count + 1, hours.length) : 1;
+          const at = clock();
+          backoff.set(g.id, { key, count, at, until: at + hours[count - 1]! * HOUR });
+        }
+        continue;
+      }
+      backoff.delete(g.id);
+      // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
+      applied = d.db.db.transaction(() => {
+        const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
+        if (revision !== contentRevision(d.db) || !current || current.private ||
+            JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids) ||
+            JSON.stringify(groupTurns(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, out)) return false;
+        for (const id of used) appliedCall(d.db, id);
+        return true;
+      }).immediate();
+      if (applied) done++;
+    } finally {
+      if (!applied) for (const id of used) discardedCall(d.db, id);
+    }
   }
   return { calls, done, pending: todo.length - done };
 }

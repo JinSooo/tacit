@@ -183,6 +183,11 @@ export function observeRequest(ctx: BackendContext, transport: "api" | "cli", pa
   catch (error) { throw error instanceof ModelError ? error : new ModelError("usage_record_failed"); }
 }
 
+/** Preserve the public format-error category while distinguishing a cut-off reply for retry. */
+export class TruncatedModelResponse extends ModelError {
+  constructor() { super("schema_mismatch"); }
+}
+
 export function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { throw new ModelError("invalid_json"); }
 }
