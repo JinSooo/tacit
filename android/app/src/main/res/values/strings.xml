@@ -271,7 +271,7 @@
     <string name="sync_invite_expired">This invite link expired or was used. Create a new one on your computer.</string>
     <string name="sync_invite_invalid">Invalid invite link. Scan the code or paste the link again.</string>
     <string name="sync_mac_busy">Your computer couldn\'t complete the sync. Try again later.</string>
-    <string name="sync_mac_rejected">Your computer couldn\'t complete the request. Check the date and time on both devices.</string>
+    <string name="sync_mac_rejected">Your computer couldn\'t complete the request</string>
     <string name="sync_mac_unavailable">Can\'t reach your computer. Check Tacit on your computer and your network.</string>
     <string name="sync_network_mismatch">Your phone and computer may be on different networks</string>
     <string name="sync_pair_failed">Couldn\'t connect. Create a new invite on your computer.</string>
@@ -289,7 +289,7 @@
     <string name="test_failed">Connection test failed. Try again.</string>
     <string name="testing_connection">Testing…</string>
     <string name="timeline_empty">Your conversations will appear here by day.</string>
-    <string name="timeline_synced">Synced up to %1$s</string>
+    <string name="timeline_synced">Last synced at %1$s</string>
     <string name="update_available">Tacit %1$s is available</string>
     <string name="skip_this_version">Skip</string>
     <string name="download">Download</string>
