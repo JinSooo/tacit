@@ -413,6 +413,21 @@
       "count": 1
     },
     {
+      "input": "\u017fpassword: 123456",
+      "text": "\u017fpassword: [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "input": "\u212apwd: 123456",
+      "text": "\u212apwd: [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "input": "\u017fBearer fixture000000000000",
+      "text": "\u017fBearer [已脱敏:Bearer]",
+      "count": 1
+    },
+    {
       "input": "演示Authorization: Basic dTpw结束",
       "text": "演示Authorization: Basic [已脱敏:Basic]结束",
       "count": 1
