@@ -8,7 +8,7 @@
     <string name="acceleration_size">用手机 NPU 加快本机转写并更省电（约 162 MB，可选）</string>
     <string name="acceleration_storage">存储空间不足，请至少腾出 480 MB 后重试</string>
     <string name="acceleration_validating">正在验证芯片加速转写</string>
-    <string name="activity_notifications">运行通知</string>
+    <string name="activity_notifications">Tacit 通知</string>
     <string name="address_empty_hint">留空自动发现</string>
     <string name="mac_address_tailscale_hint">连不上时，在「直连地址」填电脑的 Tailscale 地址和设备端口，例如 100.101.102.103:47824。</string>
     <string name="ai_summaries">手机对话总结</string>
@@ -21,7 +21,7 @@
     <string name="api_key_set">API key（已设置）</string>
     <string name="app_name">Tacit</string>
     <string name="audio_processing_failed">本地音频处理失败，请检查模型和存储空间后重试</string>
-    <string name="audio_retention">录音保留</string>
+    <string name="audio_retention">原始音频保留</string>
     <string name="free_up_space">清理空间</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
@@ -31,10 +31,10 @@
     <string name="device_phone">手机</string>
     <string name="device_windows">Windows 电脑</string>
     <string name="clear_cache">清除</string>
-    <string name="transcribed_recordings">已转写的录音</string>
-    <string name="audio_cleanup_hint">删除这台设备上的原声，保留转写文字。</string>
-    <string name="confirm_audio_cleanup">删除已转写录音的原声？</string>
-    <string name="confirm_audio_cleanup_message">最多可释放 %1$s。转写文字会保留，删除的原声无法恢复。</string>
+    <string name="transcribed_recordings">已保存转写的本机原始音频</string>
+    <string name="audio_cleanup_hint">删除这台设备上的原始音频，保留转写文字。</string>
+    <string name="confirm_audio_cleanup">删除已保存转写的原始音频？</string>
+    <string name="confirm_audio_cleanup_message">最多可释放 %1$s，转写文字会保留，删除的原始音频无法恢复。</string>
     <string name="space_freed">已释放 %1$s。</string>
     <string name="space_partly_freed">已释放 %1$s。部分文件未能删除。</string>
     <string name="no_space_freed">没有释放空间。</string>
@@ -80,21 +80,21 @@
     <string name="delete_api_key_message">如果服务需要 API key，重新填写前将无法写总结。</string>
     <string name="delete_api_key_title">删除 API key？</string>
     <string name="delete_irreversible">删除后无法恢复。</string>
-    <string name="delete_local_audio">删除全部本机音频</string>
-    <string name="delete_local_audio_message">本机原始音频和声音记录将永久删除，尚未转写的录音会丢失，已转好的文字保留。</string>
-    <string name="delete_local_audio_title">删除全部本机音频？</string>
+    <string name="delete_local_audio">删除本机全部原始音频</string>
+    <string name="delete_local_audio_message">本机原始音频和声音记录将永久删除，已保存的转写文字会保留。</string>
+    <string name="delete_local_audio_title">删除本机全部原始音频？</string>
     <string name="delete_old_connection">删除旧连接</string>
     <string name="delete_old_connection_message">会删除这台电脑的连接记录，本机录音会保留。</string>
     <string name="delete_old_connection_title">删除旧连接？</string>
     <string name="delete_record_title">删除这条记录？</string>
     <string name="delete_retry">删除未完成，请重试</string>
-    <string name="delete_untranscribed_message">会永久删除这段本机原始音频，无法恢复。</string>
-    <string name="delete_untranscribed_title">删除这段录音？</string>
+    <string name="delete_untranscribed_message">这段本机原始音频将永久删除。</string>
+    <string name="delete_untranscribed_title">删除这段原始音频？</string>
     <string name="deleted">已删除</string>
     <string name="deleted_record_corrections">已删除记录和关联修正</string>
     <string name="disconnect">断开连接</string>
     <string name="disconnect_confirm">断开</string>
-    <string name="disconnect_message">本机录音会保留，从电脑同步来的时间线会从手机清除，再次连接时需要新邀请。</string>
+    <string name="disconnect_message">断开会移除电脑同步来的时间线和认声资料，保留本机原声、转写文字和已确认的声音，只靠电脑认声时需回首页重新确认声音，才会继续自动转写。</string>
     <string name="disconnect_title">断开连接？</string>
     <string name="download_again">重新下载</string>
     <string name="download_cancel">取消下载</string>
@@ -113,13 +113,13 @@
     <string name="last_sync">上次同步</string>
     <string name="connected_computer">已连接电脑</string>
     <string name="later_corrections">后续修正</string>
-    <string name="local_audio_deleted">已删除全部本机音频</string>
-    <string name="local_recordings">本机录音</string>
+    <string name="local_audio_deleted">已删除本机全部原始音频</string>
+    <string name="local_recordings">本机原始音频</string>
     <string name="lock_recents">最近任务锁定</string>
     <string name="lock_recents_hint">在最近任务里长按 Tacit 卡片并锁定</string>
     <string name="mac_address">直连地址</string>
-    <string name="mac_removed">这台手机已被移除，请在电脑的 Tacit 中重新添加。</string>
-    <string name="mac_removed_notice">这台手机已被移除，请在电脑的 Tacit 中重新添加</string>
+    <string name="mac_removed">此手机已断开同步，可以删除旧连接后单独使用，或重新配对。</string>
+    <string name="mac_removed_notice">此手机已断开同步</string>
     <string name="maker_phone">%1$s 手机</string>
     <string name="microphone">麦克风</string>
     <string name="microphone_permission">麦克风权限</string>
@@ -137,7 +137,8 @@
     <string name="model_download_no_permission">无法联网下载，请检查应用网络权限，也可手动导入</string>
     <string name="model_download_timeout">下载超时，请检查网络后重试</string>
     <string name="model_download_unreachable">无法连接模型站点，请检查网络后重试，也可手动导入</string>
-    <string name="model_downloading_file">正在下载 %1$s</string>
+    <string name="model_downloading">正在下载语音模型</string>
+    <string name="model_download_progress">%1$s %2$d%%</string>
     <string name="model_error_auth">API key 没设置或无效。</string>
     <string name="model_error_config">模型设置有问题，请检查后重新保存。</string>
     <string name="model_error_format">模型返回的内容不合格式，可以换个模型试试。</string>
@@ -148,7 +149,7 @@
     <string name="model_error_rejected">模型服务拒绝了请求，请检查模型名和地址。</string>
     <string name="model_error_server">模型服务暂时出错，稍后会自动重试。</string>
     <string name="model_error_timeout">模型服务一直没有回应，请检查网络或稍后再试。</string>
-    <string name="model_folder_incomplete">缺少模型文件：%1$s</string>
+    <string name="model_folder_incomplete">请选择包含 sense-voice 和 silero_vad.onnx 的上一级文件夹，当前所选文件夹缺少 %1$s。</string>
     <string name="model_folder_required">请选择模型文件夹</string>
     <string name="model_importing">正在导入并验证模型</string>
     <string name="model_name">模型名</string>
@@ -171,7 +172,7 @@
     <string name="next_month">下个月</string>
     <string name="not_connected">未连接</string>
     <string name="not_yet_synced">尚未同步</string>
-    <string name="notifications_channel_disabled">通知已关闭</string>
+    <string name="notifications_channel_disabled">录音通知已被禁用</string>
     <string name="notifications_disabled">通知未开启</string>
     <string name="open">打开</string>
     <string name="operation_failed">操作未完成，请稍后重试</string>
@@ -201,11 +202,14 @@
     <string name="recording_mic_revoked">麦克风权限已撤销</string>
     <string name="recording_models_missing">语音模型未准备，录音暂时不能转写</string>
     <string name="recording_notification_body">原始音频仅加密保存在本机</string>
+    <string name="recording_notification_mic_busy">麦克风被占用</string>
+    <string name="recording_notification_paused">手机外放，录音已暂停</string>
+    <string name="recording_notification_starting">Tacit 正在启动录音</string>
     <string name="recording_notification_title">Tacit 正在录音</string>
     <string name="recording_notifications">录音通知</string>
     <string name="recording_notifications_off">录音通知未开启</string>
     <string name="recording_off">录音没有开启</string>
-    <string name="recording_restart_hint">手机重启或被系统停止后，打开一次 Tacit 就会接着录。</string>
+    <string name="recording_restart_hint">手机重启或录音被系统停止后，需要打开 Tacit 才能继续录音。</string>
     <string name="recording_save_failed">录音未能保存，请检查存储空间后重试</string>
     <string name="recording_speaker_playing">手机正在外放声音，暂不录音</string>
     <string name="recording_start_failed">暂时无法开启录音，请稍后重试</string>
@@ -224,9 +228,14 @@
     <string name="relay_status_off">未启用</string>
     <string name="removed">已移除</string>
     <string name="retention_days">保留天数</string>
-    <string name="retention_hint">只清原始音频，转好的文字一直保留。</string>
+    <string name="retention_hint">转写文字在原始音频清除后仍会保留。</string>
     <string name="retention_period">保留期限</string>
     <string name="retention_range">请输入 1 至 %1$d 天</string>
+    <string name="retention_shorten_confirm">保存并删除</string>
+    <string name="retention_shorten_title">缩短原始音频保留期？</string>
+    <plurals name="retention_shorten_message">
+        <item quantity="other">保存后会删除 %1$s 段原始音频，已保存的转写文字会保留。</item>
+    </plurals>
     <string name="retention_updated">已更新保留期</string>
     <string name="retired_shortcut">Tacit 手机端只录音，不再补写</string>
     <string name="return_to_today">回到今天</string>
@@ -260,7 +269,7 @@
     <string name="speaker_number">对方 %1$s</string>
     <string name="speaker_others">其他人</string>
     <string name="speech_models">语音模型</string>
-    <string name="speech_models_hint">语音模型从官方发布页下载并校验，转写在手机本地完成。</string>
+    <string name="speech_models_hint">Tacit 会校验下载或导入的语音模型，并在本机转写。</string>
     <string name="speech_transcription">语音转写</string>
     <string name="status_unknown">暂时无法检查</string>
     <string name="stop">停止</string>
@@ -271,7 +280,7 @@
     <string name="sync_invite_expired">邀请链接已过期或已使用，请在电脑上重新生成</string>
     <string name="sync_invite_invalid">邀请链接无效，请重新扫描或粘贴</string>
     <string name="sync_mac_busy">电脑暂时无法处理同步，请稍后重试</string>
-    <string name="sync_mac_rejected">电脑未能完成请求，请检查两台设备的日期与时间</string>
+    <string name="sync_mac_rejected">电脑未能完成请求</string>
     <string name="sync_mac_unavailable">连不上电脑，请检查电脑上的 Tacit 和网络</string>
     <string name="sync_network_mismatch">手机和电脑可能不在同一网络</string>
     <string name="sync_pair_failed">无法完成连接，请在电脑上重新生成邀请</string>
@@ -282,14 +291,14 @@
     <string name="sync_relay_rate_limited">中转信箱今日请求已达上限，稍后会自动重试</string>
     <string name="sync_relay_waiting">正在等待电脑响应，稍后会自动同步</string>
     <string name="sync_retry">同步未完成，将重试</string>
-    <string name="system_microphone_toggle">系统麦克风开关</string>
+    <string name="system_microphone_toggle">麦克风隐私设置</string>
     <string name="system_page_failed">无法打开系统设置，请从手机设置中找到 Tacit</string>
     <string name="system_page_unavailable">这台手机没有提供直接入口，请在应用信息中检查</string>
     <string name="test_connection">测试连接</string>
     <string name="test_failed">测试连接失败，请重试。</string>
     <string name="testing_connection">正在测试…</string>
     <string name="timeline_empty">说过的话，会按天写在这里。</string>
-    <string name="timeline_synced">已同步到 %1$s</string>
+    <string name="timeline_synced">上次同步于 %1$s</string>
     <string name="update_available">Tacit %1$s 可以更新了</string>
     <string name="skip_this_version">跳过</string>
     <string name="download">下载</string>
@@ -314,10 +323,10 @@
     <string name="undo_failed">暂时无法撤销，请稍后重试</string>
     <string name="untranscribed_already_removed">这段录音已不存在</string>
     <string name="untranscribed_already_transcribed">这段录音已转成文字，请在时间线中删除记录</string>
-    <string name="untranscribed_audio_hint">这些录音在本地未检测到足够时长的你的声音，因此未转写也未上传，保留期满会自动清除。</string>
+
     <string name="untranscribed_audio_title">未转写录音</string>
     <string name="untranscribed_expired">音频已过保留期</string>
-    <string name="untranscribed_no_speech">未识别到有效文字</string>
+    <string name="untranscribed_no_speech">未识别到可读的转写文字</string>
     <string name="untranscribed_queued">排队等待补转写…</string>
     <string name="untranscribed_transcribe_failed">补转写失败，请检查模型或存储后重试</string>
     <string name="untranscribed_transcribing">正在补转写…</string>
@@ -334,11 +343,11 @@
     <string name="transcript_play_audio">播放原声</string>
     <string name="transcript_stop_audio">停止播放原声</string>
     <string name="transcript_audio_unavailable">原声已无法播放</string>
-    <string name="voice_confirm_on_home_hint">录到对话后，会在首页提示试听确认一次。</string>
-    <string name="voice_marked_me">已标记为我，将补转写保留期内的录音</string>
-    <string name="voice_no">不是</string>
+    <string name="voice_confirm_on_home_hint">检测到足够的声音后，会在首页请你试听和确认。</string>
+    <string name="voice_marked_me">已确认你的声音。符合条件的录音会自动转写。</string>
+    <string name="voice_no">不是我</string>
     <string name="voice_not_confirmed">尚未确认</string>
-    <string name="voice_not_me">这不是我</string>
+    <string name="voice_not_me">不是我</string>
     <string name="voice_question">这是你的声音吗？</string>
     <string name="voice_question_hint">确认一次，之后自动认出你</string>
     <string name="voice_review_skipped">重新核对</string>
@@ -353,7 +362,7 @@
     <string name="yesterday">昨天</string>
     <string name="yesterday_at">昨天 %1$s</string>
     <plurals name="audio_without_voice">
-        <item quantity="other">%1$s 段没认出你的声音，未转写</item>
+        <item quantity="other">%1$s 段录音未转写</item>
     </plurals>
     <plurals name="backdrop_count">
         <item quantity="other">另有 %1$s 条屏幕和网页记录</item>
@@ -368,10 +377,10 @@
         <item quantity="other">%1$s 天</item>
     </plurals>
     <plurals name="more_audio_without_voice">
-        <item quantity="other">另有 %1$s 段没认出你的声音，未转写</item>
+        <item quantity="other">另有 %1$s 段录音未转写</item>
     </plurals>
     <plurals name="original_transcript_count">
-        <item quantity="other">%1$s 条原始转写</item>
+        <item quantity="other">%1$s 条转写原文</item>
     </plurals>
     <plurals name="record_count">
         <item quantity="other">%1$s 条</item>
@@ -392,7 +401,7 @@
     <string name="acceleration_files_missing">加速模型缺少文件。</string>
     <string name="acceleration_unsupported">这台手机不支持本机加速。</string>
     <string name="acceleration_cleanup_failed">无法清理上次未完成的加速模型。</string>
-    <string name="models_import_folder_hint">手机不方便下载时，可以从文件夹导入。</string>
+    <string name="models_import_folder_hint">导入包含语音模型的文件夹。</string>
     <string name="model_folder_duplicate">文件夹里有多个同名项：%1$s。</string>
     <string name="go_to_system_settings">去系统设置</string>
     <string name="permission_blocked_hint">系统不会再弹出授权框，需要到系统设置里打开。</string>
@@ -425,8 +434,8 @@
     <string name="deleting">正在删除…</string>
     <string name="delete_permanently">永久删除</string>
     <string name="exclude_from_summaries">退出整理</string>
-    <string name="exclude_from_summaries_title">让这段退出整理？</string>
-    <string name="exclude_from_summaries_message">原文和读取权限会保留，以后不再参与整理，用过它的摘要会撤下。</string>
+    <string name="exclude_from_summaries_title">让这场对话退出整理？</string>
+    <string name="exclude_from_summaries_message">这场对话会从对话总结中移除，已有的相关总结会撤下，转写原文和读取权限会保留。</string>
     <string name="exclude_from_summaries_failed">退出整理未完成，请重试</string>
     <string name="excluded_from_summaries">已退出整理</string>
     <string name="recording_consent">当面聊天前，请先告诉对方你在录音。</string>

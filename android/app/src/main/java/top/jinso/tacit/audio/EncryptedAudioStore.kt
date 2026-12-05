@@ -238,8 +238,9 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     }
 
     /** Cheap enough for every query: only touches the files of clips that just expired. */
-    override fun prune(days: Int) {
-        val now = System.currentTimeMillis()
+    override fun prune(days: Int) = prune(days, System.currentTimeMillis())
+
+    fun prune(days: Int, now: Long) {
         // An unfinished legacy import has no committed recording.
         val (drop, keep) = clips().partition { it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) }
         if (drop.isEmpty()) return
