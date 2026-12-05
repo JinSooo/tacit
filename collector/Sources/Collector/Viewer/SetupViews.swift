@@ -79,9 +79,10 @@ extension HubAPI {
   }
 }
 
-// MARK: 设置 → AI 工具
+// MARK: 设置 → AI
 
 struct AgentSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @State private var tools: [AgentToolState]?
   @State private var otherMCP: AgentMCPConfig?
@@ -90,14 +91,19 @@ struct AgentSettingsView: View {
   @State private var error: String?
   @State private var showInstructions = false
 
-  private let readers = AgentTools.sessionSources.compactMap(AgentTools.session(source:))
-
   var body: some View {
     SettingsForm {
+      Section(L10n.Settings.summaries) {
+        if store.canManageBackend {
+          SummaryModelRow()
+        } else {
+          SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
+        }
+      }
       Section {
         if !store.canManageBackend {
           SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)
-          Button(L10n.Settings.openBackendSettings) { store.settingsGroup = .hub }
+          Button(L10n.Settings.openBackendSettings) { store.openBackendSettings() }
         } else if let tools {
           AgentToolRows(tools: tools, busy: busy, connect: { tool in
             Task { await set(tool, tool.shouldConnect) }
@@ -113,18 +119,8 @@ struct AgentSettingsView: View {
           SettingsHelp(topic: L10n.Settings.connectAIQueries, text: L10n.Settings.toolsNote)
         }
       }
-      Section(L10n.Settings.sessionRecording) {
-        Text(readers.map(\.label).joined(separator: L10n.listSeparator))
-          .fixedSize(horizontal: false, vertical: true)
-        if let sessions = store.capture.source("agent-sessions"), !sessions.enabled {
-          SettingsRow {
-            Button(L10n.Settings.turnOn) { store.perform(.setSource(sessions.id, true)) }.disabled(store.extensions.busy)
-          } label: {
-            Text(L10n.Settings.sessionRecordingOff).foregroundStyle(Palette.muted)
-          }
-        }
-      }
     }
+    .tint(accent)
     .task(id: store.canManageBackend) { if store.canManageBackend { await load() } }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       guard store.canManageBackend, busy == nil else { return }
@@ -158,14 +154,56 @@ struct AgentSettingsView: View {
   }
 }
 
+/// AI › 整理用的模型：写提供商；整理出错、要用户处理时写一句原因。
+struct SummaryModelRow: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var info: ModelSettingsInfo?
+  @State private var health: DistillHealth?
+
+  var body: some View {
+    SettingsLinkRow(title: L10n.Settings.summaryModelRow, value: provider, message: problem) {
+      store.path.append(.settings(.models))
+    }
+    .task(id: store.path.count) {
+      while !Task.isCancelled {
+        if let latest = try? await store.api.modelSettings() { info = latest }
+        if let latest = try? await store.api.distillHealth() { health = latest }
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+  }
+
+  private var provider: String? {
+    guard let info else { return nil }
+    var names: [String] = []
+    for tier in ModelSettingsView.tiers {
+      guard let id = info.tiers[tier]?.provider, !id.isEmpty else { continue }
+      let name = L10n.Settings.providerName(id, fallback: info.providers.first { $0.id == id }?.label ?? id)
+      if !names.contains(name) { names.append(name) }
+    }
+    return names.isEmpty ? nil : names.joined(separator: L10n.listSeparator)
+  }
+
+  private var problem: String? {
+    if info?.configError != nil { return store.isRemoteBackend ? L10n.Settings.remoteModelRequired : L10n.Settings.invalidModelSettings }
+    if case .failing(let reason)? = health?.state { return L10n.Settings.modelFailure(reason, fallback: L10n.Settings.summaryFailure) }
+    return nil
+  }
+}
+
 struct AgentToolRows: View {
   let tools: [AgentToolState]
   let busy: String?
   let connect: (AgentToolState) -> Void
   let showInstructions: () -> Void
 
+  /// 没装、没接、也没接一半的工具不列，其他工具走“接入方法”。
+  static func listed(_ tools: [AgentToolState]) -> [AgentToolState] {
+    tools.filter { $0.installed || $0.connected || $0.partial }
+  }
+
   var body: some View {
-    ForEach(tools, content: row)
+    ForEach(Self.listed(tools), content: row)
     SettingsRow(L10n.Settings.otherAgentTools) {
       Button(L10n.Settings.agentInstructions, action: showInstructions)
         .accessibilityLabel(L10n.Settings.otherAgentInstructionsTitle)
@@ -180,13 +218,9 @@ struct AgentToolRows: View {
         } else if tool.partial {
           Text(L10n.Settings.toolPartiallyConnected)
             .foregroundStyle(Palette.attention)
-        } else if !tool.installed {
-          Text(L10n.Settings.toolNotInstalled).foregroundStyle(Palette.muted)
         }
-        if tool.installed || tool.connected || tool.partial {
-          Button(connectionAction(tool)) { connect(tool) }
-            .disabled(busy != nil)
-        }
+        Button(connectionAction(tool)) { connect(tool) }
+          .disabled(busy != nil)
       }
     }
   }
@@ -353,6 +387,8 @@ struct SetupChecklist: View {
           .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
           if expanded { steps }
         }
+      } else if backendChecked {
+        BackupReminderLine()
       }
     }
     .onChange(of: [unfinished, completed], initial: true) {
@@ -407,7 +443,7 @@ struct SetupChecklist: View {
       let ready = tools.contains(where: \.connected)
       Divider()
       step(done: ready, title: L10n.Settings.setupTools, detail: ready ? nil : agentDetail(tools)) {
-        if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.agents) } }
+        if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.ai) } }
       }
     }
   }
@@ -415,12 +451,12 @@ struct SetupChecklist: View {
   /// 等第一次整理时只要试连接；没连上或整理失败才需要去设置里看。
   @ViewBuilder private func modelAction(_ state: DistillHealth.State) -> some View {
     if modelMissing {
-      Button(L10n.Settings.goToModelSettings) { store.showSettings(.models) }
+      Button(L10n.Settings.goToModelSettings) { store.openModelSettings() }
     } else {
       let model = store.canManageBackend ? minuteModel : nil
       HStack(spacing: 8) {
         if model == nil || testResult.map({ !$0.ok }) ?? (state != .waiting) {
-          Button(L10n.Settings.checkModels) { store.showSettings(.models) }
+          Button(L10n.Settings.checkModels) { store.openModelSettings() }
         }
         if let model, testResult?.ok != true {
           Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(model) } }
@@ -491,5 +527,76 @@ struct SetupChecklist: View {
     }
     .padding(.vertical, 12)
     .animation(Motion.standard, value: done)
+  }
+}
+
+/// 准备清单做完后，本机后台记录满 1000 条还没开自动备份时，时间线顶部提一行（docs/rules/settings-ui.md，2026-12-05）。
+private struct BackupReminderLine: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+  @State private var snoozedUntil: Date?
+  @State private var busy = false
+  @State private var error: String?
+
+  private var app: AppDelegate? { store.controls as? AppDelegate }
+  /// 除了“开没开自动备份”都满足时才去读备份状态（要起一个命令）。
+  private var candidate: Bool {
+    app != nil && BackupReminder.shows(localBackend: !store.isRemoteBackend, autoBackupOn: false,
+                                       records: store.recordsTotal, snoozedUntil: snoozedUntil, now: .now)
+  }
+
+  var body: some View {
+    let shows = app != nil && BackupReminder.shows(localBackend: !store.isRemoteBackend, autoBackupOn: store.autoBackup?.isOn,
+                                                   records: store.recordsTotal, snoozedUntil: snoozedUntil, now: .now)
+    Group {
+      if shows || busy || error != nil, let records = store.recordsTotal {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 8) {
+            PhIcon("database", size: 14)
+            Text(L10n.Settings.recordsNotBackedUp(records))
+            Spacer(minLength: 8)
+            Button(L10n.Settings.notNow) { snooze() }.buttonStyle(.accentLink).foregroundStyle(Palette.muted).fixedSize()
+              .disabled(busy)
+            Button(busy ? L10n.Settings.backingUp : L10n.Settings.backUp) { Task { await start() } }
+              .buttonStyle(.accentLink).fixedSize().disabled(busy)
+          }
+          .font(.system(size: TextSize.body))
+          .foregroundStyle(accent)
+          if let error { SettingsMessage(text: error).font(.system(size: TextSize.caption)) }
+        }
+        .padding(.vertical, 4)
+      }
+    }
+    .onAppear { snoozedUntil = store.preferences.object(forKey: BackupReminder.snoozeKey) as? Date }
+    .task(id: candidate) {
+      guard candidate, let app else { return }
+      while !Task.isCancelled {
+        if let latest = await IncrementalBackup.state(config: app.config) { store.autoBackup = latest }
+        await WindowVisibility.pause(.seconds(600))
+      }
+    }
+  }
+
+  private func snooze() {
+    let until = BackupReminder.snoozed(from: .now)
+    store.preferences.set(until, forKey: BackupReminder.snoozeKey)
+    error = nil
+    Motion.animate { snoozedUntil = until }
+  }
+
+  /// 和备份页同一个选位置面板、同一条开启命令；取消什么都不做。
+  private func start() async {
+    guard let app, !busy, let folder = await IncrementalBackup.pickFolder() else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let status = try await IncrementalBackup.enable(config: app.config, folder: folder)
+      store.autoBackup = AutoBackupState(status)
+      store.backupKeyHint = true
+      store.showSettings(.general, page: .backup)
+    } catch {
+      self.error = error.localizedDescription
+    }
   }
 }

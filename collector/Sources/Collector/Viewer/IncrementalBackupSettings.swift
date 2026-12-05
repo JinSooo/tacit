@@ -109,14 +109,73 @@ enum IncrementalBackup {
   }
 }
 
-struct IncrementalBackupSettingsRows: View {
+/// 自动备份开没开、最近一次什么时候、有没有出错。通用页那一行、备份页和时间线提醒读同一份。
+enum AutoBackupState: Equatable {
+  case off
+  case on(last: Date?, error: String?)
+
+  init(_ status: IncrementalBackup.Status?) {
+    guard let status else { self = .off; return }
+    self = .on(last: status.last?.createdAt, error: status.error.map { IncrementalBackup.Failure(code: $0).localizedDescription })
+  }
+
+  var isOn: Bool { self != .off }
+}
+
+extension IncrementalBackup {
+  /// 读不到（命令跑不起来）时返回 nil，界面什么都不写。
+  static func state(config: Config) async -> AutoBackupState? {
+    guard let status: Status? = try? await command(config: config, action: "status") else { return nil }
+    return AutoBackupState(status)
+  }
+
+  /// 选好位置后开启自动备份，并马上备份一次。
+  static func enable(config: Config, folder: URL) async throws -> Status {
+    try await command(config: config, action: "save", arguments: ["--output", folder.path])
+  }
+}
+
+/// 通用页第一行：自动备份 › 备份页。
+struct AutoBackupSummaryRow: View {
+  @Environment(ViewerStore.self) private var store
   let config: Config
-  let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
-  let completed: () -> Void
+
+  var body: some View {
+    let state = store.autoBackup
+    SettingsLinkRow(title: L10n.Settings.automaticBackup, value: value(state), message: problem(state)) {
+      store.path.append(.settings(.backup))
+    }
+    .task {
+      while !Task.isCancelled {
+        if let latest = await IncrementalBackup.state(config: config) { store.autoBackup = latest }
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+  }
+
+  private func value(_ state: AutoBackupState?) -> String? {
+    switch state {
+    case nil: return nil
+    case .off: return L10n.Settings.backupOff
+    case .on(_, let error?) where !error.isEmpty: return nil
+    case .on(let last?, _):
+      return Calendar.current.isDateInToday(last) ? ViewerFormat.clock(last) : Fmt.date(last)
+    case .on: return L10n.Settings.backupOn
+    }
+  }
+
+  private func problem(_ state: AutoBackupState?) -> String? {
+    if case .on(_, let error?) = state, !error.isEmpty { return error }
+    return nil
+  }
+}
+
+struct IncrementalBackupSettingsRows: View {
+  @Environment(ViewerStore.self) private var store
+  let config: Config
   @State private var state: IncrementalBackup.Status?
   @State private var busy = false
   @State private var error: String?
-  @State private var showingRestore = false
 
   var body: some View {
     SettingsRow {
@@ -146,30 +205,29 @@ struct IncrementalBackupSettingsRows: View {
       }
       .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
-    if busy {
-      ProgressView(L10n.text(zh: "正在备份…", en: "Backing up…")).controlSize(.small)
-    } else if let note = error ?? state?.error.map({ IncrementalBackup.Failure(code: $0).localizedDescription }) {
-      SettingsMessage(text: note)
-    }
-    SettingsRow(L10n.text(zh: "从备份恢复", en: "Restore from backup")) {
-      Button(L10n.text(zh: "恢复…", en: "Restore…")) { showingRestore = true }.disabled(busy)
-    }.sheet(isPresented: $showingRestore, onDismiss: {
-      Task { await refresh() }
-    }) {
-      RestoreBackupSheet(config: config, restore: restore, completed: completed)
-    }
     .task {
       while !Task.isCancelled {
         if !busy { await refresh() }
         do { try await Task.sleep(for: .seconds(30)) } catch { break }
       }
     }
+    if busy {
+      ProgressView(L10n.Settings.backingUp).controlSize(.small)
+    } else if let note = error ?? state?.error.map({ IncrementalBackup.Failure(code: $0).localizedDescription }) {
+      SettingsMessage(text: note)
+    }
+    if store.backupKeyHint, state != nil {
+      SettingsMessage(text: L10n.Settings.copyKeyBackupNext, warning: false)
+    }
   }
 
   private func refresh() async {
     do {
       let status: IncrementalBackup.Status? = try await IncrementalBackup.command(config: config, action: "status")
-      if !busy { state = status }
+      if !busy {
+        state = status
+        store.autoBackup = AutoBackupState(status)
+      }
     } catch { /* The native command reports actionable errors when saving or restoring. */ }
   }
 
@@ -178,8 +236,50 @@ struct IncrementalBackupSettingsRows: View {
     busy = true
     error = nil
     defer { busy = false }
-    do { state = try await IncrementalBackup.command(config: config, action: "save", arguments: arguments) }
+    let wasOff = state == nil
+    do {
+      let saved: IncrementalBackup.Status = try await IncrementalBackup.command(config: config, action: "save", arguments: arguments)
+      state = saved
+      store.autoBackup = AutoBackupState(saved)
+      if wasOff { store.backupKeyHint = true }
+    }
     catch { self.error = error.localizedDescription }
+  }
+}
+
+struct RestoreBackupRow: View {
+  let config: Config
+  let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
+  let completed: () -> Void
+  @State private var showingRestore = false
+
+  var body: some View {
+    SettingsRow(L10n.text(zh: "从备份恢复", en: "Restore from backup")) {
+      Button(L10n.text(zh: "恢复…", en: "Restore…")) { showingRestore = true }
+    }.sheet(isPresented: $showingRestore) {
+      RestoreBackupSheet(config: config, restore: restore, completed: completed)
+    }
+  }
+}
+
+/// 通用 › 自动备份：自动备份，下面是复制密钥备份，最后是从备份恢复。
+struct BackupSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    SettingsForm {
+      Section {
+        if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
+          IncrementalBackupSettingsRows(config: app.config)
+          KeyBackupRow()
+          RestoreBackupRow(config: app.config, restore: app.restoreHistory, completed: { store.clearViewerCacheState() })
+        } else {
+          KeyBackupRow()
+        }
+      }
+    }
+    .tint(accent)
   }
 }
 

@@ -666,7 +666,7 @@ private enum ImportSnapshotFailure: Error { case retry }
   fixture.selectedChannel = nil
   await sync.refreshStatus()
   let store = fixture.viewer(sync)
-  try render("05-use-remote-offline", HubSettingsView(openModels: {})
+  try render("05-use-remote-offline", BackendSettingsView()
     .environment(store).frame(width: 640, height: 740)
     .font(.system(size: TextSize.body)).foregroundStyle(Palette.ink).background(Palette.paper))
 

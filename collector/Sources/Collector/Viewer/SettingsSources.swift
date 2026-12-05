@@ -3,10 +3,10 @@ import SwiftUI
 import CollectorCore
 
 /// 数据源列表，点一行进它的设置（docs/rules/settings-ui.md：不平铺）。
+/// 屏幕文字、截图识字、浏览器只当时间骨架，合成“屏幕和网页”一行，点进去再分别开关。
 struct SourcesSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
-  @State private var installExtension = false
-  private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
 
   var body: some View {
     let sources = store.capture.sources
@@ -15,46 +15,74 @@ struct SourcesSettingsView: View {
       // 数据源只有几个，一眼能看完：不放计数和筛选，出问题的行自己标红。
       ForEach(categories, id: \.self) { category in
         Section {
-          ForEach(sources.filter { $0.category == category }) { source in sourceRow(source) }
+          if category == .activity {
+            ScreenSourcesRow(sources: sources.filter { $0.category == .activity })
+          } else {
+            ForEach(sources.filter { $0.category == category }) { source in SourceListRow(source: source) }
+          }
         } header: {
-          Text(category.title)
+          if category != .activity { Text(category.title) }
         } footer: {
           if category == categories.last { HStack { Spacer(); addSource } }
         }
       }
     }
+    .tint(accent)
     .onAppear { store.perform(.refreshExtensions) }
-    .sheet(isPresented: $installExtension) {
-      ExtensionInstallView(updating: nil, onInstall: { store.path.append(.source($0)) }).environment(store)
-    }
   }
 
-  private var addSource: some View {
-    Group {
-      if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
-        Menu(L10n.Settings.addSource) {
-          Button(wechat.title) {
-            store.perform(.setSource(wechat.id, true))
-            store.path.append(.source(wechat.id))
-          }
-          addPlugin
+  /// 还没加微信时才有；本地插件从高级里装。
+  @ViewBuilder private var addSource: some View {
+    if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
+      Menu(L10n.Settings.addSource) {
+        Button(wechat.title) {
+          store.perform(.setSource(wechat.id, true))
+          store.path.append(.source(wechat.id))
         }
-        .fixedSize()
-      } else { addPlugin }
+      }
+      .fixedSize()
+      .disabled(store.controls == nil || store.extensions.busy)
     }
-    .disabled(store.controls == nil || store.extensions.busy)
   }
+}
 
-  private var addPlugin: some View {
-    Button(L10n.Settings.addLocalPlugin) {
-      store.extensions.preview = nil
-      store.extensions.error = nil
-      installExtension = true
+/// 记录 › 屏幕和网页 一行：开着几项，有缺权限的就说要授权。
+private struct ScreenSourcesRow: View {
+  @Environment(ViewerStore.self) private var store
+  let sources: [DataSourceStatus]
+
+  var body: some View {
+    let needsPermission = sources.contains(where: \.needsPermission)
+    let on = sources.filter(\.enabled).count
+    SettingsLinkRow(title: L10n.Settings.screenAndWeb,
+                    value: needsPermission ? L10n.Settings.needsPermission : on == 0 ? L10n.Settings.allOff : L10n.Settings.sourcesOn(on),
+                    warning: needsPermission) {
+      store.path.append(.settings(.screenSources))
     }
-    .disabled(!store.capture.pluginsAvailable)
   }
+}
 
-  func sourceRow(_ s: DataSourceStatus) -> some View {
+struct ScreenSourcesSettingsView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    SettingsForm {
+      Section {
+        ForEach(store.capture.sources.filter { $0.category == .activity }) { source in SourceListRow(source: source) }
+      }
+    }
+    .tint(accent)
+  }
+}
+
+struct SourceListRow: View {
+  @Environment(ViewerStore.self) private var store
+  let source: DataSourceStatus
+  private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
+
+  var body: some View {
+    let s = source
     HStack(spacing: 16) {
       Button { store.path.append(.source(s.id)) } label: {
         HStack {
@@ -144,6 +172,14 @@ struct SourceDetail: View {
           }
         }
       }
+      if s.id == "agent-sessions" {
+        Section {
+          SettingsRow(L10n.Settings.recordableTools) {
+            Text(AgentTools.sessionSources.compactMap(AgentTools.session(source:)).map(\.label).joined(separator: L10n.listSeparator))
+              .foregroundStyle(Palette.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
       if let plugin = store.capture.installedExtensions.first(where: { $0.id == s.id }) { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。
       if s.id == "audio" { AudioSourceSettings() }
@@ -151,13 +187,9 @@ struct SourceDetail: View {
   }
 }
 
-/// 录音：麦克风、保留天数、清理。
+/// 录音：麦克风、原声保留（链到隐私页同一份设置）、删除全部原声。
 private struct AudioSourceSettings: View {
   @Environment(ViewerStore.self) private var store
-  @State private var days = 7
-  @State private var keepForever = false
-  @State private var saving = false
-  @State private var savedDays: Int?
   @State private var error: String?
   @State private var status: String?
   @State private var confirmPurge = false
@@ -182,6 +214,53 @@ private struct AudioSourceSettings: View {
         SettingsMessage(text: L10n.Settings.recordingStatus(line), warning: !L10n.Settings.isDownloadingSpeechModel(line))
       }
     }
+    Section {
+      AudioRetentionLinkRow()
+      // 会丢东西的操作单独放在最下面，只染胭脂色。
+      SettingsRow(L10n.Settings.allOriginalAudio) {
+        Button(L10n.Settings.deleteEllipsis, role: .destructive) { confirmPurge = true }
+          .buttonStyle(.borderless).foregroundStyle(Palette.attention)
+      }
+      if let status { SettingsMessage(text: status, warning: false) }
+      if let error { SettingsMessage(text: error) }
+    }
+    .confirmationDialog(L10n.Settings.confirmDeleteAudio, isPresented: $confirmPurge) {
+      Button(L10n.Settings.delete, role: .destructive) { Task { await purge() } }
+      Button(L10n.Settings.cancel, role: .cancel) {}
+    } message: {
+      Text(L10n.Settings.deleteAudioNote)
+    }
+  }
+
+  func purge() async {
+    do { try await store.api.purgeAudio(); status = L10n.Settings.audioDeletionScheduled; error = nil }
+    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+/// “原声保留”一行：写当前保留几天，点开到隐私 › 原声保留。回到这一页时重读。
+struct AudioRetentionLinkRow: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var days: Int?
+
+  var body: some View {
+    SettingsLinkRow(title: L10n.Settings.keepOriginalAudio, value: days.map(L10n.Settings.retentionSummary)) {
+      store.path.append(.settings(.audioRetention))
+    }
+    .task(id: store.path.count) { days = try? await store.api.retentionDays() }
+  }
+}
+
+/// 原声保留天数：保存前可撤销。
+struct AudioRetentionSettings: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var days = 7
+  @State private var keepForever = false
+  @State private var saving = false
+  @State private var savedDays: Int?
+  @State private var error: String?
+
+  var body: some View {
     Section {
       SettingsRow(L10n.Settings.originalAudioRetention) {
         Picker(L10n.Settings.originalAudioRetention, selection: $keepForever) {
@@ -210,24 +289,10 @@ private struct AudioSourceSettings: View {
         }
       }
       if let error { SettingsMessage(text: error) }
-    } header: { Text(L10n.Settings.audioRetention) } footer: {
+    } footer: {
       Note(L10n.Settings.audioRetentionNote)
     }
-    Section {
-      // 会丢东西的操作单独放在最下面，只染胭脂色。
-      SettingsRow(L10n.Settings.allOriginalAudio) {
-        Button(L10n.Settings.deleteEllipsis, role: .destructive) { confirmPurge = true }
-          .buttonStyle(.borderless).foregroundStyle(Palette.attention)
-      }
-      if let status { SettingsMessage(text: status, warning: false) }
-    }
     .task { await load() }
-    .confirmationDialog(L10n.Settings.confirmDeleteAudio, isPresented: $confirmPurge) {
-      Button(L10n.Settings.delete, role: .destructive) { Task { await purge() } }
-      Button(L10n.Settings.cancel, role: .cancel) {}
-    } message: {
-      Text(L10n.Settings.deleteAudioNote)
-    }
   }
 
   func load() async {
@@ -242,11 +307,7 @@ private struct AudioSourceSettings: View {
     guard let value = retentionValue else { return }
     saving = true
     defer { saving = false }
-    do { try await store.api.setRetentionDays(value); savedDays = value; status = nil; error = nil }
-    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
-  }
-  func purge() async {
-    do { try await store.api.purgeAudio(); status = L10n.Settings.audioDeletionScheduled; error = nil }
+    do { try await store.api.setRetentionDays(value); savedDays = value; error = nil }
     catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }

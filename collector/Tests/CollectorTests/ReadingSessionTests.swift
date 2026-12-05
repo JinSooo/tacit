@@ -75,7 +75,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   task.detail.value = try await store.dataSource.thread("interview", level: "detail")
   task.evidence.value = try HubJSON.decoder().decode([Evidence].self, from: Data(#"[{"id":"fictional","title":"Old evidence","t_start":"2025-12-30T12:00:00Z"}]"#.utf8))
 
-  store.showSettings(.maintenance)
+  store.showSettings(.advanced)
   store.path = [.runtime, .reviewRecord(id)]
   let settingsLocation = store.readingLocation(for: .reviewRecord(id), in: .settings)
   let settings = store.session(in: .settings)
@@ -196,7 +196,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   let reading = store.reading.state(readingLocation) { RecordReading() }
   reading.showOriginal = true
 
-  store.showSettings(.maintenance)
+  store.showSettings(.advanced)
   store.path = [.runtime, route]
   let location = store.readingLocation(for: route, in: .settings)
   #expect(location.path == [.runtime, route])
@@ -220,7 +220,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   for reset in [store.clearViewerCacheState, store.resetForBindingChange] {
     store.path = [route]
     let previousReader = store.reading
-    store.showSettings(.maintenance)
+    store.showSettings(.advanced)
     store.path = [.runtime, route]
     let previousSettings = store.session(in: .settings)
     reset()
