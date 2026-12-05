@@ -1,6 +1,6 @@
 import { constants, Database, SQLiteError } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, openSync, statSync, type BigIntStats, type copyFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { withHistoryCopy } from "./history-copy.ts";
 
@@ -45,22 +45,27 @@ function transact<T>(file: string, mode: "locked" | "immutable" | "copy", read: 
   }
 }
 
-function unavailable(error: unknown): boolean {
-  const failure = historyReadFailure(error);
-  return failure === "missing" || failure === "permission";
+function isCantOpen(error: unknown): boolean {
+  return error instanceof SQLiteError && (error.errno & 0xff) === 14; // SQLITE_CANTOPEN
+}
+
+function canRetryRead(error: unknown): boolean {
+  return error instanceof HistoryDatabaseBusy
+    || (error instanceof SQLiteError && (isCantOpen(error) || historyReadFailure(error) === "busy"));
 }
 
 export function withHistoryDatabase<T>(
   source: string,
   read: (db: Database, fileId: string) => T,
   platform = process.platform,
+  copyFile?: typeof copyFileSync,
 ): T {
   const copyRead = () => {
     const fileId = sourceIdentity(source);
     return withHistoryCopy(source, destination => {
       if (sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
       return transact(destination, "copy", db => read(db, fileId));
-    });
+    }, copyFile);
   };
 
   // Windows keeps the existing copy-based reader until native locking can be verified.
@@ -73,11 +78,9 @@ export function withHistoryDatabase<T>(
     if (sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
     return result;
   } catch (error) {
-    if (unavailable(error)) throw error;
+    if (!canRetryRead(error)) throw error;
     // SQLite's CANTOPEN may hide OS read failures such as Safari TCC denial.
-    closeSync(openSync(source, "r"));
-    const cantOpen = error instanceof SQLiteError && (error.errno & 0xff) === 14;
-    if (!cantOpen && historyReadFailure(error) !== "busy") return copyRead();
+    if (isCantOpen(error)) closeSync(openSync(source, "r"));
   }
 
   const retryDeadline = performance.now() + 1500;
@@ -90,7 +93,7 @@ export function withHistoryDatabase<T>(
       if (before !== idleSignature(source) || sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
       return result;
     } catch (error) {
-      if (unavailable(error)) throw error;
+      if (!canRetryRead(error)) throw error;
       const delay = idleRetryDelays[attempt];
       if (delay === undefined || performance.now() + delay > retryDeadline) break;
       Bun.sleepSync(delay);
