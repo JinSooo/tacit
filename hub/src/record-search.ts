@@ -2,10 +2,13 @@ import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { chatAliases } from "./chat-aliases.ts";
 import { recordDeviceFamily, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { foldSearchText, originalSearchRange, type SearchHitRange } from "../../packages/record/search-snippet.ts";
+
+const hanRun = /[\u3400-\u9fff\uf900-\ufaff]+/g;
 
 /** 与存储实验一致：中文重叠两字，非中文原样交给 unicode61。 */
 export function bigram(text: string): string {
-  return text.replace(/[\u3400-\u9fff\uf900-\ufaff]+/g, run => {
+  return text.replace(hanRun, run => {
     if (run.length === 1) return ` ${run} `;
     const out = [];
     for (let i = 0; i < run.length - 1; i++) out.push(run.slice(i, i + 2));
@@ -76,6 +79,109 @@ const isSingleHan = (term: string) => /^[\u3400-\u9fff\uf900-\ufaff]$/.test(term
 const ftsQuote = (text: string) => `"${text.replaceAll('"', '""')}"`;
 const ftsPhrase = (word: string) => ftsQuote(bigram(word).trim().replace(/\s+/g, " "));
 const ftsMatch = (row: string) => `EXISTS (SELECT 1 FROM records_fts WHERE records_fts MATCH ? AND rowid=${row}.rowid)`;
+
+function indexedVariants(term: string, aliases: ReturnType<typeof chatAliases>) {
+  return [term, ...aliases.variants(term).filter(variant => Array.from(variant).length > 1)];
+}
+
+function indexedPhrase(variants: string[]) {
+  return `(${variants.map(ftsPhrase).join(" OR ")})`;
+}
+
+// Mirror the Han split before applying unicode61's default letter/number/private-use token boundaries.
+function* excerptTokens(text: string) {
+  const runs = /[\u3400-\u9fff\uf900-\ufaff]+|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{Co}])+/gu;
+  for (const { 0: run, index } of text.matchAll(runs)) {
+    if (run.length > 1 && isSingleHan(run[0]!)) {
+      for (let i = 0; i + 1 < run.length; i++) yield { token: run.slice(i, i + 2), start: index + i, end: index + i + 2 };
+    } else yield { token: run.toLowerCase(), start: index, end: index + run.length };
+  }
+}
+
+interface ExcerptHit extends SearchHitRange { term: number }
+
+function bestExcerptHit(hits: ExcerptHit[]) {
+  hits.sort((a, b) => a.end - b.end || a.start - b.start);
+  let best: SearchHitRange | undefined, distinct = 0;
+  const latestStarts = new Map<number, number>();
+  for (const hit of hits) {
+    latestStarts.set(hit.term, Math.max(hit.start, latestStarts.get(hit.term) ?? 0));
+    let count = 0, start = hit.end;
+    for (const [term, index] of latestStarts) {
+      if (hit.end - index > 120) latestStarts.delete(term);
+      else { count++; start = Math.min(start, index); }
+    }
+    if (!count) { start = hit.start; count = 1; }
+    if (!best || count > distinct || count === distinct && hit.end - start < best.end - best.start) {
+      best = { start, end: hit.end };
+      distinct = count;
+    }
+  }
+  return best;
+}
+
+function excerpt(text: string, hit?: SearchHitRange) {
+  if (!hit) {
+    let lead = "", size = 0;
+    for (const char of text) {
+      if (size++ === 120) return lead + "…";
+      lead += char;
+    }
+    return lead || undefined;
+  }
+  const points = Array.from(text);
+  if (points.length <= 120) return text || undefined;
+  const first = Array.from(text.slice(0, hit.start)).length, length = Array.from(text.slice(hit.start, hit.end)).length;
+  const start = Math.max(0, Math.min(first - Math.min(40, Math.max(0, 120 - length)), points.length - 120));
+  const end = start + 120;
+  return (start ? "…" : "") + points.slice(start, end).join("") + (end < points.length ? "…" : "");
+}
+
+/** Prepare once per query. Excerpts display stored spellings, even when the index matched an alias or folded text. */
+export function recordSearchExcerpt(hub: HubDB, terms: string[]) {
+  if (!terms.length) return (title: string, body: string) => excerpt(body);
+  const singles = new Set(terms.filter(isSingleHan));
+  const words = [...new Set(terms)].filter(term => !isSingleHan(term));
+  const starts = new Map<string, { term: number; tokens: string[] }[]>();
+  const aliases = words.length ? chatAliases(hub) : null;
+  words.forEach((word, term) => {
+    for (const variant of indexedVariants(word, aliases!)) {
+      const tokens = [...excerptTokens(foldSearchText(variant))].map(token => token.token);
+      const first = tokens[0];
+      if (!first) continue;
+      const sequences = starts.get(first) ?? [];
+      sequences.push({ term, tokens });
+      starts.set(first, sequences);
+    }
+  });
+  function find(text: string) {
+    const folded = foldSearchText(text);
+    const hits: ExcerptHit[] = [];
+    if (starts.size) {
+      const tokens = [...excerptTokens(folded)];
+      tokens.forEach(({ token, start }, i) => {
+        for (const candidate of starts.get(token) ?? []) {
+          if (candidate.tokens.every((part, offset) => part === tokens[i + offset]?.token)) {
+            hits.push({ term: candidate.term, start, end: tokens[i + candidate.tokens.length - 1]!.end });
+          }
+        }
+      });
+    }
+    [...singles].forEach((han, term) => {
+      for (let start = folded.indexOf(han); start >= 0; start = folded.indexOf(han, start + 1)) {
+        hits.push({ term: words.length + term, start, end: start + 1 });
+      }
+    });
+    const hit = bestExcerptHit(hits);
+    return hit && originalSearchRange(text, folded, hit);
+  }
+  return (title: string, body: string) => {
+    const bodyHit = find(body);
+    if (bodyHit) return excerpt(body, bodyHit);
+    const titleHit = find(title), preview = excerpt(body);
+    return titleHit ? `Title match: ${excerpt(title, titleHit)}${preview ? `\n${preview}` : ""}` : preview;
+  };
+}
 const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
 const orderedProbeLimit = 8192;
@@ -153,10 +259,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const terms = params.get("q")?.trim().split(/\s+/).filter(Boolean) ?? [];
   const words = terms.filter(term => !isSingleHan(term));
   const aliases = words.length ? chatAliases(hub) : null;
-  const match = words.map(term => {
-    const variants = aliases!.variants(term).filter(variant => Array.from(variant).length > 1);
-    return `(${[term, ...variants].map(ftsPhrase).join(" OR ")})`;
-  }).join(" AND ");
+  const match = words.map(term => indexedPhrase(indexedVariants(term, aliases!))).join(" AND ");
   for (const term of terms.filter(isSingleHan)) matchPredicates.push((row, args) => {
     args.push(`%${term}%`, `%${term}%`);
     return `(${row}.title LIKE ? ESCAPE '\\' OR ${row}.body LIKE ? ESCAPE '\\')`;
