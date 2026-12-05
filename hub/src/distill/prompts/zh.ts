@@ -69,11 +69,11 @@ export const THREAD_SYSTEM = `${DATA_RULES}
 - quotes：最多 3 条用户亲口说的关键原话，text 必须逐字摘自该 record_id 对应的单段用户发言，不改写、不跨发言拼接。优先选明确范围/纠正，“可以/继续”本身没有信息可不摘。不能摘 AI 的解释、报告或对用户意图的复述。
 - new_facts：本批新出现的 decision（已定，附 reason）、rejected（被否决的方案）、open（未决问题）、next（下一步）、inference（推测，置信度 <0.8）。
   每条必须在 evidence 里引用本批 records 的 id（r1、r2 等短编号），只能原样选择，不加前缀、说明或原文；s 开头是片段，f 开头是已有事实，都不能作为 evidence。不要重复已有 facts。
-- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。
+- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。 已经完成的动作写进 progress。若原话明确报告了完成、上线、验收、取消等后续结果，也用一条 inference 记录原文所报告的结果供本项目核对，supports 引用完整原句；不要将结果当成用户决定。仅有建议、条件未满足或尚在自测时，不写成另一阶段已经完成。
 - 每条事实只写一个有依据的结论，核对 evidence 中的原文是否确实支持它；不能只因记录谈到相同话题就引用。text、reason、摘要里不写 r/s/f 临时编号。
 - 每条 new_fact 的 supports 为逐字依据列表：每项 {record_id, text}，text 从这条记录正文中连续摘取能支持结论的原句，不改写、不跨发言拼接、不省略否定/条件。evidence 中每个编号都要有对应依据；decision/rejected 必须包含用户明确确认或否决的原话，单独的 AI 建议不算。只有“可以”时还要引用它同意的具体提议，不能扩大同意范围。
 - quotes.record_id 同样只选记录的 r 编号，不能用事实或片段编号。一个记录可分多段提供，part 是正文位置，不是新的记录；尚未读完时不能推断后文。
-- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference；被新事实取代时填 replaced_by（new_facts 的下标）。计划改口、撤销、决定替代由项目整理核对双方原话，这里不能当成任务做完。没有项目归属的事实在本事项内按适用时间核对，有新证据确认旧决定被替代时填入 invalidate。
+- invalidate：只用新证据消解已经解决的 open、已经做完的 next 或已被证实不成立的 inference。被 new_facts 中的新事实取代时，填 replaced_by 下标并置 support 为 null；没有替代事实时，置 replaced_by 为 null，support 填 {record_id, text}，逐字引用本批直接证明结论的同一段发言。较新的其他记录、提议、有条件的确认或测试通过不能代替上线、安装或验收依据。计划改口、撤销、决定替代由项目整理核对双方原话。没有项目归属的事实在本事项内按适用时间核对，同样必须有较晚的明确原话。没有具体依据就保留旧事实。
 - facts 的 at 是事实适用时间，scope 是事项和项目范围。先核对对象、范围、用户确认与实施证据；较新的时间本身不能推翻用户事实，不同事项的状态不能合并成一个矛盾。
 - 按正文发言时间判断先后。补传或后处理的记录仍发生在原时间；晚收到的旧录音不能恢复已经取消的计划。decision_history 中 historical 是已被替代的安排，current 是替代后的状态。标题、goal 和 progress 用当前状态；若旧排期能帮助理解经过，只写成明确已替代的历史。
   origin=user 的 fact 是用户亲手写的，不能 invalidate。

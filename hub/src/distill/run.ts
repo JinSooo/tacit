@@ -26,7 +26,7 @@ import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
 import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
-import { decisionEvidenceReader, isDecision, publicEvidenceRecord } from "./decision-evidence.ts";
+import { addressesStage, decisionCitation, decisionEvidenceReader, factEvidenceEnd, isDecision, publicEvidenceRecord, resultQuoteBounds } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
 import { evidenceTime } from "./evidence-time.ts";
@@ -666,8 +666,6 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       const r = await complete<ThreadModelOutput>(d, { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
       if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
-      const latest = Math.max(...chunk.flatMap(x => x.v.records.filter(rec => rec.id)
-        .map(rec => Date.parse(rec.recorded_until ?? rec.recorded_at ?? ""))));
       const out = request.decode(r.data);
       ok = store.hub.db.transaction(() => {
         if (!stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
@@ -696,9 +694,22 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
           if (inv.replaced_by !== null && by === null) continue; // 替代事实被过滤时，不能连带作废原事实
           // 用新决定替换旧计划也要在项目步骤核对双方原话和作用范围。
           if (store.thread(id)!.project_id && by && isDecision(store.fact(by)!)) continue;
-          const evidenceAt = by ? Date.parse(store.fact(by)!.valid_at) : latest;
-          if (!Number.isFinite(evidenceAt) || evidenceAt < Date.parse(old.valid_at)) continue;
-          store.hub.db.prepare("UPDATE facts SET invalid_at=?,superseded_by=? WHERE id=? AND invalid_at IS NULL").run(new Date(now).toISOString(), by, inv.fact_id);
+          const isOpen = old.kind === "open" || old.kind === "next";
+          const oldEnd = factEvidenceEnd(old, recordId => publicEvidenceRecord(store.hub, recordId));
+          const supports = inv.replaced_by === null ? [inv.support!] : out.new_facts[inv.replaced_by]!.supports;
+          const verified = supports.flatMap(({ record_id, text }) => {
+            const raw = publicEvidenceRecord(store.hub, record_id);
+            const bounds = raw && resultQuoteBounds(raw, text, old.text, isOpen);
+            const citation = bounds && decisionCitation(store, record_id, text);
+            return citation && bounds && bounds.start > oldEnd && (!isOpen || addressesStage(old.text, text))
+              ? [{ citation, at: bounds.end }] : [];
+          });
+          if (!verified.length) continue;
+          const { citation, at } = verified[0]!;
+          const closed = new Date(at).toISOString();
+          if (by) store.invalidateFact(old.id, by, "llm", closed);
+          else store.hub.db.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(closed, old.id);
+          store.setDecisionCitations(old.id, by, { previous: null, current: citation });
         }
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
         const prevQuotes = ((detail as { quotes?: { record_id: string }[] })?.quotes ?? []).map(q => q.record_id);
