@@ -2,20 +2,23 @@ import { expect, test } from "bun:test";
 import { summarize } from "./agent-metrics.ts";
 
 const from = Date.parse("2026-11-16T12:00:00Z");
-const context = (tool: string, project = "project-a") => ({
+const context = (tool: string, project = "project-a", session = tool + "-mcp") => ({
   id: tool + "-context", at: new Date(from).toISOString(), tool, kind: "context",
-  args: { session: tool + "-hook", cwd: "/synthetic/project", project }, result_ids: ["context-source"], ok: 1 as const,
+  args: { session, cwd: "/synthetic/project", project }, result_ids: ["context-source"], ok: 1 as const,
 });
-const search = (tool: string, result_ids: string[]) => ({
+const search = (tool: string, result_ids: string[], session = tool + "-mcp") => ({
   id: tool + "-search", at: new Date(from + 1000).toISOString(), tool, kind: "search",
-  args: { session: tool + "-mcp", cwd: "/synthetic/project", q: "synthetic search" }, result_ids, ok: 1 as const,
+  args: { session, cwd: "/synthetic/project", q: "synthetic search" }, result_ids, ok: 1 as const,
 });
 
 test("默认排除评测和发布检查，排除工具不参与利用率或命中率", () => {
   const reads = [search("accuracy-eval", []), search("release-check", []), search("codex", ["result"]),
     context("accuracy-eval"), context("release-check"), context("codex")];
   const report = summarize(reads, new Set());
-  expect(report.utilization.overall).toEqual({ injected: 1, queried: 1, rate: 1 });
+  expect(report.utilization.overall).toEqual({
+    sessions_with_reads: 1, sessions_with_project: 1, sessions_with_search_get_or_timeline: 1,
+    sessions_with_followup_after_nonempty_project: 1, actual_ai_sessions: null, rate: null,
+  });
   expect(report.retrieval.search).toMatchObject({ calls: 1, hits: 1, empty: 0, empty_rate: 0 });
   expect(report.retrieval.empty_searches).toEqual([]);
   expect(report.excluded_tools).toEqual([
@@ -27,11 +30,68 @@ test("默认排除评测和发布检查，排除工具不参与利用率或命�
 });
 
 test("自定义工具和项目排除可同时生效", () => {
-  const reads = [search("fixture-agent", []), search("claude-code", []), context("claude-code", "skipped-project"), context("codex")];
+  const read = search("claude-code", []);
+  const reads = [search("fixture-agent", []), { ...read, args: { ...read.args, project: "skipped-project" } },
+    context("claude-code", "skipped-project"), context("codex")];
   const report = summarize(reads, new Set(["skipped-project"]), new Set(["fixture-agent"]));
   expect(report.excluded_tools).toEqual([{ tool: "fixture-agent", reads: 1 }]);
-  expect(report.utilization.overall).toEqual({ injected: 1, queried: 0, rate: 0 });
-  expect(report.retrieval.search).toMatchObject({ calls: 1, hits: 0, empty: 1 });
+  expect(report.utilization.overall).toMatchObject({
+    sessions_with_reads: 1, sessions_with_project: 1, sessions_with_search_get_or_timeline: 0,
+    sessions_with_followup_after_nonempty_project: 0, rate: null,
+  });
+  expect(report.retrieval.search).toMatchObject({ calls: 0, hits: 0, empty: 0 });
+});
+
+test("同目录并行会话各算各的，project-only 和没调 project 的会话都计入", () => {
+  const tool = "codex";
+  const onlyProject = context(tool, "project-a", "project-only");
+  const onlySearch = search(tool, [], "search-only");
+  const report = summarize([onlySearch, onlyProject], new Set()).utilization;
+  expect(report.overall).toEqual({
+    sessions_with_reads: 2, sessions_with_project: 1, sessions_with_search_get_or_timeline: 1,
+    sessions_with_followup_after_nonempty_project: 0, actual_ai_sessions: null, rate: null,
+  });
+  expect(report.projects.map(row => [row.project, row.sessions_with_reads])).toEqual([["project-a", 1], [null, 1]]);
+});
+
+test("续查按会话和调用先后判断，MCP 启动目录不会覆盖 project 的目录", () => {
+  const tool = "claude-code";
+  const matched = context(tool, "project-a", "matched");
+  const unmatched = { ...context(tool, undefined, "wrong-directory"),
+    args: { session: "wrong-directory", cwd: "/synthetic/nonrepository" }, result_ids: [] };
+  const get = search(tool, [], "matched"), timeline = search(tool, [], "wrong-directory");
+  const before = context(tool, "project-a", "read-before-project");
+  const priorSearch = search(tool, ["source"], "read-before-project");
+  const report = summarize([
+    { ...get, kind: "get", args: { ...get.args, cwd: "/synthetic/launch-directory", project: "wrong-project" } },
+    { ...timeline, kind: "timeline", args: { session: timeline.args.session, project: "wrong-project" } },
+    { ...before, at: new Date(from + 1000).toISOString() },
+    unmatched, matched,
+    { ...priorSearch, at: new Date(from - 1000).toISOString() },
+  ], new Set()).utilization;
+  expect(report.overall).toMatchObject({
+    sessions_with_reads: 3, sessions_with_project: 3, sessions_with_search_get_or_timeline: 3,
+    sessions_with_followup_after_nonempty_project: 1,
+  });
+  expect(report.projects.map(row => [row.project, row.sessions_with_reads, row.sessions_with_followup_after_nonempty_project]))
+    .toEqual([["project-a", 2, 1], [null, 1, 0]]);
+});
+
+test("旧钩子、写入和缺会话标识的旧行不会假造会话，now 仍是读取", () => {
+  const tool = "codex";
+  const lookup = search(tool, []);
+  const hook = context(tool);
+  const report = summarize([
+    { ...lookup, args: { q: lookup.args.q } },
+    { ...lookup, kind: "now", args: { session: "without-directory" } },
+    { ...lookup, kind: "append", args: { session: "writer" } },
+    { ...hook, args: { ...hook.args, event: "startup" } },
+  ], new Set()).utilization;
+  expect(report.overall).toMatchObject({
+    sessions_with_reads: 1, sessions_with_project: 0, sessions_with_search_get_or_timeline: 0,
+    sessions_with_followup_after_nonempty_project: 0,
+  });
+  expect(report.coverage).toEqual({ read_events_missing_session: 1 });
 });
 
 test("漏找线索只取成功的关键词首页，保留筛选条件，旧结果类型不明时单列", () => {

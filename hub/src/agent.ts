@@ -92,10 +92,11 @@ function recordFilters(times: { from: number | null; to: number | null }, source
   return query;
 }
 const line = (text: string) => text.replace(/\s+/g, " ").trim();
-function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang) {
+function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang, pending = false) {
   const time = item.updated_at ? toLocalIso(Date.parse(item.updated_at)).slice(0,16).replace("T"," ") : null;
-  return lang === "zh" ? `摘要截至 ${time ?? "时间未知"}${item.needs_regen ? "，有新活动待整理" : ""}`
-    : `summary up to ${time ?? "unknown time"}${item.needs_regen ? ", new activity pending" : ""}`;
+  const hasNewActivity = pending || item.needs_regen;
+  return lang === "zh" ? `摘要截至 ${time ?? "时间未知"}${hasNewActivity ? "，有新活动待整理" : ""}`
+    : `summary up to ${time ?? "unknown time"}${hasNewActivity ? ", new activity pending" : ""}`;
 }
 
 function truncateOpen(text: string, lang: Lang) {
@@ -198,9 +199,10 @@ export class AgentReads {
       ORDER BY created_at DESC,id DESC LIMIT ?`).all(threadId, limit) as { text: string }[]).map(f => f.text);
   }
 
-  pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean) {
-    type Evidence = { id: string; source: string; t_start_ms: number };
-    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT r.id,r.source,r.t_start_ms
+  pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean,
+    context?: { pending: Set<string>; thread?: (thread: Thread) => boolean }) {
+    type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string };
+    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id
       FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
       JOIN records r ON r.id=fr.record_id
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
@@ -220,10 +222,22 @@ export class AgentReads {
             OR (t.needs_regen=1 AND (t.updated_at IS NULL OR
               julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)))
         END
-      ORDER BY r.t_start_ms DESC,r.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
-    const result: Evidence[] = [];
+      ORDER BY r.t_start_ms DESC,r.id DESC,t.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
+    const firstByThread = new Map<string, Evidence>();
+    const firstIds = new Set<string>();
+    const extra = new Map<string, Evidence>();
+    // The query walks newest first. Keep the first readable record for each task
+    // and a small reserve of repeats to fill slots left after task coverage.
     for (const row of rows) {
+      const repeat = firstByThread.has(row.thread_id);
+      const canSelect = firstByThread.size < PROJECT_EVIDENCE_LIMIT && !firstIds.has(row.id)
+        && (!repeat || (extra.size < PROJECT_EVIDENCE_LIMIT - firstByThread.size && !extra.has(row.id)));
+      if (!canSelect && (!context || context.pending.has(row.thread_id))) continue;
       if (visible && !visible(row.id)) continue;
+      if (context?.thread && !context.pending.has(row.thread_id)) {
+        const thread = this.store.thread(row.thread_id);
+        if (!thread || !context.thread(thread)) continue;
+      }
       if (AGENT_SESSION_SOURCES.has(row.source)) {
         const record = this.hub.get(row.id);
         if (!record || excludedSession(record.body, record.context)) continue;
@@ -231,10 +245,17 @@ export class AgentReads {
       // get resolves thread aliases and project IDs before it falls back to a source record.
       const id = this.store.threadId(row.id);
       if (id !== row.id || this.store.thread(id) || this.store.project(id)) continue;
-      result.push(row);
-      if (result.length === PROJECT_EVIDENCE_LIMIT) break;
+      context?.pending.add(row.thread_id);
+      if (!canSelect) continue;
+      if (repeat) extra.set(row.id, row);
+      else {
+        firstByThread.set(row.thread_id, row);
+        firstIds.add(row.id);
+        extra.delete(row.id);
+      }
+      if (!context && firstByThread.size === PROJECT_EVIDENCE_LIMIT) break;
     }
-    return result;
+    return [...firstByThread.values(), ...extra.values()].slice(0, PROJECT_EVIDENCE_LIMIT);
   }
 
   projectContext(project: Pick<Project, "id" | "name">, options?: {
@@ -253,23 +274,33 @@ export class AgentReads {
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
           WHERE a.thread_id=t.id AND ${publicRecord}))
       ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).iterate(project.id, pausedAfter) as Iterable<Thread>;
+    const includeEvidence = options?.includeEvidence !== false;
+    const pending = new Set<string>();
     const entries: { thread: Thread & { open: string[] }; text: string }[] = [];
+    const taskLabel = lang === "zh" ? "事项" : "Task";
+    const status = (t: Thread, title: string) => {
+      const heading = `${taskLabel} ${title ? title + " " : ""}[${t.id}]`;
+      const asOf = freshness(t, lang, pending.has(t.id));
+      return lang === "zh"
+        ? `${heading}（${t.status === "active" ? "进行中" : "已暂停"}，${asOf}）`
+        : `${heading} (${t.status === "active" ? "in progress" : "paused"}, ${asOf})`;
+    };
     const entry = (t: Thread) => {
       const open = (options?.openFacts?.(t.id) ?? this.openFacts(t.id, 2)).map(text => truncateOpen(text, lang));
       const brief = line(t.brief!);
-      const title = line(t.title);
+      const heading = status(t, line(t.title));
       const text = lang === "zh"
-        ? `事项 ${title} [${t.id}]（${t.status === "active" ? "进行中" : "已暂停"}，${freshness(t, lang)}）：${brief}${open.length ? (/[。！？.!?]$/u.test(brief) ? "" : "。") + "未决：" + open.join("；") : ""}`
-        : `Task ${title} [${t.id}] (${t.status === "active" ? "in progress" : "paused"}, ${freshness(t, lang)}): ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
+        ? `${heading}：${brief}${open.length ? (/[。！？.!?]$/u.test(brief) ? "" : "。") + "未决：" + open.join("；") : ""}`
+        : `${heading}: ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
       return { thread: { ...t, open }, text };
     };
     const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
-    if (options?.includeEvidence !== false) {
-      for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, now)) {
+    if (includeEvidence) {
+      for (const { id, t_start_ms, source, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
-        const text = `- ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
+        const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
       }
     }
@@ -277,7 +308,16 @@ export class AgentReads {
     for (const thread of threads) {
       if (options?.thread && !options.thread(thread)) continue;
       entries.push(entry(thread));
-      if (estimateTokens(render()) > limit) { entries.pop(); break; }
+      if (estimateTokens(render()) <= limit) continue;
+      if (includeEvidence && entries.length === 1) {
+        const first = { thread: { ...thread, brief: null, open: [] }, text: status(thread, line(thread.title)) };
+        entries[0] = first;
+        if (estimateTokens(render()) <= limit) continue;
+        first.text = status(thread, "");
+        if (estimateTokens(render()) <= limit) continue;
+      }
+      entries.pop();
+      break;
     }
     if (!entries.length && !refs.length) return empty;
     const text = render();
