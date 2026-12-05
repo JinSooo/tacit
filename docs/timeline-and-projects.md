@@ -16,6 +16,7 @@ Simple view is a chronological reading list of your day:
 - **Activities along the timeline**: Each row represents one continuous activity with its start and end times (Windows shows the start), title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
 - **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit polishes its title and summary in place once and replaces the hollow dot with a solid dot.
+- **Filter by source or device**: On Mac, choose **Source** or **Device** in the **…** menu at the top right; each appears only when the day has more than one. While a filter is on, the toolbar shows **Only: …**; click × to clear it. Windows shows the device filter below the date, and Android at the end of the day. The default is **All devices**. Choosing one device keeps only the activities that device took part in, and the Day overview and activity bar follow the filter. An activity with records from several devices stays under each of them. Older cached activities without device information still appear.
 
 ### Detailed view
 
@@ -81,7 +82,7 @@ As an administrator, open **AI read history** in the record details to see when 
 
 ## Menu bar panel, system tray, and desktop widgets
 
-- **Mac menu bar left-click**: Opens a compact panel showing capture status and quick pause, **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window.
+- **Mac menu bar left-click**: Opens a compact panel. Type in the search box at the top and press Return to search in the main window. Below it are capture status with quick pause and a note of how many times AI tools searched your records today (click it to open **What AI has read**), then **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window. The pause menu ends with **Delete recent records…**.
 - **Mac menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
 - **Windows notification area icon**: Click the Tacit icon in the Windows notification area to reopen the window, pause recording, or quit Tacit. Closing the main window leaves Tacit running in the background.
 - **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, Day overview, today's activity bar, and recent activities. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.

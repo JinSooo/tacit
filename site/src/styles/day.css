@@ -408,19 +408,21 @@
   display: block;
 }
 
-.day-project-overview {
-  margin-top: 8px;
-  color: var(--reading);
+/* 和 App 的项目页一样：项目名用系统字体，一句话概况用宋体；
+   正在推进的几件事不画分隔线，靠留白分开，还没定的事前面是虚线圈。 */
+.day-project .title {
+  font-family: var(--sans);
 }
 
-html[lang="en"] .day-project-overview {
+.day-project-overview {
+  margin-top: 8px;
   font-family: var(--serif);
+  color: var(--reading);
+  line-height: 1.7;
 }
 
 .day-project-current {
-  margin-top: 24px;
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
+  margin-top: 28px;
 }
 
 .day-project-current h4 {
@@ -428,16 +430,11 @@ html[lang="en"] .day-project-overview {
 }
 
 .day-project-items > li {
-  padding-block: 16px;
-}
-
-.day-project-items > li + li {
-  border-top: 1px solid var(--line);
+  padding-block: 12px;
 }
 
 .day-item-title {
   margin: 0;
-  font-family: var(--serif);
   font-size: var(--fs-body);
   font-weight: 600;
   color: var(--ink);
@@ -445,24 +442,37 @@ html[lang="en"] .day-project-overview {
 }
 
 .day-project-items p {
-  margin-block: 4px 8px;
+  margin-block: 4px 6px;
   color: var(--reading);
 }
 
 .day-project-items ul {
   display: grid;
   gap: 4px;
-  padding-left: 16px;
-  list-style: disc;
 }
 
-.day-project-items ul li::marker {
-  color: var(--faint);
+.day-project-items ul li {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.day-project-items ul li::before {
+  width: 12px;
+  height: 12px;
+  margin-top: 3.5px;
+  background: currentColor;
+  -webkit-mask: var(--open-question-mark) center / contain no-repeat;
+  mask: var(--open-question-mark) center / contain no-repeat;
+  content: "";
+}
+
+.day-project {
+  --open-question-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-dasharray='1.6 5.08'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3C/svg%3E");
 }
 
 .day-project-foot {
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
+  margin-top: 4px;
 }
 
 @media (max-width: 900px) {

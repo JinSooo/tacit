@@ -57,6 +57,47 @@ struct ExportIcons {
     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(size)\" height=\"\(size)\" viewBox=\"0 0 1024 1024\">\(body)</svg>\n"
   }
 
+  /// 官网正文里内联的单色圆相：fill 跟着 currentColor（网页深浅色切换时一起变），
+  /// viewBox 是包住笔画的正方形，轮廓按 Douglas–Peucker 抽稀，不到 2 KB。
+  static func glyph(_ style: Enso.Style, tolerance: CGFloat = 0.5) -> String {
+    let shapes = Enso.outlines(style)
+    let all = shapes.flatMap { $0 }
+    let minX = all.map(\.x).min()!, maxX = all.map(\.x).max()!, minY = all.map(\.y).min()!, maxY = all.map(\.y).max()!
+    let side = (max(maxX - minX, maxY - minY) + 8).rounded(.up)
+    let x = ((minX + maxX - side) / 2).rounded(.down), y = ((minY + maxY - side) / 2).rounded(.down)
+    let d = shapes.map { shape in
+      "M" + simplify(shape, tolerance: tolerance).map { String(format: "%.0f %.0f", $0.x, $0.y) }.joined(separator: "L") + "Z"
+    }.joined()
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(Int(x)) \(Int(y)) \(Int(side)) \(Int(side))\">"
+      + "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"\(d)\"/></svg>\n"
+  }
+
+  /// 只留离弦超过 tolerance 的点。首尾重合（闭合轮廓）时按到起点的距离算。
+  static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+    guard points.count > 2 else { return points }
+    var keep = [Bool](repeating: false, count: points.count)
+    keep[0] = true
+    keep[points.count - 1] = true
+    var spans = [(0, points.count - 1)]
+    while let (a, b) = spans.popLast() {
+      guard b > a + 1 else { continue }
+      let p = points[a], q = points[b]
+      let dx = q.x - p.x, dy = q.y - p.y, length = hypot(dx, dy)
+      var worst: CGFloat = 0, index = a
+      for i in (a + 1)..<b {
+        let d = length < 1e-6 ? hypot(points[i].x - p.x, points[i].y - p.y)
+          : abs((points[i].x - p.x) * dy - (points[i].y - p.y) * dx) / length
+        if d > worst { worst = d; index = i }
+      }
+      if worst > tolerance {
+        keep[index] = true
+        spans.append((a, index))
+        spans.append((index, b))
+      }
+    }
+    return points.indices.filter { keep[$0] }.map { points[$0] }
+  }
+
   static func status(_ state: StatusIconArt.State, in rect: CGRect, white: Bool = false, radiusRatio: CGFloat = 0.27) {
     StatusIconArt.draw(state, in: rect.insetBy(dx: rect.width * 0.05, dy: rect.height * 0.05), radiusRatio: radiusRatio)
     if white {
@@ -187,6 +228,8 @@ struct ExportIcons {
     }
     try text(mark(.init()), "\(site)/mark.svg")
     try text(mark(.init(weight: 1.45, tailFloor: 0.3, dryBrush: false)), "\(site)/mark-compact.svg")
+    // 显示在 40px 上下，飞白细到看不见，不画。
+    try text(glyph(.init(dryBrush: false)), "\(site)/enso.svg")
     var siteFavicons: [(Int, Data)] = []
     for size in [16, 32, 48] {
       let data = try png(size == 32 ? "\(site)/favicon-32.png" : "\(base)/site/favicon-\(size).png", size: size) { rect in

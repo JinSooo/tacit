@@ -3,7 +3,7 @@
 }
 
 .how-flow {
-  --how-core-size: 240px;
+  --how-core-size: 264px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(32px, 96px) var(--how-core-size) minmax(32px, 96px) minmax(0, 1fr);
   align-items: center;
@@ -85,40 +85,21 @@
 
 .how-core ul {
   color: var(--reading);
+  line-height: 1.5;
 }
 
+/* 应用图标的圆相（scripts/export-icons.sh 导出），墨色跟着深浅色走。 */
 .how-core-mark {
-  margin-block-end: 2px;
+  display: block;
+  inline-size: 40px;
+  block-size: 40px;
+  margin-block-end: 4px;
+  color: var(--ink);
 }
 
-.how-mark-rail {
-  fill: none;
-  stroke: var(--faint);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-}
-
-.how-mark-ring {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-
-.how-mark-core,
-.how-mark-now {
-  fill: var(--accent);
-}
-
-.how-mark-dot,
-.how-mark-mid {
-  fill: var(--reading);
-  opacity: 0.78;
-}
-
-.how-mark-dot-faint,
-.how-mark-old {
-  fill: var(--faint);
-  opacity: 0.75;
+.how-core-mark svg {
+  inline-size: 100%;
+  block-size: 100%;
 }
 
 .how-connector {
@@ -169,12 +150,6 @@
     opacity: 0;
     transition: opacity 460ms var(--ease);
   }
-  .has-js .how-flow .how-core :is(.how-mark-now, .how-mark-mid, .how-mark-old) {
-    transform-origin: 18px center;
-    transform: scaleX(0);
-    transition: transform 340ms var(--ease);
-  }
-
   .has-js .how-flow.is-in .how-inputs li,
   .has-js .how-flow.is-in .how-core,
   .has-js .how-flow.is-in .how-outputs li {
@@ -184,27 +159,20 @@
   .has-js .how-flow.is-in .how-connector {
     opacity: 1;
   }
-  .has-js .how-flow.is-in .how-core :is(.how-mark-now, .how-mark-mid, .how-mark-old) {
-    transform: scaleX(1);
-  }
-
   .has-js .how-flow.is-in .how-inputs li:nth-child(1) { transition-delay: 0ms; }
   .has-js .how-flow.is-in .how-inputs li:nth-child(2) { transition-delay: 75ms; }
   .has-js .how-flow.is-in .how-inputs li:nth-child(3) { transition-delay: 150ms; }
   .has-js .how-flow.is-in .how-connector:first-of-type { transition-delay: 180ms; }
   .has-js .how-flow.is-in .how-core { transition-delay: 240ms; }
-  .has-js .how-flow.is-in .how-core .how-mark-now { transition-delay: 340ms; }
-  .has-js .how-flow.is-in .how-core .how-mark-mid { transition-delay: 400ms; }
-  .has-js .how-flow.is-in .how-core .how-mark-old { transition-delay: 460ms; }
   .has-js .how-flow.is-in .how-connector:last-of-type { transition-delay: 360ms; }
   .has-js .how-flow.is-in .how-outputs li:nth-child(1) { transition-delay: 420ms; }
   .has-js .how-flow.is-in .how-outputs li:nth-child(2) { transition-delay: 495ms; }
 }
 
 @media (max-width: 920px) {
+  /* 圈不缩小：英文“Summarize on your device”和最后一行要在圈里放得下。 */
   .how-flow {
     grid-template-columns: minmax(0, 1fr);
-    --how-core-size: 208px;
     padding-block: 0;
   }
 

@@ -781,6 +781,13 @@
   border-bottom: 0;
 }
 
+/* 表格里的路径和网址不从中间断开（否则列宽按单个字符算，会断成 T / acit）；
+   放不下时整张表在框里横向滚动。 */
+.doc-prose .doc-table-wrap code {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
 /* ---------- Prev / Next article pager ---------- */
 .doc-pager {
   margin-top: 48px;
