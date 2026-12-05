@@ -46,6 +46,9 @@ enum Motion {
   static let firstReadInkDuration = 0.9
   static let firstReadSeenDelay: Duration = .seconds(3)
 
+  static let agentCountDelay = 0.3
+  static let agentCountDuration = 0.9
+
   /// 包一层 withAnimation，统一从这里走。
   static func animate<Result>(_ animation: Animation? = standard, _ body: () throws -> Result) rethrows -> Result {
     try withAnimation(animation, body)
