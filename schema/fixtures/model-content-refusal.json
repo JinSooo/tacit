@@ -1,0 +1,44 @@
+[
+  {
+    "name": "MiniMax content review, OpenAI-compatible endpoint answers 422",
+    "status": 422,
+    "body": { "error": { "type": "unprocessable_entity_error", "message": "input new_sensitive (1026)" } },
+    "refused": true
+  },
+  {
+    "name": "MiniMax output review, HTTP 200 with base_resp",
+    "status": 200,
+    "body": { "base_resp": { "status_code": 1027, "status_msg": "output new_sensitive" } },
+    "refused": true
+  },
+  {
+    "name": "OpenAI-compatible content_filter error",
+    "status": 400,
+    "body": { "error": { "code": "content_filter", "message": "The response was filtered" } },
+    "refused": true
+  },
+  {
+    "name": "reply ended by content_filter",
+    "status": 200,
+    "body": { "choices": [{ "finish_reason": "content_filter", "message": { "content": "" } }] },
+    "refused": true
+  },
+  {
+    "name": "another 422 is still a rejected request",
+    "status": 422,
+    "body": { "error": { "type": "unprocessable_entity_error", "message": "unknown model" } },
+    "refused": false
+  },
+  {
+    "name": "MiniMax insufficient balance is not a content review",
+    "status": 200,
+    "body": { "base_resp": { "status_code": 1008, "status_msg": "insufficient balance" } },
+    "refused": false
+  },
+  {
+    "name": "rate limit is not a content review",
+    "status": 429,
+    "body": { "error": { "type": "rate_limit_error", "message": "slow down" } },
+    "refused": false
+  }
+]

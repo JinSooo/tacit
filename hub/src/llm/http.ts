@@ -1,6 +1,6 @@
 import { isLoopback } from "../../../packages/model-settings/index.ts";
 import { observeRequest, parseModelOutput, stripLeadingThinking, tokens } from "./process.ts";
-import { httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
+import { contentRefused, httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
 import type { BackendContext, ReadKey } from "./types.ts";
 import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
 
@@ -66,6 +66,7 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
         ctx.metrics.outputChars = Array.from(text).length;
         let parsed: any;
         try { parsed = JSON.parse(text); } catch { if (response.ok) throw new ModelError("invalid_json"); }
+        if (contentRefused(parsed)) return { response, parsed, error: new ModelError(`content_refused:${response.status}`) };
         const failed = !response.ok || parsed?.error ||
           (parsed?.base_resp?.status_code != null && parsed.base_resp.status_code !== 0);
         return { response, parsed, error: failed ? httpModelError(response.status, errorHints(parsed), response.headers.get("retry-after")) : null };

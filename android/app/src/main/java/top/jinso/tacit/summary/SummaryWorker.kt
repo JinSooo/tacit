@@ -16,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
@@ -26,6 +27,7 @@ import top.jinso.tacit.i18n.speechUnits
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit.MINUTES
 
 /** Writes a summary for each finished conversation, like the Mac does, when the user turned on "AI 总结". */
@@ -35,7 +37,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
     suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
         val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0
         val model = state.summaryModelConfig()
-        val pending = todo(now, AudioController(app))
+        val pending = todo(now, AudioController(app), state.refusedSummaries())
         if (pending.isEmpty()) {
             // 没有要写的就只清会自动重试的错误；key 无效这类要用户处理的留着，免得删掉那场对话后错误也跟着没了。
             vault.clearSummaryFailure(model, requireEnabled = true, onlyRetryable = true)
@@ -70,6 +72,11 @@ internal class PhoneSummarizer(private val app: TacitApp) {
                 if (saved) written++
             } catch (error: SummaryFailure) {
                 if (vault.summaryExclusions(group.recordIds).isNotEmpty()) continue
+                if (error.error == SummaryError.REFUSED) {
+                    // The service read it and said no: don't let one conversation hold up the rest, and don't resend it.
+                    vault.rememberRefusal(model, refusalKey(group))
+                    continue
+                }
                 fail(model, error)
                 break
             }
@@ -86,14 +93,17 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
     private fun latestCorrection(id: String) = vault.corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
 
-    private fun todo(now: Long, audio: AudioController): List<Pair<SummaryGroup, List<SummaryTurn>>> {
+    private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id })
+
+    private fun todo(now: Long, audio: AudioController, refused: Set<String>): List<Pair<SummaryGroup, List<SummaryTurn>>> {
         val own = vault.ownSummaries().map { it.recordIds.toSet() }.toSet()
         val mac = vault.macSummaries().map { it.recordIds.toSet() }.toSet()
         val groups = groups(now)
         val excluded = vault.summaryExclusions(groups.flatMap { it.recordIds })
         return groups.filter { g ->
             now - g.end >= SummaryRules.GAP_MS && now - g.end <= SummaryRules.WINDOW_MS && !g.private &&
-                g.recordIds.none(excluded::contains) && g.recordIds.toSet().let { it !in own && it !in mac }
+                g.recordIds.none(excluded::contains) && g.recordIds.toSet().let { it !in own && it !in mac } &&
+                (refused.isEmpty() || refusalKey(g) !in refused)
         // Lazy: rendering a long conversation takes seconds, so only the ones this round will write.
         }.sortedByDescending { it.start }.asSequence().mapNotNull { g ->
             val turns = g.recordIds.mapNotNull(vault::get).sortedBy { it.start }.flatMap { r ->
@@ -192,6 +202,28 @@ internal fun JSONObject.recordSummaryFailure(failure: SummaryFailure, now: Long)
     put("errorCategory", failure.error.name)
     put("firstFailureAt", firstFailureAt)
     if (failure.retryAfterMs > 0) put("pausedUntil", now + failure.retryAfterMs)
+}
+
+/** Same records with the same corrections: a conversation edited afterwards is tried again. */
+internal fun summaryRefusalKey(records: List<Pair<String, String?>>): String =
+    MessageDigest.getInstance("SHA-256").digest(records.joinToString("\n") { (id, correction) -> "$id ${correction.orEmpty()}" }.toByteArray())
+        .take(12).joinToString("") { "%02x".format(it) }
+
+/** Conversations this model turned down. Saving a different model starts a new state, so they are tried again. */
+internal fun JSONObject.refusedSummaries(): Set<String> = refusedList().toSet()
+
+private fun JSONObject.refusedList(): List<String> = optJSONArray("refused")?.let { a -> (0 until a.length()).map(a::optString) }.orEmpty()
+
+/** A refusal shows the address, model and key work, so it also clears an earlier failure. */
+internal fun JSONObject.recordRefusal(key: String) {
+    clearSummaryFailure()
+    put("refused", JSONArray((refusedList() - key + key).takeLast(100)))
+}
+
+private fun Vault.rememberRefusal(model: SummaryModel, key: String) = synchronized(this) {
+    val state = summaryModel()?.takeIf { it.usesSummaryModel(model) } ?: return@synchronized
+    state.recordRefusal(key)
+    saveSummaryModel(state)
 }
 
 internal fun JSONObject.clearSummaryFailure(): Boolean {

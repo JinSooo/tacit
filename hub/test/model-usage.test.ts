@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { withModelCooldown } from "../src/distill/cooldown.ts";
+import { CONTENT_REFUSALS_KEY, withModelCooldown } from "../src/distill/cooldown.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import type { LLMRequest } from "../src/llm/types.ts";
@@ -88,4 +88,22 @@ test("调高上限和改为不限都立即解除用量冷却，提供商冷却�
   store.setState("llm_cooldown", { kind: "quota", until });
   await expect(llm.complete(request)).rejects.toMatchObject({ kind: "quota" });
   expect(status(midday).distill.cooldown).toEqual({ kind: "quota", until });
+});
+
+test("内容审核拦下的同一段不再发给模型，内容变了或清掉记录后再试", async () => {
+  let calls = 0;
+  const llm = withModelCooldown({ async complete<T>(req: LLMRequest) {
+    calls++;
+    return req.prompt.includes("合成敏感段") ? { ok: false as const, error: "content_refused:422", ms: 1 } : { ok: true as const, data: {} as T, ms: 1 };
+  } }, store, () => midday);
+  const refused = { ...request, prompt: "合成敏感段" };
+  expect(await llm.complete(refused)).toMatchObject({ ok: false, error: "content_refused:422" });
+  expect(await llm.complete(refused)).toMatchObject({ ok: false, error: "content_refused" });
+  expect(calls).toBe(1);
+  expect(await llm.complete({ ...refused, prompt: "合成敏感段，又多说了一句" })).toMatchObject({ ok: false });
+  expect(await llm.complete(request)).toMatchObject({ ok: true });
+  expect(calls).toBe(3);
+  ctx.db.db.prepare("DELETE FROM distill_state WHERE k=?").run(CONTENT_REFUSALS_KEY);
+  await llm.complete(refused);
+  expect(calls).toBe(4);
 });

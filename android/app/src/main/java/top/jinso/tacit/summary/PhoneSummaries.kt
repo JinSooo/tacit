@@ -128,7 +128,9 @@ internal enum class SummaryError(val label: Int, val needsUser: Boolean = false)
     NETWORK(R.string.model_error_network),
     RATE_LIMIT(R.string.model_error_rate_limit),
     SERVER(R.string.model_error_server),
-    FORMAT(R.string.model_error_format);
+    FORMAT(R.string.model_error_format),
+    /** Only about one conversation: the worker skips it instead of recording a failure. */
+    REFUSED(R.string.model_error_refused);
 
     fun reason(strings: UiStrings) = strings.text(label)
 }
@@ -172,12 +174,17 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         } catch (_: IOException) {
             throw SummaryFailure(SummaryError.NETWORK)
         }
+        val reply = runCatching { JSONObject(text) }.getOrNull()
+        // MiniMax reports some errors with HTTP 200.
+        val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
+        if (status != 200 || code != 0) logFailure(status, reply)
+        if (refusedForContent(reply)) throw SummaryFailure(SummaryError.REFUSED)
         when {
             status == 401 || status == 403 -> throw SummaryFailure(SummaryError.AUTH)
             status == 402 -> throw SummaryFailure(SummaryError.QUOTA)
             status == 408 -> throw SummaryFailure(SummaryError.TIMEOUT)
             status == 429 -> {
-                val error = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
+                val error = reply?.optJSONObject("error")
                 if (error?.optString("code") in quotaCodes || error?.optString("type") in quotaCodes) {
                     throw SummaryFailure(SummaryError.QUOTA, 30 * 60_000L)
                 }
@@ -186,9 +193,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             status >= 500 -> throw SummaryFailure(SummaryError.SERVER)
             status != 200 -> throw SummaryFailure(SummaryError.REJECTED)
         }
-        val json = try { JSONObject(text) } catch (_: Exception) { throw SummaryFailure(SummaryError.FORMAT) }
-        // MiniMax reports some errors with HTTP 200.
-        val code = json.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
+        val json = reply ?: throw SummaryFailure(SummaryError.FORMAT)
         if (json.has("error") || code != 0) {
             throw SummaryFailure(if (code == 1004 || code == 2049) SummaryError.AUTH else SummaryError.REJECTED)
         }
@@ -200,6 +205,28 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     companion object {
         private val quotaCodes = setOf("insufficient_quota", "insufficient_balance", "quota_exceeded")
+
+        /**
+         * The service read the conversation and turned it down in its content review: MiniMax answers 422
+         * "input new_sensitive (1026)" (or base_resp 1026/1027 with HTTP 200), OpenAI-style services content_filter.
+         * The settings work, so this is about one conversation, not something the user has to fix.
+         */
+        internal fun refusedForContent(reply: JSONObject?): Boolean {
+            reply ?: return false
+            if (reply.optJSONObject("base_resp")?.optInt("status_code", 0) in setOf(1026, 1027)) return true
+            val error = reply.optJSONObject("error")
+            if (error != null && (error.optString("code") == "content_filter" || "new_sensitive" in error.optString("message"))) return true
+            return reply.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") == "content_filter"
+        }
+
+        /** Status and the service's own error code for `adb logcat`: never its message, which may quote the conversation. */
+        private fun logFailure(status: Int, reply: JSONObject?) {
+            val error = reply?.optJSONObject("error")
+            val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0)?.takeIf { it != 0 }
+            val parts = listOfNotNull("HTTP $status", error?.optString("type")?.takeIf(String::isNotBlank),
+                error?.optString("code")?.takeIf(String::isNotBlank), code?.let { "base_resp $it" })
+            runCatching { android.util.Log.w("TacitSummary", parts.joinToString(" ") { it.filter { c -> c.isLetterOrDigit() || c in "_.- " }.take(60) }) }
+        }
 
         /** People often paste the full …/chat/completions URL. Plain HTTP only for this phone or the home network. */
         fun endpointOf(base: String): String {

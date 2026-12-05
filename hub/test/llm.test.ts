@@ -8,6 +8,7 @@ import { createLLM, repairToSchema, type LLMRequest, type Spawn, type UsageRow }
 import { loadConfig } from "../src/llm/config.ts";
 import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
 import { classifyModelError } from "../src/llm/error-category.ts";
+import refusalCases from "../../schema/fixtures/model-content-refusal.json";
 import type { BackendContext } from "../src/llm/types.ts";
 import { httpComplete } from "../src/llm/http.ts";
 import { cliEnv, parseModelOutput } from "../src/llm/process.ts";
@@ -769,4 +770,13 @@ test("API connection failures identify the selected proxy or direct target witho
   } finally {
     if (saved === undefined) delete process.env.https_proxy; else process.env.https_proxy = saved;
   }
+});
+
+// 2026-12-05：MiniMax 用 422 “input new_sensitive (1026)” 拦下一段内容，被当成“请检查模型名和地址”。手机端跑同一份样例。
+test.each(refusalCases)("内容审核样例：$name", async ({ status, body, refused }) => {
+  const dir = await directory(); await configure(dir, "openai-compatible", { base_url: "https://review.synthetic.invalid/v1" });
+  globalThis.fetch = (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+  const result = await createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} }).complete(request);
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.error.startsWith("content_refused")).toBe(refused);
 });

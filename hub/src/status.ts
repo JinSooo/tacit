@@ -44,7 +44,7 @@ function addUsage(sum: UsageTotals, row: UsageTotals) {
   sum.output_tokens_incomplete ||= row.output_tokens_incomplete;
 }
 
-const errorCode = /^(timeout|network|rate_limited|quota|auth|bad_request|server_error|invalid_json|schema_mismatch|cli_missing|cli_failed|cli_not_logged_in|cli_outdated|cli_model_unavailable|cli_network|cli_runtime_missing|cli_command_too_long|usage_record_failed|config_error|unknown)(?::[1-5][0-9]{2})?$/;
+const errorCode = /^(timeout|network|rate_limited|quota|auth|bad_request|server_error|invalid_json|schema_mismatch|cli_missing|cli_failed|cli_not_logged_in|cli_outdated|cli_model_unavailable|cli_network|cli_runtime_missing|cli_command_too_long|usage_record_failed|config_error|content_refused|unknown)(?::[1-5][0-9]{2})?$/;
 function statusError(value: string | null): string | null {
   if (value === null) return null;
   const code = errorCode.exec(value)?.[0];
@@ -229,10 +229,11 @@ export function hubStatus(hub: HubDB, options: {
   const todayTokens = usageTokens(total);
 
   // at 有本地时间和 UTC 两种写法，按 ULID 判断调用写入顺序。旧行缺少用途，无法证明同类恢复。
-  const lastError = sql.prepare("SELECT id,at,tier,task,error FROM llm_usage WHERE ok=0 ORDER BY id DESC LIMIT 1").get() as
+  // 内容审核拦下某一段不算设置出错；它说明服务和设置都能用，所以也算同类调用已恢复（2026-12-05）。
+  const lastError = sql.prepare("SELECT id,at,tier,task,error FROM llm_usage WHERE ok=0 AND COALESCE(error,'') NOT LIKE 'content_refused%' ORDER BY id DESC LIMIT 1").get() as
     { id: string; at: string; tier: string | null; task: string | null; error: string | null } | undefined;
   const recovered = !!(lastError?.tier && lastError.task && sql.prepare(
-    "SELECT 1 FROM llm_usage WHERE id>? AND ok=1 AND tier=? AND task=? LIMIT 1",
+    "SELECT 1 FROM llm_usage WHERE id>? AND (ok=1 OR error LIKE 'content_refused%') AND tier=? AND task=? LIMIT 1",
   ).get(lastError.id, lastError.tier, lastError.task));
   const lastOk = sql.prepare("SELECT at FROM llm_usage WHERE ok=1 ORDER BY id DESC LIMIT 1").get() as { at: string } | undefined;
   // 出错那一档自己的最近成功：三档分开设置时，别的档成功不能盖住这一档一直失败（2026-11-25）。
