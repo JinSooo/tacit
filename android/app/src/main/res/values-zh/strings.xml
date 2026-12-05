@@ -335,7 +335,7 @@
     <string name="transcript_stop_audio">停止播放原声</string>
     <string name="transcript_audio_unavailable">原声已无法播放</string>
     <string name="voice_confirm_on_home_hint">录到对话后，会在首页提示试听确认一次。</string>
-    <string name="voice_marked_me">已标记为我，将补转写保留期内的录音</string>
+    <string name="voice_marked_me">已确认你的声音。符合条件的录音会自动转写。</string>
     <string name="voice_no">不是</string>
     <string name="voice_not_confirmed">尚未确认</string>
     <string name="voice_not_me">这不是我</string>
