@@ -34,6 +34,20 @@ class TimelineSyncTest {
         assertEquals("example", rows.single().id)
     }
 
+    // Text corrected on the computer kept its old wording on the phone (0.10.1).
+    @Test fun originalShowsItsLatestCorrection() = runBlocking {
+        fun version(id: String, time: String, body: String) = JSONObject().put("id", id).put("t_start", time).put("body", body)
+        val rows = readTimelineOriginals(setOf("example")) { _, request ->
+            assertTrue(request.getBoolean("include_corrections"))
+            val original = version("example", "2026-11-24T18:17:00+08:00", "展览将在周六开幕").put("source", "mac.wechat")
+            val corrections = listOf(version("second", "2026-11-24T20:00:00+08:00", "展览将在"), version("first", "2026-11-24T19:00:00+08:00", "展览改到"),
+                version("second", "2026-11-24T20:00:00+08:00", "周日开幕"))
+            JSONObject().put("records", JSONArray(listOf(original) + corrections.map { JSONObject().put("id", "example").put("corrections", JSONArray(listOf(it))) }))
+        }
+        assertEquals("展览将在周日开幕", rows.single().body)
+        assertEquals(Instant.parse("2026-11-24T10:17:00Z"), rows.single().start)
+    }
+
     @Test fun staleFooterNeedsFailedRefreshAndClearsAfterEmptySuccessfulPull() = runBlocking {
         val zone = ZoneId.of("Asia/Taipei")
         val first = Instant.parse("2026-11-24T10:00:00Z")

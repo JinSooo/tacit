@@ -120,32 +120,43 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
 
 internal data class TimelineOriginal(val id: String, val source: String, val title: String, val body: String, val start: Instant)
 
-/** Results belong to the requesting detail page. This reader has no storage or relay journal. */
+/**
+ * Results belong to the requesting detail page. This reader has no storage or relay journal.
+ * A corrected record shows its latest correction, as on the computer.
+ */
 internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineRequest): List<TimelineOriginal> {
+    fun start(record: JSONObject) = OffsetDateTime.parse(record.getString("t_start")).toInstant()
     var retries = 0
     while (true) {
-        val records = linkedMapOf<String, Pair<TimelineOriginal, StringBuilder>>()
+        val records = linkedMapOf<String, TimelineOriginal>()
+        val versions = mutableMapOf<String, MutableMap<Pair<Instant, String>, StringBuilder>>()
         try {
             for (batch in ids.chunked(50)) {
-                val body = JSONObject().put("ids", JSONArray(batch))
+                val body = JSONObject().put("ids", JSONArray(batch)).put("include_corrections", true)
                 var cursor: String? = null
                 do {
                     val page = send("records.get", body.put("cursor", cursor))
                     for (record in page.getJSONArray("records").objects()) {
-                        if (record.optBoolean("redacted_private")) continue
                         val id = record.getString("id")
-                        val (_, text) = records.getOrPut(id) {
-                            TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "",
-                                OffsetDateTime.parse(record.getString("t_start")).toInstant()) to StringBuilder()
+                        // Corrections follow in rows of their own that carry only the record's ID.
+                        val corrections = record.optJSONArray("corrections")?.objects()
+                        for (version in corrections ?: listOf(record)) {
+                            if (version.optBoolean("redacted_private")) continue
+                            if (corrections == null) records.getOrPut(id) {
+                                TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record))
+                            }
+                            val key = if (corrections == null) Instant.MIN to "" else start(version) to version.getString("id")
+                            versions.getOrPut(id, ::mutableMapOf).getOrPut(key, ::StringBuilder).append(version.getString("body"))
                         }
-                        text.append(record.getString("body"))
                     }
                     val next = page.optionalString("next_cursor")
                     check(next == null || next != cursor)
                     cursor = next
                 } while (cursor != null)
             }
-            return records.values.map { (record, text) -> record.copy(body = text.toString()) }
+            return records.values.map { record ->
+                record.copy(body = versions.getValue(record.id).maxWith(compareBy({ it.key.first }, { it.key.second })).value.toString())
+            }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error
         }
