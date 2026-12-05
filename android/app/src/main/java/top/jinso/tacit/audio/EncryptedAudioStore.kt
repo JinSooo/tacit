@@ -136,7 +136,8 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
-    fun add(samples: ShortArray, start: Long, operationScope: String? = null): String {
+    fun add(samples: ShortArray, start: Long, operationScope: String? = null,
+        captureRun: String? = null, captureElapsed: Long? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         val id = UUID.randomUUID().toString()
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
@@ -146,6 +147,8 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
         val clip = JSONObject().put("id", id).put("start", start)
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
+        if (captureRun != null) clip.put("captureRun", captureRun)
+        if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         if (operationScope != null) clip.put("operationScope", operationScope)
             .put("capturedAt", System.currentTimeMillis())
         clips.put(clip)
@@ -177,6 +180,13 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         val published = clips.values.filter { clip ->
             !protection.blocks(clip) && publishedAudioClip(clip, transcripts[clip.getString("id")].orEmpty(), hasLocalRecord)
         }.mapTo(HashSet()) { it.getString("id") }
+        for (clip in clips.values) {
+            val ownerId = clip.audioContinuation("previousAudio")?.clipId ?: continue
+            if (ownerId in published && clip.getBoolean("analyzed") && clip.getJSONArray("utterances").length() == 0 &&
+                !protection.blocks(clip) && clip.continuationOwner(clips) != null) {
+                published += clip.audioClipId()
+            }
+        }
         // Transcription of adjacent clips may still depend on the user's voice in earlier retained PCM.
         val retainedUnfinished = clips.values.filter { clip ->
             val id = clip.getString("id")
@@ -314,10 +324,13 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     /** Removes retained untranscribed clips of a conversation; never deletes published transcripts. */
     override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult {
         val hasTranscripts = transcripts().any { it.getString("conversationId") == conversationId }
-        val selected = clips().filter { clip ->
+        val clips = clips().associateBy { it.audioClipId() }
+        val selected = clips.values.filter { clip ->
             clip.optString("conversation") == conversationId &&
-                clip.getJSONArray("utterances").objects().none { it.optString("record").isNotEmpty() }
-        }.map { it.getString("id") }.toSet()
+                clip.getJSONArray("utterances").objects().none { it.optString("record").isNotEmpty() } &&
+                clip.continuationOwner(clips)?.getJSONArray("utterances")?.objects().orEmpty()
+                    .none { it.audioContinuation()?.clipId == clip.audioClipId() && it.has("record") }
+        }.map { it.audioClipId() }.toSet()
         if (selected.isEmpty()) {
             return if (hasTranscripts) DeleteConversationAudioResult.ALREADY_TRANSCRIBED
             else DeleteConversationAudioResult.NOT_FOUND
