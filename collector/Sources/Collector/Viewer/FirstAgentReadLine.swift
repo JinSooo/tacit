@@ -44,7 +44,6 @@ struct FirstAgentReadLine<Header: View>: View {
 
   @State private var anchorInViewport = false
   @State private var rowInViewport = false
-  @State private var visibleSince: Date?
   @State private var presentation: Presentation?
 
   private struct Presentation {
@@ -79,18 +78,11 @@ struct FirstAgentReadLine<Header: View>: View {
     .onChange(of: trigger, initial: true) { _, next in
       if !next.onToday { presentation = nil }
       if !next.windowVisible { presentation?.writesInk = false }
-      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport else {
-        visibleSince = nil
-        return
-      }
-      let alreadyVisibleSince = visibleSince
-      if visibleSince == nil { visibleSince = .now }
+      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport else { return }
       guard presentation == nil, let read = next.read, let date = read.date,
             Calendar.current.isDate(date, inSameDayAs: day), store.offerFirstAgentRead(read) else { return }
-      let writesInk = alreadyVisibleSince.map { date >= $0 } ?? false
-      Motion.animate(writesInk ? Motion.standard : nil) {
-        presentation = Presentation(read: read, writesInk: writesInk)
-      }
+      // The line appearing is the moment: people usually open Tacit after the AI tool has already read.
+      Motion.animate { presentation = Presentation(read: read, writesInk: true) }
     }
     .onChange(of: rowInViewport) { old, visible in
       if old && !visible { presentation?.writesInk = false }
