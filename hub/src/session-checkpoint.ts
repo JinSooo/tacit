@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { closeSync, createReadStream, existsSync, fsyncSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { clampTitle, type RecordV1 } from "../../packages/record/index.ts";
-import type { SessionReceipt, State } from "../../plugins/agent-sessions/main.ts";
+import { PENDING_BYTES, PENDING_MESSAGES, receiptHash, type RecoveryWindow, type SessionReceipt, type State } from "../../plugins/agent-sessions/main.ts";
 import type { IngestResult } from "./db.ts";
 import { removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
 import { jsonLines } from "./jsonl.ts";
@@ -14,6 +14,9 @@ import { redactString } from "./redact.ts";
 const VERSION = 3;
 const ACCOUNT = "session-checkpoint-key";
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const REJECTED_RETENTION = 30 * DAY;
+const MAX_RECOVERY_WINDOWS = 16;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const STATE_AAD = "tacit/agent-sessions/state/v3";
@@ -21,8 +24,48 @@ const STAGING_PREFIX = ".session-stage-";
 const LEGACY_STAGING = /^\.state-\d+-[0-9a-f]{16}\.tmp$/;
 
 type DiskState = { version: typeof VERSION; sealed: string } | { version: typeof VERSION; since: number };
-type Frame = { record: RecordV1; receipt?: SessionReceipt } | { checkpoint: State };
+type Outgoing = { record: RecordV1; receipt?: SessionReceipt };
+type Frame = Outgoing | { checkpoint: State };
 type Cursor = { frame: number; offset: number };
+type SealedRejection = { token: string; sealed: string };
+
+function recoveryWindows(windows: RecoveryWindow[]) {
+  const merged: RecoveryWindow[] = [];
+  for (const window of windows.sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    // References are assigned by hour. Normalize only the comparison, so the
+    // saved timestamps still describe the real backfill window.
+    if (last && Math.floor(window.start / HOUR) <= Math.floor(last.end / HOUR) + 1) {
+      last.end = Math.max(last.end, window.end);
+    } else {
+      merged.push({ ...window });
+    }
+  }
+  return merged.slice(-MAX_RECOVERY_WINDOWS);
+}
+
+function withoutRejectedSeen(state: State, hashes: Set<string>) {
+  if (!hashes.size) return state;
+  for (const [key, session] of Object.entries(state.sessions)) {
+    for (const [hour, seen] of Object.entries(session.seen)) {
+      session.seen[hour] = seen.filter(hash => !hashes.has(receiptHash(key, hash)));
+    }
+  }
+  return state;
+}
+
+function confirmedBy(result: IngestResult, outgoing: Outgoing[], rejected: Set<number>) {
+  // Numeric refs can match a different body after a lost receipt. A content
+  // reference identifies this exact record even in a mixed duplicate response.
+  return outgoing.flatMap(({ receipt }, index) =>
+    receipt && !rejected.has(index) && (!result.duplicates || receipt.stableRef) ? [receipt] : []);
+}
+
+function isCorrupt(error: unknown) {
+  if (!(error instanceof SQLiteError)) return false;
+  const code = error.errno & 0xff;
+  return code === 11 || code === 26; // SQLITE_CORRUPT or SQLITE_NOTADB.
+}
 
 function deliveryProgress(file: string) {
   const db = new Database(file);
@@ -32,19 +75,66 @@ function deliveryProgress(file: string) {
       CREATE TABLE IF NOT EXISTS cursor (batch TEXT PRIMARY KEY, frame INTEGER NOT NULL, offset INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS confirmed (hash TEXT PRIMARY KEY, hour INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS confirmed_hour ON confirmed (hour);
+      CREATE TABLE IF NOT EXISTS recovery_window (start INTEGER PRIMARY KEY, end INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rejected (
+        id INTEGER PRIMARY KEY, time INTEGER NOT NULL, hour INTEGER NOT NULL, token TEXT NOT NULL, sealed TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS rejected_hash (batch TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (batch, hash));
     `);
     const mark = db.query("INSERT OR IGNORE INTO confirmed (hash, hour) VALUES (?, ?)");
     const advance = db.query("INSERT OR REPLACE INTO cursor (batch, frame, offset) VALUES (?, ?, ?)");
+    const enqueue = db.query("INSERT INTO rejected (time, hour, token, sealed) VALUES (?, ?, ?, ?)");
+    const markRejected = db.query("INSERT OR IGNORE INTO rejected_hash (batch, hash) VALUES (?, ?)");
+    const unconfirm = db.query("DELETE FROM confirmed WHERE hash = ?");
+    const removeRejected = db.query("DELETE FROM rejected WHERE id = ?");
+    const confirm = (receipts: SessionReceipt[]) => {
+      for (const receipt of receipts) for (const hash of receipt.hashes) mark.run(hash, receipt.hour);
+    };
     return {
       close: () => db.close(),
       cursor: (batch: string) => db.query<Cursor, [string]>("SELECT frame, offset FROM cursor WHERE batch = ?").get(batch),
+      windows: () => db.query<RecoveryWindow, []>("SELECT start, end FROM recovery_window ORDER BY start").all(),
+      saveWindows: db.transaction((windows: RecoveryWindow[]) => {
+        db.exec("DELETE FROM recovery_window");
+        const insert = db.query("INSERT INTO recovery_window (start, end) VALUES (?, ?)");
+        for (const { start, end } of windows) insert.run(start, end);
+      }),
       confirmed: (hour: number) => db.query<{ hash: string }, [number]>("SELECT hash FROM confirmed WHERE hour >= ?").all(hour).map(row => row.hash),
-      commit: db.transaction((batch: string, cursor: Cursor, receipts: SessionReceipt[]) => {
-        for (const receipt of receipts) for (const hash of receipt.hashes) mark.run(hash, receipt.hour);
+      rejectedHashes: (batch?: string) => {
+        const rows = batch === undefined
+          ? db.query<{ hash: string }, []>("SELECT hash FROM rejected_hash").all()
+          : db.query<{ hash: string }, [string]>("SELECT hash FROM rejected_hash WHERE batch = ?").all(batch);
+        return new Set(rows.map(row => row.hash));
+      },
+      queuedIn: ({ start, end }: RecoveryWindow) => !!db.query("SELECT 1 FROM rejected WHERE hour > ? AND hour <= ? LIMIT 1").get(start - HOUR, end),
+      queued: () => db.query<SealedRejection & { id: number }, []>("SELECT id, token, sealed FROM rejected ORDER BY id").all(),
+      expire: (now: number) => db.query("DELETE FROM rejected WHERE time <= ?").run(now - REJECTED_RETENTION).changes,
+      commit: db.transaction((batch: string, cursor: Cursor, receipts: SessionReceipt[],
+        rejected: (SealedRejection & { hour: number; receipt?: SessionReceipt })[], now: number) => {
+        confirm(receipts);
+        for (const item of rejected) {
+          enqueue.run(now, item.hour, item.token, item.sealed);
+          for (const hash of item.receipt?.hashes ?? []) {
+            markRejected.run(batch, hash);
+            unconfirm.run(hash);
+          }
+        }
         advance.run(batch, cursor.frame, cursor.offset);
+        if (!rejected.length) return 0;
+        // Base64 is ASCII, so its character length is the actual stored ciphertext size.
+        return db.query(`DELETE FROM rejected WHERE id IN (
+          SELECT id FROM (
+            SELECT id, row_number() OVER latest AS amount, sum(length(sealed)) OVER latest AS bytes
+            FROM rejected WINDOW latest AS (ORDER BY id DESC ROWS UNBOUNDED PRECEDING)
+          ) WHERE amount > ? OR bytes > ?
+        )`).run(PENDING_MESSAGES, PENDING_BYTES).changes;
+      }),
+      resolve: db.transaction((ids: number[], receipts: SessionReceipt[]) => {
+        for (const id of ids) removeRejected.run(id);
+        confirm(receipts);
       }),
       finish: db.transaction((cutoff?: number) => {
-        db.exec("DELETE FROM cursor");
+        db.exec("DELETE FROM cursor; DELETE FROM rejected_hash");
         if (cutoff !== undefined) db.query("DELETE FROM confirmed WHERE hour < ?").run(cutoff);
       }),
     };
@@ -90,10 +180,18 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function validWindow(value: unknown): value is RecoveryWindow {
+  return object(value) && typeof value.start === "number" && typeof value.end === "number"
+    && Number.isSafeInteger(value.start) && Number.isSafeInteger(value.end) && value.start <= value.end;
+}
+
 function checkpoint(value: unknown): State {
   if (!object(value) || (value.version !== 1 && value.version !== 2)
     || !Number.isFinite(value.since) || (value.version === 2 && !Number.isFinite(value.replaySince))
     || (value.recoveryNamespace !== undefined && (typeof value.recoveryNamespace !== "string" || !/^[0-9a-f]{32}$/.test(value.recoveryNamespace)))
+    || (value.recoveryWindows !== undefined && (!Array.isArray(value.recoveryWindows)
+      || value.recoveryWindows.length > MAX_RECOVERY_WINDOWS || !value.recoveryWindows.every(validWindow)))
+    || (value.recovering !== undefined && !validWindow(value.recovering))
     || !object(value.files) || !object(value.sessions)) throw new SessionCheckpointError("session_state_format");
   return value as unknown as State;
 }
@@ -172,6 +270,7 @@ function writeState(dir: string, value: DiskState): void {
   } finally { removeFile(temporary, { force: true }); }
 }
 
+const rejectionAAD = (token: string) => `tacit/agent-sessions/rejected/v3/${token}`;
 const frameAAD = (id: string, index: number) => `tacit/agent-sessions/outbox/v3/${id}/${index}`;
 
 function confirmationFloor(state: State, since?: number) {
@@ -200,10 +299,21 @@ function pendingHeader(file: string): { id: string; offset: number } {
 function receiptOf(value: unknown): SessionReceipt | undefined {
   if (value === undefined) return undefined; // v3 batches written before per-record receipts.
   if (!object(value) || !Number.isSafeInteger(value.hour) || !Array.isArray(value.hashes)
+    || (value.stableRef !== undefined && value.stableRef !== true)
     || !value.hashes.every(hash => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash))) {
     throw new SessionCheckpointError("session_state_format");
   }
   return value as unknown as SessionReceipt;
+}
+
+interface Delivery {
+  device: string; batchLimit: number; byteLimit?: number; running: () => boolean;
+  send: (records: RecordV1[]) => Promise<IngestResult | undefined>;
+  onDiscard: () => void;
+}
+
+function bytesOnWire(record: RecordV1, options: Delivery) {
+  return options.byteLimit === undefined ? 0 : Buffer.byteLength(JSON.stringify(record)) + 1;
 }
 
 /** An OS-backed lock prevents two runners from publishing different bodies under the same batch key.
@@ -218,8 +328,27 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
     const stateFile = join(dir, "state.json");
     const pendingFile = join(dir, "pending.jsonl");
     const progressFile = join(dir, "delivery.sqlite");
+    const corruptFile = progressFile + ".corrupt";
+    const sidecars = ["-journal", "-wal", "-shm"];
     const hasState = existsSync(stateFile);
     const hasProgress = existsSync(progressFile);
+    let recoverProgress = !hasProgress && existsSync(corruptFile);
+    let quarantined = false;
+    const moveSidecars = () => {
+      for (const suffix of sidecars) {
+        if (existsSync(progressFile + suffix)) replaceFile(progressFile + suffix, corruptFile + suffix);
+      }
+      syncDirectory(dir);
+    };
+    const quarantine = (error: unknown) => {
+      if (!isCorrupt(error)) return false;
+      progress?.close();
+      progress = undefined;
+      replaceFile(progressFile, corruptFile);
+      moveSidecars();
+      quarantined = true;
+      return true;
+    };
     let disk: unknown;
     let damagedState = false;
     if (hasState) {
@@ -245,7 +374,15 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
     }
     const activeKey = key;
     const getProgress = () => progress ??= deliveryProgress(progressFile);
-    if (hasProgress) getProgress();
+    if (hasProgress) {
+      try { getProgress(); }
+      catch (error) {
+        if (!quarantine(error)) throw error;
+        recoverProgress = true;
+      }
+    } else if (recoverProgress) {
+      moveSidecars(); // A prior process may have stopped between the renames.
+    }
     const files = readdirSync(dir);
     const legacyFiles = files.filter(file => LEGACY_STAGING.test(file)).map(file => join(dir, file));
     const clearLegacy = () => {
@@ -261,18 +398,39 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       removeFile(pendingFile, { force: true });
       syncDirectory(dir);
     };
-    const restart = () => {
-      const start = since ?? Date.now() - 7 * 86400_000;
+    const suppressed = new Set<string>();
+    let restarted = false;
+    const restart = (keepPending = false) => {
+      const end = Date.now();
+      const start = end - 7 * DAY;
       // An authenticated baseline may still hold the only copy of buffered messages,
       // and its offsets still point before this batch. Only reset unreadable offsets.
+      const hadBaseline = !!state;
       state ??= { version: 2, since: start, replaySince: start, files: {}, sessions: {} };
-      state.recoveryNamespace = randomBytes(16).toString("hex");
+      const window = { start: Math.min(hadBaseline ? confirmationFloor(state) : start, end), end };
+      state.recoveryWindows = recoveryWindows([...(state.recoveryWindows ?? []), ...(progress?.windows() ?? []), window]);
+      state.recovering = window;
+      if (progress) withoutRejectedSeen(state, progress.rejectedHashes());
       save(state);
+      const delivery = getProgress();
+      delivery.saveWindows(state.recoveryWindows);
       onRestart?.();
-      dropPending();
-      progress?.finish(); // Keep every confirmed message while rebuilding this batch.
+      if (!keepPending) { dropPending(); recoverProgress = false; }
+      delivery.finish();
+      restarted = true;
     };
-    if (damagedState || (!hasState && !hasPending && hasProgress)) restart();
+    const settle = (next: State, batch?: string) => {
+      if (batch) withoutRejectedSeen(next, progress!.rejectedHashes(batch));
+      const recovering = state?.recovering;
+      if (!next.recovering && recovering && recovering.end >= next.replaySince && progress?.queuedIn(recovering)) {
+        next.recovering = recovering;
+      }
+      save(next);
+      state = next;
+      if (batch) dropPending();
+      progress?.finish(since === undefined && !next.recovering ? confirmationFloor(next) : undefined);
+    };
+    if (damagedState || (!hasState && !hasPending && hasProgress && !recoverProgress)) restart();
     else if (encrypted) {
       if (lost || typeof encrypted.sealed !== "string") restart();
       else {
@@ -296,13 +454,23 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       }
       if (lost) restart();
     }
+    if (recoverProgress && !restarted) restart(true);
     for (const file of files) {
       if (/^\.session-stage-[0-9a-f]{32}$/.test(file)) removeFile(join(dir, file), { force: true });
     }
     return {
-      input: () => JSON.stringify(state?.recoveryNamespace && progress
-        ? { ...state, confirmed: progress.confirmed(confirmationFloor(state, since)) }
-        : state ?? null),
+      input() {
+        if (!state) return "null";
+        const confirmed = progress?.confirmed(confirmationFloor(state, since)) ?? [];
+        return JSON.stringify({ ...state, confirmed: [...confirmed, ...suppressed] });
+      },
+      quarantine,
+      completeRun() {
+        if (quarantined || !existsSync(corruptFile)) return;
+        for (const suffix of sidecars) removeFile(corruptFile + suffix, { force: true });
+        removeFile(corruptFile, { force: true });
+        syncDirectory(dir);
+      },
       close() {
         activeKey.fill(0);
         try { progress?.close(); } finally { lock.close(); }
@@ -323,7 +491,7 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
           publish(value: unknown) {
             const next = redactCheckpoint(checkpoint(value));
             if (!index) {
-              save(next);
+              settle(next);
               return true;
             }
             append({ checkpoint: next });
@@ -339,10 +507,47 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
           },
         };
       },
-      async deliver(options: {
-        device: string; batchLimit: number; byteLimit?: number; running: () => boolean;
-        send: (records: RecordV1[]) => Promise<IngestResult | undefined>;
-      }) {
+      async retryRejected(options: Delivery) {
+        if (!progress) return;
+        if (progress.expire(Date.now())) options.onDiscard();
+        let outgoing: (Outgoing & { id: number })[] = [];
+        let bytes = 0;
+        const flush = async () => {
+          if (!options.running()) return false;
+          if (!outgoing.length) return true;
+          const result = await options.send(outgoing.map(item => item.record));
+          if (!result) return false;
+          const rejected = new Set(result.rejected.map(item => item.index));
+          const delivered = outgoing.filter((_, index) => !rejected.has(index));
+          // An accepted or duplicate retry is terminal for this exact queued record.
+          progress!.resolve(delivered.map(item => item.id), delivered.flatMap(item => item.receipt ? [item.receipt] : []));
+          for (const { receipt } of outgoing) for (const hash of receipt?.hashes ?? []) suppressed.add(hash);
+          outgoing = [];
+          bytes = 0;
+          return options.running();
+        };
+        for (const item of progress.queued()) {
+          let value: unknown;
+          try {
+            value = unseal(activeKey, rejectionAAD(item.token), item.sealed);
+            if (!object(value) || !object(value.record)) throw new SessionCheckpointError("session_state_format");
+          } catch (error) {
+            if (!(error instanceof SessionCheckpointError)) throw error;
+            progress.resolve([item.id], []);
+            options.onDiscard();
+            continue;
+          }
+          const frame = value as unknown as Outgoing;
+          const record = { ...frame.record, device: options.device };
+          const size = bytesOnWire(record, options);
+          if (options.byteLimit !== undefined && outgoing.length && bytes + size > options.byteLimit && !await flush()) return;
+          outgoing.push({ record, id: item.id, receipt: receiptOf(frame.receipt) });
+          bytes += size;
+          if (outgoing.length === options.batchLimit && !await flush()) return;
+        }
+        await flush();
+      },
+      async deliver(options: Delivery) {
         if (!existsSync(pendingFile)) return false;
         let stream: ReturnType<typeof createReadStream> | undefined;
         try {
@@ -350,21 +555,25 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
           let { frame: index, offset } = progress?.cursor(header.id) ?? { frame: 0, offset: header.offset };
           stream = createReadStream(pendingFile, { start: offset });
           const lines = jsonLines(stream);
-          let records: RecordV1[] = [];
-          let receipts: (SessionReceipt | undefined)[] = [];
+          let outgoing: Outgoing[] = [];
           let bytes = 0;
           const flush = async () => {
             if (!options.running()) return false;
-            if (!records.length) return true;
-            const result = await options.send(records);
+            if (!outgoing.length) return true;
+            const result = await options.send(outgoing.map(item => item.record));
             if (!result) return false;
             const rejected = new Set(result.rejected.map(item => item.index));
-            // A response containing duplicates does not identify which records were
-            // accepted. Old numeric refs can match a different body, so don't use
-            // ambiguous acknowledgements to suppress messages after a reset.
-            const confirmed = result.duplicates ? [] : receipts.filter((receipt, index): receipt is SessionReceipt => !!receipt && !rejected.has(index));
-            getProgress().commit(header.id, { frame: index, offset }, confirmed);
-            records = []; receipts = []; bytes = 0;
+            const entries = outgoing.flatMap((item, index) => {
+              if (!rejected.has(index)) return [];
+              const token = randomBytes(16).toString("hex");
+              for (const hash of item.receipt?.hashes ?? []) suppressed.add(hash);
+              const hour = item.receipt?.hour ?? Math.floor(Date.parse(item.record.t_start) / HOUR) * HOUR;
+              return [{ token, hour, sealed: seal(activeKey, rejectionAAD(token), item), receipt: item.receipt }];
+            });
+            if (getProgress().commit(header.id, { frame: index, offset }, confirmedBy(result, outgoing, rejected),
+              entries, Date.now())) options.onDiscard();
+            outgoing = [];
+            bytes = 0;
             return options.running();
           };
           for await (const line of lines) {
@@ -374,24 +583,27 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
             const frame = value as Frame;
             if ("record" in frame) {
               const record = { ...frame.record, device: options.device };
-              const size = options.byteLimit === undefined ? 0 : Buffer.byteLength(JSON.stringify(record)) + 1;
-              if (options.byteLimit !== undefined && records.length && bytes + size > options.byteLimit && !await flush()) return false;
-              receipts.push(receiptOf(frame.receipt));
-              records.push(record);
+              const size = bytesOnWire(record, options);
+              if (options.byteLimit !== undefined && outgoing.length && bytes + size > options.byteLimit && !await flush()) return false;
+              outgoing.push({ record, receipt: receiptOf(frame.receipt) });
               bytes += size;
               index++;
               offset += Buffer.byteLength(line) + 1;
-              if (records.length === options.batchLimit && !await flush()) return false;
+              if (outgoing.length === options.batchLimit && !await flush()) return false;
               continue;
             }
             const next = checkpoint(frame.checkpoint);
             if (!(await lines.next()).done) throw new SessionCheckpointError("session_state_format");
             await finished(stream, { cleanup: true });
             if (!await flush()) return false;
-            save(next);
-            state = next;
-            dropPending();
-            progress?.finish(since === undefined && !next.recoveryNamespace ? confirmationFloor(next) : undefined);
+            // A frozen batch can predate a confirmation DB reset even if another
+            // process already rebuilt the DB before this one resumed delivery.
+            const recovering = state?.recovering;
+            if (recovering && !next.recoveryWindows?.some(window => window.start <= recovering.start && window.end >= recovering.end)) {
+              next.recoveryWindows = state?.recoveryWindows;
+              next.recovering = recovering;
+            }
+            settle(next, header.id);
             return true;
           }
           throw new SessionCheckpointError("session_state_format");
