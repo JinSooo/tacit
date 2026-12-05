@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ 5733d3927416a2e3f4aef1378a6fcd5620642a3b -->
+<!-- source: docs/sources-and-recording.md @ 60774e9f36e87befc94c1aea5d4f21cf7a395e9d -->
 
 [English](../sources-and-recording.md) | 简体中文
 
@@ -81,7 +81,7 @@ Mac 录音默认固定使用 **自带麦克风**，不跟随系统默认输入�
 
 ### 本地语音模型
 
-首次开启录音时，Tacit 会下载约 270 MB 的本地语音模型（VAD、声纹识别和 SenseVoice 语音转写），逐个校验 SHA-256。下载前会对 ModelScope、项目 GitHub Release（`models-v1`）和上游来源自动测速，选最快的来源下载。
+首次开启录音时，Tacit 会下载约 280 MB 的本地语音模型基础包（VAD、声纹识别和 SenseVoice 语音转写），逐个校验 SHA-256。下载前会对 ModelScope、项目 GitHub Release（`models-v1`）和上游来源自动测速，选最快的来源下载。
 
 转写始终在录音的那台设备上完成，Tacit 不会把音频发给云端转写服务。
 

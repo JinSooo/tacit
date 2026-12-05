@@ -81,9 +81,9 @@ See [Sources & recording](sources-and-recording.md) for the full list of meeting
 
 Yes. Every source has an independent toggle in **Settings › Sources** (on Mac, Screen activity, Screen text, and Browser are grouped under **Screen and web**). When a source is off, Tacit stops reading it and does not request its system permissions. **WeChat conversations** is optional and only appears in the list after you add it via **Add source** (Mac) or **Add data source** (Windows); once added, you can turn it off while keeping it in the list. You can also pause all recording temporarily from the menu bar on Mac or the notification area on Windows.
 
-### Why does recording download ~270 MB of models on first use?
+### Why does recording download about 280 MB of basic speech models on first use?
 
-Voice activity detection, speaker separation, and speech-to-text run locally on your device. On first use, Tacit downloads the required speech models (~270 MB), verifies every file with SHA-256, and automatically probes mirrors (including ModelScope and GitHub Releases) to pick the fastest source.
+Voice activity detection, speaker separation, and speech-to-text run locally on your device. On first use, Tacit downloads the required speech models (~280 MB), verifies every file with SHA-256, and automatically probes mirrors (including ModelScope and GitHub Releases) to pick the fastest source.
 
 ## AI tools & MCP
 
@@ -121,7 +121,7 @@ Yes. Android works on its own for local encrypted recording and on-device transc
 
 ### Why does macOS or Windows block Tacit on first launch?
 
-- **On Mac**: Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). Every update uses the same certificate, so macOS keeps all permissions you already granted and won't ask again.
+- **On Mac**: Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). See [Mac upgrade instructions](installation.md#mac) if you are updating an older version.
 - **On Windows**: The installer has no Windows code signature, so SmartScreen may block it. Verify the file came from the Tacit release and choose **More info › Run anyway**.
 
 ### What data can leave my device?

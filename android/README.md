@@ -10,7 +10,7 @@ On first launch, enable recording and grant microphone access. Recording resumes
 
 Tacit stores records in a SQLCipher database and protects the key with Android Keystore. It strips sensitive material before writing records. Recordings and voice files use a random data key wrapped by Android Keystore. While unpaired, the records stay on the phone. If you enable **Phone conversation summaries**, Tacit sends transcripts of conversations that aren't Private to the OpenAI-compatible service you configure. The feature is off by default.
 
-Download `Tacit-<version>.apk` from [GitHub Releases](https://github.com/JinSooo/tacit/releases). It requires an arm64 phone running Android 9 or later. Upgrades require the same release signature and package name, `top.jinso.tacit`. See [Build and publish releases](../docs/installation.md#build-and-publish-releases). Licenses for bundled components and models, including `sherpa-onnx`, ONNX Runtime, FunASR, Qualcomm QNN, and Phosphor, are in `app/src/main/assets/licenses/`.
+Download `Tacit-<version>.apk` from [GitHub Releases](https://github.com/JinSooo/tacit/releases). It requires an arm64 phone running Android 9 or later. To update, use **Check for updates** at the bottom of Settings or tap the update on the home screen. For a manual update, install the official APK over the existing app. It must have the same release signature and package name, `top.jinso.tacit`. See [Build and publish releases](../docs/installation.md#build-and-publish-releases). Licenses for bundled components and models, including `sherpa-onnx`, ONNX Runtime, FunASR, Qualcomm QNN, and Phosphor, are in `app/src/main/assets/licenses/`.
 
 ## Connect to a computer
 

@@ -102,7 +102,7 @@ The **Setup checklist** at the top of the Timeline then opens automatically and 
 
 - Grant the permissions you need from the checklist or under **Settings › Sources**.
 - Choose a Summary model in **Settings › AI › Summary model**, click **Test connection**, and click **Save**. Tacit uses your local Claude Code sign-in by default, or Codex automatically if only Codex is installed. You can also enter an API endpoint and key.
-- Choose what to record under **Settings › Sources**. Enabling recording for the first time downloads about 270 MB of speech models.
+- Choose what to record under **Settings › Sources**. Enabling recording for the first time downloads the basic speech models (about 280 MB).
 - Connect Claude Code or Codex under **Settings › AI**. Save a key backup under **Settings › General › Automatic backup**.
 
 See the [trial guide](docs/trial-guide.md) for a first-run walkthrough or [troubleshooting](docs/troubleshooting.md) if Tacit has trouble opening, recording, or transcribing.
@@ -192,7 +192,7 @@ Tacit discards screenshots and keeps searchable text. For a summary of what you 
 <details>
 <summary><b>Why does macOS or Windows warn on first launch?</b></summary>
 
-On Mac, Tacit is signed with a consistent self-signed certificate and has no Apple notarization. Once you allow it to open, upgrades signed with the same certificate retain the system permissions you granted. On Windows, the installer has no Windows code signature, so SmartScreen may prompt; verify the file came from the Tacit release and choose **More info › Run anyway**.
+On Mac, Tacit is signed with a consistent self-signed certificate and has no Apple notarization. For older versions that need a manual upgrade and renewed permissions, see [Mac upgrade instructions](docs/installation.md#mac). On Windows, the installer has no Windows code signature, so SmartScreen may prompt; verify the file came from the Tacit release and choose **More info › Run anyway**.
 
 </details>
 
@@ -227,7 +227,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 
 ## Update or uninstall
 
-**Update.** On Mac and Windows, the Timeline shows Update available when there's a new version. Click Update and Tacit downloads, verifies its signature, installs it, and reopens itself (on Mac 0.7.4 or earlier, download the new DMG once, quit Tacit from the menu bar's right-click menu, and replace the app in Applications). On Android, install the new APK over the existing app. Upgrades retain data, settings, permissions, paired devices, and AI tool connections.
+**Update.** On Mac and Windows, choose **Update** when a new version appears on the Timeline. Tacit downloads and verifies the update, installs it, and reopens. For older Mac versions, see [when to use the DMG and grant permissions again](docs/installation.md#mac). On Android, choose the update on the home screen or use **Check for updates** at the bottom of Settings. Tacit verifies the download and opens the Android installer. If needed, download the official APK and install it over your existing copy.
 
 **Uninstall.** On Mac, run the following command in Terminal (it asks whether to delete your data as well). On Windows, uninstall Tacit from the Windows list of installed apps; your data folder (`%LOCALAPPDATA%\tacit-data`) stays on your PC.
 
