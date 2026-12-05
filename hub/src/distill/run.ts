@@ -26,7 +26,7 @@ import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
 import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
-import { decisionEvidenceReader, isDecision, publicEvidenceRecord } from "./decision-evidence.ts";
+import { addressesStage, decisionCitation, decisionEvidenceReader, factEvidenceEnd, isDecision, publicEvidenceRecord, resultQuoteBounds } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
 import { evidenceTime } from "./evidence-time.ts";
@@ -753,8 +753,6 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       const r = await complete<ThreadModelOutput>(d, { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
       if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
-      const latest = Math.max(...chunk.flatMap(x => x.v.records.filter(rec => rec.id)
-        .map(rec => Date.parse(rec.recorded_until ?? rec.recorded_at ?? ""))));
       const out = request.decode(r.data);
       ok = store.hub.db.transaction(() => {
         if (!stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
@@ -783,9 +781,22 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
           if (inv.replaced_by !== null && by === null) continue; // 替代事实被过滤时，不能连带作废原事实
           // 用新决定替换旧计划也要在项目步骤核对双方原话和作用范围。
           if (store.thread(id)!.project_id && by && isDecision(store.fact(by)!)) continue;
-          const evidenceAt = by ? Date.parse(store.fact(by)!.valid_at) : latest;
-          if (!Number.isFinite(evidenceAt) || evidenceAt < Date.parse(old.valid_at)) continue;
-          store.hub.db.prepare("UPDATE facts SET invalid_at=?,superseded_by=? WHERE id=? AND invalid_at IS NULL").run(new Date(now).toISOString(), by, inv.fact_id);
+          const isOpen = old.kind === "open" || old.kind === "next";
+          const oldEnd = factEvidenceEnd(old, recordId => publicEvidenceRecord(store.hub, recordId));
+          const supports = inv.replaced_by === null ? [inv.support!] : out.new_facts[inv.replaced_by]!.supports;
+          const verified = supports.flatMap(({ record_id, text }) => {
+            const raw = publicEvidenceRecord(store.hub, record_id);
+            const bounds = raw && resultQuoteBounds(raw, text, old.text, isOpen);
+            const citation = bounds && decisionCitation(store, record_id, text);
+            return citation && bounds && bounds.start > oldEnd && (!isOpen || addressesStage(old.text, text))
+              ? [{ citation, at: bounds.end }] : [];
+          });
+          if (!verified.length) continue;
+          const { citation, at } = verified[0]!;
+          const closed = new Date(at).toISOString();
+          if (by) store.invalidateFact(old.id, by, "llm", closed);
+          else store.hub.db.prepare("UPDATE facts SET invalid_at=? WHERE id=? AND invalid_at IS NULL").run(closed, old.id);
+          store.setDecisionCitations(old.id, by, { previous: null, current: citation });
         }
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
         const prevQuotes = ((detail as { quotes?: { record_id: string }[] })?.quotes ?? []).map(q => q.record_id);
@@ -871,29 +882,29 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     const snapshot = d.db.db.transaction(() => {
       const p = store.project(id), pending = store.getState<boolean>(pendingKey);
       if (!p) return null;
-      if (!p.needs_regen && !pending) {
-        if (!legacy || reviewedDecisions(store, id)) return null;
-        legacy--;
-      }
       return { p, pending, revision: contentRevision(d.db), lang: readGeneral(d.db).language, input: projectSummaryInput(store, id) };
     })();
     if (!snapshot) continue;
     const { p, pending, lang } = snapshot;
     let { input, revision } = snapshot;
     const stillCurrent = () => revision === contentRevision(d.db) && input === projectSummaryInput(store, id);
-    const decisions = p.needs_regen || !pending ? projectDecisions(store, id) : null;
-    if (!p.needs_regen && !pending && !decisions?.canCompare) {
+    const legacyReview = !p.needs_regen && !pending && legacy > 0 && !reviewedDecisions(store, id);
+    if (legacyReview) legacy--;
+    const decisions = p.needs_regen || legacyReview ? projectDecisions(store, id) : null;
+    const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
+    const views: P.ThreadView[] = threads.filter(t => t.brief).map(t => ({ id: t.id, title: t.title, brief: t.brief!, project: p.name, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" }));
+    // A failed brief can finish from its saved detail before the next comparison.
+    const request = pending && !p.needs_regen && p.detail != null ? null : projectRequest(store, id, p.name, views, lang, decisions);
+    if (!p.needs_regen && !pending && !decisions?.canCompare && !request?.canResolve) {
       if (decisions?.changed) d.db.db.transaction(() => { if (stillCurrent()) decisions.save(); }).immediate();
       continue;
     }
     let detail = p.detail;
-    if (p.needs_regen || detail == null || decisions?.canCompare) {
-      const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
+    if (request && (p.needs_regen || detail == null || decisions?.canCompare || request.canResolve)) {
       const last = Math.max(0, ...threads.map(t => t.last_ms ?? 0));
       const salience = threads.reduce((s, t) => s + (t.active_minutes ?? 0) * Math.exp(-(now - (t.last_ms ?? 0)) / (7 * DAY)), 0);
-      const described = threads.filter(t => t.brief);
       // 没有可用线程时清掉旧摘要，避免已移出的生活内容继续从项目摘要注入。
-      if (!described.length && !decisions?.canCompare) {
+      if (!views.length && !decisions?.canCompare && !request.canResolve) {
         store.hub.db.transaction(() => {
           if (!stillCurrent() || !store.project(id)) return;
           store.setState(pendingKey, null);
@@ -902,35 +913,47 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         }).immediate();
         continue;
       }
+      if (request.canResolve) {
+        const reserved = d.db.db.transaction(() => {
+          if (!stillCurrent() || !request.reserve()) return false;
+          input = projectSummaryInput(store, id);
+          return true;
+        }).immediate();
+        if (!reserved) { failed++; continue; }
+      }
       calls++;
-      const views: P.ThreadView[] = described.map(t => ({ id: t.id, title: t.title, brief: t.brief ?? "", project: p.name, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" }));
-      const evidenceKey = `project_evidence_at:${id}`;
-      const request = projectRequest(store, p.id, p.name, views, store.getState<number>(evidenceKey) ?? now - 3 * DAY, lang, decisions ?? undefined);
       const r = await complete<ProjectModelOutput>(d, { tier: "hour", task: "project", system: P.getPrompts(lang).PROJECT_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
-      if (!r.ok) { failed++; continue; }
-      detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
+      if (!r.ok) {
+        if (!r.discarded && request.canResolve) {
+          d.db.db.transaction(() => { if (stillCurrent() && request.stillCurrent()) request.failedResponse(); }).immediate();
+        }
+        failed++; continue;
+      }
+      const reviewingOnly = !p.needs_regen && !decisions?.canCompare && request.canResolve;
+      if (!reviewingOnly) detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
       const applied = store.hub.db.transaction(() => {
         const current = store.project(id);
-        if (!current || !stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
+        if (!current || !stillCurrent() || !request.stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         const replaced = decisions?.apply(r.data.decision_replacements ?? []) ?? 0;
         decisions?.save();
-        request.apply(r.data, now);
-        store.setState(evidenceKey, now);
-        if (replaced) {
+        const resolved = request.apply(r.data, now);
+        if (replaced || reviewingOnly && resolved) {
           store.upsertProject({ ...current, detail: null, brief: null, needs_regen: 1 });
           store.setState(pendingKey, null);
           appliedCall(d.db,r.call_id);
           return "rewrite";
         }
-        store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
-        store.setState(pendingKey, true);
+        if (!reviewingOnly) {
+          store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
+          store.setState(pendingKey, true);
+        }
         input = projectSummaryInput(store, id);
         revision = contentRevision(d.db);
         appliedCall(d.db,r.call_id);
-        return true;
+        return reviewingOnly && !pending ? "checked" : true;
       }).immediate();
       if (!applied) { failed++; continue; }
-      if (applied === "rewrite") continue;
+      if (applied === "rewrite" || applied === "checked") continue;
     }
     if (revision !== contentRevision(d.db)) { failed++; continue; }
     calls++;

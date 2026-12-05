@@ -334,12 +334,12 @@ export class DistillStore {
     return !this.sql.prepare(`SELECT 1 FROM frame_records r LEFT JOIN assignments a ON a.frame_id=r.frame_id
       WHERE r.record_id=? AND a.thread_id IS NOT ?`).get(recordId, threadId);
   }
-  decisionCitations(previous: string, current: string) {
+  decisionCitations(previous: string, current: string | null) {
     return this.getState<{ previous: DecisionCitation | null; current: DecisionCitation | null }>(
-      `decision_cites:${previous}:${current}`);
+      `decision_cites:${previous}:${current ?? ""}`);
   }
-  setDecisionCitations(previous: string, current: string, cites: NonNullable<ReturnType<DistillStore["decisionCitations"]>>) {
-    this.setState(`decision_cites:${previous}:${current}`, cites);
+  setDecisionCitations(previous: string, current: string | null, cites: NonNullable<ReturnType<DistillStore["decisionCitations"]>>) {
+    this.setState(`decision_cites:${previous}:${current ?? ""}`, cites);
   }
   decisionCandidates(projectId: string, order: "created_at" | "valid_at", limit: number): Fact[] {
     return (this.sql.prepare(`SELECT * FROM facts WHERE project_id=? AND invalid_at IS NULL AND thread_id IS NOT NULL

@@ -94,6 +94,7 @@ test("线程与项目简略版只读详细版，不额外带入数百条事实",
   const f = frame("f", [[0,20]]);
   store.setState("digest:t", { frames: [f.id], records: 1 });
   for (let i = 0; i < 300; i++) store.writeFact({ id: `fact-${i}`, thread_id: "t", project_id: "p", kind: "decision", text: `详细版之外的事实 ${i}`, evidence: f.record_ids, origin: "llm", valid_at: iso(base), created_at: iso(base) });
+  for (let i = 0; i < 35; i++) store.writeFact({ id: `user-${i}`, project_id: "p", kind: "decision", text: `详细版之外的事实 ${i}`, evidence: f.record_ids, origin: "user", valid_at: iso(base), created_at: iso(base) });
   store.upsertThread({ ...store.thread("t")!, needs_regen: 1 });
   const m = model(); await digestStep({ db: ctx.db, llm: m.llm }, store, base + MIN); await projectStep({ db: ctx.db, llm: m.llm }, store, base + MIN);
   const briefCalls = m.calls.filter(c => c.system === P.BRIEF_SYSTEM);
@@ -106,7 +107,9 @@ test("线程与项目简略版只读详细版，不额外带入数百条事实",
   }
   const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(m.calls.find(c => c.task === "project")!.prompt)![1]!);
   expect(input.facts).toHaveLength(30);
-  expect(input.completion_evidence).toHaveLength(1);
+  expect(input.facts.every((fact: { origin: string }) => fact.origin === "user")).toBe(true);
+  expect(input.completion_evidence).toEqual([]);
+  expect(input.resolution_pairs).toEqual([]);
 });
 
 test("没有新活动的用户纠错先更新详细版，再派生简略版", async () => {

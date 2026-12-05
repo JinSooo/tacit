@@ -254,7 +254,7 @@ test.each(["detachFact", "detachRecord", "correct", "reclassify", "digestReclass
   } finally { ctx.cleanup(); }
 });
 
-test("同批混入旧记录时按替代依据消解；没有替代事实时考虑长记录结束时间", async () => {
+test("同批混入旧记录时按替代依据消解；没有替代事实或具体原话时保留未决", async () => {
   const ctx = seed();
   try {
     ctx.add("open", "t", "等待核对", "open", note(30, "等待核对"));
@@ -274,7 +274,7 @@ test("同批混入旧记录时按替代依据消解；没有替代事实时考�
     }};
     await digestStep({db:ctx.db,llm},ctx.store,base+70*60_000);
     expect(ctx.store.fact("open")?.superseded_by).toBeTruthy();
-    expect(ctx.store.fact("second")?.invalid_at).toBeTruthy();
+    expect(ctx.store.fact("second")?.invalid_at).toBeNull();
   } finally {ctx.cleanup();}
 });
 
@@ -337,3 +337,35 @@ test("同事项换了称呼，仍能按两侧原文共同提到的安排核对�
     expect(ctx.db.get(old.id)?.body).toContain(proposal);
   } finally { ctx.cleanup(); }
 });
+
+test.each(["exact", "forged", "too early", "wrong version", "test only", "conditional", "user"] as const)(
+  "同事项无替代事实只接受较晚且范围相符的真实结果原话：%s", async mode => {
+    const ctx = seed();
+    try {
+      const topic = "合成面板 v1 macOS 等待上线。";
+      ctx.add("wait", "t", topic, "open", note(30, topic), mode === "user" ? "user" : "llm");
+      const body = mode === "wrong version" ? "合成面板 v1.1 macOS 已上线。"
+        : mode === "test only" ? "合成面板 v1 macOS 测试通过，明天上线。"
+        : mode === "conditional" ? "如果审批通过，合成面板 v1 macOS 已上线。"
+        : "合成面板 v1 macOS 已上线。";
+      const outcome = note(mode === "too early" ? 10 : 60, body);
+      ctx.attach("t", outcome);
+      ctx.store.upsertThread({ ...ctx.store.thread("t")!, needs_regen: 1 });
+      const llm: LLM = { async complete<T>(req: LLMRequest) {
+        if (req.task !== "thread_digest") return { ok: true, data: { brief: "更新合成面板状态" } as T, ms: 1 };
+        const ref = (id: string) => Object.keys(req.refs!).find(key => req.refs![key] === id)!;
+        const text = mode === "forged" ? "合成面板 v1 macOS 已正式上线。"
+          : mode === "conditional" ? "合成面板 v1 macOS 已上线。" : body;
+        return { ok: true, ms: 1, data: { title: "合成面板", detail, domain: "work", in_project: true, status_hint: "active",
+          new_facts: [], invalidate: [{ fact_id: ref("wait"), replaced_by: null, support: { record_id: ref(outcome.id), text } }] } as T };
+      } };
+      await digestStep({ db: ctx.db, llm }, ctx.store, base + 61 * 60_000);
+      expect(ctx.store.fact("wait")?.invalid_at).toBe(mode === "exact" ? outcome.t_start : null);
+      const saved = ctx.store.decisionCitations("wait", null);
+      if (mode === "exact") {
+        expect(saved?.current?.record_id).toBe(outcome.id);
+        expect(ctx.db.stored(outcome.id)!.body.slice(saved!.current!.offset, saved!.current!.offset + saved!.current!.length)).toBe(body);
+      } else expect(saved).toBeNull();
+    } finally { ctx.cleanup(); }
+  },
+);
