@@ -97,6 +97,9 @@ final class HubClient: @unchecked Sendable {
   private var uploadFailure: UploadResponseFailure.Category?
   private var networkRoute: HubBinding.Route?
   private var storageError: String?
+  private var memoryRetryCount = 0
+  private var outboxSaveFailed = false
+  private var batchRejected = false
   private var storedCount = 0
   private var peak = 0
   private var diskStatus = OutboxStatus()
@@ -111,6 +114,24 @@ final class HubClient: @unchecked Sendable {
       return (networkError, uploadFailure)
     }
   }
+  struct CaptureDelivery {
+    let pending: Int
+    let issue: CaptureSaveIssue?
+    let diagnostic: String?
+  }
+
+  var captureDelivery: CaptureDelivery {
+    lock.withLock {
+      let issue: CaptureSaveIssue?
+      if outboxSaveFailed || batchRejected || uploadFailure != nil { issue = .saveFailed }
+      else if memoryRetryCount > 0 { issue = .retryingInMemory }
+      else if networkError != nil, storedCount > 0 { issue = .encryptedOnDisk }
+      else if networkError != nil || storageError != nil { issue = .unavailable }
+      else { issue = nil }
+      return CaptureDelivery(pending: storedCount + pendingWrites, issue: issue, diagnostic: storageError ?? networkError)
+    }
+  }
+
   var pendingCount: Int { lock.lock(); defer { lock.unlock() }; return storedCount + pendingWrites }
   private var sentCount = 0
   private var rejectedCount = 0
@@ -190,6 +211,10 @@ final class HubClient: @unchecked Sendable {
     let becameDegraded = status.degraded && !diskStatus.degraded
     diskStatus = status
     storedCount = buffers[route]?.count ?? 0
+    memoryRetryCount = buffers.values.reduce(0) { $0 + $1.memory.count }
+    outboxSaveFailed = status.quarantined > 0 || buffers.values.contains {
+      $0.hasStorageError && $0.memory.count == 0
+    }
     peak = max(peak, buffers.values.map(\.queuePeak).max() ?? 0)
     pendingWrites -= writesCompleted
     if status.degraded {
@@ -233,7 +258,7 @@ final class HubClient: @unchecked Sendable {
     let observed = try? config.hubRoute()
     if observed != networkRoute {
       networkRoute = observed
-      lock.withLock { networkError = nil; uploadFailure = nil }
+      lock.withLock { networkError = nil; uploadFailure = nil; batchRejected = false }
     }
     guard let route = observed else {
       lock.withLock { networkError = "后台连接配置无法读取，待发送记录已保留。" }
@@ -391,6 +416,7 @@ final class HubClient: @unchecked Sendable {
       if let done = acknowledged {
         if done.0.remote == nil { sentCount += done.2 }
         else if current { remoteSent = (done.0, (remoteSent?.route == done.0 ? remoteSent?.count ?? 0 : 0) + done.2) }
+        if current { batchRejected = done.3 > 0 }
         rejectedCount += done.3
       }
       lock.unlock()

@@ -185,11 +185,11 @@ struct MenuBarPanel: View {
                 .buttonStyle(.plain)
                 .help(L10n.Settings.seeWhatAIHasRead)
             } else if let subtitle {
-              Text(subtitle).help(c.hubError ?? "")
+              Text(subtitle)
             }
           }
-          .font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
-          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+          .font(.system(size: TextSize.caption)).foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
+          .lineLimit(c.saveIssue == nil ? 2 : nil).fixedSize(horizontal: false, vertical: true)
         }
       }
       Spacer(minLength: 8)
@@ -233,7 +233,7 @@ struct MenuBarPanel: View {
   /// 发送异常优先；正常记录时和侧栏一样写“AI 今天查了 N 次”，0 次不写（docs/rules/settings-ui.md，2026-12-05）。
   var subtitle: String? {
     let c = store.capture
-    if c.hubError != nil { return L10n.text(zh: "连不上后台服务，记录暂存在内存里", en: "Can't reach the background service. Records are temporarily held in memory.") }
+    if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     return nil
