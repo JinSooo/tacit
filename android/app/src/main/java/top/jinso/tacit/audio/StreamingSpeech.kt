@@ -6,6 +6,7 @@ internal const val MIN_VOICE_SAMPLES = SAMPLE_RATE / 2
 // is a backstop for speech that never falls below it; ordinary spans still end on silence.
 internal const val MAX_OPEN_VOICE_SAMPLES = 20 * SAMPLE_RATE
 private const val VAD_LOOKBACK = SAMPLE_RATE
+private const val VAD_REPLAY = (MIN_VOICE_SAMPLES / VAD_FRAME_SAMPLES + 2) * VAD_FRAME_SAMPLES
 
 internal data class DetectedSpeech(val start: Long, val samples: FloatArray)
 
@@ -23,6 +24,7 @@ internal class StreamingSpeech(private val detector: SpeechDetector) : AutoClose
     private var filled = 0
     private var processed = 0L
     private var origin = 0L
+    private var splitAt = 0L
     private var openAt: Long? = null
     val settledBefore: Long get() = (openAt ?: processed) - VAD_LOOKBACK
 
@@ -39,11 +41,7 @@ internal class StreamingSpeech(private val detector: SpeechDetector) : AutoClose
             feed(processed + frame.size, onSpeech)
             filled = 0
             if (openAt?.let { processed - it >= MAX_OPEN_VOICE_SAMPLES } == true) {
-                detector.flush()
-                emit(processed, onSpeech)
-                detector.reset()
-                origin = processed
-                openAt = null
+                forceBoundary(onSpeech)
             }
         }
     }
@@ -66,14 +64,44 @@ internal class StreamingSpeech(private val detector: SpeechDetector) : AutoClose
         openAt = if (detector.speaking) openAt ?: processed else null
     }
 
+    private fun forceBoundary(onSpeech: (DetectedSpeech) -> Unit) {
+        detector.flush()
+        var replay: FloatArray? = null
+        try {
+            emit(processed) { span ->
+                // Warm up only after an artificial split. This lets a continuous tail
+                // shorter than the natural minimum form a span without decoding old samples twice.
+                if (span.start + span.samples.size == processed && span.samples.size >= VAD_REPLAY) {
+                    replay = span.samples.copyOfRange(span.samples.size - VAD_REPLAY, span.samples.size)
+                }
+                onSpeech(span)
+            }
+            detector.reset()
+            splitAt = processed
+            val context = replay
+            origin = processed - (context?.size ?: 0)
+            if (context != null) {
+                for (offset in context.indices step frame.size) {
+                    context.copyInto(frame, 0, offset, offset + frame.size)
+                    detector.accept(frame)
+                }
+                emit(processed, onSpeech)
+            }
+            openAt = processed.takeIf { detector.speaking }
+        } finally { replay?.fill(0f) }
+    }
+
     private fun emit(realEnd: Long, onSpeech: (DetectedSpeech) -> Unit) {
         while (true) {
             val segment = detector.next() ?: break
-            val start = origin + segment.start
-            val length = minOf(segment.samples.size.toLong(), realEnd - start).toInt()
+            val detected = origin + segment.start
+            val start = maxOf(detected, splitAt)
+            val end = minOf(detected + segment.samples.size, realEnd)
             try {
-                if (length < MIN_VOICE_SAMPLES) continue
-                val samples = if (length == segment.samples.size) segment.samples else segment.samples.copyOf(length)
+                val continued = detected < splitAt
+                if (end <= start || (!continued && end - start < MIN_VOICE_SAMPLES)) continue
+                val samples = if (start == detected && end == detected + segment.samples.size) segment.samples
+                    else segment.samples.copyOfRange((start - detected).toInt(), (end - detected).toInt())
                 try { onSpeech(DetectedSpeech(start, samples)) } finally { samples.fill(0f) }
             } finally { segment.samples.fill(0f) }
         }

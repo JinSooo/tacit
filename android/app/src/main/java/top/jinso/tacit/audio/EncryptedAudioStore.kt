@@ -326,10 +326,10 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         val hasTranscripts = transcripts().any { it.getString("conversationId") == conversationId }
         val clips = clips().associateBy { it.audioClipId() }
         val selected = clips.values.filter { clip ->
-            clip.optString("conversation") == conversationId &&
-                clip.getJSONArray("utterances").objects().none { it.optString("record").isNotEmpty() } &&
-                clip.continuationOwner(clips)?.getJSONArray("utterances")?.objects().orEmpty()
-                    .none { it.audioContinuation()?.clipId == clip.audioClipId() && it.has("record") }
+            val rows = clip.getJSONArray("utterances").objects()
+            clip.optString("conversation") == conversationId && rows.none { it.has("record") } &&
+                (rows.isNotEmpty() || clip.continuationOwner(clips)?.getJSONArray("utterances")?.objects().orEmpty()
+                    .none { it.audioContinuation()?.clipId == clip.audioClipId() && it.has("record") })
         }.map { it.audioClipId() }.toSet()
         if (selected.isEmpty()) {
             return if (hasTranscripts) DeleteConversationAudioResult.ALREADY_TRANSCRIBED
