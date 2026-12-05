@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { constants, Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
@@ -16,13 +16,14 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
-function fixture(browser: Browser, profile = "Default", home?: string) {
+function fixture(browser: Browser, profile = "Default", home?: string, wal = process.platform === "win32") {
   home ??= mkdtempSync(join(tmpdir(), "ra-browser-test-"));
   if (!homes.includes(home)) homes.push(home);
   const file = join(home, browser.pathGlob.replace("*", profile));
   mkdirSync(dirname(file), { recursive: true });
   const db = new Database(file);
   databases.push(db);
+  if (wal) db.exec("PRAGMA journal_mode=WAL;");
   switch (browser.engine) {
     case "chromium":
       db.exec(`CREATE TABLE urls (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR);
@@ -358,7 +359,7 @@ test("Safari 缺少历史库时给出固定诊断，其他浏览器仍正常工�
   const result = await collect(f.home, [BROWSERS[4]!, BROWSERS[0]!]);
   expect(result.records).toHaveLength(1);
   expect(result.failed).toBe(false);
-  expect(result.logs).toEqual(["Safari：历史库不存在（ENOENT），已跳过。"]);
+  expect(result.logs).toEqual(["Safari：历史库不存在，已跳过。"]);
 });
 
 test.skipIf(process.platform !== "darwin")("系统沙箱拒绝 Safari，允许 Chrome 只读 WAL 并继续产出", async () => {
@@ -395,6 +396,109 @@ test("其他浏览器损坏时保留原游标，继续处理其余浏览器", as
   expect(result.failed).toBe(true);
   expect(result.records).toHaveLength(1);
   expect(result.state.profiles["Chrome:Default"]).toBeUndefined();
+});
+
+test("换库后重叠访问与墓碑保持有效，恢复旧库后只接收没读过的访问", async () => {
+  const chrome = BROWSERS[0]!, old = fixture(chrome, "Default", undefined, false);
+  old.add(500, NOW - 60_000, "https://old.example/start");
+  old.add(501, NOW - 50_000, "https://old.example/end");
+  old.add(502, NOW - 45_000, "https://kept.example/page");
+  databases.splice(databases.indexOf(old.db), 1);
+  old.db.close();
+  const first = await collect(old.home, [chrome]);
+  expect(first.records.map(record => record.source_ref)).toEqual(["Chrome:Default:500", "Chrome:Default:502"]);
+  const hub = new HubDB(join(old.home, "fictional-hub.sqlite"), "synthetic");
+  try {
+    expect(hub.ingest(first.records)).toMatchObject({ accepted: 2 });
+    expect(hub.deleteMany([first.records[0]!.id])).toBe(1);
+    renameSync(old.file, old.file + ".backup");
+
+    const fresh = fixture(chrome, "Default", old.home, false);
+    // A restored fragment can contain only the second page of the deleted span,
+    // and the import can give that same visit a different row ID.
+    fresh.add(1, NOW - 50_000, "https://old.example/end");
+    fresh.add(2, NOW - 45_000, "https://kept.example/page");
+    fresh.add(3, NOW - 30_000, "https://fresh.example/new");
+    databases.splice(databases.indexOf(fresh.db), 1);
+    fresh.db.close();
+    const recovered = await collect(old.home, [chrome], first.state);
+    expect(recovered.records.map(record => record.context?.url)).toEqual(["https://fresh.example/new"]);
+    expect(recovered.state.profiles["Chrome:Default"]?.lastId).toBe(3);
+    expect(hub.ingest(recovered.records)).toMatchObject({ accepted: 1 });
+    expect((await collect(old.home, [chrome], recovered.state)).records).toEqual([]);
+    const replay = await collect(old.home, [chrome], recovered.state, new Date(NOW - 120_000));
+    expect(replay.records.map(record => record.source_ref)).toEqual(recovered.records.map(record => record.source_ref));
+    expect(hub.ingest(replay.records)).toMatchObject({ duplicates: 1 });
+
+    renameSync(fresh.file, fresh.file + ".newer");
+    renameSync(old.file + ".backup", old.file);
+    const restored = new Database(old.file);
+    restored.exec(`DELETE FROM visits WHERE id = 500;
+      INSERT INTO urls VALUES (503, 'https://restored.example/new', 'A fictional restored page');
+      INSERT INTO visits VALUES (503, 503, ${(NOW - Date.UTC(1601, 0, 1)) * 1000}, 0);`);
+    restored.close();
+    const resumed = await collect(old.home, [chrome], recovered.state);
+    expect(resumed.records.map(record => record.context?.url)).toEqual(["https://restored.example/new"]);
+    expect(hub.ingest(resumed.records)).toMatchObject({ accepted: 1 });
+    expect(hub.list(new URLSearchParams()).records.map(record => record.context?.url).sort())
+      .toEqual(["https://fresh.example/new", "https://kept.example/page", "https://restored.example/new"]);
+  } finally {
+    hub.close();
+  }
+});
+
+test("原文件清库且主键涨过旧上限时仍识别变化，新访问不会撞旧墓碑", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.add(1, NOW - 60_000, "https://prior.example/one");
+  const first = await collect(f.home, [chrome]);
+  const hub = new HubDB(join(f.home, "fictional-hub.sqlite"), "synthetic");
+  try {
+    expect(hub.ingest(first.records)).toMatchObject({ accepted: 1 });
+    expect(hub.deleteMany([first.records[0]!.id])).toBe(1);
+    f.db.exec("DELETE FROM visits; DELETE FROM urls");
+    f.add(1, NOW, "https://fresh.example/one");
+    f.add(2, NOW + 1_000, "https://elsewhere.example/two");
+    const current = await collect(f.home, [chrome], first.state);
+    expect(current.records.map(record => record.context?.url)).toEqual(["https://fresh.example/one", "https://elsewhere.example/two"]);
+    expect(hub.ingest(current.records)).toMatchObject({ accepted: 2, duplicates: 0 });
+    const retry = await collect(f.home, [chrome], first.state);
+    expect(retry.records.map(record => record.source_ref)).toEqual(current.records.map(record => record.source_ref));
+    expect(hub.ingest(retry.records)).toMatchObject({ accepted: 0, duplicates: 2 });
+  } finally {
+    hub.close();
+  }
+});
+
+test("旧游标升级前已回退时，只重读比最后已知访问更新的行", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.add(1, NOW - 70_000, "https://old.example/deleted");
+  f.add(2, NOW - 10_000, "https://new.example/arrival");
+  const legacy: BrowserState = { version: 1, profiles: {
+    "Chrome:Default": { lastId: 500, recent: [["a".repeat(64), NOW - 60_000]] },
+  } };
+  const upgraded = await collect(f.home, [chrome], legacy);
+  expect(upgraded.records.map(record => record.context?.url)).toEqual(["https://new.example/arrival"]);
+  expect(upgraded.state.profiles["Chrome:Default"]?.lastId).toBe(2);
+  expect((await collect(f.home, [chrome], upgraded.state)).records).toEqual([]);
+});
+
+test("原库旧片段首行过期后重导，片段余下的页面不会绕过墓碑", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.add(1, NOW - 90_000, "https://deleted.example/start");
+  f.add(2, NOW - 80_000, "https://deleted.example/end");
+  for (let id = 3; id <= 7; id++) f.add(id, NOW - 70_000 + id, `https://other-${id}.example/page`);
+  const first = await collect(f.home, [chrome]);
+  const hub = new HubDB(join(f.home, "fictional-hub.sqlite"), "synthetic");
+  try {
+    expect(hub.ingest(first.records)).toMatchObject({ accepted: 6 });
+    expect(hub.deleteMany([first.records[0]!.id])).toBe(1);
+    f.db.exec("DELETE FROM visits WHERE id = 1");
+    const replay = await collect(f.home, [chrome], first.state, new Date(NOW - 100_000));
+    expect(replay.records.map(record => record.source_ref)).toEqual(first.records.slice(1).map(record => record.source_ref));
+    expect(hub.ingest(replay.records)).toMatchObject({ accepted: 0, duplicates: 5 });
+  } finally {
+    hub.close();
+  }
 });
 
 test("URL 原始查询串不变，凭据含冒号、编码及 @ 时完全移除", () => {
@@ -474,7 +578,7 @@ test("Windows 分别从 Local 和 Roaming 读四种浏览器，并用 exe 标识
 });
 
 test("Windows 被锁的历史库写固定诊断并跳过，其他浏览器继续输出", async () => {
-  const chrome = fixture(WINDOWS_BROWSERS[0]!);
+  const chrome = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, false);
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW);
   edge.add(1, NOW);
