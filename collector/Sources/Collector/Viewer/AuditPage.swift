@@ -1,15 +1,58 @@
 import SwiftUI
-import CollectorCore
+import Observation
+import enum CollectorCore.AgentTools
+import enum CollectorCore.AppLanguage
+import enum CollectorCore.AuditGrouping
+import enum CollectorCore.L10n
+import enum CollectorCore.UserFacingError
+import enum CollectorCore.ViewerFormat
+import struct CollectorCore.AuditRead
+
+@MainActor @Observable
+final class AuditPagination {
+  typealias Page = (reads: [AuditRead], next: String?)
+
+  private(set) var reads: [AuditRead] = []
+  private(set) var cursor: String?
+  private(set) var error: String?
+  private(set) var loading = false
+  private var requestID = 0
+
+  @discardableResult
+  func load(reset: Bool, fetch: (String?) async throws -> Page) async -> [AuditRead]? {
+    guard reset || (!loading && cursor != nil) else { return nil }
+    if reset {
+      reads = []
+      cursor = nil
+    }
+    requestID += 1
+    let id = requestID
+    loading = true
+    error = nil
+    defer { if id == requestID { loading = false } }
+    do {
+      let page = try await fetch(cursor)
+      guard !Task.isCancelled, id == requestID else { return nil }
+      let existing = Set(reads.map(\.id))
+      reads += page.reads.filter { !existing.contains($0.id) }
+      cursor = page.next
+      return page.reads
+    } catch is CancellationError {
+      return nil
+    } catch {
+      guard !Task.isCancelled, id == requestID else { return nil }
+      self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      return nil
+    }
+  }
+}
 
 /// Agent 每次读了什么。
 struct AuditPage: View {
   @Environment(ViewerStore.self) private var store
   @State private var tool = ""
   @State private var observedTools: Set<String> = []
-  @State private var reads: [AuditRead] = []
-  @State private var cursor: String?
-  @State private var error: String?
-  @State private var loading = false
+  @State private var pagination = AuditPagination()
   @State private var expanded: Set<String> = []
   @State private var targets: [String: (kind: String, title: String)?] = [:]
 
@@ -26,12 +69,12 @@ struct AuditPage: View {
             }
           }
         }
-        if reads.isEmpty {
-          if loading { Placeholder(kind: .loading).frame(height: 240) }
-          else if let error { Placeholder(kind: .error(error) { Task { await load(reset: true) } }).frame(height: 240) }
+        if pagination.reads.isEmpty && pagination.cursor == nil {
+          if pagination.loading { Placeholder(kind: .loading).frame(height: 240) }
+          else if let error = pagination.error { Placeholder(kind: .error(error) { Task { await load(reset: true) } }).frame(height: 240) }
           else { Placeholder(kind: .empty("eye-slash", L10n.aiToolsHaventReadAnythingYet)).frame(height: 240) }
         }
-        let days = Dictionary(grouping: reads) { Calendar.current.startOfDay(for: $0.date ?? .distantPast) }.sorted { $0.key > $1.key }
+        let days = Dictionary(grouping: pagination.reads) { Calendar.current.startOfDay(for: $0.date ?? .distantPast) }.sorted { $0.key > $1.key }
         ForEach(days, id: \.key) { day, rows in
           Text(ViewerFormat.dayTitle(day)).sectionTitle().accessibilityAddTraits(.isHeader).padding(.top, 16).padding(.bottom, 8)
           let groups = AuditGrouping.group(rows)
@@ -53,9 +96,20 @@ struct AuditPage: View {
           }
           .settingsGroup()
         }
-        if cursor != nil {
-          ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(24)
-            .onAppear { Task { await load(reset: false) } }
+        if let cursor = pagination.cursor {
+          if let error = pagination.error {
+            ReadingNote(text: error, tone: .problem) { Task { await load(reset: false) } }
+              .frame(maxWidth: .infinity).padding(24)
+          } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(24)
+              .id(cursor)
+              .onAppear {
+                Task {
+                  guard pagination.cursor == cursor, pagination.error == nil else { return }
+                  await load(reset: false)
+                }
+              }
+          }
         }
       }
       .modifier(RuntimeColumn())
@@ -75,27 +129,16 @@ struct AuditPage: View {
   }
 
   func load(reset: Bool) async {
-    if loading && !reset { return }
     let requestedTool = tool
-    loading = true; defer { if tool == requestedTool { loading = false } }
-    do {
-      let page = try await store.api.audit(tool: requestedTool.isEmpty ? nil : requestedTool, cursor: reset ? nil : cursor)
-      guard !Task.isCancelled, tool == requestedTool else { return }
-      if requestedTool.isEmpty {
-        if reset { observedTools = [] }
-        observedTools.formUnion(page.reads.map(\.tool))
-      }
-      reads = reset ? page.reads : reads + page.reads.filter { r in !reads.contains { $0.id == r.id } }
-      cursor = page.next; error = nil
-      // 副标题要显示读的是哪个线程或项目。
-      let ids = page.reads.compactMap { $0.args["id"]?.text }
-      Task { await resolve(ids) }
-    } catch is CancellationError {
-    } catch {
-      guard !Task.isCancelled, tool == requestedTool else { return }
-      self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
-      if reset { reads = [] }
+    guard let page = await pagination.load(reset: reset, fetch: { cursor in
+      try await store.api.audit(tool: requestedTool.isEmpty ? nil : requestedTool, cursor: cursor)
+    }), tool == requestedTool else { return }
+    if requestedTool.isEmpty {
+      if reset { observedTools = [] }
+      observedTools.formUnion(page.map(\.tool))
     }
+    let ids = page.compactMap { $0.args["id"]?.text }
+    Task { await resolve(ids) }
   }
 
   func resolve(_ ids: [String]) async {

@@ -126,7 +126,8 @@ public struct CallSnapshot: Decodable, Sendable {
     case "expired": return L10n.text(zh: "已超过 7 天，正文已清除。", en: "The call content was cleared after 7 days.")
     case "not_recorded": return L10n.text(zh: "这次调用发生时没有保存正文，无法还原当时发送的内容。", en: "This call has no saved content.")
     case "unavailable": return L10n.text(zh: "当时未能保存正文。", en: "The call content couldn't be saved.")
-    default: return nil
+    case "available": return nil
+    default: return L10n.text(zh: "找不到当时保存的正文。", en: "The saved call content is unavailable.")
     }
   }
   public var inputText: String {
@@ -138,6 +139,78 @@ public struct BackgroundLogPage: Decodable, Sendable {
   public let events: [JSONValue]
   public let skipped: Int
   public let modifiedAt: String?
+}
+
+/// The service supplies filtered diagnostic fields. Present only known labels in the row.
+public struct BackgroundLogEvent {
+  private let fields: [String: JSONValue]
+
+  public init(_ event: JSONValue) {
+    if case .object(let fields) = event { self.fields = fields }
+    else { fields = [:] }
+  }
+
+  public var date: Date? { fields["at"]?.text.flatMap(ViewerTime.parse) }
+
+  public var title: String {
+    switch fields["step"]?.text {
+    case "assign", "classify": return L10n.text(zh: "判断活动归属", en: "Group activities")
+    case "digest": return L10n.text(zh: "整理事项", en: "Summarize tasks")
+    case "projects": return L10n.text(zh: "更新项目进展", en: "Update project progress")
+    case "day", "day_polish", "today": return L10n.text(zh: "更新时间线", en: "Update the timeline")
+    case "conversations": return L10n.text(zh: "总结对话", en: "Summarize conversations")
+    case "storage_busy": return L10n.text(zh: "记录库正忙", en: "Record storage is busy")
+    default: break
+    }
+    switch fields["code"]?.text {
+    case "started": return L10n.text(zh: "开始采集", en: "Activity capture started")
+    case "outbox_degraded": return L10n.text(zh: "暂时无法加密保存待发送记录", en: "Encrypted storage for pending records is temporarily unavailable")
+    case "outbox_dropped": return L10n.text(zh: "部分待发送记录已丢弃", en: "Some pending records were discarded")
+    case "status_write_failed": return L10n.text(zh: "无法保存运行状态", en: "Couldn't save the runtime status")
+    case "audio_worker_launch_failed": return L10n.text(zh: "无法启动转写", en: "Couldn't start transcription")
+    case "audio_worker_exit": return L10n.text(zh: "转写已停止", en: "Transcription stopped")
+    default: break
+    }
+    if let location = fields["location"]?.text {
+      if location == "settings.agents" { return L10n.text(zh: "更新 AI 工具连接", en: "Update AI tool connection") }
+      if location.hasPrefix("agent.") { return L10n.text(zh: "处理 AI 工具请求", en: "Handle an AI tool request") }
+      if location.hasPrefix("devices.") || location.hasPrefix("relay.") || location.hasPrefix("projection.") {
+        return L10n.text(zh: "处理设备连接", en: "Handle a device connection")
+      }
+      return L10n.text(zh: "处理后台请求", en: "Handle a background request")
+    }
+    if ["round", "slice", "assign", "digest", "lifecycle", "days"].contains(where: { fields[$0] != nil }) {
+      return L10n.text(zh: "整理记录", en: "Summarize records")
+    }
+    return L10n.text(zh: "后台事件", en: "Background event")
+  }
+
+  public var result: String? {
+    let didFail: Bool
+    switch fields["ok"] {
+    case .bool(let ok): didFail = !ok
+    case .number(let ok) where ok == 0 || ok == 1: didFail = ok == 0
+    default:
+      if fields["location"] != nil { didFail = true } // Entries from the service's failure logger.
+      else if let category = fields["category"]?.text, ModelErrorText.isCode(category) {
+        return ModelErrorText.plain(category)
+      } else if Self.hasFailures(fields) {
+        return L10n.text(zh: "有步骤未完成", en: "Some steps didn't complete")
+      } else { return nil }
+    }
+    if didFail, let category = fields["category"]?.text, ModelErrorText.isCode(category) {
+      return ModelErrorText.plain(category)
+    }
+    return didFail ? L10n.failed : L10n.text(zh: "已完成", en: "Completed")
+  }
+
+  private static func hasFailures(_ fields: [String: JSONValue]) -> Bool {
+    if case .number(let failed) = fields["failed"], failed > 0 { return true }
+    return fields.values.contains {
+      if case .object(let nested) = $0 { return hasFailures(nested) }
+      return false
+    }
+  }
 }
 
 extension JSONValue {

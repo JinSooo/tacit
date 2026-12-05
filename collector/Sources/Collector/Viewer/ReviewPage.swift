@@ -8,6 +8,10 @@ struct ReviewPage: View {
 
   static func allowsDayRecords(backendSetup: AppSetup.ChecklistStep?) -> Bool { backendSetup == nil }
 
+  static func showsDayRecordsLink(hasOriginalRecords: Bool?, selection: TimelineDaySelection) -> Bool {
+    hasOriginalRecords ?? selection.hasActivity
+  }
+
   var body: some View {
     TimelineView(.everyMinute) { clock in
       let today = Calendar.current.startOfDay(for: clock.date)
@@ -142,6 +146,15 @@ private struct ReviewDayContent: View {
       }
     }
     .task(id: store.isRemoteBackend) {
+      guard !store.isRemoteBackend else { reading.setupTools = nil; return }
+      while !Task.isCancelled {
+        let tools = try? await store.api.agentTools()
+        guard !Task.isCancelled else { return }
+        reading.setupTools = tools
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+    .task(id: store.isRemoteBackend) {
       guard !store.isRemoteBackend else { return }
       let dataDir = Config.load().dataDir
       while !Task.isCancelled {
@@ -229,10 +242,12 @@ private struct ReviewDayContent: View {
         }
       }
       SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
-                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
-                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
+                     readiness: localSetup == nil ? reading.setup.map {
+                       SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
+                     } : nil,
                      minuteModel: reading.setup?.minuteModel)
         .transition(.notice)
+      BackupReminderLine()
       if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
@@ -286,7 +301,7 @@ private struct ReviewDayContent: View {
     @Bindable var filter = reading.detailed
     let lanes = self.lanes, devices = self.devices
     Section {
-      Button(L10n.addANoteMenu) { store.addingNote = true }.keyboardShortcut("n")
+      Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
     }
     if density == .compact {
       Section {
@@ -428,7 +443,9 @@ private struct ReviewDayContent: View {
             .rollingNumber(at)
         }
         if hasNote { Spacer(minLength: 0) }
-        if allowsDayRecords {
+        if allowsDayRecords, ReviewPage.showsDayRecordsLink(
+          hasOriginalRecords: records.value.map { !$0.isEmpty }, selection: selection
+        ) {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }
       }
@@ -453,11 +470,11 @@ private struct ReviewDayContent: View {
   private func loadSetup() async {
     let remote = store.isRemoteBackend
     do {
-      let readiness = try await store.api.setupReadiness(includeLocalTools: !remote)
-      let config = readiness.health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
+      let health = try await store.api.distillHealth()
+      let config = health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
       try Task.checkCancellation()
       guard remote == store.isRemoteBackend else { return }
-      reading.setup = (readiness, config)
+      reading.setup = (health, config)
     } catch is CancellationError {
     } catch {
       if remote == store.isRemoteBackend { reading.setup = nil }
@@ -509,7 +526,7 @@ private struct ReviewDayContent: View {
     }
     let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today, now: now)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
-    let needsRecords = density == .detailed || !selection.hasContent
+    let needsRecords = density == .detailed || !selection.hasActivity
     var nextRecords: [HistoryRecord]?
     var recordsError: String?
     if needsRecords {

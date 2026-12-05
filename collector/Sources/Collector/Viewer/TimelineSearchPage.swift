@@ -150,7 +150,7 @@ struct TimelineSearchPage: View {
     @Bindable var reading = self.reading
     let filter = reading.filter
     let found = result?.filter == filter && result?.revision == store.revision ? result?.records.map(\.source) ?? [] : []
-    let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 })
+    let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 }, catalog: store.capture.sources)
     return HStack(spacing: 8) {
       Menu {
         Picker(L10n.text(zh: "日期", en: "Date"), selection: Binding(get: { filter.days }, set: { reading.filter.days = $0 })) {
