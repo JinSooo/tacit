@@ -39,25 +39,48 @@ struct TimelineSegmentRow: View {
   let onToggle: () -> Void
   @Environment(ViewerStore.self) private var store
   @State private var hovering = false
+  @State private var onScreen = false
+  @State private var polish: Polish?
 
   private static let rowPadding: CGFloat = 14
 
+  private struct Copy: Equatable {
+    let day: Date
+    let isDraft: Bool
+    let title: String
+    let description: String
+  }
+
+  private struct Polish {
+    var previous: Copy?
+    let moment: InkMoment
+  }
+
+  private var copy: Copy {
+    Copy(day: day, isDraft: isDraft, title: isDraft ? L10n.draftTitle(item.title) : item.title,
+         description: item.description)
+  }
+
   var body: some View {
+    let copy = self.copy
+    let previous = polish?.previous
+    let textMoment = previous == nil ? nil : polish?.moment
     VStack(alignment: .leading, spacing: 0) {
       Button { Motion.animate { onToggle() } } label: {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           TimelineTimeColumn(times: ReviewTime.times(item, on: day))
             .padding(.trailing, TimelineReadingLayout.gutter)
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 0) {
             // 出处只占标题那一行的右端；描述在下面占满整栏，每段都在同一条右边线换行。
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-              // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
-              marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
-                .contentTransition(.interpolate)
-                .frame(maxWidth: .infinity, alignment: .leading)
+              InkCrossfadeText(current: title(copy), previous: previous.map(title),
+                               moment: textMoment, delay: InkMoments.titleDelay)
               sources.padding(.leading, 20)
             }
-            description
+            if !copy.description.isEmpty || previous?.description.isEmpty == false {
+              InkCrossfadeText(current: description(copy), previous: previous.map(description),
+                               moment: textMoment, delay: InkMoments.descriptionDelay)
+            }
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -95,17 +118,38 @@ struct TimelineSegmentRow: View {
         .accessibilityHidden(true).allowsHitTesting(false)
     }
     .overlay(alignment: .topLeading) {
-      // 同一个圆点：草稿是空心环，整理好后原位填实；展开时染成铜绿。
-      let color = expanded ? accent : Palette.muted
-      let diameter: CGFloat = isDraft ? 7 : 5
-      Circle().fill(isDraft ? Palette.paper : color)
-        .overlay(Circle().strokeBorder(color, lineWidth: isDraft ? 1 : 0))
-        .frame(width: diameter, height: diameter)
-        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth) - (diameter - 1) / 2,
-                y: Self.rowPadding + 9.5 - diameter / 2)
-        .animation(Motion.standard, value: isDraft)
+      InkDot(isDraft: isDraft, color: expanded ? accent : Palette.muted, accent: accent, moment: polish?.moment)
+        .background {
+          if polish != nil { Color.clear.onInkWindowHide { polish = nil } }
+        }
+        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth) - (InkDot.diameter - 1) / 2,
+                y: Self.rowPadding + 9.5 - InkDot.diameter / 2)
         .animation(Motion.quick, value: expanded)
-      .accessibilityHidden(true).allowsHitTesting(false)
+    }
+    .onInkVisibilityChange { visible in
+      onScreen = visible
+      if !visible { polish = nil }
+    }
+    .onChange(of: copy) { old, new in
+      if InkMoments.shouldPolish(wasDraft: old.isDraft, isDraft: new.isDraft, sameDay: old.day == new.day,
+                                 visible: onScreen && WindowVisibility.visible) {
+        polish = Polish(previous: old, moment: InkMoment(reduced: Motion.reduced))
+      } else {
+        polish = nil
+      }
+    }
+    .onDisappear { polish = nil }
+    .task(id: polish?.moment) {
+      guard let moment = polish?.moment else { return }
+      do {
+        try await Task.sleep(for: .seconds(moment.reduced ? InkMoments.briefFade : InkMoments.polishTextDuration))
+        guard polish?.moment == moment else { return }
+        if !moment.reduced {
+          polish?.previous = nil
+          try await Task.sleep(for: .seconds(InkMoments.polishDuration - InkMoments.polishTextDuration))
+        }
+      } catch { return }
+      if polish?.moment == moment { polish = nil }
     }
   }
 
@@ -114,12 +158,24 @@ struct TimelineSegmentRow: View {
     return Text(SearchText.attributed(SearchSnippet.highlight(text, query: highlight), accent: accent))
   }
 
-  @ViewBuilder private var description: some View {
-    if !item.description.isEmpty {
-      marked(item.description).font(.system(size: TextSize.body))
+  private func title(_ copy: Copy) -> some View {
+    marked(copy.title).font(.system(size: TextSize.title, weight: copy.isDraft ? .regular : .medium))
+      .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+      .contentTransition(.interpolate)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private func description(_ copy: Copy) -> some View {
+    if copy.description.isEmpty {
+      Color.clear.frame(height: 0)
+    } else {
+      marked(copy.description).font(.system(size: TextSize.body))
         .lineSpacing(TextSize.lineSpacing(TextSize.body) + 2)
         .foregroundStyle(Palette.readingBody)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 6)
         .contentTransition(.opacity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
