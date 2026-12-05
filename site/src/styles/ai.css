@@ -103,7 +103,8 @@
 
 .ai-tool {
   display: flex;
-  align-items: center;
+  /* 调用折成两行时，放大镜跟着第一行，不落到两行中间。 */
+  align-items: flex-start;
   gap: 8px;
   color: var(--muted);
   margin-block: 8px;
@@ -112,6 +113,7 @@
 
 .ai-tool svg {
   flex: none;
+  margin-block-start: calc((1lh - 16px) / 2);
 }
 
 .ai-source {
