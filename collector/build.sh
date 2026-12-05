@@ -9,7 +9,11 @@ BIN="$(./swift.sh build -c release --show-bin-path)"
 APP="build/Tacit.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/Collector" "$APP/Contents/MacOS/Tacit"
-VERSION="$(git -C .. rev-parse --short HEAD 2>/dev/null || echo dev)"
+# CFBundleVersion 是构建时间（UTC，14 位数字）。Sparkle 安装前按自己的版本规则比较新旧 CFBundleVersion，新的不比旧的大
+# 就当作降级、拒绝安装。以前写的是提交号，它比的是开头那串数字，0.13.0（8644cbdf）因此装不上 0.14.0（464c61f6）
+# （2026-12-06）。14 位数字比任何 8 位提交号都大，Sparkle 按 64 位整数比。提交号另存在 TacitCommit，给诊断信息用。
+BUILD="$(date -u +%Y%m%d%H%M%S)"
+COMMIT="$(git -C .. rev-parse --short HEAD 2>/dev/null || echo dev)"
 # 不声明 CFBundleLocalizations=zh-Hans：声明后中文正文按全宽标点排版，"、""，"后多出半个字的空隙
 # （宋体正是为避免这个才选的），应用名也会被系统换成中文、和记录标题对不上。系统菜单和对话框的中文在代码里补。
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -24,8 +28,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>NSAccentColorName</key><string>AccentColor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.14.0</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>0.14.1</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>TacitCommit</key><string>$COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>CFBundleURLTypes</key>
@@ -58,7 +63,7 @@ cat > "$WIDGET/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>TacitWidget</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSExtension</key><dict>
     <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>

@@ -6,9 +6,12 @@ public struct DiagnosticBuild: Sendable {
   public let version: String
   public let build: String
 
+  /// 打包时的提交号。CFBundleVersion 是构建时间，留给 Sparkle 判断新旧（collector/build.sh）。
+  public static let commitKey = "TacitCommit"
+
   public init(bundle: Bundle = .main) {
     version = Self.identifier(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString"))
-    build = Self.identifier(bundle.object(forInfoDictionaryKey: "CFBundleVersion"))
+    build = Self.identifier(bundle.object(forInfoDictionaryKey: Self.commitKey))
   }
 
   private static func identifier(_ value: Any?) -> String {
