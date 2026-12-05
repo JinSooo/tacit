@@ -1,0 +1,14 @@
+{
+  "window": { "width": 1200, "height": 820, "scale": 2 },
+  "scenes": [
+    { "id": "01", "page": "timeline", "language": "en", "theme": "light", "file": "mac-timeline-en-light.png" },
+    { "id": "01", "page": "timeline", "language": "en", "theme": "dark", "file": "mac-timeline-en-dark.png" },
+    { "id": "01", "page": "timeline", "language": "zh", "theme": "light", "file": "mac-timeline-zh-light.png" },
+    { "id": "01", "page": "timeline", "language": "zh", "theme": "dark", "file": "mac-timeline-zh-dark.png" },
+    { "id": "10", "page": "setup", "language": "en", "theme": "light", "file": "mac-setup-en-light.png" },
+    { "id": "13", "page": "search", "language": "en", "theme": "light", "file": "mac-search-en-light.png" },
+    { "id": "04", "page": "project", "language": "en", "theme": "light", "file": "mac-project-en-light.png" },
+    { "id": "03", "page": "details", "language": "en", "theme": "light", "file": "mac-day-records-en-light.png" },
+    { "id": "15", "page": "ai", "language": "en", "theme": "light", "file": "mac-ai-settings-en-light.png" }
+  ]
+}

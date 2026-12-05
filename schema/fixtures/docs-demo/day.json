@@ -1,0 +1,161 @@
+{
+  "date": "2026-12-02",
+  "timeZone": "Asia/Shanghai",
+  "device": { "id": "mac", "name": { "en": "Studio Mac", "zh": "工作室 Mac" } },
+  "summary": {
+    "en": "Tide Notes reorganized the harbor interviews by topic and fixed the PDF page numbers. Lighthouse agreed to ship province-wide offline maps first.",
+    "zh": "潮声计划把码头访谈按话题分段，修好了 PDF 页码。灯塔决定先做按省下载的离线地图。"
+  },
+  "projects": [
+    {
+      "id": "docs-tide",
+      "repo": "/Users/demo/projects/tide-notes",
+      "name": { "en": "Tide Notes", "zh": "潮声计划" },
+      "brief": {
+        "en": "A searchable archive of interviews about the old harbor. The transcripts are organized by topic, and the print edition is nearly ready.",
+        "zh": "把老码头的口述访谈做成可搜索的档案。转写稿已按话题分段，印刷版接近完成。"
+      },
+      "thread": {
+        "id": "docs-print-edition",
+        "title": { "en": "Prepare the interview booklet", "zh": "准备访谈册印刷版" },
+        "brief": {
+          "en": "The transcripts are grouped by topic, and the PDF contents now point to the right pages.",
+          "zh": "转写稿已按话题分段，PDF 目录现在能跳到正确的页码。"
+        },
+        "open": {
+          "id": "01KBEAC0000000000000000011",
+          "record": "01KBEAC0000000000000000004",
+          "text": { "en": "Should the harbor photo span two pages?", "zh": "码头照片要不要铺满两个页面？" }
+        }
+      }
+    },
+    {
+      "id": "docs-lighthouse",
+      "repo": "/Users/demo/projects/lighthouse",
+      "name": { "en": "Lighthouse", "zh": "灯塔" },
+      "brief": {
+        "en": "An offline map app for hikers. Province-wide downloads are the first release.",
+        "zh": "给徒步者用的离线地图应用，第一版支持按省下载。"
+      },
+      "thread": {
+        "id": "docs-offline-maps",
+        "title": { "en": "Ship the first offline maps", "zh": "发布首版离线地图" },
+        "brief": {
+          "en": "The team agreed to start with provinces. The app will show the download size before it starts.",
+          "zh": "团队决定先支持按省下载，开始下载前会显示文件大小。"
+        }
+      }
+    }
+  ],
+  "search": {
+    "query": { "en": "photo spread", "zh": "跨页照片" },
+    "record": "01KBEAC0000000000000000004"
+  },
+  "activities": [
+    {
+      "id": "docs-interview-outline",
+      "kind": "claude",
+      "project": "docs-tide",
+      "start": "09:05",
+      "end": "09:24",
+      "title": { "en": "Grouped the harbor interviews by topic", "zh": "把码头访谈按话题分段" },
+      "summary": {
+        "en": "Kept the pauses in the transcript and flagged three uncertain place names for the archive team.",
+        "zh": "保留转写稿里的停顿，把三处拿不准的地名标给档案组核对。"
+      },
+      "recordIds": ["01KBEAC0000000000000000001"],
+      "lines": [
+        { "time": "09:05", "speaker": "self", "text": { "en": "Group the harbor interviews by topic, and keep the original pauses.", "zh": "把码头访谈按话题分段，保留原来的停顿。" } },
+        { "time": "09:24", "speaker": "ai", "text": { "en": "I grouped the transcript and marked three place names for the archive team to check.", "zh": "转写稿已分段，三处地名已标出，等档案组核对。" } }
+      ]
+    },
+    {
+      "id": "docs-map-chat",
+      "kind": "chat",
+      "project": "docs-lighthouse",
+      "start": "10:12",
+      "end": "10:20",
+      "title": { "en": "Scheduled the offline map beta", "zh": "约好离线地图的内测时间" },
+      "summary": {
+        "en": "The map team will send the Android beta on Friday and ask testers to try a download on mobile data.",
+        "zh": "地图组周五发安卓版内测包，请测试者用移动数据试一次下载。"
+      },
+      "recordIds": ["01KBEAC0000000000000000002", "01KBEAC0000000000000000003"],
+      "lines": [
+        { "time": "10:12", "speaker": "teammate", "text": { "en": "The Android beta is ready. Can we send it on Friday?", "zh": "安卓版内测包准备好了，周五发可以吗？" } },
+        { "time": "10:20", "speaker": "self", "text": { "en": "Friday works. Let's ask testers to try a map download on mobile data.", "zh": "周五可以，请测试者用移动数据试一次地图下载。" } }
+      ]
+    },
+    {
+      "id": "docs-print-pdf",
+      "kind": "codex",
+      "project": "docs-tide",
+      "start": "11:03",
+      "end": "11:34",
+      "title": { "en": "Fixed the PDF contents page", "zh": "修好 PDF 目录页码" },
+      "summary": {
+        "en": "The cover was missing from the page count. Three older drafts now export with the right page numbers.",
+        "zh": "封面没有计入总页数。重新导出三份旧稿后，页码都对上了。"
+      },
+      "recordIds": ["01KBEAC0000000000000000004"],
+      "lines": [
+        { "time": "11:03", "speaker": "self", "text": { "en": "The PDF contents are one page off. Can you check how the cover is counted?", "zh": "PDF 的目录页码差一页，帮我看看封面是怎么算的？" } },
+        { "time": "11:20", "speaker": "ai", "text": { "en": "The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.", "zh": "导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。" } },
+        { "time": "11:34", "speaker": "self", "text": { "en": "Let's leave the photo spread open until we've seen both layouts on paper.", "zh": "跨页照片先不定，等两种版式都打印出来再看。" } }
+      ]
+    },
+    {
+      "id": "docs-map-call",
+      "kind": "audio",
+      "project": "docs-lighthouse",
+      "start": "13:10",
+      "end": "13:17",
+      "title": { "en": "Agreed on province-wide offline maps", "zh": "定下先按省下载离线地图" },
+      "summary": {
+        "en": "Start with province packs and show their size before download. City packs can wait until the next release.",
+        "zh": "先做省级地图包，下载前显示大小。城市级地图包留到下个版本。"
+      },
+      "recordIds": ["01KBEAC0000000000000000005"],
+      "lines": [
+        { "time": "13:10", "speaker": "self", "text": { "en": "Let's start with one offline download per province.", "zh": "离线下载先按省做，一个省一个包。" } },
+        { "time": "13:13", "speaker": "teammate", "text": { "en": "Can we show the size before anyone starts a download?", "zh": "能在开始下载前显示包的大小吗？" } },
+        { "time": "13:16", "speaker": "self", "text": { "en": "Yes. We'll add city packs in the next release.", "zh": "可以。城市级地图包放到下个版本。" } }
+      ]
+    },
+    {
+      "id": "docs-layout-window",
+      "kind": "screen",
+      "app": "com.apple.Preview",
+      "start": "11:20",
+      "end": "11:32",
+      "title": { "en": "Tide Notes interview booklet", "zh": "潮声计划访谈册" },
+      "recordIds": ["01KBEAC0000000000000000006"],
+      "lines": [
+        { "time": "11:20", "speaker": "screen", "text": { "en": "Tide Notes interview booklet\nContents\nThe old harbor", "zh": "潮声计划访谈册\n目录\n老码头" } }
+      ]
+    },
+    {
+      "id": "docs-map-window",
+      "kind": "screen",
+      "app": "com.apple.Safari",
+      "start": "13:02",
+      "end": "13:08",
+      "title": { "en": "Lighthouse map pack sizes", "zh": "灯塔地图包大小" },
+      "recordIds": ["01KBEAC0000000000000000007"],
+      "lines": [
+        { "time": "13:02", "speaker": "screen", "text": { "en": "Lighthouse map pack sizes\nProvince downloads", "zh": "灯塔地图包大小\n按省下载" } }
+      ]
+    },
+    {
+      "id": "docs-print-draft",
+      "kind": "note",
+      "start": "14:02",
+      "end": "14:02",
+      "title": { "en": "Print both photo layouts", "zh": "打印两种照片版式" },
+      "recordIds": ["01KBEAC0000000000000000008"],
+      "lines": [
+        { "time": "14:02", "speaker": "self", "text": { "en": "Print both the single-page and two-page layouts.", "zh": "单页和双页版式都打印一份。" } }
+      ]
+    }
+  ]
+}
