@@ -64,8 +64,22 @@ internal object Motion {
     const val PAIR_CONNECTED_DELAY_MS = 2800
     const val PAIR_CONNECTED_MS = 260
 
+    const val INK_FILL_MS = 440
+    const val INK_DRY_MS = 300
+    const val INK_RING_OUT_DELAY_MS = 260
+    const val INK_RING_OUT_MS = 260
+    const val INK_RIPPLE_DELAY_MS = 60
+    const val INK_RIPPLE_MS = 900
+    const val INK_TEXT_OUT_MS = 140
+    const val INK_TITLE_DELAY_MS = 120
+    const val INK_DESCRIPTION_DELAY_MS = 190
+    const val INK_TEXT_IN_MS = 480
+
     val MomentEase = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
+    val MomentEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
     val MomentEaseOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
+    val InkFillEase = CubicBezierEasing(0.25f, 0.7f, 0.3f, 1f)
+    val InkRippleEase = CubicBezierEasing(0.15f, 0.6f, 0.3f, 1f)
     val BrushEase = Easing(::brushEase)
 
     /** Local reads are usually instant; a loading mark waits this long so fast reads show nothing at all. */

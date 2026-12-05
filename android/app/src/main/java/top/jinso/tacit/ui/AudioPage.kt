@@ -14,12 +14,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -188,6 +190,7 @@ import java.util.concurrent.CompletableFuture
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
+    val pageVisible = rememberMomentPageVisible()
     val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -226,6 +229,8 @@ import java.util.concurrent.CompletableFuture
         AnimatedContent(day, transitionSpec = {
             dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
         }, label = "day") { day ->
+            val dayVisible = pageVisible && transition.targetState == EnterExitState.Visible
+            val listState = rememberLazyListState()
             val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
             val projected = dayTimeline?.entries.orEmpty()
@@ -237,7 +242,8 @@ import java.util.concurrent.CompletableFuture
             val entries = (projected.filter { it.item.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
                 scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == phone) }
                     .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
-            LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
+            LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
+                contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
         item(key = "top") { Spacer(Modifier.height(1.dp)) }
         if (visibleDevice != null && devices.size > 1) item(key = "device") {
@@ -331,12 +337,16 @@ import java.util.concurrent.CompletableFuture
                     is TimelineEntry.Local -> summary == null
                     is TimelineEntry.Projected -> entry.item.draft
                 }
-                        val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft)
+                val rowInViewport by remember(listState, entry.key) {
+                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == entry.key } }
+                }
+                val visible = dayVisible && rowInViewport
+                val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft, visible)
                 when (entry) {
                     // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                     is TimelineEntry.Local -> RecordedConversation(entry.scene, summary, onConversation, axis,
-                        showsSource = dayTimeline != null)
-                    is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis) {
+                        showsSource = dayTimeline != null, visible = visible)
+                    is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis, visible) {
                         onTimelineItem(entry.value)
                     }
                 }
@@ -711,7 +721,7 @@ private sealed class TimelineEntry(val key: String, val start: Instant) {
 @Composable
 private fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
-    modifier: Modifier, showsSource: Boolean = false,
+    modifier: Modifier, showsSource: Boolean, visible: Boolean,
 ) {
     val format = uiFormat()
     val records = scene.records
@@ -728,17 +738,18 @@ private fun RecordedConversation(
             val title = summary?.title ?: if (showsSource) format.conversationTitle(scene.private)
                 else draftExcerpt.ifBlank { format.conversationTitle(scene.private) }
             val text = summary?.summary ?: draftExcerpt.takeIf { showsSource && it.isNotBlank() }
-            CrossSwap(title to text) { (title, text) ->
+            DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // The source and the lock sit at the end of the title's first line, as on the hub's rows.
                     Row {
-                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showsSource || scene.private) TitleLineMarks {
                             if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
                             if (scene.private) PrivacyLock()
                         }
                     }
-                    if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (text != null) Text(text, descriptionLayer, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
