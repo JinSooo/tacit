@@ -15,25 +15,25 @@ Simple view is a chronological reading list of your day:
 - **Date and Day overview**: At the top, click the date to open a month calendar (days with records have a dot underneath). Below the date is a 2–4 sentence **Day overview** covering up to four main threads across work, chats, and conversations.
 - **Activities along the timeline**: Each row represents one continuous activity with its start and end times (Windows shows the start), title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
 - **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
-- **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit polishes its title and summary in place once and replaces the hollow dot with a solid dot.
-- **Filter by source or device**: On Mac, choose **Source** or **Device** in the **…** menu at the top right; each appears only when the day has more than one. While a filter is on, the toolbar shows **Only: …**; click × to clear it. Windows shows the device filter below the date, and Android at the end of the day. The default is **All devices**. Choosing one device keeps only the activities that device took part in, and the Day overview and activity bar follow the filter. An activity with records from several devices stays under each of them. Older cached activities without device information still appear.
+- **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit can polish its title and summary in place on the next eligible pass and replaces the hollow dot with a solid dot.
+- **Filter by device**: On Mac, choose **Device** in the **…** menu at the top right. It appears when the day includes more than one device. While a filter is on, the toolbar shows **Only: …**; click × to clear it. Windows shows the device filter below the date, and Android at the end of the day. The default is **All devices**. Choosing one device keeps only the activities that device took part in, and the Day overview and activity bar follow the filter. An activity with records from several devices stays under each of them. Older cached activities without device information still appear.
 
 ### Detailed view
 
-Detailed view (also accessible via **All records for this day** at the bottom of Simple view) shows everything recorded on that date:
+Detailed view shows the full day’s records. On Mac, choose **All records for this day** in the toolbar’s **…** menu or at the bottom of Simple view. Use the top-left back button to return.
 
 - **Summary stats**: Activity count, active duration (calculated as the union of recorded intervals), and earliest start time.
 - **Source swimlanes**: An interactive timeline grouped by source with zoom, pan, and filtering by source, device, and time range.
-- **Hourly list and detail pane**: Click any group or record to read the full text on the right, copy it, correct it, or delete it. Records excluded from the Simple view cap or noise rules appear here marked **Not on timeline**.
+- **Activity list and detail pane**: Click any group or record to read the full text on the right, copy it, correct it, or delete it. Records excluded from the Simple view cap or noise rules appear here marked **Not on timeline**.
 
 ## How activities are grouped and updated
 
 - **Parallel work stays separate**: If you talk on a call while typing in two AI coding tools, each activity keeps its own overlapping time span instead of breaking one session into repeated slices. Unreplied incoming chat messages will not split an active session.
-- **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. AI sessions and chats made of short bursts with long pauses start a new activity on the hour after about an hour; steady work stays in one. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.
+- **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. AI sessions and chats made of short bursts with long pauses start a new activity on the hour after at least 50 minutes; steady work stays in one. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.
 - **Update cadence**:
-  - Fast steps run every 15 minutes (including on-demand updates for tasks you or an AI tool recently opened).
+  - Tacit normally checks for work every 15 minutes. On-demand updates can run earlier. Model limits can delay processing.
   - Full hourly passes update tasks, project overviews, and daily timelines.
-  - Opening Today's timeline triggers a refresh if more than 30 minutes have passed since the last summary and new primary records have arrived.
+  - Opening today’s Timeline can queue an update if there are new drafts and more than 30 minutes have passed since the last summary. A paired phone with View permission can request it too.
   - The Day overview updates hourly by default (configurable to every 3 hours or evening only in **Settings › Advanced › Summaries** on Mac or **Settings › AI models** on Windows).
   - At day's end, a wrap-up pass keeps the Simple timeline within 30 activities and merges adjacent segments of the same task.
 

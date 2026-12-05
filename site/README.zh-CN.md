@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ 1f093f2ce0515366d91a57edcd547908a52c426f -->
+<!-- source: site/README.md @ a9fffbe5ebeefa360c941255ace32fe7628057ac -->
 
 [English](README.md) | 简体中文
 
@@ -14,7 +14,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 
 ## 路由结构
 
-构建产物在 `site/dist/`，所有页面内联公共样式、脚本和来源符号，共用根目录 `assets/`。供各端检查更新的 `latest.json` 和 `windows-update.json` 保持在根目录。
+构建产物在 `site/dist/`，所有页面内联公共样式、脚本和来源符号，共用根目录 `assets/`。更新文件都在根目录。各端用 `latest.json` 检查更新，Mac 的 Sparkle 用从 `site/src/appcast.json` 生成的 `appcast.xml` 安装更新，Windows 使用 `windows-update.json`。
 
 | 路径 | 产物文件 | 说明 |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 | 1 | `hero` | 主张、按设备匹配的单一主下载按钮与全部下载入口、一张会自己写下去的当天时间线 |
 | 2 | `day` | 时间线与项目页：简约和详细两档、点开一段看原文、项目现在怎么样了 |
 | 3 | `ai` | 按需查询项目进展、AI 主动搜索并点回原文（终端为深色窗口） |
-| 4 | `how` | 工作方式：三层来源按离你意图的远近排，本机整理，两个出口 |
+| 4 | `how` | 工作方式：三层来源按离你意图的远近排，记录保存在自己的设备上，由配置的模型服务或 AI 工具账号整理，两个出口 |
 | 5 | `more` | 搜索、会议与聊天、桌面小组件 |
 | 6 | `privacy` | 数据与隐私，如实说清什么会离开本机 |
 | 7 | `faq` | 常见问题 |
@@ -68,7 +68,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 ## 文案
 
 - 中英文都用短句，说清它做什么、怎么做，不用宣传用语或感叹号。英文用句首大写，叙述性标题和概述使用拉丁衬线字体优先。
-- 界面用词按 `docs/ui.md` 第 1 节：事项、整理、自动带入、AI 工具、时间线、段、依据。不出现中枢、提炼、线程、注入、档位、OCR。
+- 界面用词按 `docs/ui.md` 第 1 节：事项、整理、项目进展、AI 工具、时间线、段、依据。不出现中枢、提炼、线程、注入、档位、OCR。
 - 如实：支持 Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）与 arm64 Android（Android 9 及以上）；用云端模型整理时相关文字会发给你配置的模型服务；不收集遥测。不承诺尚未支持的能力（Intel Mac 暂不支持，iOS 仍在调研中）。
 - 下载链接与版本号：构建时自动从 `site/src/latest.json`（Mac 与 Windows）、`android/app/build.gradle.kts`（Android）和 `package.json`（Docker 服务端）派生，替换首页与下载页中的模板占位符并校验一致性；发版时更新对应版本源后重新运行 `bun site/build.ts` 即可，无需手工修改 HTML。
 

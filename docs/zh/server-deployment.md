@@ -2,9 +2,9 @@
 
 [English](../server-deployment.md) | 简体中文
 
-# Tacit 中枢服务端独立部署指南
+# Tacit 后台服务独立部署指南
 
-本文档说明如何把 Tacit 中枢（Hub）单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Windows 和 Android 设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)。要把 Windows 桌面客户端连到这台服务器，见 [Windows 配对指南](windows.md)。
+本文档说明如何把 Tacit 后台服务单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Windows 和 Android 设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)。要把 Windows 桌面客户端连到这台服务器，见 [Windows 配对指南](windows.md)。
 
 独立部署模式下（`RA_HUB_MODE=server`，非 macOS 系统默认启用）：
 
@@ -17,7 +17,7 @@
 
 ## 1. 生成根密钥文件（务必与数据目录分开备份）
 
-根密钥是 32 字节（64 位十六进制）随机数，**永远由你创建并提供，中枢绝不会自动生成**。
+根密钥是 32 字节（64 位十六进制）随机数，**永远由你创建并提供，后台绝不会自动生成**。
 
 在数据目录**之外**的位置生成根密钥文件，并限制权限为 `0400`（容器内运行用户为 `bun`，UID/GID 为 `1000`）：
 
@@ -31,9 +31,9 @@ chmod 0700 /srv/tacit-data
 
 > **重要备份原则**
 > - **根密钥文件和数据目录必须分开备份、存放在不同地方**（例如根密钥存进密码管理器或离线介质，数据目录按常规备份）。
-> - **不要把根密钥文件放进 `/srv/tacit-data`（`RA_DATA_DIR`）内**——中枢启动时会主动校验并拒绝启动。
+> - **不要把根密钥文件放进 `/srv/tacit-data`（`RA_DATA_DIR`）内**。后台启动时会检查文件位置，发现放在数据目录内就会停止。
 > - **根密钥一旦丢失，加密的 `secrets.enc` 和 `history.db` 无法恢复**。
-> - 根密钥缺失、权限过宽或与现有 `secrets.enc` 不匹配时，中枢会直接拒绝启动，绝不会新建密钥覆盖数据。
+> - 根密钥缺失、权限过宽或与现有 `secrets.enc` 不匹配时，后台会直接拒绝启动，绝不会新建密钥覆盖数据。
 
 ---
 
@@ -107,7 +107,7 @@ secrets:
 
 ## 3. 时区设置
 
-中枢按本地自然日切分时间线、统计当日模型用量和触发每日整理，服务端**必须显式设置时区**，支持以下任一方式（优先级从高到低）：
+后台按本地自然日切分时间线、统计当日模型用量和触发每日整理，服务端**必须显式设置时区**，支持以下任一方式（优先级从高到低）：
 
 1. **环境变量 `TZ`**（推荐）：例如 `-e TZ=Asia/Shanghai`。
 2. **`/data/hub.json` 的 `timezone` 字段**：写入合法的 IANA 时区名，例如：
@@ -117,7 +117,7 @@ secrets:
    }
    ```
 
-如果两处都没有配置，且容器进程时区为 UTC，中枢启动时会向标准错误输出一条告警，并在状态接口的 `timezone.warning` 字段给出提示。
+如果两处都没有配置，且容器进程时区为 UTC，后台启动时会向标准错误输出一条告警，并在状态接口的 `timezone.warning` 字段给出提示。
 
 ---
 
@@ -158,7 +158,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
 
 ---
 
-## 6. 从旧 Mac 中枢迁移到服务器
+## 6. 从旧 Mac 后台迁移到服务器
 
 如果想保留原有 Mac 上的全部记录和整理结果，按以下顺序操作（顺序不可颠倒）：
 
@@ -166,7 +166,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
    ```bash
    bun hub/src/cli.ts keys export
    ```
-2. **停止旧 Mac 中枢**，避免拷贝期间写入导致数据库不一致：
+2. **停止旧 Mac 后台**，避免拷贝期间写入导致数据库不一致：
    - 在旧 Mac 上退出 Tacit 或停止对应后台服务（确认已没有 `hub` / `distill` 进程在读写 `history.db`）。
 3. **拷贝 `history.db` 到服务器数据目录**：
    - 将旧 Mac 的 `~/Library/Application Support/tacit/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
@@ -184,7 +184,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
    unset tacit_db_key
    ```
 
-   恢复命令会先校验加密文字库，再写入文件。接着按第 4 步把同一把数据库密钥导入服务器。包内已有 `secrets.enc` 时，也可以用 `--format sealed` 和原根密钥恢复。根密钥要单独保存在备份包和数据目录之外。原始录音留在录音设备上。
+   恢复命令会先校验加密文字库，再写入文件。接着按第 4 步把同一把数据库密钥导入服务器。包内已有 `secrets.enc` 时，也可以用 `--format sealed` 和原根密钥恢复。根密钥要单独保存在备份包和数据目录之外。原始音频留在录音设备上。
 
 4. **把原 `db-key` 导入服务器 `secrets.enc`**（经标准输入传入，不落命令行参数，也不会回显）：
    ```bash
@@ -200,7 +200,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
    - 按第 2 节启动容器，再按第 4 节执行 `pair --role admin` 配对你的 Mac。
 6. **配置 API 模型与 API Key**：
    - 服务端不自动回退到 CLI 模型；确保 `/data/models.json` 已配置 `anthropic` 或 `openai-compatible`，并设置对应的模型 API Key 后，后台整理会自动恢复。
-7. **验证数据完整后，停用旧 Mac 上的本机中枢自启**。
+7. **验证数据完整后，停用旧 Mac 上的本机后台自启**。
 
 ---
 
@@ -208,7 +208,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
 
 Windows 10/11 可以用 Docker Desktop（WSL 2 后端）运行同一个镜像。和 Linux 有三处不同，下面的命令都在 PowerShell 里执行：
 
-- **根密钥和数据都放进 Docker 卷，不要挂 Windows 目录。** 从 Windows 目录挂进容器的文件在容器里一律显示为 root 所有、权限 `0777`，中枢会以“根密钥权限过宽”拒绝启动；SQLite 放在 Windows 目录上也慢且不可靠。
+- **根密钥和数据都放进 Docker 卷，不要挂 Windows 目录。** 从 Windows 目录挂进容器的文件在容器里一律显示为 root 所有、权限 `0777`，后台会以“根密钥权限过宽”拒绝启动；SQLite 放在 Windows 目录上也慢且不可靠。
 - **要有人登录着这台电脑。** Docker Desktop 只在用户登录后运行；在 Docker Desktop 设置里勾选“登录 Windows 时启动 Docker Desktop”，容器用 `--restart unless-stopped` 会随它自动起来。用 SSH 远程启动的 Docker Desktop 在 SSH 断开后会停，也拉不了镜像（读不到 Windows 凭据），不要这样当常驻服务。
 - 局域网里的设备连不上时，检查 Windows 防火墙是否放行了 47824 端口。
 
