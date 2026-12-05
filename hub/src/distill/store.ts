@@ -16,7 +16,7 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { applyTimelineCorrections, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
+import { applyTimelineCorrections, closingDrafts, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
   reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 import { readGeneral } from "../general-settings.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
@@ -287,7 +287,10 @@ export class DistillStore {
     const visibleIds = new Set(reading?.flatMap(item => item.record_ids ?? []) ?? []);
     const hiddenIds = !agent ? adjusted?.filter(item => !reading?.some(shown => shown.id === item.id))
       .flatMap(item => item.record_ids ?? []) ?? [] : [];
-    const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds])].filter(id => !visibleIds.has(id));
+    const unfinished = agent || isToday ? null : closingDrafts(this.hub, date, row.detail ?? null);
+    const draftRecords = new Set(unfinished?.drafts.flatMap(draft => draft.record_ids));
+    const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds, ...unfinished?.omitted ?? []])]
+      .filter(id => !visibleIds.has(id) && !draftRecords.has(id));
     const hiddenHeading = !agent && adjusted?.some(item => !isReadableReviewItem(item) && summary === item.title);
     const leading = reading && [...reading].sort((a, b) => b.active_seconds - a.active_seconds)[0];
     const changedWindow = isToday && bounds && reviewWindowChanged(row.detail, bounds);
@@ -296,7 +299,8 @@ export class DistillStore {
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
-    let drafts = late.length ? late : undefined;
+    const pastDrafts = [...unfinished?.drafts ?? [], ...late.filter(note => !unfinished?.drafts.some(draft => draft.id === note.id))];
+    let drafts = pastDrafts.length ? pastDrafts : undefined;
     if (isToday) {
       // 旧回顾没有 cutoff 时，以已展示的最晚段尾为界。
       const at = Date.parse(cutoff);
@@ -751,9 +755,9 @@ export class DistillStore {
 
   /** 引用可来自同一录音的另一自然日，直接按依据 ID 撤下涉及的回顾。 */
   private clearReviewEvidence(removed: Set<string>, deleting = false) {
-    const affected = this.sql.prepare<[string, string], { date: string; detail: string }>(`
-      SELECT date,detail FROM days WHERE date IN (${referencedOwners})`).all(JSON.stringify([...removed]), "day");
-    for (const { date, detail: raw } of affected) {
+    const affected = this.sql.prepare<[string, string], { date: string; detail: string; needs_regen: number }>(`
+      SELECT date,detail,needs_regen FROM days WHERE date IN (${referencedOwners})`).all(JSON.stringify([...removed]), "day");
+    for (const { date, detail: raw, needs_regen } of affected) {
       const detail = JSON.parse(raw) as ReviewDetail;
       if (!detail.polished_segments) {
         this.upsertDay({ date, detail: null, brief: null, updated_at: null, needs_regen: 1 });
@@ -764,8 +768,9 @@ export class DistillStore {
         touched(item.record_ids) || item.evidence?.some(ref => removed.has(ref.id))).map(item => item.id));
       for (const segment of detail.polished_segments) {
         if (!withdrawn.has(segment.id) && !touched(segment.dependencies) && !touched(segment.record_ids) && !touched(segment.model_dependencies)) continue;
-        withdrawn.add(segment.id);
+        withdrawn.add(segment.item_id ?? segment.id);
         segment.pending = true;
+        delete segment.failure;
         if (deleting) {
           segment.dependencies = segment.dependencies.filter(id => !removed.has(id));
           segment.record_ids = segment.record_ids.filter(id => !removed.has(id));
@@ -773,6 +778,11 @@ export class DistillStore {
         }
       }
       const items = detail.items.filter(item => !withdrawn.has(item.id));
+      if (!needs_regen && detail.items.length && !items.length &&
+          detail.polished_segments.every(segment => segment.pending && !segment.failure)) {
+        this.upsertDay({ date, detail: null, brief: null, updated_at: null, needs_regen: 1 });
+        continue;
+      }
       if (items.length !== detail.items.length) {
         detail.summary = null;
         delete detail.overview_input;

@@ -198,7 +198,7 @@ export interface DayOutput {
 /**
  * 模型请求只使用新格式。本地校验前兼容仍返回单个编号的提供方。
  * 省略理由：模型常把类别和说明写在一起（“empty 仅收到食品推荐。”），按开头的类别名识别；
- * 认不出类别的省略按结果处理（有文字就成段，没有文字由 composeReview 报警并留在未入时间线）。
+ * 认不出类别的省略按结果校验。没有可用文字时留给逐段重试。
  */
 export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown {
   if (!output || typeof output !== "object" || !("highlight" in output)) return output;

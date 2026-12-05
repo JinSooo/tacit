@@ -247,7 +247,7 @@ test("超过 50 个输入候选时为项目保留代表，余段按实际覆盖�
   const ctx = setup(), store = new DistillStore(ctx.db);
   try {
     const records = Array.from({ length: 52 }, (_, i) => span(6 * i, 6 * i + (i < 2 ? 1 : 2), {
-      source: "codex.session", source_ref: "synthetic-cap-" + i + "#0", body: "[我] 调整合成展板。",
+      source: "codex.session", source_ref: "synthetic-cap-" + i + "#0", body: "[我] 请调整合成展板。",
     }));
     expect(ctx.db.ingest(records).accepted).toBe(52);
     const representative = records[0]!;
@@ -262,8 +262,10 @@ test("超过 50 个输入候选时为项目保留代表，余段按实际覆盖�
     expect(plan.segments[0]!.id).toBe(representative.id);
     expect(plan.omittedRecordIds).toEqual([records[1]!.id, records[51]!.id]);
     const llm: LLM = { async complete<T>(req: import("../src/llm/index.ts").LLMRequest) {
-      expect(parse(req.prompt).activities).toHaveLength(50);
-      return { ok: true, data: emptyDayOutput as T, ms: 1 };
+      const { activities } = parse(req.prompt);
+      expect(activities).toHaveLength(50);
+      return { ok: true, data: { ...emptyDayOutput, omissions: activities.map(({ key }) =>
+        ({ activity: key, reason: "request_only", title: "", description: "", refs: [] })) } as T, ms: 1 };
     } };
     expect(await dayStep({ db: ctx.db, llm }, store, day, base + 330 * min)).toEqual({ ok: true, calls: 1 });
     const detail = store.day(day)!.detail;
@@ -694,8 +696,12 @@ test("无效省略缺文字在运行记录留下警告且保留全天原文", as
       ctx.db.db.prepare("INSERT INTO runtime_calls(id,at,at_ms,kind,revision) VALUES(?,?,?,?,?)").run("synthetic-day-warning",point(6),base+6*min,"model",0);
       return {ok:true,data:{highlight:null,items:[],omissions:[]} as T,ms:1,call_id:"synthetic-day-warning"};
     }};
-    expect(await dayStep({db:ctx.db,llm},store,day,base+6*min)).toEqual({ok:true,calls:1});
-    expect(store.day(day)!.detail.omitted_record_ids).toContain(record.id);
+    expect(await dayStep({db:ctx.db,llm},store,day,base+6*min)).toEqual({ok:false,calls:1,error:"schema_mismatch"});
+    expect(store.day(day)).toMatchObject({ needs_regen: 1, detail: { polished_segments: [
+      { id: record.id, pending: true, failure: { reason: "missing", count: 1 } },
+    ] } });
+    expect(store.day(day)!.detail.omitted_record_ids).not.toContain(record.id);
+    expect(store.dayView(day, { now: base + 24 * 60 * min })?.drafts).toMatchObject([{ id: record.id }]);
     expect(ctx.db.db.prepare("SELECT error FROM runtime_calls WHERE id=?").get("synthetic-day-warning")).toMatchObject({error:"schema_mismatch"});
   } finally {ctx.cleanup();}
 });
