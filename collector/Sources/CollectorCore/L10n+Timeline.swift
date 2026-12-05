@@ -528,14 +528,6 @@ public extension L10n {
     pattern: #"(?m)^(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?(?:\[(我|AI)\]|(我|对方(?: *[0-9]+)?|其他人)[：:])"#
   )
 
-  /// 摘录是一行文字，把 AI 会话里的“[我]”写成“我：”。
-  static func inlineSpeakers(_ text: String, lang: AppLanguage = .current) -> String {
-    let colon = lang == .zh ? "：" : ": "
-    return ["我", "AI"].reduce(text) { text, name in
-      text.replacingOccurrences(of: "[\(name)] ", with: speaker(name, lang: lang) + colon)
-    }
-  }
-
   /// Localize stored speaker markers for display only and preserve the transcript text.
   static func transcript(_ original: String, lang: AppLanguage = .current) -> String {
     guard lang == .en else { return original }

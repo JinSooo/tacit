@@ -2,6 +2,35 @@ import AppKit
 import SwiftUI
 import Testing
 @testable import Collector
+import CollectorCore
+
+@Test func recordSearchExcerptsRemoveSpeakerMarkersBeforeClipping() throws {
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let sessionSource = try #require(AgentTools.sessionSources.first)
+  func record(_ source: String, body: String? = nil, remote: [String: String]? = nil) throws -> HistoryRecord {
+    var fields: [String: Any] = ["id": "fixture", "source": source, "t_start": "2026-02-03T09:00:00Z"]
+    fields["body"] = body
+    fields["search_snippet"] = remote
+    return try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+  }
+
+  for (row, expected) in [
+    (try record(sessionSource, body: "[我] Put the purple kettle by the door.\n\n[AI] Then we can count it."),
+     "Put the purple kettle by the door. Then we can count it."),
+    (try record("mac.audio", body: "[09:00:00] 我：Put the purple kettle by the door.\n[09:00:08] 对方 2：Then we can count it."),
+     "Put the purple kettle by the door. Then we can count it."),
+    (try record(sessionSource, remote: ["before": "…] Put the purple ", "match": "kettle", "after": " by the door. [A…"]),
+     "…Put the purple kettle by the door. …"),
+    (try record("mac.audio", remote: ["before": "…00:08] 对方 2：Put the purple ", "match": "kettle", "after": " by the door. [09:00:…"]),
+     "…Put the purple kettle by the door. …"),
+    (try record("manual.note", body: "Put the purple kettle in crate [B]."), "Put the purple kettle in crate [B]."),
+  ] {
+    let snippet = try #require(SearchResultRow.snippet(row, query: "kettle"))
+    #expect(snippet.map(\.text).joined() == expected)
+    #expect(snippet.filter(\.isMatch).map(\.text) == ["kettle"])
+  }
+}
 
 @MainActor @Test func recordSearchInspectorRevealsAHitBeyondThePreview() async throws {
   _ = NSApplication.shared

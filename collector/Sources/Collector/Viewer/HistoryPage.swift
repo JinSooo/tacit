@@ -468,7 +468,7 @@ struct RecordRow: View {
       VStack(alignment: .leading, spacing: 4) {
         // 搜索结果先给原话：和时间线的描述同一字号、同一行距，标题和出处退到下面一行小字。
         if let snippet {
-          Text(SearchText.attributed(snippet, source: record.source, accent: accent))
+          Text(SearchText.attributed(snippet, accent: accent))
             .readingText(Palette.ink)
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }

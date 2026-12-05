@@ -258,7 +258,7 @@ struct TimelineSearchPage: View {
                          projectName: result.labeledProjectDays.contains(TimelineDay.key(day)) ? store.project(item.projectId)?.name : nil,
                          highlight: result.query, selected: selected, expanded: reading.expanded == key) { toggle(item) }
     case .excerpt(let record, let snippet, _):
-      SearchExcerptRow(snippet: snippet, source: record.source, selected: selected) { open(record, query: result.query) }
+      SearchExcerptRow(snippet: snippet, selected: selected) { open(record, query: result.query) }
         .disabled(openingRecord != nil)
     case .record(let record):
       RecordRow(record: record, run: nil, selected: selected, expanded: false,
@@ -562,10 +562,40 @@ enum SearchResultRow: Identifiable {
   }
 
   static func snippet(_ record: HistoryRecord, query: String) -> [SearchSnippet.Fragment]? {
-    let body = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let body = spokenExcerptText(record)
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
     // 命中的是群名或对方名字时，仍写出这条消息说了什么。
     return query.isEmpty || ChatMessage.chat(record) != nil ? SearchSnippet.browsingPreview(body) : nil
+  }
+
+  private static func spokenExcerptText(_ record: HistoryRecord) -> String {
+    let clipped = record.body == nil
+    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let session = AgentTools.session(source: record.source) != nil || record.corrects != nil
+    let audio = AudioSource.isAudio(record.source) || record.corrects != nil
+    guard session || audio else { return raw }
+
+    let sessionMarker = #"\[(?:我|AI)\]"#
+    let audioMarker = #"\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][ \t]*[^\[\]…：:\r\n]+[：:]"#
+    let markers = [session ? sessionMarker : nil, audio ? audioMarker : nil].compactMap { $0 }
+    let start = clipped ? #"(?<![^\s…])"# : #"(?m)^"#
+    // Strip storage syntax before choosing the highlight window or flattening line breaks.
+    var text = raw.replacingOccurrences(of: start + "(?:" + markers.joined(separator: "|") + #")[ \t]*"#,
+                                        with: "", options: .regularExpression)
+    if clipped {
+      // The backend has already cropped and flattened oversized records. A known marker can straddle either edge.
+      if session {
+        text = text.replacingOccurrences(of: #"^…(?:AI|I|我)?\][ \t]*"#, with: "…", options: .regularExpression)
+          .replacingOccurrences(of: #"(?<!\S)\[(?:A|AI|我)?…$"#, with: "…", options: .regularExpression)
+      }
+      if audio {
+        let clippedSpeaker = #"(?:我|对方(?: *[0-9]+)?|方(?: *[0-9]+)?|其他人|他人|人|[0-9]+)[：:]"#
+        let clippedStart = #"^…(?:[0-9:]{0,8}\][ \t]*(?:"# + clippedSpeaker + #")?|[ \t]*"# + clippedSpeaker + #"|：)[ \t]*"#
+        text = text.replacingOccurrences(of: clippedStart, with: "…", options: .regularExpression)
+          .replacingOccurrences(of: #"(?<!\S)\[[0-9:]{0,8}(?:\][^…：:\r\n]*)?…$"#, with: "…", options: .regularExpression)
+      }
+    }
+    return text
   }
 }
 
@@ -599,7 +629,6 @@ private struct RecentSearchRow: View {
 private struct SearchExcerptRow: View {
   @Environment(\.viewerAccent) private var accent
   let snippet: [SearchSnippet.Fragment]
-  let source: String
   let selected: Bool
   let action: () -> Void
   @State private var hovering = false
@@ -607,7 +636,7 @@ private struct SearchExcerptRow: View {
   var body: some View {
     let inset = TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth)
     Button(action: action) {
-      Text(SearchText.attributed(snippet, source: source, accent: accent))
+      Text(SearchText.attributed(snippet, accent: accent))
         .readingText(Palette.muted)
         .lineLimit(2).multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -631,11 +660,10 @@ private struct SearchExcerptRow: View {
 }
 
 enum SearchText {
-  static func attributed(_ fragments: [SearchSnippet.Fragment], source: String = "", accent: Color) -> AttributedString {
-    let session = AgentTools.session(source: source) != nil
+  static func attributed(_ fragments: [SearchSnippet.Fragment], accent: Color) -> AttributedString {
     var result = AttributedString()
     for fragment in fragments {
-      var text = AttributedString(session ? L10n.inlineSpeakers(fragment.text) : fragment.text)
+      var text = AttributedString(fragment.text)
       if fragment.isMatch {
         text.foregroundColor = accent
         text.inlinePresentationIntent = .stronglyEmphasized
