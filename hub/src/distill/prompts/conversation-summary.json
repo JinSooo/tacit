@@ -113,8 +113,8 @@
     "truncated": "the output was cut off; make it substantially shorter, with 1–2 short summary sentences and at most one short point"
   },
   "sentenceEndPattern": "(?:[。！？!?]|\\.+(?=$|[\\s\\p{Z}\\x85\\uFEFF\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]))+[\"'”’»›」』）)\\]】］〕〉》｝}〗〙〛]*",
-  "sentenceAbbreviations": ["e.g.", "i.e.", "vs.", "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "No.", "a.m.", "p.m.", "U.S."],
-  "continuationAbbreviation": "etc.",
-  "abbreviationContinuationPattern": "^[\\s\\p{Z}\\x85\\uFEFF]+[\"'“‘«‹「『（(\\[【［〔〈《｛{〖〘〚]*\\p{Ll}",
+  "sentenceAbbreviations": ["e.g.", "i.e.", "vs.", "Dr.", "Mr.", "Mrs.", "Ms.", "Prof."],
+  "continuationAbbreviations": ["etc.", "No.", "U.S.", "a.m.", "p.m."],
+  "abbreviationContinuationPattern": "^[\\s\\p{Z}\\x85\\uFEFF]+[\"'“‘«‹「『（(\\[【［〔〈《｛{〖〘〚]*[\\p{Ll}\\p{N}]",
   "wordPattern": "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*(?:[.'’_/:+\\-][\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*)*"
 }

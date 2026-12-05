@@ -5,6 +5,7 @@ import contract from "./conversation-summary.json";
 const { maxSentences, englishTitleWords, englishSummaryWords } = contract.rules;
 const sentenceEnd = new RegExp(contract.sentenceEndPattern, "gu");
 const abbreviations = new Set(contract.sentenceAbbreviations.map(text => text.toLowerCase()));
+const continuationAbbreviations = new Set(contract.continuationAbbreviations.map(text => text.toLowerCase()));
 const abbreviationContinuation = new RegExp(contract.abbreviationContinuationPattern, "u");
 const dottedWord = /(?<![\p{L}\p{N}_])[A-Za-z]+(?:\.[A-Za-z]+)*\.$/u;
 const letterOrNumber = /[\p{L}\p{N}]/u;
@@ -23,7 +24,7 @@ function conversationSentences(text: string) {
     if (boundary[0].startsWith(".") && !boundary[0].startsWith("..")) {
       const abbreviation = dottedWord.exec(text.slice(start, boundary.index + 1))?.[0].toLowerCase();
       if (abbreviation && (abbreviations.has(abbreviation) ||
-          (abbreviation === contract.continuationAbbreviation && abbreviationContinuation.test(text.slice(end))))) continue;
+          (continuationAbbreviations.has(abbreviation) && abbreviationContinuation.test(text.slice(end))))) continue;
     }
     addSentence(end);
   }
