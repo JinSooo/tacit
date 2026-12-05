@@ -66,6 +66,14 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
     setEdits(separate ? { ...draft, [tier]: config } : shared(config));
     setError(undefined);
   }
+  /** Going back to the saved provider restores its settings; a new one starts with the recommended models. */
+  function choose(tier: Tier, provider: ModelConfig["provider"]) {
+    const models = info.providers.find(item => item.id === provider)?.models;
+    const pick = (task: Tier): ModelConfig => saved[task].provider === provider ? saved[task] : { provider, model: models?.[task] ?? "" };
+    setEdits(separate ? { ...draft, [tier]: pick(tier) } : { minute: pick("minute"), hour: pick("hour"), day: pick("day") });
+    if (!separate) setSplit(undefined);
+    setError(undefined);
+  }
   function openKey(provider: KeyProvider, remove: boolean) {
     setKeyValue("");
     setKeyError(false);
@@ -125,7 +133,7 @@ function ModelGroups({ lang, info, refresh }: { lang: Lang; info: ModelSettings;
         }}>{separate ? t.l("全部任务都用这一组", "Use this model for all tasks") : t.l("按任务分别设置", "Set models by task")}</button>}>
         <Row title={t.l("提供商", "Provider")}>
           <select aria-label={t.l("提供商", "Provider")} value={config.provider} disabled={busy || !!testing}
-            onChange={event => edit(tier, { provider: event.target.value as ModelConfig["provider"], model: "" })}>
+            onChange={event => choose(tier, event.target.value as ModelConfig["provider"])}>
             {info.providers.map(item => <option key={item.id} value={item.id}>{providerName(item.id)}</option>)}
           </select>
         </Row>

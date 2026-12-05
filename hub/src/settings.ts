@@ -1,5 +1,5 @@
 import { currentOperation } from "./operation-log.ts";
-import { KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
+import { DEFAULT_MODELS, KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
 import { logFailure } from "./diagnostics.ts";
 import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securityAudit, securityEventID } from "./security-audit.ts";
 // 设置接口：/v1/settings/{hub,models,keys/:provider,models/test,general,agents}。契约见 docs/contracts.md 第 3.1 节。
@@ -77,7 +77,7 @@ const fail = (status: number, error: string) => Response.json({ error }, { statu
 export function createSettings(deps: SettingsDeps) {
   const env = deps.env ?? process.env;
   const mode = deps.mode ?? hubModeOf(env);
-  const providers = mode === "server" ? PROVIDER_INFO.filter(p => !isCliProvider(p.id)) : PROVIDER_INFO;
+  const providers = PROVIDER_INFO.filter(p => mode !== "server" || !isCliProvider(p.id)).map(p => ({ ...p, models: DEFAULT_MODELS[p.id] }));
   const keychain = deps.keychain ?? systemKeychain;
   let testing = false;
 

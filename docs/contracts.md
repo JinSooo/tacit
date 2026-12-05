@@ -147,7 +147,7 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 | PUT | `/v1/settings/agents/:id` | `{ connected }` | `{ tools, note }`。等同 `cli.ts agents install\|uninstall --tool <id> --yes`。不支持自动连接的工具返回 400，找不到要连接的工具时返回 409，写配置失败返回 500。Codex 连接后的 `note` 提醒首次批准。Desktop 和 Antigravity 的 `note` 提醒重开应用 |
 
 - `:provider` 只能是 `anthropic`、`openai-compatible`。key 只进钥匙串：不出现在响应、错误信息、日志、文件和 `security` 的进程参数里（经 `security -i` 的 stdin 传入）。
-- models 的 GET 字段：`tiers` 当前三档（`models.json` 不存在时是代码默认值；文件无效时 `tiers` 是默认值、`config_error` 是原因，此时提炼会失败，应提示用户保存一份新的）；`keys` 形如 `{ "anthropic": true, "openai-compatible": false }`，查询钥匙串失败时为 `null`；`providers` 是 `[{ id, label, needs_key, base_url }]`，`base_url` 为 true 表示该后端可填 `base_url`；`tier_info` 是 `{ minute: { label, description }, … }`。
+- models 的 GET 字段：`tiers` 当前三档（`models.json` 不存在时是代码默认值；文件无效时 `tiers` 是默认值、`config_error` 是原因，此时提炼会失败，应提示用户保存一份新的）；`keys` 形如 `{ "anthropic": true, "openai-compatible": false }`，查询钥匙串失败时为 `null`；`providers` 是 `[{ id, label, needs_key, base_url, models? }]`，`base_url` 为 true 表示该后端可填 `base_url`，`models` 是换到它时先填上的三档模型名（`openai-compatible` 没有）；`tier_info` 是 `{ minute: { label, description }, … }`。
 - `reasoning_effort` 仅适用于 `openai-compatible`，可选 `none`、`low`、`medium`、`high`；省略表示跟随模型，不发送此参数。连接测试与实际整理使用同一份配置；服务和模型可能不支持某个强度，客户端不承诺统一能力。旧配置无需迁移。
 - 本机地址只是连接位置，不保证推理不转发到云端；本次接入不改变 private 内容排除规则。Mac 和网页通过同一个列表接口读取，区分未连接、读取失败和空模型列表。本机连接不提示填写 API key。
 - 账号登录类后端（`claude-cli`、`codex-cli`）只调用本机已登录的命令，不需要 key，不接受 `base_url` 或 `reasoning_effort`。

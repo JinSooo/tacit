@@ -615,7 +615,14 @@ struct ModelTierConfig: Codable, Equatable {
   var reasoningEffort: String?
 }
 struct ModelSettingsInfo: Decodable {
-  struct ProviderInfo: Decodable, Hashable { let id: String; let label: String; let needsKey: Bool; let baseUrl: Bool }
+  struct ProviderInfo: Decodable, Hashable {
+    let id: String
+    let label: String
+    let needsKey: Bool
+    let baseUrl: Bool
+    /// 换到它时先填上的三档模型名。旧后台和 OpenAI 兼容接口没有。
+    let models: [String: String]?
+  }
   struct TierInfo: Decodable { let label: String; let description: String }
   let tiers: [String: ModelTierConfig]
   let configError: String?
