@@ -13,7 +13,7 @@ import type { BackendContext } from "../src/llm/types.ts";
 import { httpComplete } from "../src/llm/http.ts";
 import { cliEnv, parseModelOutput } from "../src/llm/process.ts";
 import { systemProxyEnv } from "../src/net/system-proxy.ts";
-import { BRIEF_SCHEMA, DAY_SCHEMA, DAY_SYSTEM, normalizeDayOutput } from "../src/distill/prompts.ts";
+import { BRIEF_SCHEMA, CONVERSATION_SYSTEM_EN, DAY_SCHEMA, DAY_SYSTEM, normalizeDayOutput } from "../src/distill/prompts.ts";
 
 const noSystemProxy = systemProxyEnv({ exceptions: [] });
 const dirs: string[] = [];
@@ -510,6 +510,30 @@ for (const provider of ["anthropic", "openai-compatible"]) {
       }
     }
     expect(rows).toHaveLength(5); expect(rows.every(r => r.ok === 0)).toBe(true);
+  });
+}
+
+for (const provider of ["anthropic", "openai-compatible"] as const) {
+  test(`${provider}: truncated conversation output gets one explicit shorter-output retry`, async () => {
+    const dir = await directory();
+    await configure(dir, provider, { base_url: "https://summary.synthetic.invalid/v1" });
+    const prompts: string[] = [];
+    globalThis.fetch = (async (_url: string, opts: RequestInit) => {
+      prompts.push(JSON.parse(String(opts.body)).messages.at(-1).content);
+      if (provider === "anthropic") return Response.json({
+        stop_reason: prompts.length === 1 ? "max_tokens" : "tool_use",
+        content: [{ type: "tool_use", name: "emit_result", input: { text: "trial complete" } }],
+      });
+      return prompts.length === 1
+        ? Response.json({ choices: [{ finish_reason: "length", message: { content: '{"text":' } }] })
+        : Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"text":"trial complete"}' } }] });
+    }) as typeof fetch;
+    const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} });
+    const out = await llm.complete({ ...request, task: "conversation_summary", system: CONVERSATION_SYSTEM_EN });
+    expect(out.ok && out.data).toEqual({ text: "trial complete" });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("the output was cut off; make it substantially shorter");
+    expect(prompts[1]).toContain("at most one short point");
   });
 }
 
