@@ -407,6 +407,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 表 `distill_requests(id, kind, date_from, date_to, status, created_at, started_at, finished_at, error, progress_done, progress_total)`。
 - **领取**：常驻循环每 5 秒在一个 immediate 事务里取最早的 `queued` 置为 `running`，执行完置 `done`，出错置 `failed` 并写 `error`。执行完一条立刻再看队列。进程启动时把遗留的 `running` 标为 `failed`（`error=提炼进程中断`），用户可以重新提交。常驻进程没在跑时请求一直是 `queued`。
 - **regen_days**：请求体 `{"kind":"regen_days","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`，必须提供合法本地日期，from ≤ to，闭区间最多 31 天。把范围内有原始记录的日期（含尚无 days 行的日期）标为 needs_regen=1，依次只调用日整理；不切片、不归属、不更新事项、项目和原始记录。历史日期用原全天流程。请求中的本地今天立即润色已安静满 30 分钟的段，再按变化检查当天概述，尊重各自的 `nightly` 设置。progress 为已尝试天数 / 有记录的总天数。单日失败继续下一天，失败日期保持 needs_regen=1 供常规轮次重试；有失败时请求为 failed，error 保存固定错误类别，否则 done。只含今天的请求开始执行时，若排队后今天已被整理过，直接以 done 结束、不调用模型。
+- 查看设备不能直接放请求，只能经设备 op `timeline.catch-up` 为中枢的今天入一条 `regen_days`（见 6.9「Android 查看端」）。
 - **round**：立即跑一轮常规增量（快慢档判断与定时轮次相同），并把下一次定时轮次顺延 15 分钟。
 - **backfill**：范围取 `[from 当天 0 点, to 次日 0 点)` 与 `enabled_ms` 之前的交集，按天切片（与 `--backfill` 同一套逻辑），`progress` 是已切的天数 / 范围内有记录的天数；已在片段里的记录由 `frame_records` 排除，所以重复整理同一范围不会重复切。切完接着跑一轮慢档（归线程、线程、项目、日记），处理不完的由后续常规轮次继续。启用之后的记录归增量处理，范围外的历史（例如"导入全部历史"导入的旧记录）不提炼。
 - **心跳**：常驻进程每次看队列时、以及执行长任务期间每 30 秒，把 `distill_state.heartbeat_at` 写成当前本地时间（带时区偏移的 ISO）。
@@ -965,6 +966,7 @@ CREATE TABLE project_context_cache (
 - Android 设备可使用采集或查看邀请，也可在这两种权限之间切换。Mac 设置的“添加设备 → 手机”签发查看邀请。既有手机配对继续有效。设备协议 `relay` 的加密成功回复含当前设备的 `role`，Android 仅在 `view` 下拉取，旧中枢未返回权限时按采集处理。
 - 打开 App、前台每 30 秒及现有的 15 分钟定期同步检查时间线。直连优先，经信箱处理 `projection.delta`、`projection.invalidate`、`projection.hint` 和 `projection.reset`，遇到缺口从已保存游标拉取。同步只保存 `day` 实体，冷启动使用 `window_days=30`。游标和最近 30 天的实体原子写入同一个 Android Keystore AES-GCM 加密快照，落盘后确认。删除、原文失效与重置先应用到缓存，采集权限、设备请求 401、解除配对或信箱凭证被拒时清空。
 - 时间线按天显示概述、已整理段落和当天草稿，手机本地录音的原文 ID 都被时间线覆盖时折叠为中枢段。多台设备出现在当天时间线时，简约档提供设备筛选，默认显示全部设备，筛选后只显示所选设备的段和本机录音，概述也随之收起；没有 `devices` 的旧缓存段继续显示以保持兼容。点开中枢段按需调用 `records.get`，带 `include_corrections` 以显示最新的修正，不传 `include_private`，原文只存在当前详情页内存，离页或失效时清除。经信箱的投影和原文读取回复不进入手机持久同步日志。
+- 补整理今天（2026-12-05）：今天的时间线在前台显示时，手机按 Mac、Windows 同一条规则判断（样例 `schema/fixtures/timeline-catch-up.json`：有草稿、`detail.cutoff` 落后至少 30 分钟、这台手机 30 分钟内没请求过），发 `timeline.catch-up { date }`，`date` 是草稿所在 `day` 实体的日期（中枢的今天）。中枢只受理自己的今天，每台设备 30 分钟最多一次（记在内存，重启后可提前一次），按 4.8 入一条 `regen_days`（from = to = 今天），同类请求在排队或执行时合并。返回 `{ request: { id, status } | null }`，`null` 表示不是今天或未到间隔；日期格式非法 400。直连收到请求对象后前台每 10 秒刷新一次，直到当天的已整理部分（`cutoff`、概述、已整理段）变化或满 3 分钟；经信箱只投递不等回复，结果随下一次下推到达，回复由下一次扫信箱删除。旧中枢不认识这个 op，回 400，手机忽略。
 
 #### 6.9.7 实现说明与边界
 
@@ -1138,6 +1140,7 @@ CREATE TABLE project_context_cache (
 | 按需读取 `private` 原文（`records.get/list`、`history.segments`、`conversations.detail` 的 `include_private: true`） | 禁止 | 禁止显式请求 | 直连与本机快路允许，经信箱禁止 | 禁止（MCP `agent.get/search` 沿用 4.6） |
 | AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起，AI 查询可读私密原文） | 允许 | 允许 |
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |
+| 补整理今天（`timeline.catch-up`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 30 分钟一次） | 允许 | 禁止 |
 | 跨设备删除与移除项目（`delete` 任意设备、`segment.delete`、`project.remove`） | 禁止 | 禁止 | 允许（真删按 6.11.4 限流） | 禁止 |
 | 状态查看（`status.get`、`diagnostics.get`） | 禁止 | 允许（只读概况） | 允许（完整） | 禁止 |
 | 设置、密钥、审计、设备管理（`settings.*`、`devices.*`、`runtime.*`、`audit.list`、`settings.security-events.*`、`audio.settings.*`、`audio.purge`、`speakers.list`、`audio.sample.get`） | 禁止 | 禁止 | 允许 | 禁止 |

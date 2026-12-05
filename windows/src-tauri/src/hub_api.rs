@@ -1055,7 +1055,8 @@ pub(crate) async fn catch_up_today(
     // The service exposes a manual queue, so mirror the Mac window's admission rules here.
     // The service owns request deduplication, model cooldown and execution.
     let mut last_request = LAST_REQUEST.lock().await;
-    if last_request.is_some_and(|at| at.elapsed() < INTERVAL) {
+    let last_request_age = last_request.map(|at| at.elapsed());
+    if last_request_age.is_some_and(|age| age < INTERVAL) {
         return Ok(None);
     }
     let day = &canonical_day;
@@ -1067,13 +1068,12 @@ pub(crate) async fn catch_up_today(
     let cutoff = response.body["detail"]["cutoff"]
         .as_str()
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-    let recent = cutoff.is_some_and(|at| {
-        now.signed_duration_since(at).num_seconds() < INTERVAL.as_secs() as i64
-    });
-    let has_drafts = response.body["drafts"]
-        .as_array()
-        .is_some_and(|items| !items.is_empty());
-    if response.status != 200 || recent || !has_drafts || !current_day(&response.body, day, now) {
+    let drafts = response.body["drafts"].as_array().map_or(0, Vec::len);
+    let cutoff_age = cutoff.map(|at| now.signed_duration_since(at));
+    if response.status != 200
+        || !catch_up_due(drafts, cutoff_age, last_request_age)
+        || !current_day(&response.body, day, now)
+    {
         return Ok(None);
     }
 
@@ -1087,6 +1087,15 @@ pub(crate) async fn catch_up_today(
     )
     .await?;
     Ok(matches!(queued.status, 200 | 202).then_some(queued.body))
+}
+
+/// The admission rule the Mac, Windows and Android windows share (schema/fixtures/timeline-catch-up.json):
+/// only drafts can be caught up, and nothing new can be ready within half an hour of the last polish or request.
+fn catch_up_due(drafts: usize, cutoff_age: Option<chrono::TimeDelta>, last_request_age: Option<Duration>) -> bool {
+    const INTERVAL_SECONDS: i64 = 30 * 60;
+    drafts > 0
+        && cutoff_age.is_none_or(|age| age.num_seconds() >= INTERVAL_SECONDS)
+        && last_request_age.is_none_or(|age| age.as_secs() >= INTERVAL_SECONDS as u64)
 }
 
 fn current_day(page: &Value, date: &str, now: DateTime<Utc>) -> bool {
@@ -1235,8 +1244,9 @@ pub(crate) async fn remote_delete_backup(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_record_page, current_day, ready_target, valid_path};
-    use serde_json::json;
+    use super::{append_record_page, catch_up_due, current_day, ready_target, valid_path};
+    use serde_json::{json, Value};
+    use std::time::Duration;
 
     #[test]
     fn bridge_reassembles_long_corrections_without_losing_the_original() {
@@ -1263,6 +1273,21 @@ mod tests {
     fn bridge_refuses_to_send_until_backend_is_identified() {
         assert_eq!(ready_target(None), Err("background_unavailable"));
         assert_eq!(ready_target(Some(47823)), Ok(47823));
+    }
+
+    #[test]
+    fn catch_up_matches_the_shared_fixture() {
+        let samples: Vec<Value> =
+            serde_json::from_str(include_str!("../../../schema/fixtures/timeline-catch-up.json")).unwrap();
+        assert!(!samples.is_empty());
+        let seconds = |value: &Value| value.as_f64().map(|minutes| (minutes * 60.0) as i64);
+        for sample in samples {
+            let name = sample["name"].as_str().unwrap();
+            let cutoff_age = seconds(&sample["cutoffMinutesAgo"]).map(chrono::TimeDelta::seconds);
+            let last_request_age = seconds(&sample["lastRequestMinutesAgo"]).map(|age| Duration::from_secs(age as u64));
+            let drafts = sample["drafts"].as_u64().unwrap() as usize;
+            assert_eq!(catch_up_due(drafts, cutoff_age, last_request_age), sample["request"].as_bool().unwrap(), "{name}");
+        }
     }
 
     #[test]

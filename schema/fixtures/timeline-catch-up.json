@@ -1,0 +1,9 @@
+[
+  { "name": "no drafts: nothing is waiting", "drafts": 0, "cutoffMinutesAgo": 120, "lastRequestMinutesAgo": null, "request": false },
+  { "name": "drafts and nothing polished today yet", "drafts": 2, "cutoffMinutesAgo": null, "lastRequestMinutesAgo": null, "request": true },
+  { "name": "polished 29 minutes ago: nothing new can be ready yet", "drafts": 1, "cutoffMinutesAgo": 29, "lastRequestMinutesAgo": null, "request": false },
+  { "name": "polished 30 minutes ago", "drafts": 1, "cutoffMinutesAgo": 30, "lastRequestMinutesAgo": null, "request": true },
+  { "name": "this window asked 29 minutes ago", "drafts": 1, "cutoffMinutesAgo": 90, "lastRequestMinutesAgo": 29, "request": false },
+  { "name": "this window asked 30 minutes ago", "drafts": 1, "cutoffMinutesAgo": 90, "lastRequestMinutesAgo": 30, "request": true },
+  { "name": "cutoff ahead of this clock", "drafts": 1, "cutoffMinutesAgo": -5, "lastRequestMinutesAgo": null, "request": false }
+]

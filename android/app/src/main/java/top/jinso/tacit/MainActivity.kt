@@ -32,10 +32,15 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                app.sync.refreshTimeline(foreground = true)
-                while (true) {
-                    delay(30_000)
-                    app.sync.refreshTimeline()
+                app.sync.catchUp.foreground = true
+                try {
+                    app.sync.refreshTimeline(foreground = true)
+                    while (true) {
+                        delay(app.sync.timelineRefreshDelay())
+                        app.sync.refreshTimeline()
+                    }
+                } finally {
+                    app.sync.catchUp.foreground = false
                 }
             }
         }

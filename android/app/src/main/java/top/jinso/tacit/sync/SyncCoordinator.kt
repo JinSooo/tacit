@@ -56,6 +56,10 @@ internal class SyncCoordinator(private val app: TacitApp) {
     // Outlives the page, so the computer hears about a disconnect even if you leave right away.
     private val farewells = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val timelineSnapshots = timelineCache.snapshots
+    val catchUp = TimelineCatchUpRequests()
+
+    /** How long the foreground page waits before refreshing again: shorter while a catch-up it asked for is running. */
+    fun timelineRefreshDelay(): Long = catchUp.refreshDelay(timelineSnapshots.value)
 
     suspend fun timelineCacheUsage() = withContext(Dispatchers.IO) { timelineCache.usage() }
 
@@ -385,6 +389,22 @@ internal class SyncCoordinator(private val app: TacitApp) {
         } catch (_: Exception) {
             // A projection failure should not prevent audio sync.
             timelineCache.refreshFailed()
+            return
+        }
+        if (role == "view") catchUpToday(client)
+    }
+
+    /** Asks the computer to catch up today while it is on screen. A failure only leaves the drafts to its regular round. */
+    private fun catchUpToday(client: DeviceClient) {
+        val request = catchUp.due(timelineSnapshots.value) ?: return
+        try {
+            catchUp.accepted(request, client.send("timeline.catch-up", request), timelineSnapshots.value)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: DeviceRemoved) {
+            throw error
+        } catch (_: Exception) {
+            // An older computer does not know this request.
         }
     }
 
@@ -457,7 +477,20 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 onTimelineReply = { nonce, message ->
                     if (journal.active == config) state.reply(nonce, message, protocol)
                 }, projection = state::push)
-            if (postDue && journal.active == config) state.postDue(protocol, mailbox::put)
+            if (postDue && journal.active == config) {
+                state.postDue(protocol, mailbox::put)
+                if (state.isViewer) catchUp.due(timelineSnapshots.value)?.let { request ->
+                    // Unanswered on purpose: the result arrives with the computer's next timeline push,
+                    // and the next mailbox scan removes the reply.
+                    try {
+                        mailbox.put(protocol.request("timeline.catch-up", request))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // The mailbox reports its own failures on the next scan.
+                    }
+                }
+            }
         }
     }
 

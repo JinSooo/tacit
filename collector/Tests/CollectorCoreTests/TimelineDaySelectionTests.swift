@@ -34,6 +34,27 @@ final class TimelineDaySelectionTests: XCTestCase {
     XCTAssertTrue(TimelineCatchUp.shouldRequest(selection: pending, cutoff: nil, lastRequest: nil, now: now))
   }
 
+  /// Mac, Windows and Android admit a catch-up with the same rule (docs/rules/timeline.md).
+  func testCatchUpMatchesSharedFixture() throws {
+    struct Sample: Decodable {
+      let name: String, drafts: Int, cutoffMinutesAgo: Double?, lastRequestMinutesAgo: Double?, request: Bool
+    }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/timeline-catch-up.json")
+    let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file))
+    XCTAssertFalse(samples.isEmpty)
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    func ago(_ minutes: Double?) -> Date? { minutes.map { now.addingTimeInterval(-$0 * 60) } }
+    for sample in samples {
+      let drafts = (0..<sample.drafts).map { draft(id: "draft-\($0)") }
+      let selection = TimelineDaySelection(diary: try fixture(review: nil, drafts: drafts), isToday: true)
+      XCTAssertEqual(selection.drafts.count, sample.drafts, sample.name)
+      XCTAssertEqual(TimelineCatchUp.shouldRequest(selection: selection, cutoff: ago(sample.cutoffMinutesAgo),
+                                                   lastRequest: ago(sample.lastRequestMinutesAgo), now: now),
+                     sample.request, sample.name)
+    }
+  }
+
   func testMissingProvenanceRejectsWholeReviewAndDoesNotSuppressDraft() throws {
     var legacy = reviewed
     legacy["id"] = "legacy"

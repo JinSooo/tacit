@@ -6,6 +6,7 @@ import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
 import { DistillStore, type Fact } from "../src/distill/store.ts";
+import { DistillRequests } from "../src/distill/requests.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { assignStep, conversationStep, sliceStep, type LLM } from "../src/distill/run.ts";
@@ -1049,7 +1050,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
   const groups: [string[], DeviceRole[]][] = [
     [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish", "leave"], ["collect", "view", "admin"]],
     [["projection.pull", "projection.ack", "events.subscribe"], ["view", "admin", "agent"]],
-    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active"], ["view", "admin"]],
+    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active", "timeline.catch-up"], ["view", "admin"]],
     // 回归（2026-11-24）：查看设备经 agent.* 能读到私密原文。
     [["agent.now", "agent.get", "agent.search", "agent.append", "agent.audit_sync"], ["admin", "agent"]],
     [["status.get", "diagnostics.get"], ["view", "admin"]],
@@ -1062,6 +1063,40 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
     expect(operationAccess(role, op)).toBe(allowed.includes(role) ? "allow" : "deny");
   }
   expect(operationAccess("admin", "invalid")).toBe("unknown");
+});
+
+test("查看设备打开今天时能请后台补整理今天：只认今天，每台 30 分钟最多一次，其他整理请求仍只给管理设备", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), second = await hub.pair("view"), phone = await hub.pair();
+    type Reply = { request: { id: string; status: string } | null };
+    // Requests carry the hub's test clock, which moves ahead of real time below.
+    const catchUp = (client: typeof viewer, date: unknown = localDateString(hub.time())) =>
+      client.send<Reply>("timeline.catch-up", { date }, { ts: new Date(hub.time()).toISOString() });
+    const requests = () => new DistillRequests(hub.db).list();
+    const today = localDateString(hub.time());
+
+    const first = await catchUp(viewer);
+    expect(first).toMatchObject({ status: 200, body: { request: { status: "queued" } } });
+    const id = first.body.request!.id;
+    expect(requests()).toEqual([expect.objectContaining({ id, kind: "regen_days", from: today, to: today, status: "queued" })]);
+    // The same phone again within 30 minutes, another day, or a malformed date queue nothing.
+    expect((await catchUp(viewer)).body).toEqual({ request: null });
+    expect((await catchUp(second, localDateString(localDayStartAt(hub.time(), -1)))).body).toEqual({ request: null });
+    expect((await catchUp(second, "2026-13-40")).status).toBe(400);
+    // A second phone joins the queued request instead of adding another.
+    expect((await catchUp(second)).body).toEqual({ request: { id, status: "queued" } });
+    expect(requests()).toHaveLength(1);
+    // Collect-only phones cannot ask; view phones still cannot send any other distill request.
+    expect((await catchUp(phone)).status).toBe(403);
+    expect((await viewer.send("distill.request", { kind: "regen_days", from: today, to: today })).status).toBe(403);
+
+    new DistillRequests(hub.db).finish(id, undefined, hub.time());
+    hub.advance(30 * minute);
+    const again = await catchUp(viewer);
+    expect(again.body.request).toMatchObject({ status: "queued" });
+    expect(again.body.request!.id).not.toBe(id);
+  } finally { await hub.dispose(); }
 });
 
 test("配对锁定角色、管理邀请正好 5 分钟过期，Android 查看邀请不能自行提权", async () => {
