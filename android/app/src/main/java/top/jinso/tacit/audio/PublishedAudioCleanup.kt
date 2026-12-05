@@ -51,7 +51,8 @@ internal fun publishedAudioClip(
             rows.zip(expected).all { (saved, original) ->
                 saved.opt("text") is String && saved.getInt("start") == original.getInt("start") &&
                     saved.getInt("length") == original.getInt("length") &&
-                    saved.getString("speaker") == original.getString("speaker")
+                    saved.getString("speaker") == original.getString("speaker") &&
+                    saved.audioContinuation() == original.audioContinuation()
             } && hasLocalRecord(id, record)
     } && transcripts.map { it.getString("recordId") }.toSet() == byRecord.keys
 }

@@ -1,5 +1,6 @@
 package top.jinso.tacit.audio
 
+import org.json.JSONObject
 import top.jinso.tacit.i18n.UiMessage
 import top.jinso.tacit.R
 import android.Manifest
@@ -12,6 +13,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Handler
+import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
@@ -90,7 +92,7 @@ class AudioController internal constructor(
     }
     internal fun reclaimPublishedAudio(preview: PublishedAudioPreview) = runtime.change {
         synchronized(runtime.lock) {
-            runtime.playback.stopTranscript { it.clipId in preview.clipIds }
+            runtime.playback.stopTranscript { it.usesClip(preview.clipIds::contains) }
             runtime.store.reclaimPublishedAudio(preview, runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
         }
     }
@@ -130,7 +132,11 @@ class AudioController internal constructor(
     }
     fun markMe(id: String): CompletableFuture<Unit> {
         runtime.invalidatePolicy()
-        return runtime.change { synchronized(runtime.lock) { runtime.ledger.markMe(id) }; runtime.drain() }
+        return runtime.change {
+            synchronized(runtime.lock) { runtime.ledger.markMe(id) }
+            runtime.drain()
+            Unit
+        }
     }
     internal fun unmarkMe(id: String): CompletableFuture<VoiceMarkUndo> {
         runtime.invalidatePolicy()
@@ -220,8 +226,7 @@ class AudioController internal constructor(
                 ))
                 val all = runtime.store.pcm(target.clipId)
                 val samples = try {
-                    check(target.endSample <= all.size)
-                    all.copyOfRange(target.startSample, target.endSample)
+                    runtime.store.joinAudio(all, target.startSample, target.endSample, target.continuation)
                 } finally { all.fill(0f) }
                 try {
                     synchronized(vault) {
@@ -270,10 +275,12 @@ internal class AudioRuntime private constructor(val context: Context) {
             val deadlineChanged = retentionDays != retentionDays()
             val beforeMillis = purgeBefore?.toEpochMilli()
             playback.stopTranscript { target ->
-                val clip = store.clips().firstOrNull { it.optString("id") == target.clipId }
-                deadlineChanged || clip == null || AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
-                    (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
-                    clip.optString("conversation") in deleted || app.vault.audioSourceRef(target.clipId) in deleted
+                deadlineChanged || target.usesClip { id ->
+                    val clip = store.clips().firstOrNull { it.audioClipId() == id }
+                    clip == null || AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
+                        (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
+                        clip.optString("conversation") in deleted || app.vault.audioSourceRef(id) in deleted
+                }
             }
             store.applyRemoteCleanup(retentionDays, purgeBefore?.toEpochMilli(), deleted, app.vault::audioSourceRef)
             persist()
@@ -295,7 +302,9 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun applyRecordDeletions(deletes: List<AudioRecordDeletion>, persist: () -> Unit) = synchronized(lock) {
         invalidatePolicy()
         for (deletion in deletes) {
-            playback.stopTranscript { it.recordId == deletion.id || app.vault.audioSourceRef(it.clipId) == deletion.sourceRef }
+            playback.stopTranscript { target ->
+                target.recordId == deletion.id || target.usesClip { app.vault.audioSourceRef(it) == deletion.sourceRef }
+            }
             store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.sourceRef }
         }
         persist()
@@ -484,6 +493,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())
     fun changed() = changes.update { it + 1 }
+    @Volatile var activeCaptureRun: String? = null
     @Volatile var recording = false
         set(value) { field = value; changed() }
     @Volatile var silenced = false
@@ -508,9 +518,10 @@ internal class AudioRuntime private constructor(val context: Context) {
      * Called on the microphone thread. Encryption and disk writes happen on the worker so a slow write
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
-    fun captured(pcm: ShortArray, start: Long, token: Long, final: Boolean = false) {
+    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false) {
         if (token != generation || (!requested && !final) || !allowed()) return
         val copy = pcm.copyOf()
+        val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
         submit {
             try {
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
@@ -518,7 +529,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 // A discard (generation bump) or pause queued after capture still wins.
                 val clip = synchronized(lock) {
                     if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
-                        store.add(copy, start, scope)
+                        store.add(copy, start, scope, captureRun, captureElapsed)
                     } else null
                 }
                 if (clip != null && destination != null && scope != null) {
@@ -534,6 +545,20 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
     }
 
+    fun captureFinished(run: String) {
+        // Queue behind the final write so the previous clip can see that tail before flushing.
+        submit {
+            synchronized(control) { if (activeCaptureRun == run) activeCaptureRun = null }
+            schedule()
+        }
+    }
+
+    private val tailHandler = Handler(context.mainLooper)
+    private val retryTail = Runnable { schedule() }
+
+    private fun waitForNext(clip: JSONObject): Long? = audioTailDeadline(clip,
+        activeCaptureRun, SystemClock.elapsedRealtime())
+
     private fun reportProcessingProblem(token: Long, problem: Int?) {
         synchronized(control) {
             if (generation != token || !requested || processingProblem == problem) return
@@ -548,8 +573,9 @@ internal class AudioRuntime private constructor(val context: Context) {
             val policyAtStart = policyRevision
             val token = generation
             var completed = false
+            var deferred: DeferredAudioAnalysis? = null
             try {
-                drain()
+                deferred = drain()
                 completed = true
             } catch (error: Throwable) {
                 val pending = synchronized(lock) { ledger.pendingConfirmedConversationIds() }
@@ -565,14 +591,22 @@ internal class AudioRuntime private constructor(val context: Context) {
             } finally {
                 queued.set(false)
                 // A new segment or Mac voiceprint can arrive while processing the current snapshot.
-                if (completed && allowed() && models.current() != null && synchronized(lock) {
-                        policyAtStart != policyRevision ||
-                            store.clips().any { microphoneClip(it) && !it.getBoolean("analyzed") && store.exists(it.getString("id")) }
-                    }) schedule()
+                if (completed) {
+                    tailHandler.removeCallbacks(retryTail)
+                    if (allowed() && models.current() != null && synchronized(lock) {
+                            policyAtStart != policyRevision || store.clips().any {
+                                microphoneClip(it) && !it.getBoolean("analyzed") && store.exists(it.audioClipId()) &&
+                                    (it.audioClipId() != deferred?.clipId || waitForNext(it) == null)
+                            }
+                        }) schedule()
+                    else deferred?.let {
+                        tailHandler.postDelayed(retryTail, maxOf(0, it.deadline - SystemClock.elapsedRealtime()))
+                    }
+                }
             }
         }
     }
-    fun drain() {
+    fun drain(): DeferredAudioAnalysis? {
         val token = generation
         val (policy, voiceprint) = synchronized(lock) {
             val mac = macPolicy()
@@ -580,16 +614,17 @@ internal class AudioRuntime private constructor(val context: Context) {
             reconcileManualStatusesLocked()
             policyRevision to macVoiceprint()
         }
-        if (!allowed()) return
-        val dir = models.current() ?: return
+        if (!allowed()) return null
+        val dir = models.current() ?: return null
         val speech = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
         val destination = runCatching { app.vault.operationDestination() }.getOrNull()
-        AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
+        val deferred = AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
             if (destination != null) app.vault.withOperationJournal(destination, observe)
         }).drain(
             allowed = { allowed() && token == generation && policy == policyRevision },
+            waitForNext = ::waitForNext,
             skipConversation = { it in pendingDeletes },
             onManualStatus = { id, status ->
                 manualTranscriptions.update { if (status == null) it - id else it + (id to status) }
@@ -602,6 +637,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         synchronized(lock) { reconcileManualStatusesLocked() }
         reportProcessingProblem(token, null)
         changed()
+        return deferred
     }
     /** Voices that still have audio to play, in one pass instead of searching every clip once per voice. */
     fun sampledSpeakers(): Set<String> {
