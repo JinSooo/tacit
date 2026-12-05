@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 97548f30390de9f8bc13ebd523138c1cf1489345 -->
+<!-- source: docs/installation.md @ 57cec69132d6e0fbc2f861e65a111fec0acee240 -->
 
 [English](../installation.md) | 简体中文
 
@@ -30,7 +30,7 @@
 - 后台服务和整理的 PATH 先取用户登录 shell 的 PATH，再补常见位置，用来找到本机已登录的 `codex`、`claude`。优先用稳定的同名入口，CLI 升级只改链接目标时不用重新准备。后来才装 CLI 的，重新打开 Tacit 即可。
 - 关闭登录启动时，启动项保存在数据目录的 `launch-agents/`，升级沿用这个选择。
 
-整理每 15 分钟处理一轮，异常退出后由 launchd 重新拉起，重启间隔至少 60 秒，以后台、低优先级 I/O 和 Nice 10 运行。日志在 `~/Library/Application Support/tacit/logs/`。模型配置位于数据目录的 `models.json`；文件不存在时默认使用本机已登录的 Claude CLI（minute 用 haiku，hour、day 用 sonnet）；如果这台 Mac 上只装了 Codex 没有装 Claude Code，准备阶段会自动改用 Codex。CLI 的登录由各自管理，Tacit 不读取它们的令牌。
+整理进程通常每 15 分钟检查是否有待处理内容，异常退出后由 launchd 重新拉起，重启间隔至少 60 秒，以后台、低优先级 I/O 和 Nice 10 运行。日志在 `~/Library/Application Support/tacit/logs/`。模型配置位于数据目录的 `models.json`；文件不存在时默认使用本机已登录的 Claude CLI（minute 用 haiku，hour、day 用 sonnet）；如果这台 Mac 上只装了 Codex 没有装 Claude Code，准备阶段会自动改用 Codex。CLI 的登录由各自管理，Tacit 不读取它们的令牌。
 
 后台联网（调用模型、下载语音模型、中转同步）会自动使用 macOS 的 HTTP/HTTPS 系统代理，不需要在终端里另设代理。PAC 自动代理暂不支持，遇到时请在代理软件里改用“系统代理/全局”或 TUN 模式。
 
@@ -38,7 +38,7 @@
 
 ## 语音模型
 
-第一次开启录音时，应用调用 `cli.ts audio-models` 把约 270MB 的模型下载到数据目录的 `models/`，逐个校验 sha256 后再放进去（`hub/src/audio-models.ts`）。每个文件都有三个内容完全相同的来源：ModelScope（国内直连快）、项目自己的 GitHub Release 副本（`models-v1`），以及 `sherpa-onnx` 的 GitHub Release（VAD、声纹）或 Hugging Face（SenseVoice）。下载前先向每个来源取一小段测速，从最快的下载，失败或校验不符再换下一个；都不行时最后才从 GitHub 下载约 1GB 的整包取出。下载失败的，录音状态里会显示原因，60 秒后随下一次启动录音重试。
+第一次开启录音时，应用调用 `cli.ts audio-models` 把约 280 MB 的语音模型基础包下载到数据目录的 `models/`，逐个校验 sha256 后再放进去（`hub/src/audio-models.ts`）。每个文件都有三个内容完全相同的来源：ModelScope（国内直连快）、项目自己的 GitHub Release 副本（`models-v1`），以及 `sherpa-onnx` 的 GitHub Release（VAD、声纹）或 Hugging Face（SenseVoice）。下载前先向每个来源取一小段测速，从最快的下载，失败或校验不符再换下一个；都不行时最后才从 GitHub 下载约 1GB 的整包取出。下载失败的，录音状态里会显示原因，60 秒后随下一次启动录音重试。
 
 ## 从源码安装
 
@@ -146,6 +146,6 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
 
 4. 确认 GitHub 上能下载 APK 后，运行 `bun scripts/publish-android-update.ts`。它会核对本地 APK 的校验值和公开下载地址，再把版本、下载地址和 SHA-256 写入 `site/src/latest.json`。提交后构建并部署官网，核对中英文下载页都能直达 APK，线上 `/latest.json` 里的校验值也与安装包一致。
 
-   手机每天检查一次更新。有新版时，时间线顶部会提示「可以更新了」。录音有问题时会先提示录音问题。也可以在设置页底部点 **检查更新**。检查请求不带 Cookie 和本机信息。
+   手机每天检查一次更新。有新版时，时间线顶部会提示「可以更新了」。录音有问题时会先提示录音问题。也可以在设置页底部点 **检查更新**。检查请求不带 Cookie 和本机信息。Tacit 下载并核对 APK 后会打开 Android 安装器。如果更新清单缺少可用的 APK 地址或校验值，会打开发布页供手动下载。
 
 > 签名一致性说明：macOS 用户授予的辅助功能、录屏、麦克风等系统权限绑定在固定的自签名代码签名证书上；Android 覆盖升级同样依赖同一把正式签名钥匙。证书和签名钥匙需妥善离线备份，缺失时发布脚本会直接失败而不会自动新建。未配置正式 Android 钥匙的机器，调试构建会自动退回 Android 默认调试钥匙。

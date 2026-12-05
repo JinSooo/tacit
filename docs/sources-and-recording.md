@@ -52,7 +52,7 @@ Tacit records and transcribes conversations locally on Mac, Windows, and Android
 
 Tacit only asks you to confirm **your own voice** once—no enrollment script is required. When Tacit detects recurring voice segments, a prompt appears at the top of the Timeline asking whether a short audio clip is you.
 
-- Before confirmation, raw audio stays encrypted on your device within its retention period. Once confirmed, Tacit backfills transcription for retained audio containing your voice.
+- Before confirmation, original audio stays encrypted on your device within its retention period. Once confirmed, Tacit backfills transcription for retained audio containing your voice.
 - Other speakers are labeled **Speaker 1**, **Speaker 2**, and so on per conversation (or **Others** in summaries) and never pile up in confirmation prompts.
 - Voiceprints of unconfirmed speakers are automatically deleted once all recordings containing them pass the retention window, while transcribed text remains intact.
 
@@ -79,7 +79,7 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 
 ### Speech models
 
-On first use, Tacit downloads about 270 MB of local speech models (voice activity detection, speaker embedding, and SenseVoice speech recognition) and verifies every file with SHA-256. Before downloading, Tacit speed-tests mirrors—ModelScope, the project's own GitHub Release (`models-v1`), and upstream sources—and picks the fastest one automatically.
+On first use, Tacit downloads the basic local speech models for voice activity detection, speaker recognition, and SenseVoice transcription (about 280 MB in total) and verifies every file with SHA-256. Before downloading, Tacit checks the speed of ModelScope, the project's GitHub Release mirror (`models-v1`), and upstream sources, then picks the fastest one.
 
 Transcription always runs on the device that recorded the audio. Tacit doesn't send audio to a cloud transcription service.
 
