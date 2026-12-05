@@ -869,9 +869,12 @@ public extension L10n {
         return L10n.text(zh: note, en: "Reopen Antigravity, then approve its first Tacit query when prompted.")
       case "重开 Antigravity 后生效。":
         return reopenAgent("Antigravity")
-      case "完全退出并重新打开 Claude Desktop 后生效。连接后可以问它“我昨天下午在做什么”。",
-           "完全退出并重新打开 Claude Desktop 后生效。重启后将停止提供历史记录查询。":
-        return L10n.text(zh: note, en: "Quit and reopen Claude Desktop to apply the change.")
+      case "完全退出并重新打开 Claude Desktop 后生效。连接后可以问它“我昨天下午在做什么”。":
+        return L10n.text(zh: "完全退出并重开 Claude Desktop，再试着问它“我昨天下午在做什么”。",
+                         en: "Quit and reopen Claude Desktop, then try asking “What was I doing yesterday afternoon?”")
+      case "完全退出并重新打开 Claude Desktop 后生效。重启后将停止提供历史记录查询。":
+        return L10n.text(zh: "完全退出并重开 Claude Desktop 后，它就无法查询你的历史记录。",
+                         en: "Quit and reopen Claude Desktop to remove its access to your records.")
       default:
         return serviceMessage(note, fallback: "")
       }
