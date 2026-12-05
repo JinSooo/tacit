@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   clampTitle, emitCheckpoint, emitRecord, parsePluginArgs, toLocalIso, ulid, validateRecord,
@@ -12,6 +11,9 @@ import {
 } from "../../packages/record/index.ts";
 
 import { browserSource } from "../../packages/record/desktop-sources.ts";
+import { cleanHistoryCopies } from "./history-copy.ts";
+import { denyHistoryWrites } from "./mac-sandbox.ts";
+import { historyReadFailure, withHistoryDatabase } from "./sqlite.ts";
 
 type Engine = "chromium" | "firefox" | "safari";
 export interface Browser {
@@ -43,7 +45,22 @@ interface ProfileState {
   groupedAfter?: number;
   groupedSince?: number;
   closedThrough?: number[];
+  database?: DatabaseProgress;
 }
+interface DatabaseProgress {
+  fileId: string;
+  anchors: string;
+  // Visit receipts include every consumed page, including members of a span.
+  // The prefix records earlier databases and is excluded even during --since.
+  seen: VisitReceipt[];
+  overlap?: number;
+  legacyUntil?: number;
+  // An expired receipt cannot distinguish an old visit from a new ID after a restore.
+  forgottenThrough?: number;
+}
+// Only visits that started a record may reuse the record's key on replay.
+// The timestamp is absent only in checkpoints written before receipts were bounded.
+type VisitReceipt = [fingerprint: string, recordStartId: number | null, time?: number];
 export interface BrowserState {
   version: 1;
   profiles: { [key: string]: ProfileState };
@@ -63,9 +80,13 @@ interface Page {
   host: string;
   title: string;
   transition: number | null;
+  fingerprint: string;
 }
 const CONTINUOUS_GAP_MS = 30_000;
 const MAX_GROUP_MS = 5 * 60_000;
+const RECOVERY_WINDOW_MS = 7 * 86400_000;
+const RECEIPT_WINDOW_MS = RECOVERY_WINDOW_MS + MAX_GROUP_MS;
+export const MAX_VISIT_RECEIPTS = 8192;
 const MAX_GROUP_URL_CHARS = 199_799; // 给换行和最长 200 字的标题留出空间。
 
 function replayBatch(visitId: number, closedThrough: number[]): number {
@@ -110,24 +131,38 @@ export function cleanUrl(raw: string | null): { url: string; hostname: string } 
   }
 }
 
-/** 只读副本；即使复制、查询或下游输出失败，也清除 DB 和旁文件。 */
-export function withDatabaseCopy<T>(source: string, read: (db: Database) => T, copy = copyFileSync): T {
-  const dir = mkdtempSync(join(tmpdir(), "ra-browser-"));
-  let db: Database | undefined;
-  try {
-    const destination = join(dir, basename(source));
-    copy(source, destination);
-    for (const suffix of ["-wal", "-shm"]) {
-      try { copy(source + suffix, destination + suffix); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+const urlHash = (url: string) => createHash("sha256").update(url).digest("hex");
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
+// The browser can reassign row IDs when restoring history. Exact native time
+// and URL identify the same visit across such restores. Titles may change.
+const fingerprint = (time: number, url: string) => digest([time, url]);
+
+function compactReceipts(
+  seen: Map<string, VisitReceipt>,
+  inherited: Set<string>,
+  receiptStart: number,
+  overlap: number | undefined,
+  legacyUntil: number | undefined,
+  forgottenThrough: number,
+): Pick<DatabaseProgress, "seen" | "overlap" | "legacyUntil" | "forgottenThrough"> {
+  const timed = [...seen.values()].filter(receipt => receipt[2] !== undefined && receipt[2] >= receiptStart);
+  const retained = new Set(timed.sort((a, b) => b[2]! - a[2]!).slice(0, MAX_VISIT_RECEIPTS));
+  const receipts: VisitReceipt[] = [];
+  let retainedOverlap = 0;
+  // Keep the inherited receipts as a prefix even after time-based eviction.
+  for (const receipt of seen.values()) {
+    if (retained.has(receipt)) {
+      receipts.push(receipt);
+      if (inherited.has(receipt[0])) retainedOverlap++;
+    } else if (receipt[2] !== undefined) {
+      forgottenThrough = Math.max(forgottenThrough, receipt[2]);
+      if (inherited.has(receipt[0])) legacyUntil = Math.max(legacyUntil ?? -Infinity, receipt[2]);
     }
-    db = new Database(destination, { readonly: true });
-    return read(db);
-  } finally {
-    try { db?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+  return {
+    seen: receipts, legacyUntil, overlap: overlap === undefined ? undefined : retainedOverlap,
+    forgottenThrough: Number.isFinite(forgottenThrough) ? forgottenThrough : undefined,
+  };
 }
 
 interface CollectOptions {
@@ -135,7 +170,6 @@ interface CollectOptions {
   home?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-  copyFile?: typeof copyFileSync;
   state?: BrowserState;
   since?: Date | null;
   now?: number;
@@ -155,7 +189,9 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
   const log = options.log ?? ((message: string) => console.error(message));
   const t = (zh: string, en: string) => cliText(zh, en, options.lang ?? "zh");
   const now = options.now ?? Date.now();
-  const cutoff = options.since?.getTime() ?? now - 7 * 86400_000;
+  const recoveryStart = now - RECOVERY_WINDOW_MS;
+  const receiptStart = now - RECEIPT_WINDOW_MS;
+  const cutoff = options.since?.getTime() ?? recoveryStart;
   if (!Number.isFinite(cutoff)) throw new Error("--since 必须是有效的 RFC3339 时间");
   let failed = false;
   for (const browser of options.browsers ?? (windows ? WINDOWS_BROWSERS : BROWSERS)) {
@@ -175,15 +211,91 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
     for (const relativePath of paths) {
       const profile = basename(join(relativePath, ".."));
       const key = `${browser.name}:${profile}`;
-      const previous = state.profiles[key];
-      // 启用合并前已经读过的访问沿用旧的 source_ref 和逐条重放方式。
-      const groupedAfter = previous?.groupedAfter ?? previous?.lastId ?? 0;
-      const groupedSince = previous ? previous.groupedSince : cutoff;
-      const closedThrough = previous?.closedThrough ?? [];
-      let next: ProfileState;
+      const saved = state.profiles[key];
       try {
-        next = withDatabaseCopy(join(root, relativePath), (db) => {
+        const { next, records } = withHistoryDatabase(join(root, relativePath), (db, fileId) => {
           const engine = ENGINES[browser.engine];
+          const visitIdentity = `SELECT v.id, ${engine.time} AS time, ${engine.url} AS url FROM ${engine.from}`;
+          const anchors = db.query<Pick<Visit, "id" | "time" | "url">, [number]>(
+            `${visitIdentity} WHERE v.id <= ? ORDER BY v.id DESC LIMIT 4`,
+          );
+          const cursorHash = (id: number) => digest(anchors.all(id));
+          const progress = saved?.database;
+          let previous: ProfileState | undefined = saved;
+          let overlap = progress?.overlap;
+          let legacyUntil = progress?.legacyUntil;
+          let forgottenThrough = progress?.forgottenThrough ?? -Infinity;
+          const seen = new Map(progress?.seen.map(receipt => [receipt[0], receipt]));
+          const receiptRows = (id: number) => db.query<Pick<Visit, "id" | "time" | "url">, [number, number, number]>(
+            `${visitIdentity} WHERE ${engine.time} >= ? AND v.id <= ? ORDER BY ${engine.time} DESC, v.id DESC LIMIT ?`,
+          ).all((receiptStart - engine.epoch) / engine.scale, id, MAX_VISIT_RECEIPTS + 1);
+          const timeInMs = (time: number) => time * engine.scale + engine.epoch;
+          if (saved) {
+            const last = db.query<{ id: number }, []>(
+              `SELECT v.id FROM ${engine.from} ORDER BY v.id DESC LIMIT 1`,
+            ).get()?.id ?? 0;
+            const rolledBack = last < saved.lastId;
+            if (progress && (rolledBack || progress.fileId !== fileId || progress.anchors !== cursorHash(saved.lastId))) {
+              previous = undefined;
+            }
+            const recent = new Map(saved.recent);
+            // A repeated URL can extend a saved span by one more gap.
+            const latestLegacyVisit = recent.size ? Math.max(...recent.values()) + CONTINUOUS_GAP_MS : now;
+            if (!progress && saved.lastId > 0) {
+              const oldRows = receiptRows(saved.lastId);
+              const oldestExcluded = oldRows[MAX_VISIT_RECEIPTS];
+              if (oldestExcluded) forgottenThrough = Math.max(forgottenThrough, timeInMs(oldestExcluded.time));
+              // Check for evidence of continuity separately from the bounded
+              // receipt query. The last saved page may predate the window.
+              const candidates = db.query<Pick<Visit, "id" | "time" | "url">, [number, number, number]>(
+                `${visitIdentity} WHERE ${engine.time} BETWEEN ? AND ? AND v.id <= ?`,
+              );
+              const hasKnownVisit = [...new Set(recent.values())].some(time => {
+                for (const row of candidates.iterate((time - 1 - engine.epoch) / engine.scale,
+                  (time + 1 - engine.epoch) / engine.scale, saved.lastId)) {
+                  const cleaned = cleanUrl(row.url);
+                  if (cleaned && recent.get(urlHash(cleaned.url)) === timeInMs(row.time)) return true;
+                }
+                return false;
+              });
+              legacyUntil = latestLegacyVisit;
+              if (rolledBack || (recent.size > 0 && !hasKnownVisit)) previous = undefined;
+              for (const row of oldRows.slice(0, MAX_VISIT_RECEIPTS)) {
+                const time = timeInMs(row.time);
+                const cleaned = cleanUrl(row.url);
+                if (cleaned && (previous || time <= latestLegacyVisit)) {
+                  const hash = fingerprint(row.time, cleaned.url);
+                  seen.set(hash, [hash, row.id, time]);
+                }
+              }
+            } else if (progress?.seen.some(receipt => receipt[2] === undefined)) {
+              // Upgrade checkpoints that already have hashes but no visit times.
+              // Match only the bounded window against the current snapshot.
+              for (const row of receiptRows(previous ? saved.lastId : last)) {
+                const cleaned = cleanUrl(row.url);
+                if (!cleaned) continue;
+                const hash = fingerprint(row.time, cleaned.url);
+                const receipt = seen.get(hash);
+                if (receipt && receipt[2] === undefined) seen.set(hash, [hash, receipt[1], timeInMs(row.time)]);
+              }
+              if ([...seen.values()].some(receipt => receipt[2] === undefined)) {
+                forgottenThrough = Math.max(forgottenThrough, latestLegacyVisit);
+              }
+            }
+          }
+          const replacing = previous !== saved;
+          if (replacing) {
+            overlap = seen.size;
+            // Explicit backfills may reach further on an unchanged database.
+            // After a replacement we can only prove identity in this window.
+            legacyUntil = Math.max(legacyUntil ?? -Infinity, forgottenThrough, recoveryStart - 1);
+          }
+          const inherited = new Set([...seen.keys()].slice(0, overlap ?? 0));
+
+          // Preserve the original grouping rules and keys within the first database.
+          const groupedAfter = previous?.groupedAfter ?? previous?.lastId ?? 0;
+          const groupedSince = previous ? previous.groupedSince : cutoff;
+          const closedThrough = previous?.closedThrough ?? [];
           const groupingStart = groupedSince === undefined ? null : (groupedSince - engine.epoch) / engine.scale;
           const rows = db.query<Visit, [number, number | null, number]>(
             `SELECT v.id, ${engine.time} AS time, ${engine.url} AS url,
@@ -197,14 +309,8 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
           const visits = rows.map(row => ({ row, batch: row.legacy ? -1 : replaying ? replayBatch(row.id, closedThrough) : 0 }));
           if (replaying) visits.sort((a, b) => a.batch - b.batch || a.row.time - b.row.time || a.row.id - b.row.id);
           const previousLastId = previous?.lastId ?? 0;
-          let highestVisitId = previousLastId;
-          const outOfOrder = visits.some(({ row }) => {
-            if (row.id <= previousLastId) return false;
-            const reordered = row.id < highestVisitId;
-            highestVisitId = row.id;
-            return reordered;
-          });
-          const buffered: RecordV1[] = [];
+          const records: RecordV1[] = [];
+          const consumed: [number, VisitReceipt][] = [];
           let lastId = previousLastId;
           const recent = new Map(options.since ? [] : previous?.recent ?? []);
           let latest = Math.max(-Infinity, ...recent.values());
@@ -212,13 +318,18 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
           let lastPage: Page | undefined;
           let minOpenId = Infinity, maxIdBeforeOpen = 0;
           const openRecent = new Map<string, number>();
+          const openVisits: [number, string, number][] = [];
           let urlChars = 0;
           const close = () => {
             const first = pages[0], last = lastPage;
             if (!first || !last) return;
-            if (!options.since || first.time >= cutoff) {
+            const originalStart = seen.get(first.fingerprint)?.[1];
+            // If the browser expires the first page of a span, its remaining
+            // pages must never produce a second key and bypass a tombstone.
+            if ((originalStart === undefined || originalStart === first.id) && (!options.since || first.time >= cutoff)) {
               const record: RecordV1 = {
-                id: ulid(), schema: 1, device: options.device, source, source_ref: `${key}:${first.id}`,
+                id: ulid(), schema: 1, device: options.device, source,
+                source_ref: overlap === undefined ? `${key}:${first.id}` : `${key}:v2:${first.fingerprint}`,
                 kind: pages.length === 1 ? "event" : "span", t_start: toLocalIso(first.time),
                 ...(pages.length === 1 ? {} : { t_end: toLocalIso(last.time) }),
                 context: {
@@ -229,12 +340,15 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
                 capture: { method: "db" }, sensitivity: "normal",
               };
               if (!validateRecord(record).ok) throw new Error("浏览记录不符合记录契约");
-              if (outOfOrder) buffered.push(record);
-              else options.onRecord(record);
+              records.push(record);
+              for (const [id, fingerprint, time] of openVisits) {
+                consumed.push([id, [fingerprint, id === first.id ? id : null, time]]);
+              }
             }
             for (const [hash, time] of openRecent) recent.set(hash, time);
             latest = Math.max(latest, last.time);
             openRecent.clear();
+            openVisits.length = 0;
             pages = [];
             lastPage = undefined;
             minOpenId = Infinity;
@@ -252,31 +366,44 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             }
             const maxIdBeforeVisit = lastId;
             lastId = Math.max(lastId, row.id);
-            const time = row.time * engine.scale + engine.epoch;
+            const time = timeInMs(row.time);
             if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) continue;
             if (!previous && time < cutoff) continue;
             const oldVisit = row.legacy === 1;
             const cleaned = cleanUrl(row.url);
             if (!cleaned) continue;
-            const hash = createHash("sha256").update(cleaned.url).digest("hex");
+            const visitFingerprint = fingerprint(row.time, cleaned.url);
+            if (inherited.has(visitFingerprint) || (row.id > previousLastId && seen.has(visitFingerprint))
+              || (overlap !== undefined && legacyUntil !== undefined && time <= legacyUntil)
+              || (options.since && row.id <= previousLastId && !oldVisit && time <= forgottenThrough
+                && !seen.has(visitFingerprint))) {
+              // A previously consumed visit still marks a break in this run.
+              close();
+              continue;
+            }
+            const hash = urlHash(cleaned.url);
             const title = clampTitle(row.title?.trim() || cleaned.hostname);
             const host = cleaned.hostname.toLowerCase().replace(/\.$/, "");
             const last = lastPage, chars = cleaned.url.length + 1;
             if (last && (oldVisit || host !== last.host || time - last.time > CONTINUOUS_GAP_MS
               || time - pages[0]!.time >= MAX_GROUP_MS)) close();
-            const page = { id: row.id, time, url: cleaned.url, host, title, transition: row.transition };
+            const page = { id: row.id, time, url: cleaned.url, host, title, transition: row.transition, fingerprint: visitFingerprint };
             const first = openRecent.get(hash) ?? recent.get(hash);
             if (first !== undefined && Math.abs(time - first) <= CONTINUOUS_GAP_MS) {
               // 30 秒内的同页去重保留，回到这组已读过的一页时仍使用最后看到的标题和地址。
               if (openRecent.has(hash)) {
                 lastPage = page;
                 minOpenId = Math.min(minOpenId, row.id);
+                openVisits.push([row.id, visitFingerprint, time]);
+              } else if (!options.since || time >= cutoff) {
+                consumed.push([row.id, [visitFingerprint, null, time]]);
               }
               continue;
             }
             if (urlChars + chars > MAX_GROUP_URL_CHARS) close();
             if (!lastPage) maxIdBeforeOpen = maxIdBeforeVisit;
             pages.push(page);
+            openVisits.push([row.id, visitFingerprint, time]);
             lastPage = page;
             minOpenId = Math.min(minOpenId, row.id);
             openRecent.set(hash, time);
@@ -290,30 +417,71 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             else {
               lastId = Math.max(previousLastId, minOpenId - 1);
               // 时间早但 ID 较晚的访问跨过游标时，等片段关闭再一起提交。
-              if (maxIdBeforeOpen > lastId) return previous ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince };
+              if (maxIdBeforeOpen > lastId) {
+                const next = saved ?? { lastId: previousLastId, recent: [], groupedAfter, groupedSince };
+                if (progress && !replacing) {
+                  return {
+                    next: {
+                      ...next, database: {
+                        ...progress, ...compactReceipts(seen, inherited, receiptStart, overlap, legacyUntil, forgottenThrough),
+                      },
+                    },
+                    records: [],
+                  };
+                }
+                return { next, records: [] };
+              }
             }
           }
-          for (const record of buffered) options.onRecord(record);
+          for (const [id, receipt] of consumed) {
+            if (id <= lastId && !seen.has(receipt[0])) seen.set(receipt[0], receipt);
+          }
           const updatedBoundaries = lastId > (closedThrough.at(-1) ?? groupedAfter) ? [...closedThrough, lastId] : closedThrough;
-          return {
+          const next: ProfileState = {
             lastId, groupedAfter, ...(groupedSince === undefined ? {} : { groupedSince }),
             ...(updatedBoundaries.length ? { closedThrough: updatedBoundaries } : {}),
             recent: [...recent].filter(([, time]) => time >= latest - CONTINUOUS_GAP_MS),
+            database: {
+              fileId, anchors: cursorHash(lastId),
+              ...compactReceipts(seen, inherited, receiptStart, overlap, legacyUntil, forgottenThrough),
+            },
           };
-        }, options.copyFile);
-      } catch {
-        if (browser.engine === "safari") {
-          log(t("Safari：无法读取历史库，请检查是否存在及采集端的完全磁盘访问权限，已跳过。", "Skipped Safari history. Check that it exists and Tacit has Full Disk Access."));
-        } else {
-          log(t(`${browser.name}：历史库读取或记录输出失败，已跳过该 profile；本次 checkpoint 不应保存。`, `${browser.name}: Could not read history or emit records for this profile. The checkpoint was not saved.`));
-          failed = true;
-        }
-        continue;
+          return { next, records };
+        }, platform);
+        for (const record of records) options.onRecord(record);
+        state.profiles[key] = next;
+      } catch (error) {
+        const reasons = {
+          // Safari is optional; avoid labeling an unrelated failing database
+          // as missing when the runner scans stderr after a nonzero exit.
+          missing: browser.engine === "safari"
+            ? t("历史库不存在，已跳过。", "History database not found. Skipped.")
+            : t("历史库不存在（ENOENT），已跳过。", "History database not found (ENOENT). Skipped."),
+          permission: browser.engine === "safari"
+            ? t("没有读取历史库的权限（EACCES），请检查完全磁盘访问权限。", "Permission to read history denied (EACCES). Check Full Disk Access.")
+            : t("没有读取历史库的权限（EACCES），已跳过。", "Permission to read history denied (EACCES). Skipped."),
+          busy: t("历史库正忙或尚未完成写入，下次重试。", "History database is busy or awaiting recovery. Will retry."),
+          database: t("历史库错误或无法输出记录，已跳过。", "History database error or record output failed. Skipped."),
+        };
+        const failure = historyReadFailure(error);
+        log(browser.name + t("：", ": ") + reasons[failure]);
+        if (failure !== "missing" || browser.engine !== "safari") failed = true;
       }
-      state.profiles[key] = next;
     }
   }
   return { state, failed };
+}
+
+function validDatabaseProgress(progress: DatabaseProgress): boolean {
+  const validHash = (hash: unknown) => typeof hash === "string" && /^[A-Za-z0-9_-]{43}$/.test(hash);
+  return !!progress && /^[a-f0-9]{64}$/.test(progress.fileId) && validHash(progress.anchors)
+    && Array.isArray(progress.seen) && progress.seen.every(receipt => Array.isArray(receipt)
+      && (receipt.length === 2 || (receipt.length === 3 && Number.isFinite(receipt[2]))) && validHash(receipt[0])
+      && (receipt[1] === null || (Number.isSafeInteger(receipt[1]) && receipt[1] > 0)))
+    && (progress.overlap === undefined || (Number.isSafeInteger(progress.overlap)
+      && progress.overlap >= 0 && progress.overlap <= progress.seen.length))
+    && (progress.legacyUntil === undefined || Number.isFinite(progress.legacyUntil))
+    && (progress.forgottenThrough === undefined || Number.isFinite(progress.forgottenThrough));
 }
 
 function loadState(file: string | null): BrowserState | undefined {
@@ -328,6 +496,7 @@ function loadState(file: string | null): BrowserState | undefined {
       || (entry.groupedSince !== undefined && !Number.isFinite(entry.groupedSince))
       || (entry.closedThrough !== undefined && (!Array.isArray(entry.closedThrough) || !entry.closedThrough.every((id, index, ids) =>
         Number.isSafeInteger(id) && id > (ids[index - 1] ?? entry.groupedAfter ?? 0) && id <= entry.lastId)))
+      || (entry.database !== undefined && !validDatabaseProgress(entry.database))
       || !entry.recent.every((pair) => Array.isArray(pair) && pair.length === 2
         && typeof pair[0] === "string" && /^[a-f0-9]{64}$/.test(pair[0]) && Number.isFinite(pair[1]))) {
       throw new Error("浏览器 checkpoint 进度无效");
@@ -350,7 +519,18 @@ if (import.meta.main) {
       const index = args.argv.indexOf(flag);
       if (index >= 0 && (!args.argv[index + 1] || args.argv[index + 1].startsWith("--"))) throw new Error(`${flag} 缺少参数`);
     }
-    const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile), since: args.since, onRecord: emitRecord, lang: cliLanguage() });
+    const lang = cliLanguage();
+    try { cleanHistoryCopies(); }
+    catch {
+      console.error(cliText("无法清理旧的浏览器历史临时副本。", "Could not clean up old browser history copies.", lang));
+    }
+    if (process.platform === "darwin") {
+      try { denyHistoryWrites(); }
+      catch {
+        console.error(cliText("无法启用浏览器历史写入保护，将继续只读采集。", "Could not enable browser history write protection. Continuing with read-only collection.", lang));
+      }
+    }
+    const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile), since: args.since, onRecord: emitRecord, lang });
     if (result.failed) process.exitCode = 1;
     else emitCheckpoint(result.state);
   } catch (error) {
