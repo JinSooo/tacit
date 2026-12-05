@@ -12,7 +12,7 @@ bun test site/              # Run build, routing, and documentation link tests
 
 ## Routes
 
-The build writes to `site/dist/`. Every page inlines shared styles, scripts, and source icons. Pages share the root `assets/` directory. The apps' update feed, `latest.json`, stays at the root.
+The build writes to `site/dist/`. Every page inlines shared styles, scripts, and source icons. Pages share the root `assets/` directory. The update files stay at the root. The apps check `latest.json`, Sparkle installs Mac updates using `appcast.xml` generated from `site/src/appcast.json`, and Windows uses `windows-update.json`.
 
 | Route | Output | Description |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 | 1 | `hero` | Product introduction, one download button for the visitor's device, a link to all downloads, and a Timeline that continues as the day goes on |
 | 2 | `day` | Simple and Detailed Timeline views, original records that open in place, and an example Project page |
 | 3 | `ai` | On-demand project progress, AI tool searches, and links back to original records in a dark terminal window |
-| 4 | `how` | How Tacit weighs sources by how directly they reflect your intent, summarizes locally, and makes results available to you and your AI tools |
+| 4 | `how` | How Tacit weighs sources by how directly they reflect your intent, stores records locally and uses a configured model service or AI tool account for summaries, and makes results available to you and your AI tools |
 | 5 | `more` | Search, meetings and chats, and desktop widgets |
 | 6 | `privacy` | What data stays on your device and what can leave it |
 | 7 | `faq` | Common questions |
@@ -68,7 +68,7 @@ The site looks like a sheet of paper that keeps filling in as the day goes on. T
 ## Copy
 
 - Use short sentences in both languages. Say what Tacit does and how it works. Use sentence case in English and give Latin serif fonts priority in narrative headings and the Day overview.
-- Follow the English UI terms in [section 1 of the UI specification](../docs/ui.md), including Task, Summarize, Session context, AI tools, Timeline, Activity, and Based on. Keep internal implementation terms out of interface copy.
+- Follow the English UI terms in [section 1 of the UI specification](../docs/ui.md), including Task, Summarize, Project progress, AI tools, Timeline, Activity, and Based on. Keep internal implementation terms out of interface copy.
 - State the supported platforms accurately. Tacit runs on Apple silicon Macs with macOS 14 or later, Windows 10 or 11 (x64), and arm64 Android phones with Android 9 or later. A cloud Summary model receives the text it needs. Tacit collects no telemetry. Intel Macs are unsupported, and iOS is under exploration.
 - The build fills and validates version and download placeholders on the homepages and download pages. It reads Mac and Windows from `site/src/latest.json`, Android from `android/app/build.gradle.kts`, and the Docker service from `package.json`. Update the relevant version source at release time and run `bun site/build.ts`.
 
