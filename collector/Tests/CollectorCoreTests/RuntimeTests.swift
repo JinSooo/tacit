@@ -22,3 +22,19 @@ import Testing
   #expect(CallSnapshot.missing("deleted")?.contains("已一并清空") == true)
   #expect(CallSnapshot.missing("not_recorded")?.contains("无法还原") == true)
 }
+
+@Test(arguments: AppLanguage.allCases)
+func backgroundEventsUseReadableLabelsForStatusAndMissingSnapshots(_ language: AppLanguage) {
+  AppLanguage.$scopedLanguage.withValue(language) {
+    let event = BackgroundLogEvent(.object([
+      "at": .string("2026-01-01T09:15:00Z"),
+      "location": .string("settings.agents"),
+      "code": .string("agent_spawn_failed"),
+    ]))
+    #expect(event.date != nil)
+    #expect(event.title == (language == .zh ? "更新 AI 工具连接" : "Update AI tool connection"))
+    #expect(event.result == (language == .zh ? "失败" : "Failed"))
+    #expect(CallSnapshot.missing("missing") ==
+      (language == .zh ? "找不到当时保存的正文。" : "The saved call content is unavailable."))
+  }
+}
