@@ -564,8 +564,10 @@ enum SearchResultRow: Identifiable {
   static func snippet(_ record: HistoryRecord, query: String) -> [SearchSnippet.Fragment]? {
     let body = spokenExcerptText(record)
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
-    // 命中的是群名或对方名字时，仍写出这条消息说了什么。
-    return query.isEmpty || ChatMessage.chat(record) != nil ? SearchSnippet.browsingPreview(body) : nil
+    // 命中的是群名、对方名字，或录音里已经去掉的说话人名字时，仍写出这条记录说了什么。
+    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let hitInMarker = !query.isEmpty && raw != body && SearchSnippet.forSearchResult(raw, query: query) != nil
+    return query.isEmpty || ChatMessage.chat(record) != nil || hitInMarker ? SearchSnippet.browsingPreview(body) : nil
   }
 
   private static func spokenExcerptText(_ record: HistoryRecord) -> String {

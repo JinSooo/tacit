@@ -46,6 +46,11 @@ enum AppSetup {
   }
 
   static func awaitInitialHistoryChoice(in dataDir: URL, retry: () -> Bool) -> Bool? {
+    // 已经用过的安装（有设置或记录库）连接配置读不出来，不是“首次准备失败”：照旧启动，由后面的启动流程报它自己的错。
+    let established = ["app-setup.json", "history.db"].contains {
+      FileManager.default.fileExists(atPath: dataDir.appendingPathComponent($0).path)
+    }
+    if established, (try? HubBinding.read(from: dataDir)) == nil { return false }
     while true {
       do { return try awaitInitialHistoryChoice(in: dataDir) }
       catch { if !retry() { return nil } }
