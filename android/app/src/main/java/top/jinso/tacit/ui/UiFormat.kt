@@ -63,6 +63,15 @@ internal class UiFormat(
         }
     }
 
+    /** When a segment started and, if it took time, when it ended. Shared examples: schema/fixtures/segment-times.json. */
+    fun segmentTimes(start: Instant, end: Instant?, activeSeconds: Double): Pair<String, String?> {
+        val from = clock(start.toEpochMilli())
+        if (end == null || activeSeconds <= 0 || end <= start) return from to null
+        val dayEnd = start.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+        val to = if (lang == AppLang.ZH && end == dayEnd) "24:00" else clock(end.toEpochMilli())
+        return from to to.takeIf { it != from }
+    }
+
     internal fun sourceName(source: String): String = strings.text(agentSessionTools[source]?.label ?: when (source) {
         "mac.audio", "windows.audio" -> R.string.source_conversation
         "mac.screen", "windows.screen" -> R.string.source_screen
@@ -192,9 +201,6 @@ internal fun myVoiceOverview(
         skippedCandidateCount = skippedCandidateCount,
     )
 }
-
-internal fun conversationDuration(records: List<HistoryRecord>) =
-    records.maxOf { it.end ?: it.start } - records.minOf { it.start }
 
 // A period ends a sentence only at whitespace or end of line, so decimals and URLs stay intact.
 private val sentences = Regex("""[。！？!?…]+|\.(?=\s|$)""")

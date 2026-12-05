@@ -13,7 +13,7 @@ Switch between **Simple** (default) and **Detailed** at the top right of the win
 Simple view is a chronological reading list of your day:
 
 - **Date and Day overview**: At the top, click the date to open a month calendar (days with records have a dot underneath). Below the date is a 2–4 sentence **Day overview** covering up to four main threads across work, chats, and conversations.
-- **Activities along the timeline**: Each row represents one continuous activity with its start time, title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
+- **Activities along the timeline**: Each row represents one continuous activity with its start and end times (Windows shows the start), title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
 - **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit polishes its title and summary in place once and replaces the hollow dot with a solid dot.
 

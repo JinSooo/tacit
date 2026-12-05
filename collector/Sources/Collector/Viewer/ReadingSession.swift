@@ -444,20 +444,6 @@ extension RecordReading: ReadingPlace {
   }
 }
 
-@MainActor @Observable final class ReviewItemReading {
-  let item = Loader<DayDiary.Item?>()
-  var loadedRevision: Int?
-  fileprivate(set) var position = ReadingPosition()
-}
-
-extension ReviewItemReading: ReadingPlace {
-  fileprivate func samePlace(keepingSelection: Bool) -> ReviewItemReading {
-    let next = ReviewItemReading()
-    next.position = .init(at: position)
-    return next
-  }
-}
-
 @MainActor @Observable final class TaskReading {
   let detail = Loader<EntityDetail>()
   let evidence = Loader<[Evidence]>()

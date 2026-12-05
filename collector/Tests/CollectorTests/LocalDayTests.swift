@@ -27,6 +27,28 @@ import Testing
     #expect(ReviewTime.clock(end, on: start, calendar: calendar, lang: .en) == englishMidnight)
   }
 
+  @Test func timelineRowsShowWhenASegmentStartedAndEnded() throws {
+    struct Example: Decodable {
+      struct Case: Decodable { let name, start, end: String; let activeSeconds: Int; let expected: [String] }
+      let zone, day: String
+      let cases: [Case]
+    }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/segment-times.json").standardizedFileURL
+    let example = try HubJSON.decoder().decode(Example.self, from: Data(contentsOf: file))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: example.zone))
+    let day = try #require(TimelineDay.date(example.day, calendar: calendar))
+    for sample in example.cases {
+      let item = try HubJSON.decoder().decode(DayDiary.Item.self, from: JSONSerialization.data(withJSONObject: [
+        "id": "segment", "title": "Repair the lighthouse lamp", "description": "", "t_start": sample.start, "t_end": sample.end,
+        "active_seconds": sample.activeSeconds, "sources": ["mac.audio"], "evidence": [Any](),
+      ]))
+      let times = ReviewTime.times(item, on: day, calendar: calendar, lang: .zh)
+      #expect([times.start] + (times.end.map { [$0] } ?? []) == sample.expected, "\(sample.name)")
+    }
+  }
+
   @MainActor @Test func dateArrowsCanReturnToTodayAfterASkippedMidnight() throws {
     let september5 = try #require(ViewerTime.parse("2026-09-05T00:00:00-04:00"))
     var selectedDay = end

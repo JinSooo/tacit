@@ -719,7 +719,7 @@ private fun RecordedConversation(
         modifier.fillMaxWidth().heightIn(min = 56.dp)
             .clickable(enabled = records.isNotEmpty()) { onConversation(records) }.padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
     ) {
-        Caption(format.clock(scene.start), Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp))
+        TimelineTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // The title and summary once the phone or the Mac has written them. Until then a mixed timeline titles it like the
             // Mac's drafts ("一场对话" with the most telling sentence under it); the phone-only list uses that sentence as the title.
@@ -734,9 +734,8 @@ private fun RecordedConversation(
                     if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showsSource || scene.private) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (showsSource) SourceIcon(AUDIO_SOURCE, 14.dp)
-                Caption(format.durationLabel(conversationDuration(records)))
                 if (scene.private) PrivacyLock()
             }
         }

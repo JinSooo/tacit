@@ -23,7 +23,6 @@ struct TimelineSegmentRow: View {
   let day: Date
   let item: DayDiary.Item
   var records: [HistoryRecord]? = nil
-  var showsTitle = true
   var projectName: String? = nil
   var offersThreadStory = false
   var isDraft = false
@@ -36,29 +35,21 @@ struct TimelineSegmentRow: View {
   @Environment(ViewerStore.self) private var store
   @State private var hovering = false
 
-  private var timeWidth: CGFloat { showsTitle ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth }
-  private var rowPadding: CGFloat { showsTitle ? 12 : 14 }
-  private var time: String {
-    showsTitle ? item.start.map { ReviewTime.clock($0, on: day) } ?? "" : ReviewTime.range(item, on: day)
-  }
+  private static let rowPadding: CGFloat = 12
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button { Motion.animate { onToggle() } } label: {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-          Text(time).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(width: timeWidth, alignment: showsTitle ? .leading : .trailing)
+          TimelineTimeColumn(times: ReviewTime.times(item, on: day))
             .padding(.trailing, TimelineReadingLayout.gutter)
           VStack(alignment: .leading, spacing: 8) {
-            if showsTitle {
-              // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
-              marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
-                .contentTransition(.interpolate)
-            }
+            // 草稿整理好后原位换成正式标题：字重渐变、文字交叉淡入，看得出“这段刚整理好”。
+            marked(isDraft ? L10n.draftTitle(item.title) : item.title).font(.system(size: TextSize.title, weight: isDraft ? .regular : .medium)).foregroundStyle(Palette.ink)
+              .contentTransition(.interpolate)
             description
-            HStack(spacing: showsTitle ? 6 : 8) {
-              TimelineSourceIcons(item: item, size: showsTitle ? 14 : 20).fixedSize()
+            HStack(spacing: 6) {
+              TimelineSourceIcons(item: item, size: 14).fixedSize()
               projectLabel
             }
           }
@@ -74,7 +65,7 @@ struct TimelineSegmentRow: View {
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
-        .padding(.vertical, rowPadding)
+        .padding(.vertical, Self.rowPadding)
         .background(hovering ? Palette.fill.opacity(0.6) : .clear)
         .contentShape(Rectangle())
       }
@@ -85,7 +76,7 @@ struct TimelineSegmentRow: View {
       if expanded {
         let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
         let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
-        TimelineSegmentRecords(day: day, item: item, dayRecords: records, alignsTimeLeading: showsTitle,
+        TimelineSegmentRecords(day: day, item: item, dayRecords: records,
                                offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
           .padding(.bottom, 16)
           .transition(.reveal)
@@ -93,7 +84,7 @@ struct TimelineSegmentRow: View {
     }
     .background(alignment: .leading) {
       Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis(timeWidth: timeWidth))
+        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth))
         .accessibilityHidden(true).allowsHitTesting(false)
     }
     .overlay(alignment: .topLeading) {
@@ -103,7 +94,8 @@ struct TimelineSegmentRow: View {
       Circle().fill(isDraft ? Palette.paper : color)
         .overlay(Circle().strokeBorder(color, lineWidth: isDraft ? 1 : 0))
         .frame(width: diameter, height: diameter)
-        .offset(x: TimelineReadingLayout.axis(timeWidth: timeWidth) - (diameter - 1) / 2, y: rowPadding + 9.5 - diameter / 2)
+        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth) - (diameter - 1) / 2,
+                y: Self.rowPadding + 9.5 - diameter / 2)
         .animation(Motion.standard, value: isDraft)
         .animation(Motion.quick, value: expanded)
       .accessibilityHidden(true).allowsHitTesting(false)
@@ -129,6 +121,23 @@ struct TimelineSegmentRow: View {
       Text(projectName).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
         .fixedSize(horizontal: false, vertical: true)
     }
+  }
+}
+
+/// 时间列：第一行开始时刻，下面一行结束时刻，数字左对齐。段和原始记录共用。
+struct TimelineTimeColumn: View {
+  let times: ReviewTime.Times
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(times.end == nil ? times.start : times.start + "–")
+      if let end = times.end { Text(end) }
+    }
+    .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
+    .fixedSize(horizontal: true, vertical: false)
+    .frame(width: TimelineReadingLayout.timeWidth, alignment: .leading)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(times.end.map { L10n.activityPeriod(from: times.start, to: $0) } ?? times.start)
   }
 }
 
@@ -174,7 +183,6 @@ struct TimelineSegmentRecords: View {
   let day: Date
   let item: DayDiary.Item
   let dayRecords: [HistoryRecord]?
-  var alignsTimeLeading = false
   var offersThreadStory = false
   var isDraft = false
   @Bindable var recordsState: TimelineSegmentRecordsReading
@@ -204,9 +212,7 @@ struct TimelineSegmentRecords: View {
 
   private var records: Loader<[HistoryRecord]> { recordsState.records }
   private var loadKey: LoadKey { LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision) }
-  private var contentInset: CGFloat {
-    TimelineReadingLayout.contentInset(timeWidth: alignsTimeLeading ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth)
-  }
+  private var contentInset: CGFloat { TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -280,7 +286,7 @@ struct TimelineSegmentRecords: View {
       case .chat(let name, let messages):
         // 一对一聊天里名字就是对方，行首已经写了。
         ChatExcerpt(name: chats > 1 || messages.contains(where: ChatMessage.isGroup) ? name : nil, messages: messages,
-                    timeWidth: alignsTimeLeading ? TimelineReadingLayout.timeWidth : RecordRow.timeWidth) { record in
+                    timeWidth: TimelineReadingLayout.timeWidth) { record in
           store.path.append(.reviewRecord(record.id))
         }
       }
@@ -293,7 +299,7 @@ struct TimelineSegmentRecords: View {
 
   private func recordRow(_ record: HistoryRecord, total: Int) -> some View {
     RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
-              titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: alignsTimeLeading) {
+              titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: true) {
       store.path.append(.reviewRecord(record.id))
     }
   }
