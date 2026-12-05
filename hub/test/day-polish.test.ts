@@ -22,6 +22,7 @@ const data = (req: LLMRequest) => JSON.parse(req.prompt.split("<data>\n")[1]!.sp
 const materials = (req: LLMRequest): Material[] => data(req).activities;
 let ctx: ReturnType<typeof setup>, store: DistillStore, calls: LLMRequest[];
 let failOverview: boolean, overviewText: string, beforePolish: (() => void) | undefined;
+let overviewError: "schema_mismatch" | "rate_limit";
 let dayResponse: ((req: LLMRequest, output: DayOutput) => DayOutput) | undefined;
 let dayError: "schema_mismatch" | "rate_limit" | undefined;
 const llm: LLM = { async complete<T>(req: LLMRequest) {
@@ -43,7 +44,7 @@ const llm: LLM = { async complete<T>(req: LLMRequest) {
     };
     output = dayResponse?.(req, response) ?? response;
   } else if (req.task === "day_brief") {
-    if (failOverview) return { ok: false, error: "schema_mismatch", ms: 1 };
+    if (failOverview) return { ok: false, error: overviewError, ms: 1 };
     output = { summary: overviewText };
   } else if (req.task === "assign") {
     output = { items: [] };
@@ -57,6 +58,7 @@ beforeEach(() => {
   store = new DistillStore(ctx.db);
   calls = [];
   failOverview = false;
+  overviewError = "schema_mismatch";
   overviewText = "小禾确认了苗床安排。春苗已经分好。";
   beforePolish = undefined;
   dayResponse = undefined;
@@ -579,4 +581,71 @@ test("收尾只用已写好的二十段生成概述，不重发原文", async ()
   expect(overviewCalls()).toHaveLength(1);
   expect(data(overviewCalls()[0]!)).toHaveLength(20);
   expect(overviewCalls()[0]!.prompt).not.toContain(records[0]![0]!.body);
+});
+
+test("手动重新整理过往的一天会整天重写，用尽的重试次数重新计", async () => {
+  setModes("after_segment", "nightly");
+  const kept = session(410, "synthetic-kept", "[我] 已校对花架尺寸。");
+  const dropped = session(470, "synthetic-dropped", "[我] 决定把水桶放到东门。");
+  save(kept, dropped);
+  dayResponse = (req, output) => {
+    const skip = materials(req).find(a => a.evidence.some(e => e.text.includes("东门")))?.key;
+    output.items = output.items.filter(item => item.activity !== skip);
+    return output;
+  };
+  for (const minute of [1500, 1560, 1620, 1680]) await dayStep(deps(at(minute)), store, date, at(minute));
+  expect(dayCalls()).toHaveLength(3);
+  expect(itemIds(view(1680))).toEqual([kept.id]);
+  expect(draftIds(view(1680))).toEqual([dropped.id]);
+  expect(store.day(date)?.needs_regen).toBe(0);
+
+  dayResponse = undefined;
+  const requests = new DistillRequests(ctx.db), state: LoopState = { lastRound: 0, enabledDefault: at(1700) };
+  const request = requests.create({ kind: "regen_days", from: date, to: date }, at(1700)).request;
+  await distillTick(deps(at(1700)), state);
+  expect(requests.get(request.id)?.status).toBe("done");
+  expect(dayCalls()).toHaveLength(4);
+  // 已写好的段也重新交给模型，不只补之前失败的那一段。
+  expect(inputTexts(dayCalls()[3]!)).toEqual(["已校对花架尺寸。", "决定把水桶放到东门。"]);
+  expect(itemIds(view(1700))).toEqual([kept.id, dropped.id]);
+  expect(draftIds(view(1700))).toEqual([]);
+  // 常规轮次仍然只补变化的段。
+  await dayStep(deps(at(1760)), store, date, at(1760));
+  expect(dayCalls()).toHaveLength(4);
+});
+
+test("过往日期的概述同一份输入最多被拒 3 次，之后留用已有概述；限流不计次数", async () => {
+  setModes("after_segment", "nightly");
+  const record = session(480, "synthetic-overview", "[我] 修正了标签上的温度范围。");
+  save(record);
+  await round(540);
+  expect(itemIds(view(540))).toEqual([record.id]);
+  expect(overviewCalls()).toHaveLength(0);
+
+  failOverview = true;
+  overviewError = "rate_limit";
+  for (const minute of [1500, 1560, 1620]) await dayStep(deps(at(minute)), store, date, at(minute));
+  expect(overviewCalls()).toHaveLength(3);
+  expect(store.day(date)?.needs_regen).toBe(1);
+
+  overviewError = "schema_mismatch";
+  for (const minute of [1680, 1740, 1800, 1860, 1920]) await dayStep(deps(at(minute)), store, date, at(minute));
+  expect(overviewCalls()).toHaveLength(6);
+  expect(store.day(date)?.needs_regen).toBe(0);
+  expect(itemIds(view(1920))).toEqual([record.id]);
+  expect(dayCalls()).toHaveLength(1);
+});
+
+test.each(["today", "close"] as const)("%s 原文已核实只有请求的段，模型照样写了也直接省略，不重试", async mode => {
+  setModes("after_segment", "nightly");
+  const request = session(500, "synthetic-request-only", "[我] 请检查温室门锁。");
+  const result = session(560, "synthetic-result", "[我] 已校对花架尺寸。");
+  save(request, result);
+  const now = mode === "today" ? 640 : 1500;
+  const step = (minute: number) => mode === "today" ? round(minute) : dayStep(deps(at(minute)), store, date, at(minute));
+  for (let i = 0; i < 3; i++) await step(now + i * 15);
+  expect(dayCalls()).toHaveLength(1);
+  expect(itemIds(view(now + 30))).toEqual([result.id]);
+  expect(draftIds(view(now + 30))).toEqual([]);
+  expect(view(now + 30).detail.omitted_record_ids).toContain(request.id);
 });

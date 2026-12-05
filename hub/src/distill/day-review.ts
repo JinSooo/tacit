@@ -116,6 +116,8 @@ export interface ReviewDetail extends Partial<DayBounds> {
   item_claims?: Record<string, RecordClaims>;
   overview_input?: string;
   overview_checked_ms?: number;
+  /** Rejected overview drafts for one input; a past day stops asking after MAX_POLISH_FAILURES. */
+  overview_failure?: { input: string; count: number };
 }
 
 /** A whole-day heading is reusable only when its original interval is known. */
@@ -1047,7 +1049,7 @@ function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord
 }
 
 function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], detail: ReviewDetail | null, retained: ReviewItem[],
-  legacyOmitted: ReadonlySet<string> = new Set()) {
+  legacyOmitted: ReadonlySet<string> = new Set(), rewrite = false) {
   const retainedById = new Map(retained.map(item => [item.id, item]));
   const priorItems = new Map((detail?.items ?? []).map(item => [item.id, item]));
   const previous: PolishedSegment[] = detail?.polished_segments ?? (detail?.items ?? [])
@@ -1097,7 +1099,7 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
   const preserved: Checkpoint<T>[] = [], pending: Checkpoint<T>[] = [];
   for (const entry of candidates) {
     const { snapshot } = entry, old = matched.get(snapshot);
-    if (old && unchanged.has(old) && !incompleteGroups.has(ownerId(old)) &&
+    if (!rewrite && old && unchanged.has(old) && !incompleteGroups.has(ownerId(old)) &&
         (old.outcome || priorItems.has(ownerId(old)))) {
       snapshot.model_dependencies = old.model_dependencies;
       snapshot.outcome = old.outcome;
@@ -1110,7 +1112,7 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
       preserved.push(entry);
     } else {
       snapshot.pending = true;
-      if (old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
+      if (!rewrite && old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
       pending.push(entry);
     }
   }
@@ -1163,13 +1165,15 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
   };
 }
 
+/** `rewrite` is a person asking for the day again: every segment goes back to the model with a fresh retry budget. */
 export function closingReview(hub: HubDB, start: number, end: number, detail: ReviewDetail | null,
-  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, end, detail), lang = readGeneral(hub).language) {
+  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, end, detail), lang = readGeneral(hub).language,
+  rewrite = false) {
   const knownMembers = new Set(detail?.polished_segments?.flatMap(segment => segment.record_ids));
   const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(hub, start, end, 30, lang, ownership, knownMembers);
   const candidates = segments.map(segment => checkpoint(segment, segment.records));
   for (const { candidate, snapshot } of candidates) snapshot.dependencies = candidate.dependencies;
-  const match = matchCheckpoints(candidates, detail, retained);
+  const match = matchCheckpoints(candidates, detail, retained, undefined, rewrite);
   const ready = match.pending.filter(canRetryPolish);
   return { ...match, ready, omittedRecordIds, dependencyRecordIds,
     segments: ready.map(({ candidate, snapshot }) => ({ ...candidate, id: snapshot.id })) };
@@ -1238,7 +1242,10 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     const item = written.get(a.key), omission = omissions.get(a.key);
     const reportsOmission = !item || item.content === "request_only" || item.content === "empty";
     const reason = reportsOmission ? omission?.reason ?? item?.content : undefined;
-    if (a.verifiedOmission && (reason === a.verifiedOmission || !a.evidence.length)) {
+    // The source text already proves a request-only segment, and a verified segment the model
+    // skipped has nothing left to retry: asking again cannot change either answer.
+    if (a.verifiedOmission && (reason === a.verifiedOmission || !a.evidence.length ||
+        a.verifiedOmission === "request_only" || !(item ?? omission))) {
       outcomes.set(a.id, { status: "omitted", reason: a.verifiedOmission });
       return [];
     }
@@ -1250,7 +1257,6 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     };
     const candidate = item ?? omission;
     if (!candidate) return fail("missing");
-    if (a.verifiedOmission === "request_only") return fail("invalid_text");
     if (reason && !candidate.title.trim() && !candidate.description.trim()) return fail("unverified_omission");
 
     const limits = daySchema(lang).properties.items.items.properties;
