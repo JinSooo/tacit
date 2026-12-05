@@ -1,5 +1,5 @@
 const characters = new Intl.Segmenter();
-const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
+export const foldSearchText = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
 const escapeLiteral = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const flatten = (text: string) => text.replace(/\s+/gu, " ");
 
@@ -7,25 +7,16 @@ export interface RecordSearchSnippet { before: string; match: string; after: str
 
 export interface SearchHitRange { start: number; end: number }
 
-/** Prefer a continuous hit, then the first body word. Offsets refer to the unmodified body. */
-export function searchHitRange(text: string, query: string): SearchHitRange | undefined {
-  const terms = query.split(/\s+/u).map(fold).filter(Boolean).map(escapeLiteral);
-  if (!text || !terms.length) return;
-  const folded = fold(text);
-  const hit = new RegExp(terms.join("\\s+"), "iu").exec(folded)
-    ?? (terms.length > 1 ? new RegExp(terms.join("|"), "iu").exec(folded) : null);
-  if (!hit) return;
-
-  let start = hit.index;
-  let end = start + hit[0].length;
+export function originalSearchRange(text: string, folded: string, hit: SearchHitRange): SearchHitRange {
+  let { start, end } = hit;
   if (folded !== text) {
     // Decomposition and removed marks change UTF-16 offsets. Map back before aligning graphemes.
     let index = 0;
     let offset = 0;
     for (const segment of text) {
-      const next = offset + fold(segment).length;
-      if (offset <= hit.index && hit.index < next) start = index;
-      if (next >= hit.index + hit[0].length) {
+      const next = offset + foldSearchText(segment).length;
+      if (offset <= hit.start && hit.start < next) start = index;
+      if (next >= hit.end) {
         end = index + segment.length;
         break;
       }
@@ -33,12 +24,21 @@ export function searchHitRange(text: string, query: string): SearchHitRange | un
       index += segment.length;
     }
   }
-
   const segments = characters.segment(text);
-  start = segments.containing(start)!.index;
   const last = segments.containing(end - 1)!;
-  end = last.index + last.segment.length;
-  return { start, end };
+  return { start: segments.containing(start)!.index, end: last.index + last.segment.length };
+}
+
+/** Prefer a continuous hit, then the first body word. Offsets refer to the unmodified body. */
+export function searchHitRange(text: string, query: string): SearchHitRange | undefined {
+  const terms = query.split(/\s+/u).map(foldSearchText).filter(Boolean).map(escapeLiteral);
+  if (!text || !terms.length) return;
+  const folded = foldSearchText(text);
+  const hit = new RegExp(terms.join("\\s+"), "iu").exec(folded)
+    ?? (terms.length > 1 ? new RegExp(terms.join("|"), "iu").exec(folded) : null);
+  if (!hit) return;
+
+  return originalSearchRange(text, folded, { start: hit.index, end: hit.index + hit[0].length });
 }
 
 export function searchSnippet(body: string | undefined, query: string): RecordSearchSnippet | undefined {
