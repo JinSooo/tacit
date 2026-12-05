@@ -16,13 +16,25 @@ class RecordingProblemTest {
         assertNull(recordingProblemAfter(afterDrain, saveFailed, failed = false))
     }
 
-    @Test fun aNewProcessingFailureReplacesTheSaveFailureAndSurvivesASuccessfulWrite() {
+    @Test fun aProcessingFailureDoesNotHideTheSaveFailure() {
         val saveFailed = R.string.recording_save_failed
         val processingFailed = R.string.audio_processing_failed
 
-        val afterDrain = recordingProblemAfter(saveFailed, processingFailed, failed = true)
-        val afterWrite = recordingProblemAfter(afterDrain, saveFailed, failed = false)
-        assertEquals(processingFailed, afterWrite)
-        assertNull(recordingProblemAfter(afterWrite, processingFailed, failed = false))
+        val afterFailedDrain = recordingProblemAfter(saveFailed, processingFailed, failed = true)
+        assertEquals(saveFailed, afterFailedDrain)
+        // A later successful drain must not clear it either; only a successful write does.
+        val afterDrain = recordingProblemAfter(afterFailedDrain, processingFailed, failed = false)
+        assertEquals(saveFailed, afterDrain)
+        assertNull(recordingProblemAfter(afterDrain, saveFailed, failed = false))
+    }
+
+    @Test fun aProcessingFailureShowsOnceNothingWasLost() {
+        val saveFailed = R.string.recording_save_failed
+        val processingFailed = R.string.audio_processing_failed
+
+        val afterDrain = recordingProblemAfter(null, processingFailed, failed = true)
+        assertEquals(processingFailed, recordingProblemAfter(afterDrain, saveFailed, failed = false))
+        assertEquals(saveFailed, recordingProblemAfter(afterDrain, saveFailed, failed = true))
+        assertNull(recordingProblemAfter(afterDrain, processingFailed, failed = false))
     }
 }

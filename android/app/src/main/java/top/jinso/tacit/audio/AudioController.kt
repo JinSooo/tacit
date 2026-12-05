@@ -704,8 +704,9 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
 }
 
+/** A lost recording outranks a processing failure: processing retries and reports again, the lost audio does not. */
 internal fun recordingProblemAfter(current: Int?, problem: Int, failed: Boolean): Int? = when {
-    failed -> problem
+    failed -> if (current == R.string.recording_save_failed) current else problem
     current == problem -> null
     else -> current
 }
