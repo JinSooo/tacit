@@ -446,7 +446,7 @@ test("总结队列 network：首场断连让位，同轮写成后再断连就等
   expect(queue.saved()).toBe(7);
 });
 
-test("总结队列离线：每轮只试一场，按原顺序移到队尾，恢复就全写完", async () => {
+test("总结队列离线：每轮只试一场，试过的移到队尾，恢复就全写完", async () => {
   waitingConversations(4);
   let offline = true;
   const queue = summaryQueue(() => offline ? "network" : undefined);
@@ -457,8 +457,22 @@ test("总结队列离线：每轮只试一场，按原顺序移到队尾，恢�
   expect(await queue.round(60)).toEqual([4]);
   expect(queue.saved()).toBe(0);
   offline = false;
-  expect(await queue.round(75)).toEqual([4, 3, 2, 1]);
+  // 队尾里最久没试的先试，刚试过的第 4 场排最后。
+  expect(await queue.round(75)).toEqual([3, 2, 1, 4]);
   expect(queue.saved()).toBe(4);
+});
+
+test("总结队列离线后只有一场仍连不上：其余场次下一轮写完，它按普通失败等待", async () => {
+  waitingConversations(4);
+  let offline = true;
+  const queue = summaryQueue(group => offline || group === 4 ? "network" : undefined);
+  for (const [minute, group] of [[0, 4], [15, 3], [30, 2], [45, 1]] as const) expect(await queue.round(minute)).toEqual([group]);
+  offline = false;
+  expect(await queue.round(60)).toEqual([4]);
+  expect(await queue.round(75)).toEqual([3, 2, 1, 4]);
+  expect(queue.saved()).toBe(3);
+  expect(await queue.round(90)).toEqual([]);
+  expect(await queue.round(75 + 60)).toEqual([4]);
 });
 
 test("总结队列恢复：常规入口先写其他三场，第三轮提前重试两场超时", async () => {

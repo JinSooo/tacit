@@ -542,7 +542,9 @@ export async function conversationStep(d: Deps, now: number) {
     if (previous && model !== null && previous.until > now) return [];
     return [{ g, turns, material, key, previous }];
   });
-  ready.sort((a, b) => Number(!!a.previous?.queueTail) - Number(!!b.previous?.queueTail));
+  // 排到队尾的场次里，最久没试的先试：不然排最前的一场一直连不上，后面的永远轮不到。
+  const tailAt = (entry: typeof ready[number]) => entry.previous?.queueTail ? entry.previous.at : -1;
+  ready.sort((a, b) => tailAt(a) - tailAt(b));
   let consecutiveServiceFailures = 0;
   let pause: ModelCooldown | undefined;
   let calls = 0, done = 0, attempted = 0;
@@ -1168,7 +1170,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     polished_segments: [...snapshots, ...plan.carried],
     ...(fullDayOverview ? { overview_input: fullDayOverview, overview_checked_ms: now }
       : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
-    ...(previous?.overview_failure && !retryExhausted ? { overview_failure: previous.overview_failure } : {}),
+    ...(previous?.overview_failure ? { overview_failure: previous.overview_failure } : {}),
   };
   const overviewDue = !pending && plan.items.length > 0 && items.some(item => item.active_seconds > 0);
   let expected = input;
