@@ -106,17 +106,20 @@ function legacyCheckpoint(stateFile: string, disk: unknown, leftoverFiles: strin
   return current;
 }
 
-function readKey(options: OpenSecretStoreOptions, encrypted: boolean): Buffer {
+/** `lost` means the store answered and has no key although ciphertext exists. A store that
+ * cannot answer throws instead, so an outage never replaces a key.
+ */
+function readKey(options: OpenSecretStoreOptions, encrypted: boolean): { key: Buffer; lost: boolean } {
   try {
     const store = openSecretStore(options);
     let value = store.read(ACCOUNT);
-    // A missing key for existing ciphertext must be restored, never replaced.
-    if (value === null && !encrypted) {
+    const lost = value === null && encrypted;
+    if (value === null) {
       const candidate = randomBytes(32).toString("hex");
       value = store.create(ACCOUNT, candidate) ? candidate : store.read(ACCOUNT);
     }
     if (!value || !/^[0-9a-f]{64}$/.test(value)) throw new Error();
-    return Buffer.from(value, "hex");
+    return { key: Buffer.from(value, "hex"), lost };
   } catch { throw new SessionCheckpointError("session_state_key"); }
 }
 
@@ -155,7 +158,8 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       syncDirectory(dirname(dir));
       syncDirectory(dirname(dirname(dir)));
     }
-    try { key = readKey(secrets, encrypted || hasPending); }
+    let lost = false;
+    try { ({ key, lost } = readKey(secrets, encrypted || hasPending)); }
     catch (error) {
       // Keep the initial window fixed even during a long outage. Later scans start at
       // offset zero here, or at the last durable offsets if the source already ran.
@@ -174,11 +178,31 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       clearLegacy();
     };
     let state: State | undefined;
+    let restarted = false;
+    // Progress that can never be decrypted again (the key is gone, or the file no longer
+    // authenticates) would stop session capture for good. The session files are still on
+    // disk, so drop the unreadable progress and read the first-run window again; the
+    // receiver drops records it already has by source_ref.
+    const restart = () => {
+      removeFile(pendingFile, { force: true });
+      const start = since ?? Date.now() - 7 * 86400_000;
+      state = { version: 2, since: start, replaySince: start, files: {}, sessions: {} };
+      save(state);
+      restarted = true;
+    };
     if (encrypted) {
       if (typeof disk.sealed !== "string") throw new SessionCheckpointError("session_state_format");
-      state = checkpoint(unseal(activeKey, STATE_AAD, disk.sealed));
+      if (lost) restart();
+      else {
+        try { state = checkpoint(unseal(activeKey, STATE_AAD, disk.sealed)); }
+        catch (error) {
+          if (!(error instanceof SessionCheckpointError) || error.code === "session_state_storage") throw error;
+          restart();
+        }
+      }
       if (legacyFiles.length) { syncDirectory(dir); clearLegacy(); }
     } else {
+      if (lost) removeFile(pendingFile, { force: true });
       const legacy = legacyCheckpoint(stateFile, disk, legacyFiles);
       if (legacy) {
         state = redactCheckpoint(legacy);
@@ -196,6 +220,8 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
     }
     return {
       input: () => JSON.stringify(state ?? null),
+      /** True when unreadable progress was dropped on open or during delivery. */
+      restarted: () => restarted,
       close() { activeKey.fill(0); lock.close(); },
       stage() {
         const temporary = stagingFile(dir);
@@ -256,6 +282,14 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
             return true;
           }
           throw new SessionCheckpointError("session_state_format");
+        } catch (error) {
+          if (!(error instanceof SessionCheckpointError) || error.code === "session_state_storage") throw error;
+          // A damaged batch cannot be delivered. The saved progress still points before it,
+          // so the next scan reads the same messages from the session files.
+          stream.destroy();
+          removeFile(pendingFile, { force: true });
+          restarted = true;
+          return false;
         } finally { stream.destroy(); }
       },
     };
