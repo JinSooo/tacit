@@ -226,12 +226,12 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   expect(conversationDetail(ctx.db, record.id, now).summary).toBe(outputs[2]!);
 });
 
-test("两端共用样例校验摘要句数、要点与英文词数", () => {
-  for (const sample of outputCases) {
-    expect(checkConversationOutput(sample.input, sample.lang as "zh" | "en"), sample.name)
+for (const sample of outputCases) {
+  test(`共用摘要样例：${sample.name}`, () => {
+    expect(checkConversationOutput(sample.input, sample.lang as "zh" | "en"))
       .toEqual({ output: sample.output, problem: sample.problem });
-  }
-});
+  });
+}
 
 function mockSummaryHttp(reply: (prompt: string) => Response) {
   const previousFetch = globalThis.fetch;
@@ -276,10 +276,11 @@ test("五句摘要带句数重试一次，仍超长则保存第二次的前四�
 const validSummary = JSON.stringify({ title: "展柜盘点", summary: "定了盘点时间。", points: [] });
 const readyTime = Date.parse(at("15:30:00"));
 
-function waitingConversations(count: number) {
+function waitingConversations(count: number, first = 1) {
   const records = Array.from({ length: count }, (_, i) => {
-    const start = `${9 + i}:00:00`.padStart(8, "0");
-    return talk(start, start, long("我", start) + `展柜第${i + 1}组。`);
+    const number = first + i;
+    const start = `${8 + number}:00:00`.padStart(8, "0");
+    return talk(start, start, long("我", start) + `展柜第${number}组。`);
   });
   ctx.db.ingest(records);
   return records;
@@ -378,71 +379,141 @@ test("格式重试收到 429 时，即使首份摘要可裁成四句，也不能
   } finally { restore(); }
 });
 
-test("连不上服务就结束本轮，网络恢复后原有对话立即可重试", async () => {
-  waitingConversations(3);
-  let offline = true;
-  const llm: LLM = { async complete<T>() {
-    return offline ? { ok: false, error: "network", ms: 0 }
-      : { ok: true, data: JSON.parse(validSummary) as T, ms: 0 };
-  } };
-  const run = () => conversationStep({ db: ctx.db, llm }, readyTime);
-  expect(await run()).toEqual({ calls: 1, done: 0, pending: 3 });
-  offline = false;
-  expect(await run()).toEqual({ calls: 3, done: 3, pending: 0 });
-});
-
-test("连续两场超时或 5xx 时，撤销本轮所有服务类退避并恢复原失败次数", async () => {
-  waitingConversations(4);
-  let now = readyTime;
+function summaryQueue(failureFor: (group: number) => string | undefined) {
   const calls: number[] = [];
-  let errors: Record<number, string> = { 4: "timeout", 3: "network" };
-  const llm: LLM = { async complete<T>(req: LLMRequest) {
-    const group = Number(/展柜第(\d)组/.exec(req.prompt)?.[1]);
-    calls.push(group);
-    return errors[group] ? { ok: false, error: errors[group], ms: 0 }
-      : { ok: true, data: JSON.parse(validSummary) as T, ms: 0 };
-  } };
-  const run = () => conversationStep({ db: ctx.db, llm }, now);
-  expect(await run()).toEqual({ calls: 2, done: 0, pending: 4 });
-  now += 59 * MIN;
-  expect(await run()).toEqual({ calls: 1, done: 0, pending: 4 });
-  expect(calls.splice(0)).toEqual([4, 3, 3]);
-
-  now += MIN;
-  errors = { 4: "timeout", 2: "server_error:503", 1: "timeout:408" };
-  expect(await run()).toEqual({ calls: 4, done: 1, pending: 3 });
-  expect(calls.splice(0)).toEqual([4, 3, 2, 1]);
-  expect(new DistillStore(ctx.db).getState("llm_cooldown")).toBeNull();
-
-  errors = { 4: "timeout" };
-  expect(await run()).toEqual({ calls: 3, done: 2, pending: 1 });
-  now += 359 * MIN;
-  expect((await run()).calls).toBe(0);
-  now += MIN;
-  errors = {};
-  expect(await run()).toEqual({ calls: 1, done: 1, pending: 0 });
-});
-
-test("常规入口连续两场超时后停止写对话，下一轮可立即重试", async () => {
-  waitingConversations(3);
   const store = new DistillStore(ctx.db);
-  let failing = true;
-  let calls = 0;
+  const state: LoopState = { lastRound: 0, enabledDefault: readyTime };
   const llm: LLM = { async complete<T>(req: LLMRequest) {
     expect(req.task).toBe("conversation_summary");
-    calls++;
-    return failing ? { ok: false, error: "timeout", ms: 0 }
+    const group = Number(/展柜第(\d)组/.exec(req.prompt)?.[1]);
+    calls.push(group);
+    const error = failureFor(group);
+    return error ? { ok: false, error, ms: 0 }
       : { ok: true, data: JSON.parse(validSummary) as T, ms: 0 };
   } };
-  const state: LoopState = { lastRound: 0, enabledDefault: readyTime };
-  const tick = (now: number) => distillTick({ db: ctx.db, llm, log: () => {} }, state, now);
-  await tick(readyTime);
-  expect(calls).toBe(2);
-  expect(store.getState("llm_cooldown")).toBeNull();
-  failing = false;
-  await tick(readyTime + 15 * MIN);
-  expect(calls).toBe(5);
-  expect(ctx.db.db.prepare("SELECT COUNT(*) n FROM conversation_summaries").get()).toEqual({ n: 3 });
+  return {
+    async round(minutes: number, regular = false) {
+      const now = readyTime + minutes * MIN;
+      const deps = { db: ctx.db, llm, now: () => now, log: () => {} };
+      if (regular) await distillTick(deps, state, now);
+      else await conversationStep(deps, now);
+      expect(store.getState("llm_cooldown")).toBeNull();
+      return calls.splice(0);
+    },
+    saved() {
+      return (ctx.db.db.prepare("SELECT COUNT(*) n FROM conversation_summaries").get() as { n: number }).n;
+    },
+  };
+}
+
+for (const error of ["timeout", "server_error:503"]) {
+  test(`总结队列 ${error}：两场持续失败时，其他三场先写完，重试按 1、6、24 小时等待`, async () => {
+    waitingConversations(5);
+    const queue = summaryQueue(group => group >= 4 ? error : undefined);
+    expect(await queue.round(0)).toEqual([5, 4]);
+    expect(await queue.round(15)).toEqual([3, 2, 1]);
+    expect(queue.saved()).toBe(3);
+    expect(await queue.round(30)).toEqual([5, 4]); // The first one-hour wait was released once.
+    for (let minutes = 45; minutes < 390; minutes += 15) {
+      expect(await queue.round(minutes)).toEqual([]);
+    }
+    expect(await queue.round(390)).toEqual([5, 4]);
+    for (let minutes = 405; minutes < 1830; minutes += 15) {
+      expect(await queue.round(minutes)).toEqual([]);
+    }
+    expect(await queue.round(1830)).toEqual([5, 4]);
+    // With no intervening success, a fresh failure waits the full one hour.
+    waitingConversations(2, 6);
+    expect(await queue.round(1845)).toEqual([7, 6]);
+    for (const minutes of [1860, 1875, 1890]) expect(await queue.round(minutes)).toEqual([]);
+    expect(await queue.round(1905)).toEqual([7, 6]);
+  });
+}
+
+test("总结队列 network：首场断连让位，同轮写成后再断连就等待并继续", async () => {
+  waitingConversations(5);
+  const queue = summaryQueue(group => group === 5 ? "network" : undefined);
+  expect(await queue.round(0)).toEqual([5]);
+  expect(await queue.round(15)).toEqual([4, 3, 2, 1]);
+  expect(queue.saved()).toBe(4);
+  // Round two used its four conversations. Give round three another healthy conversation to prove reachability.
+  waitingConversations(1, 6);
+  expect(await queue.round(30)).toEqual([6, 5]);
+  for (const minutes of [45, 60, 75]) expect(await queue.round(minutes)).toEqual([]);
+  waitingConversations(1, 7);
+  waitingConversations(1, 0);
+  expect(await queue.round(90)).toEqual([7, 5, 0]);
+  expect(queue.saved()).toBe(7);
+});
+
+test("总结队列离线：每轮只试一场，按原顺序移到队尾，恢复就全写完", async () => {
+  waitingConversations(4);
+  let offline = true;
+  const queue = summaryQueue(() => offline ? "network" : undefined);
+  expect(await queue.round(0)).toEqual([4]);
+  expect(await queue.round(15)).toEqual([3]);
+  expect(await queue.round(30)).toEqual([2]);
+  expect(await queue.round(45)).toEqual([1]);
+  expect(await queue.round(60)).toEqual([4]);
+  expect(queue.saved()).toBe(0);
+  offline = false;
+  expect(await queue.round(75)).toEqual([4, 3, 2, 1]);
+  expect(queue.saved()).toBe(4);
+});
+
+test("总结队列恢复：常规入口先写其他三场，第三轮提前重试两场超时", async () => {
+  waitingConversations(5);
+  let offline = true;
+  const queue = summaryQueue(() => offline ? "timeout" : undefined);
+  expect(await queue.round(0, true)).toEqual([5, 4]);
+  offline = false;
+  expect(await queue.round(15, true)).toEqual([3, 2, 1]);
+  expect(queue.saved()).toBe(3);
+  expect(await queue.round(30, true)).toEqual([5, 4]);
+  expect(queue.saved()).toBe(5);
+});
+
+test("总结队列只提前一次：继续超时的同一份内容等满 6 小时", async () => {
+  waitingConversations(5);
+  const queue = summaryQueue(group => group === 4 || group === 5 ? "timeout" : undefined);
+  expect(await queue.round(0)).toEqual([5, 4]);
+  expect(await queue.round(15)).toEqual([3, 2, 1]);
+  expect(await queue.round(30)).toEqual([5, 4]);
+  waitingConversations(1, 6);
+  expect(await queue.round(45)).toEqual([6]);
+  expect(await queue.round(60)).toEqual([]);
+  expect(await queue.round(375)).toEqual([]);
+  expect(await queue.round(390)).toEqual([5, 4]);
+});
+
+test("总结队列兼容只有原字段的普通失败：成功后仍等满 1 小时并保留次数", async () => {
+  waitingConversations(2);
+  let disconnected = true;
+  const queue = summaryQueue(group => group === 2 ? "schema_mismatch" : group === 1 && disconnected ? "network" : undefined);
+  // Ordinary failures still write a row with only the old fields.
+  expect(await queue.round(0)).toEqual([2, 1]);
+  waitingConversations(1, 3);
+  expect(await queue.round(15)).toEqual([3, 1]);
+  expect(await queue.round(59)).toEqual([]);
+  expect(await queue.round(60)).toEqual([2]);
+  disconnected = false;
+  expect(await queue.round(75)).toEqual([1]);
+  expect(await queue.round(419)).toEqual([]);
+  expect(await queue.round(420)).toEqual([2]);
+});
+
+test("总结队列：修改内容后，这场不再排到队尾", async () => {
+  const latest = waitingConversations(4).at(-1)!;
+  let offline = true;
+  const queue = summaryQueue(() => offline ? "network" : undefined);
+  expect(await queue.round(0)).toEqual([4]);
+  expect(await queue.round(15)).toEqual([3]);
+  const correction = fixture({
+    source: "manual.correction", corrects: latest.id, t_start: at("15:31:00"), body: latest.body + "补记货架尺寸。",
+  });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  offline = false;
+  expect(await queue.round(30)).toEqual([4, 2, 1, 3]);
 });
 
 test("带操作记录的手动整理使用同一个模型键和单场退避", async () => {

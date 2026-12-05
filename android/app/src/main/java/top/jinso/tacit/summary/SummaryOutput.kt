@@ -5,6 +5,7 @@ import top.jinso.tacit.i18n.AppLang
 
 private val sentenceEnd = Regex(SummaryRules.SENTENCE_END_PATTERN)
 private val abbreviations = SummaryRules.SENTENCE_ABBREVIATIONS.map { it.lowercase(Locale.ROOT) }.toSet()
+private val continuationAbbreviations = SummaryRules.CONTINUATION_ABBREVIATIONS.map { it.lowercase(Locale.ROOT) }.toSet()
 private val abbreviationContinuation = Regex(SummaryRules.ABBREVIATION_CONTINUATION_PATTERN)
 private val dottedWord = Regex("(?<![\\p{L}\\p{N}_])[A-Za-z]+(?:\\.[A-Za-z]+)*\\.$")
 private val word = Regex(SummaryRules.WORD_PATTERN)
@@ -24,7 +25,7 @@ private fun conversationSentences(text: String): List<SummarySentence> = buildLi
         if (boundary.value.startsWith(".") && !boundary.value.startsWith("..")) {
             val abbreviation = dottedWord.find(text.substring(start, boundary.range.first + 1))?.value?.lowercase(Locale.ROOT)
             if (abbreviation in abbreviations ||
-                (abbreviation == SummaryRules.CONTINUATION_ABBREVIATION &&
+                (abbreviation in continuationAbbreviations &&
                     abbreviationContinuation.containsMatchIn(text.substring(end)))) continue
         }
         addSentence(end)
