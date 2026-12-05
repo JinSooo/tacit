@@ -49,6 +49,7 @@ struct CaptureSnapshot: Equatable {
   var installedExtensions: [ExtensionPlugin] = []
   var canDeleteExtensionRecords = false
   var audio: [String] = []
+  var needsSpeechModel = false
   /// 麦克风选项（与菜单栏子菜单一致）和当前设置值。
   var microphones: [MicrophoneChoice] = []
   var microphone = "builtin"
