@@ -239,7 +239,9 @@
   gap: 16px;
   max-height: calc(100svh - var(--nav-h) - 104px);
   overflow-y: auto;
+  /* 右边给滚动条留 4px，但往外让出去：选中块和上面的搜索框一样宽。 */
   padding-right: 4px;
+  margin-right: -4px;
 }
 
 .doc-nav-group {
@@ -623,7 +625,17 @@
   margin-block: 32px;
 }
 
+/* 二级标题自带一条上边线；分隔线后面紧跟二级标题时只留标题那一条，不叠成两道。 */
+.doc-prose hr:has(+ h2) {
+  display: none;
+}
+
 .doc-prose :not(pre) > code {
+  /* 放得下时整块换到下一行，不把 claude-cli 这类词从中间劈开；比一行还长才在块里折。 */
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+  line-height: 1.45;
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--fill);
