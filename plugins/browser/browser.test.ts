@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { constants, Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
+import { historyCopyDirectory } from "./history-copy.ts";
 import { withHistoryDatabase } from "./sqlite.ts";
-import { BROWSERS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, type Browser, type BrowserState } from "./main.ts";
+import { BROWSERS, MAX_VISIT_RECEIPTS, WINDOWS_BROWSERS, cleanUrl, collectBrowserHistory, type Browser, type BrowserState } from "./main.ts";
 
 const homes: string[] = [];
 const databases: Database[] = [];
@@ -544,9 +545,11 @@ test("URL 原始查询串不变，凭据含冒号、编码及 @ 时完全移除"
   expect(cleanUrl("https://example.org/?email=a@b")?.url).toBe("https://example.org/?email=a@b");
 });
 
-async function cli(home: string, args: string[]) {
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
-    env: { ...process.env, RA_BROWSER_HOME: home }, stdout: "pipe", stderr: "pipe",
+async function cli(home: string, args: string[], env: NodeJS.ProcessEnv = {}, launcher: string[] = []) {
+  const scratch = env.TMPDIR ?? mkdtempSync(join(home, "cli-tmp-"));
+  const proc = Bun.spawn([...launcher, process.execPath, join(import.meta.dir, "main.ts"), ...args], {
+    env: { ...process.env, RA_BROWSER_HOME: home, TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...env },
+    stdout: "pipe", stderr: "pipe",
   });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, code };
@@ -613,24 +616,328 @@ test("Windows 分别从 Local 和 Roaming 读四种浏览器，并用 exe 标识
   expect(Object.keys(result.state.profiles)).toHaveLength(5);
 });
 
-test("Windows 被锁的历史库写固定诊断并跳过，其他浏览器继续输出", async () => {
+test.skipIf(process.platform === "win32")("在 Mac 模拟 Windows 时被独占锁的库用临时副本读取", async () => {
   const chrome = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, false);
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW);
   edge.add(1, NOW);
-  databases.splice(databases.indexOf(chrome.db), 1);
-  chrome.db.close();
-  const initial = await collect(chrome.home, [WINDOWS_BROWSERS[0]!]);
-  const locked = new Database(chrome.file);
-  databases.push(locked);
-  locked.exec("BEGIN EXCLUSIVE");
-  const records: RecordV1[] = [], logs: string[] = [];
-  const result = await collectBrowserHistory({
-    platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
-    device: "win-fixture", state: initial.state, onRecord: record => records.push(record), log: message => logs.push(message),
-  });
-  expect(records.map(record => record.context?.app)).toEqual(["msedge.exe"]);
-  expect(result).toMatchObject({ failed: true, state: { profiles: { "Edge:Default": { lastId: 1 } } } });
-  expect(result.state.profiles["Chrome:Default"]).toEqual(initial.state.profiles["Chrome:Default"]);
-  expect(logs).toEqual(["Chrome: History database is busy or awaiting recovery. Will retry."]);
+  closeFixture(chrome);
+  const writer = await lockedWriter(chrome.file, "TRUNCATE", "UPDATE urls SET title = 'Windows fixture';");
+  try {
+    expect(() => withHistoryDatabase(chrome.file, db => {
+      expect(statSync(historyCopyDirectory()).mode & 0o777).toBe(0o700);
+      expect(db.query("SELECT id FROM visits").all()).toEqual([{ id: 1 }]);
+      throw new Error("fictional read failure");
+    }, "win32")).toThrow("fictional read failure");
+    expect(existsSync(historyCopyDirectory())).toBe(false);
+    const records: RecordV1[] = [], logs: string[] = [];
+    const result = await collectBrowserHistory({
+      platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
+      device: "win-fixture", onRecord: record => records.push(record), log: message => logs.push(message),
+    });
+    expect(records.map(record => record.context?.app)).toEqual(["chrome.exe", "msedge.exe"]);
+    expect(result).toMatchObject({ failed: false, state: { profiles: { "Chrome:Default": { lastId: 1 } } } });
+    expect(logs).toEqual([]);
+    expect(existsSync(historyCopyDirectory())).toBe(false);
+  } finally { await writer.stop(); }
+});
+
+function closeFixture(f: ReturnType<typeof fixture>) {
+  databases.splice(databases.indexOf(f.db), 1);
+  f.db.close();
+}
+
+async function lockedWriter(file: string, mode: "TRUNCATE" | "WAL", setup: string) {
+  const proc = Bun.spawn([process.execPath, "--eval", `
+    import { Database } from "bun:sqlite";
+    import { createInterface } from "node:readline";
+    const db = new Database(process.argv[1]);
+    db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0;");
+    db.exec(process.argv[2]);
+    console.log("locked");
+    for await (const sql of createInterface({ input: process.stdin })) {
+      db.exec(sql);
+      console.log("done");
+    }
+    db.close();
+  `, file, setup], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+  const reader = proc.stdout.getReader();
+  const line = async () => new TextDecoder().decode((await reader.read()).value);
+  async function stop() {
+    proc.stdin.end();
+    await proc.exited;
+    await reader.cancel();
+  }
+  try {
+    expect(await line()).toBe("locked\n");
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return {
+    async exec(sql: string) {
+      proc.stdin.write(sql + "\n");
+      proc.stdin.flush();
+      expect(await line()).toBe("done\n");
+    },
+    stop,
+  };
+}
+
+function scratchEnv(dir: string): NodeJS.ProcessEnv {
+  mkdirSync(dir);
+  return { TMPDIR: dir, TMP: dir, TEMP: dir, LC_ALL: "en_US.UTF-8" };
+}
+
+function snapshot(file: string) {
+  return Object.fromEntries(readdirSync(dirname(file)).sort().map(name =>
+    [name, readFileSync(join(dirname(file), name))]));
+}
+
+function readExclusiveInChild(file: string, env: NodeJS.ProcessEnv) {
+  return Bun.spawn([process.execPath, "--eval", `
+    import { closeSync, openSync, readdirSync, statSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    import { historyCopyDirectory } from ${JSON.stringify(join(import.meta.dir, "history-copy.ts"))};
+    import { denyHistoryWrites } from ${JSON.stringify(join(import.meta.dir, "mac-sandbox.ts"))};
+    import { withHistoryDatabase } from ${JSON.stringify(join(import.meta.dir, "sqlite.ts"))};
+    const file = process.argv[1];
+    denyHistoryWrites();
+    let writeDenied = false;
+    try { closeSync(openSync(file, "r+")); }
+    catch (error) { writeDenied = ["EACCES", "EPERM"].includes(error.code); }
+    console.log("reading");
+    const result = withHistoryDatabase(file, db => {
+      const copied = readdirSync(tmpdir()).length > 0;
+      return {
+        writeDenied,
+        copied,
+        permissions: copied ? statSync(historyCopyDirectory()).mode & 0o777 : null,
+        ids: db.query("SELECT id FROM visits ORDER BY id").values().flat(),
+      };
+    });
+    console.log(JSON.stringify(result));
+  `, file], { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+}
+
+async function exclusiveResult(proc: ReturnType<typeof readExclusiveInChild>, duringRead?: () => Promise<void>) {
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  const stderr = new Response(proc.stderr).text();
+  let stdout = "";
+  try {
+    if (duringRead) {
+      stdout = decoder.decode((await reader.read()).value, { stream: true });
+      expect(stdout).toBe("reading\n");
+      await duringRead();
+    }
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      stdout += decoder.decode(result.value, { stream: true });
+    }
+  } finally {
+    await reader.cancel();
+  }
+  expect([await proc.exited, await stderr]).toEqual([0, ""]);
+  return JSON.parse(stdout.trim().split("\n").at(-1)!);
+}
+
+test.skipIf(process.platform !== "darwin")("独占 TRUNCATE 空闲时免锁读取，源文件逐字节不变，全程无副本", async () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  closeFixture(f);
+  const writer = await lockedWriter(f.file, "TRUNCATE", "UPDATE urls SET title = 'Idle lock fixture';");
+  const scratch = join(f.home, "scratch"), env = scratchEnv(scratch);
+  try {
+    const before = snapshot(f.file);
+    expect(Object.keys(before)).toEqual(["History", "History-journal"]);
+    expect(before["History-journal"]?.length).toBe(0);
+    expect(await exclusiveResult(readExclusiveInChild(f.file, env)))
+      .toEqual({ copied: false, permissions: null, writeDenied: true, ids: [1] });
+    expect(snapshot(f.file)).toEqual(before);
+    expect(readdirSync(scratch)).toEqual([]);
+  } finally { await writer.stop(); }
+});
+
+test.skipIf(process.platform !== "darwin")("正在独占事务中时等待提交，读到新行且全程无副本", async () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  closeFixture(f);
+  const writer = await lockedWriter(f.file, "TRUNCATE", `BEGIN EXCLUSIVE;
+    INSERT INTO urls VALUES (2, 'https://new.example/committed', 'Synthetic visit');
+    INSERT INTO visits VALUES (2, 2, ${(NOW - Date.UTC(1601, 0, 1)) * 1000}, 0);`);
+  const scratch = join(f.home, "scratch"), env = scratchEnv(scratch);
+  try {
+    expect(statSync(f.file + "-journal").size).toBeGreaterThan(0);
+    expect(await exclusiveResult(readExclusiveInChild(f.file, env), async () => {
+      await Bun.sleep(120);
+      await writer.exec("COMMIT;");
+    })).toEqual({ copied: false, permissions: null, writeDenied: true, ids: [1, 2] });
+    expect(readdirSync(scratch)).toEqual([]);
+  } finally { await writer.stop(); }
+});
+
+test.skipIf(process.platform !== "darwin")("独占事务一直未提交时，副本恢复已提交页，下轮读到新访问", async () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  f.db.exec("CREATE TABLE spilled (value);");
+  closeFixture(f);
+  const committed = readFileSync(f.file);
+  const writer = await lockedWriter(f.file, "TRUNCATE", `PRAGMA cache_size=1; PRAGMA cache_spill=ON; BEGIN EXCLUSIVE;
+    DELETE FROM visits;
+    INSERT INTO urls VALUES (2, 'https://new.example/next-round', 'Synthetic visit');
+    INSERT INTO visits VALUES (2, 2, ${(NOW - Date.UTC(1601, 0, 1)) * 1000}, 0);
+    INSERT INTO spilled VALUES (zeroblob(200000));`);
+  const scratch = join(f.home, "scratch"), env = scratchEnv(scratch);
+  try {
+    const before = snapshot(f.file);
+    expect(before["History-journal"]?.length).toBeGreaterThan(0);
+    expect(before.History?.equals(committed)).toBe(false);
+    expect(await exclusiveResult(readExclusiveInChild(f.file, env)))
+      .toEqual({ copied: true, permissions: 0o700, writeDenied: true, ids: [1] });
+    expect(snapshot(f.file)).toEqual(before);
+    expect(readdirSync(scratch)).toEqual([]);
+    await writer.exec("COMMIT;");
+    const resumed = await collect(f.home, [BROWSERS[0]!]);
+    expect(resumed.records.map(record => record.source_ref)).toEqual(["Chrome:Default:2"]);
+  } finally { await writer.stop(); }
+});
+
+test.skipIf(process.platform !== "darwin")("独占 WAL 在实际写入禁令下仍能读取副本，清理后源库不变", async () => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  closeFixture(f);
+  const writer = await lockedWriter(f.file, "WAL", `INSERT INTO urls VALUES (2, 'https://wal.example/committed', 'Synthetic WAL visit');
+    INSERT INTO visits VALUES (2, 2, ${(NOW - Date.UTC(1601, 0, 1)) * 1000}, 0);`);
+  const scratch = join(f.home, "scratch"), env = scratchEnv(scratch);
+  try {
+    const before = snapshot(f.file);
+    expect(Object.keys(before)).toEqual(["History", "History-wal"]);
+    expect(before["History-wal"]?.length).toBeGreaterThan(0);
+    expect(await exclusiveResult(readExclusiveInChild(f.file, env)))
+      .toEqual({ copied: true, permissions: 0o700, writeDenied: true, ids: [1, 2] });
+    expect(snapshot(f.file)).toEqual(before);
+    expect(readdirSync(scratch)).toEqual([]);
+  } finally { await writer.stop(); }
+});
+
+test.skipIf(process.platform !== "darwin")("CLI 启动清掉强杀遗留副本，保留仍活跃及无关目录", async () => {
+  const f = fixture(BROWSERS[0]!);
+  f.add(1, Date.now() - 60_000);
+  fixture(BROWSERS[4]!, "Default", f.home);
+  const scratch = join(f.home, "scratch"), env = scratchEnv(scratch);
+  const killed = Bun.spawn([process.execPath, "--eval", `
+    import { withHistoryCopy } from ${JSON.stringify(join(import.meta.dir, "history-copy.ts"))};
+    withHistoryCopy(process.argv[1], () => {
+      console.log("copied");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    });
+  `, f.file], { env: { ...process.env, ...env }, stdout: "pipe", stderr: "inherit" });
+  const reader = killed.stdout.getReader();
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("copied\n");
+  } finally {
+    killed.kill("SIGKILL");
+    await killed.exited;
+    await reader.cancel();
+  }
+  expect(readdirSync(scratch)).toEqual([expect.stringMatching(new RegExp(`^ra-browser-${killed.pid}-`))]);
+  const live = `ra-browser-${process.pid}-${"1".repeat(24)}`;
+  mkdirSync(join(scratch, live));
+  mkdirSync(join(scratch, "ra-browser-AbC123"));
+  mkdirSync(join(scratch, "unrelated"));
+  const result = await cli(f.home, ["--device", "cleanup-fixture"], env);
+  expect([result.code, result.stderr]).toEqual([0, ""]);
+  expect(readdirSync(scratch).sort()).toEqual([live, "unrelated"]);
+});
+
+test.skipIf(process.platform !== "darwin")("实际系统沙箱拒绝初始化时，CLI 固定提示一次并继续采集", async () => {
+  const f = fixture(BROWSERS[0]!);
+  f.add(1, Date.now() - 60_000);
+  fixture(BROWSERS[4]!, "Default", f.home);
+  const env = scratchEnv(join(f.home, "scratch"));
+  const result = await cli(f.home, ["--device", "sandbox-fixture"], env, [
+    "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)",
+  ]);
+  expect(result.code).toBe(0);
+  expect(result.stderr.trim()).toBe("Could not enable browser history write protection. Continuing with read-only collection.");
+  expect(result.stdout.trim().split("\n").map(line => JSON.parse(line).type)).toEqual(["record", "checkpoint"]);
+});
+
+test("旧 checkpoint 只为恢复窗口内的访问建立回执", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const day = 86400_000, epoch = Date.UTC(1601, 0, 1);
+  f.db.exec("CREATE INDEX visits_time ON visits (visit_time);");
+  f.db.run(`WITH RECURSIVE old(id) AS (VALUES (1) UNION ALL SELECT id + 1 FROM old WHERE id < 10000)
+    INSERT INTO visits (id, url, visit_time) SELECT id, 1, ? - id FROM old`, [(NOW - 90 * day - epoch) * 1000]);
+  f.db.run("INSERT INTO urls VALUES (1, 'https://old.example/outside', 'Synthetic old page');");
+  f.add(10001, NOW - 6 * day);
+  f.add(10002, NOW - 2 * day);
+  f.add(10003, NOW);
+  const query = spyOn(Database.prototype, "query");
+  try {
+    const legacy: BrowserState = { version: 1, profiles: { "Chrome:Default": { lastId: 10002, recent: [] } } };
+    const result = await collect(f.home, [chrome], legacy);
+    expect(result.records.map(record => record.source_ref)).toEqual(["Chrome:Default:10003"]);
+    const receipts = result.state.profiles["Chrome:Default"]?.database?.seen;
+    expect(receipts?.map(receipt => receipt[2])).toEqual([NOW - 2 * day, NOW - 6 * day, NOW]);
+    const sql = query.mock.calls.map(([sql]) => sql).find(sql => sql.includes("WHERE v.visit_time >= ?"));
+    expect(sql).toBeDefined();
+    const plan = f.db.query<{ detail: string }, [number, number, number]>("EXPLAIN QUERY PLAN " + sql)
+      .all((NOW - 7 * day - 300_000 - epoch) * 1000, 10002, MAX_VISIT_RECEIPTS + 1);
+    expect(plan.some(row => row.detail.includes("visits_time (visit_time>?)"))).toBe(true);
+    expect(f.db.query(sql!).all((NOW - 7 * day - 300_000 - epoch) * 1000, 10002, MAX_VISIT_RECEIPTS + 1)).toHaveLength(2);
+  } finally { query.mockRestore(); }
+});
+
+test("回执按时间和条数裁剪，换库重导不会复活已裁掉的访问", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const beforeWindow = NOW - 8 * 86400_000;
+  const overflowTime = NOW - 10_000_000;
+  f.add(1, beforeWindow, "https://old.example/expired");
+  f.add(2, overflowTime, "https://old.example/overflow");
+  f.db.run(`WITH RECURSIVE sample(id) AS (VALUES (3) UNION ALL SELECT id + 1 FROM sample WHERE id < ?)
+    INSERT INTO urls SELECT id, 'https://example.invalid/' || id, 'Synthetic page' FROM sample`, [MAX_VISIT_RECEIPTS + 2]);
+  f.db.run(`INSERT INTO visits (id, url, visit_time) SELECT id, id, ? + id * 1000000 FROM urls WHERE id >= 3`,
+    [(overflowTime - Date.UTC(1601, 0, 1)) * 1000]);
+  const first = await collect(f.home, [chrome], undefined, new Date(beforeWindow - 1));
+  expect(first.records[0]?.context?.url).toBe("https://old.example/expired");
+  const progress = first.state.profiles["Chrome:Default"]?.database;
+  expect(progress?.seen).toHaveLength(MAX_VISIT_RECEIPTS);
+  expect(progress?.forgottenThrough).toBe(overflowTime);
+  closeFixture(f);
+  renameSync(f.file, f.file + ".previous");
+  const replacement = fixture(chrome, "Default", f.home);
+  replacement.add(10, beforeWindow, "https://old.example/expired");
+  replacement.add(11, overflowTime, "https://old.example/overflow");
+  replacement.add(12, NOW, "https://new.example/arrival");
+  const recovered = await collect(f.home, [chrome], first.state, new Date(beforeWindow - 1));
+  expect(recovered.records.map(record => record.context?.url)).toEqual(["https://new.example/arrival"]);
+  expect(recovered.state.profiles["Chrome:Default"]?.database?.seen).toHaveLength(MAX_VISIT_RECEIPTS);
+  const aged = await collect(f.home, [chrome], recovered.state, undefined, NOW + 8 * 86400_000);
+  expect(aged.state.profiles["Chrome:Default"]?.database?.seen).toEqual([]);
+  expect(aged.state.profiles["Chrome:Default"]?.database?.overlap).toBe(0);
+});
+
+test.skipIf(process.platform === "win32")("CLI 接受旧版不带时间的回执，升级后只保留窗口内的新格式", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const now = Date.now(), old = now - 8 * 86400_000, recent = now - 60_000;
+  f.add(1, old, "https://expired.example/page");
+  f.add(2, recent, "https://recent.example/page");
+  // Model the previous checkpoint format's two-element receipts.
+  const prior = await collect(f.home, [chrome], undefined, new Date(old - 1), now);
+  const profile = prior.state.profiles["Chrome:Default"]!;
+  const [currentReceipt] = profile.database!.seen;
+  expect(currentReceipt?.[2]).toBe(recent);
+  const oldHash = "a".repeat(43);
+  profile.database!.seen = [[oldHash, 1], [currentReceipt![0], currentReceipt![1]]];
+  delete profile.database!.forgottenThrough;
+  const file = join(f.home, "legacy-state.json");
+  writeFileSync(file, JSON.stringify(prior.state));
+  const result = await cli(f.home, ["--device", "receipt-fixture", "--state", file]);
+  expect(result.code).toBe(0);
+  const lines = result.stdout.trim().split("\n").map(line => JSON.parse(line));
+  expect(lines.map(line => line.type)).toEqual(["checkpoint"]);
+  expect(lines[0].state.profiles["Chrome:Default"].database.seen).toEqual([currentReceipt]);
 });
