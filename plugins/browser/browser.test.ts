@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { constants, Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { constants, Database, SQLiteError } from "bun:sqlite";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
+import { runPlugin } from "../../hub/src/run-plugin.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { historyCopyDirectory, withHistoryCopy } from "./history-copy.ts";
 import { withHistoryDatabase } from "./sqlite.ts";
@@ -566,6 +567,71 @@ test("原库锚点缺行后仍读取停采期间超过七天的积压", async ()
   ]);
 });
 
+test("删除原库末行后仍读取晚到访问和超过七天的积压，保留编号", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const day = 86400_000;
+  for (let id = 1; id <= 5; id++) f.add(id, NOW - (6 - id) * 60_000, `https://example.test/${id}`);
+  const first = await collect(f.home, [chrome]);
+  const saved = first.state.profiles["Chrome:Default"]!;
+  expect(saved.lastId).toBe(5);
+  f.db.run("DELETE FROM visits WHERE id = 5");
+  const deleted = await collect(f.home, [chrome], first.state);
+  expect(deleted.records).toEqual([]);
+  expect(deleted.state.profiles["Chrome:Default"]).toMatchObject({ lastId: 4, database: { fileId: saved.database!.fileId } });
+  f.add(6, NOW - 20 * day, "https://example.test/late");
+  f.add(7, NOW + 60_000, "https://example.test/backlog");
+  f.add(8, NOW + 9 * day - 60_000, "https://example.test/current");
+  const next = await collect(f.home, [chrome], deleted.state, undefined, NOW + 9 * day);
+  expect(next.records.map(record => [record.source_ref, record.context?.url])).toEqual([
+    ["Chrome:Default:6", "https://example.test/late"],
+    ["Chrome:Default:7", "https://example.test/backlog"],
+    ["Chrome:Default:8", "https://example.test/current"],
+  ]);
+});
+
+test.skipIf(process.platform === "win32")("删除末行后 SQLite 复用同一 ID，新访问能入库且重导编号稳定", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  const now = Date.now();
+  for (let id = 1; id <= 5; id++) f.add(id, now - (7 - id) * 60_000, `https://example.test/${id}`);
+  const first = await collect(f.home, [chrome], undefined, undefined, now);
+  expect(first.records.map(record => record.source_ref)).toEqual([1, 2, 3, 4, 5].map(id => `Chrome:Default:${id}`));
+  const hub = new HubDB(join(f.home, "fictional-hub.sqlite"), "synthetic");
+  try {
+    expect(hub.ingest(first.records)).toMatchObject({ accepted: 5 });
+    expect(hub.deleteMany([first.records[4]!.id])).toBe(1);
+    const insertVisit = (time: number) => f.db.run("INSERT INTO visits (url, visit_time) VALUES (?, ?)",
+      [5, (time - Date.UTC(1601, 0, 1)) * 1000]).lastInsertRowid;
+    f.db.run("DELETE FROM visits WHERE id = 5");
+    const deleted = await collect(f.home, [chrome], first.state, undefined, now);
+    expect(insertVisit(now - 2 * 60_000)).toBe(5);
+    const restored = await collect(f.home, [chrome], deleted.state, undefined, now);
+    expect(restored.records).toEqual([]);
+    const restoredReplay = await collect(f.home, [chrome], restored.state, new Date(now - 7 * 60_000), now);
+    expect(restoredReplay.records.map(record => record.source_ref)).toEqual(first.records.slice(0, 4).map(record => record.source_ref));
+    f.db.run("DELETE FROM visits WHERE id = 5");
+    const stateFile = join(f.home, "state.json");
+    writeFileSync(stateFile, JSON.stringify(deleted.state));
+    f.db.run("UPDATE urls SET url = ?, title = ? WHERE id = 5", ["https://example.test/reused", "Synthetic reused row"]);
+    expect(insertVisit(now - 60_000)).toBe(5);
+    const output = await cli(f.home, ["--device", "test-mac", "--state", stateFile]);
+    expect(output.code).toBe(0);
+    const [visit, checkpoint] = output.stdout.trim().split("\n").map(line => JSON.parse(line));
+    expect(visit.record.context.url).toBe("https://example.test/reused");
+    expect(visit.record.source_ref).toMatch(/^Chrome:Default:v2:[A-Za-z0-9_-]{43}$/);
+    expect(checkpoint.state.profiles["Chrome:Default"].lastId).toBe(5);
+    expect(hub.ingest([visit.record])).toMatchObject({ accepted: 1, duplicates: 0 });
+    expect((await collect(f.home, [chrome], checkpoint.state, undefined, now)).records).toEqual([]);
+    const later = now + 8 * 86400_000;
+    const expired = await collect(f.home, [chrome], checkpoint.state, undefined, later);
+    expect(expired.state.profiles["Chrome:Default"]?.database?.seen).toEqual([]);
+    const replay = await collect(f.home, [chrome], expired.state, new Date(now - 7 * 60_000), later);
+    expect(replay.records.map(record => record.source_ref)).toEqual([
+      ...first.records.slice(0, 4).map(record => record.source_ref), visit.record.source_ref,
+    ]);
+    expect(hub.ingest(replay.records)).toMatchObject({ accepted: 0, duplicates: 5 });
+  } finally { hub.close(); }
+});
+
 test("旧游标升级前已回退时，只重读比最后已知访问更新的行", async () => {
   const chrome = BROWSERS[0]!, f = fixture(chrome);
   f.add(1, NOW - 70_000, "https://old.example/deleted");
@@ -881,6 +947,62 @@ test.skipIf(process.platform !== "darwin")("转为免锁读取后回调异常也
   } finally { await writer.stop(); }
 });
 
+test.skipIf(process.platform !== "darwin").each([true, false])("免锁读取遇到 SQLITE_CORRUPT 时只重试有写入迹象的库（%s）", async (changed) => {
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW, "https://example.test/locked");
+  const pageSize = f.db.query<{ page_size: number }, []>("PRAGMA page_size").get()!.page_size;
+  const { rootpage } = f.db.query<{ rootpage: number }, []>("SELECT rootpage FROM sqlite_schema WHERE name = 'visits'").get()!;
+  const offset = pageSize * (rootpage - 1);
+  closeFixture(f);
+  const writer = await lockedWriter(f.file, "TRUNCATE", "UPDATE urls SET title = 'Synthetic locked visit';");
+  const setPageType = (byte: number) => {
+    const fd = openSync(f.file, "r+");
+    try { writeSync(fd, Uint8Array.of(byte), 0, 1, offset); }
+    finally { closeSync(fd); }
+  };
+  try {
+    const originalPageType = readFileSync(f.file)[offset]!;
+    if (!changed) setPageType(0);
+    const before = snapshot(f.file);
+    let immutableReads = 0, copies = 0;
+    let corruption: unknown;
+    const read = () => withHistoryDatabase(f.file, db => {
+      // This query reaches page 1 only. It fails under the exclusive lock,
+      // leaving the visits page unread when the immutable attempt reaches it.
+      db.query("PRAGMA schema_version").get();
+      const interrupt = ++immutableReads === 1 && changed;
+      if (interrupt) setPageType(0);
+      try {
+        return db.query("SELECT id FROM visits").all();
+      } catch (error) {
+        corruption = error;
+        throw error;
+      } finally {
+        if (interrupt) {
+          setPageType(originalPageType);
+          utimesSync(f.file, new Date(NOW), new Date(NOW));
+        }
+      }
+    }, "darwin", (from, to) => {
+      copies++;
+      copyFileSync(from, to);
+    });
+    if (changed) {
+      expect(read()).toEqual([{ id: 1 }]);
+      expect(immutableReads).toBe(2);
+    } else {
+      let failure: unknown;
+      try { read(); } catch (error) { failure = error; }
+      expect(failure).toBe(corruption);
+      expect(immutableReads).toBe(1);
+    }
+    expect(corruption).toBeInstanceOf(SQLiteError);
+    expect(corruption).toMatchObject({ code: "SQLITE_CORRUPT" });
+    expect(copies).toBe(0);
+    expect(snapshot(f.file)).toEqual(before);
+  } finally { await writer.stop(); }
+});
+
 test.skipIf(process.platform !== "darwin")("正在独占事务中时等待提交，读到新行且全程无副本", async () => {
   const f = fixture(BROWSERS[0]!, "Default", undefined, false);
   f.add(1, NOW);
@@ -1109,6 +1231,40 @@ test("CLI 在配置已移除时仍输出裁过回执的进度", async () => {
   const checkpoint = JSON.parse(next.stdout.trim());
   expect(checkpoint.type).toBe("checkpoint");
   expect(checkpoint.state.profiles["Chrome:Removed"].database.seen).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32")("宿主保留有失败的采集轮次前的进度，恢复后才裁掉过期回执", async () => {
+  const chrome = BROWSERS[0]!, broken = fixture(chrome, "Broken");
+  const healthy = fixture(chrome, "Healthy", broken.home);
+  const now = Date.now(), old = now - 8 * 86400_000;
+  broken.add(1, old, "https://example.test/broken");
+  healthy.add(1, old, "https://example.test/healthy");
+  const first = await collect(broken.home, [chrome], undefined, undefined, old + 60_000);
+  expect(first.records).toHaveLength(2);
+  expect(first.state.profiles["Chrome:Broken"]?.database?.seen).toHaveLength(1);
+  healthy.add(2, now - 60_000, "https://example.test/current");
+  closeFixture(broken);
+  closeFixture(healthy);
+  writeFileSync(broken.file, "Fictional damaged database");
+  const stateFile = join(broken.home, "plugins", "browser", "state.json");
+  mkdirSync(dirname(stateFile), { recursive: true });
+  const saved = JSON.stringify(first.state);
+  writeFileSync(stateFile, saved);
+  const db = new HubDB(join(broken.home, "fictional-hub.sqlite"), "synthetic");
+  const env = { ...process.env, ...scratchEnv(join(broken.home, "scratch")), RA_BROWSER_HOME: broken.home };
+  const run = () => runPlugin({
+    db, dataDir: broken.home, name: "browser", command: [process.execPath, join(import.meta.dir, "main.ts")],
+    env, report: () => {},
+  });
+  try {
+    expect(await run()).toMatchObject({ exitCode: 1, accepted: 1, stateWritten: false });
+    expect(readFileSync(stateFile, "utf8")).toBe(saved);
+    rmSync(broken.file);
+    expect(await run()).toMatchObject({ exitCode: 0, duplicates: 1, stateWritten: true });
+    const next = JSON.parse(readFileSync(stateFile, "utf8"));
+    expect(next.profiles["Chrome:Broken"]).toMatchObject({ lastId: 1, database: { seen: [] } });
+    expect(next.profiles["Chrome:Healthy"]).toMatchObject({ lastId: 2 });
+  } finally { db.close(); }
 });
 
 test.skipIf(process.platform === "win32")("CLI 接受旧版不带时间的回执，升级后只保留窗口内的新格式", async () => {
