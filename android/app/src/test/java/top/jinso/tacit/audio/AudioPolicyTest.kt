@@ -48,6 +48,24 @@ class AudioPolicyTest {
         assertFalse(AudioPolicy.expired(now - 7 * 86_400_000L, now, 7))
         assertTrue(AudioPolicy.expired(now - 7 * 86_400_000L - 1, now, 7))
     }
+    @Test fun shorterRetentionRequiresConfirmationOnlyWhenItWouldDeleteClips() {
+        val day = 86_400_000L
+        val now = 20 * day
+        val clips = sequenceOf(now - 5 * day, now - 3 * day - 1, now - 3 * day, now - day)
+
+        assertEquals(2, AudioPolicy.shorteningDeletionCount(7, 3, now, clips))
+        assertEquals(2, AudioPolicy.shorteningDeletionCount(0, 3, now, clips))
+        assertEquals(0, AudioPolicy.shorteningDeletionCount(7, 6, now, clips))
+        assertEquals(0, AudioPolicy.shorteningDeletionCount(7, 3, now, emptySequence()))
+    }
+    @Test fun unchangedLongerAndUnlimitedRetentionDoNotAskToDeleteClips() {
+        val now = 20 * 86_400_000L
+        val oldClips = sequenceOf(0L)
+
+        assertEquals(0, AudioPolicy.shorteningDeletionCount(7, 7, now, oldClips))
+        assertEquals(0, AudioPolicy.shorteningDeletionCount(7, 10, now, oldClips))
+        assertEquals(0, AudioPolicy.shorteningDeletionCount(7, 0, now, oldClips))
+    }
     @Test fun invalidEmbeddingsAreRejected() {
         for (v in listOf(floatArrayOf(), floatArrayOf(0f, 0f), floatArrayOf(Float.NaN))) {
             try { AudioPolicy.unit(v); fail("Invalid vector accepted") } catch (_: IllegalArgumentException) { }

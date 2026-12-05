@@ -62,7 +62,6 @@ internal fun UntranscribedAudioSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = tacitColors.ink,
                 )
-                Caption(strings.text(R.string.untranscribed_audio_hint))
                 if (!statusMessage.isNullOrBlank()) {
                     Caption(statusMessage, color = tacitColors.accent)
                 }

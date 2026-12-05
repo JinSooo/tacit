@@ -1,25 +1,26 @@
 package top.jinso.tacit.audio
 
-import android.content.res.Configuration
-import android.content.Context
-import top.jinso.tacit.i18n.AppLocale
-import top.jinso.tacit.R
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.media.AudioFormat
-import android.media.AudioRecord
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import top.jinso.tacit.MainActivity
+import top.jinso.tacit.R
+import top.jinso.tacit.i18n.AppLocale
 
 /** Never auto-started at boot or restarted by the OS. Only AudioController.start(visibleActivity). */
 class AudioRecorderService : Service() {
@@ -29,6 +30,9 @@ class AudioRecorderService : Service() {
     @Volatile private var running = false
     @Volatile private var recorder: AudioRecord? = null
     private var thread: Thread? = null
+    // A queued update must not repost the notification after the capture thread removes it.
+    private val notificationLock = Any()
+    private var notificationTitle = R.string.recording_notification_starting
     override fun onCreate() { super.onCreate(); runtime = AudioRuntime.get(this) }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -41,9 +45,11 @@ class AudioRecorderService : Service() {
         }
         if (running) return START_NOT_STICKY
         try {
-            val notification = recordingNotification()
-            if (Build.VERSION.SDK_INT >= 30) startForeground(701, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            else startForeground(701, notification)
+            notificationTitle = R.string.recording_notification_starting
+            val notification = recordingNotification(notificationTitle)
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else startForeground(NOTIFICATION_ID, notification)
             running = true
             thread = Thread({ capture(token) }, "tacit-microphone").also { it.start() }
         } catch (e: Exception) {
@@ -53,19 +59,31 @@ class AudioRecorderService : Service() {
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (running) getSystemService(NotificationManager::class.java).notify(701, recordingNotification())
+        updateNotification(force = true)
     }
 
-    private fun recordingNotification(): Notification {
+    private fun updateNotification(force: Boolean = false): Unit = synchronized(notificationLock) {
+        if (!running || !runtime.requested) return@synchronized
+        val title = recordingNotificationTitle(runtime.recording, runtime.silenced, runtime.playingOut)
+        if (force || title != notificationTitle) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, recordingNotification(title))
+            notificationTitle = title
+        }
+    }
+
+    private fun recordingNotification(title: Int): Notification {
         val strings = AppLocale.strings(this)
         val manager = getSystemService(NotificationManager::class.java)
         val channel = "tacit.audio"
-        manager.createNotificationChannel(NotificationChannel(channel, strings.text(R.string.recording), NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 701, Intent(this, AudioRecorderService::class.java).setAction("stop"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.createNotificationChannel(NotificationChannel(channel, strings.text(R.string.recording_notifications), NotificationManager.IMPORTANCE_LOW))
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val stop = PendingIntent.getService(this, NOTIFICATION_ID, Intent(this, AudioRecorderService::class.java).setAction("stop"), flags)
+        val open = PendingIntent.getActivity(this, NOTIFICATION_ID, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
         return Notification.Builder(this, channel)
-            .setContentTitle(strings.text(R.string.recording_notification_title))
+            .setContentTitle(strings.text(title))
             .setContentText(strings.text(R.string.recording_notification_body))
+            .setContentIntent(open)
             .setSmallIcon(R.drawable.ic_stat_tacit)
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, strings.text(R.string.stop), stop).build()).build()
@@ -116,6 +134,7 @@ class AudioRecorderService : Service() {
                 runtime.message = null
                 runtime.recording = true
             }
+            mainExecutor.execute { updateNotification() }
             runtime.schedule()
             var lastRevision = silence.revision
             // The registered callback reports silencing as it happens. Polling the configuration is a
@@ -135,6 +154,7 @@ class AudioRecorderService : Service() {
                     if (playing != runtime.playingOut) {
                         runtime.playingOut = playing
                         runtime.changed()
+                        mainExecutor.execute { updateNotification() }
                     }
                 }
                 val n = input.read(block, 0, minOf(block.size, segment.size - used), AudioRecord.READ_BLOCKING)
@@ -144,6 +164,7 @@ class AudioRecorderService : Service() {
                     if (runtime.silenced != silence.silenced) {
                         runtime.silenced = silence.silenced
                         runtime.changed()
+                        mainExecutor.execute { updateNotification() }
                     }
                     lastRevision = silence.revision
                     continue
@@ -193,13 +214,24 @@ class AudioRecorderService : Service() {
             segment.fill(0); block.fill(0)
             if (Build.VERSION.SDK_INT >= 29) callback?.let { cb -> runCatching { input?.unregisterAudioRecordingCallback(cb) } }
             runCatching { input?.stop() }; input?.release(); recorder = null
-            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+            synchronized(notificationLock) { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
         }
     }
-    private companion object { const val POLL_EVERY_READS = 10 }
+    private companion object {
+        const val NOTIFICATION_ID = 701
+        const val POLL_EVERY_READS = 10
+    }
     override fun onDestroy() {
         running = false
         runCatching { recorder?.stop() }
         super.onDestroy()
     }
+}
+
+internal fun recordingNotificationTitle(recording: Boolean, silenced: Boolean, playingOut: Boolean): Int = when {
+    !recording -> R.string.recording_notification_starting
+    silenced -> R.string.recording_notification_mic_busy
+    playingOut -> R.string.recording_notification_paused
+    else -> R.string.recording_notification_title
 }
