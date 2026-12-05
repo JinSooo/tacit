@@ -140,6 +140,7 @@
     <string name="model_error_auth">Check your API key.</string>
     <string name="model_error_config">Check your model settings and save them again.</string>
     <string name="model_error_format">The model returned an unexpected format. Try a different model.</string>
+    <string name="model_error_refused">The model service turned this conversation down in its content review.</string>
     <string name="model_error_network">Can\'t reach the model service. Check your network and the service address.</string>
     <string name="model_error_quota">The model service quota ran out. Summarizing will resume when quota is available.</string>
     <string name="model_error_rate_limit">The model service is limiting requests. Tacit will retry automatically.</string>

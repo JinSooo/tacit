@@ -182,6 +182,8 @@ public enum ModelErrorText {
     case "quota": return L10n.text(zh: "模型服务的额度用完了，充值或额度恢复后会自动继续。", en: "The model service quota ran out. Summarizing will resume when quota is available.", lang: lang)
     case "bad_request": return L10n.text(zh: "模型服务拒绝了请求，请检查模型名、地址和思考强度。", en: "The model service rejected the request. Check the model name, address, and reasoning effort.", lang: lang)
     case "config_error": return L10n.text(zh: "模型设置有问题，请检查后重新保存。", en: "Check your model settings and save them again.", lang: lang)
+    // 只关乎被拦的那一段，后台会跳过它，不当成设置问题（2026-12-05）。
+    case "content_refused": return L10n.text(zh: "模型服务的内容审核没让这段内容通过，已跳过。", en: "The model service's content review declined this content, so it was skipped.", lang: lang)
     // 默认模型借用本机的 Claude Code；朋友的 Mac 上常常没装（2026-11-25 虚拟机实测）。
     case "cli_missing": return L10n.text(zh: "没找到所选的命令行工具，请安装并登录，或改用 API。", en: "Install and sign in to the selected command-line tool, or switch to an API provider.", lang: lang)
     case "cli_not_logged_in": return L10n.text(zh: "所选的命令行工具没登录，请在终端登录后再测试。", en: "Sign in to the selected command-line tool in Terminal, then test again.", lang: lang)

@@ -15,6 +15,7 @@ import * as codexCli from "./llm/codex-cli.ts";
 import { GENERAL_DEFAULTS, GENERAL_RANGES, readGeneral, updateGeneral } from "./general-settings.ts";
 import { readModelUsage } from "./model-usage.ts";
 import { clearModelTests, modelTestedAt, recordModelTestOk } from "./model-test-state.ts";
+import { CONTENT_REFUSALS_KEY } from "./distill/cooldown.ts";
 import { RuntimeLog, appliedCall } from "./runtime-log.ts";
 import { localModels } from "./llm/local.ts";
 import { AGENT_TOOLS, AgentCommandError, AgentConfigError, agentStatus, connectAgent, otherMcpConfig, type AgentTool, type InstallEnvironment } from "./agents-install.ts";
@@ -136,6 +137,8 @@ export function createSettings(deps: SettingsDeps) {
         const tiers = asConfigInput(() => validateTiers(body.tiers, "tiers", { mode }));
         try { await saveConfig(deps.dataDir, tiers, { mode }); }
         catch { return fail(500, "保存模型设置失败，请重试。"); }
+        // 换了模型或服务后，之前被内容审核拦下的内容再试一次。
+        ctx.db.db.prepare("DELETE FROM distill_state WHERE k=?").run(CONTENT_REFUSALS_KEY);
         return Response.json(await models(ctx.db, ctx.remoteActor), noStore);
       }
     }

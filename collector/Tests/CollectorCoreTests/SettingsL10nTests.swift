@@ -42,6 +42,11 @@ func audioRetentionUsesTheSameValuesInBothLanguages(_ language: AppLanguage) {
       #expect(L10n.Settings.modelFailure("schema_mismatch", fallback: "Fallback") == message)
     }
   }
+  // 内容审核拦下某一段只关乎那一段，不让用户去查设置。
+  #expect(!ModelErrorText.needsUser("content_refused:422"))
+  AppLanguage.$scopedLanguage.withValue(.zh) {
+    #expect(ModelErrorText.plain("content_refused:422") == "模型服务的内容审核没让这段内容通过，已跳过。")
+  }
 }
 
 @Test func settingsEnglishLocalizesStatusWithoutTranslatingChatNames() {

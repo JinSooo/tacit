@@ -235,3 +235,14 @@ test("只公开未到期的模型暂停状态和已知原因", () => {
   save.run("{");
   expect(snapshot().distill.cooldown).toBeNull();
 });
+
+test("内容审核拦下某一段不显示成整理出错，还算同类调用已恢复", () => {
+  const usage = ctx.db.db.prepare("INSERT INTO llm_usage(id,at,tier,task,ok,error) VALUES(?,?,?,?,?,?)");
+  const save = (age: number, error: string) => usage.run(ulid(now - age), toLocalIso(now - age), "minute", "conversation_summary", 0, error);
+  save(60_000, "content_refused:422");
+  expect(snapshot().distill.last_error).toBeNull();
+  save(30_000, "bad_request:404");
+  expect(snapshot().distill.last_error).toMatchObject({ error: "bad_request:404", recovered: false });
+  save(10_000, "content_refused:422");
+  expect(snapshot().distill.last_error).toMatchObject({ error: "bad_request:404", recovered: true });
+});

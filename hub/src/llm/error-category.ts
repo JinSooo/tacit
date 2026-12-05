@@ -5,7 +5,7 @@ export const MODEL_ERROR_LABELS = {
   cli_not_logged_in: "命令行工具未登录", cli_outdated: "命令行工具版本不兼容",
   cli_model_unavailable: "命令行模型不可用", cli_network: "命令行工具连不上模型服务", cli_runtime_missing: "找不到 Node.js",
   cli_command_too_long: "Windows 批处理启动命令太长，请改用 Claude Code 原生安装版。",
-  config_error: "模型配置无效", unknown: "未知错误",
+  config_error: "模型配置无效", content_refused: "内容审核没通过", unknown: "未知错误",
 } as const;
 
 export const CLI_COMMAND_TOO_LONG_EN = "The Windows batch command is too long. Use the native Claude Code installer.";
@@ -32,6 +32,19 @@ function categoryForStatus(status: number): ModelErrorCategory {
   if (status >= 500) return "server_error";
   if (status >= 400) return "bad_request";
   return "unknown";
+}
+
+/**
+ * 服务读了内容、按内容审核拒绝（样例见 schema/fixtures/model-content-refusal.json，手机端认同一套）：
+ * 只关乎这一段内容，地址、模型和 key 都没问题。不看 message 里的其他文字，它可能引用原文。
+ */
+export function contentRefused(body: any): boolean {
+  const code = body?.base_resp?.status_code;
+  if (code === 1026 || code === 1027) return true;
+  const error = body?.error;
+  if (error && typeof error === "object" &&
+    (error.code === "content_filter" || (typeof error.message === "string" && error.message.includes("new_sensitive")))) return true;
+  return body?.choices?.[0]?.finish_reason === "content_filter";
 }
 
 export class ModelError extends Error {

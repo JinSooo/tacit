@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { readGeneral } from "../general-settings.ts";
 import { classifyModelError, modelErrorCategory } from "../llm/error-category.ts";
@@ -41,6 +42,23 @@ function readProviderCooldown(store: DistillStore, now: number): Cooldown | null
   return providerCooldown(state, now);
 }
 
+const REFUSED = "content_refused";
+const REFUSED_DAYS = 7, REFUSED_KEEP = 200;
+type Refusal = { key: string; at: number };
+
+/** 同一档、同样的系统提示和正文（已脱敏）。内容一变就是新的一段，会再试。 */
+function refusalKey(req: LLMRequest): string {
+  return createHash("sha256").update(`${req.tier}\n${req.system}\n${req.prompt}`).digest("hex").slice(0, 32);
+}
+
+function refusals(store: DistillStore, now: number): Refusal[] {
+  const list = store.getState<Refusal[]>(REFUSED);
+  return Array.isArray(list) ? list.filter(r => r && typeof r.key === "string" && typeof r.at === "number" && now - r.at < REFUSED_DAYS * 24 * 60 * MIN) : [];
+}
+
+/** 保存模型设置时清空：换了模型或服务，被拦过的内容再试一次。 */
+export const CONTENT_REFUSALS_KEY = REFUSED;
+
 export class ModelCooldown extends Error {
   constructor(readonly kind: CooldownKind) { super(kind); }
 }
@@ -52,6 +70,9 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
     async complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
       const active = activeCooldown(store, now());
       if (active) throw new ModelCooldown(active.kind);
+      // 内容审核拦过的同一段不再发：每轮重发只会被再拦一次（2026-12-05，MiniMax 1026）。
+      const key = refusalKey(req);
+      if (refusals(store, now()).some(r => r.key === key)) return { ok: false, error: "content_refused", ms: 0 };
       let result: LLMResult<T>;
       try { result = await llm.complete<T>(req); }
       catch (error) { result = { ok: false, error: classifyModelError(error), ms: 0 }; }
@@ -65,6 +86,14 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
         return result;
       }
       const error = classifyModelError(result.error), category = modelErrorCategory(error);
+      if (category === "content_refused") {
+        networkFailures = 0;
+        const clock = now();
+        store.hub.db.transaction(() => {
+          store.setState(REFUSED, [...refusals(store, clock).filter(r => r.key !== key), { key, at: clock }].slice(-REFUSED_KEEP));
+        }).immediate();
+        return { ...result, error };
+      }
       if (category === "config_error") throw new ModelCooldown("config_error");
       networkFailures = category === "network" || category === "timeout" ? networkFailures + 1 : 0;
       const kind = category === "quota" || category === "rate_limited" ? category : networkFailures >= 2 ? "network" : null;

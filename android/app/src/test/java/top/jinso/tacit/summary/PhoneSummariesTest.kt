@@ -2,14 +2,17 @@ package top.jinso.tacit.summary
 
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.jinso.tacit.core.HistoryRecord
+import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
@@ -189,5 +192,36 @@ class PhoneSummariesTest {
         state.recordSummaryFailure(SummaryFailure(SummaryError.FORMAT), start + 70 * minute)
         assertNull(state.summaryProblem()?.messageAt(start + 129 * minute, chinese))
         assertEquals(SummaryError.FORMAT.reason(chinese), state.summaryProblem()?.messageAt(start + 130 * minute, chinese))
+    }
+
+    // 2026-12-05: MiniMax turned one conversation down with 422 "input new_sensitive (1026)". Settings showed
+    // "check the model name and address" for days while the connection test passed.
+    @Test fun contentReviewRefusalsAreAboutTheConversationNotTheSettings() {
+        // The hub runs the same samples (hub/test/llm.test.ts).
+        val cases = JSONArray(File("../../schema/fixtures/model-content-refusal.json").readText())
+        val model = SummaryModel("https://api.minimax.example/v1", "m", "k")
+        for (i in 0 until cases.length()) {
+            val case = cases.getJSONObject(i)
+            val client = SummaryClient(model) { _, _, _ -> case.getInt("status") to case.getJSONObject("body").toString() }
+            val error = assertThrows(SummaryFailure::class.java) { client.test() }.error
+            assertEquals(case.getString("name"), case.getBoolean("refused"), error == SummaryError.REFUSED)
+        }
+    }
+
+    @Test fun aRefusalClearsTheSettingsErrorAndIsRememberedUntilTheModelOrConversationChanges() {
+        val model = SummaryModel("https://api.example.com/v1", "m", "k")
+        val state = summaryModelJson(true, model)
+        state.recordSummaryFailure(SummaryFailure(SummaryError.REJECTED), 100 * minute)
+        val key = summaryRefusalKey(listOf("a" to null, "b" to "correction-1"))
+        state.recordRefusal(key)
+        assertNull(state.summaryProblem())
+        assertEquals(setOf(key), state.refusedSummaries())
+        assertNotEquals(key, summaryRefusalKey(listOf("a" to null, "b" to "correction-2")))
+        assertNotEquals(key, summaryRefusalKey(listOf("a" to null)))
+        assertEquals(setOf(key), savedSummaryModel(state, model, turnOn = false).refusedSummaries())
+        assertTrue(savedSummaryModel(state, model.copy(model = "other"), turnOn = false).refusedSummaries().isEmpty())
+        repeat(120) { state.recordRefusal("k$it") }
+        assertEquals(100, state.refusedSummaries().size)
+        assertTrue("k119" in state.refusedSummaries())
     }
 }
