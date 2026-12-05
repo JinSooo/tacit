@@ -765,9 +765,9 @@ public extension L10n {
 
     public static var preparingBackend: String { L10n.text(zh: "正在准备后台服务…", en: "Preparing the background service…") }
     public static var prepareAgain: String { L10n.text(zh: "重新准备", en: "Prepare again") }
-    public static var noAvailableLocalModel: String {
-      L10n.text(zh: "这台 Mac 上没有可用的 AI 模型。装好并登录 Claude Code 或 Codex，或在设置里填 API。",
-                en: "No AI model is available on this Mac. Install and sign in to Claude Code or Codex, or configure an API in Settings.")
+    public static var summariesNotConfigured: String {
+      L10n.text(zh: "尚未设置整理方式，可连接受支持的账号或填写模型服务信息，原始记录仍可查看。",
+                en: "Summaries still need a supported account or model service details, and you can already view the original records.")
     }
     public static var offlinePortSaveFailed: String {
       L10n.text(zh: "端口没能保存，请检查数据文件夹的访问权限。",
