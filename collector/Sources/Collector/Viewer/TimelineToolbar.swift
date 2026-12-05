@@ -1,20 +1,23 @@
 import SwiftUI
 import CollectorCore
 
-/// 时间线的标题栏。换天和“简约 / 详细”一直在原位，滚到哪都够得着；只在部分日子出现的放最左，不挤动它们。
-struct TimelineToolbar<Leading: View>: ToolbarContent {
+/// 时间线的标题栏只留换天和“…”，滚到哪都够得着（docs/rules/reading-ui.md，2026-12-05）。
+/// 只在部分时候出现的（筛选标记）放在它们左边，不挤动它们；详细档在左上角多一个返回，回到简约。
+struct TimelineToolbar<Leading: View, More: View>: ToolbarContent {
   @Environment(ViewerStore.self) private var store
   @Binding var day: Date
   let today: Date
   @ViewBuilder let leading: Leading
+  @ViewBuilder let more: More
 
   var body: some ToolbarContent {
-    ToolbarItemGroup(placement: .primaryAction) {
-      leading
-      Button { store.addingNote = true } label: { PhIcon("note-pencil", size: PhIcon.toolbar) }
-        .help(L10n.addANote).accessibilityLabel(L10n.addANote)
+    ToolbarItem(placement: .navigation) {
+      if store.timelineDensity == .detailed {
+        Button { Motion.animate { store.timelineDensity = .compact } } label: { PhIcon("caret-left", size: PhIcon.toolbar) }
+          .help(L10n.backToSimple).accessibilityLabel(L10n.backToSimple).keyboardShortcut("[", modifiers: .command)
+      }
     }
-    if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+    ToolbarItemGroup(placement: .primaryAction) { leading }
     ToolbarItem(placement: .primaryAction) {
       ControlGroup {
         Button { $day.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: PhIcon.toolbar) }
@@ -26,15 +29,9 @@ struct TimelineToolbar<Leading: View>: ToolbarContent {
     }
     if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
     ToolbarItem(placement: .primaryAction) {
-      // 两个图标都表达不准“简约 / 详细”，直接用字。
-      Picker(L10n.timeline, selection: Binding(get: { store.timelineDensity }, set: { density in
-        store.historyFocus = nil
-        Motion.animate { store.timelineDensity = density }
-      })) {
-        Text(L10n.simple).tag(TimelineDensity.compact)
-        Text(L10n.detailed).tag(TimelineDensity.detailed)
-      }
-      .pickerStyle(.segmented).labelsHidden().fixedSize()
+      Menu { more } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
+        .menuIndicator(.hidden)
+        .help(L10n.more)
     }
   }
 }

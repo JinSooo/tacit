@@ -72,6 +72,12 @@ enum ViewerEntry {
   case timeline, settings, pending
   case timelineDay(Date)
   case record(String, Date)
+  /// 菜单栏面板的搜索框：在主窗口里搜这句话。
+  case search(String)
+  /// 面板暂停菜单里的“删除最近的记录…”：在主窗口弹侧栏同一个确认框。
+  case recentDeletion
+  /// 面板状态行的“AI 今天查了 N 次”：打开隐私页的“AI 读过什么”。
+  case agentReads
 }
 
 enum Route: Hashable {
@@ -235,17 +241,15 @@ struct HistoryRecordFocus: Equatable {
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
-  /// 用户自己选的档位才记住；从搜索或页脚去看某天的原始记录时只是临时用详细档。
+  /// 详细档就是“这一天的全部记录”：从页尾、“…”或别处进入，返回或点侧栏“时间线”回到简约。
+  /// 不记住档位，工具栏里已经没有切换开关，记住了也没处改回去（docs/rules/reading-ui.md，2026-12-05）。
   var timelineDensity: TimelineDensity {
-    get { showsDayRecords ? .detailed : chosenDensity }
-    set {
-      showsDayRecords = false
-      chosenDensity = newValue
-      preferences.set(newValue.rawValue, forKey: TimelineDensity.preferenceKey)
-    }
+    get { showsDayRecords ? .detailed : .compact }
+    set { showsDayRecords = newValue == .detailed }
   }
-  private var chosenDensity: TimelineDensity
   private var showsDayRecords = false
+  /// 删除最近的记录的确认框挂在主窗口根上：侧栏暂停菜单和菜单栏面板都从这里弹，侧栏收起时也弹得出来。
+  var recentDeletionRequest: RecentDeletionSheet.Request?
   var timelineSearch = ""
   /// 最近搜过、有结果的词，新的在前。只留在内存里，退出 Tacit 就没有。
   var recentSearches: [String] = []
@@ -307,8 +311,8 @@ struct HistoryRecordFocus: Equatable {
        agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
     self.preferences = preferences
     self.settingsGroup = SettingsGroup(preference: preferences.string(forKey: SettingsGroup.preferenceKey))
-    self.chosenDensity = preferences.string(forKey: TimelineDensity.preferenceKey)
-      .flatMap(TimelineDensity.init(rawValue:)) ?? .compact
+    // 升级前点过“详细”的人存着这个键；不再读它，顺手删掉。
+    preferences.removeObject(forKey: TimelineDensity.preferenceKey)
     self.api = api
     self.dataSource = dataSource ?? HTTPViewerDataSource(api: api)
     self.device = device
@@ -362,6 +366,7 @@ struct HistoryRecordFocus: Equatable {
     recordsTotal = nil
     autoBackup = nil
     backupKeyHint = false
+    recentDeletionRequest = nil
     catchUpRequest = nil
     catchUpRequestedAt = nil
     historyFocus = nil
@@ -475,6 +480,19 @@ struct HistoryRecordFocus: Equatable {
   func showPending() {
     showReview()
     timelinePendingExpanded = !pending.isEmpty
+  }
+
+  /// 菜单栏面板里搜一句话：在搜索页列出结果，搜索框里就是这句话，可以接着改。
+  func showSearch(_ text: String) {
+    section = .search
+    setPath([], in: .reading)
+    timelineSearch = text
+    wantsSearchFocus = true
+  }
+
+  /// 弹出删除最近的记录的确认框；这台设备管不了当前后台时什么也不做。
+  func requestRecentDeletion() {
+    recentDeletionRequest = recentDeletionBinding.map { .init(binding: $0) }
   }
 
   func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {

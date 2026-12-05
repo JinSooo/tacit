@@ -30,6 +30,9 @@ private final class ReaderWindow: NSWindow {
     case .pending: store.showPending()
     case .record(let id, let date):
       store.showDayRecords(date, record: id)
+    case .search(let text): store.showSearch(text)
+    case .recentDeletion: store.requestRecentDeletion()
+    case .agentReads: store.showSettings(.privacy, page: .audit)
     case nil:
       if window?.isVisible != true { store.showReview() }
     }
@@ -135,7 +138,7 @@ private final class ReaderWindow: NSWindow {
       item(L10n.text(zh: "关闭窗口（继续在后台记录）", en: "Close Window and Keep Recording"), #selector(closeWindow), "q", target: self),
     ])
     submenu(L10n.text(zh: "文件", en: "File"), [
-      item(L10n.text(zh: "补写…", en: "Add Note…"), #selector(addNote), "n", target: self),
+      item(L10n.addANoteMenu, #selector(addNote), "n", target: self),
       .separator(),
       item(L10n.text(zh: "关闭", en: "Close"), #selector(NSWindow.performClose(_:)), "w"),
     ])

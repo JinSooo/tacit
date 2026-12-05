@@ -92,6 +92,7 @@ struct TimelineSearchPage: View {
       focused = true
     }
     .task(id: key) { await reset(key) }
+    .task(id: MarkProbe(revision: store.revision, binding: store.api.currentBinding)) { await probeMarks() }
     .task(id: sourceBounds) {
       let bounds = sourceBounds
       guard let found = try? await store.dataSource.recordSources(from: bounds.from, to: bounds.to), !Task.isCancelled else { return }
@@ -101,6 +102,19 @@ struct TimelineSearchPage: View {
       resultAction?.cancel()
       request = UUID()
     }
+  }
+
+  private struct MarkProbe: Equatable {
+    let revision: Int
+    let binding: HubBinding.Route?
+  }
+
+  /// 只问有没有：读第一页，不留内容。读不到时保持原样。
+  private func probeMarks() async {
+    guard let binding = store.api.currentBinding,
+          let page = try? await store.api.quoteMarks(query: "", bounds: .init(), cursor: nil, binding: binding),
+          !Task.isCancelled, binding == store.api.currentBinding else { return }
+    reading.hasMarks = !page.marks.isEmpty
   }
 
   private var searchField: some View {
@@ -150,10 +164,13 @@ struct TimelineSearchPage: View {
         }
         .pickerStyle(.inline).labelsHidden()
       } label: { FilterChipLabel(title: options.first { $0.source == filter.source }?.name ?? L10n.source, active: filter.source != nil) }
-      Button { reading.markedOnly.toggle() } label: {
-        FilterChipLabel(title: L10n.text(zh: "只看重点", en: "Marked quotes only"), active: reading.markedOnly, menu: false)
+      // 有了重点才出现；开着时一直在，否则删掉最后一个重点后筛选还在、开关却没了，结果一直是空的。
+      if reading.hasMarks || reading.markedOnly {
+        Button { reading.markedOnly.toggle() } label: {
+          FilterChipLabel(title: L10n.text(zh: "只看重点", en: "Marked quotes only"), active: reading.markedOnly, menu: false)
+        }
+        .accessibilityAddTraits(reading.markedOnly ? .isSelected : [])
       }
-      .accessibilityAddTraits(reading.markedOnly ? .isSelected : [])
       if filter.isActive || reading.markedOnly {
         Button(L10n.text(zh: "清除筛选", en: "Clear filters")) {
           reading.filter = .init()

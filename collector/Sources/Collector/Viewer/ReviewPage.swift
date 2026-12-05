@@ -42,7 +42,6 @@ private struct ReviewDayContent: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   let reading: ReviewDayReading
-  @State private var deletionRequest: RecentDeletionSheet.Request?
   private var securityEvents: TimelineSecurityEventState { reading.securityEvents }
   /// 日期栏上选中的那天；读取完成后才替换正在显示的内容。
   @Binding var selectedDay: Date
@@ -66,13 +65,6 @@ private struct ReviewDayContent: View {
   }
 
   private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
-
-  private var recentDeletionBinding: HubBinding.Route? {
-    guard selectedDay == today, store.remoteBackend?.frozen != true,
-          store.remoteBackend?.recovering != true, let binding = store.api.currentBinding,
-          securityEvents.adminBinding == binding else { return nil }
-    return binding
-  }
 
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { allowsDayRecords ? store.timelineDensity : .compact }
@@ -116,10 +108,7 @@ private struct ReviewDayContent: View {
       PrincipalSlot { toolbarDate }
       // 后台还没装好时没有可翻的天，也没有可筛的内容。
       if localSetup == nil {
-        TimelineToolbar(day: $selectedDay, today: today) {
-          if let recentDeletionBinding { moreMenu(recentDeletionBinding) }
-          filterMenu
-        }
+        TimelineToolbar(day: $selectedDay, today: today) { filterToken } more: { moreItems }
       }
     }
     // 只有一台设备时没有筛选，用不着名字。
@@ -134,10 +123,6 @@ private struct ReviewDayContent: View {
       dateEdge = new < old ? .leading : .trailing
       store.deletedRecords = nil
     }
-    .onChange(of: recentDeletionBinding) { _, binding in
-      if deletionRequest?.binding != binding { deletionRequest = nil }
-    }
-    .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
     .onDisappear { staleTimer?.cancel() }
     .task(id: LoadKey(day: selectedDay, refresh: refresh, revision: store.revision, density: density, backendReady: localSetup == nil)) {
       repeat {
@@ -266,41 +251,63 @@ private struct ReviewDayContent: View {
     density == .compact ? compactDevices : Set(dayRecords.map { HistoryDeviceFilter.group($0.device) }).sorted()
   }
 
-  @ViewBuilder private var filterMenu: some View {
+  /// 正在生效的筛选。简约档只按设备筛，详细档两样都有；只有一台设备的日子设备筛选不生效。
+  private var activeFilters: [String] {
+    let filter = reading.detailed
+    return [density == .detailed ? filter.lane?.name : nil, devices.count > 1 ? filter.device.map(store.deviceName) : nil].compactMap { $0 }
+  }
+
+  /// 筛选收在“…”里，生效时工具栏上留一个能一键清掉的标记：筛选会被记住，看不见它会以为记录丢了。
+  @ViewBuilder private var filterToken: some View {
+    let active = activeFilters
+    if !active.isEmpty {
+      Button {
+        Motion.animate {
+          if density == .detailed { reading.detailed.lane = nil }
+          reading.detailed.device = nil
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Text(L10n.onlyShowing(active.joined(separator: L10n.comma))).lineLimit(1)
+          PhIcon("x", size: 11).foregroundStyle(Palette.muted)
+        }
+      }
+      .help(L10n.clearFilter)
+      .accessibilityLabel(L10n.onlyShowing(active.joined(separator: L10n.comma)))
+      .accessibilityHint(L10n.clearFilter)
+    }
+  }
+
+  /// 工具栏“…”：补写；这一天的全部记录；按来源、设备筛选（只有一种时不放）。详细档用左上角的返回回到简约，这里不再放。
+  @ViewBuilder private var moreItems: some View {
     @Bindable var filter = reading.detailed
     let lanes = self.lanes, devices = self.devices
-    let active = [density == .detailed ? filter.lane?.name : nil, devices.count > 1 ? filter.device.map(store.deviceName) : nil].compactMap { $0 }
+    Section {
+      Button(L10n.addANoteMenu) { store.addingNote = true }.keyboardShortcut("n")
+    }
+    if density == .compact {
+      Section {
+        Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }
+      }
+    }
     if lanes.count > 1 || devices.count > 1 {
-      Menu {
+      Section {
         if lanes.count > 1 {
           Picker(L10n.source, selection: $filter.lane) {
             Text(L10n.allSources).tag(Lane?.none)
             ForEach(lanes, id: \.self) { Text($0.name).tag(Lane?.some($0)) }
           }
-          .pickerStyle(.inline)
+          .pickerStyle(.menu)
         }
         if devices.count > 1 {
           Picker(L10n.device, selection: $filter.device) {
             Text(L10n.allDevices).tag(String?.none)
             ForEach(devices, id: \.self) { Text(store.deviceName($0)).tag(String?.some($0)) }
           }
-          .pickerStyle(.inline)
+          .pickerStyle(.menu)
         }
-      } label: {
-        PhIcon("funnel-simple", fill: !active.isEmpty, size: PhIcon.toolbar, label: L10n.filter)
       }
-      .menuIndicator(.hidden)
-      .help(active.isEmpty ? L10n.filter : active.joined(separator: L10n.comma))
-      .accessibilityValue(active.joined(separator: L10n.comma))
     }
-  }
-
-  private func moreMenu(_ binding: HubBinding.Route) -> some View {
-    Menu {
-      Button(RecentDeletionSheet.title + "…", role: .destructive) { deletionRequest = .init(binding: binding) }
-    } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
-      .menuIndicator(.hidden)
-      .help(L10n.more)
   }
 
   private func dateLine(_ stats: HistoryDayStats?) -> some View {

@@ -230,7 +230,7 @@ if [ "$tacit_lang" = zh ]; then
 cat <<MSG
 1. 屏幕右上角的菜单栏里出现了 Tacit 图标。第一次运行时，macOS 会请你在“辅助功能”里允许它，打开后才能记录屏幕上的文字。
 2. 点这个图标，从面板里打开 Tacit。时间线顶部会列出还差的几步：打开系统权限、确认 AI 能整理记录、接入 Claude Code 或 Codex。
-3. 建议备份密钥：设置 → 维护 → 密钥备份。记录都加了密，密钥丢了就打不开。
+3. 建议备份密钥：设置 → 通用 → 自动备份，里面有“密钥备份”。记录都加了密，密钥丢了就打不开。
 
 数据存在 $DATA
 以后更新：git pull && ./install.sh　卸载：./uninstall.sh
@@ -239,7 +239,7 @@ else
 cat <<MSG
 1. Look for the Tacit icon in the menu bar. On the first run, allow Tacit under Accessibility in System Settings so it can record screen text.
 2. Open Tacit from the menu bar. The setup checklist at the top of Timeline shows which permissions, AI model connection, and AI tool connections still need attention.
-3. Back up your keys in Settings → Maintenance → Key backup so you can recover your encrypted records.
+3. Back up your keys under Settings → General → Automatic backup (Key backup) so you can recover your encrypted records.
 
 Data is stored in $DATA
 Update with git pull && ./install.sh. Uninstall with ./uninstall.sh.

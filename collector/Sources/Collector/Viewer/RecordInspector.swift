@@ -41,6 +41,8 @@ struct RecordInspector: View {
   @State private var copied = false
   @State private var copyReset: Task<Void, Never>?
   @State private var deleteError: String?
+  /// 展开了“记录时的情况”的那条记录；换一条记录时自然又是收起的。
+  @State private var contextOpen: String?
 
   var body: some View {
     Group {
@@ -267,30 +269,44 @@ struct RecordInspector: View {
   @ViewBuilder func contextGrid(_ r: HistoryRecord) -> some View {
     let rows = contextRows(r)
     if !rows.isEmpty {
+      let open = contextOpen == r.id
       VStack(alignment: .leading, spacing: 8) {
-        Text(L10n.recordingContext).sectionTitle()
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
-          ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-            let (key, label, value) = row
-            GridRow {
-              Text(label).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-                .fixedSize().gridColumnAlignment(.leading)
-              if key == "url", let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") {
-                Link(destination: url) {
-                  Text(value).multilineTextAlignment(.leading).foregroundStyle(accent)
-                }.lineLimit(3)
-              } else if ["repo", "cwd", "dir", "path"].contains(key) {
-                Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (value as NSString).expandingTildeInPath) } label: {
-                  Text(value).font(.mono(TextSize.body)).foregroundStyle(Palette.readingBody).multilineTextAlignment(.leading)
+        // 平时收起：要看窗口、网址、采集方式的人少，展开就在原地。
+        Button { Motion.animate { contextOpen = open ? nil : r.id } } label: {
+          HStack(spacing: 6) {
+            Text(L10n.recordingContext)
+            DisclosureChevron(expanded: open, size: 10)
+          }
+          .sectionTitle()
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
+        if open {
+          Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+              let (key, label, value) = row
+              GridRow {
+                Text(label).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+                  .fixedSize().gridColumnAlignment(.leading)
+                if key == "url", let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") {
+                  Link(destination: url) {
+                    Text(value).multilineTextAlignment(.leading).foregroundStyle(accent)
+                  }.lineLimit(3)
+                } else if ["repo", "cwd", "dir", "path"].contains(key) {
+                  Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (value as NSString).expandingTildeInPath) } label: {
+                    Text(value).font(.mono(TextSize.body)).foregroundStyle(Palette.readingBody).multilineTextAlignment(.leading)
+                  }
+                  .buttonStyle(.plain).help(L10n.showInFinder)
+                } else {
+                  Text(value).foregroundStyle(Palette.readingBody).textSelection(.enabled).lineLimit(4)
                 }
-                .buttonStyle(.plain).help(L10n.showInFinder)
-              } else {
-                Text(value).foregroundStyle(Palette.readingBody).textSelection(.enabled).lineLimit(4)
               }
             }
           }
+          .font(.system(size: TextSize.body))
+          .transition(.reveal)
         }
-        .font(.system(size: TextSize.body))
       }
     }
   }
@@ -339,12 +355,13 @@ struct RecordInspector: View {
   func actions(_ d: RecordDetail, quoting version: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
-        RecordLiveActions(detail: d, preferredVersion: version, project: pendingProject, binding: binding, initialRange: verifiedMark?.range) {
-          edits(d)
-        } trailing: { deletion }
+        RecordLiveActions(detail: d, preferredVersion: version, project: pendingProject, binding: binding, initialRange: verifiedMark?.range,
+                          hasOwnItems: pendingProject == nil) {
+          copyButton(d)
+        } leading: { correctItem } trailing: { deleteItem }
           .id([d.record.id, version, String(binding.generation), String(reload), String(store.revision)])
       } else {
-        RecordActionRow { edits(d) } trailing: { deletion }
+        RecordActionRow(showsMenu: pendingProject == nil) { copyButton(d) } menu: { correctItem; deleteItem }
       }
       if let deleteError {
         Text(deleteError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention).textSelection(.enabled)
@@ -360,10 +377,19 @@ struct RecordInspector: View {
     }
   }
 
-  @ViewBuilder private func edits(_ d: RecordDetail) -> some View {
+  @ViewBuilder private var correctItem: some View {
+    if pendingProject == nil { Button(L10n.correctMenu) { correcting = true } }
+  }
+
+  /// 删除放在“…”最后、隔一条线，照旧要确认。
+  @ViewBuilder private var deleteItem: some View {
     if pendingProject == nil {
-      Button { correcting = true } label: { Label { Text(L10n.correct) } icon: { PhIcon("pencil-simple", size: TextSize.body) } }
+      Divider()
+      Button(L10n.deleteMenu, role: .destructive) { confirmDelete = true }.disabled(busy)
     }
+  }
+
+  private func copyButton(_ d: RecordDetail) -> some View {
     Button {
       NSPasteboard.general.clearContents()
       let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
@@ -381,14 +407,6 @@ struct RecordInspector: View {
     }
   }
 
-  @ViewBuilder private var deletion: some View {
-    if pendingProject == nil {
-      Button(L10n.delete) { confirmDelete = true }
-        .buttonStyle(RecordActionStyle(attention: true))
-        .disabled(busy)
-    }
-  }
-
   func delete(_ d: RecordDetail) async {
     busy = true; deleteError = nil; defer { busy = false }
     do {
@@ -399,32 +417,34 @@ struct RecordInspector: View {
   }
 }
 
-/// 一条记录能做的事排成一行，放不下时整颗按钮换行，删除始终在最右边。
-struct RecordActionRow<Actions: View, Trailing: View>: View {
+/// 一条记录平时只露“复制”和“…”；修正、选一句原话、AI 读过没有和删除收在“…”里（docs/rules/reading-ui.md，2026-12-05）。
+struct RecordActionRow<Actions: View, MenuItems: View>: View {
+  var showsMenu = true
   @ViewBuilder let actions: Actions
-  @ViewBuilder let trailing: Trailing
+  @ViewBuilder let menu: MenuItems
 
   var body: some View {
-    HStack(alignment: .top, spacing: 16) {
-      FlowLayout(spacing: 16, lineSpacing: 0) { actions }.frame(maxWidth: .infinity, alignment: .leading)
-      trailing
+    HStack(spacing: 16) {
+      actions
+      if showsMenu {
+        Menu { menu } label: { PhIcon("dots-three", size: 20, label: L10n.more).frame(width: 24) }
+          .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+          .help(L10n.more)
+      }
     }
     .buttonStyle(RecordActionStyle())
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
 struct RecordActionStyle: ButtonStyle {
-  var attention = false
-  /// 按钮下面的内容正展开着。
-  var open = false
   @Environment(\.isEnabled) private var enabled
-  @Environment(\.viewerAccent) private var accent
   @State private var hovering = false
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: TextSize.body))
-      .foregroundStyle(attention ? Palette.attention : open ? accent : hovering ? Palette.ink : Palette.muted)
+      .foregroundStyle(hovering ? Palette.ink : Palette.muted)
       .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
       .pressFeedback(configuration.isPressed)
       .frame(minHeight: 24)

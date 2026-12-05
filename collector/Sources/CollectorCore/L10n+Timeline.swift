@@ -104,6 +104,10 @@ public extension L10n {
   static var pendingProjectEvidence: String { text(zh: "有更新的原话", en: "Newer original records") }
   static var recentProgress: String { text(zh: "最近的进展", en: "Recent progress") }
   static var more: String { text(zh: "更多", en: "More") }
+  static var backToSimple: String { text(zh: "回到简约", en: "Back to Simple") }
+  static var addANoteMenu: String { text(zh: "补写…", en: "Add Note…") }
+  static func onlyShowing(_ names: String) -> String { text(zh: "只看：\(names)", en: "Only: \(names)") }
+  static var clearFilter: String { text(zh: "清除筛选", en: "Clear filter") }
   static var noTasksInProgress: String { text(zh: "现在没有正在推进的事。", en: "No tasks in progress.") }
   static var newSessionsGetContextForTheseTasks: String { text(zh: "AI 工具查项目进展时会看到这几件事。", en: "AI tools see these tasks when they check project progress.") }
   static var loadingTasksInProgress: String { text(zh: "正在读取正在推进的事", en: "Loading tasks in progress…") }
@@ -147,6 +151,10 @@ public extension L10n {
   static var factCorrectionExplanation: String { text(zh: "依据和归属不变，以后显示你写的这句。", en: "Your wording will be shown with the existing task and supporting records.") }
   static var correcting: String { text(zh: "正在修正…", en: "Correcting…") }
   static var correct: String { text(zh: "修正", en: "Correct") }
+  static var correctMenu: String { text(zh: "修正…", en: "Correct…") }
+  static var deleteMenu: String { text(zh: "删除…", en: "Delete…") }
+  static var selectAQuote: String { text(zh: "选一句原话", en: "Select a quote") }
+  static var didAIReadThis: String { text(zh: "AI 读过没有", en: "Has AI read this?") }
   static var back: String { text(zh: "返回", en: "Back") }
   static var hideOriginal: String { text(zh: "收起原文", en: "Hide original") }
   static var showOriginal: String { text(zh: "查看原文", en: "Show original") }

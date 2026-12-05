@@ -295,3 +295,22 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(!ReviewDateStamp.showsYear(today, today: today, calendar: calendar))
   #expect(ReviewDateStamp.englishDate(today, today: today, calendar: calendar) == "December 2")
 }
+
+/// 升级前点过“详细”的人存着 detailed；新工具栏没有切换开关，启动后要回到简约，键也删掉（2026-12-05）。
+@MainActor @Test func savedDetailedDensityDoesNotStickAfterUpgrade() throws {
+  let suite = "test.tacit.density.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  preferences.set(TimelineDensity.detailed.rawValue, forKey: TimelineDensity.preferenceKey)
+
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+  #expect(store.timelineDensity == .compact)
+  #expect(preferences.object(forKey: TimelineDensity.preferenceKey) == nil)
+
+  // 从页脚或“…”进入详细档，返回回到简约；进出都不再写进偏好。
+  store.showDayRecords(try #require(TimelineDay.date("2026-11-17")))
+  #expect(store.timelineDensity == .detailed)
+  store.timelineDensity = .compact
+  #expect(store.timelineDensity == .compact)
+  #expect(preferences.object(forKey: TimelineDensity.preferenceKey) == nil)
+}

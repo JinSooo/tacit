@@ -1,4 +1,4 @@
-<!-- source: docs/timeline-and-projects.md @ 4d2c5adc080a3f6bdc4437eaf4bcede8c2d08d9a -->
+<!-- source: docs/timeline-and-projects.md @ 504a9f7f06b7c96ba0669afa7b763e1fbc9694fc -->
 
 [English](../timeline-and-projects.md) | 简体中文
 
@@ -8,7 +8,7 @@ Tacit 把你一天里分散在不同应用和设备上的原始记录，整理�
 
 ## 简约与详细两档视图
 
-在窗口右上角（Windows 在日期行右侧），可以在 **简约**（默认）和 **详细** 之间切换，Tacit 会记住你的选择。
+Mac 上时间线打开时是 **简约**。要看 **详细**，点时间线底部或右上角 **…** 菜单里的 **这一天的全部记录**；点左上角的返回箭头回到简约。Windows 在日期行右侧切换 **简约** 和 **详细**，Tacit 会记住你的选择。
 
 ### 简约档
 
