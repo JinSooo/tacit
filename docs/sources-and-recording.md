@@ -2,7 +2,7 @@ English | [简体中文](zh/sources-and-recording.md)
 
 # Sources & recording
 
-Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources**—when a source is off, Tacit does not read it or request its permissions.
+Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources** (on Mac, Screen activity, Screen text, and Browser are grouped under **Screen and web**)—when a source is off, Tacit does not read it or request its permissions.
 
 ## Source roles
 
@@ -96,7 +96,7 @@ If you prefer a cloud transcription API instead of local models, you can configu
 
 ## Local file plugins
 
-On Mac or Windows, choose a plugin folder under **Settings › Sources › Add source**. Review the files it can read, confirm the install, then turn it on. On Windows, choose inputs on local drives and use the API supported by the two official examples. [Installation and examples](plugins.md)
+Choose a plugin folder under **Settings › Advanced › Install plugin from a folder…** on Mac, or **Settings › Sources › Add data source** on Windows. Review the files it can read, confirm the install, then turn it on. On Windows, choose inputs on local drives and use the API supported by the two official examples. [Installation and examples](plugins.md)
 
 ## Screen, Screen text & Browser
 
