@@ -416,6 +416,6 @@ func screenReadKeepsPublicTextAlongsidePrivateKeyFooter(keyType: String) {
   let records = s.flush()
   let body = records.map(\.body).joined(separator: "\n")
   #expect(!body.contains(payload))
-  #expect(body == "公开前缀 [已脱敏:私钥] [已脱敏:私钥] 公开后缀")
-  #expect(records.compactMap(\.redactions).reduce(0, +) == 2)
+  #expect(body == "公开前缀 [已脱敏:私钥] 公开后缀")
+  #expect(records.compactMap(\.redactions).reduce(0, +) == 1)
 }
