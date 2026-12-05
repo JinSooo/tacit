@@ -289,6 +289,7 @@ struct RestoreBackupSheet: View {
   let completed: () -> Void
   var finishInitial: (() throws -> Void)? = nil
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var folder: URL?
   @State private var points: [IncrementalBackup.Point] = []
   @State private var point: IncrementalBackup.Point?
@@ -297,17 +298,28 @@ struct RestoreBackupSheet: View {
   @State private var busy = false
   @State private var message: String?
   @State private var restored = false
+  @State private var welcomePhase = 0
+  @State private var welcomePlayed = false
+  @State private var welcomeWasVisible = false
 
   /// 第一次打开应用：多数人直接开始，换电脑的人才要恢复。
   private var welcoming: Bool { finishInitial != nil && points.isEmpty && !restored }
+  private var animatesWelcome: Bool { welcoming && !reduceMotion && !Motion.reduced && !welcomePlayed }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
+      if welcoming {
+        EnsoMark(size: 46, duration: animatesWelcome ? Motion.welcomeInkDuration : nil, delay: Motion.welcomeInkDelay)
+      }
       Text(welcoming ? L10n.text(zh: "欢迎使用 Tacit", en: "Welcome to Tacit") : L10n.text(zh: "从备份恢复", en: "Restore from backup"))
         .font(.system(size: TextSize.title, weight: .semibold))
+        .opacity(animatesWelcome && welcomePhase < 1 ? 0 : 1)
+        .offset(y: animatesWelcome && welcomePhase < 1 ? 4 : 0)
       if welcoming {
         Text(L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
           .foregroundStyle(Palette.muted)
+          .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
+          .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
       } else if !restored {
         Text(L10n.text(
           zh: "只能恢复到还没有记录的 Tacit。准备好旧电脑上单独保存的密钥。后来删掉的记录可能会跟着回来，录音要另外拷。",
@@ -369,7 +381,36 @@ struct RestoreBackupSheet: View {
             .keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
         }
       }
-    }.padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
+      .opacity(animatesWelcome && welcomePhase < 3 ? 0 : 1)
+    }
+    .padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
+    .task(id: welcoming) {
+      guard animatesWelcome else { return }
+      let clock = ContinuousClock()
+      let start = clock.now
+      do {
+        for (index, delay) in [Motion.welcomeTitleDelay, Motion.welcomeDescriptionDelay, Motion.welcomeActionsDelay].enumerated() {
+          try await clock.sleep(until: start + .seconds(delay))
+          withAnimation(Motion.welcomeReveal) { welcomePhase = index + 1 }
+        }
+      } catch { return }
+    }
+    .onChange(of: welcoming) { _, welcoming in
+      if !welcoming { welcomePlayed = true }
+    }
+    .onAppear {
+      welcomeWasVisible = WindowVisibility.visible
+      if reduceMotion || Motion.reduced { welcomePlayed = true }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+      .receive(on: DispatchQueue.main)) { _ in
+        let visible = WindowVisibility.visible
+        if welcomeWasVisible && !visible { welcomePlayed = true }
+        welcomeWasVisible = visible
+      }
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced { welcomePlayed = true }
+    }
   }
 
   private func choose() async {
