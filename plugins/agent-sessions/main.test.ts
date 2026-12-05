@@ -488,7 +488,7 @@ test("runner 将诊断计数交给采集端，checkpoint 保存和去重照常",
   fs.appendFileSync(file, "{损坏的合成日志}\n");
   const db = new HubDB(path.join(s.root, "synthetic-history.db"), "synthetic-db-key-0123456789");
   const command = [process.execPath, path.join(import.meta.dir, "main.ts")];
-  const env = { ...s.env, LC_ALL: "zh_CN.UTF-8" };
+  const env = { ...s.env, LC_ALL: "zh_CN.UTF-8", RA_SECRET_BACKEND: "sealed-file", RA_MASTER_KEY: "42".repeat(32), RA_MASTER_KEY_FILE: "" };
   const run = () => runPlugin({ db, dataDir: s.root, name: "agent-sessions", command, env });
   try {
     const first = await run();
