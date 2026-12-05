@@ -253,63 +253,96 @@ struct AudioRetentionLinkRow: View {
   }
 }
 
-/// 原声保留天数：保存前可撤销。
+/// 原声保留天数：读到当前值才显示编辑器，保存前可撤销。
 struct AudioRetentionSettings: View {
   @Environment(ViewerStore.self) private var store
-  @State private var days = 7
-  @State private var keepForever = false
+  @State private var settings = Loader<AudioRetentionDraft>()
   @State private var saving = false
-  @State private var savedDays: Int?
-  @State private var error: String?
+  @State private var saveError: String?
 
   var body: some View {
+    @Bindable var settings = settings
     Section {
-      SettingsRow(L10n.Settings.originalAudioRetention) {
-        Picker(L10n.Settings.originalAudioRetention, selection: $keepForever) {
-          Text(L10n.Settings.clearAfterDays).tag(false)
-          Text(L10n.Settings.neverClearAutomatically).tag(true)
-        }.labelsHidden().fixedSize()
-      }
-      if !keepForever {
-        SettingsRow(L10n.Settings.retentionDays) {
-          HStack(spacing: 8) {
-            TextField(L10n.Settings.retentionDays, value: $days, format: .number.grouping(.never))
-              .labelsHidden().accessibilityLabel(L10n.Settings.retentionDays)
-              .textFieldStyle(.roundedBorder).frame(width: 72).multilineTextAlignment(.trailing)
-            Text(L10n.Settings.retentionUnit(days)).foregroundStyle(Palette.muted)
-            Stepper(L10n.Settings.retentionDays, value: $days, in: 1...365).labelsHidden()
+      if let draft = Binding($settings.value) {
+        editor(draft).disabled(saving)
+        if draft.wrappedValue.hasChanges {
+          HStack {
+            Spacer()
+            Button(L10n.Settings.revertChanges) { draft.wrappedValue.revert() }
+              .disabled(saving)
+            Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }
+              .keyboardShortcut(.defaultAction)
+              .disabled(saving || draft.wrappedValue.value == nil)
           }
         }
+        if let saveError { SettingsMessage(text: saveError) }
+      } else if let error = settings.error, !settings.loading {
+        SettingsMessage(text: error)
+        Button(L10n.Settings.retry) { Task { await load() } }
+      } else {
+        DelayedProgress(label: L10n.Settings.loading)
       }
-      if let savedDays, retentionValue != savedDays {
-        HStack {
-          Spacer()
-          Button(L10n.Settings.revertChanges) { keepForever = savedDays == 0; days = savedDays == 0 ? 7 : savedDays }.disabled(saving)
-          Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }
-            .keyboardShortcut(.defaultAction)
-            .disabled(saving || retentionValue == nil)
-        }
-      }
-      if let error { SettingsMessage(text: error) }
     } footer: {
       Note(L10n.Settings.audioRetentionNote)
     }
     .task { await load() }
   }
 
-  func load() async {
-    do { let d = try await store.api.retentionDays(); keepForever = d == 0; days = d == 0 ? 7 : d; savedDays = d; error = nil }
-    catch is CancellationError {}
-    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  @ViewBuilder private func editor(_ draft: Binding<AudioRetentionDraft>) -> some View {
+    SettingsRow(L10n.Settings.originalAudioRetention) {
+      Picker(L10n.Settings.originalAudioRetention, selection: draft.keepForever) {
+        Text(L10n.Settings.clearAfterDays).tag(false)
+        Text(L10n.Settings.neverClearAutomatically).tag(true)
+      }.labelsHidden().fixedSize()
+    }
+    if !draft.wrappedValue.keepForever {
+      SettingsRow(L10n.Settings.retentionDays) {
+        HStack(spacing: 8) {
+          TextField(L10n.Settings.retentionDays, value: draft.days, format: .number.grouping(.never))
+            .labelsHidden().accessibilityLabel(L10n.Settings.retentionDays)
+            .textFieldStyle(.roundedBorder).frame(width: 72).multilineTextAlignment(.trailing)
+          Text(L10n.Settings.retentionUnit(draft.wrappedValue.days)).foregroundStyle(Palette.muted)
+          Stepper(L10n.Settings.retentionDays, value: draft.days, in: 1...365).labelsHidden()
+        }
+      }
+    }
   }
-  private var retentionValue: Int? {
-    L10n.Settings.audioRetentionValue(keepForever: keepForever, days: days)
+
+  private func load() async {
+    await AudioRetentionDraft.load(into: settings, read: store.api.retentionDays)
   }
-  func save() async {
-    guard let value = retentionValue else { return }
+
+  private func save() async {
+    guard !saving, let draft = settings.value, draft.hasChanges, let value = draft.value else { return }
     saving = true
     defer { saving = false }
-    do { try await store.api.setRetentionDays(value); savedDays = value; error = nil }
-    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+    do { try await store.api.setRetentionDays(value); settings.value?.savedDays = value; saveError = nil }
+    catch { saveError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+struct AudioRetentionDraft {
+  var days: Int
+  var keepForever: Bool
+  var savedDays: Int
+
+  init(savedDays: Int) {
+    self.savedDays = savedDays
+    keepForever = savedDays == 0
+    days = keepForever ? 7 : savedDays
+  }
+
+  var value: Int? { L10n.Settings.audioRetentionValue(keepForever: keepForever, days: days) }
+  var hasChanges: Bool { value != savedDays }
+
+  mutating func revert() { self = AudioRetentionDraft(savedDays: savedDays) }
+
+  @MainActor static func load(into settings: Loader<Self>, read: () async throws -> Int) async {
+    guard !settings.loading, settings.value == nil else { return }
+    await settings.run {
+      let days = try await read()
+      try Task.checkCancellation()
+      return Self(savedDays: days)
+    }
   }
 }
