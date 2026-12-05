@@ -329,7 +329,7 @@
     <string name="view_correction">View correction</string>
     <string name="view_original">View original</string>
     <string name="view_original_record">View original record</string>
-    <string name="view_raw_transcript">View original transcript</string>
+    <string name="view_raw_transcript">Show original transcript</string>
     <string name="transcript_show_lines">Show individual lines</string>
     <string name="transcript_hide_lines">Hide individual lines</string>
     <string name="transcript_play_audio">Play original audio</string>
@@ -439,7 +439,7 @@
     <string name="delete_permanently">Delete permanently</string>
     <string name="exclude_from_summaries">Exclude from summaries</string>
     <string name="exclude_from_summaries_title">Exclude this conversation from summaries?</string>
-    <string name="exclude_from_summaries_message">The transcript and its access permissions are kept. Tacit will stop using it for summaries and remove summaries that used it.</string>
+    <string name="exclude_from_summaries_message">Tacit will remove conversation summaries that used this conversation and leave it out of future summaries, while keeping the original transcript and its access permissions.</string>
     <string name="exclude_from_summaries_failed">Couldn\'t exclude it from summaries. Try again.</string>
     <string name="excluded_from_summaries">Excluded from summaries</string>
     <string name="recording_consent">Tell people you\'re recording before in-person conversations.</string>
