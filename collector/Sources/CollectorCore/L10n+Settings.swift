@@ -148,6 +148,7 @@ public extension L10n {
       L10n.text(zh: "改完重开 \(tool) 生效。", en: "Reopen \(tool) to apply the changes.")
     }
     public static var setupChecklist: String { L10n.text(zh: "还差几步", en: "Setup checklist") }
+    public static var setupComplete: String { L10n.text(zh: "准备好了", en: "All set") }
     public static var expanded: String { L10n.text(zh: "已展开", en: "Expanded") }
     public static var collapsed: String { L10n.text(zh: "已折叠", en: "Collapsed") }
     public static var grantSystemPermissions: String { L10n.text(zh: "打开系统权限", en: "Grant system permissions") }
