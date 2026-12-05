@@ -66,7 +66,7 @@ New summaries follow the resolved language of your Mac or Windows device (or `TA
 
 ### Does recording send my audio to the cloud?
 
-No. Each device transcribes its own audio locally using on-device speech models, and raw audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service.
+No. Each device transcribes its own audio locally using on-device speech models, and original audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service.
 
 ### Will Tacit transcribe music, videos, or nearby conversations?
 

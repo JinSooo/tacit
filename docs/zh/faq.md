@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ f6a86c23edf8e9faebeef72778a6719307b16e51 -->
+<!-- source: docs/faq.md @ 4a8a10a4584cbc144b0a9551e06b51e5c2a61abc -->
 
 [English](../faq.md) | 简体中文
 

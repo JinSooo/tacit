@@ -160,7 +160,7 @@ Choose your Summary model separately from the AI tools you connect. Tacit suppor
 > When you choose a cloud model, Tacit sends the text needed for the summary to that provider. Records retrieved by an AI tool become part of that tool's session. Tacit collects no telemetry and offers no hosted Background service.
 
 - **Encrypted storage.** The database, original audio, and outgoing records are encrypted at rest. macOS Keychain, Windows DPAPI, or Android Keystore protects the keys. Keep a key backup. Losing the keys makes the data unreadable.
-- **Screenshots and audio.** Tacit discards screenshots after extracting text in memory. You can change the default seven-day audio retention period. Transcripts, Tasks, and the Timeline are kept separately.
+- **Screenshots and audio.** Tacit discards screenshots after extracting text in memory. You can change the default seven-day retention period for original audio. Transcripts, Tasks, and the Timeline are kept separately.
 - **Recording.** Transcription runs on the device by default. Tacit transcribes conversations that contain your voice, with an exception for meetings on Mac and Windows. Follow local recording laws and tell people before recording.
 - **Private records.** Tacit excludes `private` records from summaries and Project progress. AI tools can still retrieve them through a direct query.
 - **Secret filtering.** Tacit blocks known key and token formats before writing records. Some secret formats may go undetected.
@@ -222,7 +222,7 @@ AI tools have read and append access. You can correct a mistake in a Project or 
 - Capture accuracy and all-day resource use are still being improved. Summaries may miss details or misread what happened. Open the records behind important conclusions to check them.
 - Dedicated local model controls are currently unavailable.
 - File access permissions, including Safari history, and the first-launch approval flow need further verification on fresh Macs with System Integrity Protection enabled.
-- The [Windows client](docs/windows.md) is released separately as an x64 installer.
+- Current development focuses on Mac and Android. The [Windows client](docs/windows.md) is available as a separate x64 installer.
 - The Android client is released separately as an arm64 APK. The Background service also has an optional [standalone Docker deployment](docs/server-deployment.md).
 
 ## Update or uninstall

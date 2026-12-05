@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ 60774e9f36e87befc94c1aea5d4f21cf7a395e9d -->
+<!-- source: docs/sources-and-recording.md @ c194b51e0b19fada225dfe294f22b00f7f9f63cd -->
 
 [English](../sources-and-recording.md) | 简体中文
 
