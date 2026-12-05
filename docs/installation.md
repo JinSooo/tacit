@@ -98,7 +98,7 @@ After publishing, read back the public title and body. Check both language secti
 ### Mac
 
 1. Update the version in `package.json`, `CFBundleShortVersionString` in `collector/build.sh`, and `serverInfo` in `hub/src/agent-cli/mcp.ts` and its test. The consistency test is `scripts/release-version.test.ts`. Leave the `mac` entry in `site/src/latest.json` alone; step 4 changes it. Commit and tag `mac-v<version>`.
-2. On a Mac with the signing certificate, the in-app update key `~/.config/tacit/sparkle-ed25519.key`, and [uv](https://docs.astral.sh/uv/) installed, run `scripts/release-dmg.sh`. It requires a clean working tree and the tag on the current commit. It uses `uvx` to run a pinned version of dmgbuild for the disk image layout. It writes `dist/Tacit-<version>.dmg`, its `.sha256` file, and the Sparkle signature `.sparkle`. It verifies the code signature, bundled runtime, and update key from the mounted image.
+2. On a Mac with the signing certificate, the in-app update key `~/.config/tacit/sparkle-ed25519.key`, and [uv](https://docs.astral.sh/uv/) installed, run `scripts/release-dmg.sh`. It requires a clean working tree and the tag on the current commit. It uses `uvx` to run a pinned version of dmgbuild for the disk image layout. It writes `dist/Tacit-<version>.dmg`, its `.sha256` file, and the Sparkle signature `.sparkle`. It verifies the code signature, bundled runtime, and update key from the mounted image. `collector/build.sh` stamps `CFBundleVersion` with the UTC build time (14 digits) and puts the commit in `TacitCommit`. Sparkle refuses to install an app whose `CFBundleVersion` is not larger than the installed one, so the script also checks this format.
 3. Push the tag and upload both files to the release.
 
    ```sh

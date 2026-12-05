@@ -104,8 +104,8 @@ import enum CollectorCore.L10n
   }
 }
 
-/// Sparkle 默认拿 CFBundleVersion 比新旧，而 Tacit 的 CFBundleVersion 是提交号（后台准备靠它认出换了构建）。
-/// appcast 里的 sparkle:version 写短版本号，这里把本机的提交号换成短版本号再比。
+/// Sparkle 默认拿 CFBundleVersion 比新旧，而 Tacit 的 CFBundleVersion 是构建时间（collector/build.sh；后台准备也靠它认出换了构建）。
+/// appcast 里的 sparkle:version 写短版本号，这里把本机的构建号换成短版本号再比。
 final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
   let comparator: ShortVersionComparator
   init(comparator: ShortVersionComparator = ShortVersionComparator()) { self.comparator = comparator }

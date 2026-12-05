@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import enum CollectorCore.L10n
 import enum CollectorCore.DiagnosticSummary
+import struct CollectorCore.DiagnosticBuild
 
 struct OpenLogsButton: View {
   var body: some View {
@@ -91,7 +92,7 @@ private struct DiagnosticPreview: View {
     guard !Task.isCancelled else { return }
     let dataDir = Config.load().dataDir
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+    let build = Bundle.main.object(forInfoDictionaryKey: DiagnosticBuild.commitKey) as? String
     let os = ProcessInfo.processInfo.operatingSystemVersion
     #if arch(arm64)
     let architecture = "arm64"

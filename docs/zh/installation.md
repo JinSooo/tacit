@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 0365adbab921f2353c0b5abfd314e6601cfdca94 -->
+<!-- source: docs/installation.md @ 97548f30390de9f8bc13ebd523138c1cf1489345 -->
 
 [English](../installation.md) | 简体中文
 
@@ -100,7 +100,7 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
 ### Mac
 
 1. 改版本号：`package.json`、`collector/build.sh` 的 `CFBundleShortVersionString`、`hub/src/agent-cli/mcp.ts` 的 serverInfo（以及对应测试）；`scripts/release-version.test.ts` 检查这几处一致。`site/src/latest.json` 的 `mac` 条目这一步不动，第 4 步再改。提交并打 `mac-v<版本号>` tag。
-2. 在已配置代码签名证书、应用内更新钥匙 `~/.config/tacit/sparkle-ed25519.key`、装了 [uv](https://docs.astral.sh/uv/) 的 Mac 上运行 `scripts/release-dmg.sh`（安装盘窗口布局由 `uvx` 临时拉取固定版本的 dmgbuild 写入）。它只在干净工作区、tag 指向当前提交时构建，输出 `dist/Tacit-<版本号>.dmg`、`.sha256` 和 Sparkle 签名 `.sparkle`，并从挂载的安装包里校验签名、自带运行时和更新钥匙。
+2. 在已配置代码签名证书、应用内更新钥匙 `~/.config/tacit/sparkle-ed25519.key`、装了 [uv](https://docs.astral.sh/uv/) 的 Mac 上运行 `scripts/release-dmg.sh`（安装盘窗口布局由 `uvx` 临时拉取固定版本的 dmgbuild 写入）。它只在干净工作区、tag 指向当前提交时构建，输出 `dist/Tacit-<版本号>.dmg`、`.sha256` 和 Sparkle 签名 `.sparkle`，并从挂载的安装包里校验签名、自带运行时和更新钥匙。`collector/build.sh` 把构建时间（UTC，14 位数字）写进 `CFBundleVersion`，提交号写进 `TacitCommit`。Sparkle 不会安装 `CFBundleVersion` 不比已装版本大的应用，所以脚本也核对这个格式。
 3. 推送 tag，建 Release 并上传这两个文件：`gh release create mac-v<版本号> dist/Tacit-<版本号>.dmg dist/Tacit-<版本号>.dmg.sha256 --prerelease --title "Tacit v<版本号> - Mac" --notes-file <说明>`。
    推送 `mac-v<版本号>` tag 会触发 `.github/workflows/hub-image.yml`，把同一份后台代码的服务端镜像推到 `ghcr.io/jinsooo/tacit-hub:<版本号>` 和 `:latest`；在 Actions 里确认它跑通。
 4. 安装包上传到 Release 后运行 `bun scripts/publish-mac-update.ts`：它确认安装包已经能下载，再把 `site/src/latest.json` 的 `mac` 条目和 `site/src/appcast.json` 改成新版本。提交后构建并部署官网（步骤见[官网说明](../../site/README.zh-CN.md)）。
