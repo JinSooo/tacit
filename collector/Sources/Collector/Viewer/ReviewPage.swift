@@ -142,6 +142,15 @@ private struct ReviewDayContent: View {
       }
     }
     .task(id: store.isRemoteBackend) {
+      guard !store.isRemoteBackend else { reading.setupTools = nil; return }
+      while !Task.isCancelled {
+        let tools = try? await store.api.agentTools()
+        guard !Task.isCancelled else { return }
+        reading.setupTools = tools
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+    .task(id: store.isRemoteBackend) {
       guard !store.isRemoteBackend else { return }
       let dataDir = Config.load().dataDir
       while !Task.isCancelled {
@@ -229,10 +238,12 @@ private struct ReviewDayContent: View {
         }
       }
       SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
-                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
-                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
+                     readiness: localSetup == nil ? reading.setup.map {
+                       SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
+                     } : nil,
                      minuteModel: reading.setup?.minuteModel)
         .transition(.notice)
+      BackupReminderLine()
       if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
@@ -453,11 +464,11 @@ private struct ReviewDayContent: View {
   private func loadSetup() async {
     let remote = store.isRemoteBackend
     do {
-      let readiness = try await store.api.setupReadiness(includeLocalTools: !remote)
-      let config = readiness.health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
+      let health = try await store.api.distillHealth()
+      let config = health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
       try Task.checkCancellation()
       guard remote == store.isRemoteBackend else { return }
-      reading.setup = (readiness, config)
+      reading.setup = (health, config)
     } catch is CancellationError {
     } catch {
       if remote == store.isRemoteBackend { reading.setup = nil }

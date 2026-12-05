@@ -75,10 +75,24 @@ private func identity(_ hub: Curve25519.KeyAgreement.PrivateKey) throws -> HubBi
 
   // The local-only endpoint really fails on this binding.
   await #expect(throws: HubError.self) { try await api.agentTools() }
-  let readiness = try await api.setupReadiness(includeLocalTools: false)
+  let health = try await api.distillHealth()
+  let readiness = SetupReadiness(health: health, tools: nil)
   #expect(readiness.health.state == .waiting)
   #expect(readiness.tools == nil)
-  #expect(SetupReadiness.unfinishedItems(health: readiness.health, tools: readiness.tools) == ["models"])
+  #expect(readiness.unfinishedItems == ["models"])
+}
+
+@Test func localRecordingSetupFinishesWithoutConnectingAnAITool() throws {
+  let decoder = JSONDecoder()
+  let working = try decoder.decode(DistillHealth.self, from: Data(#"{"lastOkAt":"2026-01-01T00:00:00Z"}"#.utf8))
+  let waiting = try decoder.decode(DistillHealth.self, from: Data("{}".utf8))
+  let disconnected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: false, partial: false)
+  let connected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: true, partial: false)
+
+  for tools in [nil, [], [disconnected], [connected]] as [[AgentToolState]?] {
+    #expect(SetupReadiness(health: working, tools: tools).unfinishedItems.isEmpty)
+    #expect(SetupReadiness(health: waiting, tools: tools).unfinishedItems == ["models"])
+  }
 }
 
 @Test func firstPreparationStampIsReadFromTheActiveDataDirectory() throws {

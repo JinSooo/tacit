@@ -39,11 +39,8 @@ struct SetupReadiness {
   let health: DistillHealth
   let tools: [AgentToolState]?
 
-  static func unfinishedItems(health: DistillHealth?, tools: [AgentToolState]?) -> Set<String> {
-    var items = Set<String>()
-    if let health, health.state != .working { items.insert("models") }
-    if let tools, !tools.contains(where: \.connected) { items.insert("tools") }
-    return items
+  var unfinishedItems: Set<String> {
+    health.state == .working ? [] : ["models"]
   }
 }
 
@@ -55,12 +52,6 @@ struct AgentSettingsData: Decodable {
 extension HubAPI {
   func agentSettings() async throws -> AgentSettingsData {
     try await get(AgentSettingsData.self, "/v1/settings/agents")
-  }
-
-  func setupReadiness(includeLocalTools: Bool) async throws -> SetupReadiness {
-    async let health = distillHealth()
-    async let tools = includeLocalTools ? agentTools() : nil
-    return try await SetupReadiness(health: health, tools: tools)
   }
 
   func agentTools() async throws -> [AgentToolState] {
@@ -326,8 +317,7 @@ struct SetupChecklist: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let backend: AppSetup.ChecklistStep?
   let backendChecked: Bool
-  let health: DistillHealth?
-  let tools: [AgentToolState]?
+  let readiness: SetupReadiness?
   let minuteModel: ModelTierConfig?
   @Environment(ViewerStore.self) private var store
   @AppStorage("setupChecklist.collapsedWith") private var collapsedWith = ""
@@ -363,20 +353,24 @@ struct SetupChecklist: View {
     TimelineSetup.missingPermissions(in: store.capture.sources)
   }
 
+  private var health: DistillHealth? { readiness?.health }
+  private var tools: [AgentToolState]? { readiness?.tools }
+
   private var unfinished: Set<String> {
     var items = Set(permissions.required.map { "permission." + ($0.permissionName ?? $0.id) })
     if backend != nil, backendChecked { items.insert("backend") }
-    items.formUnion(SetupReadiness.unfinishedItems(health: health, tools: tools))
+    items.formUnion(readiness?.unfinishedItems ?? [])
     return items
   }
 
-  private var remembered: Set<String> { Set(collapsedWith.split(separator: "|").map(String.init)) }
+  private var remembered: Set<String> {
+    Set(collapsedWith.split(separator: "|").map(String.init)).subtracting(["tools"])
+  }
 
   private var completed: Set<String> {
     var items = Set(remembered.filter { $0.hasPrefix("permission.") && !unfinished.contains($0) })
     if backendChecked, backend == nil { items.insert("backend") }
     if health?.state == .working { items.insert("models") }
-    if tools?.contains(where: \.connected) == true { items.insert("tools") }
     return items
   }
 
@@ -390,7 +384,7 @@ struct SetupChecklist: View {
   var body: some View {
     let unfinished = unfinished
     let expanded = !backendChecked || TimelineSetup.isExpanded(unfinished: unfinished, collapsedWith: remembered)
-    let resolved = backendChecked && backend == nil && health != nil && (store.isRemoteBackend || tools != nil)
+    let resolved = backendChecked && backend == nil && health != nil
     let moment = Moment(day: store.reviewDay, unfinished: unfinished, resolved: resolved,
                         onPage: store.showsTimelineForMoments, windowVisible: store.momentWindowVisible,
                         inViewport: inViewport, expanded: expanded)
@@ -431,8 +425,6 @@ struct SetupChecklist: View {
           }
         }
         .transition(.notice)
-      } else if backendChecked {
-        BackupReminderLine()
       }
     }
     .onChange(of: currentSteps) { old, new in
@@ -552,11 +544,15 @@ struct SetupChecklist: View {
         modelAction(health.state).fixedSize()
       }
     }
-    if let tools {
-      let ready = tools.contains(where: \.connected)
-      step(done: ready, title: L10n.Settings.setupTools, detail: ready ? nil : agentDetail(tools)) {
-        if tools.contains(where: \.installed) { Button(L10n.Settings.connectEllipsis) { store.showSettings(.ai) } }
+    if tools?.contains(where: \.installed) == true, tools?.contains(where: \.connected) == false {
+      Divider().padding(.vertical, 8)
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(L10n.Settings.optionalAITools).foregroundStyle(Palette.muted)
+        Spacer(minLength: 12)
+        Button(L10n.Settings.connectEllipsis) { store.showSettings(.ai) }
       }
+      .font(.system(size: TextSize.body))
+      .padding(.vertical, 10)
     }
   }
 
@@ -602,11 +598,6 @@ struct SetupChecklist: View {
     if minuteModel == model { testResult = result }
   }
 
-  func agentDetail(_ tools: [AgentToolState]) -> String {
-    tools.contains(where: \.installed)
-      ? L10n.Settings.toolSearchNote
-      : L10n.Settings.setupToolInstallNote
-  }
 
   func modelDetail(_ s: DistillHealth.State) -> String? {
     if modelMissing { return L10n.Settings.noAvailableLocalModel }
@@ -687,8 +678,8 @@ private struct SetupStepCheck: View {
   }
 }
 
-/// 准备清单做完后，本机后台记录满 1000 条还没开自动备份时，时间线顶部提一行（docs/rules/settings-ui.md，2026-12-05）。
-private struct BackupReminderLine: View {
+/// 本机后台记录满 1000 条还没开自动备份时，时间线顶部提一行。
+struct BackupReminderLine: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @State private var snoozedUntil: Date?

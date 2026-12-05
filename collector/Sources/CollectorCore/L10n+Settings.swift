@@ -159,10 +159,9 @@ public extension L10n {
     }
     public static var setupModels: String { L10n.text(zh: "让 AI 整理你的记录", en: "Set up summaries for your records") }
     public static var checkModels: String { L10n.text(zh: "检查 AI 模型…", en: "Check AI models…") }
-    public static var setupTools: String { L10n.text(zh: "连接你使用的 AI 工具", en: "Connect your AI tools") }
+    public static var optionalAITools: String { L10n.text(zh: "连接 AI 工具（可选）", en: "Connect AI tools (optional)") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
     public static var toolSearchNote: String { L10n.text(zh: "连接后，可以让 AI 查询你最近在做什么。", en: "Connected AI tools can look up what you've been working on.") }
-    public static var setupToolInstallNote: String { L10n.text(zh: "在这台 Mac 上安装并登录支持的 AI 工具后，就可以连接。", en: "Install a supported AI tool on this Mac and sign in to connect it.") }
     public static var firstSummaryNote: String { L10n.text(zh: "第一次整理会在 15 分钟内完成。", en: "The first summary will be ready within 15 minutes.") }
 
     // MARK: - Diagnostics
