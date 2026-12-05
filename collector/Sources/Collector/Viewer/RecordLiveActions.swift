@@ -82,14 +82,17 @@ struct RecordAgentReadPage: Decodable {
   let nextCursor: String?
 }
 
-/// 记录的操作行。公开的记录多两项：选一句原话、看 AI 读取历史，内容就在这一行下面展开。
-struct RecordLiveActions<Actions: View, Trailing: View>: View {
+/// 记录的操作行。公开的记录在“…”里多两项：选一句原话、AI 读过没有，选了就在这一行下面展开。
+struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
   let detail: RecordDetail
   let preferredVersion: String
   let project: String?
   let binding: HubBinding.Route
   var initialRange: NSRange? = nil
+  /// “…”里还有修正、删除；没有时只剩这两项，私密记录连“…”都不用放。
+  var hasOwnItems = true
   @ViewBuilder let actions: Actions
+  @ViewBuilder let leading: Leading
   @ViewBuilder let trailing: Trailing
   @Environment(ViewerStore.self) private var store
   @State private var quoteOpen = false
@@ -118,28 +121,31 @@ struct RecordLiveActions<Actions: View, Trailing: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      RecordActionRow {
-        actions
+      RecordActionRow(showsMenu: hasOwnItems || isPublic) { actions } menu: {
+        leading
         if isPublic {
           if version != nil {
-            toggle(L10n.text(zh: "选一句原话", en: "Select a quote"), icon: "quotes", open: quoteOpen) {
-              if quoteOpen { closeQuote() }
-              else {
-                if version?.id == preferredVersion, let initialRange { selection = initialRange }
-                quoteOpen = true
-              }
+            Button(L10n.selectAQuote + "…") {
+              guard !quoteOpen else { return }
+              if version?.id == preferredVersion, let initialRange { selection = initialRange }
+              Motion.animate { quoteOpen = true }
             }
           }
-          toggle(L10n.text(zh: "AI 读取历史", en: "AI read history"), icon: "eye", open: readsOpen) {
-            if readsOpen { closeReads() } else { readsOpen = true; loadReads(nil) }
+          Button(L10n.didAIReadThis) {
+            guard !readsOpen else { return }
+            Motion.animate { readsOpen = true }
+            loadReads(nil)
           }
         }
-      } trailing: { trailing }
+        trailing
+      }
       if isPublic, quoteOpen, let version {
-        quotePicker(version).task(id: version.id) { await verifyVersion(version) }
+        RecordActionPanel(title: L10n.selectAQuote) { Motion.animate { closeQuote() } } content: { quotePicker(version) }
+          .task(id: version.id) { await verifyVersion(version) }
       }
       if isPublic, readsOpen {
-        readHistory.task {
+        RecordActionPanel(title: L10n.didAIReadThis) { Motion.animate { closeReads() } } content: { readHistory }
+          .task {
           while !Task.isCancelled {
             await WindowVisibility.pause(.seconds(30))
             guard !Task.isCancelled, readsOpen else { return }
@@ -154,12 +160,6 @@ struct RecordLiveActions<Actions: View, Trailing: View>: View {
       closeQuote()
       closeReads()
     }
-  }
-
-  private func toggle(_ title: String, icon: String, open: Bool, action: @escaping () -> Void) -> some View {
-    Button(action: action) { Label { Text(title) } icon: { PhIcon(icon, size: TextSize.body) } }
-      .buttonStyle(RecordActionStyle(open: open))
-      .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
   }
 
   private func quotePicker(_ version: HistoryRecord) -> some View {
@@ -208,11 +208,11 @@ struct RecordLiveActions<Actions: View, Trailing: View>: View {
 
   private var readHistory: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if readsError { Text(L10n.text(zh: "现在无法查看 AI 读取历史。", en: "AI read history is unavailable."))
+      if readsError { Text(L10n.text(zh: "现在查不到 AI 读过没有。", en: "Can't check AI reads right now."))
         .foregroundStyle(Palette.attention) }
       if let page {
         if page.reads.isEmpty {
-          Text(L10n.text(zh: "没有相关的 AI 读取记录", en: "No matching AI reads")).foregroundStyle(Palette.muted)
+          Text(L10n.text(zh: "还没有 AI 读过这条记录。", en: "No AI tool has read this record yet.")).foregroundStyle(Palette.muted)
         }
         ForEach(Array(page.reads.enumerated()), id: \.offset) { _, read in
           let tool = AgentTools.auditTool(id: read.tool).label
@@ -316,6 +316,25 @@ struct RecordLiveActions<Actions: View, Trailing: View>: View {
         }
       }
     }
+  }
+}
+
+/// “…”里打开的一块：标题写它是什么，右边“收起”。
+private struct RecordActionPanel<Content: View>: View {
+  let title: String
+  let close: () -> Void
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(title).sectionTitle()
+        Spacer(minLength: 12)
+        Button(L10n.collapse, action: close).buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+      }
+      content
+    }
+    .transition(.reveal)
   }
 }
 

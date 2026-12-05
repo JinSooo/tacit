@@ -37,7 +37,7 @@ As soon as records arrive, Tacit creates a draft activity immediately using dete
 
 The Simple timeline is meant to be read continuously as a record of concrete actions, outcomes, and decisions. Records that only show browsing or window switching, empty replies such as "ok" or "continue", automated continuation runs, and evaluation sessions do not take up a slot on the Simple timeline.
 
-Switch the Timeline from **Simple** to **Detailed** (or click **All records for this day** at the bottom) to view every recorded item for that day, including records marked **Not on timeline**.
+Click **All records for this day** at the bottom of the Timeline (on Mac it's also in the **…** menu; on Windows you can switch to **Detailed**) to view every recorded item for that day, including records marked **Not on timeline**.
 
 ### What if Tacit summarizes something inaccurately or assigns it to the wrong task?
 

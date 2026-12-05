@@ -72,7 +72,8 @@ struct AppearanceSettingsSection: View {
   @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.jade
 
   var body: some View {
-    Section(L10n.Settings.appearance) {
+    // 所在的下一级页面标题已经是“外观”，这里不再写一遍。
+    Section {
       HStack(spacing: 10) {
         ForEach(ViewerAppearance.allCases, id: \.self) { mode in
           appearanceButton(mode)

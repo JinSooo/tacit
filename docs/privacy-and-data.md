@@ -86,7 +86,7 @@ In Settings, **Free up space** (under **Advanced** on a Mac or Android phone, un
 
 ### True deletion
 
-On today's timeline, a hub administrator can choose **Delete recent records** (in the **…** menu on Mac, next to the date on Windows) and select the last 15 minutes, 1 hour or 3 hours. The preview shows the exact period and number of records across all devices, including corrections. Overlapping records are deleted in full. If the selection changes before confirmation, review the new preview. Records that have yet to sync can arrive later. Existing backup copies are separate.
+A hub administrator can choose **Delete recent records** (on Mac, at the bottom of the pause menu in the sidebar or the menu bar panel, or in **Settings › Privacy**; on Windows, next to the date on today's timeline) and select the last 15 minutes, 1 hour or 3 hours. The preview shows the exact period and number of records across all devices, including corrections. Overlapping records are deleted in full. If the selection changes before confirmation, review the new preview. Records that have yet to sync can arrive later. Existing backup copies are separate.
 
 On an Android phone, **Delete recent recordings** in Settings removes the last 15 minutes, 1 hour or 3 hours of that phone's recordings and transcripts, including audio waiting to be transcribed and the part being recorded now. The connected computer deletes its copy at the next sync. Computers the phone was paired with before keep theirs.
 

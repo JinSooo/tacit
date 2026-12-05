@@ -335,6 +335,8 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
 
   var filter = Filter()
   var markedOnly = false
+  /// 有没有标过重点原话，只用来决定“只看重点”出不出现，不留内容。
+  var hasMarks = false
   struct Results {
     let filter: Filter
     let query: String

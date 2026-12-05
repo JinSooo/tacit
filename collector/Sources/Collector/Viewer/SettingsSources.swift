@@ -83,23 +83,25 @@ struct SourceListRow: View {
 
   var body: some View {
     let s = source
-    HStack(spacing: 16) {
+    // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
+    HStack(spacing: 12) {
       Button { store.path.append(.source(s.id)) } label: {
-        HStack {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(s.title).foregroundStyle(Palette.ink)
-            let status = s.overviewStatus(paused: paused)
-            if !status.isEmpty {
-              Text(status).font(.system(size: TextSize.caption))
-                .foregroundStyle(s.needsAttention ? Palette.attention : Palette.muted)
-            }
+        VStack(alignment: .leading, spacing: 4) {
+          Text(s.title).foregroundStyle(Palette.ink)
+          let status = s.overviewStatus(paused: paused)
+          if !status.isEmpty {
+            Text(status).font(.system(size: TextSize.caption))
+              .foregroundStyle(s.needsAttention ? Palette.attention : Palette.muted)
           }
-          Spacer()
-          PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
-        }.contentShape(Rectangle())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel([s.title, s.overviewStatus(paused: paused), L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
       Toggle(s.title, isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) }))
         .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(s.title)).disabled(store.extensions.busy)
+      Button { store.path.append(.source(s.id)) } label: {
+        PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted).frame(height: 24).contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityHidden(true)
     }
   }
 }

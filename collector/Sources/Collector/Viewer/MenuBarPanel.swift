@@ -54,7 +54,10 @@ import CollectorCore
       } catch { return .failure(error) }
     }()
     async let shared: Void = store.refreshShared()
-    let (n, h, r, _) = await (nowResult, hourResult, recentResult, shared)
+    // 状态行的“AI 今天查了 N 次”和暂停菜单里的“删除最近的记录…”要的状态；主窗口关着时没人替面板刷新。
+    async let counts: Void = store.refreshStatusCounts()
+    async let admin: Void = store.adminCheck.refresh(using: store.api)
+    let (n, h, r, _, _, _) = await (nowResult, hourResult, recentResult, shared, counts, admin)
     guard !Task.isCancelled, generation == cacheGeneration else { return }
 
     // 三项结果合成一次状态更新提交，避免先后回来把窗口高度连环撑高/缩矮多次。
@@ -84,7 +87,7 @@ import CollectorCore
   }
 }
 
-/// 菜单栏左键弹出的面板：采集状态和暂停、此刻在做什么、近 1 小时的活动条、最近 5 条记录、待确认和打开主窗口。
+/// 菜单栏左键弹出的面板：搜索框、采集状态和暂停、此刻在做什么、近 1 小时的活动条、最近 5 条记录、待确认和打开主窗口。
 /// 右键仍是原来的完整菜单。只读同机中枢的接口，不额外调用模型。
 struct MenuBarPanel: View {
   static let width: CGFloat = 360
@@ -98,6 +101,8 @@ struct MenuBarPanel: View {
   let open: (ViewerEntry) -> Void
   /// 内容高度变化时通知面板窗口跟着调整。
   let onSize: (CGSize) -> Void
+  @State private var query = ""
+  @FocusState private var searching: Bool
 
   var body: some View {
     panel
@@ -105,6 +110,7 @@ struct MenuBarPanel: View {
 
   var panel: some View {
     VStack(alignment: .leading, spacing: 0) {
+      searchField.padding(.horizontal, 12).padding(.top, 12)
       status.padding(.horizontal, 16).padding(.vertical, 14)
       Divider()
       VStack(alignment: .leading, spacing: 16) {
@@ -139,6 +145,26 @@ struct MenuBarPanel: View {
     }
   }
 
+  // MARK: 搜索
+
+  /// 找一句话不用先开窗口：打开面板光标就在这里，回车在主窗口的搜索页列出结果；没字时回车不做事。
+  var searchField: some View {
+    HStack(spacing: 8) {
+      PhIcon("magnifying-glass", size: 14).foregroundStyle(Palette.muted).accessibilityHidden(true)
+      TextField(L10n.searchTimelineAndRecords, text: $query)
+        .textFieldStyle(.plain).font(.system(size: TextSize.body))
+        .focused($searching)
+        .onSubmit {
+          let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard !text.isEmpty else { return }
+          open(.search(text))
+        }
+    }
+    .padding(.horizontal, 10).frame(height: 32)
+    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+    .onAppear { searching = true }
+  }
+
   // MARK: 状态
 
   var status: some View {
@@ -148,9 +174,16 @@ struct MenuBarPanel: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
         if let subtitle {
-          Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
+          let text = Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            .help(c.hubError ?? "")
+          if showsAgentReads {
+            // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
+            Button { open(.agentReads) } label: { text.contentShape(Rectangle()) }
+              .buttonStyle(.plain)
+              .help(L10n.Settings.seeWhatAIHasRead)
+          } else {
+            text.help(c.hubError ?? "")
+          }
         }
       }
       Spacer(minLength: 8)
@@ -160,6 +193,10 @@ struct MenuBarPanel: View {
           Menu {
             Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
             Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
+            if store.recentDeletionBinding != nil {
+              Divider()
+              Button(L10n.Settings.deleteRecentRecords, role: .destructive) { open(.recentDeletion) }
+            }
           } label: {
             Text(L10n.Menu.pause)
           }
@@ -183,13 +220,18 @@ struct MenuBarPanel: View {
     }
   }
   var title: String { store.capture.statusTitle }
-  /// 只说发送异常和录音状态。
+  /// 发送异常优先；正常记录时和侧栏一样写“AI 今天查了 N 次”，0 次不写（docs/rules/settings-ui.md，2026-12-05）。
   var subtitle: String? {
     let c = store.capture
     if c.hubError != nil { return L10n.text(zh: "连不上后台服务，记录暂存在内存里", en: "Can't reach the background service. Records are temporarily held in memory.") }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
-    // 录音状态行由 AudioCoordinator 生成，写法是"今天 N 段对话，待转写 M 段"。
-    return c.recordingEnabled ? c.audio.first.map(L10n.audioStatus) : nil
+    guard c.state == .recording, c.hasEnabledSource else { return nil }
+    return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: store.agentReadsToday)
+  }
+
+  private var showsAgentReads: Bool {
+    let c = store.capture
+    return c.hubError == nil && c.queue == 0 && c.state == .recording && c.hasEnabledSource && (store.agentReadsToday ?? 0) > 0
   }
 
   // MARK: 此刻

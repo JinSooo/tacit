@@ -6,7 +6,7 @@ Tacit turns raw records from across your day into a readable Timeline and per-pr
 
 ## Simple and Detailed views
 
-Switch between **Simple** (default) and **Detailed** at the top right of the window on Mac, or next to the date on Windows. Tacit remembers your choice.
+On Mac, the timeline opens in **Simple**. To see **Detailed**, click **All records for this day** at the bottom of the timeline or in the **…** menu at the top right; click the back arrow at the top left to return. On Windows, switch between **Simple** and **Detailed** next to the date, and Tacit remembers your choice.
 
 ### Simple view
 

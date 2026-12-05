@@ -50,6 +50,12 @@ struct RootView: View {
       }
     }
     .editSheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) { NoteSheet(onSaved: $0) }
+    .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
+      RecentDeletionSheet(binding: request.binding)
+    }
+    .onChange(of: store.recentDeletionBinding) { _, binding in
+      if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
+    }
     .toolbar(removing: .sidebarToggle)
     .alert(L10n.removeProjectPrompt(store.projectToRemove?.name ?? ""),
            isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
@@ -285,7 +291,6 @@ struct SidebarLabel: View {
 struct CaptureFooter: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
-  @State private var deletionRequest: RecentDeletionSheet.Request?
 
   var body: some View {
     let c = store.capture
@@ -316,10 +321,6 @@ struct CaptureFooter: View {
     .animation(Motion.standard, value: title)
     .animation(Motion.standard, value: subtitle)
     .animation(Motion.quick, value: store.settingsPresented)
-    .onChange(of: store.recentDeletionBinding) { _, binding in
-      if deletionRequest?.binding != binding { deletionRequest = nil }
-    }
-    .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
   }
 
   private var statusLabel: some View {
@@ -371,7 +372,7 @@ struct CaptureFooter: View {
           Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
           if let binding = store.recentDeletionBinding {
             Divider()
-            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { deletionRequest = .init(binding: binding) }
+            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { store.recentDeletionRequest = .init(binding: binding) }
           }
         } label: { PhIcon("pause-circle", size: 18, label: L10n.pauseRecording).frame(width: 28, height: 28).contentShape(Rectangle()) }
           .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()

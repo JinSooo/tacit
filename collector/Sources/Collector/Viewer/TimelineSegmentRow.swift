@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 enum TimelineDensity: String {
+  /// 旧版存档位用的键，现在只在启动时删掉它。
   static let preferenceKey = "viewer.timelineDensity"
   case compact, detailed
 }
