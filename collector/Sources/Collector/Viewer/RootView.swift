@@ -79,6 +79,9 @@ struct RootView: View {
         // The window delegate has already updated WindowVisibility by this point.
         let visible = WindowVisibility.visible
         if store.momentWindowVisible != visible { store.momentWindowVisible = visible }
+        // While a window is first displayed SwiftUI can skip the observer's onChange; feed the counter directly.
+        store.sidebarReadCounter.update(store.agentReadCountInput(at: .now, visible: visible, enabled: sidebarVisible,
+                                                                  reduced: Motion.reduced), now: .now)
       }
     .task {
       while !Task.isCancelled {
