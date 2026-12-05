@@ -795,29 +795,29 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     const snapshot = d.db.db.transaction(() => {
       const p = store.project(id), pending = store.getState<boolean>(pendingKey);
       if (!p) return null;
-      if (!p.needs_regen && !pending) {
-        if (!legacy || reviewedDecisions(store, id)) return null;
-        legacy--;
-      }
       return { p, pending, revision: contentRevision(d.db), lang: readGeneral(d.db).language, input: projectSummaryInput(store, id) };
     })();
     if (!snapshot) continue;
     const { p, pending, lang } = snapshot;
     let { input, revision } = snapshot;
     const stillCurrent = () => revision === contentRevision(d.db) && input === projectSummaryInput(store, id);
-    const decisions = p.needs_regen || !pending ? projectDecisions(store, id) : null;
-    if (!p.needs_regen && !pending && !decisions?.canCompare) {
+    const legacyReview = !p.needs_regen && !pending && legacy > 0 && !reviewedDecisions(store, id);
+    if (legacyReview) legacy--;
+    const decisions = p.needs_regen || legacyReview ? projectDecisions(store, id) : null;
+    const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
+    const views: P.ThreadView[] = threads.filter(t => t.brief).map(t => ({ id: t.id, title: t.title, brief: t.brief!, project: p.name, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" }));
+    // A failed brief can finish from its saved detail before the next comparison.
+    const request = pending && !p.needs_regen && p.detail != null ? null : projectRequest(store, id, p.name, views, lang, decisions);
+    if (!p.needs_regen && !pending && !decisions?.canCompare && !request?.canResolve) {
       if (decisions?.changed) d.db.db.transaction(() => { if (stillCurrent()) decisions.save(); }).immediate();
       continue;
     }
     let detail = p.detail;
-    if (p.needs_regen || detail == null || decisions?.canCompare) {
-      const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
+    if (request && (p.needs_regen || detail == null || decisions?.canCompare || request.canResolve)) {
       const last = Math.max(0, ...threads.map(t => t.last_ms ?? 0));
       const salience = threads.reduce((s, t) => s + (t.active_minutes ?? 0) * Math.exp(-(now - (t.last_ms ?? 0)) / (7 * DAY)), 0);
-      const described = threads.filter(t => t.brief);
       // 没有可用线程时清掉旧摘要，避免已移出的生活内容继续从项目摘要注入。
-      if (!described.length && !decisions?.canCompare) {
+      if (!views.length && !decisions?.canCompare && !request.canResolve) {
         store.hub.db.transaction(() => {
           if (!stillCurrent() || !store.project(id)) return;
           store.setState(pendingKey, null);
@@ -826,35 +826,47 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         }).immediate();
         continue;
       }
+      if (request.canResolve) {
+        const reserved = d.db.db.transaction(() => {
+          if (!stillCurrent() || !request.reserve()) return false;
+          input = projectSummaryInput(store, id);
+          return true;
+        }).immediate();
+        if (!reserved) { failed++; continue; }
+      }
       calls++;
-      const views: P.ThreadView[] = described.map(t => ({ id: t.id, title: t.title, brief: t.brief ?? "", project: p.name, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" }));
-      const evidenceKey = `project_evidence_at:${id}`;
-      const request = projectRequest(store, p.id, p.name, views, store.getState<number>(evidenceKey) ?? now - 3 * DAY, lang, decisions ?? undefined);
       const r = await complete<ProjectModelOutput>(d, { tier: "hour", task: "project", system: P.getPrompts(lang).PROJECT_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
-      if (!r.ok) { failed++; continue; }
-      detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
+      if (!r.ok) {
+        if (!r.discarded && request.canResolve) {
+          d.db.db.transaction(() => { if (stillCurrent() && request.stillCurrent()) request.failedResponse(); }).immediate();
+        }
+        failed++; continue;
+      }
+      const reviewingOnly = !p.needs_regen && !decisions?.canCompare && request.canResolve;
+      if (!reviewingOnly) detail = { goal: r.data.goal, status: r.data.status, people: r.data.people };
       const applied = store.hub.db.transaction(() => {
         const current = store.project(id);
-        if (!current || !stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
+        if (!current || !stillCurrent() || !request.stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         const replaced = decisions?.apply(r.data.decision_replacements ?? []) ?? 0;
         decisions?.save();
-        request.apply(r.data, now);
-        store.setState(evidenceKey, now);
-        if (replaced) {
+        const resolved = request.apply(r.data, now);
+        if (replaced || reviewingOnly && resolved) {
           store.upsertProject({ ...current, detail: null, brief: null, needs_regen: 1 });
           store.setState(pendingKey, null);
           appliedCall(d.db,r.call_id);
           return "rewrite";
         }
-        store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
-        store.setState(pendingKey, true);
+        if (!reviewingOnly) {
+          store.upsertProject({ ...current, detail, last_ms: last, salience, needs_regen: 0, updated_at: toLocalIso(now) });
+          store.setState(pendingKey, true);
+        }
         input = projectSummaryInput(store, id);
         revision = contentRevision(d.db);
         appliedCall(d.db,r.call_id);
-        return true;
+        return reviewingOnly && !pending ? "checked" : true;
       }).immediate();
       if (!applied) { failed++; continue; }
-      if (applied === "rewrite") continue;
+      if (applied === "rewrite" || applied === "checked") continue;
     }
     if (revision !== contentRevision(d.db)) { failed++; continue; }
     calls++;
