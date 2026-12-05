@@ -6,11 +6,9 @@ public extension L10n {
 
     public static var general: String { L10n.text(zh: "通用", en: "General") }
     public static var sources: String { L10n.text(zh: "数据源", en: "Sources") }
-    public static var aiModels: String { L10n.text(zh: "AI 模型", en: "AI models") }
     public static var aiTools: String { L10n.text(zh: "AI 工具", en: "AI tools") }
     public static var backendAndConnection: String { L10n.text(zh: "设备与连接", en: "Devices & connections") }
     public static var privacy: String { L10n.text(zh: "隐私", en: "Privacy") }
-    public static var maintenance: String { L10n.text(zh: "维护", en: "Maintenance") }
     public static var spaceCleanup: String { L10n.text(zh: "清理空间", en: "Free up space") }
     public static var viewerCache: String { L10n.text(zh: "时间线与项目缓存", en: "Timeline and project cache") }
     public static var viewerCacheNote: String { L10n.text(zh: "重新连接后台后会重新下载缓存。", en: "The cache downloads again when Tacit connects to the background service.") }
@@ -26,17 +24,13 @@ public extension L10n {
     public static func spaceFreed(_ bytes: String) -> String { L10n.text(zh: "已释放 \(bytes)。", en: "Freed \(bytes).") }
     public static var settings: String { L10n.text(zh: "设置", en: "Settings") }
     public static var agentDirectNotice: String { L10n.text(zh: "连接 AI 工具需要直连远端后台。", en: "Connect directly to the remote background service to manage AI tools.") }
-    public static var openBackendSettings: String { L10n.text(zh: "前往设备与连接", en: "Open Devices & connections") }
-    public static var about: String { L10n.text(zh: "关于", en: "About") }
+    public static var openBackendSettings: String { L10n.text(zh: "前往后台服务", en: "Open Background service") }
     public static var developmentBuild: String { L10n.text(zh: "开发版", en: "Development build") }
-    public static var build: String { L10n.text(zh: "构建", en: "Build") }
-    public static var localBuild: String { L10n.text(zh: "本地", en: "Local") }
     public static var startAtLogin: String { L10n.text(zh: "登录时启动", en: "Start at login") }
     public static var mixedStartup: String { L10n.text(zh: "部分启动项的设置不一致，重新打开这个开关可统一。", en: "Turn this on again to apply the same setting to all startup items.") }
     public static var startupIncomplete: String { L10n.text(zh: "启动配置不完整，请重新安装应用。", en: "Reinstall Tacit to complete the startup configuration.") }
     public static var appearance: String { L10n.text(zh: "外观", en: "Appearance") }
     public static var themeColor: String { L10n.text(zh: "主题色", en: "Theme color") }
-    public static var preferences: String { L10n.text(zh: "偏好设置", en: "Preferences") }
     public static func aboutSetting(_ topic: String) -> String { L10n.text(zh: "了解\(topic)", en: "About \(topic)") }
     public static var startupNote: String { L10n.text(zh: "关闭后，本次记录会继续。", en: "Recording continues for this session if you turn this off.") }
     public static var revertChanges: String { L10n.text(zh: "撤销修改", en: "Revert changes") }
@@ -45,7 +39,6 @@ public extension L10n {
     public static var retry: String { L10n.text(zh: "重试", en: "Retry") }
     public static var localPortNote: String { L10n.text(zh: "端口冲突时可以更换。保存后后台会重启，记录会接着保存。", en: "Change this port if there is a conflict. Recording continues while the service restarts.") }
     public static var currentBackend: String { L10n.text(zh: "当前后台", en: "Current background service") }
-    public static var thisMac: String { L10n.text(zh: "这台 Mac", en: "This Mac") }
     public static var backgroundService: String { L10n.text(zh: "后台服务", en: "Background service") }
     public static var address: String { L10n.text(zh: "地址", en: "Address") }
     public static var backendPort: String { L10n.text(zh: "后台端口", en: "Backend port") }
@@ -63,18 +56,13 @@ public extension L10n {
     public static var portLocked: String { L10n.text(zh: "端口由环境变量 RA_PORT 固定，这里不能改。", en: "The RA_PORT environment variable sets the port.") }
     public static var backendRestarting: String { L10n.text(zh: "后台服务正在重启…", en: "Restarting the background service…") }
     public static var portUpdated: String { L10n.text(zh: "端口已更新。", en: "Port updated.") }
-    public static var backendRestartTimeout: String { L10n.text(zh: "30 秒内没连上后台服务，可以在维护里复制诊断信息排查。", en: "The background service didn't respond within 30 seconds. Copy diagnostics from Maintenance to investigate.") }
-    public static var pauseRecording: String { L10n.text(zh: "暂停记录", en: "Pause recording") }
-    public static var resumeRecording: String { L10n.text(zh: "继续记录", en: "Resume recording") }
-    public static var pauseOneHour: String { L10n.text(zh: "暂停 1 小时", en: "Pause for 1 hour") }
-    public static var pauseUntilTomorrow: String { L10n.text(zh: "暂停到明天", en: "Pause until tomorrow") }
+    public static var backendRestartTimeout: String { L10n.text(zh: "30 秒内没连上后台服务，可以在高级里复制诊断信息排查。", en: "The background service didn't respond within 30 seconds. Copy diagnostics from Advanced to investigate.") }
     public static var passwordsAndKeys: String { L10n.text(zh: "密码和密钥", en: "Passwords and keys") }
     public static var redactionRule: String { L10n.text(zh: "保存前换成 [已脱敏]，原文不写进磁盘", en: "Replaced with [redacted] before saving") }
     public static var privateContent: String { L10n.text(zh: "标为私密的内容", en: "Private content") }
     public static var privateDefaultRule: String { L10n.text(zh: "不交给 AI 整理，也不出现在项目进展里", en: "Excluded from AI summaries and project progress") }
     public static var deletedRecords: String { L10n.text(zh: "删除的记录", en: "Deleted records") }
     public static var deletionRule: String { L10n.text(zh: "在线的设备马上清掉，离线的下次连上时清掉", en: "Removed from online devices now and offline devices when they reconnect") }
-    public static var handlingRules: String { L10n.text(zh: "处理规则", en: "Data handling") }
     public static var privateSearchNote: String { L10n.text(zh: "已连接的 AI 工具主动查询时仍能读到私密记录，每次查询都记在运行记录里。", en: "Connected AI tools can search private records, and every query appears in the Run log.") }
     public static var runLog: String { L10n.text(zh: "运行记录", en: "Run log") }
     public static var open: String { L10n.text(zh: "打开", en: "Open") }
@@ -91,13 +79,10 @@ public extension L10n {
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
     public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型，整理出事项、项目和每日时间线。", en: "Sends records from the selected dates that haven’t been summarized to your AI model to create tasks, projects, and timelines.") }
     public static var catchUp: String { L10n.text(zh: "补记录", en: "Catch up") }
-    public static var troubleshooting: String { L10n.text(zh: "排查问题", en: "Troubleshooting") }
     public static var loading: String { L10n.text(zh: "正在读取…", en: "Loading…") }
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
     public static var copy: String { L10n.text(zh: "复制", en: "Copy") }
     public static var showInFinder: String { L10n.text(zh: "在访达中显示", en: "Show in Finder") }
-    public static var dataAndBackups: String { L10n.text(zh: "数据与备份", en: "Data and backups") }
-    public static var keyBackupNote: String { L10n.text(zh: "只含密钥，不含记录和录音；换电脑时要和数据目录一起带走才能打开。", en: "The backup contains keys only. Bring it with the data folder when you move to another Mac.") }
     public static var inProgress: String { L10n.text(zh: "进行中…", en: "In progress…") }
     public static var reinstallTacit: String { L10n.text(zh: "安装不完整，请重新安装 Tacit 再试。", en: "Reinstall Tacit and try again.") }
     public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制；可以复制下面的诊断信息排查。", en: "Some keys couldn't be read, so the backup was cancelled. Copy diagnostics below to investigate.") }
@@ -123,7 +108,6 @@ public extension L10n {
     public static var clearAfterDays: String { L10n.text(zh: "按天清除", en: "Clear after a set number of days") }
     public static var neverClearAutomatically: String { L10n.text(zh: "不自动清除", en: "Never clear automatically") }
     public static var retentionDays: String { L10n.text(zh: "保留天数", en: "Days to keep") }
-    public static var audioRetention: String { L10n.text(zh: "音频保留", en: "Audio retention") }
     public static var audioRetentionNote: String { L10n.text(zh: "只清原始音频，转好的文字一直保留。", en: "Transcripts are kept when original audio is cleared.") }
     public static var allOriginalAudio: String { L10n.text(zh: "全部原始音频", en: "All original audio") }
     public static var confirmDeleteAudio: String { L10n.text(zh: "删除全部原始音频？", en: "Delete all original audio?") }
@@ -138,12 +122,9 @@ public extension L10n {
     public static var connecting: String { L10n.text(zh: "正在连接…", en: "Connecting…") }
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
-    public static var sessionRecording: String { L10n.text(zh: "记录会话", en: "Recorded conversations") }
-    public static var sessionRecordingOff: String { L10n.text(zh: "“AI 会话”关着，现在不会记录。", en: "AI sessions is off, so conversations aren’t recorded.") }
     public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
     public static var connectAIQueries: String { L10n.text(zh: "接入 AI 查询", en: "Connect AI queries") }
     public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
-    public static var toolNotInstalled: String { L10n.text(zh: "这台 Mac 上没有安装", en: "Not installed on this Mac") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
     public static var toolConnected: String { L10n.text(zh: "已接入", en: "Connected") }
     public static var otherAgentTools: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tools") }
@@ -217,7 +198,6 @@ public extension L10n {
     public static var limitExample: String { L10n.text(zh: "例如 50", en: "For example, 50") }
     public static var tenThousandTokens: String { L10n.text(zh: "万 token", en: "× 10,000 tokens") }
     public static var dailyUsageLimitNote: String { L10n.text(zh: "达到后当天暂停整理，明天 0 点恢复，草稿照常出现。", en: "Summaries pause at the limit and resume at midnight, while drafts keep appearing.") }
-    public static var timelineSummarySettings: String { L10n.text(zh: "时间线整理", en: "Timeline summaries") }
     public static var viewDetailedUsage: String { L10n.text(zh: "查看详细用量", en: "View usage details") }
     public static var provider: String { L10n.text(zh: "提供商", en: "Provider") }
     public static var selectProvider: String { L10n.text(zh: "选择提供商", en: "Select a provider") }
@@ -383,7 +363,7 @@ public extension L10n {
     public static var remove: String { L10n.text(zh: "移除", en: "Remove") }
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
-    public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台 Mac 或 Windows 的「设置 › 设备与连接 › 连接远端后台」里粘贴。", en: "Copy the invite and paste it under Settings › Devices & connections › Connect to a remote service on the other Mac or Windows computer.") }
+    public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，到另一台电脑的 Tacit 设置里连接远端后台时粘贴（Mac 在「高级 › 后台服务」，Windows 在「设备与连接」）。", en: "Copy the invite and paste it when you connect to a remote service in Tacit settings on the other computer (Advanced › Background service on a Mac, Devices & connections on Windows).") }
     public static var scanQRCode: String { L10n.text(zh: "在手机的 Tacit 里打开「设置 › 连接电脑」，扫这个二维码。", en: "In Tacit on your phone, open Settings › Connect to a computer and scan this code.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
@@ -598,10 +578,6 @@ public extension L10n {
                  zh: "\(chineseUsesSystemLocale ? count.formatted() : L10n.number(count)) 条", lang: lang)
     }
 
-    public static func pausedUntil(_ time: String) -> String {
-      L10n.text(zh: "已暂停到 \(time)", en: "Paused until \(time)")
-    }
-
     public static func keyBackup(onThisMac: Bool) -> String {
       L10n.text(zh: onThisMac ? "这台 Mac 的密钥备份" : "密钥备份",
                 en: onThisMac ? "Key backup on this Mac" : "Key backup")
@@ -810,11 +786,11 @@ public extension L10n {
         return L10n.text(zh: "系统没能启动后台服务。请在系统设置 › 通用 › 登录项与扩展里允许 Tacit 在后台运行，再点「重新准备」。",
                          en: "macOS couldn't start the background service. Allow Tacit in System Settings → General → Login Items & Extensions, then click Prepare again.", lang: lang)
       case .portInUse:
-        return L10n.text(zh: "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
-                         en: "The background service port is in use. Change it in Settings → Devices & connections.", lang: lang)
+        return L10n.text(zh: "后台服务的端口被占用了。请在设置 › 高级 › 后台服务里更换端口。",
+                         en: "The background service port is in use. Change it in Settings → Advanced → Background service.", lang: lang)
       case .serviceUnhealthy, .unknown:
-        return L10n.text(zh: "后台服务没能启动。点「重新准备」再试。仍然失败时，可在设置 › 维护里复制诊断信息。",
-                         en: "The background service couldn't start. Click Prepare again. If it still fails, copy diagnostics in Settings → Maintenance.", lang: lang)
+        return L10n.text(zh: "后台服务没能启动。点「重新准备」再试。仍然失败时，可在设置 › 高级里复制诊断信息。",
+                         en: "The background service couldn't start. Click Prepare again. If it still fails, copy diagnostics in Settings → Advanced.", lang: lang)
       }
     }
 
@@ -1066,6 +1042,61 @@ public extension L10n {
       case 507: return "The mailbox is full. Free up space and try again."
       default: return "The mailbox operation failed. Try again shortly."
       }
+    }
+
+    // MARK: - Settings pages (2026-12-05)
+
+    public static var sourcesGroup: String { L10n.text(zh: "记录", en: "Sources") }
+    public static var ai: String { "AI" }
+    public static var advanced: String { L10n.text(zh: "高级", en: "Advanced") }
+    public static var automaticBackup: String { L10n.text(zh: "自动备份", en: "Automatic backup") }
+    public static var backupOff: String { L10n.text(zh: "没开", en: "Off") }
+    public static var backupOn: String { L10n.text(zh: "已开", en: "On") }
+    public static var screenAndWeb: String { L10n.text(zh: "屏幕和网页", en: "Screen and web") }
+    public static func sourcesOn(_ n: Int) -> String { L10n.text(zh: "已开 \(n) 项", en: "\(n) on") }
+    public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
+    public static var needsPermission: String { L10n.text(zh: "需要授权", en: "Needs permission") }
+    public static var recordableTools: String { L10n.text(zh: "能记录的工具", en: "Tools it can record") }
+    public static var keepOriginalAudio: String { L10n.text(zh: "原声保留", en: "Keep original audio") }
+    public static func retentionSummary(_ days: Int) -> String {
+      days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
+    }
+    public static var summaries: String { L10n.text(zh: "整理", en: "Summaries") }
+    public static var summaryModelRow: String { L10n.text(zh: "整理用的模型", en: "Summary model") }
+    public static var deleteRecentRecords: String { L10n.text(zh: "删除最近的记录…", en: "Delete recent records…") }
+    public static var whatAIHasRead: String { L10n.text(zh: "AI 读过什么", en: "What AI has read") }
+    public static var seeWhatAIHasRead: String { L10n.text(zh: "查看 AI 读过什么", en: "See what AI has read") }
+    public static var passwordsAndPrivateContent: String { L10n.text(zh: "密码和私密内容", en: "Passwords and private content") }
+    public static var data: String { L10n.text(zh: "数据", en: "Data") }
+    public static var other: String { L10n.text(zh: "其他", en: "Other") }
+    public static var freeUpSpace: String { L10n.text(zh: "腾空间", en: "Free up space") }
+    public static var fullBackupAndVerification: String { L10n.text(zh: "整库备份与核验", en: "Full backup and verification") }
+    public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
+    public static var keyBackupStorageNote: String {
+      L10n.text(zh: "只含密钥，不含记录和录音。换电脑时，用它打开自动备份或数据目录。存进密码管理器。",
+                en: "Keys only, no records or audio. On a new computer, use it to open the automatic backup or the data folder. Save it in a password manager.")
+    }
+    public static var copyKeyBackupNext: String {
+      L10n.text(zh: "下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
+                en: "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")
+    }
+    public static func agentReadsToday(_ n: Int) -> String {
+      L10n.count(n, one: "AI read your records %@ time today", other: "AI read your records %@ times today", zh: "AI 今天查了 \(n) 次")
+    }
+    public static var backUp: String { L10n.text(zh: "开始备份", en: "Back up") }
+    public static var notNow: String { L10n.text(zh: "以后再说", en: "Not now") }
+    public static var backingUp: String { L10n.text(zh: "正在备份…", en: "Backing up…") }
+
+    /// 一万以上写“9.3 万”，整数不写“.0”。
+    public static func chineseCount(_ n: Int) -> String {
+      guard n >= 10_000 else { return String(n) }
+      let tenths = Int((Double(n) / 1_000).rounded())
+      return tenths % 10 == 0 ? "\(tenths / 10) 万" : "\(tenths / 10).\(tenths % 10) 万"
+    }
+
+    public static func recordsNotBackedUp(_ n: Int, lang: AppLanguage = .current) -> String {
+      L10n.text(zh: "\(chineseCount(n))条记录还没有备份".replacingOccurrences(of: "^(\\d+)条", with: "$1 条", options: .regularExpression),
+                en: "\(L10n.number(n)) records aren’t backed up yet", lang: lang)
     }
   }
 }

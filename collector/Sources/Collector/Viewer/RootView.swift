@@ -74,6 +74,14 @@ struct RootView: View {
         await WindowVisibility.pause(.seconds(60))
       }
     }
+    .task {
+      // 侧栏“AI 今天查了 N 次”、时间线备份提醒和“删除最近的记录”要的状态。
+      while !Task.isCancelled {
+        await store.refreshStatusCounts()
+        await store.adminCheck.refresh(using: store.api)
+        await WindowVisibility.pause(.seconds(60))
+      }
+    }
   }
 
   // 导航栈切换页面时会替换工具栏。根页和推入的详情都保留此项，避免标题栏高度变化。
@@ -156,6 +164,7 @@ struct RootView: View {
       .toolbar { BackButton() }
     case .runtime: RuntimePage().toolbar { BackButton() }
     case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
+    case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
     }
   }
 }
@@ -269,6 +278,7 @@ struct SidebarLabel: View {
 struct CaptureFooter: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
+  @State private var deletionRequest: RecentDeletionSheet.Request?
 
   var body: some View {
     let c = store.capture
@@ -299,6 +309,10 @@ struct CaptureFooter: View {
     .animation(Motion.standard, value: title)
     .animation(Motion.standard, value: subtitle)
     .animation(Motion.quick, value: store.settingsPresented)
+    .onChange(of: store.recentDeletionBinding) { _, binding in
+      if deletionRequest?.binding != binding { deletionRequest = nil }
+    }
+    .sheet(item: $deletionRequest) { request in RecentDeletionSheet(binding: request.binding) }
   }
 
   private var statusLabel: some View {
@@ -311,10 +325,17 @@ struct CaptureFooter: View {
           .lineLimit(c.state == .noPermission ? nil : 1)
           .fixedSize(horizontal: false, vertical: true)
         if let subtitle {
-          Text(subtitle).font(.system(size: TextSize.caption))
+          let text = Text(subtitle).font(.system(size: TextSize.caption))
             .foregroundStyle(c.hubError != nil ? Palette.attention : Palette.muted)
             .lineLimit(c.state == .noPermission ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
+          if showsAgentReads {
+            Button { store.showSettings(.privacy, page: .audit) } label: { text.contentShape(Rectangle()) }
+              .buttonStyle(.plain)
+              .help(L10n.Settings.seeWhatAIHasRead)
+          } else {
+            text
+          }
         }
       }
     }
@@ -341,6 +362,10 @@ struct CaptureFooter: View {
         Menu {
           Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
           Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
+          if let binding = store.recentDeletionBinding {
+            Divider()
+            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { deletionRequest = .init(binding: binding) }
+          }
         } label: { PhIcon("pause-circle", size: 18, label: L10n.pauseRecording).frame(width: 28, height: 28).contentShape(Rectangle()) }
           .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
           .foregroundStyle(Palette.muted)
@@ -376,8 +401,13 @@ struct CaptureFooter: View {
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }
-    let n = c.sources.filter(\.enabled).count
-    return n == 0 ? L10n.allSourcesAreOff : L10n.sourceCount(n)
+    return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: store.agentReadsToday)
+  }
+
+  /// 小字是“AI 今天查了 N 次”时可以点开看读了什么。
+  private var showsAgentReads: Bool {
+    let c = store.capture
+    return c.hubError == nil && c.queue == 0 && c.state == .recording && c.hasEnabledSource && (store.agentReadsToday ?? 0) > 0
   }
 }
 
