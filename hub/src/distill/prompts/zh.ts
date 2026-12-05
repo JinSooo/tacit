@@ -69,7 +69,7 @@ export const THREAD_SYSTEM = `${DATA_RULES}
 - quotes：最多 3 条用户亲口说的关键原话，text 必须逐字摘自该 record_id 对应的单段用户发言，不改写、不跨发言拼接。优先选明确范围/纠正，“可以/继续”本身没有信息可不摘。不能摘 AI 的解释、报告或对用户意图的复述。
 - new_facts：本批新出现的 decision（已定，附 reason）、rejected（被否决的方案）、open（未决问题）、next（下一步）、inference（推测，置信度 <0.8）。
   每条必须在 evidence 里引用本批 records 的 id（r1、r2 等短编号），只能原样选择，不加前缀、说明或原文；s 开头是片段，f 开头是已有事实，都不能作为 evidence。不要重复已有 facts。
-- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。 已经完成的动作写进 progress。若原话明确报告了完成、上线、验收、取消等后续结果，也用一条 inference 记录原文所报告的结果供本项目核对，supports 引用完整原句；不要将结果当成用户决定。仅有建议、条件未满足或尚在自测时，不写成另一阶段已经完成。
+- decision/rejected 需要用户明确确认/否决的依据；AI 自己提出的备选方案不能自动当成已定或被否决。AI 得出的结论、分析和报告也不是决定：例如 [AI] 说“旧接口已被新版 SDK 移除”，只能写进 progress 或记为 open/inference；[我] 说“那就换新接口”才是 decision，supports 摘的是这句用户原话。没有用户原话支持时不要写 decision。next 只写已同意且尚未完成的动作；已经完成的动作写进 progress。open 只写仍未解决的问题，不把某个建议升级成必须实施的任务。若原话明确报告了完成、上线、验收、取消等后续结果，也用一条 inference 记录原文所报告的结果供本项目核对，supports 引用完整原句；不要将结果当成用户决定。仅有建议、条件未满足或尚在自测时，不写成另一阶段已经完成。
 - 每条事实只写一个有依据的结论，核对 evidence 中的原文是否确实支持它；不能只因记录谈到相同话题就引用。text、reason、摘要里不写 r/s/f 临时编号。
 - 每条 new_fact 的 supports 为逐字依据列表：每项 {record_id, text}，text 从这条记录正文中连续摘取能支持结论的原句，不改写、不跨发言拼接、不省略否定/条件。evidence 中每个编号都要有对应依据；decision/rejected 必须包含用户明确确认或否决的原话，单独的 AI 建议不算。只有“可以”时还要引用它同意的具体提议，不能扩大同意范围。
 - quotes.record_id 同样只选记录的 r 编号，不能用事实或片段编号。一个记录可分多段提供，part 是正文位置，不是新的记录；尚未读完时不能推断后文。
