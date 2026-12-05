@@ -8,7 +8,7 @@
     <article class="more-feature" data-reveal>
       <div class="more-copy">
         <h3 class="title">Search your records</h3>
-        <p>Search screen and browser text, conversations and AI sessions. Filter by date, source or device to find the original record.</p>
+        <p>Search screen and browser text, conversations and AI sessions. Filter by date or source to find the original record.</p>
       </div>
       <div class="more-search" aria-label="Search example" role="group">
         <form class="more-search-form" role="search" aria-label="Search example records">
@@ -18,22 +18,22 @@
             <input type="search" name="query" value="CSV" autocomplete="off" spellcheck="false" readonly>
           </label>
           <div class="more-search-filters">
-            <select name="day" aria-label="Date" disabled>
-              <option value="">All dates</option>
-              <option value="11-19">Nov 19</option>
-            </select>
-            <select name="source" aria-label="Source" disabled>
-              <option value="">All sources</option>
-              <option value="voice">Recording</option>
-              <option value="terminal">AI session</option>
-            </select>
-            <select name="device" aria-label="Device" disabled>
-              <option value="">All devices</option>
-              <option value="mac">This Mac</option>
-              <option value="phone">Phone</option>
-            </select>
+            <span class="more-filter">
+              <select name="day" aria-label="Date" disabled>
+                <option value="">Any date</option>
+                <option value="11-19">Nov 19</option>
+              </select>
+            </span>
+            <span class="more-filter">
+              <select name="source" aria-label="Source" disabled>
+                <option value="">All sources</option>
+                <option value="ai">AI session</option>
+                <option value="voice">Recording</option>
+              </select>
+            </span>
           </div>
-          <div class="more-search-chips" aria-label="Try a search" hidden>
+          <div class="more-search-chips" role="group" aria-label="Try a search" hidden>
+            <span class="caption" aria-hidden="true">Try</span>
             <button type="button" data-chip="CSV">CSV</button>
             <button type="button" data-chip="onboarding">Onboarding</button>
             <button type="button" data-chip="rent">Rent</button>
@@ -44,47 +44,74 @@
         <div class="more-search-results" aria-live="polite">
           <div class="more-search-day" data-day="11-19">
             <h4 class="caption num">Thursday, November 19</h4>
-            <ul>
-              <li data-source="terminal" data-device="mac">
-                <div class="more-search-meta caption">
-                  <span>Timeline</span><time class="num" datetime="09:20">09:20</time>
+            <ol class="more-hits" role="list">
+              <li data-sources="voice" hidden>
+                <div class="more-hit">
+                  <span class="caption num seg-times"><time datetime="19:40">19:40</time><time datetime="19:48">19:48</time></span>
+                  <span class="day-segment-text">
+                    <strong data-search-text>Planned a Saturday hike with Leo</strong>
+                    <span class="caption" data-search-text>Agreed to meet at the trailhead at 9 am.</span>
+                    <span class="day-sources">
+                      <span class="day-source" title="Phone recording"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Phone recording</span></span>
+                    </span>
+                  </span>
                 </div>
-                <p class="more-search-result-title" data-search-text>Fixed <mark>CSV</mark> dates for UK bank exports</p>
-                <p class="more-search-excerpt" data-search-text>Added date-format detection so 03/04 is read as 3 April in UK exports.</p>
+                <p class="more-hit-quote" data-source="voice" data-search-text>Me: Can we meet at the trailhead at 9 on Saturday?</p>
               </li>
-              <li data-source="terminal" data-device="mac">
-                <div class="more-search-meta caption">
-                  <span><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg>Original record, Codex</span>
-                  <time class="num" datetime="09:20">09:20</time>
+              <li data-sources="voice" hidden>
+                <div class="more-hit">
+                  <span class="caption num seg-times"><time datetime="15:10">15:10</time><time datetime="15:32">15:32</time></span>
+                  <span class="day-segment-text">
+                    <strong data-search-text>Heard Nora’s request for rent splitting</strong>
+                    <span class="caption" data-search-text>She wants to see who owes whom after her roommates split rent.</span>
+                    <span class="day-sources">
+                      <span class="day-source" title="Zoom recording on Mac"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Zoom recording on Mac</span></span>
+                    </span>
+                  </span>
                 </div>
-                <p class="more-search-result-title" data-search-text>Detect the <mark>CSV</mark> date format</p>
-                <p class="more-search-excerpt" data-search-text>I added a case for 03/04 so the import produces 3 April.</p>
+                <p class="more-hit-quote" data-source="voice" data-search-text>Me: What would help when you split rent with your roommates?</p>
               </li>
-              <li data-source="voice" data-device="mac" hidden>
-                <div class="more-search-meta caption">
-                  <span><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Zoom recording on Mac</span>
-                  <time class="num" datetime="15:10">15:10</time>
+              <li data-sources="ai" hidden>
+                <div class="more-hit">
+                  <span class="caption num seg-times"><time datetime="13:30">13:30</time><time datetime="13:55">13:55</time></span>
+                  <span class="day-segment-text">
+                    <strong data-search-text>Built monthly budget rollover</strong>
+                    <span class="caption" data-search-text>How to handle deleted categories is still open.</span>
+                    <span class="day-sources">
+                      <span class="day-source" title="Claude Code"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg><span class="visually-hidden">Claude Code</span></span>
+                    </span>
+                  </span>
                 </div>
-                <p class="more-search-result-title" data-search-text>Heard Nora’s request for rent splitting</p>
-                <p class="more-search-excerpt" data-search-text>She wants to see who owes whom after her roommates split rent.</p>
+                <p class="more-hit-quote" data-source="ai" data-search-text>Me: Carry each category’s unused budget into the next month.</p>
               </li>
-              <li data-source="voice" data-device="phone" hidden>
-                <div class="more-search-meta caption">
-                  <span><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone recording</span>
-                  <time class="num" datetime="10:45">10:45</time>
+              <li data-sources="voice" hidden>
+                <div class="more-hit">
+                  <span class="caption num seg-times"><time datetime="10:45">10:45</time><time datetime="10:57">10:57</time></span>
+                  <span class="day-segment-text">
+                    <strong data-search-text>Cut the onboarding tour to one screen</strong>
+                    <span class="caption" data-search-text>Agreed with Sam, the designer, to replace the four-step tour.</span>
+                    <span class="day-sources">
+                      <span class="day-source" title="Phone recording"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Phone recording</span></span>
+                    </span>
+                  </span>
                 </div>
-                <p class="more-search-result-title" data-search-text>Cut the onboarding tour to one screen</p>
-                <p class="more-search-excerpt" data-search-text>Agreed with Sam, the designer, to replace the four-step tour.</p>
+                <p class="more-hit-quote" data-source="voice" data-search-text>Me: Can we cut the four-step tour to one screen? I want people to get to their budget sooner.</p>
               </li>
-              <li data-source="terminal" data-device="mac" hidden>
-                <div class="more-search-meta caption">
-                  <span><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg>Claude Code</span>
-                  <time class="num" datetime="13:30">13:30</time>
+              <li data-sources="ai">
+                <div class="more-hit">
+                  <span class="caption num seg-times"><time datetime="09:20">09:20</time><time datetime="09:40">09:40</time></span>
+                  <span class="day-segment-text">
+                    <strong data-search-text>Fixed <mark>CSV</mark> dates for UK bank exports</strong>
+                    <span class="caption" data-search-text>Added date-format detection so 03/04 is read as 3 April in UK exports.</span>
+                    <span class="day-sources">
+                      <span class="day-source" title="Codex"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg><span class="visually-hidden">Codex</span></span>
+                    </span>
+                  </span>
                 </div>
-                <p class="more-search-result-title" data-search-text>Built monthly budget rollover</p>
-                <p class="more-search-excerpt" data-search-text>How to handle deleted categories is still open.</p>
+                <p class="more-hit-quote" data-source="ai" data-search-text>Me: The preview reads 03/04 as March 4 because it assumes US dates for every <mark>CSV</mark>.</p>
+                <p class="more-hit-quote" data-source="ai" data-search-text>Codex: The <mark>CSV</mark> import now detects the date format for UK bank exports.</p>
               </li>
-            </ul>
+            </ol>
           </div>
           <p class="more-search-empty" hidden>No matching records in this example.</p>
         </div>
@@ -117,35 +144,38 @@
         <p>On Mac, medium and large widgets show the day overview, activity bars and recent activities. Click one to open the day’s timeline.</p>
       </div>
       <div class="widget-previews" role="group" aria-label="Large and medium desktop widget examples">
-        <div class="widget-preview">
-          <h4 class="title">Thursday, November 19</h4>
+        <div class="widget-preview widget-large">
+          <h4 class="widget-date num">Thursday, November 19</h4>
           <p class="widget-overview"><!-- include: ../day-overview.html --></p>
           <div class="widget-activity" aria-hidden="true">
-            <span style="--start: 11.1%; --duration: 2.8%"></span>
-            <span style="--start: 22.9%; --duration: 1.7%"></span>
-            <span style="--start: 45.8%; --duration: 3.5%"></span>
-            <span style="--start: 59.7%; --duration: 3.1%"></span>
-            <span style="--start: 97.2%; --duration: 1.1%"></span>
+            <span style="--start: 0%; --duration: 3.1%"></span>
+            <span style="--start: 13.3%; --duration: 1.9%"></span>
+            <span style="--start: 39.1%; --duration: 3.9%"></span>
+            <span style="--start: 54.7%; --duration: 3.4%"></span>
+            <span style="--start: 96.9%; --duration: 1.3%"></span>
           </div>
-          <ol class="widget-timeline">
-            <li><time class="num" datetime="19:40">19:40</time> Planned a Saturday hike with Leo</li>
-            <li><time class="num" datetime="15:10">15:10</time> Heard Nora’s request for rent splitting</li>
-            <li><time class="num" datetime="13:30">13:30</time> Built monthly budget rollover</li>
+          <p class="widget-scale caption num" aria-hidden="true"><span>09:20</span><span>20:00</span></p>
+          <ol class="widget-timeline" role="list">
+            <li><time class="num" datetime="19:40">19:40</time><span><strong>Planned a Saturday hike with Leo</strong><span>Meet at the trailhead at 9 am.</span></span></li>
+            <li><time class="num" datetime="15:10">15:10</time><span><strong>Heard Nora’s request for rent splitting</strong><span>She wants to see who owes whom.</span></span></li>
+            <li><time class="num" datetime="13:30">13:30</time><span><strong>Built monthly budget rollover</strong><span>Deleted categories are still open.</span></span></li>
+            <li><time class="num" datetime="10:45">10:45</time><span><strong>Cut the onboarding tour to one screen</strong><span>Sam will sketch the single screen.</span></span></li>
           </ol>
         </div>
         <div class="widget-preview">
-          <h4 class="title">Thursday, November 19</h4>
+          <h4 class="widget-date num">Thursday, November 19</h4>
           <p class="widget-overview"><!-- include: ../day-overview.html --></p>
           <div class="widget-activity" aria-hidden="true">
-            <span style="--start: 11.1%; --duration: 2.8%"></span>
-            <span style="--start: 22.9%; --duration: 1.7%"></span>
-            <span style="--start: 45.8%; --duration: 3.5%"></span>
-            <span style="--start: 59.7%; --duration: 3.1%"></span>
-            <span style="--start: 97.2%; --duration: 1.1%"></span>
+            <span style="--start: 0%; --duration: 3.1%"></span>
+            <span style="--start: 13.3%; --duration: 1.9%"></span>
+            <span style="--start: 39.1%; --duration: 3.9%"></span>
+            <span style="--start: 54.7%; --duration: 3.4%"></span>
+            <span style="--start: 96.9%; --duration: 1.3%"></span>
           </div>
-          <ol class="widget-timeline">
-            <li><time class="num" datetime="19:40">19:40</time> Planned a Saturday hike with Leo</li>
-            <li><time class="num" datetime="15:10">15:10</time> Heard Nora’s request for rent splitting</li>
+          <p class="widget-scale caption num" aria-hidden="true"><span>09:20</span><span>20:00</span></p>
+          <ol class="widget-timeline" role="list">
+            <li><time class="num" datetime="19:40">19:40</time><span><strong>Planned a Saturday hike with Leo</strong></span></li>
+            <li><time class="num" datetime="15:10">15:10</time><span><strong>Heard Nora’s request for rent splitting</strong></span></li>
           </ol>
         </div>
       </div>

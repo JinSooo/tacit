@@ -1,92 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-labelledby="title description">
-  <title id="title">Tacit 的工作方式</title>
-  <desc id="description">左边是记录来源：AI 会话、微信对话、录音、屏幕与浏览器。中间是在本机整理成时间线、当天概述和事项。右边是两个出口：给你看的时间线、项目页和桌面小组件，给 AI 工具查询历史和项目进展。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="title description">
+  <title id="title">Tacit 怎么工作</title>
+  <desc id="description">三类记录进入 Tacit，按离你本人的意图远近定分量：你说的、写的，别人对你说的，你看过的。Tacit 在本机整理出每天发生的事、你的决定和能点回的原文，给你在时间线上看，也让 AI 工具通过 MCP 查。</desc>
   <style>
     .bg { fill: #fbfaf7; }
-    .card { fill: #ffffff; stroke: #e7e3dc; }
-    .core { fill: #211f1d; }
-    .h { font: 600 15px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #1c1b1a; }
-    .t { font: 15px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #1c1b1a; }
-    .s { font: 13px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #6e6860; }
-    .label { font: 600 13px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #3b7468; letter-spacing: 1px; }
-    .ct { font: 600 22px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #eeeae3; }
-    .cs { font: 14px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #b7afa5; }
-    .ci { font: 15px 'PingFang SC', 'Microsoft YaHei', sans-serif; fill: #eeeae3; }
-    .dot { fill: #3b7468; }
-    .cdot { fill: #93cbbd; }
-    .line { stroke: #c9c2b8; stroke-width: 1.5; fill: none; }
-    .arrow { fill: #c9c2b8; }
+    .h { font: 600 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; fill: #1c1b1a; }
+    .t { font: 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; fill: #45413c; }
+    .s { font: 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; fill: #6e6860; }
+    .core { font: 600 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; fill: #3b7468; }
+    .icon { fill: none; stroke: #3b7468; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .enso { fill: #1c1b1a; }
+    .rule { stroke: #e7e3dc; stroke-width: 1; }
+    .ring { fill: none; stroke: #3b7468; stroke-width: 1; }
+    .ring-in { fill: none; stroke: #e7e3dc; stroke-width: 1; }
+    .tier1, .tier2, .tier3, .out, .arrow { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .tier1 { stroke: #3b7468; stroke-width: 2.25; }
+    .tier2 { stroke: #3b7468; stroke-width: 1.5; opacity: 0.6; }
+    .tier3 { stroke: #a39d94; stroke-width: 1; stroke-dasharray: 2 4; }
+    .out { stroke: #a39d94; stroke-width: 1; }
+    .arrow { stroke: #3b7468; stroke-width: 1.25; }
     @media (prefers-color-scheme: dark) {
       .bg { fill: #181716; }
-      .card { fill: #211f1d; stroke: #2f2c29; }
-      .core { fill: #2b2825; }
-      .h, .t { fill: #f2efea; }
+      .h { fill: #f2efea; }
+      .t { fill: #ccc7c0; }
       .s { fill: #a8a197; }
-      .label { fill: #7db8a9; }
-      .dot { fill: #7db8a9; }
-      .line { stroke: #5e5953; }
-      .arrow { fill: #5e5953; }
+      .core { fill: #7db8a9; }
+      .icon, .ring, .tier1, .tier2, .arrow { stroke: #7db8a9; }
+      .enso { fill: #f2efea; }
+      .rule, .ring-in { stroke: #2f2c29; }
+      .tier3, .out { stroke: #5e5953; }
     }
   </style>
-  <rect class="bg" width="1200" height="430" rx="24"/>
-
-  <text class="label" x="48" y="56">记录</text>
-  <g>
-    <rect class="card" x="48" y="74" width="300" height="70" rx="12"/>
-    <circle class="dot" cx="72" cy="101" r="4"/>
-    <text class="t" x="88" y="106">AI 会话</text>
-    <text class="s" x="88" y="128">Claude Code、Codex 里你说的话和结果</text>
-
-    <rect class="card" x="48" y="156" width="300" height="70" rx="12"/>
-    <circle class="dot" cx="72" cy="183" r="4"/>
-    <text class="t" x="88" y="188">微信对话</text>
-    <text class="s" x="88" y="210">默认关闭，开启后按聊天拆成消息</text>
-
-    <rect class="card" x="48" y="238" width="300" height="70" rx="12"/>
-    <circle class="dot" cx="72" cy="265" r="4"/>
-    <text class="t" x="88" y="270">录音</text>
-    <text class="s" x="88" y="292">在本机转写，只分“我”和“对方”</text>
-
-    <rect class="card" x="48" y="320" width="300" height="70" rx="12"/>
-    <circle class="dot" cx="72" cy="347" r="4"/>
-    <text class="t" x="88" y="352">屏幕与浏览器</text>
-    <text class="s" x="88" y="374">只当时间骨架：应用、标题、时长</text>
-  </g>
-
-  <path class="line" d="M348 109 C 390 109, 390 232, 432 232"/>
-  <path class="line" d="M348 191 C 390 191, 390 232, 432 232"/>
-  <path class="line" d="M348 273 C 390 273, 390 232, 432 232"/>
-  <path class="line" d="M348 355 C 390 355, 390 232, 432 232"/>
-  <path class="arrow" d="M432 226 L444 232 L432 238 Z"/>
-
-  <text class="label" x="452" y="56">在本机整理</text>
-  <rect class="core" x="452" y="74" width="296" height="316" rx="16"/>
-  <text class="ct" x="480" y="124">Tacit</text>
-  <text class="cs" x="480" y="152">加密数据库 · 模型由你选择</text>
-  <circle class="cdot" cx="486" cy="203" r="4"/>
-  <text class="ci" x="502" y="208">一天切成连续的活动段</text>
-  <circle class="cdot" cx="486" cy="247" r="4"/>
-  <text class="ci" x="502" y="252">当天概述，每小时更新一次</text>
-  <circle class="cdot" cx="486" cy="291" r="4"/>
-  <text class="ci" x="502" y="296">事项跨天接续，记下决定</text>
-  <circle class="cdot" cx="486" cy="335" r="4"/>
-  <text class="ci" x="502" y="340">每条结论都能点回原文</text>
-
-  <path class="line" d="M748 232 C 790 232, 790 150, 832 150"/>
-  <path class="line" d="M748 232 C 790 232, 790 314, 832 314"/>
-  <path class="arrow" d="M832 144 L844 150 L832 156 Z"/>
-  <path class="arrow" d="M832 308 L844 314 L832 320 Z"/>
-
-  <text class="label" x="852" y="56">两个出口</text>
-  <rect class="card" x="852" y="74" width="300" height="152" rx="12"/>
-  <text class="h" x="876" y="108">给你</text>
-  <text class="t" x="876" y="140">时间线：今天做了什么</text>
-  <text class="t" x="876" y="168">项目页：这个项目怎么样了</text>
-  <text class="t" x="876" y="196">桌面小组件：抬眼就能看</text>
-
-  <rect class="card" x="852" y="238" width="300" height="152" rx="12"/>
-  <text class="h" x="876" y="272">给 AI</text>
-  <text class="t" x="876" y="304">主动查询历史和项目进展</text>
-  <text class="t" x="876" y="332">开始干活前先看项目进展</text>
-  <text class="s" x="876" y="360">Claude Code、Codex，通过 MCP</text>
+  <rect class="bg" width="1200" height="440" rx="24"/>
+  <g class="icon" transform="translate(44 94.0)"><path d="M5 19.5h4L19 9.5a2.8 2.8 0 0 0-4-4L5 15.5v4ZM13.5 7l3.5 3.5"/></g>
+  <text class="h" x="82" y="111.0">你说的、写的</text>
+  <text class="s" x="82" y="137.0">AI 会话、你发出的消息、录音里你说的话、补写</text>
+  <g class="icon" transform="translate(44 196.0)"><path d="M4 11.5c0-4 3.6-7 8-7s8 3 8 7-3.6 7-8 7c-1 0-2-.1-2.9-.4L5 19.5l1-3.4c-1.3-1.2-2-2.8-2-4.6Z"/></g>
+  <text class="h" x="82" y="213.0">别人对你说的</text>
+  <text class="s" x="82" y="239.0">聊天消息、录音里对方说的话</text>
+  <path class="rule" d="M44 169.0H430"/>
+  <g class="icon" transform="translate(44 287.0)"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></g>
+  <text class="h" x="82" y="304.0">你看过的</text>
+  <text class="s" x="82" y="330.0">屏幕和浏览器只提供应用、标题、时长作时间骨架</text>
+  <text class="s" x="82" y="352.0">正文可以搜，不进整理</text>
+  <path class="rule" d="M44 271.0H430"/>
+  <path class="tier1" d="M438 118C454.0 118 454.0 220 470 220"/>
+  <path class="tier2" d="M438 220H470"/>
+  <path class="tier3" d="M438 322C454.0 322 454.0 220 470 220"/>
+  <path class="arrow" d="M463 215l7 5-7 5"/>
+  <circle class="ring" cx="600" cy="220" r="126"/>
+  <circle class="ring-in" cx="600" cy="220" r="118"/>
+  <svg x="580" y="122" width="40" height="40" viewBox="179 169 655 655"><path class="enso" fill-rule="evenodd" d="M400 759L393 770L385 777L377 783L367 787L356 789L345 788L334 786L324 782L307 771L291 758L277 745L262 729L248 713L236 695L225 677L215 658L208 642L201 623L195 605L191 586L187 567L185 551L184 535L183 518L184 500L186 483L189 465L194 446L199 429L206 411L213 395L222 378L239 349L260 320L279 299L302 279L328 260L355 244L385 231L417 220L451 212L484 207L517 204L551 206L584 210L616 218L647 229L677 243L702 258L726 275L747 295L767 316L783 337L797 360L808 384L818 411L825 438L829 464L830 489L828 513L824 538L817 565L806 592L793 619L780 641L767 661L754 677L738 693L720 708L702 721L683 732L660 742L637 750L622 753L606 756L588 756L572 755L553 752L482 738L505 740L529 739L556 735L587 728L623 718L638 713L656 703L672 690L680 681L692 668L714 637L730 613L741 591L749 566L754 539L756 512L754 482L751 456L745 434L736 411L723 390L709 370L690 350L669 333L646 317L622 304L597 294L572 286L546 282L519 280L493 281L468 285L443 292L428 298L413 305L398 314L384 324L371 334L357 347L345 360L332 374L324 386L316 397L310 410L304 424L299 438L295 452L290 481L289 508L291 536L296 562L303 584L314 607L328 629L345 649L374 679L383 691L391 703L398 720L403 734L403 742L403 749L400 759Z"/></svg>
+  <text class="core" x="600" y="202" text-anchor="middle">在本机整理</text>
+  <text class="t" x="600" y="232" text-anchor="middle">每天发生的事</text>
+  <text class="t" x="600" y="256" text-anchor="middle">你的决定</text>
+  <text class="t" x="600" y="280" text-anchor="middle">能点回的原文</text>
+  <path class="out" d="M730 220C756.0 220 756.0 158 782 158M730 220C756.0 220 756.0 282 782 282"/>
+  <path class="arrow" d="M775 153l7 5-7 5M775 277l7 5-7 5"/>
+  <text class="h" x="796" y="151.0">给你看</text>
+  <text class="s" x="796" y="177.0">在时间线回看当天的事，点开一段读原文。</text>
+  <text class="h" x="796" y="275.0">给 AI 用</text>
+  <text class="s" x="796" y="301.0">AI 通过 MCP 查当前项目进展和历史。</text>
+  <path class="rule" d="M796 220H1156"/>
 </svg>

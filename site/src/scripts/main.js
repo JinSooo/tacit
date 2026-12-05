@@ -311,11 +311,6 @@ if (searchBox) {
 // Theme icon toggle
 const toggle = document.getElementById("theme-toggle");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
-const widgetPicture = document.querySelector(".more-widgets");
-const widgetSource = widgetPicture?.querySelector("source");
-const widgetImg = widgetPicture?.querySelector("img");
-const lightWidget = widgetImg?.getAttribute("src");
-const darkWidget = widgetSource?.getAttribute("srcset");
 
 function syncThemeUi(theme) {
   if (!toggle) return;
@@ -324,18 +319,6 @@ function syncThemeUi(theme) {
   toggle.dataset.activeTheme = isDark ? "dark" : "light";
   toggle.setAttribute("aria-label", label);
   toggle.setAttribute("title", label);
-  if (widgetSource && widgetImg) {
-    if (theme === "dark") {
-      widgetSource.media = "all";
-      widgetImg.src = darkWidget;
-    } else if (theme === "light") {
-      widgetSource.media = "not all";
-      widgetImg.src = lightWidget;
-    } else {
-      widgetSource.media = "(prefers-color-scheme: dark)";
-      widgetImg.src = lightWidget;
-    }
-  }
 }
 
 if (toggle) {

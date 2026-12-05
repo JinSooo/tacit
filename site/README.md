@@ -59,7 +59,7 @@ The site looks like a sheet of paper that keeps filling in as the day goes on. T
 - Use `--paper`, a subtle alternating `--band`, and thin rules to divide sections. On desktop, center each homepage section within the viewport. On mobile, let sections flow. Reserve the copper-green `--accent` for links, the current location, activity bars, and occasional emphasis.
 - The terminal in the `ai` section uses `.band-night`, the same warm charcoal as the icon. The rest of the section and the documentation code blocks stay on the paper background.
 - Use serif type for narrative headings, the Day overview, Task titles, and document titles (`.display`, `.heading`, and `.title`). Use sans serif for body copy, buttons, and interface lists. Set commands, paths, and code in monospace.
-- Build the Timeline, Project, terminal, and widget examples in HTML. That keeps text selectable and readable in either theme. The `more` section can also use the existing `assets/widget-*.png` images.
+- Build the Timeline, Project, search, terminal, and widget examples in HTML so text stays selectable and readable in either theme. Match the app's current layout: rows without dividers, start time in ink and end time muted, and the widget's rail with a copper-green ring for the newest activity.
 - Use the 24 × 24 monochrome symbols from `assets/sources.svg` with a 1.6 px stroke and `currentColor`. The header uses `lang` for language and `sun` / `moon` for theme.
 - Use whitespace or a thin `--line` for separation. Avoid shadows, glows, background gradients, frosted glass, and nested cards.
 - Fade in elements marked `data-reveal` as they enter the viewport. Show their final state immediately under `prefers-reduced-motion: reduce`.

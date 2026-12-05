@@ -18,7 +18,7 @@ if [ "${1:-}" = --check ]; then
   diff -r "$ROOT/assets/icons/generated" "$OUT/assets/icons/generated"
   diff -r "$ROOT/web/public/icons" "$OUT/web/public/icons"
   diff -r "$ROOT/collector/Resources/AppIcon.icon" "$OUT/collector/Resources/AppIcon.icon"
-  for f in mark.svg mark-compact.svg favicon-32.png favicon.ico apple-touch-icon.png icon-192.png; do
+  for f in mark.svg mark-compact.svg enso.svg favicon-32.png favicon.ico apple-touch-icon.png icon-192.png; do
     cmp "$ROOT/site/src/assets/$f" "$OUT/site/src/assets/$f"
   done
   cmp "$ROOT/web/public/favicon.ico" "$OUT/web/public/favicon.ico"
