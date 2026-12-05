@@ -3,6 +3,48 @@ package top.jinso.tacit.audio
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Removes retained untranscribed clips of a conversation and any continuations they own. */
+internal fun AudioErasureStore.eraseConversationAudio(conversationId: String): DeleteConversationAudioResult {
+    val hasTranscripts = transcripts().any { it.getString("conversationId") == conversationId }
+    val clips = clips().associateBy { it.audioClipId() }
+    val selected = clips.values.filter { clip ->
+        val rows = clip.getJSONArray("utterances").objects()
+        clip.optString("conversation") == conversationId && rows.none { it.has("record") } &&
+            (rows.isNotEmpty() || clip.continuationOwner(clips)?.getJSONArray("utterances")?.objects().orEmpty()
+                .none { it.audioContinuation()?.clipId == clip.audioClipId() && it.has("record") })
+    }.mapTo(LinkedHashSet()) { it.audioClipId() }
+    if (selected.isEmpty()) {
+        return if (hasTranscripts) DeleteConversationAudioResult.ALREADY_TRANSCRIBED
+        else DeleteConversationAudioResult.NOT_FOUND
+    }
+    val tails = buildMap {
+        for (id in selected) for (row in clips.getValue(id).getJSONArray("utterances").objects()) {
+            row.audioContinuation()?.let { put(it.clipId, AudioContinuation(id, it.samples)) }
+        }
+    }
+    // Remove newly found tail-only files before the selected clips that identify them on retry.
+    val drop = eraseContinuationPrefixes(clips.values, selected, tails) + selected
+    if (hasTranscripts) {
+        index.optJSONArray("conversations")?.objects()
+            ?.firstOrNull { it.getString("id") == conversationId }
+            ?.let { conv ->
+                val confirmed = conv.optJSONArray("userConfirmedClips")
+                if (confirmed != null) {
+                    val remaining = (0 until confirmed.length()).map { confirmed.getString(it) }
+                        .filterNot { it in drop }
+                    if (remaining.isEmpty()) conv.remove("userConfirmedClips")
+                    else conv.put("userConfirmedClips", JSONArray(remaining))
+                }
+            }
+    }
+    erase(
+        clipIds = drop,
+        removeConversation = { !hasTranscripts && it.getString("id") == conversationId },
+        removeTranscript = { false },
+    )
+    return DeleteConversationAudioResult.DELETED
+}
+
 internal fun AudioErasureStore.eraseRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
     val text = transcripts().filter { it.getString("recordId") == recordId }
     val owners = text.mapTo(HashSet()) { it.getString("clipId") }
@@ -58,24 +100,11 @@ private fun AudioErasureStore.eraseSpeech(
             row.audioContinuation()?.let { put(it.clipId, AudioContinuation(clip.audioClipId(), it.samples)) }
         }
         // A transcript can survive its PCM. Its tail may still be retained after its owner expired.
-        for (transcript in text) for (row in transcript.getJSONArray("utterances").objects()) {
+        for (transcript in text) for (row in transcript.optJSONArray("utterances")?.objects().orEmpty()) {
             row.audioContinuation()?.let { put(it.clipId, AudioContinuation(transcript.getString("clipId"), it.samples)) }
         }
     }
-    for (clip in clips) {
-        val id = clip.audioClipId()
-        if (id in drop) continue
-        val prefix = clip.audioContinuation("previousAudio") ?: continue
-        if (prefix != tails[id] && !wholeOwner(prefix.clipId)) continue
-        require(prefix.samples in 1..clip.getInt("samples"))
-        val noRows = clip.getJSONArray("utterances").length() == 0
-        if (noRows && (clip.getBoolean("analyzed") || prefix.samples == clip.getInt("samples"))) {
-            drop += id
-        } else if (silenceSamples(id, listOf(0 until prefix.samples)) && noRows) {
-            drop += id
-        }
-        // Keep the prefix cursor for a retained file, so analysis of the rest starts at the same sample.
-    }
+    drop += eraseContinuationPrefixes(clips, drop, tails, wholeOwner)
     for ((clip, removed) in trim) {
         val id = clip.audioClipId()
         if (id in drop) continue
@@ -98,4 +127,29 @@ private fun AudioErasureStore.eraseSpeech(
                 .map { it.getString("conversationId") }.toSet()
     }
     erase(drop, { it.getString("id") in empty }, { it.getString("recordId") in removedRecords })
+}
+
+private fun AudioErasureStore.eraseContinuationPrefixes(
+    clips: Iterable<JSONObject>,
+    dropping: Set<String>,
+    tails: Map<String, AudioContinuation>,
+    wholeOwner: (String) -> Boolean = { false },
+): Set<String> {
+    val drop = LinkedHashSet<String>()
+    for (clip in clips) {
+        val id = clip.audioClipId()
+        if (id in dropping) continue
+        val prefix = clip.audioContinuation("previousAudio") ?: continue
+        if (prefix != tails[id] && !wholeOwner(prefix.clipId)) continue
+        val samples = clip.getInt("samples")
+        require(prefix.samples in 1..samples)
+        val noRows = clip.getJSONArray("utterances").length() == 0
+        if (noRows && (clip.getBoolean("analyzed") || prefix.samples == samples)) {
+            drop += id
+        } else if (silenceSamples(id, listOf(0 until prefix.samples)) && noRows) {
+            drop += id
+        }
+        // Keep the prefix cursor for a retained file, so analysis of the rest starts at the same sample.
+    }
+    return drop
 }
