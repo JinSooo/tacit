@@ -50,7 +50,8 @@ struct RootView: View {
       if let app = store.controls as? AppDelegate {
         RestoreBackupSheet(config: app.config, restore: app.restoreHistory, completed: {
           store.clearViewerCacheState()
-        }, finishInitial: app.finishInitialHistoryChoice)
+        }, finishInitial: app.finishInitialHistoryChoice,
+           downloadsSpeechModel: store.capture.recordingEnabled && store.capture.needsSpeechModel)
       }
     }
     .editSheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) { NoteSheet(onSaved: $0) }

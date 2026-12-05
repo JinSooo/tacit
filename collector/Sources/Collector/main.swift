@@ -1194,7 +1194,9 @@ extension AppDelegate: CaptureControlling {
     c.sources = sources.statuses()
     c.installedExtensions = installedExtensions
     c.canDeleteExtensionRecords = config.allowsLocalHub
-    c.audio = enabled("audio") ? audio.status() : []
+    let recordingEnabled = enabled("audio")
+    c.audio = recordingEnabled ? audio.status() : []
+    c.needsSpeechModel = (!recordingEnabled || awaitingHistoryChoice) && !AudioModelDownload.isReady(in: config.dataDir)
     c.microphone = microphoneSetting
     c.microphones = microphoneChoices(setting: c.microphone)
     c.pluginsAvailable = plugins.available

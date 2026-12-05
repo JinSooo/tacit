@@ -83,12 +83,13 @@ struct SourceListRow: View {
 
   var body: some View {
     let s = source
+    let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
+    let status = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
     // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
     HStack(spacing: 12) {
       Button { store.path.append(.source(s.id)) } label: {
         VStack(alignment: .leading, spacing: 4) {
           Text(s.title).foregroundStyle(Palette.ink)
-          let status = s.overviewStatus(paused: paused)
           if !status.isEmpty {
             Text(status).font(.system(size: TextSize.caption))
               .foregroundStyle(s.needsAttention ? Palette.attention : Palette.muted)
@@ -96,7 +97,7 @@ struct SourceListRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel([s.title, s.overviewStatus(paused: paused), L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
+      }.buttonStyle(.plain).accessibilityLabel([s.title, status, L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
       Toggle(s.title, isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) }))
         .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(s.title)).disabled(store.extensions.busy)
       Button { store.path.append(.source(s.id)) } label: {
@@ -146,7 +147,9 @@ struct SourceDetail: View {
       Section {
         Toggle(isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) })) {
           Text(s.title).font(.system(size: TextSize.body, weight: .semibold))
-          if let text = Self.summaries[s.id] { Text(text).foregroundStyle(Palette.muted) }
+          if s.id == "audio", !s.enabled, store.capture.needsSpeechModel {
+            Text(L10n.Settings.firstSpeechModelDownload).foregroundStyle(Palette.muted)
+          } else if let text = Self.summaries[s.id] { Text(text).foregroundStyle(Palette.muted) }
         }
         .toggleStyle(.switch).disabled(store.extensions.busy)
       }

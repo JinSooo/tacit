@@ -288,6 +288,7 @@ struct RestoreBackupSheet: View {
   let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
   let completed: () -> Void
   var finishInitial: (() throws -> Void)? = nil
+  var downloadsSpeechModel = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var folder: URL?
@@ -316,7 +317,8 @@ struct RestoreBackupSheet: View {
         .opacity(animatesWelcome && welcomePhase < 1 ? 0 : 1)
         .offset(y: animatesWelcome && welcomePhase < 1 ? 4 : 0)
       if welcoming {
-        Text(L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
+        Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
+          L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
           .foregroundStyle(Palette.muted)
           .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
           .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)

@@ -243,9 +243,11 @@ final class AudioModelDownload {
 
   static let files = ["silero_vad.onnx", "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
                       "sense-voice/model.int8.onnx", "sense-voice/tokens.txt"]
-  var ready: Bool {
-    let models = config.dataDir.appendingPathComponent("models")
-    return Self.files.allSatisfy { FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path) }
+  var ready: Bool { Self.isReady(in: config.dataDir) }
+
+  static func isReady(in dataDir: URL) -> Bool {
+    let models = dataDir.appendingPathComponent("models")
+    return files.allSatisfy { FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path) }
   }
   var inProgress: Bool { lock.lock(); defer { lock.unlock() }; return running }
 

@@ -44,7 +44,7 @@ public extension L10n {
       "已断开，暂用自带麦克风": "Disconnected. Using the built-in microphone",
       "已断开，找不到自带麦克风": "Disconnected. Built-in microphone unavailable",
       "上次开启录音时崩溃，已暂停录音": "Recording paused after a crash",
-      "正在下载语音模型（约 270 MB），完成后自动开始录音。": "Downloading the speech model. Recording will start after the download",
+      L10n.Settings.downloadingSpeechModel(lang: .zh): L10n.Settings.downloadingSpeechModel(lang: .en),
       "系统声音录音需要 macOS 14.2 或更新版本": "System audio recording requires macOS 14.2 or later",
       "转写程序启动失败，请重新安装 Tacit。": "Transcription couldn't start. Reinstall Tacit",
     ]
