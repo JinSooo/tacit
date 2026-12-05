@@ -573,7 +573,8 @@ internal fun recordingNotice(
 @Composable
 private fun NoticeAction(text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp),
+        // 按钮离右边和文字离左边一样都是 16dp；提示折成两行时也不会一边宽一边窄。
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(text, color = tacitColors.ink)

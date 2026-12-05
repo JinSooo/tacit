@@ -286,7 +286,8 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
         if (activity != null) app.updates.resumePendingInstall(activity)
     }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
+    // 版本号和上面卡片里的行文字对齐。
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = GroupTextInset), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption("Tacit ${BuildConfig.VERSION_NAME}")
         when {
