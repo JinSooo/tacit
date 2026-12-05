@@ -363,6 +363,75 @@ class AudioBoundaryTest {
         assertTrue(disk.transcripts().isEmpty())
     }
 
+    @Test fun deletingAnUntranscribedConversationSilencesItsTailBeforeTheSuccessorIsAnalyzed() {
+        markMe(false)
+        val a = first()
+        elapsed += 30_000
+        val bPcm = FloatArray(block).apply {
+            fill(2f, 0, 4800)
+            fill(3f, block - 4800)
+        }
+        val b = capture(at + 30_000, bPcm, captured = elapsed)
+        assertEquals(b.audioClipId(), process()?.clipId)
+        assertFalse(b.getBoolean("analyzed"))
+        assertFalse(b.has("conversation"))
+        val prefix = AudioContinuation(a.audioClipId(), 4800)
+        assertEquals(prefix, b.audioContinuation("previousAudio"))
+        assertTrue(decoded.isEmpty())
+
+        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+        disk.reload()
+        assertFalse(disk.exists(a.audioClipId()))
+        assertArrayEquals(bPcm.apply { fill(0f, 0, 4800) }, disk.pcm(b.audioClipId()), 0f)
+        val kept = disk.clips().single { it.audioClipId() == b.audioClipId() }
+        assertEquals(prefix, kept.audioContinuation("previousAudio"))
+
+        val c = capture(at + 60_000, FloatArray(block).apply { fill(3f, 0, 4800) })
+        assertNull(process())
+        assertEquals(AudioContinuation(c.audioClipId(), 4800),
+            kept.getJSONArray("utterances").getJSONObject(0).audioContinuation())
+        AudioLedger(disk).confirmConversation(kept.getString("conversation"), setOf(b.audioClipId()))
+        assertNull(process())
+        assertArrayEquals(FloatArray(9600) { 3f }, decoded.single(), 0f)
+        assertEquals(b.audioClipId(), published.single().clipId)
+        assertTrue(published.single().body.endsWith("violet"))
+    }
+
+    @Test fun deletingAnUntranscribedConversationDropsAnUnanalyzedSuccessorWithOnlyItsTail() {
+        markMe(false)
+        val a = first()
+        elapsed += 30_000
+        val b = next()
+        assertEquals(b.audioClipId(), process()?.clipId)
+        assertFalse(b.getBoolean("analyzed"))
+        assertTrue(disk.exists(b.audioClipId()))
+
+        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+        disk.reload()
+        assertFalse(disk.exists(a.audioClipId()))
+        assertFalse(disk.exists(b.audioClipId()))
+        markMe(true)
+        process()
+        assertTrue(decoded.isEmpty())
+        assertTrue(disk.transcripts().isEmpty())
+    }
+
+    @Test fun deletingAPeriodRemovesATranscriptWithoutUtterances() {
+        val clip = first()
+        val id = clip.audioClipId()
+        val transcript = JSONObject().put("recordId", "record:$id").put("clipId", id)
+            .put("conversationId", "fictional-conversation").put("start", at).put("end", at + 30_000)
+        disk.index.put("transcripts", JSONArray().put(transcript))
+        disk.save()
+
+        disk.erasePeriod(at, at + 30_000)
+        disk.reload()
+
+        assertTrue(disk.transcripts().isEmpty())
+        assertFalse(disk.exists(id))
+        assertTrue(disk.exists(anchorId))
+    }
+
     @Test fun periodStartingInTheTailCannotRecreateADeletedTranscript() {
         val a = first()
         val b = next()

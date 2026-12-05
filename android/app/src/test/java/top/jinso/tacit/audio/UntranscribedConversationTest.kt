@@ -97,39 +97,8 @@ class UntranscribedConversationTest {
             speakers.forEach { speakerMeta[it.getString("id")] = it.toString() }
         }
 
-        override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult {
-            val hasTranscripts = transcripts().any { it.getString("conversationId") == conversationId }
-            val selected = clips().filter { clip ->
-                clip.optString("conversation") == conversationId &&
-                    clip.getJSONArray("utterances").objects().none { it.optString("record").isNotEmpty() }
-            }.map { it.getString("id") }.toSet()
-            if (selected.isEmpty()) {
-                return if (hasTranscripts) DeleteConversationAudioResult.ALREADY_TRANSCRIBED
-                else DeleteConversationAudioResult.NOT_FOUND
-            }
-            if (hasTranscripts) {
-                index.optJSONArray("conversations")?.objects()
-                    ?.firstOrNull { it.getString("id") == conversationId }
-                    ?.let { conv ->
-                        val confirmed = conv.optJSONArray("userConfirmedClips")
-                        if (confirmed != null) {
-                            val remaining = (0 until confirmed.length()).map { confirmed.getString(it) }
-                                .filterNot { it in selected }
-                            if (remaining.isEmpty()) conv.remove("userConfirmedClips")
-                            else conv.put("userConfirmedClips", JSONArray(remaining))
-                        }
-                    }
-            }
-            selected.forEach { pcmData.remove(it); clipMeta.remove(it) }
-            index.put("clips", JSONArray(clips().filterNot { it.getString("id") in selected }))
-            if (!hasTranscripts) {
-                val remaining = index.optJSONArray("conversations")?.objects()
-                    ?.filterNot { it.getString("id") == conversationId }
-                if (remaining != null) index.put("conversations", JSONArray(remaining))
-            }
-            save()
-            return DeleteConversationAudioResult.DELETED
-        }
+        override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult =
+            eraseConversationAudio(conversationId)
     }
 
     private class FakeSpeech(private val reply: () -> String = { "这是一段确认补转写的对话" }) : SpeechEngine {
