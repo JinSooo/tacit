@@ -368,6 +368,9 @@ struct HistoryRecordFocus: Equatable {
   private(set) var firstAgentRead: AuditRead?
   @ObservationIgnored private var firstAgentReadRequestBinding: Int?
   @ObservationIgnored private var firstAgentReadOffered = false
+  /// The page is rebuilt whenever data changes (`.id(revision)`), so the shown line is kept here until people leave
+  /// the timeline or the day changes.
+  @ObservationIgnored private(set) var presentedFirstAgentRead: AuditRead?
   var recordsTotal: Int?
   /// 本机自动备份开没开；nil 是还没读到。设置和时间线提醒共用。
   var autoBackup: AutoBackupState?
@@ -472,6 +475,7 @@ struct HistoryRecordFocus: Equatable {
     timelinePendingExpanded = false
     agentReadsToday = nil
     statusCountsSampledAt = nil
+    presentedFirstAgentRead = nil
     recordsTotal = nil
     autoBackup = nil
     backupKeyHint = false
@@ -716,8 +720,11 @@ struct HistoryRecordFocus: Equatable {
   func offerFirstAgentRead(_ read: AuditRead) -> Bool {
     guard firstAgentRead?.id == read.id, !firstAgentReadOffered, !preferences.bool(forKey: FirstAgentRead.preferenceKey) else { return false }
     firstAgentReadOffered = true
+    presentedFirstAgentRead = read
     return true
   }
+
+  func retireFirstAgentRead() { presentedFirstAgentRead = nil }
 
   func markFirstAgentReadSeen() { preferences.set(true, forKey: FirstAgentRead.preferenceKey) }
 

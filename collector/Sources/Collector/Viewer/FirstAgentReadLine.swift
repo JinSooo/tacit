@@ -76,10 +76,20 @@ struct FirstAgentReadLine<Header: View>: View {
       }
     }
     .onChange(of: trigger, initial: true) { _, next in
-      if !next.onToday { presentation = nil }
+      if !next.onToday {
+        if presentation != nil { store.retireFirstAgentRead() }
+        presentation = nil
+      }
       if !next.windowVisible { presentation?.writesInk = false }
-      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport else { return }
-      guard presentation == nil, let read = next.read, let date = read.date,
+      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport, presentation == nil else { return }
+      if let shown = store.presentedFirstAgentRead {
+        // Shown before this page was rebuilt: put it back as it was, without writing the mark again.
+        if let date = shown.date, Calendar.current.isDate(date, inSameDayAs: day) {
+          presentation = Presentation(read: shown, writesInk: false)
+        }
+        return
+      }
+      guard let read = next.read, let date = read.date,
             Calendar.current.isDate(date, inSameDayAs: day), store.offerFirstAgentRead(read) else { return }
       // The line appearing is the moment: people usually open Tacit after the AI tool has already read.
       Motion.animate { presentation = Presentation(read: read, writesInk: true) }
