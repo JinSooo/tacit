@@ -6,6 +6,9 @@ import { DistillStore } from "../src/distill/store.ts";
 import { projectStep, digestStep, type LLM } from "../src/distill/run.ts";
 import { type LLMRequest } from "../src/llm/index.ts";
 import { projectRequest } from "../src/distill/project-request.ts";
+import { isReportedResult, resultQuoteBounds } from "../src/distill/decision-evidence.ts";
+import { ModelCooldown, withModelCooldown } from "../src/distill/cooldown.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
 
 const at = Date.parse("2026-11-13T12:00:00Z");
 const detail = { goal: "固定目录安装", progress: "尚未安装", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] };
@@ -66,6 +69,7 @@ test("跨事项后续证据替代自动未决事实，无新片段仍先更新�
     await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 1);
     expect(ctx.store.facts("thread_id", "old").some(f => f.id === "open")).toBe(false);
     const replacement = ctx.store.facts("thread_id", "old")[0]!;
+    expect(replacement.kind).toBe("inference");
     expect(replacement.text).toContain("后续进展");
     expect(replacement.evidence).toContain(ctx.fresh.id);
     expect(ctx.store.thread("old")).toMatchObject({ brief: null, needs_regen: 1, status: "paused" });
@@ -111,7 +115,8 @@ test("未决状态只写在旧摘要里也可补充后续依据，重复证据�
   const ctx = seed();
   try {
     ctx.db.db.prepare("DELETE FROM facts WHERE id='open'").run();
-    const views = [{ id: "old", title: "安装准备", brief: "尚未安装", project: "合成项目", status: "paused", last: "" }];
+    ctx.store.upsertThread({ ...ctx.store.thread("old")!, brief: "固定目录尚未安装" });
+    const views = [{ id: "old", title: "安装准备", brief: "固定目录尚未安装", project: "合成项目", status: "paused", last: "" }];
     const request = projectRequest(ctx.store, "p", "合成项目", views);
     const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(request.prompt)![1]!);
     const out = { goal: "安装", status: "已验收", people: [], resolutions: [{ open_fact_id: input.summary_targets[0].id,
@@ -128,10 +133,10 @@ test("跨时段会话按结束时间核对后续依据，多个独立引文都�
   const ctx = seed();
   try {
     ctx.db.db.prepare("DELETE FROM facts WHERE id='open'").run();
-    ctx.store.upsertThread({ ...ctx.store.thread("old")!, last_ms: at + 600_000 });
+    ctx.store.upsertThread({ ...ctx.store.thread("old")!, brief: "固定目录尚未安装", last_ms: at + 600_000 });
     const body = "应用包内固定目录安装已经完成，重启后验证服务不再依赖源码。固定目录安装已完成，使用合成数据通过第二次重启。";
     ctx.db.db.prepare("UPDATE records SET body=?,t_end=? WHERE id=?").run(body, new Date(at + 1200_000).toISOString(), ctx.fresh.id);
-    const req = projectRequest(ctx.store, "p", "合成项目", [{ id: "old", title: "安装准备", brief: "尚未安装", project: "合成项目", status: "paused", last: "" }]);
+    const req = projectRequest(ctx.store, "p", "合成项目", [{ id: "old", title: "安装准备", brief: "固定目录尚未安装", project: "合成项目", status: "paused", last: "" }]);
     const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!);
     const resolutions = body.split("。").filter(Boolean).map(quote => ({ open_fact_id: input.summary_targets[0].id,
       by_fact_id: input.facts.find((f: any) => f.kind === "decision").id, record_id: input.completion_evidence[0].id,
@@ -165,8 +170,8 @@ test("项目整理不重送已经明确核对的组合，也不送没有完成�
   } finally { ctx.cleanup(); }
 });
 
-const waitForDelivery = "等供应商确认到货日期";
-const delivery = "周三已到货并签收";
+const waitForDelivery = "等供应商确认展柜灯具到货日期";
+const delivery = "展柜灯具周三已到货并签收";
 type ResolutionInput = {
   resolution_pairs: { open_fact_id: string; by_fact_id: string }[];
   completion_evidence: { id: string; excerpt: string }[];
@@ -189,14 +194,17 @@ function pairModel(answer: (input: ResolutionInput, request: LLMRequest) => obje
   return { llm, requests };
 }
 
-function resultSeed(options: { waiting?: string; result?: string; body?: string; private?: boolean; user?: boolean; unassigned?: boolean; evaluation?: boolean } = {}) {
+function resultSeed(options: { waiting?: string; result?: string; body?: string; private?: boolean; user?: boolean; unassigned?: boolean; evaluation?: boolean; assistant?: boolean } = {}) {
   const ctx = setup(), store = new DistillStore(ctx.db);
   updateGeneral(ctx.db, { language: "zh" });
   store.upsertProject({ id: "p", name: "合成供货", keys: { repos: ["/synthetic/delivery"], hosts: [], chats: [] }, needs_regen: 1 });
   const add = (id: string, text: string, kind: "open" | "inference", time: number, body = text, origin: "llm" | "user" = "llm", sensitivity: "normal" | "private" = "normal") => {
     const evaluation = options.evaluation && id === "B";
-    const record = fixture({ source: evaluation ? "codex.session" : "manual.note", t_start: new Date(time).toISOString(),
-      body: evaluation ? `[我] ${body}` : body, sensitivity, ...(evaluation ? { source_ref: "synthetic-evaluation#test", context: { extra: { tool: "accuracy-eval" } } } : {}) });
+    const assistant = options.assistant && id === "B";
+    const record = fixture({ source: evaluation || assistant ? "codex.session" : "manual.note", t_start: new Date(time).toISOString(),
+      body: evaluation ? `[我] ${body}` : assistant ? `[AI] ${body}` : body, sensitivity,
+      ...(assistant ? { kind: "span", source_ref: "synthetic-install#" + new Date(time).toISOString(), t_end: new Date(time).toISOString() } : {}),
+      ...(evaluation ? { source_ref: "synthetic-evaluation#test", context: { extra: { tool: "accuracy-eval" } } } : {}) });
     expect(ctx.db.ingest([record]).accepted).toBe(1);
     store.upsertThread({ id, title: "合成事项 " + id, project_id: "p", project_hint: "p", domain: "work",
       status: "active", brief: text, detail: { ...detail, progress: text }, last_ms: time, needs_regen: 0 });
@@ -283,8 +291,157 @@ test.each(["omitted", "invalid_citation", "wrong_version"] as const)("组合在 
     expect(ctx.store.fact("fact-A")?.invalid_at).toBeNull();
     expect(ctx.store.getState("project_evidence_at:p")).toBeNull();
     expect(ctx.store.getState("project_resolution_pairs:p")).toEqual({
-      [JSON.stringify(["fact-A", "fact-B"])]: { count: 3, verdict: mode === "omitted" ? mode : "invalid_citation" },
+      version: 2, attempts: { [JSON.stringify(["fact-A", "fact-B"])]: { count: 3, verdict: mode === "omitted" ? mode : "invalid_citation" } },
     });
+  } finally { ctx.cleanup(); }
+});
+
+test("连续三轮限流及冷却不扣配对机会，恢复后仍能关闭", async () => {
+  const ctx = resultSeed();
+  try {
+    let clock = at, limited = 0;
+    const model = pairModel(input => answerWithQuote(input, delivery));
+    const fake: LLM = { async complete<T>(req: LLMRequest) {
+      if (req.task === "project" && limited < 3) {
+        const input: ResolutionInput = JSON.parse(req.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!);
+        expect(input.resolution_pairs).toHaveLength(1);
+        limited++;
+        return { ok: false, error: "rate_limited:429", ms: 1 };
+      }
+      return model.llm.complete<T>(req);
+    } };
+    const step = () => projectStep({ db: ctx.db, llm: withModelCooldown(fake, ctx.store, () => clock) }, ctx.store, clock);
+    for (let i = 1; i <= 3; i++) {
+      await expect(step()).rejects.toBeInstanceOf(ModelCooldown);
+      await expect(step()).rejects.toBeInstanceOf(ModelCooldown);
+      expect(limited).toBe(i);
+      expect(ctx.store.getState("project_resolution_pairs:p")).toBeNull();
+      clock += 31 * 60_000;
+    }
+    await step();
+    expect(model.requests[0]!.resolution_pairs).toHaveLength(1);
+    expect(ctx.store.fact("fact-A")?.invalid_at).toBe(ctx.fresh.t_start);
+    expect(ctx.store.getState("project_resolution_pairs:p")).toMatchObject({ attempts: {
+      [JSON.stringify(["fact-A", "fact-B"])]: { count: 1, verdict: "resolved" },
+    } });
+  } finally { ctx.cleanup(); }
+});
+
+test("旧打断计数可恢复，保留已有结论及有效回复后的新计数", async () => {
+  const ctx = resultSeed();
+  try {
+    const pair = JSON.stringify(["fact-A", "fact-B"]);
+    const checked = JSON.stringify(["other-fact", "fact-B"]);
+    ctx.store.setState("project_resolution_pairs:p", {
+      [pair]: { count: 3, verdict: "interrupted" }, [checked]: { count: 2, verdict: "unrelated" },
+    });
+    const fake = pairModel();
+    await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, at);
+    expect(fake.requests[0]!.resolution_pairs).toHaveLength(1);
+    expect(ctx.store.getState("project_resolution_pairs:p")).toEqual({ version: 2, attempts: {
+      [checked]: { count: 2, verdict: "unrelated" }, [pair]: { count: 1, verdict: "omitted" },
+    } });
+  } finally { ctx.cleanup(); }
+});
+
+test.each([
+  ["展柜灯具到货了。", true], ["展柜闪烁的问题解决了。", true], ["展柜把手修好了。", true],
+  ["货架装配搞定了。", true], ["货架配件发出去了。", true], ["展柜的订单取消了。", true],
+  ["展柜已经安装失败两次。", false], ["展柜已经安装但没成功。", false], ["展柜已验收但未通过。", false],
+  ["展柜系统上线完成后已经回滚下线。", false], ["展柜签收单已发布后被撤回。", false],
+  ["展柜验收结果已发布又被撤销。", false], ["展柜测试已通过但作业已中止。", false],
+  ["展柜灯修好了但又坏了。", false], ["展柜灯已安装还是不行。", false],
+  ["展柜灯具快到货了吗", false], ["要是展柜闪烁解决了就好了。", false],
+  ["We shipped it yesterday.", true], ["The lantern is fixed.", true], ["We resolved the latch issue.", true],
+  ["The panel is done.", true], ["We merged the panel update.", true], ["The supplier delivered it.", true],
+  ["The lantern order was canceled.", true], ["The lantern installed but failed to start.", false],
+  ["We fixed the latch but it didn’t work.", false], ["We deployed the panel and rolled back.", false],
+  ["We merged the latch update and reverted it.", false], ["We completed the panel build but aborted the rollout.", false],
+  ["Has the lantern shipped?", false], ["If the lantern shipped, we could open tomorrow.", false], ["The latch wasn't fixed.", false],
+] as const)("识别中英文结果原话 %s → %s", (text, expected) => {
+  expect(isReportedResult(text)).toBe(expected);
+});
+
+test.each([
+  ["展柜灯具已经安装", "展柜灯具已经安装失败两次。"],
+  ["展柜系统已上线", "展柜系统已上线但已经回滚。"],
+  ["We shipped the lantern", "We shipped the lantern but rolled back."],
+  ["灯具到货了", "灯具快到货了吗？"],
+  ["展柜灯具到货了", "要是展柜灯具到货了就好了。"],
+] as const)("不能截掉失败、疑问或假设来关闭：%s", (quote, body) => {
+  const ctx = resultSeed({ body });
+  try {
+    expect(isReportedResult(quote)).toBe(true);
+    expect(resultQuoteBounds(ctx.db.stored(ctx.fresh.id)!, quote)).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
+test.each([
+  ["展柜灯具已经完成，等待检视", "展柜灯具已经装上", true],
+  ["蔬菜已经完成，问题需要确认", "墨水已经完成，问题需要确认", false],
+  ["The lantern issue needs progress", "The curtain issue needs progress and is done", false],
+  ["Wait for red paint", "The red lantern arrived", false],
+  ["Wait for the lantern", "The lantern arrived", true],
+  ["Wait for the red crate", "The red crate arrived", true],
+] as const)("配对使用具体且足量的共同线索：%s", (waiting, result, eligible) => {
+  const ctx = resultSeed({ waiting, result });
+  try {
+    expect(projectRequest(ctx.store, "p", "合成项目", []).canResolve).toBe(eligible);
+  } finally { ctx.cleanup(); }
+});
+
+test("每天只为配对调用两次，正常项目重写仍可携带配对，次日恢复", async () => {
+  const ctx = resultSeed();
+  try {
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 0 });
+    const fake = pairModel();
+    for (let i = 0; i < 3; i++) await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, at + i);
+    expect(fake.requests).toHaveLength(2);
+    expect(ctx.store.getState("project_resolution_daily:p")).toEqual({ date: localDateString(at), count: 2 });
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, at + 3);
+    expect(fake.requests[2]!.resolution_pairs).toHaveLength(1);
+    expect(ctx.store.getState("project_resolution_daily:p")).toEqual({ date: localDateString(at), count: 2 });
+    ctx.add("new-delivery", "展柜灯具补货也已到货并签收。", "inference", at + 4);
+    await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, at + 5);
+    expect(fake.requests).toHaveLength(3);
+    const tomorrow = localDayStartAt(at, 1);
+    await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, tomorrow);
+    expect(fake.requests[3]!.resolution_pairs).toHaveLength(1);
+    expect(ctx.store.getState("project_resolution_daily:p")).toEqual({ date: localDateString(tomorrow), count: 1 });
+  } finally { ctx.cleanup(); }
+});
+
+test("简略版未决文字变化后，重新核对同一份后续依据", () => {
+  const ctx = resultSeed();
+  try {
+    ctx.db.db.prepare("DELETE FROM facts WHERE id='fact-A'").run();
+    ctx.store.upsertThread({ ...ctx.store.thread("A")!, brief: "等待展柜灯具到货" });
+    const review = () => {
+      const t = ctx.store.thread("A")!;
+      return projectRequest(ctx.store, "p", "合成供货", [{ id: t.id, title: t.title, brief: t.brief!, project: "合成供货", status: t.status, last: "" }]);
+    };
+    const first = review();
+    expect(first.canResolve).toBe(true);
+    const input = JSON.parse(first.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!) as ResolutionInput;
+    first.apply({ goal: "", status: "", people: [], unrelated_pairs: input.resolution_pairs }, at);
+    expect(review().canResolve).toBe(false);
+    ctx.store.upsertThread({ ...ctx.store.thread("A")!, brief: "等待展柜灯具签收单" });
+    expect(review().canResolve).toBe(true);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["decision", "rejected"] as const)("AI 报告的结果关闭未决时只补写推测：%s", async kind => {
+  const ctx = resultSeed({ assistant: true });
+  try {
+    ctx.db.db.prepare("UPDATE facts SET kind=?, confidence=1 WHERE id='fact-B'").run(kind);
+    const fake = pairModel(input => answerWithQuote(input, delivery));
+    await projectStep({ db: ctx.db, llm: fake.llm }, ctx.store, at + 1);
+    const closed = ctx.store.fact("fact-A")!;
+    expect(closed.invalid_at).toBe(ctx.fresh.t_start);
+    const replacement = ctx.store.fact(closed.superseded_by!)!;
+    expect(replacement).toMatchObject({ kind: "inference", origin: "llm", confidence: 0.79 });
+    expect(ctx.store.decisionCitations(closed.id, replacement.id)?.current?.record_id).toBe(ctx.fresh.id);
   } finally { ctx.cleanup(); }
 });
 
