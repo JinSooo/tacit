@@ -19,7 +19,7 @@ struct AXSnapshot {
 /// 读前台应用聚焦窗口的辅助功能树。
 /// 实验 0-B 的约束：只读聚焦窗口；每次扫描有元素数和时间上限；跳过与窗口可见区域不相交的子树。
 ///
-/// 遍历方式：每个元素一次 IPC 批量取角色、子节点、位置、尺寸（逐个属性取要 3–5 次，实测慢一到三倍）；
+/// 遍历方式：每个元素一次 IPC 批量取角色、子角色、子节点、位置、尺寸（逐个属性取要 3–5 次，实测慢一到三倍）；
 /// 所有元素都做可见性剪枝；同一层子节点按面积从大到小访问，让主内容区先于侧栏、工具栏用掉预算；
 /// 输出时再按文档顺序（子节点下标路径）排序，正文顺序不受访问顺序影响。
 /// 深度上限 60：Electron 应用（如 Claude 桌面版）的树超过 40 层。
@@ -37,7 +37,7 @@ final class AXReader {
 
   private let textRoles: Set<String> = ["AXStaticText", "AXTextField", "AXHeading", "AXComboBox"]
   private let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
-  private let batchAttributes = [kAXRoleAttribute, kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+  private let batchAttributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
 
   struct Walk {
     var deadline: Date
@@ -50,7 +50,13 @@ final class AXReader {
     var url: String?
   }
 
-  struct Node { var el: AXUIElement; var role: String; var kids: [AXUIElement]; var frame: CGRect? }
+  struct Node {
+    var el: AXUIElement
+    var role: String
+    var subrole: String?
+    var kids: [AXUIElement]
+    var frame: CGRect?
+  }
 
   /// Electron 需要显式打开辅助功能树；每个进程只设一次，反复设置会让前台卡顿。
   func prepare(pid: pid_t) {
@@ -105,13 +111,13 @@ final class AXReader {
     w.calls += 1; w.elements += 1
     var out: CFArray?
     guard AXUIElementCopyMultipleAttributeValues(el, batchAttributes, AXCopyMultipleAttributeOptions(rawValue: 0), &out) == .success,
-          let vals = out as? [AnyObject], vals.count == 4 else { return nil }
-    return Node(el: el, role: vals[0] as? String ?? "", kids: vals[1] as? [AXUIElement] ?? [],
-                frame: rect(vals[2], vals[3]))
+          let vals = out as? [AnyObject], vals.count == 5 else { return nil }
+    return Node(el: el, role: vals[0] as? String ?? "", subrole: vals[1] as? String,
+                kids: vals[2] as? [AXUIElement] ?? [], frame: rect(vals[3], vals[4]))
   }
 
-  private func visitFast(_ n: Node, visible: CGRect?, depth: Int, path: [Int], _ w: inout Walk) {
-    if n.role == "AXSecureTextField" { return }
+  func visitFast(_ n: Node, visible: CGRect?, depth: Int, path: [Int], _ w: inout Walk) {
+    if n.role == kAXSecureTextFieldSubrole || n.subrole == kAXSecureTextFieldSubrole { return }
     if editableRoles.contains(n.role), collectEditable(n, path: path, &w) { return }
     collectText(n.el, role: n.role, path: path, &w)
     if depth >= maxDepth { w.truncated = true; return }
