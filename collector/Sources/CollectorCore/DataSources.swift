@@ -41,6 +41,11 @@ public enum DataSourceCatalog {
   ]
   public static var plugins: [DataSourceDescriptor] { all.filter { $0.kind == .plugin } }
   public static func descriptor(_ id: String) -> DataSourceDescriptor? { all.first { $0.id == id } }
+
+  public static func extensionID(for source: String) -> String? {
+    guard source.hasPrefix("plugin.ext_") else { return nil }
+    return source.dropFirst("plugin.".count).replacingOccurrences(of: "_", with: "-")
+  }
 }
 
 /// 开关存储的最小接口；采集端用 UserDefaults，测试用内存字典。

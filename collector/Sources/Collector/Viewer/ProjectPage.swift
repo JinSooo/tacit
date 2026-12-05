@@ -112,7 +112,7 @@ struct ProjectPage: View {
       VStack(alignment: .leading, spacing: 8) {
         sectionTitle(L10n.pendingProjectEvidence)
         ForEach(pendingEvidence.records) { record in
-          let source = SourceInfo.name(record.source)
+          let source = SourceInfo.name(record.source, catalog: store.capture.sources)
           let time = ViewerTime.parse(record.tStart).map { "\(Fmt.date($0)) \(ViewerFormat.clock($0))" }
           Button {
             store.path.append(.projectEvidenceRecord(project: id, record: record.id))
