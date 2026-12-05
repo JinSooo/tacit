@@ -468,7 +468,13 @@ test("two encrypted Hubs keep exclusions through real export, import and frozen 
         const store = new DistillStore(db), prompts: string[] = [];
         const llm: LLM = { async complete<T>(request: { prompt: string }) {
           prompts.push(request.prompt);
-          return { ok: true, data: emptyDayOutput as T, ms: 1 };
+          const { activities } = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(request.prompt)![1]!) as {
+            activities: { key: string; evidence: { key: string; secondary?: boolean }[] }[];
+          };
+          return { ok: true, data: { ...emptyDayOutput, items: activities.map(a => ({
+            activity: a.key, title: "Reviewed the markers", description: "Checked the markers at the orchard.",
+            refs: [a.evidence.find(e => !e.secondary)!.key],
+          })) } as T, ms: 1 };
         } };
         expect((await dayStep({ db, llm }, store, date, at)).ok).toBe(true);
         expect(prompts.join()).toContain("Synthetic glass carousel");
