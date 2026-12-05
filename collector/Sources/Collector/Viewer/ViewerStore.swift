@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 // 只引入用到的类型：CollectorCore 里有个叫 Observation 的结构体，会挡住 @Observable 宏展开要找的 Observation 模块。
 import enum CollectorCore.CaptureFooterStatus
+import struct CollectorCore.AuditRead
 import struct CollectorCore.Project
 import struct CollectorCore.LoginStartup
 import struct CollectorCore.DistillRequestInfo
@@ -266,6 +267,9 @@ struct HistoryRecordFocus: Equatable {
   let update = UpdateNotice()
   /// `/v1/status` 里 AI 工具今天读了几次、库里一共几条；主窗口开着时每分钟取一次，取不到就是 nil。
   var agentReadsToday: Int?
+  private(set) var firstAgentRead: AuditRead?
+  @ObservationIgnored private var firstAgentReadRequestBinding: Int?
+  @ObservationIgnored private var firstAgentReadOffered = false
   var recordsTotal: Int?
   /// 本机自动备份开没开；nil 是还没读到。设置和时间线提醒共用。
   var autoBackup: AutoBackupState?
@@ -287,6 +291,7 @@ struct HistoryRecordFocus: Equatable {
   var revision = 0 {
     didSet {
       guard revision != oldValue else { return }
+      firstAgentRead = nil
       let own = !suppressRevisionCallback
       reading = reading.samePlace(keepingSelection: own)
       settingsReading = settingsReading.samePlace(keepingSelection: own)
@@ -559,17 +564,49 @@ struct HistoryRecordFocus: Equatable {
       let agentReadsToday: Int?
       let records: Records?
     }
+    let binding = bindingRevision
     do {
       let status = try await api.get(Status.self, "/v1/status", device: .init("status.get"))
       try Task.checkCancellation()
+      guard binding == bindingRevision else { return }
       agentReadsToday = status.agentReadsToday
       recordsTotal = status.records?.total
+      await refreshFirstAgentRead()
     } catch is CancellationError {
     } catch {
+      guard binding == bindingRevision else { return }
       agentReadsToday = nil
       recordsTotal = nil
     }
   }
+
+  private func refreshFirstAgentRead() async {
+    let binding = bindingRevision
+    let viewerRevision = revision
+    let now = Date.now
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: now)
+    guard (agentReadsToday ?? 0) > 0, !firstAgentReadOffered, !preferences.bool(forKey: FirstAgentRead.preferenceKey),
+          firstAgentRead?.date.map({ calendar.isDate($0, inSameDayAs: today) }) != true,
+          firstAgentReadRequestBinding != binding else { return }
+    firstAgentReadRequestBinding = binding
+    defer { if firstAgentReadRequestBinding == binding { firstAgentReadRequestBinding = nil } }
+    guard let page = try? await api.audit(tool: nil, cursor: nil), !Task.isCancelled,
+          binding == bindingRevision, viewerRevision == revision, calendar.isDate(.now, inSameDayAs: today) else { return }
+    switch FirstAgentRead.select(page.reads, now: now, calendar: calendar) {
+    case .previousDay: markFirstAgentReadSeen()
+    case .today(let read): firstAgentRead = read
+    case .none: break
+    }
+  }
+
+  func offerFirstAgentRead(_ read: AuditRead) -> Bool {
+    guard firstAgentRead?.id == read.id, !firstAgentReadOffered, !preferences.bool(forKey: FirstAgentRead.preferenceKey) else { return false }
+    firstAgentReadOffered = true
+    return true
+  }
+
+  func markFirstAgentReadSeen() { preferences.set(true, forKey: FirstAgentRead.preferenceKey) }
 
   func deviceName(_ id: String) -> String { HistoryDeviceFilter.label(id, names: deviceNames) }
 
