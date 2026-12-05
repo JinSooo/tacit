@@ -2,9 +2,10 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { RecordV1 } from "../../packages/record/index.ts";
 import { sessionDirectories } from "../../plugins/agent-sessions/adapter-fixture.ts";
 import type { State } from "../../plugins/agent-sessions/main.ts";
-import { HubDB } from "../src/db.ts";
+import { HubDB, type IngestResult } from "../src/db.ts";
 import * as fileOperations from "../src/file-operations.ts";
 import { jsonLines } from "../src/jsonl.ts";
 import { runPlugin, type PluginStdioTransport } from "../src/run-plugin.ts";
@@ -40,9 +41,9 @@ function setup() {
   const folder = join(directories.claudeDir, "projects", "example");
   fs.mkdirSync(folder, { recursive: true });
   const source = join(folder, "session.jsonl");
-  const append = (text: string, minute: number, modified = minute) => {
+  const append = (text: string, minute: number, modified = minute, sessionId = "synthetic-session") => {
     fs.appendFileSync(source, JSON.stringify({
-      type: "user", sessionId: "synthetic-session", timestamp: new Date(hour + minute * MINUTE).toISOString(),
+      type: "user", sessionId, timestamp: new Date(hour + minute * MINUTE).toISOString(),
       message: { role: "user", content: [{ type: "text", text }] },
     }) + "\n");
     fs.utimesSync(source, (hour + modified * MINUTE) / 1000, (hour + modified * MINUTE) / 1000);
@@ -58,6 +59,39 @@ function setup() {
   };
   return { root, stateDir, stateFile, pendingFile, dataDir, command, masterKey, env, source, append, run, stored, inspect, db };
 }
+
+function receiver(handle: (records: RecordV1[], request: number) => IngestResult | undefined) {
+  const requests: RecordV1[][] = [];
+  let response: string | undefined;
+  const stdio: PluginStdioTransport = {
+    input: { async *[Symbol.asyncIterator]() { while (response) yield response; } },
+    write(line) {
+      const { id, records } = JSON.parse(line) as { id: number; records: RecordV1[] };
+      requests.push(records);
+      const result = handle(records, requests.length);
+      response = result && JSON.stringify({ type: "ingest_result", id, ok: true, result }) + "\n";
+    },
+  };
+  return { requests, options: { db: undefined, transport: "stdio" as const, stdio } };
+}
+
+function corruptFrame(file: string, index: number) {
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const frame = lines[index + 1]!;
+  expect(frame.length).toBeGreaterThan(8);
+  lines[index + 1] = (frame[0] === "A" ? "B" : "A") + frame.slice(1);
+  fs.writeFileSync(file, lines.join("\n"));
+}
+
+function collectLogs() {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  cleanup.push(() => log.mockRestore());
+  return log;
+}
+
+const restartLog = JSON.stringify({
+  location: "plugin.session_checkpoint_restarted", name: "Error", code: "session_state_restarted",
+});
 
 test("waiting session text is redacted and encrypted, then delivered once even after the source disappears", async () => {
   const s = setup();
@@ -176,6 +210,185 @@ test("a killed runner replays the frozen batch after lost ACK before sending a l
     expect.objectContaining({ source_ref: `${ref}#2`, body: `[我] ${late}` }),
   ]);
   expect(await s.run(10)).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test.each(["missing-key", "state-authentication", "missing-checkpoint"] as const)("checkpoint reset preserves acknowledged coverage (%s)", async reason => {
+  const s = setup();
+  const sessionId = reason === "state-authentication" ? "s".repeat(475) : "synthetic-session";
+  s.append(pendingText, 1, 1, sessionId);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  const appended = "synthetic same-hour follow-up";
+  s.append(appended, 6, 6, sessionId);
+  expect(await s.run(7)).toMatchObject({ accepted: 0, stateWritten: true });
+  const receipts = fs.readFileSync(join(s.stateDir, "delivery.sqlite"));
+  for (const text of [pendingText, appended, s.source, sessionId]) {
+    expect(receipts.includes(text)).toBe(false);
+  }
+  const store = openSecretStore({ dataDir: s.dataDir, env: s.env });
+  if (reason === "state-authentication") store.write(account, "a3".repeat(32));
+  else store.remove(account);
+  if (reason === "missing-checkpoint") fs.unlinkSync(s.stateFile);
+  expect(await s.run(10)).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  expect(s.stored()).toEqual([
+    expect.objectContaining({ body: `[我] ${pendingText}` }),
+    expect.objectContaining({ body: `[我] ${appended}` }),
+  ]);
+  expect(await s.run(11)).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("reimporting a recovered hour after its part counter expires does not reuse the old reference", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  expect(await s.run(2)).toMatchObject({ accepted: 0, stateWritten: true });
+  openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  const later = 10 * 24 * 60;
+  expect(await s.run(later)).toMatchObject({ accepted: 0, stateWritten: true });
+  const appended = "synthetic late historical entry";
+  s.append(appended, 2, later);
+  const command = [...s.command, "--since", new Date(hour).toISOString()];
+  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  expect(s.stored()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ body: `[我] ${pendingText}` }),
+    expect.objectContaining({ body: `[我] ${appended}` }),
+  ]));
+  expect(s.stored()).toHaveLength(2);
+  expect(await s.run(later + 5, { command })).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+function appendBatch(s: ReturnType<typeof setup>, firstText = pendingText) {
+  s.append(firstText, 1);
+  for (let i = 1; i <= 200; i++) s.append(`synthetic entry ${i}`, 1, 1, `synthetic-extra-${i}`);
+}
+
+test("a damaged suffix is rebuilt after acknowledged frames and a concurrent source append", async () => {
+  const s = setup();
+  appendBatch(s, `${syntheticToken} ${pendingText}`);
+  expect(await s.run(2)).toMatchObject({ accepted: 0, stateWritten: true });
+  const log = collectLogs();
+  const transport = receiver((records, request) => request === 1 ? s.db.ingest(records) : undefined);
+  expect(await s.run(5, transport.options)).toMatchObject({ accepted: 200, rejected: 1, failure: "storage" });
+  expect(transport.requests.map(records => records.length)).toEqual([200, 1]);
+  const files = [s.stateFile, s.pendingFile, join(s.stateDir, "delivery.sqlite")];
+  const bytes = files.map(file => fs.readFileSync(file));
+  expect(await s.run(6, { env: { RA_MASTER_KEY_FILE: join(s.root, "missing-key") } })).toMatchObject({ failure: "storage" });
+  expect(files.map(file => fs.readFileSync(file))).toEqual(bytes);
+  corruptFrame(s.pendingFile, 200);
+  const appended = "synthetic content added during recovery";
+  s.append(appended, 6);
+  expect(await s.run(10)).toMatchObject({ accepted: 2, duplicates: 0, rejected: 0, stateWritten: true });
+  expect(s.stored()).toHaveLength(202);
+  expect(s.stored().filter(record => /synthetic-session#/.test((record as RecordV1).source_ref!))).toEqual([
+    expect.objectContaining({ body: `[我] [已脱敏:OpenAI] ${pendingText}` }),
+    expect.objectContaining({ body: `[我] ${appended}` }),
+  ]);
+  expect(log.mock.calls.filter(([line]) => line === restartLog)).toHaveLength(1);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+});
+
+test("an interrupted runner seeks past acknowledged frames on the next run", async () => {
+  const s = setup();
+  appendBatch(s);
+  const transport = receiver(records => {
+    const result = s.db.ingest(records);
+    process.emit("SIGTERM", "SIGTERM");
+    return result;
+  });
+  expect(await s.run(5, transport.options)).toMatchObject({ accepted: 200, exitCode: 143, failure: "interrupted" });
+  expect(transport.requests.map(records => records.length)).toEqual([200]);
+  expect(fs.existsSync(s.pendingFile)).toBe(true);
+  // The acknowledged prefix doesn't have to be decoded or even intact to resume.
+  corruptFrame(s.pendingFile, 0);
+  const log = collectLogs();
+  const resumed = receiver(records => s.db.ingest(records));
+  expect(await s.run(6, resumed.options)).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  expect(resumed.requests.map(records => records.length)).toEqual([1]);
+  expect(s.stored()).toHaveLength(201);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+  expect(log.mock.calls.filter(([line]) => line === restartLog)).toHaveLength(0);
+});
+
+test("a receiver rejection counts once and does not block the batch or the scan", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  s.append("synthetic unsupported entry", 1, 1, "synthetic-unsupported");
+  const unavailable = receiver(() => undefined);
+  expect(await s.run(5, unavailable.options)).toMatchObject({ failure: "storage" });
+  expect(fs.existsSync(s.pendingFile)).toBe(true);
+  const appended = "synthetic entry after batch publication";
+  s.append(appended, 6);
+  const transport = receiver(records => s.db.ingest(records.map(record =>
+    record.source_ref?.startsWith("synthetic-unsupported#") ? { ...record, source: "unsupported.session" } : record), "mac", "mac"));
+  const log = collectLogs();
+  expect(await s.run(10, transport.options)).toMatchObject({
+    accepted: 2, duplicates: 0, rejected: 1, exitCode: 0, failure: "rejected", stateWritten: true,
+  });
+  expect(transport.requests.map(records => records.length)).toEqual([2, 1]);
+  expect(s.stored()).toEqual([
+    expect.objectContaining({ body: `[我] ${pendingText}` }),
+    expect.objectContaining({ body: `[我] ${appended}` }),
+  ]);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+  expect(log.mock.calls).toEqual([[JSON.stringify({
+    location: "plugin.session_checkpoint_rejected", name: "Error", code: "session_record_rejected",
+  })]]);
+  expect(await s.run(11)).toMatchObject({ accepted: 0, rejected: 0, duplicates: 0 });
+});
+
+test.each([false, true])("losing the key for the first pending batch logs its discard (baseline: %s)", async baseline => {
+  const s = setup();
+  s.append(pendingText, 1);
+  if (baseline) {
+    fs.mkdirSync(s.stateDir, { recursive: true });
+    fs.writeFileSync(s.stateFile, JSON.stringify({ version: 3, since: hour }));
+  }
+  expect(await s.run(5, receiver(() => undefined).options)).toMatchObject({ failure: "storage" });
+  expect(fs.existsSync(s.stateFile)).toBe(baseline);
+  expect(fs.existsSync(s.pendingFile)).toBe(true);
+  openSecretStore({ env: s.env, dataDir: s.dataDir }).remove(account);
+  const log = collectLogs();
+  expect(await s.run(6)).toMatchObject({ accepted: 1, stateWritten: true });
+  expect(log.mock.calls).toEqual([[restartLog]]);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+});
+
+test("damage detected in the newly published batch logs its discard once", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  const log = collectLogs();
+  const replace = fileOperations.replaceFile;
+  const damage = spyOn(fileOperations, "replaceFile").mockImplementation((from, to) => {
+    replace(from, to);
+    if (to === s.pendingFile) corruptFrame(to, 0);
+  });
+  try {
+    expect(await s.run(5)).toMatchObject({ accepted: 0, stateWritten: false });
+  } finally { damage.mockRestore(); }
+  expect(log.mock.calls).toEqual([[restartLog]]);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
+  expect(await s.run(6)).toMatchObject({ accepted: 1, stateWritten: true });
+  expect(log.mock.calls).toEqual([[restartLog]]);
+});
+
+test("an existing v3 batch without receipts is still delivered under its original reference", async () => {
+  const s = setup();
+  fs.mkdirSync(s.stateDir, { recursive: true });
+  const store = openSessionCheckpoint(s.stateDir, { dataDir: s.dataDir, env: s.env });
+  try {
+    const stage = store.stage();
+    try {
+      const time = new Date(hour).toISOString();
+      stage.record({
+        id: "0".repeat(26), schema: 1, device: "mac", source: "claude_code.session", source_ref: `synthetic-upgrade#${time}`,
+        kind: "span", t_start: time, t_end: time, context: {}, title: "synthetic", body: pendingText,
+        capture: { method: "file" }, sensitivity: "normal",
+      });
+      expect(stage.publish({ version: 2, since: hour, replaySince: hour, files: {}, sessions: {} })).toBe(false);
+    } finally { stage.discard(); }
+  } finally { store.close(); }
+  expect(await s.run(5)).toMatchObject({ accepted: 1, duplicates: 0, stateWritten: true });
+  expect(s.stored()).toEqual([expect.objectContaining({ source_ref: `synthetic-upgrade#${new Date(hour).toISOString()}` })]);
+  expect(fs.existsSync(s.pendingFile)).toBe(false);
 });
 
 function legacyState(text = pendingText) {

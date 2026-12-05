@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 export interface Message { time: number; role: "user" | "assistant"; text: string; redactions?: number }
-type Row = Omit<Message, "text"> & { text: Uint8Array };
+export interface BufferedMessage { message: Message; hash: string | null }
+type Row = Omit<Message, "text"> & { text: Uint8Array; hash: string | null };
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const HEADER_BYTES = NONCE_BYTES + TAG_BYTES;
@@ -27,7 +28,7 @@ export function messageBuffer() {
     `);
     const key = randomBytes(32);
     const insert = db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(bucket, hash) DO NOTHING");
-    const ordered = db.query<Row, [number]>("SELECT time, role, text, redactions FROM messages WHERE bucket = ? ORDER BY time, rowid");
+    const ordered = db.query<Row, [number]>("SELECT time, role, text, redactions, hash FROM messages WHERE bucket = ? ORDER BY time, rowid");
     const hashes = db.query<{ hash: string }, [number]>("SELECT hash FROM messages WHERE bucket = ? AND hash IS NOT NULL");
     const size = db.query<{ count: number; bytes: number; first: number | null }, [number]>(`SELECT count(*) AS count, COALESCE(sum(length(text) - ${HEADER_BYTES}), 0) AS bytes, min(time) AS first FROM messages WHERE bucket = ?`);
     return {
@@ -39,13 +40,14 @@ export function messageBuffer() {
         cipher.final();
         insert.run(bucket, message.time, message.role, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]), message.redactions ?? 0, hash);
       },
-      *messages(bucket: number): Generator<Message> {
+      *messages(bucket: number): Generator<BufferedMessage> {
         for (const row of ordered.iterate(bucket)) {
           const decipher = createDecipheriv("aes-256-gcm", key, row.text.subarray(0, NONCE_BYTES));
           decipher.setAuthTag(row.text.subarray(NONCE_BYTES, HEADER_BYTES));
           const text = decipher.update(row.text.subarray(HEADER_BYTES));
           decipher.final();
-          yield { time: row.time, role: row.role, text: text.toString("utf16le"), ...(row.redactions ? { redactions: row.redactions } : {}) };
+          const message = { time: row.time, role: row.role, text: text.toString("utf16le"), ...(row.redactions ? { redactions: row.redactions } : {}) };
+          yield { message, hash: row.hash };
         }
       },
       hashes: (bucket: number) => hashes.iterate(bucket),

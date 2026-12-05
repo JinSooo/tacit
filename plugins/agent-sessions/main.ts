@@ -7,7 +7,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { messageBuffer, type Message } from "./message-buffer.ts";
+import { messageBuffer, type BufferedMessage, type Message } from "./message-buffer.ts";
 import { adapters, adaptersByCheckpointKey } from "./adapters/index.ts";
 import type { DatabaseProgress, SessionDirectories } from "./adapters/types.ts";
 
@@ -22,11 +22,16 @@ const PENDING_BYTES = 32 * 1024 * 1024;
 const PENDING_MESSAGES = 20_000;
 const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试";
 interface SessionWarnings { unrecognized?: number; damaged?: number }
-interface Bucket { part: number; messages: Message[] }
+interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[] }
 interface Session { provider: string; id: string; cwd: string | null; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
 interface FileProgress { offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null; skipped?: true; skipVersion?: number }
-export interface State { version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress }; sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress } }
-export interface Options extends SessionDirectories { device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number; since?: number; state?: State; excludeDirs?: string[]; onRecord?: (record: RecordV1) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
+export interface State { version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress }; sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress }; recoveryNamespace?: string }
+export interface SessionReceipt { hour: number; hashes: string[] }
+export interface Options extends SessionDirectories { device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number; since?: number; state?: State; confirmed?: string[]; excludeDirs?: string[]; onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
+const receiptHash = (session: string, hash: string) => digest([session, hash]);
 
 function repoRoot(cwd: string | null, paths: typeof path, exists: (file: string) => boolean): string | null {
   if (!cwd || !paths.isAbsolute(cwd)) return null;
@@ -44,31 +49,45 @@ function shorten(text: string, length: number): string {
   return capturePrefix(text, end);
 }
 
-async function emitBucket(options: Options, session: Session, hour: string, bucket: Bucket, messages: Iterable<Message>) {
+async function emitBucket(options: Options, session: Session, hour: string, bucket: Bucket,
+  messages: Iterable<BufferedMessage>, replay?: string, expired = false) {
   const { id: app, label: name, source } = adaptersByCheckpointKey.get(session.provider)!.tool;
   const windows = (options.platform ?? process.platform) === "win32";
   const paths = windows ? path.win32 : path;
   const cwd = session.cwd && windows && /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(session.cwd)
     ? repositoryPath(session.cwd, "win32") : session.cwd;
   const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
-  const ref = `${session.id}#${new Date(Number(hour)).toISOString()}`;
+  // A reset can change grouping and lose the old part numbers. Keep the same session
+  // prefix for grouping, with a fresh namespace for the reconstructed record numbers.
+  // Leave room within source_ref's 512 characters for the namespace, hour and part.
+  const sessionRef = replay && session.id.length > 430 && [...session.id].length > 430
+    ? `${shorten(session.id, 397)}~${digest(session.id).slice(0, 32)}`
+    : session.id;
+  const hourRef = new Date(Number(hour)).toISOString();
+  const ref = `${sessionRef}${replay ? `#r${replay}` : ""}#${hourRef}`;
   let body = "", firstUser: string | undefined, start = 0, end = 0, redactions = 0;
+  let hashes: string[] = [];
   const flush = async () => {
     const part = bucket.part + 1;
+    // An explicit import can revisit a recovered hour after its part counter
+    // expired. Identify its records by the actual messages so part 1 can't collide.
+    const sourceRef = replay && expired
+      ? `${sessionRef}#r${digest([hashes, start, end, body]).slice(0, 32)}#${hourRef}`
+      : part === 1 ? ref : `${ref}#${part}`;
     const record: RecordV1 = {
       id: ulid(), schema: 1, device: options.device, source,
-      source_ref: part === 1 ? ref : `${ref}#${part}`,
+      source_ref: sourceRef,
       kind: "span", t_start: toLocalIso(start), t_end: toLocalIso(end),
       context: { app, cwd, repo }, title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
       body, capture: { method: "file" }, sensitivity: redactions ? "redacted" : "normal",
       ...(redactions ? { redactions } : {}),
     };
     if (!validateRecord(record).ok) throw new Error("记录不符合契约");
-    await options.onRecord?.(record);
+    await options.onRecord?.(record, { hour: Number(hour), hashes });
     bucket.part = part;
-    body = ""; firstUser = undefined; redactions = 0;
+    body = ""; firstUser = undefined; redactions = 0; hashes = [];
   };
-  for (const message of messages) {
+  for (const { message, hash } of messages) {
     let text = message.text;
     if (message.role === "assistant" && text.length > 4000) {
       const prefix = shorten(text, 4000);
@@ -80,6 +99,7 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
     if (!body) start = message.time;
     end = message.time;
     redactions += message.redactions ?? 0;
+    if (hash) hashes.push(receiptHash(`${session.provider}:${session.id}`, hash));
     if (firstUser === undefined && message.role === "user") firstUser = shorten(message.text, 40);
     body += body ? "\n\n" + rendered : rendered;
   }
@@ -117,6 +137,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   // 窗口内已输出过的消息靠 seen 跳过，更早的靠 hub 按 source_ref 去重；state 的增量游标不倒退。
   const rescan = options.state !== undefined && options.since !== undefined;
   const floor = rescan ? options.since! : Math.max(state.since, state.replaySince);
+  const confirmed = new Set(options.confirmed);
+  const wasConfirmed = (key: string, hash: string) => confirmed.size > 0 && confirmed.has(receiptHash(key, hash));
   const seen = new Map<string, Set<string>>();
   const bucketIds = new Map<Bucket, number>();
   const add = (bucket: Bucket, message: Message, hash: string | null) => {
@@ -127,7 +149,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const queueMessage = (key: string, session: Session, message: Message | undefined) => {
     if (!message || message.time < floor) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
-    const hash = createHash("sha256").update(JSON.stringify([message.time, message.role, message.text])).digest("hex");
+    const hash = messageHash(message);
+    if (wasConfirmed(key, hash)) return;
     let known = seen.get(key);
     if (!known) { known = new Set(Object.values(session.seen).flat()); seen.set(key, known); }
     if (known.has(hash)) return;
@@ -135,8 +158,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
     add(bucket, message, hash);
   };
-  for (const session of Object.values(state.sessions)) for (const bucket of Object.values(session.buckets)) {
-    for (const message of bucket.messages) add(bucket, message, null);
+  // A deferred session keeps its original checkpoint, so only replace waiting
+  // arrays when processing the corresponding buckets below.
+  for (const [key, session] of Object.entries(state.sessions)) for (const bucket of Object.values(session.buckets)) {
+    for (const [index, message] of bucket.messages.entries()) {
+      const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
+      if (!hash || !wasConfirmed(key, hash)) add(bucket, message, hash);
+    }
   }
   for (const adapter of adapters) if ("files" in adapter) for (const sessionFile of adapter.files(options, deferDirectory)) {
     const provider = adapter.checkpointKey;
@@ -261,16 +289,28 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const excluded = isExcluded(session.cwd);
     for (const [hour, bucket] of Object.entries(session.buckets).sort(([a], [b]) => Number(a) - Number(b))) {
       const id = bucketIds.get(bucket);
-      if (id === undefined) continue;
+      if (id === undefined) {
+        bucket.messages = [];
+        delete bucket.hashes;
+        continue;
+      }
       bucket.messages = [];
+      delete bucket.hashes;
       const closed = isClosed(hour, session, id);
       const buffer = getBuffer();
       if (!excluded) {
-        if (closed) await emitBucket(options, session, hour, bucket, buffer.messages(id));
-        else bucket.messages = Array.from(buffer.messages(id));
+        if (closed) await emitBucket(options, session, hour, bucket, buffer.messages(id), state.recoveryNamespace, Number(hour) + HOUR <= cutoff);
+        else {
+          bucket.hashes = [];
+          for (const { message, hash } of buffer.messages(id)) {
+            bucket.messages.push(message);
+            bucket.hashes.push(hash);
+          }
+        }
       }
       if (Number(hour) + HOUR > cutoff || bucket.messages.length) {
-        for (const { hash } of buffer.hashes(id)) (session.seen[hour] ??= []).push(hash);
+        const known = new Set(session.seen[hour]);
+        for (const { hash } of buffer.hashes(id)) if (!known.has(hash)) (session.seen[hour] ??= []).push(hash);
       }
     }
   }
@@ -312,14 +352,16 @@ if (import.meta.main) {
     if (args.since && !Number.isFinite(args.since.getTime())) throw new Error("--since 必须是有效的 RFC3339 时间");
     // The trusted runner sends decrypted state on a private pipe. Standalone reads
     // still accept an explicit checkpoint file and fail if it is malformed.
-    const state = args.stateFile === "-"
-      ? (JSON.parse(fs.readFileSync(0, "utf8")) as State | null) ?? undefined
-      : args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) as State : undefined;
+    const fromRunner = args.stateFile === "-";
+    const input: (State & { confirmed?: string[] }) | null = fromRunner
+      ? JSON.parse(fs.readFileSync(0, "utf8"))
+      : args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) : null;
+    const { confirmed, ...state } = input ?? { confirmed: undefined };
     let sessionWarnings: SessionWarnings | undefined;
     const checkpoint = await collect({
-      device: args.device, since: args.since?.getTime(), state, lang: cliLanguage(),
-      onRecord: record => new Promise<void>((resolve, reject) => {
-        process.stdout.write(JSON.stringify({ type: "record", record }) + "\n", error => error ? reject(error) : resolve());
+      device: args.device, since: args.since?.getTime(), state: input ? state as State : undefined, confirmed, lang: cliLanguage(),
+      onRecord: (record, receipt) => new Promise<void>((resolve, reject) => {
+        process.stdout.write(JSON.stringify({ type: "record", record, receipt: fromRunner ? receipt : undefined }) + "\n", error => error ? reject(error) : resolve());
       }),
       onDiagnostics: warnings => { sessionWarnings = warnings; },
     });
