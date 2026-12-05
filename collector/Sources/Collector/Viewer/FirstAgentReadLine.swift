@@ -1,0 +1,129 @@
+import SwiftUI
+import CollectorCore
+
+enum FirstAgentRead {
+  static let preferenceKey = "moments.firstAgentRead"
+
+  enum Selection: Equatable {
+    case none, previousDay, today(AuditRead)
+  }
+
+  static func select(_ reads: [AuditRead], now: Date, calendar: Calendar) -> Selection {
+    guard let today = calendar.dateInterval(of: .day, for: now) else { return .none }
+    let dated = reads.compactMap { read in read.date.map { (date: $0, read: read) } }
+    if dated.contains(where: { $0.date < today.start }) { return .previousDay }
+    let earliest = dated.filter { today.contains($0.date) && $0.date < today.end }
+      .min { ($0.date, $0.read.id) < ($1.date, $1.read.id) }
+    return earliest.map { .today($0.read) } ?? .none
+  }
+
+  static func detail(_ read: AuditRead, lang: AppLanguage = .current) -> String {
+    let count = read.resultIds.count
+    switch read.kind {
+    case "project":
+      return L10n.firstReadProject(lang: lang)
+    case "search":
+      if count == 0 { return L10n.firstReadFoundNothing(lang: lang) }
+      if case .string(let query) = read.args["q"], !query.isEmpty {
+        let snippet = query.count > 16 ? String(query.prefix(16)) + "…" : query
+        return L10n.firstReadSearch(snippet, count: count, lang: lang)
+      }
+      return L10n.firstReadRecords(count, lang: lang)
+    default:
+      return L10n.firstReadRecords(count, lang: lang)
+    }
+  }
+}
+
+/// The date, summary and activity strip provide the anchor even before the notice exists.
+struct FirstAgentReadLine<Header: View>: View {
+  @Environment(ViewerStore.self) private var store
+  let day: Date
+  let showingToday: Bool
+  @ViewBuilder let header: () -> Header
+
+  @State private var anchorInViewport = false
+  @State private var rowInViewport = false
+  @State private var visibleSince: Date?
+  @State private var presentation: Presentation?
+
+  private struct Presentation {
+    let read: AuditRead
+    var writesInk: Bool
+  }
+
+  private struct Trigger: Equatable {
+    let read: AuditRead?
+    let onToday: Bool
+    let windowVisible: Bool
+    let anchorInViewport: Bool
+  }
+
+  var body: some View {
+    let onToday = showingToday && store.showsTimelineForMoments
+    let trigger = Trigger(read: store.firstAgentRead, onToday: onToday,
+                          windowVisible: store.momentWindowVisible, anchorInViewport: anchorInViewport)
+    let countsAsSeen = onToday && trigger.windowVisible && rowInViewport && presentation != nil
+    VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 12, content: header)
+        .overlay(alignment: .bottom) {
+          Color.clear.frame(height: 1).allowsHitTesting(false)
+            .onMomentViewportChange { anchorInViewport = $0 }
+        }
+      if onToday, let presentation {
+        line(presentation)
+          .transition(.notice)
+          .onMomentViewportChange { rowInViewport = $0 }
+      }
+    }
+    .onChange(of: trigger, initial: true) { _, next in
+      if !next.onToday { presentation = nil }
+      if !next.windowVisible { presentation?.writesInk = false }
+      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport else {
+        visibleSince = nil
+        return
+      }
+      let alreadyVisibleSince = visibleSince
+      if visibleSince == nil { visibleSince = .now }
+      guard presentation == nil, let read = next.read, let date = read.date,
+            Calendar.current.isDate(date, inSameDayAs: day), store.offerFirstAgentRead(read) else { return }
+      let writesInk = alreadyVisibleSince.map { date >= $0 } ?? false
+      Motion.animate(writesInk ? Motion.standard : nil) {
+        presentation = Presentation(read: read, writesInk: writesInk)
+      }
+    }
+    .onChange(of: rowInViewport) { old, visible in
+      if old && !visible { presentation?.writesInk = false }
+    }
+    .task(id: countsAsSeen) {
+      guard countsAsSeen else { return }
+      do { try await Task.sleep(for: Motion.firstReadSeenDelay) } catch { return }
+      guard WindowVisibility.visible, store.showsTimelineForMoments, Calendar.current.isDateInToday(day) else { return }
+      store.markFirstAgentReadSeen()
+    }
+  }
+
+  private func line(_ presentation: Presentation) -> some View {
+    let read = presentation.read
+    return HStack(alignment: .center, spacing: 8) {
+      EnsoMark(size: 30, duration: presentation.writesInk ? Motion.firstReadInkDuration : nil, delay: Motion.firstReadInkDelay)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(L10n.firstAgentRead(AgentTools.auditTool(id: read.tool).label))
+          .font(.system(size: TextSize.body, weight: .medium))
+          .foregroundStyle(Palette.ink)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(FirstAgentRead.detail(read)).foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+          Button(L10n.seeWhatItRead) {
+            store.markFirstAgentReadSeen()
+            store.showSettings(.privacy, page: .audit)
+          }
+          .buttonStyle(.accentLink).fixedSize()
+        }
+        .font(.system(size: TextSize.caption))
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.vertical, 4)
+  }
+}
