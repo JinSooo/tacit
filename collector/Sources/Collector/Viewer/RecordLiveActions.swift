@@ -330,7 +330,7 @@ private struct RecordActionPanel<Content: View>: View {
       HStack(alignment: .firstTextBaseline) {
         Text(title).sectionTitle()
         Spacer(minLength: 12)
-        Button(L10n.collapse, action: close).buttonStyle(.accentLink).font(.system(size: TextSize.caption))
+        Button(L10n.collapse, action: close).buttonStyle(.accentLink).font(.system(size: TextSize.meta))
       }
       content
     }

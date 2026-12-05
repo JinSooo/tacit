@@ -67,7 +67,7 @@ struct DecisionHistoryDisclosure: View {
         } label: {
           Text(L10n.text(zh: "此前怎么定的", en: "Previous decision"))
         }
-        .font(.system(size: TextSize.caption))
+        .font(.system(size: TextSize.meta))
         .padding(.top, 4)
       }
     }

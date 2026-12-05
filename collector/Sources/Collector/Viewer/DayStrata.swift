@@ -215,7 +215,7 @@ struct DayStrata: View {
     VStack(alignment: .leading, spacing: laneGap) {
       ForEach(lanes, id: \.self) { l in
         Text(l.name)
-          .font(.system(size: TextSize.caption, weight: lane == l ? .semibold : .regular))
+          .font(.system(size: TextSize.meta, weight: lane == l ? .semibold : .regular))
           .foregroundStyle(lane == nil || lane == l ? Palette.muted : Palette.faint)
           .lineLimit(1).fixedSize()
           .frame(width: labelWidth - 8, height: laneHeight, alignment: .leading)
@@ -258,7 +258,7 @@ struct DayStrata: View {
       ctx.stroke(line, with: .color(Palette.ink.opacity(isMajor ? 0.08 : 0.035)), lineWidth: 1)
       if isMajor {
         let label = major >= 3600 && AppLanguage.current == .zh ? String(format: "%02d", cal.component(.hour, from: t)) : ViewerFormat.clock(t)
-        let text = labels.resolve(Text(label).font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted))
+        let text = labels.resolve(Text(label).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted))
         let halfWidth = text.measure(in: CGSize(width: 100, height: Self.axisHeight)).width / 2
         let labelX = min(max(px, halfWidth), plot.maxX - halfWidth)
         labels.draw(text, at: CGPoint(x: labelX, y: 8), anchor: .center)
@@ -344,7 +344,7 @@ struct DayStrata: View {
   /// 时间线只放完整标题，全部记录页仍允许旧章节带省略号。
   func fitted(_ text: String, width: CGFloat, ctx: GraphicsContext) -> GraphicsContext.ResolvedText? {
     func resolve(_ s: String) -> GraphicsContext.ResolvedText {
-      ctx.resolve(Text(s).font(.system(size: TextSize.caption)).foregroundStyle(Palette.ink))
+      ctx.resolve(Text(s).font(.system(size: TextSize.meta)).foregroundStyle(Palette.ink))
     }
     let full = resolve(text)
     if full.measure(in: CGSize(width: 10_000, height: 20)).width <= width { return full }
@@ -373,19 +373,19 @@ struct DayStrata: View {
             Text(SourceInfo.name(r.source))
             Text(range(r)).monospacedDigit()
           }
-          .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           Text(conversationTitles[r.id] ?? RecordText.title(r, appShown: false)).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink).lineLimit(2)
         } else if let c {
           let t = self.time(h.x, plot, d)
           let all = [c] + chapters.filter { $0 != c && $0.start <= t && t <= $0.end }.prefix(2)
           ForEach(all) { c in
-            Text("\(ViewerFormat.clock(c.start))–\(ViewerFormat.clock(c.end))").font(.system(size: TextSize.caption)).monospacedDigit()
+            Text("\(ViewerFormat.clock(c.start))–\(ViewerFormat.clock(c.end))").font(.system(size: TextSize.meta)).monospacedDigit()
               .foregroundStyle(Palette.muted)
               .padding(.top, c == all[0] ? 0 : 4)
             Text(c.text).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink)
           }
         } else {
-          Text(time).font(.system(size: TextSize.caption, weight: .medium)).monospacedDigit().foregroundStyle(Palette.ink)
+          Text(time).font(.system(size: TextSize.meta, weight: .medium)).monospacedDigit().foregroundStyle(Palette.ink)
         }
       }
       .fixedSize(horizontal: false, vertical: true)

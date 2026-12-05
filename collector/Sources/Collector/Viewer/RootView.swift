@@ -19,28 +19,32 @@ struct RootView: View {
       Sidebar()
         .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
     } detail: {
-      if store.settingsPresented {
-        NavigationStack(path: store.pathBinding(for: .settings)) {
-          SettingsPage()
-            .toolbar { sidebarToggle; compactSettingsNavigation }
-            .navigationDestination(for: Route.self) { route in
-              destination(route, in: .settings)
-                .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
-                .toolbar { sidebarToggle; compactSettingsNavigation }
-            }
-        }
-      } else {
-        NavigationStack(path: store.pathBinding(for: .reading)) {
-          // Remount view-local loaders, sheets and inspectors with the new session.
-          page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
-            .toolbar { sidebarToggle; compactReadingNavigation }
-            .navigationDestination(for: Route.self) { route in
-              destination(route, in: .reading)
-                .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
-                .toolbar { sidebarToggle; compactReadingNavigation }
-            }
+      // 标题栏是透明的，阅读页和设置页的纸面一直铺到窗口顶端，标题栏下沿用渐隐代替分隔线。
+      Group {
+        if store.settingsPresented {
+          NavigationStack(path: store.pathBinding(for: .settings)) {
+            SettingsPage()
+              .toolbar { sidebarToggle; compactSettingsNavigation }
+              .navigationDestination(for: Route.self) { route in
+                destination(route, in: .settings)
+                  .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
+                  .toolbar { sidebarToggle; compactSettingsNavigation }
+              }
+          }
+        } else {
+          NavigationStack(path: store.pathBinding(for: .reading)) {
+            // Remount view-local loaders, sheets and inspectors with the new session.
+            page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+              .toolbar { sidebarToggle; compactReadingNavigation }
+              .navigationDestination(for: Route.self) { route in
+                destination(route, in: .reading)
+                  .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+                  .toolbar { sidebarToggle; compactReadingNavigation }
+              }
+          }
         }
       }
+      .paperTopEdge()
     }
     .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in })) {
       if let app = store.controls as? AppDelegate {
@@ -313,8 +317,8 @@ struct CaptureFooter: View {
         }
       }
     }
+    // 状态区贴在侧栏底部，不再画一条线和上面的项目列表隔开。
     .padding(.horizontal, 8).padding(.vertical, 12)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.hairline).frame(height: 1) }
     .padding(.horizontal, 8)
     // 暂停、继续、出错：圆点、标题和按钮一起淡过去，不一下子全换掉。
     .animation(Motion.standard, value: c.state)

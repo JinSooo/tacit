@@ -134,11 +134,11 @@ internal fun ConversationDetail(
                 DetailTitle(summary?.title ?: format.conversationTitle(private))
                 if (summary != null) {
                     ReadingBody(summary.summary)
-                    summary.points.forEach { Text("· $it", Modifier.padding(top = 6.dp), color = tacitColors.muted) }
+                    summary.points.forEach { Text("· $it", Modifier.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle) }
                     Spacer(Modifier.height(20.dp))
                 }
                 val reading = current.filter { it.transcript.body.isNotBlank() }
-                if (reading.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
+                if (reading.isEmpty()) Text(strings.text(R.string.conversation_no_transcript), color = tacitColors.muted)
                 else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     reading.forEach { part ->
                         key(part.record.id) {

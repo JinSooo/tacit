@@ -317,7 +317,7 @@ import java.util.concurrent.CompletableFuture
         }
                 if ((!loaded && !loadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
                 if (loadFailed) item(key = "failed") {
-                    Caption(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp), color = tacitColors.attention)
+                    Text(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp, end = 12.dp), color = tacitColors.attention)
         } else if (loaded && day !in availableDays) item(key = "empty") {
                     Text(strings.text(R.string.timeline_empty), Modifier.itemMotion(this).padding(top = 48.dp, end = 12.dp),
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
@@ -738,7 +738,7 @@ private fun RecordedConversation(
                             if (scene.private) PrivacyLock()
                         }
                     }
-                    if (text != null) Text(text, color = tacitColors.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (text != null) Text(text, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

@@ -127,7 +127,7 @@ internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlaye
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(turn.line.text, Modifier.weight(1f), color = tacitColors.readingBody)
+                                    Text(turn.line.text, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
                                     ExpandChevron(expanded, tacitColors.muted)
                                 }
                                 Reveal(expanded) {
@@ -137,13 +137,13 @@ internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlaye
                                                 val text = lines[index].text
                                                 val target = audio[index]
                                                 if (target != null) TranscriptAudioLine(text, target.audio, player)
-                                                else Text(text, Modifier.padding(vertical = 8.dp), color = tacitColors.readingBody)
+                                                else Text(text, Modifier.padding(vertical = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
                                             }
                                         }
                                     }
                                 }
                             }
-                            else -> Text(turn.line.text, color = tacitColors.readingBody)
+                            else -> Text(turn.line.text, color = tacitColors.readingBody, style = readingTextStyle)
                         }
                     }
                 }
@@ -163,7 +163,7 @@ private fun TranscriptAudioLine(text: String, target: TranscriptAudio, player: T
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(text, Modifier.weight(1f), color = tacitColors.readingBody)
+        Text(text, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
         Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, label, Modifier.size(20.dp),
             tint = if (playing) tacitColors.accent else tacitColors.muted)
     }

@@ -92,7 +92,7 @@ struct TimelineSecurityEventLine: View {
         Text(event.message)
         if let time = event.occurredAt {
           Text("\(ViewerFormat.date(time)) \(ViewerFormat.clock(time))")
-            .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
         }
       }
       Spacer(minLength: 8)

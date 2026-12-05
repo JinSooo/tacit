@@ -57,7 +57,8 @@ struct TimelineSearchPage: View {
             QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding)
               .id(MarkedSearchKey(query: key, binding: binding))
           } else if key.markedOnly {
-            Placeholder(kind: .error(L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable.")) { retry += 1 })
+            ReadingNote(text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
+              .padding(.horizontal, TimelineReadingLayout.edge)
           } else if idle { recentSearches } else { content }
         }
         .modifier(TimelineReadingWidth())
@@ -74,12 +75,13 @@ struct TimelineSearchPage: View {
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
       .frame(maxWidth: TimelineReadingLayout.width, alignment: .leading)
-      .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 12)
+      .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 16)
       .frame(maxWidth: .infinity)
       .background(Palette.paper)
+      // 结果滚上来时在搜索框下面淡出，不画线。
       .overlay(alignment: .bottom) {
-        Rectangle().fill(Palette.hairline).frame(height: 1).opacity(reading.position.isPastTitle ? 1 : 0)
-          .animation(Motion.quick, value: reading.position.isPastTitle)
+        LinearGradient(colors: [Palette.paper, Palette.paper.opacity(0)], startPoint: .top, endPoint: .bottom)
+          .frame(height: 16).offset(y: 16).allowsHitTesting(false).accessibilityHidden(true)
       }
     }
     .background(Palette.paper)
@@ -122,7 +124,7 @@ struct TimelineSearchPage: View {
     return HStack(spacing: 10) {
       PhIcon("magnifying-glass", size: 16).foregroundStyle(Palette.muted).accessibilityHidden(true)
       TextField(L10n.searchTimelineAndRecords, text: $store.timelineSearch)
-        .textFieldStyle(.plain).font(.system(size: TextSize.body)).focused($focused)
+        .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($focused)
         .onKeyPress(keys: [.downArrow, .upArrow, .return, .escape], action: pick)
       if loading { DelayedProgress(size: .mini, label: L10n.searching).transition(.opacity) }
       if !store.timelineSearch.isEmpty {
@@ -138,7 +140,9 @@ struct TimelineSearchPage: View {
     }
     .animation(Motion.quick, value: store.timelineSearch.isEmpty)
     .animation(Motion.quick, value: loading)
-    .padding(10).card(Radius.control)
+    // 搜索框是纸面上浅浅的一块，不描边。
+    .padding(.horizontal, 12).padding(.vertical, 10)
+    .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
   }
 
   /// 每一项平时写能筛什么，选了就写选中的值。
@@ -176,7 +180,7 @@ struct TimelineSearchPage: View {
           reading.filter = .init()
           reading.markedOnly = false
         }
-        .foregroundStyle(Palette.muted).font(.system(size: TextSize.caption)).padding(.leading, 4)
+        .foregroundStyle(Palette.muted).font(.system(size: TextSize.meta)).padding(.leading, 4)
       }
     }
     .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
@@ -200,7 +204,8 @@ struct TimelineSearchPage: View {
 
   @ViewBuilder private var content: some View {
     if let openError {
-      Text(openError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
+      Text(openError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+        .padding(.horizontal, TimelineReadingLayout.edge)
         .transition(.notice)
     }
     if let result, result.query == query, result.filter == reading.filter {
@@ -209,14 +214,16 @@ struct TimelineSearchPage: View {
         Button(L10n.loadMoreResults) {
           resultAction = Task { await load(query, filter: result.filter, previous: result, request: request) }
         }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.caption)).disabled(loading)
+          .buttonStyle(.accentLink).font(.system(size: TextSize.meta)).disabled(loading)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
       if let loadError {
-        Text(loadError).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
+        Text(loadError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+          .padding(.horizontal, TimelineReadingLayout.edge)
       }
     } else if let loadError {
-      Placeholder(kind: .error(loadError) { retry += 1 })
+      ReadingNote(text: loadError, tone: .problem) { retry += 1 }
+        .padding(.horizontal, TimelineReadingLayout.edge)
     } else if let result, result.filter == reading.filter {
       // 打字时先淡淡地留着上一次的结果占位，新结果到了再整体淡换，不每敲一个字就塌成空白；占位不能点。
       results(result).opacity(0.45).disabled(true).allowsHitTesting(false).accessibilityHidden(true)
@@ -226,8 +233,7 @@ struct TimelineSearchPage: View {
   private func results(_ result: Results) -> some View {
     VStack(alignment: .leading, spacing: 20) {
       if result.rows.isEmpty {
-        Text(L10n.noMatchingActivitiesOrRecords)
-          .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        ReadingNote(text: L10n.noMatchingActivitiesOrRecords)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
       LazyVStack(alignment: .leading, spacing: 0) {
@@ -244,10 +250,8 @@ struct TimelineSearchPage: View {
     let selected = picked == row.id
     switch row {
     case .day(let day):
-      Text("\(Fmt.date(day)) \(ViewerFormat.weekday(day))")
-        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-        .padding(.horizontal, TimelineReadingLayout.edge).padding(.top, row.id == result.rows.first?.id ? 0 : 20).padding(.bottom, 8)
-        .accessibilityAddTraits(.isHeader)
+      TimelineDayHeading(day: day)
+        .padding(.horizontal, TimelineReadingLayout.edge).padding(.top, row.id == result.rows.first?.id ? 0 : 28).padding(.bottom, 4)
     case .segment(let item, let day):
       let key = item.timelineRowKey
       TimelineSegmentRow(day: day, item: item,
@@ -278,7 +282,7 @@ struct TimelineSearchPage: View {
           RecentSearchRow(text: text, selected: picked == text) { search(text) }
         }
         Button(L10n.text(zh: "清除", en: "Clear")) { store.recentSearches = [] }
-          .buttonStyle(.plain).foregroundStyle(Palette.muted).font(.system(size: TextSize.caption))
+          .buttonStyle(.plain).foregroundStyle(Palette.muted).font(.system(size: TextSize.meta))
           .padding(.leading, TimelineReadingLayout.edge + 36).padding(.top, 8)
           .accessibilityLabel(L10n.text(zh: "清除最近搜过的词", en: "Clear recent searches"))
       }
@@ -500,9 +504,9 @@ struct FilterChipLabel: View {
       Text(title).lineLimit(1)
       if menu { PhIcon("caret-down", size: 10) }
     }
-    .font(.system(size: TextSize.caption, weight: .medium))
+    .font(.system(size: TextSize.meta, weight: .medium))
     .foregroundStyle(active ? accent : Palette.muted)
-    .padding(.horizontal, 8).frame(height: 24)
+    .padding(.horizontal, 10).frame(height: 26)
     .background(active ? accent.opacity(0.12) : hovering ? Palette.hairline : Palette.fill,
                 in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     .contentShape(Rectangle())
@@ -577,10 +581,10 @@ private struct RecentSearchRow: View {
       // 图标和文字跟搜索框里的对齐。
       HStack(spacing: 10) {
         PhIcon("clock-counter-clockwise", size: 16).foregroundStyle(Palette.muted)
-        Text(text).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink).lineLimit(1)
+        Text(text).font(.system(size: TextSize.reading)).foregroundStyle(Palette.ink).lineLimit(1)
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, TimelineReadingLayout.edge + 10).frame(minHeight: 32)
+      .padding(.horizontal, TimelineReadingLayout.edge + 12).frame(minHeight: 36)
       .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
                   in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
       .contentShape(Rectangle())
@@ -604,8 +608,8 @@ private struct SearchExcerptRow: View {
     let inset = TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth)
     Button(action: action) {
       Text(SearchText.attributed(snippet, source: source, accent: accent))
-        .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-        .lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading)
+        .readingText(Palette.muted)
+        .lineLimit(2).multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6).padding(.leading, inset).padding(.trailing, TimelineReadingLayout.edge)

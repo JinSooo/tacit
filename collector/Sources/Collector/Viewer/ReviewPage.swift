@@ -156,8 +156,9 @@ private struct ReviewDayContent: View {
 
   private var compactList: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
-        dayHeader().padding(.horizontal, TimelineReadingLayout.edge)
+      VStack(alignment: .leading, spacing: 0) {
+        // 页首和列表之间不画线，靠一段留白分开。
+        dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
         // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
         LazyVStack(spacing: 0) {
           let rows = compactRows
@@ -178,7 +179,7 @@ private struct ReviewDayContent: View {
         .id(day)
         .transition(.dayChange)
         .opacity(stale ? 0.45 : 1)
-        footer.padding(.horizontal, TimelineReadingLayout.edge)
+        footer.padding(.horizontal, TimelineReadingLayout.edge).padding(.top, 20)
           .id(day)
           .transition(.dayChange)
       }
@@ -189,7 +190,7 @@ private struct ReviewDayContent: View {
 
   private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
     let activeDevice = density == .compact ? compactDevice : filteredDevice
-    return VStack(alignment: .leading, spacing: 12) {
+    return VStack(alignment: .leading, spacing: 16) {
       dateLine(stats)
       if localSetup == nil || hasSegments {
         headline(filteredDevice: activeDevice)
@@ -390,7 +391,7 @@ private struct ReviewDayContent: View {
     let hasSegments = selection.reviewedItems != nil
     let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
-      Placeholder(kind: .error(error) { Task { await load() } })
+      ReadingNote(text: error, tone: .problem) { Task { await load() } }
     } else if failed && !hasSegments {
       status(L10n.lastSummaryFailed, color: Palette.attention)
     } else if diary.value == nil || (!hasContent && records.value == nil) {
@@ -433,7 +434,7 @@ private struct ReviewDayContent: View {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }
       }
-      .font(.system(size: TextSize.caption))
+      .font(.system(size: TextSize.meta))
       if localSetup == nil { recoveryLine }
     }
   }
@@ -446,7 +447,9 @@ private struct ReviewDayContent: View {
   }
 
   private func status(_ text: String, color: Color = Palette.muted) -> some View {
-    Text(text).font(.serif(TextSize.title)).foregroundStyle(color).accessibilityAddTraits(.isHeader)
+    // 和当天概述同一个位置、同一种宋体，只是淡一些：这一天还没有可读的内容时，页面自己说一句。
+    Text(text).font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(color)
+      .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
   }
 
   private func loadSetup() async {
