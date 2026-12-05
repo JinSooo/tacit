@@ -23,20 +23,44 @@ CREATE TABLE IF NOT EXISTS conversation_lines(conversation_ref TEXT NOT NULL,at 
 PRAGMA user_version=8;
 `;
 
-/** Pack complete, already rendered turns within a code-point budget. */
+/**
+ * One rendered turn longer than the budget (a long monologue) is cut into pieces that fit,
+ * at a sentence end when one falls in the second half of the piece. Later pieces repeat the
+ * "HH:mm speaker：" label so each still says who is talking.
+ */
+export function splitSummaryTurn(turn: string, budget: number): string[] {
+  const points = Array.from(turn);
+  if (points.length <= budget) return [turn];
+  const label = Array.from(/^\d\d:\d\d [^：\n]{0,40}：/u.exec(turn)?.[0] ?? "");
+  const prefix = label.length < budget / 2 ? label : [];
+  const parts: string[] = [];
+  for (let start = 0; start < points.length;) {
+    const room = budget - (start ? prefix.length : 0);
+    let end = Math.min(start + room, points.length);
+    if (end < points.length) {
+      for (let i = end; i > start + Math.floor(room / 2); i--) {
+        if (/[。！？!?.\n]/u.test(points[i - 1]!)) { end = i; break; }
+      }
+    }
+    parts.push((start ? prefix.join("") : "") + points.slice(start, end).join(""));
+    start = end;
+  }
+  return parts;
+}
+
+/** Pack already rendered turns within a code-point budget. Turns stay whole unless one alone exceeds the budget. */
 export function summaryChunks(turns: string[], budget = conversationSummary.rules.transcriptChars) {
   const chunks: string[] = [];
-  let lines: string[] = [], size = 0, omitted = false;
+  let lines: string[] = [], size = 0;
+  const omitted = false;
   const flush = () => {
     if (lines.length) chunks.push(lines.join("\n"));
     lines = [];
     size = 0;
   };
-  for (const turn of turns) {
+  for (const turn of turns.flatMap(turn => splitSummaryTurn(turn, budget))) {
     const length = Array.from(turn).length;
     if (size + length + (lines.length ? 1 : 0) > budget) flush();
-    // A single oversized turn cannot fit without breaking the whole-turn rule.
-    if (length > budget) { omitted = true; continue; }
     size += length + (lines.length ? 1 : 0);
     lines.push(turn);
   }

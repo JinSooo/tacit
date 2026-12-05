@@ -58,9 +58,17 @@ class PhoneSummariesTest {
         assertEquals(9, input.total)
         assertEquals(listOf(1, 3, 6, 9), input.chunks.map { it.index })
         assertEquals(listOf(0, 2, 5, 8).map { turns[it].text }, input.chunks.map { it.text.substringAfter("我：") })
-        val oversized = summaryChunks(listOf(SummaryTurn(0, "我", "长".repeat(100))), budget = 20)
-        assertTrue(oversized.omitted)
-        assertTrue(oversized.chunks.isEmpty())
+        // A monologue longer than the budget is cut, not dropped. Same cases as the hub test.
+        val monologue = "10:05 我：" + "先看展柜。".repeat(5)
+        assertEquals(
+            listOf("10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。"),
+            splitSummaryTurn(monologue, 20),
+        )
+        assertEquals(listOf("长".repeat(12), "长"), splitSummaryTurn("长".repeat(13), 12))
+        val oversized = summaryChunks(listOf(SummaryTurn(0, "我", "先看展柜。".repeat(5))), budget = 20)
+        assertFalse(oversized.omitted)
+        assertTrue(oversized.chunks.isNotEmpty())
+        assertTrue(oversized.chunks.all { it.text.codePointCount(0, it.text.length) <= 20 })
     }
 
     @Test fun longConversationSendsTheMiddleDecisionAndMergesInChronologicalOrder() {

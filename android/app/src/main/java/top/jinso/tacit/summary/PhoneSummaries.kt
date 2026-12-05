@@ -49,13 +49,46 @@ internal fun summaryTurns(at: Long, readable: String): List<SummaryTurn> = reada
 internal data class SummaryChunk(val index: Int, val text: String)
 internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean)
 
-/** Pack complete turns within the same code-point budget as the hub. */
+private val summaryTurnLabel = Regex("^\\d\\d:\\d\\d [^：\\n]{0,40}：")
+private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n")
+
+/**
+ * Same rule as the hub's splitSummaryTurn: a rendered turn longer than the budget is cut into
+ * pieces that fit, at a sentence end when one falls in the second half of the piece. Later
+ * pieces repeat the "HH:mm speaker：" label.
+ */
+internal fun splitSummaryTurn(turn: String, budget: Int): List<String> {
+    val points = turn.codePoints().toArray().map { String(Character.toChars(it)) }
+    if (points.size <= budget) return listOf(turn)
+    val label = summaryTurnLabel.find(turn)?.value.orEmpty()
+    val labelSize = label.codePointCount(0, label.length)
+    val prefix = if (labelSize < budget / 2.0) label else ""
+    val prefixSize = prefix.codePointCount(0, prefix.length)
+    val parts = mutableListOf<String>()
+    var start = 0
+    while (start < points.size) {
+        val room = budget - (if (start > 0) prefixSize else 0)
+        var end = minOf(start + room, points.size)
+        if (end < points.size) {
+            var i = end
+            while (i > start + room / 2) {
+                if (points[i - 1] in summarySentenceEnds) { end = i; break }
+                i--
+            }
+        }
+        parts += (if (start > 0) prefix else "") + points.subList(start, end).joinToString("")
+        start = end
+    }
+    return parts
+}
+
+/** Pack turns within the same code-point budget as the hub. Turns stay whole unless one alone exceeds the budget. */
 internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
     val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
     val chunks = mutableListOf<String>()
     val lines = mutableListOf<String>()
     var size = 0
-    var omitted = false
+    val omitted = false
     fun flush() {
         if (lines.isNotEmpty()) chunks += lines.joinToString("\n")
         lines.clear()
@@ -63,15 +96,12 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
     }
     for (turn in turns) {
         val speaker = if (turn.speaker.isEmpty()) "" else "${turn.speaker}："
-        val line = "${clock.format(Date(turn.at))} $speaker${turn.text}"
-        val length = line.codePointCount(0, line.length)
-        if (size + length + (if (lines.isEmpty()) 0 else 1) > budget) flush()
-        if (length > budget) {
-            omitted = true
-            continue
+        for (line in splitSummaryTurn("${clock.format(Date(turn.at))} $speaker${turn.text}", budget)) {
+            val length = line.codePointCount(0, line.length)
+            if (size + length + (if (lines.isEmpty()) 0 else 1) > budget) flush()
+            size += length + (if (lines.isEmpty()) 0 else 1)
+            lines += line
         }
-        size += length + (if (lines.isEmpty()) 0 else 1)
-        lines += line
     }
     flush()
     val total = chunks.size
