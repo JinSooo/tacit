@@ -4,7 +4,8 @@ import { closeSync, createReadStream, existsSync, fsyncSync, openSync, readdirSy
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { clampTitle, type RecordV1 } from "../../packages/record/index.ts";
-import { PENDING_BYTES, PENDING_MESSAGES, receiptHash, type RecoveryWindow, type SessionReceipt, type State } from "../../plugins/agent-sessions/main.ts";
+import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
+import type { RecoveryWindow, SessionReceipt, State } from "../../plugins/agent-sessions/main.ts";
 import type { IngestResult } from "./db.ts";
 import { removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
 import { jsonLines } from "./jsonl.ts";
