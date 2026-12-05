@@ -215,7 +215,7 @@ final class HubAPI: @unchecked Sendable {
     let needed = Set(ids).subtracting(available.map(\.id))
     var missing: [HistoryRecord] = []
     for id in needed {
-      do { missing.append(try await record(id).record) }
+      do { missing.append(try await record(id).listed) }
       catch let error as HubError where error.status == 404 { continue }
     }
     return missing

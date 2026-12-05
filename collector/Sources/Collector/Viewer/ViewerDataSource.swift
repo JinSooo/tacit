@@ -444,12 +444,12 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     while start < unique.count {
       let end = min(start + 50, unique.count)
       let chunk = Array(unique[start..<end])
-      let batch = try await sync.getRecords(ids: chunk, includeCorrections: false, includePrivate: await privateReadAllowed())
+      let batch = try await sync.getRecords(ids: chunk, includeCorrections: true, includePrivate: await privateReadAllowed())
       for id in chunk {
         guard let json = batch.records[id],
               json.objectValue?["redacted_private"]?.boolValue != true else { continue }
         let data = try encoder.encode(json)
-        resolved.append(try decoder.decode(HistoryRecord.self, from: data))
+        resolved.append(try decoder.decode(RecordDetail.self, from: data).listed)
       }
       start = end
     }
