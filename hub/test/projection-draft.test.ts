@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { toLocalIso } from "../../packages/record/identity.ts";
+import { Projection } from "../src/devices/projection.ts";
 import { flushProjectionDraft, projectionHead, scheduleProjectionDraft } from "../src/devices/projection-store.ts";
-import { setup } from "./helpers.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
+import { fixture, setup } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
 afterEach(() => ctx?.cleanup());
@@ -30,4 +33,15 @@ test("只有草稿变化时，给查看端推当天最多每 5 分钟一次", ()
   scheduleProjectionDraft(sql, t0 + 3_600_000);
   flushProjectionDraft(sql, t0 + 3_630_000, date);
   expect(head()).toBeGreaterThan(second);
+});
+
+test("补写到往日的记录不等今天的推送节奏，马上推给查看端", () => {
+  ctx = setup();
+  ctx.db.db.exec("INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role) VALUES ('android-abcd2345','测试手机','android',X'00','2026-11-23','2026-11-23','view')");
+  const cursor = projectionHead(ctx.db.db).seq, start = localDayStartAt(Date.now(), -3) + 10 * 3_600_000;
+  const added = fixture({ source: "manual.note", t_start: toLocalIso(start), title: "约好换土", body: "和园丁约好周六来换土。" });
+  expect(ctx.db.ingest([added]).accepted).toBe(1);
+  const { changes } = new Projection(ctx.db, Date.now()).pull("android-abcd2345", { cursor, epoch: 1 });
+  expect(changes).toMatchObject([{ kind: "day", id: localDateString(start), op: "upsert",
+    data: { drafts: [{ id: added.id, late: true, title: "约好换土" }] } }]);
 });

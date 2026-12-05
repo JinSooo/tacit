@@ -6,8 +6,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.data.ReclaimedSpace
+import java.io.File
 import java.time.LocalDate
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 
 class TimelineSyncTest {
@@ -234,6 +236,19 @@ class TimelineSyncTest {
         assertEquals(draftKey, replaced.entries.single().key)
         assertFalse(replaced.entries.single().item.draft)
         assertEquals("已定场地。", replaced.overview)
+    }
+
+    @Test fun draftsFollowTheSharedExamples() {
+        val example = JSONObject(File("../../schema/fixtures/day-drafts.json").readText())
+        val zone = ZoneId.of(example.getString("zone"))
+        val date = LocalDate.parse(example.getJSONObject("day").getString("date"))
+        val cache = TimelineCache(disk, zone = { zone }) { date }.apply { bind("test-hub:test-phone") }
+        cache.apply(1, 1, JSONArray(listOf(change(1, "day", date.toString()).put("op", "upsert").put("data", example.getJSONObject("day")))))
+        for (sample in example.getJSONArray("cases").objects()) {
+            val shown = cache.snapshots.value.localDays(OffsetDateTime.parse(sample.getString("now")).toInstant(), zone)
+            assertEquals(sample.getString("name"), sample.getJSONArray("expected").let { ids -> (0 until ids.length()).map(ids::getString) },
+                shown[date]?.entries?.map { it.item.id })
+        }
     }
 
     @Test fun repeatedIdsAcrossCanonicalDaysOnlyDeduplicateCopiesAtTheSameInstant() {

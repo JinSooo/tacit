@@ -119,14 +119,15 @@ public struct LocalTimelineDay: Sendable {
     // Complete all polished rows first so a copy stored as a draft in a
     // different canonical day cannot survive the transition to polished.
     for (diary, evidence) in sources {
-      guard let expiry = evidence.draftExpiry(at: now) else { continue }
+      let expiry = evidence.draftExpiry(at: now)
       let fresh = (diary.drafts ?? []).compactMap { draft -> DayDiary.Draft? in
-        guard let start = draft.item.start, belongs(start, canonicalDate: diary.date) else { return nil }
+        guard expiry != nil || draft.late == true, let start = draft.item.start,
+              belongs(start, canonicalDate: diary.date) else { return nil }
         let occurrence = draft.item.occurrenceKey(on: diary.date)
         guard !seenItems.contains(occurrence), seenDrafts.insert(occurrence).inserted else { return nil }
         return draft.inCanonicalDay(diary.date, expiresAt: expiry)
       }
-      if !fresh.isEmpty && live == nil { live = diary }
+      if !fresh.isEmpty && expiry != nil && live == nil { live = diary }
       drafts += fresh
     }
     items.sort { ($0.start ?? interval.start, $0.occurrenceKey(on: key)) < ($1.start ?? interval.start, $1.occurrenceKey(on: key)) }

@@ -17,9 +17,9 @@ import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { applyTimelineCorrections, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
-  reviewWindowChanged, timelineCorrectionKey, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
+  reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 import { readGeneral } from "../general-settings.ts";
-import { localDateString, localDayBounds, localDayStart } from "../local-date.ts";
+import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
@@ -245,9 +245,28 @@ export class DistillStore {
       sameTimelineOccurrence(item, other))).map(row => row.date)];
   }
 
+  /** 补写到往日、还没整理进那天的记录。 */
+  private lateNotes(date: string, detail: Partial<ReviewDetail> | null | undefined, now: number): DraftItem[] {
+    // 旧日记没有成员元数据，分不清哪些已经整理过。
+    if (detail && !Array.isArray(detail.record_ids)) return [];
+    const start = Date.parse(detail?.day_start ?? "") || localDayStart(date);
+    if (start === null) return [];
+    const end = Date.parse(detail?.day_end ?? "") || localDayStartAt(start, 1);
+    if (end > now) return [];
+    const notes = this.sql.prepare<[number, number], { id: string }>(
+      "SELECT id FROM records WHERE source='manual.note' AND t_start_ms>=? AND t_start_ms<?").all(start, end);
+    if (!notes.length) return [];
+    const organized = new Set([...detail?.record_ids ?? [], ...detail?.omitted_record_ids ?? [],
+      ...(detail?.items ?? []).flatMap(item => item.record_ids ?? [])]);
+    const only = notes.flatMap(({ id }) => organized.has(id) ? [] : [id]);
+    return only.length ? dayDrafts(this.hub, start, end, { covered: new Set(), only }, date).map(item => ({ ...item, late: true })) : [];
+  }
+
   dayView(date: string, { agent = false, now = Date.now() } = {}): Row | null {
     const isToday = !agent && date === localDateString(now);
-    const row = this.day(date) ?? (isToday ? { date, detail: null } : null);
+    const saved = this.day(date);
+    const late = agent || isToday ? [] : this.lateNotes(date, saved?.detail, now);
+    const row = saved ?? (isToday || late.length ? { date, detail: null } : null);
     if (!row) return null;
     // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
     const bounds = isToday ? localDayBounds(localDayStart(date)!) : !agent && row.detail?.day_start && row.detail?.day_end
@@ -277,16 +296,17 @@ export class DistillStore {
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
-    let drafts;
+    let drafts = late.length ? late : undefined;
     if (isToday) {
       // 旧回顾没有 cutoff 时，以已展示的最晚段尾为界。
       const at = Date.parse(cutoff);
       const legacyEnds = Number.isFinite(at) ? [] : (reading ?? []).map(item => Date.parse(item.t_end)).filter(Number.isFinite);
-      drafts = (plan?.drafts() ?? dayDrafts(this.hub, localDayStart(date)!, now + 1, {
+      drafts = plan?.drafts() ?? dayDrafts(this.hub, localDayStart(date)!, now + 1, {
         cutoff: Number.isFinite(at) ? at : legacyEnds.length ? Math.max(...legacyEnds) : undefined,
         covered: visibleIds,
-      })).map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
+      });
     }
+    drafts = drafts?.map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
     return { ...row, ...bounds, ...(!agent && (Array.isArray(items) || changedWindow) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(!agent && (Array.isArray(omitted_record_ids) || hiddenIds.length) ? { omitted_record_ids: omitted } : {}) } : null,
       ...(drafts ? { drafts } : {}),

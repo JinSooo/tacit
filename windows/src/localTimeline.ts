@@ -103,7 +103,7 @@ async function draftReader(pages: DayView[], now: number, { offline, remote, rea
   return (page: DayView) => {
     const interval = bounds(page);
     const fresh = interval ? interval[0] <= now && now < interval[1] : page.date === legacyToday;
-    return fresh ? page.drafts ?? [] : [];
+    return (page.drafts ?? []).filter(item => fresh || item.late);
   };
 }
 
@@ -169,7 +169,7 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
       const key = activityKey(item, page.date);
       if (rows.has(key)) continue;
       rows.set(key, { item: { ...item, canonicalDate: page.date }, draft: true });
-      freshDraftDays.add(page.date);
+      if (!item.late) freshDraftDays.add(page.date);
     }
   }
   const ordered = [...rows.values()].sort((a, b) => Date.parse(a.item.t_start) - Date.parse(b.item.t_start) || a.item.id.localeCompare(b.item.id));

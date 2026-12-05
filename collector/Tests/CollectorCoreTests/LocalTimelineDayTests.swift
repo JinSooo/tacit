@@ -111,6 +111,25 @@ import Testing
     .project([cached], now: now)?.detail?.items?.isEmpty ?? true)
 }
 
+@Test func draftsFollowTheSharedExamples() throws {
+  struct Example: Decodable {
+    struct Case: Decodable { let name: String; let now: String; let expected: [String] }
+    let zone: String
+    let day: DayDiary
+    let cases: [Case]
+  }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/day-drafts.json").standardizedFileURL
+  let example = try HubJSON.decoder().decode(Example.self, from: Data(contentsOf: file))
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = try #require(TimeZone(identifier: example.zone))
+  let day = LocalTimelineDay(try #require(TimelineDay.date(example.day.date, calendar: calendar)), calendar: calendar)
+  for sample in example.cases {
+    let shown = day.project([example.day], now: try #require(ViewerTime.parse(sample.now)))
+    #expect(shown?.drafts?.map(\.id) == sample.expected, "\(sample.name)")
+  }
+}
+
 @Test func localDayPrefersPolishedOccurrencesAcrossCanonicalDates() throws {
   var tokyo = Calendar(identifier: .gregorian)
   tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))

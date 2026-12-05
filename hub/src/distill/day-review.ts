@@ -100,7 +100,9 @@ export function applyTimelineCorrections(items: StoredReviewItem[], corrections:
   });
 }
 
-export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation" };
+export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation";
+  /** 那天已经过完才补写的，等下次整理写进那天；不像当天的草稿那样过了零点就失效。 */
+  late?: true };
 export interface ReviewDetail extends Partial<DayBounds> {
   summary: string | null;
   timeline: { start: string; end: string; text: string }[];
@@ -301,7 +303,7 @@ function unclaimedSpans(start: number, end: number, claims: Span[]): Span[] {
   return spans;
 }
 
-type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean };
+type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean; only?: string[] };
 
 function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow): ReviewRecord[] {
   type RawRow = {
@@ -310,6 +312,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     body: string | null; corrected: number;
   };
   const cutoff = draft?.cutoff;
+  const only = draft?.only && [JSON.stringify(draft.only)];
   const queryStart = cutoff === undefined ? start : Math.max(start, cutoff);
   const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,COALESCE(c.title,r.title) AS effective_title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.title AS thread_title,t.project_id,p.name AS project_name,
     CASE WHEN r.source IN (${sourceList(SKELETON_SOURCES)}) THEN NULL ELSE COALESCE(c.body,r.body) END AS body,
@@ -321,7 +324,8 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE ${reviewWindowFilter}
       AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot}
-    ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end));
+      ${only ? "AND r.id IN (SELECT value FROM json_each(?))" : ""}
+    ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end), ...only ?? []);
   const records: ReviewRecord[] = [];
   const excluded = new Set<string>();
   const aliases = chatAliases(hub, "distill");
@@ -983,9 +987,9 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
   };
 }
 
-export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftWindow): DraftItem[] {
+export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftWindow, date = localDateString(start)): DraftItem[] {
   if (window.cutoff !== undefined && window.cutoff >= end - 1) return [];
-  const { ownership } = reviewAttribution(hub, localDateString(start), start, end);
+  const { ownership } = reviewAttribution(hub, date, start, end);
   const rows = loadRecords(hub, start, end, readGeneral(hub).language, ownership, { ...window, includeRelated: window.cutoff === undefined });
   return draftCandidates(rows, audioDeviceGroup(hub)).map(a => {
     const overlapping = recordsInPiece(rows, a);
