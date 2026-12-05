@@ -120,6 +120,7 @@ public extension L10n {
   static var screenText: String { text(zh: "截图识字", en: "Screen text") }
   static var secretsHidden: String { text(zh: "已隐去密钥", en: "Secrets hidden") }
   static var privateRecordHelp: String { text(zh: "私密：不交给 AI 整理", en: "Private: excluded from AI summaries") }
+  static var privateRecordStatus: String { text(zh: "私密", en: "Private") }
   static var includesPrivateRecords: String { text(zh: "含私密记录", en: "Includes private records") }
   static var app: String { text(zh: "应用", en: "App") }
   static var andOthers: String { text(zh: " 等", en: " and others") }
@@ -349,6 +350,8 @@ public extension L10n {
     text(zh: "\(name)，还没确认", en: "\(name), unconfirmed")
   }
 
+  static var unconfirmedProjectStatus: String { text(zh: "项目还没确认", en: "Unconfirmed project") }
+
   static func timelineCutoff(_ time: String, hasDrafts: Bool, failed: Bool) -> String {
     let label = hasDrafts ? text(zh: "已整理到", en: "Summarized up to") : text(zh: "内容截至", en: "Up to")
     let suffix = failed ? text(zh: "，最近一次整理失败", en: ", last summary failed") : ""
@@ -524,14 +527,6 @@ public extension L10n {
   private static let speakerPrefix = try! NSRegularExpression(
     pattern: #"(?m)^(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?(?:\[(我|AI)\]|(我|对方(?: *[0-9]+)?|其他人)[：:])"#
   )
-
-  /// 摘录是一行文字，把 AI 会话里的“[我]”写成“我：”。
-  static func inlineSpeakers(_ text: String, lang: AppLanguage = .current) -> String {
-    let colon = lang == .zh ? "：" : ": "
-    return ["我", "AI"].reduce(text) { text, name in
-      text.replacingOccurrences(of: "[\(name)] ", with: speaker(name, lang: lang) + colon)
-    }
-  }
 
   /// Localize stored speaker markers for display only and preserve the transcript text.
   static func transcript(_ original: String, lang: AppLanguage = .current) -> String {

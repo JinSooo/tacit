@@ -615,19 +615,31 @@ struct SetupChecklist: View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       SetupStepCheck(done: done)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(done ? Palette.muted : Palette.ink)
-        if !done, let detail {
-          Text(detail).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
+      SetupStepLabel(done: done, title: title, detail: detail)
       Spacer(minLength: 12)
       if !done { action().font(.system(size: TextSize.body)) }
     }
     // 各步之间不画线，靠留白分开。
     .padding(.vertical, 10)
     .animation(inViewport && store.showsTimelineForMoments && store.momentWindowVisible ? Motion.standard : nil, value: done)
+  }
+}
+
+struct SetupStepLabel: View {
+  let done: Bool
+  let title: String
+  let detail: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(done ? Palette.muted : Palette.ink)
+      if !done, let detail {
+        Text(detail).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(L10n.Settings.setupStepStatus(done))
   }
 }
 
