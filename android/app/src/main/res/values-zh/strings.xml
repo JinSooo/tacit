@@ -337,9 +337,9 @@
     <string name="transcript_audio_unavailable">原声已无法播放</string>
     <string name="voice_confirm_on_home_hint">检测到足够的声音后，会在首页请你试听和确认。</string>
     <string name="voice_marked_me">已确认你的声音。符合条件的录音会自动转写。</string>
-    <string name="voice_no">不是</string>
+    <string name="voice_no">不是我</string>
     <string name="voice_not_confirmed">尚未确认</string>
-    <string name="voice_not_me">这不是我</string>
+    <string name="voice_not_me">不是我</string>
     <string name="voice_question">这是你的声音吗？</string>
     <string name="voice_question_hint">确认一次，之后自动认出你</string>
     <string name="voice_review_skipped">重新核对</string>
