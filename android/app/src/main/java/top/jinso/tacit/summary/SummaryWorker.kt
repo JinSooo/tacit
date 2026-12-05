@@ -59,7 +59,10 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             try {
                 val saved = writePhoneSummary(vault,
                     excluded = { vault.summaryExclusions(group.recordIds).isNotEmpty() },
-                    generate = { client.summarize(group.start, group.end, summaryTranscript(turns, lang = lang)) },
+                    generate = {
+                        val context = currentCoroutineContext()
+                        client.summarize(group.start, group.end, turns) { context.ensureActive() }
+                    },
                 ) { summary ->
                     if (!vault.usesSummaryModel(model)) return@writePhoneSummary false
                     vault.clearSummaryFailure(model, requireEnabled = true)

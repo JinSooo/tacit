@@ -23,6 +23,30 @@ CREATE TABLE IF NOT EXISTS conversation_lines(conversation_ref TEXT NOT NULL,at 
 PRAGMA user_version=8;
 `;
 
+/** Pack complete, already rendered turns within a code-point budget. */
+export function summaryChunks(turns: string[], budget = conversationSummary.rules.transcriptChars) {
+  const chunks: string[] = [];
+  let lines: string[] = [], size = 0, omitted = false;
+  const flush = () => {
+    if (lines.length) chunks.push(lines.join("\n"));
+    lines = [];
+    size = 0;
+  };
+  for (const turn of turns) {
+    const length = Array.from(turn).length;
+    if (size + length + (lines.length ? 1 : 0) > budget) flush();
+    // A single oversized turn cannot fit without breaking the whole-turn rule.
+    if (length > budget) { omitted = true; continue; }
+    size += length + (lines.length ? 1 : 0);
+    lines.push(turn);
+  }
+  flush();
+  const total = chunks.length, cap = conversationSummary.rules.maxChunks;
+  const indexes = total <= cap ? chunks.map((_, i) => i)
+    : Array.from({ length: cap }, (_, i) => Math.floor(i * (total - 1) / (cap - 1)));
+  return { chunks: indexes.map(i => ({ index: i + 1, text: chunks[i]! })), total, omitted: omitted || total > cap };
+}
+
 /** 采集端重认的结果整段替换。同一秒有两段时，以认出了人、不是扬声器声音的为准。 */
 export function saveLines(db: HubDB, ref: string, lines: { at: string; speaker_id: string | null; hidden: boolean }[]) {
   db.db.prepare("DELETE FROM conversation_lines WHERE conversation_ref=?").run(ref);
