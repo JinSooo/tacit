@@ -198,16 +198,19 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
     private fun summarizePrompt(user: String, beforeRequest: () -> Unit = {}): WrittenSummary {
         val system = SummaryPrompt.system(lang)
         beforeRequest()
-        var (written, why) = parseSummary(chat(system, user), lang)
-        if (written == null) {
-            val retry = when (lang) {
-                AppLang.ZH -> "上一次的输出不符合要求：$why。只输出符合 schema 的 JSON 对象。"
-                AppLang.EN -> "The previous reply did not match the schema: $why. Return only a matching JSON object."
-            }
-            beforeRequest()
-            written = parseSummary(chat(system, "$user\n\n$retry"), lang).first
+        fun checked(content: String): Pair<WrittenSummary?, String?> {
+            val (value, reason) = parseSummary(content, lang)
+            return if (value == null) null to reason else checkSummaryOutput(value, lang)
         }
-        return written ?: throw SummaryFailure(SummaryError.FORMAT)
+        val (first, why) = checked(chat(system, user))
+        if (first != null && why == null) return first
+        val retry = when (lang) {
+            AppLang.ZH -> "上一次的输出不符合要求：$why。只输出符合 schema 的 JSON 对象。"
+            AppLang.EN -> "The previous reply did not match the schema: $why. Return only a matching JSON object."
+        }
+        beforeRequest()
+        val (written, _) = checked(chat(system, "$user\n\n$retry"))
+        return written ?: first ?: throw SummaryFailure(SummaryError.FORMAT)
     }
 
     fun test() { chat(if (lang == AppLang.ZH) "只回复 ok。" else "Reply only with ok.", "ok") }

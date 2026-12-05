@@ -5,7 +5,9 @@ import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, p
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
-import type { LLMRequest } from "../src/llm/index.ts";
+import { createLLM, type LLMRequest } from "../src/llm/index.ts";
+import { checkConversationOutput } from "../src/distill/prompts/conversation-output.ts";
+import outputCases from "../../schema/fixtures/conversation-summary-output.json";
 import { historySegments } from "../src/history.ts";
 import { fixture, setup } from "./helpers.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
@@ -212,6 +214,38 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   expect(prompts[2]).toContain("以后面的更正为准");
   expect(prompts[2]!.indexOf(outputs[0]!)).toBeLessThan(prompts[2]!.indexOf(outputs[1]!));
   expect(conversationDetail(ctx.db, record.id, now).summary).toBe(outputs[2]!);
+});
+
+test("两端共用样例校验摘要句数、要点与英文词数", () => {
+  for (const sample of outputCases) {
+    expect(checkConversationOutput(sample.input, sample.lang as "zh" | "en"), sample.name)
+      .toEqual({ output: sample.output, problem: sample.problem });
+  }
+});
+
+test("五句摘要带句数重试一次，仍超长则保存第二次的前四句", async () => {
+  const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
+  ctx.db.ingest([record]);
+  const calls: string[] = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (_: string | URL | Request, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)).messages[1].content);
+    const summary = calls.length === 1 ? "确认颜色。核对图纸。安排盘点。讨论备件。周五复查。"
+      : "确认尺寸。完成试装。选定红色。周六盘点。周五复查。";
+    const content = JSON.stringify({ title: "展柜盘点", summary, points: ["选定红色。", "带图纸", " 带图纸 "] });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }] });
+  }, { preconnect: previousFetch.preconnect });
+  try {
+    const model = { provider: "openai-compatible", model: "synthetic-model", base_url: "http://127.0.0.1:48613/v1" } as const;
+    const llm = createLLM({ dataDir: ctx.dir, configs: async () => ({ minute: model, hour: model, day: model }), recordUsage: () => {} });
+    const now = Date.parse(at("11:00:00"));
+    expect(await conversationStep({ db: ctx.db, llm }, now)).toMatchObject({ done: 1 });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain("摘要有 5 句，最多 4 句");
+    expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({
+      summary: "确认尺寸。完成试装。选定红色。周六盘点。", points: ["带图纸"],
+    });
+  } finally { globalThis.fetch = previousFetch; }
 });
 
 // 2026-11-11 实测：一场复盘先被移出原来的事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。

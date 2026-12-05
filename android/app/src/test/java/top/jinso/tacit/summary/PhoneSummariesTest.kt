@@ -107,6 +107,36 @@ class PhoneSummariesTest {
         assertNull(parseSummary("""{"title":"t","summary":"s","points":[42]}""", AppLang.EN).first)
     }
 
+    @Test fun sharedFixturesCheckSentenceCountsPointsAndEnglishWordLimits() {
+        val samples = JSONArray(File("../../schema/fixtures/conversation-summary-output.json").readText())
+        fun output(json: JSONObject): WrittenSummary {
+            val points = json.getJSONArray("points")
+            return WrittenSummary(json.getString("title"), json.getString("summary"), List(points.length(), points::getString))
+        }
+        for (i in 0 until samples.length()) {
+            val sample = samples.getJSONObject(i)
+            val lang = requireNotNull(AppLang.fromHub(sample.getString("lang")))
+            val (actual, problem) = checkSummaryOutput(output(sample.getJSONObject("input")), lang)
+            assertEquals(sample.getString("name"), sample.optJSONObject("output")?.let(::output), actual)
+            assertEquals(sample.getString("name"), if (sample.isNull("problem")) null else sample.getString("problem"), problem)
+        }
+    }
+
+    @Test fun fiveSentencesRetryOnceThenKeepFourWholeSentencesFromTheRetry() {
+        val prompts = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
+            prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            val summary = if (prompts.size == 1) "确认颜色。核对图纸。安排盘点。讨论备件。周五复查。"
+                else "确认尺寸。完成试装。选定红色。周六盘点。周五复查。"
+            val content = """{"title":"展柜盘点","summary":"$summary","points":["选定红色。","带图纸"," 带图纸 "]}"""
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+        }
+        assertEquals(WrittenSummary("展柜盘点", "确认尺寸。完成试装。选定红色。周六盘点。", listOf("带图纸")),
+            client.summarize(0, minute, "10:00 我：定了盘点"))
+        assertEquals(2, prompts.size)
+        assertTrue("摘要有 5 句，最多 4 句" in prompts[1])
+    }
+
     @Test fun pairedSummaryLanguageTakesPrecedenceOnlyWhenKnown() {
         assertEquals(AppLang.EN, summaryLanguage(true, "en", AppLang.ZH))
         assertEquals(AppLang.ZH, summaryLanguage(true, "zh", AppLang.EN))
@@ -123,7 +153,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
         assertEquals("Budget", client.summarize(0, minute, "10:00 我：We set the budget.").title)
-        assertEquals("5eaccca5ea5456f0a4ea9f80a45b0612526e143aa461e4b88807a85bc7afd5ce", systemBytesHash(sent.first()))
+        assertEquals("831db08a67e02ebf8ffe1dd5dd587700f391ca265d3734f8566118d455682892", systemBytesHash(sent.first()))
         assertTrue(sent.first().contains("我：We set the budget."))
         assertTrue(sent.last().contains("The previous reply did not match the schema"))
         assertEquals("Check your API key.", SummaryError.AUTH.reason(TestStrings(AppLang.EN)))
@@ -139,7 +169,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${org.json.JSONObject.quote(replies.removeFirst())}}}]}"""
         }
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
-        assertEquals("11a2b313657008afc6295d26bb06b3977d81535378d9809fe7a67438196d2b84", systemBytesHash(sent.first()))
+        assertEquals("f7b7107b2e26915f65ac43eaa5ca844e3973ba8a8ba6dcdfac3dc5368d61595a", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
     }
 
