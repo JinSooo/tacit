@@ -75,10 +75,12 @@ struct RecentDeletionSheet: View {
     busy = true
     defer { busy = false }
     do {
-      _ = try await store.api.forgetRecent(selected, binding: binding)
+      let deleted = try await store.api.forgetRecent(selected, binding: binding)
       dismiss()
+      store.deletedRecords = deleted
       store.recentSearches = []
       store.revision += 1
+      AccessibilityNotification.Announcement(L10n.deletedRecords(deleted)).post()
     } catch {
       preview = nil
       message = (error as? HubError)?.status == 409

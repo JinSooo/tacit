@@ -323,6 +323,10 @@ public extension L10n {
     return "\(label) \(time)\(suffix)"
   }
 
+  static func deletedRecords(_ n: Int) -> String {
+    count(n, one: "%@ record deleted", other: "%@ records deleted", zh: "已删除 %@ 条记录")
+  }
+
   static func recordCount(_ n: Int, grouped: Bool = true) -> String {
     count(n, one: "%@ record", other: "%@ records", zh: grouped ? "%@ 条记录" : "\(n) 条记录")
   }

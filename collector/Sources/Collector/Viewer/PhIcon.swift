@@ -49,15 +49,18 @@ extension Phosphor {
 /// 基线取方框顶下 0.9375em，和原来用 Text 画时一致。
 /// 工具栏按钮里图标偏上（2026-11-10 用户报告）的根因不在这里，而是构建记错了 SDK 版本，见 swift.sh。
 /// 图标对辅助功能隐藏，名字由外层按钮的 `.accessibilityLabel` 或 Label 的文字提供。
+/// 只有图标的 `Menu` 例外：里面全是隐藏内容时整个菜单对旁白消失，名字要写在图标上（`label`）。
 struct PhIcon: View {
   let name: String
   var fill = false
   var size: CGFloat = 13
+  var label: String?
 
-  init(_ name: String, fill: Bool = false, size: CGFloat = 13) {
+  init(_ name: String, fill: Bool = false, size: CGFloat = 13, label: String? = nil) {
     self.name = name
     self.fill = fill
     self.size = size
+    self.label = label
   }
 
   var body: some View {
@@ -66,7 +69,8 @@ struct PhIcon: View {
       .frame(width: size, height: size)
       .alignmentGuide(.firstTextBaseline) { $0.height * 0.9375 }
       .alignmentGuide(.lastTextBaseline) { $0.height * 0.9375 }
-      .accessibilityHidden(true)
+      .accessibilityLabel(label ?? "")
+      .accessibilityHidden(label == nil)
   }
 }
 

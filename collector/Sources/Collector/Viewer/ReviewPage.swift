@@ -129,7 +129,11 @@ private struct ReviewDayContent: View {
     .animation(Motion.standard, value: securityEvents.error)
     .animation(Motion.standard, value: store.pending.isEmpty)
     .animation(Motion.standard, value: localSetup)
-    .onChange(of: selectedDay) { old, new in dateEdge = new < old ? .leading : .trailing }
+    .animation(Motion.standard, value: store.deletedRecords)
+    .onChange(of: selectedDay) { old, new in
+      dateEdge = new < old ? .leading : .trailing
+      store.deletedRecords = nil
+    }
     .onChange(of: recentDeletionBinding) { _, binding in
       if deletionRequest?.binding != binding { deletionRequest = nil }
     }
@@ -217,6 +221,14 @@ private struct ReviewDayContent: View {
           }
         }
       }
+      if let deleted = store.deletedRecords {
+        HStack(spacing: 8) {
+          PhIcon("check", size: 14)
+          Text(L10n.deletedRecords(deleted))
+        }
+        .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(.vertical, 4)
+        .transition(.notice)
+      }
       if localSetup == nil {
         if let event = securityEvents.events.first {
           TimelineSecurityEventLine(event: event, openDevices: store.showDeviceSettings) {
@@ -275,20 +287,20 @@ private struct ReviewDayContent: View {
           .pickerStyle(.inline)
         }
       } label: {
-        PhIcon("funnel-simple", fill: !active.isEmpty, size: PhIcon.toolbar)
+        PhIcon("funnel-simple", fill: !active.isEmpty, size: PhIcon.toolbar, label: L10n.filter)
       }
       .menuIndicator(.hidden)
       .help(active.isEmpty ? L10n.filter : active.joined(separator: L10n.comma))
-      .accessibilityLabel(L10n.filter).accessibilityValue(active.joined(separator: L10n.comma))
+      .accessibilityValue(active.joined(separator: L10n.comma))
     }
   }
 
   private func moreMenu(_ binding: HubBinding.Route) -> some View {
     Menu {
       Button(RecentDeletionSheet.title + "…", role: .destructive) { deletionRequest = .init(binding: binding) }
-    } label: { PhIcon("dots-three", size: PhIcon.toolbar) }
+    } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
       .menuIndicator(.hidden)
-      .help(L10n.more).accessibilityLabel(L10n.more)
+      .help(L10n.more)
   }
 
   private func dateLine(_ stats: HistoryDayStats?) -> some View {

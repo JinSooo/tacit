@@ -46,8 +46,8 @@ struct ProjectPage: View {
         ToolbarItem(placement: .primaryAction) {
           Menu {
             Button(L10n.removeProject, role: .destructive) { store.projectToRemove = project }.disabled(store.removingProject)
-          } label: { PhIcon("dots-three", size: PhIcon.toolbar) }
-            .menuIndicator(.hidden).help(L10n.more).accessibilityLabel(L10n.more)
+          } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
+            .menuIndicator(.hidden).help(L10n.more)
         }
       }
     }
