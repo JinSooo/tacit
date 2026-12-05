@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { updateGeneral } from "../src/general-settings.ts";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, splitSummaryTurn, summaryChunks, type Line } from "../src/conversations.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -190,9 +190,16 @@ test("切块保留完整话轮，超出四块时均匀取块并标记省略", ()
     total: 9, omitted: true,
     chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: turns[i]! })),
   });
+  // 一个人连续讲很久，单个话轮就超过预算：切开而不是整条丢掉，后续片段重复“时间 说话人：”。
   expect(summaryChunks(["开头", "长".repeat(13), "结尾"], 12)).toEqual({
-    total: 2, omitted: true, chunks: [{ index: 1, text: "开头" }, { index: 2, text: "结尾" }],
+    total: 3, omitted: false,
+    chunks: [{ index: 1, text: "开头" }, { index: 2, text: "长".repeat(12) }, { index: 3, text: "长\n结尾" }],
   });
+  const monologue = "10:05 我：" + "先看展柜。".repeat(5);
+  expect(splitSummaryTurn(monologue, 20)).toEqual([
+    "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。",
+  ]);
+  expect(summaryChunks([monologue], 20)).toMatchObject({ total: 3, omitted: false });
 });
 
 test("长对话保留中段决定，按时间顺序交给收敛请求处理尾部改口", async () => {
