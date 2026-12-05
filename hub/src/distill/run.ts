@@ -1056,7 +1056,8 @@ const noAcceptedSegments = (outcomes: PolishOutcomes) =>
   outcomes.size > 0 && [...outcomes.values()].every(outcome => outcome.status === "retry");
 const hasRetryBudget = (segment: PolishedSegment) => (segment.failure?.count ?? 0) < MAX_POLISH_FAILURES;
 
-export async function dayStep(d: Deps, store: DistillStore, date: string, now: number): Promise<DayStepResult> {
+export async function dayStep(d: Deps, store: DistillStore, date: string, now: number,
+  { rewrite = false } = {}): Promise<DayStepResult> {
   const start = localDayStart(date);
   if (start === null || start > now) return { calls: 0, ok: false, error: "bad_request" };
   const next = localDayStartAt(start, 1);
@@ -1068,7 +1069,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     const lang = readGeneral(d.db).language;
     return { revision: contentRevision(d.db), previous, attribution, lang,
       input: daySummaryInput(store, date, start, end, attribution.ownership),
-      plan: closingReview(d.db, start, end, previous, attribution, lang) };
+      plan: closingReview(d.db, start, end, previous, attribution, lang, rewrite) };
   })();
   const { segments, omittedRecordIds, dependencyRecordIds } = plan;
   const material = reviewMaterial(segments);
@@ -1128,6 +1129,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     polished_segments: [...snapshots, ...plan.carried],
     ...(fullDayOverview ? { overview_input: fullDayOverview, overview_checked_ms: now }
       : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
+    ...(previous?.overview_failure && !rewrite ? { overview_failure: previous.overview_failure } : {}),
   };
   const overviewDue = !pending && plan.items.length > 0 && items.some(item => item.active_seconds > 0);
   let expected = input;
@@ -1284,14 +1286,29 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
       return P.summaryProblem(s, lang);
     },
   }) : null;
-  if (result?.ok === false) return { calls: 1, ok: false, error: classifyModelError(result.error) };
+  // 过往日期的概述反复写不合格时，同一份输入最多试 MAX_POLISH_FAILURES 次，之后留用已有的概述，不再每小时重试。
+  // 限流、额度、网络这类错误不是这份输入的问题，不计数。
+  const rejectedOverview = (error: ModelErrorCode): DayStepResult => {
+    if (!closeDay || error !== "schema_mismatch") return { calls: 1, ok: false, error };
+    return d.db.db.transaction((): DayStepResult => {
+      if (!stillCurrent()) return { calls: 1, ok: false, error };
+      const count = (detail.overview_failure?.input === input ? detail.overview_failure.count : 0) + 1;
+      const exhausted = count >= MAX_POLISH_FAILURES;
+      const next = { ...detail, overview_failure: { input, count },
+        ...(exhausted ? { overview_input: input, overview_checked_ms: now } : {}) };
+      store.upsertDay({ date, detail: next, brief: next.summary, ...(exhausted ? { needs_regen: 0 } : {}) });
+      if (exhausted) (d.log ?? console.log)(JSON.stringify({ step: "day_brief", date, reason: "overview_rejected", count }));
+      return { calls: 1, ok: false, error };
+    }).immediate();
+  };
+  if (result?.ok === false) return rejectedOverview(classifyModelError(result.error));
   // 重试后仍超长时保留放得下的整句，句数仍要 2–4 句。
   const raw = result?.data.summary === null || !result ? null : redactString(result.data.summary).text.trim();
   const summary = raw === null ? null : P.fitSummary(raw, lang);
   const sentences = summary === null ? 0 : P.summarySentences(summary, lang);
   if (result && raw !== null && (summary === null || sentences < 2 || sentences > 4 || (lang === "en" && hasCjkLeakage(raw)))) {
     discardedCall(d.db, result.call_id);
-    return { calls: 1, ok: false, error: "schema_mismatch" };
+    return rejectedOverview("schema_mismatch");
   }
   const calls = Number(!!result);
   return d.db.db.transaction((): DayStepResult => {
@@ -1299,7 +1316,8 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
       discardedCall(d.db, result?.call_id);
       return { calls, ok: false, error: "unknown" };
     }
-    const next = { ...detail, summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
+    const { overview_failure: _settled, ...rest } = detail;
+    const next = { ...rest, summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
     store.upsertDay({ date, detail: next, brief: next.summary, ...(closeDay ? { needs_regen: 0 } : {}), ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     appliedCall(d.db, result?.call_id);
     return { calls, ok: true };
@@ -1515,7 +1533,7 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
             const at = clock();
             const result = date === localDateString(at)
               ? await todayStep(work, store, at, "manual", progress)
-              : await dayStep(work, store, date, at);
+              : await dayStep(work, store, date, at, { rewrite: true });
             calls += result.calls;
             if (!result.ok) checkpoint.error ??= result.error ?? "unknown";
           } catch (cause) {
