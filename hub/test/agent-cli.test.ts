@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -42,7 +42,7 @@ function preload(dir: string) {
     if (init.headers.Authorization !== 'Bearer ${token}') throw Error('鉴权失败');
     if (process.env.RA_EXPECT_EVENT && url.searchParams.get('event') !== process.env.RA_EXPECT_EVENT) throw Error('事件映射错误');
     if (url.searchParams.get('id') === 'busy') return Response.json({error:'数据库忙，稍后再试'}, {status: 503});
-    if (url.searchParams.get('id') === 'fail') return new Response('${token}', {status: 503});
+    if (url.searchParams.get('id') === 'fail') return new Response('${token}', {status: 500});
     if (url.searchParams.get('id') === 'missing') return new Response('${token}', {status: 404});
     if (url.searchParams.get('cwd') === '/slow') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Error('超时'))));
     if (url.pathname.endsWith('/context')) {
@@ -127,7 +127,9 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     expect(values[2].args).toEqual({ tool: "future-tool", q: "合成 & 关键词", from: "2026-11-08T00:00:00Z", to: "2026-11-09T00:00:00Z", limit: "2", cursor: "a+/=", cwd: expect.any(String), session: values[0].args.session });
     expect(values[3].args).toEqual({ tool: "future-tool", device: "mac", limit: "3", cursor: "next", cwd: expect.any(String), session: values[0].args.session });
     expect(messages[0].result.content[0].text).toBe(JSON.stringify(values[0]));
-    expect(messages[4].result.isError).toBe(true); expect(messages[4].result.content[0].text).toContain("503");
+    expect(messages[4].result).toEqual({ isError: true, content: [{ type: "text",
+      text: "Tacit request failed (HTTP 500). Try again shortly. If the problem persists, check the background service in Tacit.",
+    }] });
     expect(messages[5].result.isError).toBe(true);
     expect(JSON.parse(messages[5].result.content[0].text)).toMatchObject({ truncated: true, error: expect.any(String) });
     expect(messages[6].result.isError).toBeUndefined();
@@ -173,13 +175,65 @@ test("旧的 hook session-start 命令不输出任何内容并立即退出 0", a
   } finally { ctx.cleanup(); }
 });
 
-test("hub 不可达：MCP 返回 isError", async () => {
+test("MCP discovery works offline and a call explains how to start the local Hub", async () => {
   const ctx = environment();
   try {
-    const mcp = await run(ctx.dir, ["mcp", "--tool", "codex"], call(1, "now") + "\n");
-    expect(mcp.code).toBe(0); const result = JSON.parse(mcp.stdout).result;
-    expect(result.isError).toBe(true); expect(result.content[0].text).toContain("Open Tacit to start it");
+    const inputs = [rpc(1, "initialize"), rpc(2, "ping"), rpc(3, "tools/list"), call(4, "now")];
+    const mcp = await run(ctx.dir, ["mcp", "--tool", "codex"], inputs.join("\n") + "\n", { RA_PORT: String(testPort) });
+    expect(mcp.code).toBe(0);
+    const [init, ping, listed, called] = mcp.stdout.trim().split("\n").map(line => JSON.parse(line).result);
+    expect(init.serverInfo.name).toBe("tacit");
+    expect(ping).toEqual({});
+    expect(listed.tools.some((tool: { name: string }) => tool.name === "now")).toBe(true);
+    expect(called).toEqual({ isError: true, content: [{ type: "text",
+      text: "Unable to reach the Tacit background service. Open Tacit to start it, then retry.",
+    }] });
   } finally { ctx.cleanup(); }
+});
+
+test("A registered local agent gets the same recovery steps when the Hub is offline", async () => {
+  const ctx = environment();
+  try {
+    const hub = await identityFromRaw("45".repeat(32));
+    writeFileSync(join(ctx.dir, "agent-link.json"), JSON.stringify({
+      hub_id: hub.hubID, hub_pk: hub.publicKey.toString("base64url"), device_id: "agent-aaaaaaaa",
+      address: `http://127.0.0.1:${testPort}`,
+    }));
+    const env = { RA_DATA_DIR: ctx.dir, RA_PORT: String(testPort) };
+    const secrets: AgentSecrets = {
+      async read(account) { return account === deviceAccount ? "47".repeat(32) : null; },
+      async create() { throw new Error("unexpected secret creation"); },
+    };
+    await expect(readHub("now", new URLSearchParams({ tool: "codex" }), AbortSignal.timeout(2000), undefined, { env, secrets }))
+      .rejects.toThrow("Unable to reach the Tacit background service. Open Tacit to start it, then retry.");
+  } finally { ctx.cleanup(); }
+});
+
+test("MCP guides first-time setup when the AI query token is missing", async () => {
+  const ctx = environment();
+  try {
+    rmSync(join(ctx.dir, "agent-token"));
+    const mcp = await run(ctx.dir, ["mcp", "--tool", "codex"], call(1, "now") + "\n");
+    expect(mcp.code).toBe(0);
+    expect(JSON.parse(mcp.stdout).result).toEqual({ isError: true, content: [{ type: "text",
+      text: "The Tacit AI query token is unavailable. Open Tacit to finish setup or check the AI tool connection, then retry.",
+    }] });
+  } finally { ctx.cleanup(); }
+});
+
+test("A timed-out query tells the agent to check the connection", async () => {
+  const ctx = environment();
+  const controller = new AbortController();
+  const abortingFetch = Object.assign(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  }, { preconnect: fetch.preconnect });
+  const mocked = spyOn(globalThis, "fetch").mockImplementationOnce(abortingFetch);
+  try {
+    const env = { RA_DATA_DIR: ctx.dir, RA_PORT: String(testPort) };
+    await expect(readHub("now", new URLSearchParams({ tool: "codex" }), controller.signal, undefined, { env }))
+      .rejects.toThrow("The Tacit request timed out. Check the connection in Tacit, then retry.");
+  } finally { mocked.mockRestore(); ctx.cleanup(); }
 });
 
 // Windows cold starts for the Bun children and the hub's Git probe can exceed the default test budget.
@@ -304,7 +358,7 @@ test.skipIf(bindDenied)("Agent 跟随远端绑定，私钥和端口与本机隔�
     device_id: "agent-aaaaaaaa", address: "http://127.0.0.1:48615",
   };
   const link: AgentLink = {
-    hub_id: remote.hub_id, hub_pk: remote.hub_pk, device_id: "agent-bbbbbbbb", address: "http://127.0.0.1:48614",
+    hub_id: remote.hub_id, hub_pk: remote.hub_pk, device_id: "agent-bbbbbbbb", address: `http://127.0.0.1:${testPort}`,
   };
   const keys = new Map<string, string>([[deviceAccount, agentHex], [contextAccount, "48".repeat(32)]]);
   const reads: string[] = [];
@@ -340,13 +394,14 @@ test.skipIf(bindDenied)("Agent 跟随远端绑定，私钥和端口与本机隔�
     writeFileSync(remotePath, JSON.stringify(link));
     keys.set(remoteDeviceAccount, agentHex);
 
-    await expect(readHub("now", params, signal(), undefined, options)).rejects.toThrow("reach the remote Tacit background service directly");
-    await expect(readHub("context", params, signal(), undefined, options)).rejects.toThrow("reach the remote Tacit background service directly");
+    const offline = "Unable to reach the remote Tacit background service directly. Check the remote connection in Tacit, then retry.";
+    await expect(readHub("now", params, signal(), undefined, options)).rejects.toThrow(offline);
+    await expect(readHub("context", params, signal(), undefined, options)).rejects.toThrow(offline);
     // 撤下会话开始带入前留下的远端加密摘要，连上后删掉。
     const cacheDir = join(data, "agent-context-cache", `${link.hub_id}-${link.device_id}`), leftover = join(cacheDir, `${payload.project_id}.enc`);
     mkdirSync(cacheDir, { recursive: true }); writeFileSync(leftover, "synthetic");
 
-    server = Bun.serve({ hostname: "127.0.0.1", port: 48614, async fetch(request) {
+    server = Bun.serve({ hostname: "127.0.0.1", port: testPort, async fetch(request) {
       expect(new URL(request.url).pathname).toBe("/v1/device");
       const envelope = await readEnvelope(request, false);
       expect(envelope.device).toBe(link.device_id);
