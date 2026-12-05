@@ -372,7 +372,7 @@
         <item quantity="other">另有 %1$s 段录音未转写</item>
     </plurals>
     <plurals name="original_transcript_count">
-        <item quantity="other">%1$s 条原始转写</item>
+        <item quantity="other">%1$s 条转写原文</item>
     </plurals>
     <plurals name="record_count">
         <item quantity="other">%1$s 条</item>
@@ -426,8 +426,8 @@
     <string name="deleting">正在删除…</string>
     <string name="delete_permanently">永久删除</string>
     <string name="exclude_from_summaries">退出整理</string>
-    <string name="exclude_from_summaries_title">让这段退出整理？</string>
-    <string name="exclude_from_summaries_message">原文和读取权限会保留，以后不再参与整理，用过它的摘要会撤下。</string>
+    <string name="exclude_from_summaries_title">让这场对话退出整理？</string>
+    <string name="exclude_from_summaries_message">这场对话会从对话总结中移除，已有的相关总结会撤下，转写原文和读取权限会保留。</string>
     <string name="exclude_from_summaries_failed">退出整理未完成，请重试</string>
     <string name="excluded_from_summaries">已退出整理</string>
     <string name="recording_consent">当面聊天前，请先告诉对方你在录音。</string>
