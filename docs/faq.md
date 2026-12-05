@@ -99,7 +99,7 @@ See [AI tools & models](ai-tools-and-models.md) for setup details and available 
 
 ### Why doesn't Tacit auto-inject context at the start of every AI session?
 
-Earlier versions used session-start hooks to inject a summary block into new prompts. In practice, that could insert stale text that Tacit later read back from the session log. Tacit now provides a `project` MCP tool so your AI tool fetches current project progress on demand when it starts working in a repository. Upgrading or reconnecting automatically cleans up older Tacit session-start hooks while leaving your other hooks untouched.
+Earlier versions used session-start hooks to inject a summary block into new prompts. In practice, that could insert stale text that Tacit later read back from the session log. Tacit now provides a `project` MCP tool. It prompts the AI tool to check progress when starting work in a repository. The AI tool decides whether to call it. Upgrading or reconnecting automatically cleans up older Tacit session-start hooks while leaving your other hooks untouched.
 
 ### Can AI tools modify or delete my records?
 
