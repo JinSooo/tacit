@@ -495,7 +495,9 @@ test("runner 将诊断计数交给采集端，checkpoint 保存和去重照常",
     expect(first).toMatchObject({ accepted: 1, stateWritten: true, warnings: ["AI 会话格式可能已变化，有 20 行没有识别", "跳过 1 行损坏数据"] });
     expect(JSON.stringify(first)).not.toContain("合成");
     fs.unlinkSync(path.join(s.root, "plugins/agent-sessions/state.json"));
-    expect(await run()).toMatchObject({ accepted: 0, duplicates: 1, stateWritten: true });
+    const replay = await run();
+    expect(replay).toMatchObject({ accepted: 0, duplicates: 0, stateWritten: true, warnings: first.warnings });
+    expect(db.db.prepare("SELECT count(*) AS count FROM records").get()).toEqual({ count: 1 });
     const next = await run();
     expect(next).toMatchObject({ accepted: 0, duplicates: 0, stateWritten: true });
     expect(next.warnings).toBeUndefined();
