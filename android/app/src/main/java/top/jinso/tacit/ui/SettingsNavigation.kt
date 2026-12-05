@@ -2,6 +2,8 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.UiStrings
+import top.jinso.tacit.ui.onboarding.CollectionHealth
+import top.jinso.tacit.ui.onboarding.backgroundProblemCount
 
 /** SettingsPage accepts these routes and the microphone page (Sources.AUDIO). */
 internal object SettingsRoutes {
@@ -12,6 +14,7 @@ internal object SettingsRoutes {
     const val FREE_SPACE = "settings.free-space"
     const val BACKGROUND = "settings.background"
     const val APPEARANCE = "settings.appearance"
+    const val ADVANCED = "settings.advanced"
 
     fun title(route: String?, strings: UiStrings, connectedComputer: String? = null): String? = when (route) {
         MAC -> connectedComputer ?: strings.text(R.string.connect_mac)
@@ -21,6 +24,27 @@ internal object SettingsRoutes {
         FREE_SPACE -> strings.text(R.string.free_up_space)
         BACKGROUND -> strings.text(R.string.background_operation)
         APPEARANCE -> strings.text(R.string.appearance)
+        ADVANCED -> strings.text(R.string.advanced)
         else -> null
     }
+}
+
+/** The rows of 高级 that also appear on the settings home, for as long as they need the user's hand. */
+internal fun homeProblemRoutes(modelsReady: Boolean?, summaryProblem: String?, health: CollectionHealth?): List<String> = listOfNotNull(
+    SettingsRoutes.SPEECH.takeIf { modelsReady == false },
+    SettingsRoutes.SUMMARY.takeIf { summaryProblem != null },
+    SettingsRoutes.BACKGROUND.takeIf { health != null && backgroundProblemCount(health) > 0 },
+)
+
+/** The pages open above the settings home, the one on screen last. */
+internal data class SettingsStack(val pages: List<String> = emptyList()) {
+    val current: String? get() = pages.lastOrNull()
+    val depth: Int get() = pages.size
+
+    fun open(route: String) = SettingsStack(pages + route)
+
+    fun back() = SettingsStack(pages.dropLast(1))
+
+    /** A page the host asked for itself, such as from a notice outside settings, sits directly above the home. */
+    fun showing(route: String?) = if (route == current) this else SettingsStack(listOfNotNull(route))
 }

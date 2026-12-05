@@ -75,7 +75,9 @@ internal fun SettingsPage(
     refreshHealth: () -> Unit,
 ) {
     val strings = uiStrings()
-    var parent by rememberSaveable { mutableStateOf<String?>(null) }
+    var pages by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    // The host keeps only the page on screen; the ones under it are remembered here.
+    val stack = SettingsStack(pages).showing(selected)
     val activity = LocalActivity.current ?: return
     val recoverPermission = rememberPermissionRecovery(notify)
     var pendingPermission by rememberSaveable { mutableStateOf<String?>(null) }
@@ -113,14 +115,12 @@ internal fun SettingsPage(
             permission.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         } else openSystemPage(activity, SystemPage.NOTIFICATIONS, notify)
     }
-    fun openMicrophone() {
-        parent = selected.takeIf { it == SettingsRoutes.BACKGROUND }
-        setRoute(Sources.AUDIO)
+    fun move(next: SettingsStack) {
+        pages = ArrayList(next.pages)
+        setRoute(next.current)
     }
-    fun back() {
-        setRoute(parent)
-        parent = null
-    }
+    fun back() = move(stack.back())
+    val upkeep = rememberUpkeep(app, health, resumed, selected)
     val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
         SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
@@ -129,22 +129,25 @@ internal fun SettingsPage(
             PageBar(title, onBack = { if (selected != null) back() else onClose() })
             val reduceMotion = LocalReduceMotion.current
             // The bar stays put and only its title changes; the page below moves in or back by depth.
-            AnimatedContent(selected, transitionSpec = {
-                pageTransform(settingsDepth(initialState), settingsDepth(targetState), reduceMotion)
-            }, label = "settings") { selected ->
+            AnimatedContent(stack, transitionSpec = {
+                pageTransform(initialState.depth, targetState.depth, reduceMotion)
+            }, label = "settings") { shown ->
+                // From the page tapped, so a second tap while it is leaving cannot stack another page on top.
+                fun open(route: String) = move(shown.open(route))
                 Column(
                     Modifier.fillMaxSize().background(tacitColors.paper)
                         .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    when (selected) {
+                    when (shown.current) {
                         SettingsRoutes.MAC -> MacConnectionPage(app)
                         SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
                         SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                         SettingsRoutes.APPEARANCE -> AppearanceSettings(app.prefs)
-                        SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, ::openMicrophone, ::requestNotifications, notify)
+                        SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
+                        SettingsRoutes.ADVANCED -> AdvancedSettings(app, upkeep, ::open)
                         Sources.AUDIO -> {
                             val granted = health?.microphoneGranted
                             GroupCard {
@@ -162,7 +165,7 @@ internal fun SettingsPage(
                                 SettingsRow(strings.text(R.string.system_microphone_toggle), onClick = { openSystemPage(activity, SystemPage.PRIVACY, notify) })
                             }
                         }
-                        else -> SettingsHome(app, health, mac, macDays, resumed, notify, setRoute)
+                        else -> SettingsHome(app, upkeep, mac, macDays, resumed, notify, ::open)
                     }
                 }
             }
@@ -170,19 +173,69 @@ internal fun SettingsPage(
     }
 }
 
-/** The settings home, its pages, and the microphone page reached from 后台运行. */
-private fun settingsDepth(route: String?) = when (route) { null -> 0; Sources.AUDIO -> 2; else -> 1 }
+/** What 语音转写, 手机对话总结 and 后台运行 have to say, on 高级 and, while one needs a hand, on the home. */
+private data class Upkeep(val modelsReady: Boolean?, val summaryModel: String?, val summaryProblem: String?, val health: CollectionHealth?)
+
+@Composable
+private fun rememberUpkeep(app: TacitApp, health: CollectionHealth?, resumed: Int, route: String?): Upkeep {
+    // Read again on every page change, keeping the last answer meanwhile so the home does not jump on the way back.
+    val ready by produceState<Boolean?>(null, app, resumed, route) {
+        value = withContext(Dispatchers.IO) { runCatching { AudioController(app).state().modelsReady }.getOrNull() }
+    }
+    val summary by produceState<JSONObject?>(null, app) {
+        app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() } }
+    }
+    val model = summary?.takeIf { it.optBoolean("enabled") }?.optString("model")?.takeIf(String::isNotBlank)
+    return Upkeep(ready, model, visibleSummaryProblem(summary), health)
+}
+
+@Composable
+private fun UpkeepCard(routes: List<String>, upkeep: Upkeep, open: (String) -> Unit) {
+    val strings = uiStrings()
+    GroupCard {
+        routes.forEachIndexed { index, route ->
+            if (index > 0) GroupDivider()
+            when (route) {
+                SettingsRoutes.SPEECH -> {
+                    val missing = upkeep.modelsReady == false
+                    SettingsRow(strings.text(R.string.speech_transcription), value = if (missing) strings.text(R.string.models_not_ready) else null, problem = missing,
+                        onClick = { open(route) })
+                }
+                SettingsRoutes.SUMMARY -> {
+                    val problem = upkeep.summaryProblem
+                    SettingsRow(strings.text(R.string.ai_summaries), status = problem, value = upkeep.summaryModel.takeIf { problem == null },
+                        problem = problem != null, onClick = { open(route) })
+                }
+                SettingsRoutes.BACKGROUND -> {
+                    val problems = upkeep.health?.let(::backgroundProblemCount) ?: 0
+                    SettingsRow(strings.text(R.string.background_operation), value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null, problem = problems > 0,
+                        onClick = { open(route) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Unit) {
+    val strings = uiStrings()
+    UpkeepCard(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.BACKGROUND), upkeep, open)
+    GroupCard {
+        val appearance by app.prefs.appearance.collectAsState()
+        SettingsRow(strings.text(R.string.appearance), value = strings.text(appearance.mode.title()),
+            onClick = { open(SettingsRoutes.APPEARANCE) })
+        GroupDivider()
+        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
+    }
+}
 
 @Composable
 private fun SettingsHome(
-    app: TacitApp, health: CollectionHealth?, mac: MacStatus?, macDays: Int?, resumed: Int, notify: (String) -> Unit,
+    app: TacitApp, upkeep: Upkeep, mac: MacStatus?, macDays: Int?, resumed: Int, notify: (String) -> Unit,
     open: (String) -> Unit,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
-    val ready by produceState<Boolean?>(null, app, resumed) {
-        value = withContext(Dispatchers.IO) { runCatching { AudioController(app).state().modelsReady }.getOrNull() }
-    }
     // Rows say something only when it is a choice the user made or needs their hand; "正常" is the default.
     val audio = remember(app) { AudioController(app) }
     // On is the default and stays on across reboots; this switch is the one place to turn it off besides the notification.
@@ -198,6 +251,8 @@ private fun SettingsHome(
         GroupDivider()
         RecentRecordingDeletion(audio, connected = mac?.name != null && !mac.removed, notify)
     }
+    val problems = homeProblemRoutes(upkeep.modelsReady, upkeep.summaryProblem, upkeep.health)
+    if (problems.isNotEmpty()) UpkeepCard(problems, upkeep, open)
     GroupCard {
         val macValue = when {
             mac == null -> null
@@ -210,30 +265,11 @@ private fun SettingsHome(
             onClick = { open(SettingsRoutes.MAC) })
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.speech_transcription), value = if (ready == false) strings.text(R.string.models_not_ready) else null, problem = ready == false,
-            onClick = { open(SettingsRoutes.SPEECH) })
-        GroupDivider()
-        val summary by produceState<JSONObject?>(null, app) {
-            app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() } }
-        }
-        val summaryProblem = visibleSummaryProblem(summary)
-        val summaryValue = summary?.takeIf { it.optBoolean("enabled") }?.optString("model")?.takeIf(String::isNotBlank)
-        SettingsRow(strings.text(R.string.ai_summaries), status = summaryProblem, value = summaryValue.takeIf { summaryProblem == null },
-            problem = summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) })
-        GroupDivider()
-        val problems = health?.let(::backgroundProblemCount) ?: 0
-        SettingsRow(strings.text(R.string.background_operation), value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null, problem = problems > 0,
-            onClick = { open(SettingsRoutes.BACKGROUND) })
-    }
-    GroupCard {
-        val appearance by app.prefs.appearance.collectAsState()
-        SettingsRow(strings.text(R.string.appearance), value = strings.text(appearance.mode.title()),
-            onClick = { open(SettingsRoutes.APPEARANCE) })
-        GroupDivider()
         SettingsRow(strings.text(R.string.audio_retention), value = format.retentionLabel(macDays ?: app.prefs.retentionDays),
             onClick = { open(SettingsRoutes.RETENTION) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
+    }
+    GroupCard {
+        SettingsRow(strings.text(R.string.advanced), onClick = { open(SettingsRoutes.ADVANCED) })
     }
     VersionLine(app, resumed)
 }
