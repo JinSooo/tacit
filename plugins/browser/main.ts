@@ -11,6 +11,7 @@ import {
 } from "../../packages/record/index.ts";
 
 import { browserSource } from "../../packages/record/desktop-sources.ts";
+import { denyHistoryWrites } from "./mac-sandbox.ts";
 import { historyReadFailure, withHistoryDatabase } from "./sqlite.ts";
 
 type Engine = "chromium" | "firefox" | "safari";
@@ -435,6 +436,7 @@ if (import.meta.main) {
       const index = args.argv.indexOf(flag);
       if (index >= 0 && (!args.argv[index + 1] || args.argv[index + 1].startsWith("--"))) throw new Error(`${flag} 缺少参数`);
     }
+    if (process.platform === "darwin") denyHistoryWrites();
     const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile), since: args.since, onRecord: emitRecord, lang: cliLanguage() });
     if (result.failed) process.exitCode = 1;
     else emitCheckpoint(result.state);

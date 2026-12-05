@@ -242,7 +242,7 @@ describe.each([BROWSERS[0]!, BROWSERS[3]!, BROWSERS[4]!])("$name 引擎", (brows
 });
 
 test.each([...BROWSERS, ...WINDOWS_BROWSERS])("$name 在独立进程读取未 checkpoint 的 WAL，三个源文件逐字节不变", async (browser) => {
-  const f = fixture(browser, "synthetic #? profile".replace("?", process.platform === "win32" ? "_" : "?"));
+  const f = fixture(browser, process.platform === "win32" ? "synthetic # profile" : "synthetic #? profile");
   f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
   f.add(1, Date.now() - 60_000);
   const files = ["", "-wal", "-shm"].map(suffix => f.file + suffix);
@@ -251,6 +251,8 @@ test.each([...BROWSERS, ...WINDOWS_BROWSERS])("$name 在独立进程读取未 ch
   // The built-in plugin runs in its own process, separate from browser writers.
   const proc = Bun.spawn([process.execPath, "--eval", `
     import { collectBrowserHistory } from ${JSON.stringify(join(import.meta.dir, "main.ts"))};
+    import { denyHistoryWrites } from ${JSON.stringify(join(import.meta.dir, "mac-sandbox.ts"))};
+    if (process.platform === "darwin") denyHistoryWrites();
     const result = await collectBrowserHistory({
       home: ${JSON.stringify(f.home)}, device: "wal-fixture", browsers: [${JSON.stringify(browser)}],
       onRecord: record => console.log(JSON.stringify(record)),
@@ -353,6 +355,36 @@ test.skipIf(process.platform === "win32")("SIGKILL 不留明文副本，下一�
   expect(resumed.state.profiles["Chrome:Default"]?.lastId).toBe(3);
 });
 
+test.skipIf(process.platform === "win32")("SQLite 事务仍打开时被强杀，源文件字节和临时目录保持原样", async () => {
+  const chrome = BROWSERS[0]!, f = fixture(chrome);
+  f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+  f.add(1, NOW, "https://fixture.example/page?raw=active-read");
+  const files = ["", "-wal", "-shm"].map(suffix => f.file + suffix);
+  const before = files.map(file => readFileSync(file));
+  const scratch = join(f.home, "scratch");
+  mkdirSync(scratch);
+  const proc = Bun.spawn([process.execPath, "--eval", `
+    import { withHistoryDatabase } from ${JSON.stringify(join(import.meta.dir, "sqlite.ts"))};
+    import { denyHistoryWrites } from ${JSON.stringify(join(import.meta.dir, "mac-sandbox.ts"))};
+    if (process.platform === "darwin") denyHistoryWrites();
+    withHistoryDatabase(${JSON.stringify(f.file)}, db => {
+      console.log(db.inTransaction, db.query("SELECT url FROM urls").get().url);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    });
+  `], { env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch }, stdout: "pipe", stderr: "inherit" });
+  const reader = proc.stdout.getReader();
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("true https://fixture.example/page?raw=active-read\n");
+  } finally {
+    proc.kill("SIGKILL");
+    await proc.exited;
+    await reader.cancel();
+  }
+  expect(proc.signalCode).toBe("SIGKILL");
+  expect(readdirSync(scratch)).toEqual([]);
+  expect(files.map(file => readFileSync(file))).toEqual(before);
+});
+
 test("Safari 缺少历史库时给出固定诊断，其他浏览器仍正常工作", async () => {
   const f = fixture(BROWSERS[0]!);
   f.add(1, NOW);
@@ -371,9 +403,13 @@ test.skipIf(process.platform !== "darwin")("系统沙箱拒绝 Safari，允许 C
   const files = ["", "-wal", "-shm"].map(suffix => allowed.file + suffix);
   const before = files.map(file => readFileSync(file));
   const profile = `(version 1)(allow default)(deny file-write*)(deny file-read-data (literal ${JSON.stringify(realpathSync(f.file))}))`;
-  const proc = Bun.spawn([
-    "/usr/bin/sandbox-exec", "-p", profile, process.execPath, join(import.meta.dir, "main.ts"), "--device", "sandbox-fixture",
-  ], { env: { ...process.env, RA_BROWSER_HOME: f.home }, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["/usr/bin/sandbox-exec", "-p", profile, process.execPath, "--eval", `
+    import { collectBrowserHistory } from ${JSON.stringify(join(import.meta.dir, "main.ts"))};
+    import { emitCheckpoint, emitRecord } from ${JSON.stringify(join(import.meta.dir, "../../packages/record/index.ts"))};
+    const result = await collectBrowserHistory({ device: "sandbox-fixture", onRecord: emitRecord });
+    if (result.failed) process.exitCode = 1;
+    else emitCheckpoint(result.state);
+  `], { env: { ...process.env, RA_BROWSER_HOME: f.home }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   expect(code).toBe(1);
   expect(stderr).toMatch(/Safari.*EACCES/);
@@ -582,14 +618,19 @@ test("Windows 被锁的历史库写固定诊断并跳过，其他浏览器继续
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW);
   edge.add(1, NOW);
-  chrome.db.exec("BEGIN EXCLUSIVE");
+  databases.splice(databases.indexOf(chrome.db), 1);
+  chrome.db.close();
+  const initial = await collect(chrome.home, [WINDOWS_BROWSERS[0]!]);
+  const locked = new Database(chrome.file);
+  databases.push(locked);
+  locked.exec("BEGIN EXCLUSIVE");
   const records: RecordV1[] = [], logs: string[] = [];
   const result = await collectBrowserHistory({
     platform: "win32", env: { LOCALAPPDATA: chrome.home }, now: NOW + 60_000, lang: "en",
-    device: "win-fixture", onRecord: record => records.push(record), log: message => logs.push(message),
+    device: "win-fixture", state: initial.state, onRecord: record => records.push(record), log: message => logs.push(message),
   });
   expect(records.map(record => record.context?.app)).toEqual(["msedge.exe"]);
   expect(result).toMatchObject({ failed: true, state: { profiles: { "Edge:Default": { lastId: 1 } } } });
-  expect(Object.keys(result.state.profiles)).toEqual(["Edge:Default"]);
+  expect(result.state.profiles["Chrome:Default"]).toEqual(initial.state.profiles["Chrome:Default"]);
   expect(logs).toEqual(["Chrome: History database is busy or awaiting recovery. Will retry."]);
 });
