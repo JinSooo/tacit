@@ -1,3 +1,4 @@
+import { AgentReads } from "../src/agent.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { expect, test } from "bun:test";
 import { fixture, setup } from "./helpers.ts";
@@ -30,7 +31,8 @@ function model(ctx: ReturnType<typeof seed>, tamper?: (resolution: any) => void)
     calls.push(req);
     if (req.task === "project") {
       const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!);
-      const resolution = { open_fact_id: input.facts.find((f: any) => f.kind === "open").id,
+      if (!input.resolution_pairs.length) return { ok: true, data: { goal: "固定目录安装", status: "固定目录安装尚未完成", people: [], resolutions: [] } as T, ms: 1 };
+      const resolution = { open_fact_id: input.facts.find((f: any) => f.kind === "open" && f.origin === "llm").id,
         by_fact_id: input.facts.find((f: any) => f.kind === "decision").id,
         record_id: input.completion_evidence?.[0]?.id ?? ctx.fresh.id, quote: ctx.fresh.body, reason: "相同的固定目录安装，后续提供了重启后的实际运行验收。" };
       tamper?.(resolution);
@@ -127,7 +129,7 @@ test("跨时段会话按结束时间核对后续依据，多个独立引文都�
   try {
     ctx.db.db.prepare("DELETE FROM facts WHERE id='open'").run();
     ctx.store.upsertThread({ ...ctx.store.thread("old")!, last_ms: at + 600_000 });
-    const body = "应用包内固定目录安装已经完成，重启后验证服务不再依赖源码。删除记录后摘要已在实际运行中消失，真实 HTTP 回归验证通过。";
+    const body = "应用包内固定目录安装已经完成，重启后验证服务不再依赖源码。固定目录安装已完成，使用合成数据通过第二次重启。";
     ctx.db.db.prepare("UPDATE records SET body=?,t_end=? WHERE id=?").run(body, new Date(at + 1200_000).toISOString(), ctx.fresh.id);
     const req = projectRequest(ctx.store, "p", "合成项目", [{ id: "old", title: "安装准备", brief: "尚未安装", project: "合成项目", status: "paused", last: "" }]);
     const input = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!);
@@ -140,14 +142,14 @@ test("跨时段会话按结束时间核对后续依据，多个独立引文都�
   } finally { ctx.cleanup(); }
 });
 
-test("项目整理只重送上次之后的新依据，事实只带未决和用户事实（2026-11-18 成本回归）", async () => {
+test("项目整理不重送已经明确核对的组合，也不送没有完成证据的猜测", async () => {
   const ctx = seed();
   try {
     const prompts: any[] = [];
     const llm: LLM = { async complete<T>(req: LLMRequest) {
       if (req.task === "project") {
         prompts.push(JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!));
-        return { ok: true, data: { goal: "固定目录安装", status: "进行中", people: [], resolutions: [] } as T, ms: 1 };
+        return { ok: true, data: { goal: "固定目录安装", status: "进行中", people: [], resolutions: [], unrelated_pairs: prompts.at(-1).resolution_pairs } as T, ms: 1 };
       }
       return { ok: true, data: { brief: "合成项目已更新" } as T, ms: 1 };
     } };
@@ -160,5 +162,180 @@ test("项目整理只重送上次之后的新依据，事实只带未决和用�
     expect(prompts[1].completion_evidence).toHaveLength(0);
     // 没有新依据时不能消解，未决也不再送。
     expect(prompts[1].facts).toEqual([]);
+  } finally { ctx.cleanup(); }
+});
+
+const waitForDelivery = "等供应商确认到货日期";
+const delivery = "周三已到货并签收";
+type ResolutionInput = {
+  resolution_pairs: { open_fact_id: string; by_fact_id: string }[];
+  completion_evidence: { id: string; excerpt: string }[];
+};
+
+function pairModel(answer: (input: ResolutionInput, request: LLMRequest) => object = () => ({})) {
+  const requests: ResolutionInput[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.task === "project") {
+      const input: ResolutionInput = JSON.parse(req.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!);
+      requests.push(input);
+      return { ok: true, data: { goal: "合成供货", status: delivery, people: [], resolutions: [],
+        unrelated_pairs: [], ...answer(input, req) } as T, ms: 1 };
+    }
+    if (req.task === "thread_digest") return { ok: true, ms: 1, data: {
+      title: "合成供货", detail: { ...detail, progress: delivery }, new_facts: [], invalidate: [], domain: "work", in_project: true, status_hint: "active",
+    } as T };
+    return { ok: true, data: { brief: delivery } as T, ms: 1 };
+  } };
+  return { llm, requests };
+}
+
+function resultSeed(options: { waiting?: string; result?: string; body?: string; private?: boolean; user?: boolean; unassigned?: boolean; evaluation?: boolean } = {}) {
+  const ctx = setup(), store = new DistillStore(ctx.db);
+  updateGeneral(ctx.db, { language: "zh" });
+  store.upsertProject({ id: "p", name: "合成供货", keys: { repos: ["/synthetic/delivery"], hosts: [], chats: [] }, needs_regen: 1 });
+  const add = (id: string, text: string, kind: "open" | "inference", time: number, body = text, origin: "llm" | "user" = "llm", sensitivity: "normal" | "private" = "normal") => {
+    const evaluation = options.evaluation && id === "B";
+    const record = fixture({ source: evaluation ? "codex.session" : "manual.note", t_start: new Date(time).toISOString(),
+      body: evaluation ? `[我] ${body}` : body, sensitivity, ...(evaluation ? { source_ref: "synthetic-evaluation#test", context: { extra: { tool: "accuracy-eval" } } } : {}) });
+    expect(ctx.db.ingest([record]).accepted).toBe(1);
+    store.upsertThread({ id, title: "合成事项 " + id, project_id: "p", project_hint: "p", domain: "work",
+      status: "active", brief: text, detail: { ...detail, progress: text }, last_ms: time, needs_regen: 0 });
+    store.createFrame({ id: `frame-${id}`, key: id, record_ids: [record.id], t_start_ms: time, t_end_ms: time, chars: body.length,
+      private: Number(sensitivity === "private"), status: "new" });
+    if (id !== "B" || !options.unassigned) store.assign(`frame-${id}`, id, "user", 1);
+    store.writeFact({ id: `fact-${id}`, thread_id: id, project_id: "p", kind, origin, text, evidence: [record.id],
+      valid_at: record.t_start, created_at: record.t_start, confidence: 0.7 });
+    store.setState(`digest:${id}`, { frames: [`frame-${id}`], records: 1, user_facts: origin === "user" ? [`fact-${id}`] : [],
+      fact_ids: [`fact-${id}`], brief_frames: [`frame-${id}`] });
+    return record;
+  };
+  const old = add("A", options.waiting ?? waitForDelivery, "open", at - 60_000, undefined, options.user ? "user" : "llm");
+  const fresh = add("B", options.result ?? delivery, "inference", at, options.body, "llm", options.private ? "private" : "normal");
+  return { ...ctx, store, add, old, fresh };
+}
+
+function answerWithQuote(input: ResolutionInput, quote: string) {
+  return { resolutions: input.resolution_pairs.slice(0, 1).map(pair => ({ ...pair,
+    record_id: input.completion_evidence[0]!.id, quote, reason: "同一批货物的供应商签收原话，明确答复了到货日期。" })) };
+}
+
+test("结果事实首次漏选，第二轮绑定原话，重写事项和项目，Agent 不再看到未决", async () => {
+  const ctx = resultSeed();
+  try {
+    // Seed the clock written by an older Hub which already passed this evidence.
+    ctx.store.setState("project_evidence_at:p", at + 60_000);
+    const agent = new AgentReads(ctx.db);
+    const read = async () => (await (await agent.handle("context", new URLSearchParams({ cwd: "/synthetic/delivery", tool: "codex" }))).json()).text;
+    expect(await read()).toContain("未决：" + waitForDelivery);
+
+    // Generate the non-decision fact through the ordinary thread digest, with a stubbed model.
+    ctx.db.db.prepare("DELETE FROM facts WHERE id='fact-B'").run();
+    ctx.store.setState("digest:B", null);
+    ctx.store.upsertThread({ ...ctx.store.thread("B")!, needs_regen: 1 });
+    const extract: LLM = { async complete<T>(req: LLMRequest) {
+      if (req.task !== "thread_digest") return { ok: true, data: { brief: delivery } as T, ms: 1 };
+      const ref = Object.keys(req.refs!).find(id => id.startsWith("r") && req.refs![id] === ctx.fresh.id)!;
+      expect(req.prompt).toContain(delivery);
+      return { ok: true, ms: 1, data: { title: "合成供货签收", detail: { ...detail, progress: delivery },
+        new_facts: [{ kind: "inference", text: delivery, reason: null, evidence: [ref], supports: [{ record_id: ref, text: delivery }], confidence: 0.7 }],
+        invalidate: [], status_hint: "active", domain: "work", in_project: true } as T };
+    } };
+    await digestStep({ db: ctx.db, llm: extract }, ctx.store, at);
+
+    let review = 0;
+    const m = pairModel(input => ++review === 2 ? answerWithQuote(input, delivery) : {});
+    await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 1);
+    expect(ctx.store.getState("project_evidence_at:p")).toBeNull();
+    expect(ctx.store.fact("fact-A")?.invalid_at).toBeNull();
+    expect(ctx.store.project("p")!.needs_regen).toBe(0);
+    expect(m.requests[0]!.completion_evidence[0]!.excerpt).toBe(delivery);
+    expect(ctx.store.facts("thread_id", "B").map(f => f.kind)).toEqual(["inference"]);
+
+    // A fresh store instance reads the persisted attempt state.
+    await projectStep({ db: ctx.db, llm: m.llm }, new DistillStore(ctx.db), at + 2);
+    const old = ctx.store.fact("fact-A")!;
+    expect(old).toMatchObject({ invalid_at: ctx.fresh.t_start, evidence: [ctx.old.id] });
+    const replacement = ctx.store.fact(old.superseded_by!)!;
+    expect(replacement).toMatchObject({ evidence: [ctx.old.id, ctx.fresh.id], valid_at: ctx.fresh.t_start });
+    const citation = ctx.store.decisionCitations(old.id, replacement.id)?.current;
+    expect(citation?.record_id).toBe(ctx.fresh.id);
+    expect(ctx.db.stored(citation!.record_id)!.body.slice(citation!.offset, citation!.offset + citation!.length)).toBe(delivery);
+    expect(ctx.store.getState("project_evidence_at:p")).toBe(at);
+    expect(ctx.store.thread("A")).toMatchObject({ brief: null, needs_regen: 1 });
+
+    await digestStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 3);
+    await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 4);
+    expect(ctx.store.thread("A")!.brief).toBe(delivery);
+    expect(ctx.store.project("p")!.brief).toBe(delivery);
+    expect(await read()).toContain(delivery);
+    expect(await read()).not.toContain("未决：" + waitForDelivery);
+    expect(m.requests.filter(input => input.resolution_pairs.length)).toHaveLength(2);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["omitted", "invalid_citation", "wrong_version"] as const)("组合在 %s 三次后停止，保留未决和原因", async mode => {
+  const ctx = resultSeed(mode === "wrong_version"
+    ? { waiting: "等 v1 合成货架到货并签收", result: "v1 合成货架已到货并签收", body: "v1.1 合成货架已到货并签收" } : {});
+  try {
+    const m = pairModel(input => mode === "omitted" ? {} : answerWithQuote(input, mode === "wrong_version" ? ctx.fresh.body : "没有出现在原文的签收记录"));
+    for (let i = 1; i <= 5; i++) await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + i);
+    expect(m.requests).toHaveLength(3);
+    expect(ctx.store.fact("fact-A")?.invalid_at).toBeNull();
+    expect(ctx.store.getState("project_evidence_at:p")).toBeNull();
+    expect(ctx.store.getState("project_resolution_pairs:p")).toEqual({
+      [JSON.stringify(["fact-A", "fact-B"])]: { count: 3, verdict: mode === "omitted" ? mode : "invalid_citation" },
+    });
+  } finally { ctx.cleanup(); }
+});
+
+test.each([
+  { waiting: "等 macOS v1 样机上线", result: "Android v1 样机已上线" },
+  { waiting: "等 v1 样机上线", result: "v1.1 样机已上线" },
+  { waiting: "等样机正式上线", result: "样机测试通过，明天上线" },
+  { waiting: "等样机上线", result: "提议等测试通过后上线样机" },
+  { waiting: "等样机上线", result: "如果验收通过，样机已上线" },
+  { private: true },
+  { user: true },
+  { unassigned: true },
+  { evaluation: true },
+])("不同范围、非结果与不合格来源不进候选 %#", async options => {
+  const ctx = resultSeed(options);
+  try {
+    const m = pairModel();
+    await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 1);
+    expect(m.requests[0]!.resolution_pairs).toEqual([]);
+    expect(m.requests[0]!.completion_evidence).toEqual([]);
+    expect(ctx.store.fact("fact-A")?.invalid_at).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
+test("超过 30 条依据和 12 条旧未决仍逐批覆盖，每次保留现有上限", async () => {
+  const ctx = resultSeed();
+  try {
+    const expected = new Set<string>();
+    for (let i = 0; i < 14; i++) {
+      ctx.add(`wait${i}`, `等待合成货架 Rack${i} 完成验收`, "open", at - 120_000 + i);
+    }
+    for (let i = 0; i < 31; i++) {
+      const evidence = ctx.add(`evidence${i}`, `合成货架 Rack${i % 14} 已验收通过，批次 ${i}。`, "inference", at + i + 10);
+      expected.add(evidence.id);
+    }
+    expected.add(ctx.fresh.id);
+    const seen = new Set<string>();
+    const m = pairModel((input, req) => {
+      expect(input.resolution_pairs.length).toBeLessThanOrEqual(12);
+      expect(input.completion_evidence.length).toBeLessThanOrEqual(30);
+      for (const record of input.completion_evidence) {
+        expect(Array.from(record.excerpt).length).toBeLessThanOrEqual(1800);
+        const id = req.refs![record.id]!;
+        expect(seen.has(id)).toBe(false);
+        seen.add(id);
+      }
+      return { unrelated_pairs: input.resolution_pairs };
+    });
+    for (let i = 1; i <= 6; i++) await projectStep({ db: ctx.db, llm: m.llm }, ctx.store, at + 200 + i);
+    expect(seen).toEqual(expected);
+    expect(m.requests).toHaveLength(3);
+    expect(ctx.store.getState("project_evidence_at:p")).toBe(at + 40);
   } finally { ctx.cleanup(); }
 });
