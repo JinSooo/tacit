@@ -1,4 +1,4 @@
-import { PROVIDERS, REASONING_EFFORTS, TIERS, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../../packages/model-settings/index.ts";
+import { DEFAULT_MODELS, PROVIDERS, REASONING_EFFORTS, TIERS, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../../packages/model-settings/index.ts";
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -8,7 +8,9 @@ import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets/index.ts";
 
-export const DEFAULT_TIERS: Record<Tier, ModelConfig> = { minute: { provider: "claude-cli", model: "haiku" }, hour: { provider: "claude-cli", model: "sonnet" }, day: { provider: "claude-cli", model: "sonnet" } };
+const defaultTiers = (provider: "claude-cli" | "codex-cli") =>
+  Object.fromEntries(TIERS.map(tier => [tier, { provider, model: DEFAULT_MODELS[provider]![tier] }])) as Record<Tier, ModelConfig>;
+export const DEFAULT_TIERS = defaultTiers("claude-cli");
 export const SERVER_CLI_ERROR = "远端后台只支持 API 模型";
 export const SERVER_NO_MODELS_ERROR = "服务端中枢尚未配置 API 模型，请先在设置中配置 models.json 和对应 API key";
 
@@ -140,8 +142,7 @@ export async function saveConfig(dataDir: string, tiers: unknown, opts?: ModelMo
 /** 发布初始配置时保留已经存在或同时保存的用户配置。 */
 export async function initializeCodexConfig(dataDir: string): Promise<void> {
   const file = join(dataDir, "models.json");
-  const tiers = Object.fromEntries(TIERS.map(tier => [tier, { provider: "codex-cli", model: "gpt-6-luna" }]));
-  publishPrivateFile(file, JSON.stringify({ tiers }, null, 2) + "\n");
+  publishPrivateFile(file, JSON.stringify({ tiers: defaultTiers("codex-cli") }, null, 2) + "\n");
 }
 
 export function readKey(provider: Provider): Promise<string> {

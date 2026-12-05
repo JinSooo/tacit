@@ -22,7 +22,8 @@ export interface ModelSettings {
   tiers: ModelTiers | null;
   config_error: string | null;
   keys: Record<KeyProvider, boolean | null>;
-  providers: { id: Provider; label: string; needs_key: boolean; base_url: boolean }[];
+  /** `models` is what to fill in when switching to this provider; older backends and compatible APIs have none. */
+  providers: { id: Provider; label: string; needs_key: boolean; base_url: boolean; models?: Record<Tier, string> }[];
   last_failure_detail: Partial<Record<Tier, string | null>>;
   /** When each tier's saved configuration last passed a connection test. */
   tested_at?: Partial<Record<Tier, string | null>>;

@@ -198,7 +198,7 @@ struct ModelSettingsView: View {
     let local = Self.isLoopback(c.baseUrl)
     let localOptions = !remote && Self.showsLocalModelOptions && local
     Section {
-      Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { id in update(scope) { apply(id, to: &$0, info: info) }; tests = [:] })) {
+      Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { id in choose(id, for: scope, info: info) })) {
         if remote && c.provider.isEmpty { Text(L10n.Settings.selectProvider).tag("") }
         ForEach(info.availableProviders(remote: remote), id: \.id) { Text(L10n.Settings.providerName($0.id, fallback: $0.label)).tag($0.id) }
         if !remote && Self.showsLocalModelOptions {
@@ -436,15 +436,23 @@ struct ModelSettingsView: View {
     return c.provider
   }
 
-  func apply(_ id: String, to config: inout ModelTierConfig, info: ModelSettingsInfo) {
-    if let p = Self.presets.first(where: { $0.id == id }) {
-      config = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: p.url)
-    } else {
-      let supportsURL = info.providers.first { $0.id == id }?.baseUrl == true
-      let keepURL = supportsURL && !Self.isLoopback(config.baseUrl) ? config.baseUrl : nil
-      let keepModel = config.provider == id ? config.model : ""
-      config = ModelTierConfig(provider: id, model: keepModel, baseUrl: keepURL)
+  /// 换提供商：换回已保存的那个就恢复原来的设置，换成新的就填上推荐的模型。
+  private func choose(_ id: String, for scope: [String], info: ModelSettingsInfo) {
+    let preset = Self.presets.first { $0.id == id }
+    let provider = info.providers.first { $0.id == id }
+    for tier in scope {
+      if let preset {
+        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: preset.url)
+      } else if let kept = saved[tier], kept.provider == id {
+        draft[tier] = kept
+      } else {
+        let url = tierConfig(tier).baseUrl
+        draft[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier] ?? "",
+                                      baseUrl: provider?.baseUrl == true && !Self.isLoopback(url) ? url : nil)
+      }
     }
+    modelPerTask = !Self.sameModel(draft)
+    tests = [:]
   }
 
   func placeholder(_ provider: String) -> String {
