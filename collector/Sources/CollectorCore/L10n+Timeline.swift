@@ -272,10 +272,10 @@ public extension L10n {
   static var loading: String { text(zh: "正在读取…", en: "Loading…") }
   static var thisItemWasDeleted: String { text(zh: "这一项已经删除", en: "This item was deleted") }
   static var record: String { text(zh: "记录", en: "Record") }
-  static var contextAfterCompaction: String { text(zh: "对话压缩后重新带入", en: "Session context restored after compaction") }
-  static var contextAtSessionStart: String { text(zh: "新会话开始时带入", en: "Session context provided at start") }
-  static var contextOnRequest: String { text(zh: "查看项目进展", en: "Checked project progress") }
-  static var viewNow: String { text(zh: "查看此刻", en: "View Now") }
+  static var contextAfterCompaction: String { text(zh: "旧版在对话压缩后重新提供记录", en: "Earlier versions restored context after compaction") }
+  static var contextAtSessionStart: String { text(zh: "旧版在新会话开始时提供记录", en: "Earlier versions provided context at session start") }
+  static var contextOnRequest: String { text(zh: "查看项目进展", en: "View project progress") }
+  static var viewNow: String { text(zh: "查看此刻", en: "View now") }
   static var searchRecords: String { text(zh: "搜索历史记录", en: "Search records") }
   static var viewTimeline: String { text(zh: "查看时间线", en: "View timeline") }
   static var addToRecords: String { text(zh: "添加到历史记录", en: "Add to records") }
