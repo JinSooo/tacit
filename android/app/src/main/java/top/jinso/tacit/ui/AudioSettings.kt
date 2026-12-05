@@ -112,12 +112,14 @@ internal fun accelerationDisplay(
         if (preparation.busy || preparation.message != null) {
             GroupDivider()
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val message = preparation.message?.resolve(strings)
                 if (preparation.busy) {
                     if (preparation.phase == SpeechPreparationPhase.DOWNLOADING) {
+                        val fraction = (preparation.receivedBytes.toFloat() / preparation.totalBytes.coerceAtLeast(1))
+                            .coerceIn(0f, 1f)
                         // Progress is polled every 250 ms; following it smoothly keeps the bar from stepping.
                         val progress by animateFloatAsState(
-                            (preparation.receivedBytes.toFloat() / preparation.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f),
-                            Motion.polled(), label = "download",
+                            fraction, Motion.polled(), label = "download",
                         )
                         LinearProgressIndicator(
                             progress = { progress },
@@ -125,13 +127,16 @@ internal fun accelerationDisplay(
                             color = tacitColors.accent,
                             trackColor = tacitColors.fill,
                         )
-                        Caption(String.format(java.util.Locale.ROOT, "%.1f / %.1f MB",
-                            preparation.receivedBytes / 1_000_000.0, preparation.totalBytes / 1_000_000.0))
                     } else ProgressLine()
                 }
-                if (preparation.phase != SpeechPreparationPhase.DOWNLOADING || preparation.cancelling || preparation.receivedBytes == 0L) {
-                    Caption(preparation.message?.resolve(strings).orEmpty(), color = if (preparation.phase == SpeechPreparationPhase.ERROR)
-                        tacitColors.attention else tacitColors.muted)
+                if (message != null) {
+                    val label = if (preparation.phase == SpeechPreparationPhase.DOWNLOADING &&
+                        !preparation.cancelling && preparation.receivedBytes > 0L
+                    ) {
+                        val percent = (preparation.receivedBytes * 100 / preparation.totalBytes.coerceAtLeast(1)).coerceIn(0, 100)
+                        strings.text(R.string.model_download_progress, message, percent)
+                    } else message
+                    Caption(label, color = if (preparation.phase == SpeechPreparationPhase.ERROR) tacitColors.attention else tacitColors.muted)
                 }
                 if (preparation.busy && preparation.phase != SpeechPreparationPhase.IMPORTING) {
                     TextAction(

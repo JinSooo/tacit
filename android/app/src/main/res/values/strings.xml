@@ -137,7 +137,8 @@
     <string name="model_download_no_permission">Check Tacit\'s network access, or import the models.</string>
     <string name="model_download_timeout">Download timed out. Check your network and try again.</string>
     <string name="model_download_unreachable">Couldn\'t reach the model site. Check your network, or import the models.</string>
-    <string name="model_downloading_file">Downloading %1$s</string>
+    <string name="model_downloading">Downloading speech models</string>
+    <string name="model_download_progress">%1$s %2$d%%</string>
     <string name="model_error_auth">Check your API key.</string>
     <string name="model_error_config">Check your model settings and save them again.</string>
     <string name="model_error_format">The model returned an unexpected format. Try a different model.</string>
@@ -148,7 +149,7 @@
     <string name="model_error_rejected">The model service rejected the request. Check the model name and address.</string>
     <string name="model_error_server">The model service encountered an error. Tacit will retry automatically.</string>
     <string name="model_error_timeout">The model service didn\'t respond. Check your network or try again later.</string>
-    <string name="model_folder_incomplete">Missing model files: %1$s</string>
+    <string name="model_folder_incomplete">Choose the folder that contains the sense-voice folder and silero_vad.onnx. The selected folder is missing %1$s.</string>
     <string name="model_folder_required">Choose a model folder</string>
     <string name="model_importing">Importing and checking models</string>
     <string name="model_name">Model name</string>
@@ -260,7 +261,7 @@
     <string name="speaker_number">Speaker %1$s</string>
     <string name="speaker_others">Others</string>
     <string name="speech_models">Speech models</string>
-    <string name="speech_models_hint">Tacit verifies models from the official release and transcribes on this phone.</string>
+    <string name="speech_models_hint">Tacit checks downloaded or imported speech models and transcribes on this phone.</string>
     <string name="speech_transcription">Speech transcription</string>
     <string name="status_unknown">Couldn\'t check</string>
     <string name="stop">Stop</string>
