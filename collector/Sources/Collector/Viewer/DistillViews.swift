@@ -462,19 +462,23 @@ struct FlowLayout: Layout {
   /// 不写时和横向间距一样。
   var lineSpacing: CGFloat? = nil
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    rows(subviews, width: proposal.width ?? .infinity).size
+    let width = proposal.width ?? .infinity
+    return FlowRows.arrange(sizes(subviews, width: width), width: width, gap: spacing, lineGap: lineSpacing).size
   }
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     let sizes = sizes(subviews, width: bounds.width)
-    for (index, point) in rows(subviews, width: bounds.width).points.enumerated() {
+    let rows = FlowRows.arrange(sizes, width: bounds.width, gap: spacing, lineGap: lineSpacing)
+    for (index, point) in rows.points.enumerated() {
       subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: ProposedViewSize(sizes[index]))
     }
   }
   private func sizes(_ subviews: Subviews, width: CGFloat) -> [CGSize] {
-    subviews.map { let size = $0.sizeThatFits(.unspecified); return CGSize(width: min(size.width, width), height: size.height) }
-  }
-  private func rows(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, points: [CGPoint]) {
-    FlowRows.arrange(sizes(subviews, width: width), width: width, gap: spacing, lineGap: lineSpacing)
+    subviews.map { subview in
+      let ideal = subview.sizeThatFits(.unspecified)
+      guard ideal.width > width else { return ideal }
+      let fitted = subview.sizeThatFits(.init(width: width, height: nil))
+      return CGSize(width: min(fitted.width, width), height: fitted.height)
+    }
   }
 }
 

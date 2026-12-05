@@ -151,7 +151,7 @@ struct TimelineSearchPage: View {
     let filter = reading.filter
     let found = result?.filter == filter && result?.revision == store.revision ? result?.records.map(\.source) ?? [] : []
     let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 }, catalog: store.capture.sources)
-    return HStack(spacing: 8) {
+    return FlowLayout(spacing: 8) {
       Menu {
         Picker(L10n.text(zh: "日期", en: "Date"), selection: Binding(get: { filter.days }, set: { reading.filter.days = $0 })) {
           Text(L10n.text(zh: "全部日期", en: "Any date")).tag(ClosedRange<Date>?.none)
@@ -183,7 +183,7 @@ struct TimelineSearchPage: View {
         .foregroundStyle(Palette.muted).font(.system(size: TextSize.meta)).padding(.leading, 4)
       }
     }
-    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
   }
 
   private var daysPicker: some View {
@@ -501,12 +501,12 @@ struct FilterChipLabel: View {
 
   var body: some View {
     HStack(spacing: 4) {
-      Text(title).lineLimit(1)
+      Text(title).fixedSize(horizontal: false, vertical: true)
       if menu { PhIcon("caret-down", size: 10) }
     }
     .font(.system(size: TextSize.meta, weight: .medium))
     .foregroundStyle(active ? accent : Palette.muted)
-    .padding(.horizontal, 10).frame(height: 26)
+    .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 26)
     .background(active ? accent.opacity(0.12) : hovering ? Palette.hairline : Palette.fill,
                 in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     .contentShape(Rectangle())

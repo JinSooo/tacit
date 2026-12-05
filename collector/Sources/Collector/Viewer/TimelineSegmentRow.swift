@@ -185,6 +185,7 @@ struct TimelineSegmentRow: View {
       }
       if let projectName {
         Text(projectName).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).lineLimit(1)
+          .help(projectName)
       }
       TimelineSourceIcons(item: item, size: 16).fixedSize()
     }
@@ -303,28 +304,32 @@ struct TimelineSegmentRecords: View {
       } else {
         DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, contentInset)
       }
-      HStack(spacing: 16) {
-        if offersThreadStory, let threadId = item.threadId {
-          Button(L10n.taskHistory) { store.path.append(.threadStory(threadId)) }.buttonStyle(.accentLink)
+      HStack(alignment: .top, spacing: 16) {
+        FlowLayout(spacing: 16, lineSpacing: 8) {
+          if offersThreadStory, let threadId = item.threadId {
+            Button(L10n.taskHistory) { store.path.append(.threadStory(threadId)) }.buttonStyle(.accentLink)
+          }
+          if store.canManageBackend, let members = item.recordIds, !members.isEmpty, item.start != nil {
+            Button(L10n.excludeFromSummaries) {
+              guard let binding = store.api.currentBinding else { return }
+              exclusion = Exclusion(day: day, item: item, recordIds: members, binding: binding)
+              deleteError = nil
+              confirmsExclusion = true
+            }.buttonStyle(.accentLink).disabled(excluding || deleting)
+          }
+          if !isDraft {
+            Button(L10n.thisActivityIsWrong) { correcting = true }.buttonStyle(.accentLink)
+          }
         }
-        if store.canManageBackend, let members = item.recordIds, !members.isEmpty, item.start != nil {
-          Button(L10n.excludeFromSummaries) {
-            guard let binding = store.api.currentBinding else { return }
-            exclusion = Exclusion(day: day, item: item, recordIds: members, binding: binding)
-            deleteError = nil
-            confirmsExclusion = true
-          }.buttonStyle(.accentLink).disabled(excluding || deleting)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         if !isDraft {
-          Button(L10n.thisActivityIsWrong) { correcting = true }.buttonStyle(.accentLink)
           // 删除和记录详情一样：放在右端、只染胭脂色文字，离常用操作远一点。
-          Spacer(minLength: 16)
           Button(L10n.delete) {
             guard let members = item.recordIds, !members.isEmpty else { return }
             deletionMembers = members
             confirmsDeletion = true
           }
-          .buttonStyle(.plain).foregroundStyle(Palette.attention)
+          .buttonStyle(.plain).foregroundStyle(Palette.attention).fixedSize()
           .disabled(deleting || item.recordIds?.isEmpty != false)
         }
       }
