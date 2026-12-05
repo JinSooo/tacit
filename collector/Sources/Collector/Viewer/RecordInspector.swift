@@ -515,35 +515,6 @@ private struct RecordBodyText: View {
   }
 }
 
-/// AI 的回复多半是 Markdown：粗体、代码和链接按样式显示，标题去掉井号加粗，表格保留原样。只用来看，复制和引用仍用原文。
-private enum ReplyText {
-  static func attributed(_ text: String) -> AttributedString {
-    var result = AttributedString(), code = false
-    for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-      if line.drop(while: \.isWhitespace).hasPrefix("```") { code.toggle(); continue }
-      if !result.characters.isEmpty { result += AttributedString("\n") }
-      result += code ? styled(line, .code) : inline(line)
-    }
-    return result
-  }
-
-  private static func inline(_ line: Substring) -> AttributedString {
-    if let heading = line.firstMatch(of: #/^#{1,6}\s+(.+)/#) { return styled(heading.1, .stronglyEmphasized) }
-    guard var text = try? AttributedString(markdown: String(line), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-      return AttributedString(line)
-    }
-    // 只有网址能点开，指向文件的链接留文字。
-    for run in text.runs where run.link.map({ !["http", "https"].contains($0.scheme) }) ?? false { text[run.range].link = nil }
-    return text
-  }
-
-  private static func styled(_ text: Substring, _ intent: InlinePresentationIntent) -> AttributedString {
-    var result = AttributedString(text)
-    result.inlinePresentationIntent = intent
-    return result
-  }
-}
-
 /// 正文里的说话人。
 private struct SpeakerName: View {
   let name: String

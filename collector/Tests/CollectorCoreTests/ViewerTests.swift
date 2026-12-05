@@ -288,6 +288,20 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   }
 }
 
+@Test func repliesReadTheSameOnEveryPlatform() throws {
+  struct Sample: Decodable { let name: String, text: String, runs: [[String]] }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/reply-text.json").standardizedFileURL
+  let styles: [(InlinePresentationIntent, String)] = [(.stronglyEmphasized, "bold"), (.emphasized, "italic"), (.strikethrough, "strike"), (.code, "code")]
+  for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
+    let runs = ReplyText.runs(sample.text).map { run in
+      let style = styles.filter { run.style.contains($0.0) }.map(\.1).joined(separator: " ")
+      return [run.text] + (run.link.map { [style, $0] } ?? (style.isEmpty ? [] : [style]))
+    }
+    #expect(runs == sample.runs, "\(sample.name)")
+  }
+}
+
 @Test func lanesGroupSources() {
   #expect(Lane.of("codex.session") == .agent)
   #expect(Lane.of("mac.git") == .terminal)

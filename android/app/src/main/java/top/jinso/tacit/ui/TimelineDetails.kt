@@ -288,7 +288,7 @@ private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
             turns.forEach { turn ->
                 Column {
                     TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)
-                    ReadingBody(turn.text)
+                    if (turn.speaker == "AI") ReplyBody(turn.text) else ReadingBody(turn.text)
                 }
             }
         } else if (isConversation(record.source)) ReadingBody(readableTranscript(record.body), transcript = true)

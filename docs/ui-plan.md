@@ -8,8 +8,7 @@
 
 | 顺序 | 改进 | 现在的问题 | 改哪里 | 怎么算完成 | 大小 |
 | --- | --- | --- | --- | --- | --- |
-| 3 | 手机上的 AI 回复也按排版显示 | Mac 已经显示粗体、标题和代码，手机仍是星号和井号 | `TimelineDetails.kt` 的 `OriginalRecord`。两端共用一份样例放进 `schema/fixtures/`，Mac 的 `ReplyText` 同时接上 | 同一条回复两端读起来一样，复制仍是原文 | 小 |
-| 6 | Windows 跟上 Mac | 时间线按钮、聊天就地展开、搜索筛选、原文按发言人排版、第一次打开的说法都还是旧的 | 按 [界面规范](ui.md) 的 Mac 部分逐页对照；第一次打开的弹窗在 `SettingsIncrementalBackup.tsx` | 两端同一页的结构和用词一致。等 Mac 和 Android 完善后再做（`AGENTS.md`） | 大 |
+| 1 | Windows 跟上 Mac | 时间线按钮、聊天就地展开、搜索筛选、原文按发言人排版、第一次打开的说法都还是旧的 | 按 [界面规范](ui.md) 的 Mac 部分逐页对照；第一次打开的弹窗在 `SettingsIncrementalBackup.tsx` | 两端同一页的结构和用词一致。等 Mac 和 Android 完善后再做（`AGENTS.md`） | 大 |
 
 ## 这次没能亲眼看到的页面
 

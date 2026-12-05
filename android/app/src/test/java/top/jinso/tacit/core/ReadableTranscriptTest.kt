@@ -30,6 +30,20 @@ class ReadableTranscriptTest {
         }
     }
 
+    @Test fun repliesReadTheSameOnEveryPlatform() {
+        for (fixture in JSONArray(File("../../schema/fixtures/reply-text.json").readText()).objects()) {
+            val expected = fixture.getJSONArray("runs").let { all ->
+                (0 until all.length()).map { all.getJSONArray(it).run { (0 until length()).map(::getString) } }
+            }
+            val runs = replyRuns(fixture.getString("text")).map { run ->
+                val style = listOf("bold" to run.bold, "italic" to run.italic, "strike" to run.strike, "code" to run.code)
+                    .filter { it.second }.joinToString(" ") { it.first }
+                listOfNotNull(run.text, style.takeIf { it.isNotEmpty() || run.link != null }, run.link)
+            }
+            assertEquals(fixture.getString("name"), expected, runs)
+        }
+    }
+
     @Test fun speakerLabelsAreLocalizedOnlyForDisplay() {
         val raw = "[10:00:00] 我：We can ship.\n对方 12：Yes.\n其他人：Yes.\n小林：Ready.\n[我] Draft text\n[AI] Good\nInside the text: [我]"
         val english = TestStrings(AppLang.EN)

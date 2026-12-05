@@ -5,6 +5,7 @@ import top.jinso.tacit.audio.STORED_CONVERSATION_TITLE
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.replyRuns
 import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.core.localizeTranscriptLines
@@ -28,9 +29,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -197,6 +207,24 @@ internal fun ReadingBody(body: String, transcript: Boolean = false) {
             }
         }
     }
+}
+
+@Composable
+internal fun ReplyBody(text: String) {
+    val link = TextLinkStyles(SpanStyle(color = tacitColors.accent))
+    val body = remember(text, link) {
+        buildAnnotatedString {
+            for (run in replyRuns(text)) {
+                val style = SpanStyle(
+                    fontWeight = if (run.bold) FontWeight.SemiBold else null, fontStyle = if (run.italic) FontStyle.Italic else null,
+                    fontFamily = if (run.code) FontFamily.Monospace else null, textDecoration = if (run.strike) TextDecoration.LineThrough else null,
+                )
+                val words: AnnotatedString.Builder.() -> Unit = { withStyle(style) { append(run.text) } }
+                if (run.link == null) words() else withLink(LinkAnnotation.Url(run.link, link), words)
+            }
+        }
+    }
+    SelectionContainer { Text(body, color = tacitColors.readingBody) }
 }
 
 @Composable
