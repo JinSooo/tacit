@@ -67,42 +67,59 @@ struct FirstAgentReadLine<Header: View>: View {
       VStack(alignment: .leading, spacing: 12, content: header)
         .overlay(alignment: .bottom) {
           Color.clear.frame(height: 1).allowsHitTesting(false)
-            .onMomentViewportChange { anchorInViewport = $0 }
+            .onMomentViewportChange { anchorInViewport = $0; update(currentTrigger(anchor: $0)) }
         }
       if onToday, let presentation {
         line(presentation)
           .transition(.notice)
           .onMomentViewportChange { rowInViewport = $0 }
+          // Appearing also starts the count: the task(id:) below can miss its change during a window's first display.
+          .task { await markSeenAfterDelay() }
       }
     }
-    .onChange(of: trigger, initial: true) { _, next in
-      if !next.onToday {
-        if presentation != nil { store.retireFirstAgentRead() }
-        presentation = nil
-      }
-      if !next.windowVisible { presentation?.writesInk = false }
-      guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport, presentation == nil else { return }
-      if let shown = store.presentedFirstAgentRead {
-        // Shown before this page was rebuilt: put it back as it was, without writing the mark again.
-        if let date = shown.date, Calendar.current.isDate(date, inSameDayAs: day) {
-          presentation = Presentation(read: shown, writesInk: false)
-        }
-        return
-      }
-      guard let read = next.read, let date = read.date,
-            Calendar.current.isDate(date, inSameDayAs: day), store.offerFirstAgentRead(read) else { return }
-      // The line appearing is the moment: people usually open Tacit after the AI tool has already read.
-      Motion.animate { presentation = Presentation(read: read, writesInk: true) }
-    }
+    .onChange(of: trigger, initial: true) { _, next in update(next) }
+    // While a window is first displayed SwiftUI can skip the onChange above; these callbacks still arrive.
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+      .receive(on: DispatchQueue.main)) { _ in update(currentTrigger(windowVisible: WindowVisibility.visible)) }
     .onChange(of: rowInViewport) { old, visible in
       if old && !visible { presentation?.writesInk = false }
     }
     .task(id: countsAsSeen) {
       guard countsAsSeen else { return }
-      do { try await Task.sleep(for: Motion.firstReadSeenDelay) } catch { return }
-      guard WindowVisibility.visible, store.showsTimelineForMoments, Calendar.current.isDateInToday(day) else { return }
-      store.markFirstAgentReadSeen()
+      await markSeenAfterDelay()
     }
+  }
+
+  private func markSeenAfterDelay() async {
+    do { try await Task.sleep(for: Motion.firstReadSeenDelay) } catch { return }
+    guard presentation != nil, rowInViewport, WindowVisibility.visible, store.showsTimelineForMoments,
+          Calendar.current.isDateInToday(day) else { return }
+    store.markFirstAgentReadSeen()
+  }
+
+  private func currentTrigger(anchor: Bool? = nil, windowVisible: Bool? = nil) -> Trigger {
+    Trigger(read: store.firstAgentRead, onToday: showingToday && store.showsTimelineForMoments,
+            windowVisible: windowVisible ?? store.momentWindowVisible, anchorInViewport: anchor ?? anchorInViewport)
+  }
+
+  private func update(_ next: Trigger) {
+    if !next.onToday {
+      if presentation != nil { store.retireFirstAgentRead() }
+      presentation = nil
+    }
+    if !next.windowVisible { presentation?.writesInk = false }
+    guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport, presentation == nil else { return }
+    if let shown = store.presentedFirstAgentRead {
+      // Shown before this page was rebuilt: put it back as it was, without writing the mark again.
+      if let date = shown.date, Calendar.current.isDate(date, inSameDayAs: day) {
+        presentation = Presentation(read: shown, writesInk: false)
+      }
+      return
+    }
+    guard let read = next.read, let date = read.date,
+          Calendar.current.isDate(date, inSameDayAs: day), store.offerFirstAgentRead(read) else { return }
+    // The line appearing is the moment: people usually open Tacit after the AI tool has already read.
+    Motion.animate { presentation = Presentation(read: read, writesInk: true) }
   }
 
   private func line(_ presentation: Presentation) -> some View {

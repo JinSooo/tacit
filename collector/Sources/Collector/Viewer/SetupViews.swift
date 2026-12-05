@@ -425,7 +425,7 @@ struct SetupChecklist: View {
               .transition(.opacity.animation(Motion.standard?.delay(Motion.setupReadyDelay)))
             }
           }
-          .onMomentViewportChange { inViewport = $0 }
+          .onMomentViewportChange { inViewport = $0; noteSeen(inViewport: $0) }
           if (phase == .checklist && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
             VStack(alignment: .leading, spacing: 0) { steps }.transition(.reveal)
           }
@@ -466,10 +466,11 @@ struct SetupChecklist: View {
       }
       if new.resolved && hadUnfinished {
         hadUnfinished = false
-        if sawUnfinished {
+        let looking = new.windowVisible && WindowVisibility.visible && new.inViewport
+        if sawUnfinished || looking {
           if !new.windowVisible || !WindowVisibility.visible { phase = .pending }
           else if new.inViewport {
-            let showsCheck = old.windowVisible && old.expanded && !reduceMotion && !Motion.reduced
+            let showsCheck = (old.windowVisible || sawUnfinished) && old.expanded && !reduceMotion && !Motion.reduced
             Motion.animate { phase = showsCheck ? .checking : .ready }
           }
         }
@@ -494,12 +495,22 @@ struct SetupChecklist: View {
     .onChange(of: reduceMotion) { _, reduced in
       if reduced && phase == .checking { phase = .ready }
     }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+      .receive(on: DispatchQueue.main)) { _ in noteSeen() }
     .onChange(of: [unfinished, completed], initial: true) {
       collapsedWith = TimelineSetup.rememberedCollapse(unfinished: unfinished, completed: completed, collapsedWith: remembered)
         .sorted().joined(separator: "|")
     }
     .onChange(of: minuteModel) { testResult = nil }
     .onChange(of: backend) { retryError = nil }
+  }
+
+  /// The unfinished list counts as seen once it is on screen in a visible window. The viewport and occlusion
+  /// callbacks call this directly: while a window is first displayed, SwiftUI can skip `onChange(of: moment)`.
+  private func noteSeen(inViewport visible: Bool? = nil) {
+    guard visible ?? inViewport, !unfinished.isEmpty, store.showsTimelineForMoments, WindowVisibility.visible else { return }
+    hadUnfinished = true
+    sawUnfinished = true
   }
 
   @ViewBuilder private var steps: some View {
