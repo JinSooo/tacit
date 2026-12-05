@@ -36,6 +36,7 @@ struct PendingCard: View {
   @State private var busy = false
   @State private var error: String?
   @State private var renaming = false
+  @State private var confirmingProjectRemoval = false
   @State private var name = ""
 
   var body: some View {
@@ -58,6 +59,11 @@ struct PendingCard: View {
         HStack { Spacer(); Button(L10n.confirm, action: submitName).buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
       }
       .padding(16)
+    }
+    .projectRemovalConfirmation(
+      isPresented: $confirmingProjectRemoval, presenting: item, name: { $0.payload.name ?? L10n.unnamedProject }
+    ) { _ in
+      resolve("ignore")
     }
   }
 
@@ -164,7 +170,8 @@ struct PendingCard: View {
           if !others.isEmpty {
             Menu(L10n.mergeIntoExistingProject) { ForEach(others) { o in Button(o.name) { resolve("merge_into", target: o.id) } } }.fixedSize()
           }
-          Button(L10n.dismissProject) { resolve("ignore") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
+          Button(L10n.removeProject, role: .destructive) { confirmingProjectRemoval = true }
+            .buttonStyle(.borderless).foregroundStyle(Palette.attention)
         default:
           Button(L10n.merge) { resolve("merge") }.buttonStyle(.accent)
           Button(L10n.keepSeparate) { resolve("keep") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)

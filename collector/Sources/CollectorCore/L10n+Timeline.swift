@@ -250,7 +250,6 @@ public extension L10n {
   static var confirmProject: String { text(zh: "是个项目", en: "Confirm project") }
   static var rename: String { text(zh: "改名…", en: "Rename…") }
   static var mergeIntoExistingProject: String { text(zh: "并入已有项目", en: "Merge into existing project") }
-  static var dismissProject: String { text(zh: "不是项目", en: "Dismiss project") }
   static var merge: String { text(zh: "合并", en: "Merge") }
   static var keepSeparate: String { text(zh: "保持分开", en: "Keep separate") }
   static var playSample: String { text(zh: "试听", en: "Play sample") }
