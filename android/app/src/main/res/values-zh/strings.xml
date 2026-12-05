@@ -94,7 +94,7 @@
     <string name="deleted_record_corrections">已删除记录和关联修正</string>
     <string name="disconnect">断开连接</string>
     <string name="disconnect_confirm">断开</string>
-    <string name="disconnect_message">断开会移除电脑同步来的时间线和认声资料，保留本机原声、转写文字和已确认的声音，只靠电脑认声时需回首页重新确认声音，才会继续自动转写。</string>
+    <string name="disconnect_message">手机上的原始音频、转写文字和已确认的声音会保留，从电脑同步来的时间线和认声资料会移除。如果只在电脑上认过你的声音，需要回首页重新确认，才会继续自动转写。</string>
     <string name="disconnect_title">断开连接？</string>
     <string name="download_again">重新下载</string>
     <string name="download_cancel">取消下载</string>

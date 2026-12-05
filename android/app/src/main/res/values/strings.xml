@@ -94,7 +94,7 @@
     <string name="deleted_record_corrections">Record and corrections deleted</string>
     <string name="disconnect">Disconnect</string>
     <string name="disconnect_confirm">Disconnect</string>
-    <string name="disconnect_message">Disconnecting removes the synced timeline and voice data from your computer while keeping the phone’s original audio, transcripts, and confirmed voices, so if you relied on your computer to recognize you, confirm your voice again on the home screen before automatic transcription resumes.</string>
+    <string name="disconnect_message">This phone keeps its own audio, transcripts, and confirmed voices; the timeline and voice data synced from your computer are removed. If only your computer recognized your voice, confirm it again on the home screen to keep transcribing.</string>
     <string name="disconnect_title">Disconnect?</string>
     <string name="download_again">Download again</string>
     <string name="download_cancel">Cancel download</string>
