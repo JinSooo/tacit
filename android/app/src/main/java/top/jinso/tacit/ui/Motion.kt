@@ -75,6 +75,11 @@ internal object Motion {
     const val INK_DESCRIPTION_DELAY_MS = 190
     const val INK_TEXT_IN_MS = 480
 
+    const val OVERVIEW_OLD_OUT_MS = 120
+    const val OVERVIEW_LINE_STAGGER_MS = 170
+    const val OVERVIEW_SWEEP_MS = 430
+    const val OVERVIEW_SETTLE_MS = 360
+
     val MomentEase = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
     val MomentEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
     val MomentEaseOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
