@@ -43,8 +43,9 @@ function preload(dir: string) {
     if (url.searchParams.get('id') === 'busy') return Response.json({error:'数据库忙，稍后再试'}, {status: 503});
     if (url.searchParams.get('id') === 'fail') return new Response('${token}', {status: 503});
     if (url.searchParams.get('id') === 'missing') return new Response('${token}', {status: 404});
+    if (url.searchParams.get('id') === 'bad-input') return Response.json({error:'cursor 无效: ${token}'}, {status: 400});
     if (url.searchParams.get('cwd') === '/slow') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Error('超时'))));
-    if (url.pathname.endsWith('/context')) return Response.json({text: url.searchParams.get('cwd') === '/empty' ? '' : '合成上下文\\n第二行', event: url.searchParams.get('event')});
+    if (url.pathname.endsWith('/context')) return Response.json({text: '合成上下文\\n第二行', event: url.searchParams.get('event')});
     return Response.json({path: url.pathname, args: Object.fromEntries(url.searchParams), text: url.searchParams.get('id') === 'long' ? '合'.repeat(45000) : '合成响应'});
   };`);
   return file;
@@ -121,7 +122,8 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
   try {
     const mock = preload(ctx.dir);
     const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "合成 & 关键词", from: "2026-11-08T00:00:00Z", to: "2026-11-09T00:00:00Z", limit: 2, cursor: "a+/=" }), call(4, "timeline", { device: "mac", limit: 3, cursor: "next" }), call(5, "get", { id: "fail" }), call(6, "get", { id: "long", level: "evidence" }), call(7, "now"), call(8, "get", { id: "missing" }),
-      call(9, "project", { cwd: "/synthetic" }), call(10, "project", { cwd: "/empty" }), call(11, "project", { cwd: "relative" })];
+      call(9, "project", { cwd: "/synthetic" }), call(10, "project", { cwd: "relative" }),
+      call(11, "get", { id: "bad-input", cursor: "broken" })];
     const result = await run(ctx.dir, ["mcp", "--tool", "future-tool"], inputs.join("\n"), {}, mock);
     expect(result.code).toBe(0); expect(result.stderr).toBe("");
     const messages = result.stdout.trim().split("\n").map(line => JSON.parse(line));
@@ -138,10 +140,10 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     expect(JSON.parse(messages[5].result.content[0].text)).toMatchObject({ truncated: true, error: expect.any(String) });
     expect(messages[6].result.isError).toBeUndefined();
     expect(messages[7].result.isError).toBe(true); expect(messages[7].result.content[0].text).toContain("404");
-    // project 查 /v1/agent/context，不带 event，直接给 AI 文字；没有项目时说明一句，相对路径拒绝。
+    // project 查 /v1/agent/context，直接给 AI 文字，相对路径拒绝。
     expect(messages[8].result.content[0].text).toBe("合成上下文\n第二行");
-    expect(messages[9].result.content[0].text).toBe("Tacit has no recorded progress for a project in this directory.");
-    expect(messages[10].result).toEqual({ isError: true, content: [{ type: "text", text: "cwd must be an absolute path" }] });
+    expect(messages[9].result).toEqual({ isError: true, content: [{ type: "text", text: "cwd must be an absolute path" }] });
+    expect(messages[10].result).toEqual({ isError: true, content: [{ type: "text", text: "Tacit rejected the tool parameters. Check the tool's input schema and try again." }] });
   } finally { ctx.cleanup(); }
 });
 
@@ -184,7 +186,8 @@ test("hub 不可达：MCP 返回 isError", async () => {
   try {
     const mcp = await run(ctx.dir, ["mcp", "--tool", "codex"], call(1, "now") + "\n");
     expect(mcp.code).toBe(0); const result = JSON.parse(mcp.stdout).result;
-    expect(result.isError).toBe(true); expect(result.content[0].text).toContain("Open Tacit to start it");
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe("Unable to reach the Tacit background service. Open Tacit to start it.");
   } finally { ctx.cleanup(); }
 });
 
@@ -198,6 +201,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     handler = createHandler({ db: ctx.db, token, port: server.port });
     const store = new DistillStore(ctx.db);
     store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic"], hosts: [], chats: [] }, brief: "合成摘要", last_ms: 1000 });
+    store.upsertProject({ id: "empty", name: "合成空项目", confirmed: 1, keys: { repos: ["/empty"], hosts: [], chats: [] }, last_ms: 1000 });
     store.upsertThread({ id: "t", title: "合成事项", brief: "合成事项摘要", project_id: "p", domain: "work", status: "active" });
     const pending = reviewEvidence(store, "t");
     const source = fixture({ title: "needle 合成活动" });
@@ -206,7 +210,10 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     const env = { RA_PORT: String(server.port) };
     const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "needle" }), call(4, "timeline"), call(5, "get", { id: "missing" }),
       call(6, "search", { source: source.source, device: source.device }), call(7, "get", { id: source.id, version_id: source.id, level: "detail" }),
-      call(8, "get", { id: source.id, level: "evidence" })];
+      call(8, "get", { id: source.id, level: "evidence" }),
+      call(9, "get", { id: source.id, level: "detail", cursor: Buffer.from(JSON.stringify([source.id, source.id, 1])).toString("base64url") }),
+      call(10, "search", { query: "needle", cursor: "broken" }),
+      call(11, "search", { query: "needle", cursor: "broken", from: "invalid date" })];
     const result = await run(ctx.dir, ["mcp", "--tool", "codex"], inputs.join("\n"), env);
     expect(result.code).toBe(0); expect(result.stderr).toBe("");
     const messages = result.stdout.trim().split("\n").map(line => JSON.parse(line).result);
@@ -225,6 +232,12 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(effective.citation_ref).not.toBe(pinned.citation_ref);
     expect(effective.item.version_id).not.toBe(pinned.item.version_id);
     expect(JSON.parse(messages[1].content[0].text).citation_ref).toBeUndefined();
+    expect(messages.slice(8).map(message => message.isError)).toEqual([true, true, true]);
+    expect(messages.slice(8).map(message => message.content[0].text)).toEqual([
+      "The record was corrected. Call get again without cursor to start at the first page.",
+      "Tacit rejected the cursor. Call the tool again without cursor to start at the first page.",
+      "Tacit rejected the tool parameters. Check the tool's input schema and try again.",
+    ]);
     // 从真实生成的 Desktop 配置启动进程，覆盖带空格的路径及独立审计身份。
     const desktopHome = join(ctx.dir, "desktop home");
     const desktopAppData = join(desktopHome, "AppData", "Roaming");
@@ -250,13 +263,14 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(desktopMessages[2].content[0].text).toContain("合成当前状态");
     const project = await run(ctx.dir, ["mcp", "--tool", "claude-code"],
       [call(1, "project", { cwd: "/synthetic/src" }), call(2, "project", { cwd: "/synthetic-other" }),
-        call(3, "get", { id: pending.id, level: "detail" })].join("\n") + "\n", env);
+        call(3, "get", { id: pending.id, level: "detail" }), call(4, "project", { cwd: "/empty" })].join("\n") + "\n", env);
     expect(project.code).toBe(0); expect(project.stderr).toBe("");
-    const [found, none, original] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+    const [found, none, original, empty] = project.stdout.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
     expect(found).toContain("合成事项摘要"); expect(found).not.toContain("可用 MCP 工具");
     expect(found).toContain(`"id":"${pending.id}"`);
     expect(JSON.parse(original)).toMatchObject({ kind: "record", item: { id: pending.id, body: "这是合成的测试内容" } });
-    expect(none).toBe("Tacit has no recorded progress for a project in this directory.");
+    expect(none).toBe("Tacit found no project matching this directory. Use search with one or two distinctive terms or timeline for the relevant dates.");
+    expect(empty).toBe("Tacit matched a project here but has no progress to show. Use timeline for the relevant dates or search with one or two distinctive terms.");
     const other = await run(ctx.dir, ["mcp", "--tool", "mcp"],
       [rpc(1, "initialize", { clientInfo: { name: " OpenCode " } }), call(2, "now")].join("\n") + "\n", env);
     expect(other.code).toBe(0);
@@ -272,7 +286,11 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(new Set(codexReads.map(a => a.session)).size).toBe(1); expect(codexReads[0].session).toMatch(/^[0-9a-f-]{36}$/);
     expect(codexReads.every(a => typeof a.cwd === "string")).toBe(true);
     const contexts = audit.filter(r => r.kind === "context").map(r => ({ tool: r.tool, ...JSON.parse(r.args) }));
-    expect(contexts.map(a => [a.tool, a.cwd, a.project, a.event])).toEqual([["claude-code", "/synthetic/src", "p", undefined], ["claude-code", "/synthetic-other", undefined, undefined]]);
+    expect(contexts.map(a => [a.tool, a.cwd, a.project, a.event])).toEqual([
+      ["claude-code", "/synthetic/src", "p", undefined],
+      ["claude-code", "/synthetic-other", undefined, undefined],
+      ["claude-code", "/empty", "empty", undefined],
+    ]);
     expect(contexts[0].session).toMatch(/^[0-9a-f-]{36}$/);
   } finally { await server.stop(true); ctx.cleanup(); }
 }, process.platform === "win32" ? 20_000 : undefined);
@@ -348,11 +366,18 @@ test.skipIf(bindDenied)("Agent 跟随远端绑定，私钥和端口与本机隔�
       const envelope = await readEnvelope(request, false);
       expect(envelope.device).toBe(link.device_id);
       const input = await openRequest(envelope, hubIdentity.keys, agent.keys.publicKey);
-      expect(input?.op).toBe("agent.context");
       const seal = await responseSealer(hubIdentity.keys, agent.keys.publicKey, input!.nonce as string);
+      if (input?.op === "agent.search") {
+        return Response.json(await seal({ status: 400, body: { error: "cursor 无效" } }));
+      }
+      expect(input?.op).toBe("agent.context");
       return Response.json(await seal({ status: 200, body: payload }));
     } });
     expect(await readHub("context", params, signal(), undefined, options)).toEqual(payload);
+    const search = new URLSearchParams({ ...Object.fromEntries(params), q: "synthetic", cursor: "broken" });
+    await expect(readHub("search", search, signal(), undefined, options)).rejects.toThrow(
+      "Tacit rejected the cursor. Call the tool again without cursor to start at the first page.",
+    );
     expect(existsSync(leftover)).toBe(false);
     expect(keys.has(remoteCacheAccount)).toBe(false);
     expect(reads.some(account => account === deviceAccount || account === contextAccount)).toBe(false);

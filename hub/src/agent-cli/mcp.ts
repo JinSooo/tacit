@@ -109,7 +109,11 @@ async function dispatch(method: string, params: unknown, auditTool: string, sess
     if (project) {
       const text = object(value) && typeof value.text === "string" ? value.text : "";
       if (!fitsAgentText(text)) return toolError("Project progress exceeded the MCP page budget.");
-      return { result: { content: [{ type: "text", text: text || "Tacit has no recorded progress for a project in this directory." }] } };
+      const matched = object(value) && typeof value.project_id === "string" && value.project_id.length > 0;
+      const empty = matched
+        ? "Tacit matched a project here but has no progress to show. Use timeline for the relevant dates or search with one or two distinctive terms."
+        : "Tacit found no project matching this directory. Use search with one or two distinctive terms or timeline for the relevant dates.";
+      return { result: { content: [{ type: "text", text: text || empty }] } };
     }
     let text = JSON.stringify(value);
     // Older hubs can also label a page when the label fits inside the original wire budget.
