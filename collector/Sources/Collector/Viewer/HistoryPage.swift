@@ -473,7 +473,7 @@ struct RecordRow: View {
     .multilineTextAlignment(.leading)
     .padding(.horizontal, TimelineReadingLayout.edge)
     .padding(.vertical, 10)
-    .background(hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control))
+    .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control))
     .overlay(alignment: .bottom) {
       Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, TimelineReadingLayout.edge)
     }

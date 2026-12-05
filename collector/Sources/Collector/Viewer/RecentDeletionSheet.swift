@@ -77,6 +77,7 @@ struct RecentDeletionSheet: View {
     do {
       _ = try await store.api.forgetRecent(selected, binding: binding)
       dismiss()
+      store.recentSearches = []
       store.revision += 1
     } catch {
       preview = nil
