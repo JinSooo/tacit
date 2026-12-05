@@ -277,10 +277,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         if (voice == null && !hasConfirmed) return
         val presence = mutableMapOf<String, Boolean>()
         val byId = clips.associateBy { it.audioClipId() }
-        fun available(clip: JSONObject, utterance: JSONObject): Boolean {
-            val next = utterance.audioContinuation() ?: return true
-            return store.exists(next.clipId) && byId[next.clipId]?.let { validContinuation(clip, utterance, it) } == true
-        }
+        fun tail(clip: JSONObject, utterance: JSONObject): AudioContinuation? =
+            retainedContinuation(clip, utterance, byId, store::exists)
         fun eligible(clip: JSONObject): Boolean {
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) return false
@@ -293,16 +291,14 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             if (utterances.all { it.optBoolean("done") }) continue
             val convId = clip.optString("conversation")
             val (canProcess, isManual) = synchronized(lock) {
-                val manual = ledger.isClipConfirmed(clip)
-                val authorized = !manual || ledger.confirmationIncludesAudio(clip, utterances.filter { available(clip, it) })
-                (authorized && eligible(clip)) to manual
+                eligible(clip) to ledger.isClipConfirmed(clip)
             }
             if (!canProcess) continue
             if (isManual && convId.isNotEmpty()) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
             journal { audioAttempt(id) }
             val stillPendingManual = try {
                 publishClip(clip, utterances, ledger, convId, isManual, allowed, skipConversation, ::eligible,
-                    { available(clip, it) }, publish) ?: return
+                    { tail(clip, it) }, publish) ?: return
             } catch (error: Exception) {
                 journal { audioFailure(id, localOperationFailure(error)) }
                 throw error
@@ -316,7 +312,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     private fun publishClip(
         clip: JSONObject, utterances: List<JSONObject>, ledger: AudioLedger, convId: String, isManual: Boolean,
         allowed: () -> Boolean, skipConversation: (String) -> Boolean, eligible: (JSONObject) -> Boolean,
-        audioAvailable: (JSONObject) -> Boolean, publish: (AudioPublication) -> String?,
+        retainedTail: (JSONObject) -> AudioContinuation?, publish: (AudioPublication) -> String?,
     ): Boolean? {
         val id = clip.getString("id")
         fun interrupted(): Boolean? {
@@ -331,30 +327,39 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 utterances.map { u ->
                     if (!allowed() || (convId.isNotEmpty() && skipConversation(convId))) return interrupted()
                     val from = u.getInt("start")
-                    val samples = synchronized(lock) {
-                        if (store.exists(id) && audioAvailable(u)) {
-                            store.joinAudio(pcm, from, from + u.getInt("length"), u.audioContinuation())
-                        } else null
-                    } ?: return@map ""
-                    try { Secrets.redact(speech.transcribe(samples)).text } finally { samples.fill(0f) }
+                    val (samples, primaryOnly) = synchronized(lock) {
+                        if (!allowed() || !store.exists(id)) return interrupted()
+                        val tail = retainedTail(u)
+                        store.joinAudio(pcm, from, from + u.getInt("length"), tail) to
+                            (tail == null && u.has("nextAudio"))
+                    }
+                    try { Secrets.redact(speech.transcribe(samples)).text to primaryOnly } finally { samples.fill(0f) }
                 }
             } finally { pcm.fill(0f) }
             synchronized(lock) {
                 if (!eligible(clip)) return interrupted()
-                utterances.zip(texts).forEach { (u, text) -> u.put("text", text) }
+                utterances.zip(texts).forEach { (u, result) ->
+                    val (text, primaryOnly) = result
+                    u.put("text", text)
+                    if (primaryOnly) u.put("textFromPrimaryOnly", true)
+                }
                 clip.put("textPrepared", true); store.saveClip(clip)
             }
         }
         return synchronized(lock) {
             if (!eligible(clip)) return interrupted()
-            // Prepared ASR may outlive retention of one of its original PCM files.
-            utterances.filterNot(audioAvailable).forEach { it.put("text", "") }
+            // If the tail was already gone when ASR ran, its output only contains the retained primary PCM.
+            // Prepared full text from before a file disappeared still follows the existing withdrawal rule.
+            utterances.filter {
+                it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
+            }.forEach { it.put("text", "") }
             val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
             val record = publication?.let(publish)
             if (record != null) ledger.persistTranscript(clip, record)
             utterances.forEach { u ->
                 if (record != null) u.put("record", record)
                 u.remove("text")
+                u.remove("textFromPrimaryOnly")
                 u.put("done", true)
             }
             store.save(clip)

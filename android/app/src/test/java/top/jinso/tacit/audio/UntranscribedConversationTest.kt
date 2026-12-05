@@ -9,7 +9,7 @@ import java.io.IOException
 import java.util.UUID
 
 class UntranscribedConversationTest {
-    internal class FakeAudioStore : AudioStore {
+    internal class FakeAudioStore : AudioErasureStore {
         private var headJson: String = JSONObject().toString()
         private val clipMeta = LinkedHashMap<String, String>()
         private val speakerMeta = LinkedHashMap<String, String>()
@@ -53,6 +53,22 @@ class UntranscribedConversationTest {
             pcmData.remove(clipId)
             clipMeta.remove(clipId)
             index.put("clips", JSONArray(clips().filterNot { it.getString("id") == clipId }))
+            save()
+        }
+
+        override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
+            val pcm = checkNotNull(pcmData[id])
+            for (range in ranges) pcm.fill(0f, range.first, range.last + 1)
+            return pcm.all { it == 0f }
+        }
+
+        override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
+            removeTranscript: (JSONObject) -> Boolean) {
+            clipIds.forEach { pcmData.remove(it); clipMeta.remove(it) }
+            index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in clipIds }))
+            index.put("transcripts", JSONArray(transcripts().filterNot(removeTranscript)))
+            val conversations = index.optJSONArray("conversations")?.objects().orEmpty()
+            index.put("conversations", JSONArray(conversations.filterNot(removeConversation)))
             save()
         }
 
