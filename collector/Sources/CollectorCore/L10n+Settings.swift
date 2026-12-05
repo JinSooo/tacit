@@ -1079,8 +1079,9 @@ public extension L10n {
       L10n.text(zh: "下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
                 en: "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")
     }
+    /// 英文要短：侧栏底部这行只有约 94pt 宽，原来的“AI read your records N times today”要折三行，会被截成省略号；“45 AI reads today”正好一行。
     public static func agentReadsToday(_ n: Int) -> String {
-      L10n.count(n, one: "AI read your records %@ time today", other: "AI read your records %@ times today", zh: "AI 今天查了 \(n) 次")
+      L10n.count(n, one: "%@ AI read today", other: "%@ AI reads today", zh: "AI 今天查了 \(n) 次")
     }
     public static var backUp: String { L10n.text(zh: "开始备份", en: "Back up") }
     public static var notNow: String { L10n.text(zh: "以后再说", en: "Not now") }
