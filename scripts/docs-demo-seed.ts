@@ -10,7 +10,7 @@ import { HubDB } from "../hub/src/db.ts";
 import type { ReviewDetail, ReviewItem } from "../hub/src/distill/day-review.ts";
 import { DistillStore } from "../hub/src/distill/store.ts";
 import { updateGeneral } from "../hub/src/general-settings.ts";
-import { localDayBounds, localDayStart } from "../hub/src/local-date.ts";
+import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../hub/src/local-date.ts";
 import { startServer, type MacRunningServer } from "../hub/src/server.ts";
 import { toLocalIso, type RecordV1 } from "../packages/record/index.ts";
 import demo from "../schema/fixtures/docs-demo/day.json";
@@ -29,12 +29,13 @@ const method = {
 } as const;
 const speakerNames = { self: { en: "Me", zh: "我" }, teammate: { en: "Map teammate", zh: "地图组同事" } };
 const chatName = { en: "Lighthouse map team", zh: "灯塔地图组" };
+const setupActivities = demo.activities.filter(activity => ["claude", "codex", "note"].includes(activity.kind));
 
 function requireDemo(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function recordsFor(activity: Activity, language: Language): RecordV1[] {
+function recordsFor(activity: Activity, language: Language, timestamp = instant): RecordV1[] {
   const kind = activity.kind as keyof typeof source;
   const project = demo.projects.find(item => item.id === activity.project);
   const title = activity.title[language];
@@ -44,10 +45,10 @@ function recordsFor(activity: Activity, language: Language): RecordV1[] {
   }));
   const make = (id: string, time: string, body: string, overrides: Partial<RecordV1> = {}): RecordV1 => ({
     id, schema: 1, device: demo.device.id, source: source[kind], sensitivity: "normal",
-    capture: { method: method[kind] }, title, body, kind: "event", t_start: instant(time), ...overrides,
+    capture: { method: method[kind] }, title, body, kind: "event", t_start: timestamp(time), ...overrides,
   });
   const id = activity.recordIds[0]!;
-  const span = { kind: "span", t_end: instant(activity.end) } as const;
+  const span = { kind: "span", t_end: timestamp(activity.end) } as const;
   requireDemo(activity.recordIds.length === (kind === "chat" ? lines.length : 1), `Record IDs for ${activity.id}`);
   switch (kind) {
     case "claude":
@@ -78,9 +79,29 @@ function recordsFor(activity: Activity, language: Language): RecordV1[] {
   }
 }
 
-function seed(db: HubDB, language: Language, setup: boolean) {
+function ingestDemo(db: HubDB, activity: Activity, language: Language, timestamp = instant): RecordV1[] {
+  const records = recordsFor(activity, language, timestamp);
+  const ingested = db.ingest(records); // Also maintains the production full-text index.
+  requireDemo(ingested.accepted === records.length, `Demo records rejected: ${activity.id} ${JSON.stringify(ingested)}`);
+  return records;
+}
+
+function seedSetup(db: HubDB, language: Language, now: number) {
+  // The real day route only builds ordinary drafts for today. Place the first-run captures
+  // inside today's last 90 minutes while preserving their order, even just after midnight.
+  const earliest = Date.parse(instant(setupActivities[0]!.start));
+  const latest = Date.parse(instant(setupActivities.at(-1)!.end));
+  const start = Math.max(localDayStartAt(now), now - 90 * 60_000);
+  for (const activity of setupActivities) {
+    ingestDemo(db, activity, language, time => {
+      const progress = (Date.parse(instant(time)) - earliest) / (latest - earliest);
+      return toLocalIso(start + progress * (now - start));
+    });
+  }
+}
+
+function seedReady(db: HubDB, language: Language) {
   const store = new DistillStore(db);
-  updateGeneral(db, { language });
   const bounds = localDayBounds(localDayStart(demo.date)!);
   const items: ReviewItem[] = [];
   const covered: string[] = [];
@@ -99,9 +120,7 @@ function seed(db: HubDB, language: Language, setup: boolean) {
     });
   }
   for (const activity of demo.activities) {
-    const records = recordsFor(activity, language);
-    const ingested = db.ingest(records); // Also maintains the production full-text index.
-    requireDemo(ingested.accepted === records.length, `Demo records rejected: ${activity.id} ${JSON.stringify(ingested)}`);
+    const records = ingestDemo(db, activity, language);
     const project = demo.projects.find(item => item.id === activity.project);
     const t_start = instant(activity.start), t_end = instant(activity.end);
     const start = Date.parse(t_start), end = Date.parse(t_end);
@@ -147,14 +166,12 @@ function seed(db: HubDB, language: Language, setup: boolean) {
   };
   store.upsertDay({ date: demo.date, brief: overview, detail, updated_at: cutoff, needs_regen: 0 });
 
-  if (!setup) {
-    db.db.prepare(`INSERT INTO llm_usage(id,at,tier,provider,model,input_chars,output_chars,ms,ok,task)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`).run("01KBEAC0000000000000000012", cutoff, "day", "claude-cli", "sonnet", 800, 180, 20, 1, "day_brief");
-    store.setState("last_round_at", cutoff);
-  }
+  db.db.prepare(`INSERT INTO llm_usage(id,at,tier,provider,model,input_chars,output_chars,ms,ok,task)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("01KBEAC0000000000000000012", cutoff, "day", "claude-cli", "sonnet", 800, 180, 20, 1, "day_brief");
+  store.setState("last_round_at", cutoff);
 }
 
-async function withDemo(language: Language, setup: boolean, run: (server: MacRunningServer, token: string, agentToken: string) => Promise<void>) {
+async function withDemo(language: Language, setup: boolean, run: (server: MacRunningServer, token: string, agentToken: string, date: string) => Promise<void>) {
   const temp = mkdtempSync(join(tmpdir(), "tacit-docs-hub-"));
   let db: HubDB | undefined;
   let server: MacRunningServer | undefined;
@@ -166,7 +183,10 @@ async function withDemo(language: Language, setup: boolean, run: (server: MacRun
     const env = { RA_DATA_DIR: dataDir, RA_PORT: String(port), RA_DB_KEY: randomBytes(32).toString("hex"), TZ: demo.timeZone };
     const config = loadConfig(env);
     db = new HubDB(join(dataDir, "history.db"), config.dbKey);
-    seed(db, language, setup);
+    const now = Date.now(), date = setup ? localDateString(now) : demo.date;
+    updateGeneral(db, { language });
+    if (setup) seedSetup(db, language, now);
+    else seedReady(db, language);
     if (!setup) {
       writeFileSync(join(home, ".claude.json"), JSON.stringify({
         mcpServers: { tacit: { type: "stdio", command: process.execPath,
@@ -183,7 +203,7 @@ async function withDemo(language: Language, setup: boolean, run: (server: MacRun
       deviceDeps: { name: demo.device.name[language], addresses: () => ["127.0.0.1"],
         keys: { read: () => null, write: () => { throw new Error("Pairing is disabled in the docs demo"); } } },
     });
-    await run(server, config.token, config.agentToken);
+    await run(server, config.token, config.agentToken, date);
   } finally {
     try { await server?.stop(true); }
     finally {
@@ -222,7 +242,14 @@ async function check(language: Language) {
     const q = demo.search.query[language], id = demo.search.record;
     const search = await get<{ records: { id: string }[] }>("/v1/agent/search", { q, tool: "docs-demo" }, true);
     requireDemo(search.records.some(record => record.id === id), `Missing search hit for ${q}`);
-    console.log(`[${language}] search "${q}": ${id}`);
+    const bounds = localDayBounds(localDayStart(demo.date)!);
+    const filtered = await get<{ records: { id: string; source: string }[] }>("/v1/records", {
+      q, from: bounds.day_start, to: bounds.day_end,
+    });
+    const matches = filtered.records.filter(record => demo.search.records.includes(record.id));
+    requireDemo(matches.length === demo.search.records.length && new Set(matches.map(record => record.source)).size >= 3,
+      `Expected search hits from three sources for ${q}`);
+    console.log(`[${language}] search "${q}": ${matches.map(record => `${record.id} (${record.source})`).join(", ")}`);
     const citation = await get<{ item: { record_id: string; version_id: string; body: string } }>(
       "/v1/agent/get", { id, level: "detail", tool: "docs-demo" }, true,
     );
@@ -241,10 +268,15 @@ if (mode === "--check" && !readyFile) {
   const quit = new AbortController();
   process.once("SIGINT", () => quit.abort());
   process.once("SIGTERM", () => quit.abort());
-  await withDemo(language, profile === "setup", async (server, token) => {
-    writeFileSync(readyFile, JSON.stringify({ origin: server.url.origin, token, date: demo.date, timeZone: demo.timeZone,
-      device: demo.device.id, query: demo.search.query[language], record: demo.search.record, project: demo.projects[0]!.id,
-      summary: demo.summary[language], setup: profile === "setup" }), { mode: 0o600, flag: "wx" });
+  await withDemo(language, profile === "setup", async (server, token, _agentToken, date) => {
+    const expanded = demo.activities.find(activity => activity.id === demo.expandedActivity);
+    requireDemo(expanded?.kind === "audio", "Missing demo recording to expand");
+    writeFileSync(readyFile, JSON.stringify({ origin: server.url.origin, token, date, timeZone: demo.timeZone,
+      device: demo.device.id, query: demo.search.query[language], record: demo.search.record, searchRecords: demo.search.records,
+      project: demo.projects[0]!.id, summary: demo.summary[language], setup: profile === "setup",
+      setupRecords: setupActivities.flatMap(activity => activity.recordIds),
+      expanded: { segment: expanded.id, record: expanded.recordIds[0], quote: expanded.lines[0]!.text[language] },
+    }), { mode: 0o600, flag: "wx" });
     try { await hold(600_000, undefined, { signal: quit.signal }); }
     catch (error) { if (!quit.signal.aborted) throw error; }
   });
