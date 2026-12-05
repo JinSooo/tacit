@@ -83,6 +83,20 @@ class StreamingSpeechTest {
         assertEquals(input.size, cursor)
     }
 
+    @Test fun aShortContinuationAfterTheSafetySplitIsNotTreatedAsIsolatedSpeech() {
+        val input = FloatArray(MAX_OPEN_VOICE_SAMPLES + 4800) { (it + 1).toFloat() }
+        val parts = mutableListOf<DetectedSpeech>()
+        val collect = { span: DetectedSpeech -> parts += span.copy(samples = span.samples.copyOf()) }
+        StreamingSpeech(SampleSpeechDetector()).use { stream ->
+            stream.accept(input, 0, input.size, collect)
+            stream.finish(collect)
+        }
+        assertEquals(2, parts.size)
+        assertEquals(parts.first().samples.size.toLong(), parts.last().start)
+        assertTrue(parts.last().samples.size in 1 until MIN_VOICE_SAMPLES)
+        assertArrayEquals(input, parts.first().samples + parts.last().samples, 0f)
+    }
+
     @Test fun standaloneSpeechShorterThanHalfASecondIsStillDropped() {
         val input = FloatArray(4800) { 1f }
         StreamingSpeech(SampleSpeechDetector()).use { stream ->
