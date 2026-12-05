@@ -774,6 +774,8 @@ public extension L10n {
       L10n.text(zh: "端口没能保存，请检查数据文件夹的访问权限。",
                 en: "The port couldn't be saved. Check access to the data folder.")
     }
+    public static var initialHistoryUnavailable: String { L10n.text(zh: "无法准备本机记录", en: "Couldn't prepare local records") }
+    public static var initialHistoryUnavailableHelp: String { L10n.text(zh: "请确认 Tacit 可以写入数据文件夹，再重试。", en: "Make sure Tacit can write to its data folder, then retry.") }
     public static func setupFailure(_ reason: SetupStatus.Reason, lang: AppLanguage = .current) -> String {
       switch reason {
       case .bundleIncomplete:

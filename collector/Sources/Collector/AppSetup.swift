@@ -45,6 +45,13 @@ enum AppSetup {
     return true
   }
 
+  static func awaitInitialHistoryChoice(in dataDir: URL, retry: () -> Bool) -> Bool? {
+    while true {
+      do { return try awaitInitialHistoryChoice(in: dataDir) }
+      catch { if !retry() { return nil } }
+    }
+  }
+
   static func finishInitialHistoryChoice(in dataDir: URL) throws {
     do { try FileManager.default.removeItem(at: initialHistoryMarker(in: dataDir)) }
     catch CocoaError.fileNoSuchFile {}

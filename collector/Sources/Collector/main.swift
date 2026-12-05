@@ -414,8 +414,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @MainActor private func finishLaunchingAfterRecovery(recoveryMessage: String?) {
     let firstPreparedAt = AppSetup.firstPreparationDate(in: config.dataDir)
-    awaitingHistoryChoice = (try? AppSetup.awaitInitialHistoryChoice(in: config.dataDir)) == true
-    viewer.store.awaitingHistoryChoice = awaitingHistoryChoice
+    let initialChoice = AppSetup.awaitInitialHistoryChoice(in: config.dataDir) {
+      let alert = NSAlert()
+      alert.alertStyle = .critical
+      alert.messageText = L10n.Settings.initialHistoryUnavailable
+      alert.informativeText = L10n.Settings.initialHistoryUnavailableHelp
+      alert.addButton(withTitle: L10n.Settings.retry)
+      alert.addButton(withTitle: L10n.Settings.quit)
+      NSApp.activate()
+      return alert.runModal() == .alertFirstButtonReturn
+    }
+    guard let initialChoice else { NSApp.terminate(nil); return }
+    awaitingHistoryChoice = initialChoice
+    viewer.store.awaitingHistoryChoice = initialChoice
     AppSetup.start(config: config, startup: loginStartup, writeGate: switchWriteGate, standby: launchSource != .launchd)
     viewer.store.remoteBackend?.refreshContext()
     if let recoveryMessage { viewer.store.remoteBackend?.error = recoveryMessage }
