@@ -14,7 +14,7 @@ private struct DocsScreenshotPlan: Decodable {
   }
 
   struct Scene: Decodable {
-    enum Page: String, Decodable { case timeline, setup, search, project, details, ai }
+    enum Page: String, Decodable { case timeline, expanded, setup, search, project, details, ai }
     enum Theme: String, Decodable { case light, dark }
     let id: String
     let page: Page
@@ -28,6 +28,12 @@ private struct DocsScreenshotPlan: Decodable {
 }
 
 private struct DocsDemoHub: Decodable {
+  struct Expanded: Decodable {
+    let segment: String
+    let record: String
+    let quote: String
+  }
+
   let origin: URL
   let token: String
   let date: String
@@ -35,9 +41,12 @@ private struct DocsDemoHub: Decodable {
   let device: String
   let query: String
   let record: String
+  let searchRecords: [String]
   let project: String
   let summary: String
   let setup: Bool
+  let setupRecords: [String]
+  let expanded: Expanded
 }
 
 /// Fixed capture status for the real viewer. This test never instantiates the collector.
@@ -46,6 +55,7 @@ private final class DocsCaptureControls: CaptureControlling {
 
   init(needsSetup: Bool) {
     var snapshot = CaptureSnapshot()
+    if needsSetup { snapshot.state = .noPermission }
     snapshot.pluginsAvailable = true
     snapshot.sources = DataSourceCatalog.all.filter { ["audio", "screen", "wechat", "agent-sessions"].contains($0.id) }.map { source in
       let permission = ["audio": "麦克风", "screen": "辅助功能", "wechat": "录屏"][source.id]
@@ -160,6 +170,9 @@ struct DocsScreenshotFixture {
     let store = ViewerStore(api: api, device: hub.device, controls: controls, preferences: preferences)
     store.refreshCapture()
     await store.refreshShared()
+    // A first-run capture shows the idle checklist. Respect the viewer's existing
+    // retry interval so opening today's drafts does not queue work without a model worker.
+    if hub.setup { store.catchUpRequestedAt = .now }
     let review = store.reading.state { ReviewDayReading(day: day) }
 
     let app = NSApplication.shared
@@ -174,11 +187,11 @@ struct DocsScreenshotFixture {
     }
 
     switch scene.page {
-    case .timeline, .setup: store.showReview(day)
+    case .timeline, .expanded, .setup: store.showReview(day)
     case .search:
       store.showSearch(hub.query)
       let search = store.reading.state { TimelineSearchReading() }
-      search.filter.source = "codex.session"
+      search.filter.days = day...day
     case .project: store.section = .project(hub.project)
     case .details: store.showDayRecords(day, record: hub.record)
     case .ai: store.showSettings(.ai)
@@ -194,14 +207,20 @@ struct DocsScreenshotFixture {
     let labels: [String]
     switch scene.page {
     case .ai: labels = [L10n.Settings.summaryModelRow, L10n.Settings.toolConnected]
-    case .setup: labels = [L10n.Settings.setupChecklist, L10n.Settings.setupModels]
+    case .setup: labels = [L10n.Settings.setupChecklist, L10n.permission("辅助功能"), L10n.permission("麦克风"), L10n.Settings.setupModels]
+    case .expanded:
+      let item = try #require((review.diary.value ?? nil)?.detail?.items?.first { $0.id == hub.expanded.segment })
+      let start = try #require(item.start)
+      labels = [TimelineSourceIdentity(source: "mac.audio", app: nil).label, ReviewTime.clock(start, on: day), hub.expanded.quote]
     default: labels = []
     }
-    // Settings' load state is view-local. Only publish when the expected rows
-    // can actually be read in the native capture.
+    // Only publish when the requested checklist steps, original words or settings are visible.
     let clock = ContinuousClock()
     let deadline = clock.now + .seconds(5)
     repeat {
+      if scene.page == .setup, TimelineCatchUp.isRunning(store.catchUpRequest) {
+        throw DocsShotError("Setup should not be organizing records during capture.")
+      }
       if try captureWindow(window, size: size, destination: destination, labels: labels, language: scene.language) { return }
       try await Task.sleep(for: .milliseconds(200))
     } while clock.now < deadline
@@ -222,15 +241,33 @@ struct DocsScreenshotFixture {
     while clock.now < deadline {
       let loaded: Bool
       switch scene.page {
-      case .timeline, .setup:
+      case .timeline:
         let diary = review.diary.value ?? nil
-        let health = review.setup?.health.state
         loaded = diary?.date == hub.date && diary?.detail?.summary == hub.summary && diary?.drafts?.isEmpty == false &&
-          review.backendChecked && review.backendSetup == nil &&
-          health == (hub.setup ? .waiting : .working)
+          review.backendChecked && review.backendSetup == nil && review.setup?.health.state == .working
+      case .expanded:
+        guard let item = (review.diary.value ?? nil)?.detail?.items?.first(where: { $0.id == hub.expanded.segment }),
+              review.backendChecked, review.setup?.health.state == .working else {
+          try await Task.sleep(for: .milliseconds(50))
+          continue
+        }
+        // This is the same selection used by the compact row's disclosure button.
+        // Opening the recording row after this would navigate away from the timeline.
+        review.expanded = item.occurrenceKey(on: hub.date)
+        let location = ReadingSession.Location().child("records//\(item.key(on: hub.date))/\(item.timelineRowKey)")
+        let state = store.reading.state(location) { TimelineSegmentRecordsReading() }
+        loaded = state.loadedKey != nil && state.conversations.contains {
+          $0.recordIds.contains(hub.expanded.record) && $0.turns.contains { $0.text == hub.expanded.quote }
+        }
+      case .setup:
+        let diary = review.diary.value ?? nil
+        let draftIDs = Set(diary?.drafts?.flatMap(\.recordIds) ?? [])
+        loaded = diary?.date == hub.date && diary?.detail == nil && draftIDs.isSuperset(of: hub.setupRecords) &&
+          review.backendChecked && review.backendSetup == nil && review.setup?.health.state == .waiting
       case .search:
-        let search = store.reading.state { TimelineSearchReading() }.result
-        loaded = search?.query == hub.query && search?.records.contains { $0.id == hub.record } == true
+        let reading = store.reading.state { TimelineSearchReading() }
+        let sources = Set(reading.result?.records.filter { hub.searchRecords.contains($0.id) }.map(\.source) ?? [])
+        loaded = reading.result?.query == hub.query && reading.result?.filter == reading.filter && sources.count >= 3
       case .project:
         let project = store.reading.state { ProjectReading() }
         loaded = project.overview != nil && project.context.value?.contains { $0.open?.isEmpty == false } == true &&

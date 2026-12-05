@@ -47,9 +47,11 @@
       }
     }
   ],
+  "expandedActivity": "docs-map-call",
   "search": {
-    "query": { "en": "photo spread", "zh": "跨页照片" },
-    "record": "01KBEAC0000000000000000004"
+    "query": { "en": "photo", "zh": "照片" },
+    "record": "01KBEAC0000000000000000004",
+    "records": ["01KBEAC0000000000000000004", "01KBEAC0000000000000000006", "01KBEAC0000000000000000008"]
   },
   "activities": [
     {
@@ -65,7 +67,7 @@
       },
       "recordIds": ["01KBEAC0000000000000000001"],
       "lines": [
-        { "time": "09:05", "speaker": "self", "text": { "en": "Group the harbor interviews by topic, and keep the original pauses.", "zh": "把码头访谈按话题分段，保留原来的停顿。" } },
+        { "time": "09:05", "speaker": "self", "text": { "en": "Group the harbor interviews by topic. Keep the pauses.", "zh": "把码头访谈按话题分段。保留原来的停顿。" } },
         { "time": "09:24", "speaker": "ai", "text": { "en": "I grouped the transcript and marked three place names for the archive team to check.", "zh": "转写稿已分段，三处地名已标出，等档案组核对。" } }
       ]
     },
@@ -101,7 +103,7 @@
       "lines": [
         { "time": "11:03", "speaker": "self", "text": { "en": "The PDF contents are one page off. Can you check how the cover is counted?", "zh": "PDF 的目录页码差一页，帮我看看封面是怎么算的？" } },
         { "time": "11:20", "speaker": "ai", "text": { "en": "The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.", "zh": "导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。" } },
-        { "time": "11:34", "speaker": "self", "text": { "en": "Let's leave the photo spread open until we've seen both layouts on paper.", "zh": "跨页照片先不定，等两种版式都打印出来再看。" } }
+        { "time": "11:34", "speaker": "self", "text": { "en": "Keep the photo spread open until we print both layouts.", "zh": "跨页照片先不定，等两种版式都打印出来再看。" } }
       ]
     },
     {
@@ -131,7 +133,7 @@
       "title": { "en": "Tide Notes interview booklet", "zh": "潮声计划访谈册" },
       "recordIds": ["01KBEAC0000000000000000006"],
       "lines": [
-        { "time": "11:20", "speaker": "screen", "text": { "en": "Tide Notes interview booklet\nContents\nThe old harbor", "zh": "潮声计划访谈册\n目录\n老码头" } }
+        { "time": "11:20", "speaker": "screen", "text": { "en": "Tide Notes interview booklet\nContents\nThe old harbor\nHarbor photo and caption", "zh": "潮声计划访谈册\n目录\n老码头\n码头照片和图注" } }
       ]
     },
     {
@@ -154,7 +156,7 @@
       "title": { "en": "Print both photo layouts", "zh": "打印两种照片版式" },
       "recordIds": ["01KBEAC0000000000000000008"],
       "lines": [
-        { "time": "14:02", "speaker": "self", "text": { "en": "Print both the single-page and two-page layouts.", "zh": "单页和双页版式都打印一份。" } }
+        { "time": "14:02", "speaker": "self", "text": { "en": "Print the harbor photo in both layouts.", "zh": "把码头照片的两种版式都打印一份。" } }
       ]
     }
   ]
