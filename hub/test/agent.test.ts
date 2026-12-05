@@ -564,22 +564,34 @@ test("Agent 搜索主体优先、层内时间和 id 倒序，跨层分页不重�
   ]) expect((await call(`/v1/agent/search?tool=codex&q=layerneedle&cursor=${encodeURIComponent(malformed)}`)).status).toBe(400);
 });
 
-test("搜索 snippet 取正文最早的不区分大小写命中，截断约 120 字且不泄露 body", async () => {
+test("搜索 snippet 优先显示靠近的不同命中词，保留原字并标注只命中标题的记录", async () => {
   const records = [
     fixture({ source: "manual.note", title: "alpha beta", body: "前".repeat(100) + "BeTa" + "后".repeat(150) + "alpha" }),
     fixture({ source: "manual.note", title: "alpha beta", body: "alpha beta 短正文" }),
     fixture({ source: "manual.note", title: "alpha beta", body: "没有命中词" }),
     fixture({ source: "manual.note", title: "alpha beta", body: "" }),
     fixture({ source: "manual.note", title: "alpha beta", body: "😀".repeat(150) + "BETA" }),
+    fixture({ source: "manual.note", title: "组合", body: "beta " + "远".repeat(150) + " beta + alpha" }),
   ];
   expect(ctx.db.ingest(records).accepted).toBe(records.length);
   const page = await read("/v1/agent/search?tool=codex&q=alpha%20beta");
   const byId = new Map<string, any>(page.records.map((r: any) => [r.id, r]));
   expect(byId.get(records[0]!.id).snippet).toBe("…" + "前".repeat(40) + "BeTa" + "后".repeat(76) + "…");
   expect(byId.get(records[1]!.id).snippet).toBe(records[1]!.body);
-  for (const r of records.slice(2, 4)) expect(byId.get(r.id)).not.toHaveProperty("snippet");
+  expect(byId.get(records[2]!.id).snippet).toBe("Title match: alpha beta\n没有命中词");
+  expect(byId.get(records[3]!.id).snippet).toBe("Title match: alpha beta");
   expect(byId.get(records[4]!.id).snippet).toBe("…" + "😀".repeat(116) + "BETA");
+  expect(byId.get(records[5]!.id).snippet).toEndWith("beta + alpha");
   for (const r of page.records) expect(r).not.toHaveProperty("body");
+});
+
+test("搜索 snippet 能定位 FTS 重音折叠、标点切词和中英连写命中", async () => {
+  const body = "前".repeat(160) + "星舟Release / café plan";
+  expect(ctx.db.ingest([fixture({ title: "混合文本", body })]).accepted).toBe(1);
+  for (const q of ["星舟Release", "cafe.plan", "星舟 cafe"]) {
+    const page = await read(`/v1/agent/search?tool=codex&q=${encodeURIComponent(q)}`);
+    expect(page.records[0].snippet).toEndWith("星舟Release / café plan");
+  }
 });
 
 function openFact(threadId: string, text: string, order: number, invalid = false, kind: "open" | "decision" = "open") {

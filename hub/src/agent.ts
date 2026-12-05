@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { recordListCursor, type HubDB } from "./db.ts";
+import { recordSearchExcerpt } from "./record-search.ts";
 import { publicRecord, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayStart, localDayStartAt } from "./local-date.ts";
 import { summaryMatches } from "./summary-search.ts";
@@ -135,24 +136,6 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
   const context = compactContext(record.context);
   if (context) value.context = context;
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
-}
-
-function snippet(body: string, terms: string[]): string | undefined {
-  if (!terms.length) {
-    let lead = "", size = 0;
-    for (const char of body) {
-      if (size++ === 120) return lead + "…";
-      lead += char;
-    }
-    return lead || undefined;
-  }
-  const lower = body.toLowerCase();
-  const matches = terms.map(term => lower.indexOf(term.toLowerCase())).filter(index => index >= 0);
-  if (!matches.length) return undefined;
-  // 用码点切片，避免截断 emoji 的代理对；优先留命中前 40 字，再补足 120 字。
-  const hit = Array.from(body.slice(0, Math.min(...matches))).length, points = Array.from(body);
-  const start = Math.max(0, Math.min(hit - 40, points.length - 120)), end = Math.min(points.length, start + 120);
-  return (start ? "…" : "") + points.slice(start, end).join("") + (end < points.length ? "…" : "");
 }
 
 export class AgentReads {
@@ -390,8 +373,9 @@ export class AgentReads {
     if (cursor.records) rp.set("cursor",encode(cursor.records));
     const records = this.hub.list(rp, { collapseScreenMatches: !!q, prioritizeContent: true });
     const refs = versionReferences(this.hub.db, records.records.map(row => row.id!));
+    const excerptFor = records.records.length ? recordSearchExcerpt(this.hub, terms) : undefined;
     for (const record of records.records) {
-      const { body, ...r } = record, excerpt = snippet(body ?? "", terms);
+      const { body, ...r } = record, excerpt = excerptFor!(r.title!, body ?? "");
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: compactRecord(r, refs.get(r.id!)!, {
         ...(excerpt === undefined ? {} : { snippet: excerpt }),
       }) });
