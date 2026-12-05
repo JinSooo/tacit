@@ -2,6 +2,7 @@ import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { dataDirOf, repositoryPath, windowsPathContains } from "../../packages/platform/paths.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
+import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -18,8 +19,6 @@ const BATCH = 15 * 60_000;
 const RETENTION = 8 * 86400_000;
 const BODY_LIMIT = 150_000;
 const TRUNCATED = "…[已截断]";
-export const PENDING_BYTES = 32 * 1024 * 1024;
-export const PENDING_MESSAGES = 20_000;
 const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试";
 interface SessionWarnings { unrecognized?: number; damaged?: number }
 interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[]; legacyRecoveryNamespace?: string }
@@ -40,7 +39,6 @@ export interface Options extends SessionDirectories { device: string; platform?:
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
-export const receiptHash = (session: string, hash: string) => digest([session, hash]);
 
 function repoRoot(cwd: string | null, paths: typeof path, exists: (file: string) => boolean): string | null {
   if (!cwd || !paths.isAbsolute(cwd)) return null;
