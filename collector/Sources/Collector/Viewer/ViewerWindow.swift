@@ -163,8 +163,8 @@ private final class ReaderWindow: NSWindow {
       item(L10n.text(zh: "时间线", en: "Timeline"), #selector(go(_:)), "1", target: self, tag: 0),
       item(L10n.text(zh: "搜索", en: "Search"), #selector(go(_:)), "2", target: self, tag: 1),
       .separator(),
-      item(L10n.text(zh: "前一天", en: "Previous Day"), #selector(turnDay(_:)), "[", [.command, .option], target: self, tag: -1),
-      item(L10n.text(zh: "后一天", en: "Next Day"), #selector(turnDay(_:)), "]", [.command, .option], target: self, tag: 1),
+      item(L10n.text(zh: "前一天", en: "Previous Day"), #selector(turnDay(_:)), "[", target: self, tag: -1),
+      item(L10n.text(zh: "后一天", en: "Next Day"), #selector(turnDay(_:)), "]", target: self, tag: 1),
       item(L10n.today, #selector(turnDay(_:)), "t", target: self),
     ])
     submenu(L10n.text(zh: "窗口", en: "Window"), [
