@@ -1203,9 +1203,10 @@ private func locateBun() -> String? {
             record_ids: snapT2.record_ids, project_id: ids.projB,
           },
         ],
+        // 候选边界带着“待润色”标记；润色完成后中枢会去掉它并记下结果。
         polished_segments: [
-          { ...snapT1, id: "seg-t1", model_dependencies: snapT1.dependencies },
-          { ...snapT2, id: "seg-t2", model_dependencies: snapT2.dependencies },
+          { ...snapT1, pending: undefined, outcome: "polished", id: "seg-t1", model_dependencies: snapT1.dependencies },
+          { ...snapT2, pending: undefined, outcome: "polished", id: "seg-t2", model_dependencies: snapT2.dependencies },
         ],
         cutoff: toLocalIso(privEnd + 60_000),
         record_ids: [...new Set([...snapT1.record_ids, ...snapT2.record_ids])],
