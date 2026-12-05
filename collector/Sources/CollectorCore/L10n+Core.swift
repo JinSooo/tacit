@@ -54,6 +54,6 @@ public extension L10n {
       if !detail.isEmpty, let translated = labels[detail] { return translated }
       return "Check the microphone input and permission"
     }
-    return "Check recording in Settings"
+    return "Recording status is unavailable"
   }
 }

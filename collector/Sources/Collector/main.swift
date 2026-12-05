@@ -810,7 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       var title = s.title
       if s.enabled {
         if s.running { title += L10n.text(zh: "（正在运行）", en: " (running)") }
-        else if !s.ok, !s.detail.isEmpty { title += L10n.text(zh: "：", en: ": ") + (s.id == "audio" ? L10n.audioStatus(s.detail) : s.detail) }
+        else if !s.ok, !s.detail.isEmpty { title += L10n.text(zh: "：", en: ": ") + (s.id == "audio" ? L10n.Settings.recordingStatus(s.detail) : s.detail) }
         else if let last = s.lastRun { title += L10n.text(zh: "（\(ViewerFormat.clock(last)) 运行过）", en: " (last ran at \(ViewerFormat.clock(last)))") }
       }
       let toggle = item(title, #selector(toggleSource(_:)))
@@ -826,7 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       sourceItems(s, into: menu)
       if s.id == "audio" {
         menu.addItem(microphoneMenu())
-        if s.enabled { for line in MicrophoneChoices.statusLines(Array(audio.status().dropFirst())) { menu.addItem(disabled("    " + L10n.audioStatus(line))) } }
+        if s.enabled { for line in MicrophoneChoices.statusLines(Array(audio.status().dropFirst())) { menu.addItem(disabled("    " + L10n.Settings.recordingStatus(line))) } }
       }
     }
     // AI 会话、浏览器和其他数据源放在一起，不另立“插件”子菜单；用户不需要知道哪个是插件。

@@ -159,7 +159,7 @@ struct ProjectPage: View {
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let page = timeline.value {
       if page.days.isEmpty {
-        ReadingNote(text: L10n.noSummaryToShowForThisProject, scale: .section)
+        ReadingNote(text: L10n.noRecentProjectActivity, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         LazyVStack(alignment: .leading, spacing: 28) {
