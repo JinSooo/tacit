@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { updateGeneral } from "../src/general-settings.ts";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, type Line } from "../src/conversations.ts";
+import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
-import { conversationStep, conversationTranscript, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
+import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
 import { historySegments } from "../src/history.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -179,15 +179,39 @@ test("删掉其中一条记录时总结一起删，下一轮按剩下的重写�
   expect(failing.calls[0]!.prompt).not.toContain("10:25");
 });
 
-test("原文超出预算时留头尾", () => {
-  const turns = Array.from({ length: 100 }, (_, i) => ({ at: new Date(Date.parse(at("10:00:00")) + i * MIN).toISOString(), speaker: "我", text: `第${i}句`.padEnd(40, "。") }));
-  const text = conversationTranscript(turns, 600);
-  expect(text).toContain("第0句"); expect(text).toContain("第99句"); expect(text).toContain("（中间省略）");
-  expect(Array.from(text).length).toBeLessThan(620);
-  const full = conversationTranscript([{ ...turns[0]!, text: `开头${"展".repeat(24_000)}结尾` }]);
-  expect(full).toContain("我：开头");
-  expect(full).toEndWith("结尾");
-  expect(Array.from(full.replace("\n（中间省略）\n", ""))).toHaveLength(24_000);
+test("切块保留完整话轮，超出四块时均匀取块并标记省略", () => {
+  const turns = Array.from({ length: 9 }, (_, i) => `话轮${i}。` + "😀".repeat(8));
+  const input = summaryChunks(turns, 12);
+  expect(input).toEqual({
+    total: 9, omitted: true,
+    chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: turns[i]! })),
+  });
+  expect(summaryChunks(["开头", "长".repeat(13), "结尾"], 12)).toEqual({
+    total: 2, omitted: true, chunks: [{ index: 1, text: "开头" }, { index: 2, text: "结尾" }],
+  });
+});
+
+test("长对话保留中段决定，按时间顺序交给收敛请求处理尾部改口", async () => {
+  const opening = "先提议使用蓝色标记。" + "先核对展柜。".repeat(1740);
+  const middle = "决定周六盘点。" + "逐项核对照明。".repeat(1700);
+  const ending = "更正：最终改为红色标记。" + "检查备品位置。".repeat(1770);
+  const record = talk("10:00:00", "10:20:00",
+    `[10:00:05] 我：${opening}\n[10:07:05] 对方 1：${middle}\n[10:15:05] 我：${ending}`);
+  ctx.db.ingest([record]);
+  const outputs = ["提议蓝色标记。决定周六盘点。", "更正为红色标记。", "最终采用红色标记。周六盘点。"];
+  const prompts: string[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    prompts.push(req.prompt);
+    return { ok: true, ms: 0, data: { title: "展柜盘点安排", summary: outputs[prompts.length - 1], points: [] } as T };
+  } };
+  const now = Date.parse(at("11:00:00"));
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 3, done: 1, pending: 0 });
+  expect(prompts[0]).toContain(opening);
+  expect(prompts[0]).toContain(middle);
+  expect(prompts[1]).toContain(ending);
+  expect(prompts[2]).toContain("以后面的更正为准");
+  expect(prompts[2]!.indexOf(outputs[0]!)).toBeLessThan(prompts[2]!.indexOf(outputs[1]!));
+  expect(conversationDetail(ctx.db, record.id, now).summary).toBe(outputs[2]!);
 });
 
 // 2026-11-11 实测：一场复盘先被移出原来的事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。

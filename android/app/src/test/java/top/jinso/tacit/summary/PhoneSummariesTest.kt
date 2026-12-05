@@ -50,15 +50,37 @@ class PhoneSummariesTest {
         assertEquals(40 * minute, groups[1].end)
     }
 
-    @Test fun longTranscriptsKeepHeadAndTail() {
-        val turns = (0 until 400).map { SummaryTurn(0, "我", "第${it}句话说得很长很长") }
-        val text = summaryTranscript(turns, budget = 300)
-        assertTrue(text.contains("（中间省略）"))
-        assertTrue(text.contains("第0句") && text.contains("第399句"))
-        val full = summaryTranscript(listOf(SummaryTurn(0, "我", "开头" + "展".repeat(24_000) + "结尾")))
-        assertTrue(full.contains("我：开头"))
-        assertTrue(full.endsWith("结尾"))
-        assertEquals(24_000, full.replace("\n（中间省略）\n", "").length)
+    @Test fun longTranscriptsKeepWholeTurnsAndEvenlySampleAtMostFourChunks() {
+        val turns = (0..8).map { SummaryTurn(0, "我", "话轮${it}。" + "😀".repeat(8)) }
+        val input = summaryChunks(turns, budget = 20)
+        assertTrue(input.omitted)
+        assertEquals(9, input.total)
+        assertEquals(listOf(1, 3, 6, 9), input.chunks.map { it.index })
+        assertEquals(listOf(0, 2, 5, 8).map { turns[it].text }, input.chunks.map { it.text.substringAfter("我：") })
+        val oversized = summaryChunks(listOf(SummaryTurn(0, "我", "长".repeat(100))), budget = 20)
+        assertTrue(oversized.omitted)
+        assertTrue(oversized.chunks.isEmpty())
+    }
+
+    @Test fun longConversationSendsTheMiddleDecisionAndMergesInChronologicalOrder() {
+        val opening = "先提议使用蓝色标记。" + "先核对展柜。".repeat(1740)
+        val middle = "决定周六盘点。" + "逐项核对照明。".repeat(1700)
+        val ending = "更正：最终改为红色标记。" + "检查备品位置。".repeat(1770)
+        val candidates = listOf("提议蓝色标记。决定周六盘点。", "更正为红色标记。", "最终采用红色标记。周六盘点。")
+        val prompts = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
+            prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            val content = """{"title":"展柜盘点安排","summary":"${candidates[prompts.lastIndex]}","points":[]}"""
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+        }
+        val result = client.summarize(0, 20 * minute, listOf(
+            SummaryTurn(0, "我", opening), SummaryTurn(7 * minute, "对方 1", middle), SummaryTurn(15 * minute, "我", ending),
+        )) {}
+        assertEquals(3, prompts.size)
+        assertTrue(opening in prompts[0] && middle in prompts[0] && ending in prompts[1])
+        assertTrue("以后面的更正为准" in prompts[2])
+        assertTrue(prompts[2].indexOf(candidates[0]) in 0 until prompts[2].indexOf(candidates[1]))
+        assertEquals(candidates[2], result.summary)
     }
 
     @Test fun repliesAreCheckedWithTheMacsLimits() {

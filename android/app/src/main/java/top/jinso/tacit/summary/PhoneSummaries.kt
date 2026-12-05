@@ -46,15 +46,38 @@ internal fun summaryTurns(at: Long, readable: String): List<SummaryTurn> = reada
     if (split <= 0) SummaryTurn(at, "", line) else SummaryTurn(at, line.substring(0, split).trim(), line.substring(split + 1).trim())
 }
 
-/** Like the hub: long transcripts keep the first two thirds and the last third of the budget. */
-internal fun summaryTranscript(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS, lang: AppLang = AppLang.ZH): String {
+internal data class SummaryChunk(val index: Int, val text: String)
+internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean)
+
+/** Pack complete turns within the same code-point budget as the hub. */
+internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
     val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
-    val text = turns.joinToString("\n") { t -> "${clock.format(Date(t.at))} ${if (t.speaker.isEmpty()) "" else t.speaker + "："}${t.text}" }
-    val points = text.codePoints().toArray()
-    if (points.size <= budget) return text
-    val head = budget * 2 / 3
-    val omitted = if (lang == AppLang.ZH) "（中间省略）" else "(middle omitted)"
-    return String(points, 0, head) + "\n$omitted\n" + String(points, points.size - (budget - head), budget - head)
+    val chunks = mutableListOf<String>()
+    val lines = mutableListOf<String>()
+    var size = 0
+    var omitted = false
+    fun flush() {
+        if (lines.isNotEmpty()) chunks += lines.joinToString("\n")
+        lines.clear()
+        size = 0
+    }
+    for (turn in turns) {
+        val speaker = if (turn.speaker.isEmpty()) "" else "${turn.speaker}："
+        val line = "${clock.format(Date(turn.at))} $speaker${turn.text}"
+        val length = line.codePointCount(0, line.length)
+        if (size + length + (if (lines.isEmpty()) 0 else 1) > budget) flush()
+        if (length > budget) {
+            omitted = true
+            continue
+        }
+        size += length + (if (lines.isEmpty()) 0 else 1)
+        lines += line
+    }
+    flush()
+    val total = chunks.size
+    val cap = SummaryRules.MAX_CHUNKS
+    val indexes = if (total <= cap) chunks.indices.toList() else List(cap) { i -> i * (total - 1) / (cap - 1) }
+    return SummaryChunks(indexes.map { SummaryChunk(it + 1, chunks[it]) }, total, omitted || total > cap)
 }
 
 internal object SummaryPrompt {
@@ -67,6 +90,15 @@ internal object SummaryPrompt {
         AppLang.ZH -> "${SummaryContract.SYSTEM_ZH}\n\n$SCHEMA_NOTE\n${SummaryContract.SCHEMA_ZH}"
         AppLang.EN -> "${SummaryContract.SYSTEM_EN}\n\nReturn one JSON object matching this JSON Schema. Include every required field, with no extra fields. Follow all length and item limits.\n${SummaryContract.SCHEMA_EN}"
     }
+
+    fun chunk(index: Int, total: Int, lang: AppLang): String {
+        val pattern = if (lang == AppLang.ZH) SummaryContract.CHUNK_INSTRUCTION_ZH else SummaryContract.CHUNK_INSTRUCTION_EN
+        return pattern.replace("{index}", index.toString()).replace("{total}", total.toString())
+    }
+
+    fun omission(lang: AppLang) = if (lang == AppLang.ZH) SummaryContract.OMISSION_NOTICE_ZH else SummaryContract.OMISSION_NOTICE_EN
+
+    fun merge(lang: AppLang) = if (lang == AppLang.ZH) SummaryContract.MERGE_INSTRUCTION_ZH else SummaryContract.MERGE_INSTRUCTION_EN
 
     fun user(start: Long, end: Long, transcript: String, lang: AppLang): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
@@ -143,15 +175,36 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
-    fun summarize(start: Long, end: Long, transcript: String): WrittenSummary {
+    fun summarize(start: Long, end: Long, transcript: String): WrittenSummary =
+        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang))
+
+    fun summarize(start: Long, end: Long, turns: List<SummaryTurn>, beforeRequest: () -> Unit): WrittenSummary {
+        val input = summaryChunks(turns)
+        if (input.chunks.isEmpty()) throw SummaryFailure(SummaryError.FORMAT)
+        if (input.total == 1 && !input.omitted) {
+            return summarizePrompt(SummaryPrompt.user(start, end, input.chunks.single().text, lang), beforeRequest)
+        }
+        val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
+        val candidates = input.chunks.map { (index, text) ->
+            val instruction = SummaryPrompt.chunk(index, input.total, lang)
+            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, lang)}", beforeRequest)
+        }
+        val data = JSONArray(candidates.map {
+            JSONObject().put("title", it.title).put("summary", it.summary).put("points", JSONArray(it.points))
+        })
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}", beforeRequest)
+    }
+
+    private fun summarizePrompt(user: String, beforeRequest: () -> Unit = {}): WrittenSummary {
         val system = SummaryPrompt.system(lang)
-        val user = SummaryPrompt.user(start, end, transcript, lang)
+        beforeRequest()
         var (written, why) = parseSummary(chat(system, user), lang)
         if (written == null) {
             val retry = when (lang) {
                 AppLang.ZH -> "上一次的输出不符合要求：$why。只输出符合 schema 的 JSON 对象。"
                 AppLang.EN -> "The previous reply did not match the schema: $why. Return only a matching JSON object."
             }
+            beforeRequest()
             written = parseSummary(chat(system, "$user\n\n$retry"), lang).first
         }
         return written ?: throw SummaryFailure(SummaryError.FORMAT)
