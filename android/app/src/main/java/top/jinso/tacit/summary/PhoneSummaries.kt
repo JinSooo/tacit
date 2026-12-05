@@ -100,6 +100,11 @@ internal object SummaryPrompt {
 
     fun merge(lang: AppLang) = if (lang == AppLang.ZH) SummaryContract.MERGE_INSTRUCTION_ZH else SummaryContract.MERGE_INSTRUCTION_EN
 
+    fun retry(reason: String, lang: AppLang): String {
+        val template = if (lang == AppLang.ZH) SummaryContract.RETRY_INSTRUCTION_ZH else SummaryContract.RETRY_INSTRUCTION_EN
+        return template.replace("{reason}", reason)
+    }
+
     fun user(start: Long, end: Long, transcript: String, lang: AppLang): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
         val label = if (lang == AppLang.ZH) "时间：" else "Time: "
@@ -167,7 +172,23 @@ internal enum class SummaryError(val label: Int, val needsUser: Boolean = false)
     fun reason(strings: UiStrings) = strings.text(label)
 }
 
-internal class SummaryFailure(val error: SummaryError, val retryAfterMs: Long = 0) : Exception(error.name)
+internal enum class SummaryFormatProblem {
+    JSON, FORMAT, TRUNCATED;
+
+    fun reason(lang: AppLang): String = when (this) {
+        JSON -> if (lang == AppLang.ZH) SummaryContract.INVALID_JSON_ZH else SummaryContract.INVALID_JSON_EN
+        FORMAT -> if (lang == AppLang.ZH) SummaryContract.INVALID_FORMAT_ZH else SummaryContract.INVALID_FORMAT_EN
+        TRUNCATED -> if (lang == AppLang.ZH) SummaryContract.TRUNCATED_ZH else SummaryContract.TRUNCATED_EN
+    }
+}
+
+internal class SummaryFailure(
+    val error: SummaryError,
+    val retryAfterMs: Long = 0,
+    val format: SummaryFormatProblem = SummaryFormatProblem.FORMAT,
+) : Exception(error.name) {
+    val pausesRound: Boolean get() = error.needsUser || error == SummaryError.RATE_LIMIT || retryAfterMs > 0
+}
 
 /** An OpenAI-compatible chat completions service: a cloud API, a relay, or a model server on this phone or the home network. */
 internal class SummaryClient(private val model: SummaryModel, private val lang: AppLang = AppLang.ZH, private val http: (String, Map<String, String>, String) -> Pair<Int, String> = ::post) {
@@ -175,14 +196,12 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
-    fun summarize(start: Long, end: Long, transcript: String): WrittenSummary =
-        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang))
+    fun summarize(start: Long, end: Long, transcript: String, beforeRequest: () -> Unit = {}): WrittenSummary =
+        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang), beforeRequest)
 
-    fun summarize(start: Long, end: Long, turns: List<SummaryTurn>, beforeRequest: () -> Unit): WrittenSummary {
-        val input = summaryChunks(turns)
-        if (input.chunks.isEmpty()) throw SummaryFailure(SummaryError.FORMAT)
+    fun summarize(start: Long, end: Long, input: SummaryChunks, beforeRequest: () -> Unit): WrittenSummary {
         if (input.total == 1 && !input.omitted) {
-            return summarizePrompt(SummaryPrompt.user(start, end, input.chunks.single().text, lang), beforeRequest)
+            return summarize(start, end, input.chunks.single().text, beforeRequest)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
         val candidates = input.chunks.map { (index, text) ->
@@ -195,21 +214,23 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}", beforeRequest)
     }
 
-    private fun summarizePrompt(user: String, beforeRequest: () -> Unit = {}): WrittenSummary {
+    private fun summarizePrompt(user: String, beforeRequest: () -> Unit): WrittenSummary {
         val system = SummaryPrompt.system(lang)
-        beforeRequest()
-        fun checked(content: String): Pair<WrittenSummary?, String?> {
+        fun request(prompt: String): Pair<WrittenSummary?, String?> {
+            beforeRequest()
+            val content = try {
+                chat(system, prompt)
+            } catch (error: SummaryFailure) {
+                if (error.error != SummaryError.FORMAT) throw error
+                return null to error.format.reason(lang)
+            }
             val (value, reason) = parseSummary(content, lang)
             return if (value == null) null to reason else checkSummaryOutput(value, lang)
         }
-        val (first, why) = checked(chat(system, user))
+        val (first, why) = request(user)
         if (first != null && why == null) return first
-        val retry = when (lang) {
-            AppLang.ZH -> "上一次的输出不符合要求：$why。只输出符合 schema 的 JSON 对象。"
-            AppLang.EN -> "The previous reply did not match the schema: $why. Return only a matching JSON object."
-        }
-        beforeRequest()
-        val (written, _) = checked(chat(system, "$user\n\n$retry"))
+        val retry = SummaryPrompt.retry(requireNotNull(why), lang)
+        val (written, _) = request("$user\n\n$retry")
         return written ?: first ?: throw SummaryFailure(SummaryError.FORMAT)
     }
 
@@ -249,12 +270,13 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             status >= 500 -> throw SummaryFailure(SummaryError.SERVER)
             status != 200 -> throw SummaryFailure(SummaryError.REJECTED)
         }
-        val json = reply ?: throw SummaryFailure(SummaryError.FORMAT)
+        val json = reply ?: throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.JSON)
         if (json.has("error") || code != 0) {
             throw SummaryFailure(if (code == 1004 || code == 2049) SummaryError.AUTH else SummaryError.REJECTED)
         }
         val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw SummaryFailure(SummaryError.FORMAT)
         val content = choice.optJSONObject("message")?.opt("content") as? String
+        if (choice.optString("finish_reason") == "length") throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.TRUNCATED)
         if (choice.optString("finish_reason") != "stop" || content == null) throw SummaryFailure(SummaryError.FORMAT)
         return content
     }

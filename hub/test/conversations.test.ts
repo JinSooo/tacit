@@ -6,6 +6,8 @@ import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
 import { createLLM, type LLMRequest } from "../src/llm/index.ts";
+import { cachedContentRefusals, ModelCooldown, withModelCooldown } from "../src/distill/cooldown.ts";
+import { DistillStore } from "../src/distill/store.ts";
 import { checkConversationOutput } from "../src/distill/prompts/conversation-output.ts";
 import outputCases from "../../schema/fixtures/conversation-summary-output.json";
 import { historySegments } from "../src/history.ts";
@@ -223,21 +225,36 @@ test("两端共用样例校验摘要句数、要点与英文词数", () => {
   }
 });
 
+function mockSummaryHttp(reply: (prompt: string) => Response) {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (_: string | URL | Request, init?: RequestInit) =>
+    reply(JSON.parse(String(init?.body)).messages[1].content), { preconnect: previousFetch.preconnect });
+  return () => { globalThis.fetch = previousFetch; };
+}
+
+function summaryReply(content: string, finish_reason = "stop") {
+  return Response.json({ choices: [{ finish_reason, message: { content } }] });
+}
+
+function realSummaryAdapter(configuredModel = () => "synthetic-model") {
+  return createLLM({ dataDir: ctx.dir, configs: async () => {
+    const model = { provider: "openai-compatible", model: configuredModel(), base_url: "http://127.0.0.1:48613/v1" } as const;
+    return { minute: model, hour: model, day: model };
+  }, recordUsage: () => {} });
+}
+
 test("五句摘要带句数重试一次，仍超长则保存第二次的前四句", async () => {
   const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
   ctx.db.ingest([record]);
   const calls: string[] = [];
-  const previousFetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(async (_: string | URL | Request, init?: RequestInit) => {
-    calls.push(JSON.parse(String(init?.body)).messages[1].content);
+  const restore = mockSummaryHttp(prompt => {
+    calls.push(prompt);
     const summary = calls.length === 1 ? "确认颜色。核对图纸。安排盘点。讨论备件。周五复查。"
       : "确认尺寸。完成试装。选定红色。周六盘点。周五复查。";
-    const content = JSON.stringify({ title: "展柜盘点", summary, points: ["选定红色。", "带图纸", " 带图纸 "] });
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }] });
-  }, { preconnect: previousFetch.preconnect });
+    return summaryReply(JSON.stringify({ title: "展柜盘点", summary, points: ["选定红色。", "带图纸", " 带图纸 "] }));
+  });
   try {
-    const model = { provider: "openai-compatible", model: "synthetic-model", base_url: "http://127.0.0.1:48613/v1" } as const;
-    const llm = createLLM({ dataDir: ctx.dir, configs: async () => ({ minute: model, hour: model, day: model }), recordUsage: () => {} });
+    const llm = realSummaryAdapter();
     const now = Date.parse(at("11:00:00"));
     expect(await conversationStep({ db: ctx.db, llm }, now)).toMatchObject({ done: 1 });
     expect(calls).toHaveLength(2);
@@ -245,7 +262,110 @@ test("五句摘要带句数重试一次，仍超长则保存第二次的前四�
     expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({
       summary: "确认尺寸。完成试装。选定红色。周六盘点。", points: ["带图纸"],
     });
-  } finally { globalThis.fetch = previousFetch; }
+  } finally { restore(); }
+});
+
+const validSummary = JSON.stringify({ title: "展柜盘点", summary: "定了盘点时间。", points: [] });
+const readyTime = Date.parse(at("15:30:00"));
+
+function waitingConversations(count: number) {
+  const records = Array.from({ length: count }, (_, i) => {
+    const start = `${9 + i}:00:00`.padStart(8, "0");
+    return talk(start, start, long("我", start) + `展柜第${i + 1}组。`);
+  });
+  ctx.db.ingest(records);
+  return records;
+}
+
+test("最新场两次无效 JSON 后继续下一场，退避到期或换模型后再试", async () => {
+  const [older, latest] = waitingConversations(2);
+  let now = readyTime, model = "synthetic-initial", newestCalls = 0;
+  const adapter = realSummaryAdapter(() => model);
+  const store = new DistillStore(ctx.db);
+  const run = () => conversationStep({ db: ctx.db, llm: withModelCooldown(adapter, store, () => now) }, now);
+  const requests: string[] = [];
+  const restore = mockSummaryHttp(prompt => {
+    requests.push(prompt);
+    if (prompt.includes("展柜第2组") && model === "synthetic-initial") {
+      newestCalls++;
+      return summaryReply("{not-valid");
+    }
+    return summaryReply(validSummary);
+  });
+  try {
+    expect(await run()).toEqual({ calls: 2, done: 1, pending: 1 });
+    expect(requests).toHaveLength(3);
+    expect(requests[1]).toContain("不是有效的 JSON");
+    expect(conversationDetail(ctx.db, older!.id, now).title).toBe("展柜盘点");
+    expect(conversationDetail(ctx.db, latest!.id, now).state).toBe("waiting");
+    now += 59 * MIN;
+    expect((await run()).calls).toBe(0);
+    now += MIN;
+    expect((await run()).calls).toBe(1);
+    expect(newestCalls).toBe(4);
+    now += 6 * 60 * MIN - 1;
+    expect((await run()).calls).toBe(0);
+    now++;
+    expect((await run()).calls).toBe(1);
+    now += 23 * 60 * MIN;
+    expect((await run()).calls).toBe(0);
+    model = "synthetic-replacement";
+    expect((await run()).done).toBe(1);
+  } finally { restore(); }
+});
+
+test("最近四场已被内容审核拒绝，第五场仍能在同轮处理", async () => {
+  const records = waitingConversations(5);
+  const rejected: LLMRequest[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.prompt.includes("展柜第1组")) return { ok: true, data: JSON.parse(validSummary) as T, ms: 0 };
+    rejected.push(req);
+    return { ok: false, error: "content_refused", ms: 0 };
+  } };
+  const store = new DistillStore(ctx.db);
+  const run = () => conversationStep({ db: ctx.db, llm: withModelCooldown(llm, store, () => readyTime) }, readyTime);
+  expect(await run()).toEqual({ calls: 4, done: 0, pending: 5 });
+  expect(rejected.every(cachedContentRefusals(store, readyTime))).toBe(true);
+  expect(await run()).toEqual({ calls: 1, done: 1, pending: 4 });
+  expect(rejected).toHaveLength(4);
+  expect(conversationDetail(ctx.db, records[0]!.id, readyTime).title).toBe("展柜盘点");
+});
+
+test("收敛请求被审核拒绝后，整场输入进入缓存且不重发切块", async () => {
+  const text = "检查展柜照明。".repeat(2200);
+  ctx.db.ingest([talk("10:00:00", "10:20:00", `[10:00:05] 我：${text}\n[10:15:05] 对方 1：${text}`)]);
+  const prompts: string[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    prompts.push(req.prompt);
+    return req.prompt.includes("候选总结")
+      ? { ok: false, error: "content_refused", ms: 0 }
+      : { ok: true, data: JSON.parse(validSummary) as T, ms: 0 };
+  } };
+  const store = new DistillStore(ctx.db);
+  const run = () => conversationStep({ db: ctx.db, llm: withModelCooldown(llm, store, () => readyTime) }, readyTime);
+  expect(await run()).toEqual({ calls: 3, done: 0, pending: 1 });
+  expect(await run()).toEqual({ calls: 0, done: 0, pending: 1 });
+  expect(prompts).toHaveLength(3);
+});
+
+test("格式重试收到 429 时，即使首份摘要可裁成四句，也不能继续调用后面的场次", async () => {
+  waitingConversations(2);
+  const store = new DistillStore(ctx.db);
+  const prompts: string[] = [];
+  const restore = mockSummaryHttp(prompt => {
+    prompts.push(prompt);
+    if (prompts.length === 1) return summaryReply(JSON.stringify({
+      title: "展柜盘点", summary: "核对宽度。确认图纸。改用红色。周六盘点。周五复查。", points: [],
+    }));
+    return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 });
+  });
+  try {
+    const llm = withModelCooldown(realSummaryAdapter(), store, () => readyTime);
+    await expect(conversationStep({ db: ctx.db, llm }, readyTime)).rejects.toThrow(ModelCooldown);
+    expect(prompts).toHaveLength(2);
+    expect(store.getState("llm_cooldown")).toMatchObject({ kind: "rate_limited" });
+    expect(ctx.db.db.prepare("SELECT COUNT(*) n FROM conversation_summaries").get()).toEqual({ n: 0 });
+  } finally { restore(); }
 });
 
 // 2026-11-11 实测：一场复盘先被移出原来的事项，下一轮又被归进开发线程，因为模型只看到转写开头的噪声。

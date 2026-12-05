@@ -34,6 +34,7 @@ def render(contract: dict) -> str:
         f'    const val MAX_SENTENCES = {rules["maxSentences"]}',
         f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
         f'    const val ENGLISH_SUMMARY_WORDS = {rules["englishSummaryWords"]}',
+        f'    val FAILURE_BACKOFF_HOURS = listOf({", ".join(map(str, rules["failureBackoffHours"]))})',
         f'    const val SENTENCE_END_PATTERN = {kotlin_string(contract["sentenceEndPattern"])}',
         f'    const val WORD_PATTERN = {kotlin_string(contract["wordPattern"])}',
         "}",
@@ -55,6 +56,10 @@ def render(contract: dict) -> str:
             ("chunkInstruction", "CHUNK_INSTRUCTION"),
             ("omissionNotice", "OMISSION_NOTICE"),
             ("mergeInstruction", "MERGE_INSTRUCTION"),
+            ("retryInstruction", "RETRY_INSTRUCTION"),
+            ("invalidJson", "INVALID_JSON"),
+            ("invalidFormat", "INVALID_FORMAT"),
+            ("truncated", "TRUNCATED"),
         ):
             lines.append(f"    const val {name}_{lang.upper()} = {kotlin_string(contract[lang][key])}")
     return "\n".join([*lines, "}", ""])

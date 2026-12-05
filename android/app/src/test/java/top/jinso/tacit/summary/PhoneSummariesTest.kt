@@ -1,5 +1,6 @@
 package top.jinso.tacit.summary
 
+import kotlinx.coroutines.runBlocking
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 import org.json.JSONArray
@@ -73,9 +74,9 @@ class PhoneSummariesTest {
             val content = """{"title":"展柜盘点安排","summary":"${candidates[prompts.lastIndex]}","points":[]}"""
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
-        val result = client.summarize(0, 20 * minute, listOf(
+        val result = client.summarize(0, 20 * minute, summaryChunks(listOf(
             SummaryTurn(0, "我", opening), SummaryTurn(7 * minute, "对方 1", middle), SummaryTurn(15 * minute, "我", ending),
-        )) {}
+        ))) {}
         assertEquals(3, prompts.size)
         assertTrue(opening in prompts[0] && middle in prompts[0] && ending in prompts[1])
         assertTrue("以后面的更正为准" in prompts[2])
@@ -171,6 +172,84 @@ class PhoneSummariesTest {
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
         assertEquals("f7b7107b2e26915f65ac43eaa5ca844e3973ba8a8ba6dcdfac3dc5368d61595a", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
+    }
+
+    @Test fun aTruncatedChatReplyGetsOneRetryRequestingShorterOutput() {
+        val sent = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", ""), AppLang.EN) { _, _, body ->
+            sent += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            if (sent.size == 1) 200 to """{"choices":[{"finish_reason":"length","message":{"content":"{"}}]}"""
+            else {
+                val content = """{"title":"Display case trial","summary":"We confirmed the width.","points":[]}"""
+                200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+            }
+        }
+        assertEquals("Display case trial", client.summarize(0, minute, "10:00 我：We confirmed the width.").title)
+        assertEquals(2, sent.size)
+        assertTrue("the output was cut off; make it substantially shorter" in sent[1])
+        assertTrue("at most one short point" in sent[1])
+    }
+
+    @Test fun twoInvalidRepliesBackOffTheFirstConversationButStillSaveTheNext() = runBlocking {
+        val model = SummaryModel("https://api.example.com/v1", "m", "")
+        val sent = mutableListOf<String>()
+        val client = SummaryClient(model) { _, _, body ->
+            val prompt = JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            sent += prompt
+            if ("假设甲场" in prompt) {
+                if (sent.size == 1) 200 to "not a JSON envelope"
+                else 200 to """{"choices":[{"finish_reason":"stop","message":{"content":"{not-valid"}}]}"""
+            } else {
+                val content = """{"title":"展柜盘点","summary":"定了盘点时间。","points":[]}"""
+                200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+            }
+        }
+        val backoff = SummaryBackoff()
+        val saved = mutableListOf<String>()
+        backoff.prepare(model, AppLang.ZH, 0)
+        assertEquals(1, writePhoneSummaries(listOf("甲", "乙"), active = { true }, write = { id ->
+            client.summarize(0, minute, "假设${id}场")
+            saved += id
+            true
+        }, onFailure = { id, error ->
+            assertEquals(SummaryError.FORMAT, error.error)
+            backoff.fail(id, id, 0)
+        }))
+        assertEquals(listOf("乙"), saved)
+        assertEquals(3, sent.size)
+        assertTrue("返回内容不是有效的 JSON" in sent[1])
+        assertTrue(backoff.waiting("甲", "甲", 59 * minute))
+        assertFalse(backoff.waiting("甲", "甲", 60 * minute))
+        backoff.fail("甲", "甲", 60 * minute)
+        assertTrue(backoff.waiting("甲", "甲", 419 * minute))
+        assertFalse(backoff.waiting("甲", "甲", 420 * minute))
+        backoff.fail("甲", "甲", 420 * minute)
+        assertTrue(backoff.waiting("甲", "甲", (420 + 23 * 60) * minute))
+        assertFalse(backoff.waiting("甲", "甲", (420 + 24 * 60) * minute))
+        assertFalse(backoff.waiting("甲", "新内容", 421 * minute))
+        backoff.fail("甲", "新内容", 421 * minute)
+        backoff.prepare(model.copy(model = "replacement"), AppLang.ZH, 421 * minute)
+        assertFalse(backoff.waiting("甲", "新内容", 421 * minute))
+    }
+
+    @Test fun aRateLimitOnTheRetryStillPausesTheRound() = runBlocking {
+        val sent = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
+            sent += body
+            val content = """{"title":"展柜盘点","summary":"核对宽度。确认图纸。改用红色。周六盘点。周五复查。","points":[]}"""
+            if (sent.size == 1) 200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+            else 429 to "{}"
+        }
+        val state = JSONObject()
+        assertEquals(0, writePhoneSummaries(listOf("甲", "乙"), active = { true }, write = { id ->
+            client.summarize(0, minute, "假设${id}场")
+            true
+        }, onFailure = { _, failure ->
+            assertEquals(SummaryError.RATE_LIMIT, failure.error)
+            state.recordSummaryFailure(failure, minute)
+        }))
+        assertEquals(2, sent.size)
+        assertEquals(31 * minute, state.optLong("pausedUntil"))
     }
 
     @Test fun plainHttpOnlyForThisPhoneOrTheHomeNetwork() {

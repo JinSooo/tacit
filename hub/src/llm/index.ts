@@ -11,7 +11,9 @@ import { isCliProvider, loadConfig, ModelConfigError, readKey as defaultReadKey,
 import { claudeCLI } from "./claude-cli.ts";
 import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
-import { classifyModelError, ModelError } from "./error-category.ts";
+import { classifyModelError, modelErrorCategory, ModelError } from "./error-category.ts";
+import { TruncatedModelResponse } from "./process.ts";
+import conversationContract from "../distill/prompts/conversation-summary.json";
 import type { RuntimeLog } from "../runtime-log.ts";
 import type { BackendContext, LLMRequest, LLMResult, ReadKey, Spawn, UsageRow } from "./types.ts";
 export type { LLMRequest, LLMResult, UsageRow, ReadKey, Spawn } from "./types.ts";
@@ -43,8 +45,19 @@ export function repairToSchema(value: unknown, schema: any): unknown {
 export const MAX_TIMEOUT_MS = 300_000;
 // 跨实例共用队列，失败不会堵塞后续调用。
 let queue: Promise<unknown> = Promise.resolve();
+function conversationFormatProblem(error: unknown, prompt: typeof conversationContract.zh): string | null {
+  if (error instanceof TruncatedModelResponse) return prompt.truncated;
+  switch (modelErrorCategory(classifyModelError(error))) {
+    case "invalid_json": return prompt.invalidJson;
+    case "schema_mismatch": return prompt.invalidFormat;
+    default: return null;
+  }
+}
+
 /** configs：不传时每次调用都重新读 models.json（改完下一次调用即生效）；设置页"测试连接"用它传入未保存的配置。 */
 export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRow) => void | Promise<void>; journal?: RuntimeLog; readKey?: ReadKey; spawn?: Spawn; configs?: () => Promise<Record<Tier, ModelConfig>>; mode?: HubMode }) {
+  const mode = () => options.mode ?? hubModeOf();
+  const configs = () => (options.configs ?? (() => loadConfig(options.dataDir, { mode: mode() })))();
   async function execute<T>(req: LLMRequest): Promise<LLMResult<T>> {
     const start = performance.now();
     const row: UsageRow = { id: ulid(), at: toLocalIso(Date.now()), tier: req.tier, task: req.task ?? null, provider: "", model: "", input_chars: Array.from(req.system).length + Array.from(req.prompt).length, output_chars: 0, input_tokens: null, output_tokens: null, ms: 0, ok: 0, error: null };
@@ -52,11 +65,9 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     let data: unknown, validated = false, retryAfterMs: number | undefined;
     const identity = options.journal ? { call_id: row.id } : {};
     try {
-      const mode = options.mode ?? hubModeOf();
-      const configs = await (options.configs ?? (() => loadConfig(options.dataDir, { mode })))();
-      const config = configs[req.tier];
+      const config = (await configs())[req.tier];
       if (!config) throw new Error("不支持的模型档位");
-      if (mode === "server" && isCliProvider(config.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
+      if (mode() === "server" && isCliProvider(config.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
       row.provider = config.provider; row.model = config.model;
       const timeoutMs = req.timeoutMs ?? 180_000;
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) throw new ModelError("bad_request");
@@ -77,28 +88,40 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
         const out = req.normalizeOutput ? req.normalizeOutput(raw) : raw;
         return http ? repairToSchema(out, req.schema) : out;
       };
-      data = await call(ctx);
+      const conversation = req.task === "conversation_summary"
+        ? req.system.startsWith(conversationContract.en.systemLines[0]!) ? conversationContract.en : conversationContract.zh
+        : null;
+      let formatProblem: string | null = null;
+      try { data = await call(ctx); }
+      catch (error) {
+        formatProblem = conversation && conversationFormatProblem(error, conversation);
+        if (!formatProblem) throw error;
+        if (timeoutMs - (performance.now() - start) < 1_000) throw error;
+      }
       // HTTP 接口（如经 Anthropic 兼容接口接入的 MiniMax）不强制 maxLength 等约束，偶尔超长就整次作废。
       // 把不合格的位置（只有路径和规则，不含内容）告诉模型重试一次；两次的用量合计。
       // CLI 后端自己强制 schema，只有允许纯文本回退的任务也重试本地 schema 校验失败。
       // 通过 schema 但 recheck 报问题（如概述字数）时任何后端都重试一次；重试不合格、出错或时间不够时用第一次的。
-      const valid = validate(data);
-      let problem = valid ? req.recheck?.(data) ?? null : null;
-      if (!valid && (http || req.plainTextField)) {
+      const valid = !formatProblem && validate(data);
+      let problem = valid ? req.recheck?.(data) ?? null : formatProblem;
+      if (!valid && !problem && (http || req.plainTextField || conversation)) {
         const errors = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message ?? "不符合"}`);
         problem = `不符合 JSON schema：${[...new Set(errors)].slice(0, 8).join("；")}`;
       }
       // 两次共用 timeoutMs，免得一次调用占住串行队列两倍时间。
       const remainingMs = timeoutMs - (performance.now() - start);
-      if (problem && (!valid || remainingMs >= 15_000)) {
+      if (problem && (conversation ? remainingMs >= 1_000 : !valid || remainingMs >= 15_000)) {
         const first = { ...metrics }, firstData = data;
         // 后端只在拿到用量时写 metrics；清零后再合计，第二次缺用量时不会把第一次的记两遍。
         Object.assign(metrics, { outputChars: 0, inputTokens: null, outputTokens: null });
         try {
-          data = await call({ ...ctx, timeoutMs: Math.max(1_000, remainingMs), req: { ...req, prompt: `${req.prompt}\n\n上一次输出：${problem}。修正这些问题后重新完整输出。` } });
+          const instruction = conversation
+            ? conversation.retryInstruction.replace("{reason}", problem)
+            : `上一次输出：${problem}。修正这些问题后重新完整输出。`;
+          data = await call({ ...ctx, timeoutMs: Math.max(1_000, remainingMs), req: { ...req, prompt: `${req.prompt}\n\n${instruction}` } });
           if (valid && (!validate(data) || req.recheck?.(data, firstData))) data = firstData;
         } catch (error) {
-          if (!valid) throw error;
+          if (!valid || (conversation && !conversationFormatProblem(error, conversation))) throw error;
           data = firstData;
         } finally {
           const sum = (a: number | null, b: number | null) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
@@ -121,9 +144,15 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     catch { return { ok: false, error: "usage_record_failed", ms: row.ms, ...identity }; }
     return row.ok ? { ok: true, data: data as T, ms: row.ms, ...identity } : { ok: false, error: row.error!, ms: row.ms, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...identity };
   }
-  return { complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
-    const result = queue.then(() => execute<T>(req));
-    queue = result.catch(() => {});
-    return result;
-  } };
+  return {
+    async conversationModelKey(): Promise<string | null> {
+      try { return JSON.stringify((await configs()).minute); }
+      catch { return null; } // Let the normal model call report the configuration failure.
+    },
+    complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
+      const result = queue.then(() => execute<T>(req));
+      queue = result.catch(() => {});
+      return result;
+    },
+  };
 }
