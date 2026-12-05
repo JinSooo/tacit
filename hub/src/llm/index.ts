@@ -11,12 +11,24 @@ import { isCliProvider, loadConfig, ModelConfigError, readKey as defaultReadKey,
 import { claudeCLI } from "./claude-cli.ts";
 import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
-import { classifyModelError, modelErrorCategory, ModelError } from "./error-category.ts";
+import { classifyModelError, modelErrorCategory, ModelError, type ModelErrorCode } from "./error-category.ts";
 import { TruncatedModelResponse } from "./process.ts";
 import conversationContract from "../distill/prompts/conversation-summary.json";
 import type { RuntimeLog } from "../runtime-log.ts";
-import type { BackendContext, LLMRequest, LLMResult, ReadKey, Spawn, UsageRow } from "./types.ts";
-export type { LLMRequest, LLMResult, UsageRow, ReadKey, Spawn } from "./types.ts";
+import type { BackendContext, LLMRequest, LLMResult as BaseLLMResult, ReadKey, Spawn, UsageRow } from "./types.ts";
+export type { LLMRequest, UsageRow, ReadKey, Spawn } from "./types.ts";
+
+type RetryFailure = { error: ModelErrorCode; retryAfterMs?: number };
+export type LLMResult<T> = BaseLLMResult<T> & { conversationRetryFailure?: RetryFailure };
+
+const conversationGlobalErrors = new Set([
+  "auth", "config_error", "rate_limited", "quota",
+  "cli_missing", "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing",
+]);
+
+export function conversationPausesForError(code: ModelErrorCode): boolean {
+  return conversationGlobalErrors.has(modelErrorCategory(code));
+}
 
 /**
  * 不强制 schema 的 HTTP 服务（MiniMax 等）常见的小偏差，在校验前按 schema 修补（2026-11-18）：
@@ -63,6 +75,7 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     const row: UsageRow = { id: ulid(), at: toLocalIso(Date.now()), tier: req.tier, task: req.task ?? null, provider: "", model: "", input_chars: Array.from(req.system).length + Array.from(req.prompt).length, output_chars: 0, input_tokens: null, output_tokens: null, ms: 0, ok: 0, error: null };
     const metrics = { outputChars: 0, inputTokens: null as number | null, outputTokens: null as number | null };
     let data: unknown, validated = false, retryAfterMs: number | undefined;
+    let conversationRetryFailure: RetryFailure | undefined;
     const identity = options.journal ? { call_id: row.id } : {};
     try {
       const config = (await configs())[req.tier];
@@ -105,8 +118,11 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
       const valid = !formatProblem && validate(data);
       let problem = valid ? req.recheck?.(data) ?? null : formatProblem;
       if (!valid && !problem && (http || req.plainTextField || conversation)) {
-        const errors = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message ?? "不符合"}`);
-        problem = `不符合 JSON schema：${[...new Set(errors)].slice(0, 8).join("；")}`;
+        if (conversation) problem = conversation.invalidFormat;
+        else {
+          const errors = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message ?? "不符合"}`);
+          problem = `不符合 JSON schema：${[...new Set(errors)].slice(0, 8).join("；")}`;
+        }
       }
       // 两次共用 timeoutMs，免得一次调用占住串行队列两倍时间。
       const remainingMs = timeoutMs - (performance.now() - start);
@@ -121,7 +137,18 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
           data = await call({ ...ctx, timeoutMs: Math.max(1_000, remainingMs), req: { ...req, prompt: `${req.prompt}\n\n${instruction}` } });
           if (valid && (!validate(data) || req.recheck?.(data, firstData))) data = firstData;
         } catch (error) {
-          if (!valid || (conversation && !conversationFormatProblem(error, conversation))) throw error;
+          if (!valid) throw error;
+          if (conversation) {
+            const code = classifyModelError(error);
+            const category = modelErrorCategory(code);
+            if (category === "content_refused" || category === "usage_record_failed") throw error;
+            // A conversation recheck accepts an overlong reply on the second pass
+            // only if it has a usable four-sentence prefix.
+            if (req.recheck?.(firstData, firstData) !== null && !conversationFormatProblem(error, conversation)) throw error;
+            if (conversationPausesForError(code)) {
+              conversationRetryFailure = { error: code, retryAfterMs: error instanceof ModelError ? error.retryAfterMs : undefined };
+            }
+          }
           data = firstData;
         } finally {
           const sum = (a: number | null, b: number | null) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
@@ -132,17 +159,21 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
       if (!validate(data)) throw new ModelError("schema_mismatch");
       validated = true;
       row.ok = 1;
+      row.error = conversationRetryFailure?.error ?? null;
     } catch (error) {
       row.error = classifyModelError(error);
       if (error instanceof ModelError) retryAfterMs = error.retryAfterMs;
     }
     row.ms = Math.round(performance.now() - start);
     row.output_chars = metrics.outputChars; row.input_tokens = metrics.inputTokens; row.output_tokens = metrics.outputTokens;
-    try { await options.recordUsage(row); }
+    // Settings need to see the provider failure even when there is validated output to apply.
+    try { await options.recordUsage(conversationRetryFailure ? { ...row, ok: 0 } : row); }
     catch { row.ok = 0; row.error = "usage_record_failed"; }
     try { options.journal?.finish(row,validated); }
     catch { return { ok: false, error: "usage_record_failed", ms: row.ms, ...identity }; }
-    return row.ok ? { ok: true, data: data as T, ms: row.ms, ...identity } : { ok: false, error: row.error!, ms: row.ms, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...identity };
+    return row.ok ? { ok: true, data: data as T, ms: row.ms, ...identity,
+      ...(conversationRetryFailure ? { conversationRetryFailure } : {}) }
+      : { ok: false, error: row.error!, ms: row.ms, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...identity };
   }
   return {
     async conversationModelKey(): Promise<string | null> {
