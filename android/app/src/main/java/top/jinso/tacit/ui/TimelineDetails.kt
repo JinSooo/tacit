@@ -9,8 +9,20 @@ import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.i18n.AppLang
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import androidx.activity.compose.LocalActivity
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,9 +33,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -31,6 +46,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.Lifecycle
@@ -55,25 +71,102 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
-internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean = false): Modifier {
+internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean, visible: Boolean): Modifier {
     val axisX = (uiFormat().timeColumnWidth - 9).dp
     val line = tacitColors.faint
     val dot = tacitColors.accent
     val paper = tacitColors.paper
-    // When a draft is written up its hollow dot fills in place rather than swapping.
-    val filled by animateFloatAsState(if (draft) 0f else 1f, Motion.enter(), label = "dot")
+    val animate = visible && !LocalReduceMotion.current
+    val end = Motion.INK_RIPPLE_DELAY_MS + Motion.INK_RIPPLE_MS
+    // Reset the baseline when the row leaves the viewport or its page stops being visible.
+    val elapsed by key(animate) {
+        updateTransition(draft, label = "draft dot").animateFloat(
+            transitionSpec = { if (animate && initialState && !targetState) tween(end, easing = LinearEasing) else snap() },
+            label = "ink time",
+        ) { if (it) 0f else end.toFloat() }
+    }
     return drawBehind {
         val x = axisX.toPx()
         val y = 26.dp.toPx()
-        drawLine(line, Offset(x, if (first) y else 0f), Offset(x, if (last) y else size.height), 1.dp.toPx())
-            // 还没整理的段画空心点（Mac 时间线同样如此），整理好的是实心点。
-        val hollow = 1f - filled
-        if (hollow > 0f) {
-            drawCircle(paper, 3.5.dp.toPx(), Offset(x, y), alpha = hollow)
-            drawCircle(dot, lerp(3.dp, 2.5.dp, filled).toPx(), Offset(x, y), alpha = hollow, style = Stroke(1.dp.toPx()))
+        val center = Offset(x, y)
+        val stroke = Stroke(1.dp.toPx())
+        drawLine(line, Offset(x, if (first) y else 0f), Offset(x, if (last) y else size.height), stroke.width)
+        val time = if (draft) 0f else if (animate) elapsed else end.toFloat()
+        val ring = 1f - Motion.MomentEase.at(time, Motion.INK_RING_OUT_DELAY_MS, Motion.INK_RING_OUT_MS)
+        if (ring > 0f) {
+            drawCircle(paper, 3.5.dp.toPx(), center, alpha = ring)
+            drawCircle(dot, 3.dp.toPx(), center, alpha = ring, style = stroke)
         }
-        if (filled > 0f) drawCircle(dot, 2.5.dp.toPx() * filled, Offset(x, y))
+        if (!draft) {
+            val fill = Motion.InkFillEase.at(time, 0, Motion.INK_FILL_MS)
+            val dry = Motion.InkFillEase.at(time, Motion.INK_FILL_MS, Motion.INK_DRY_MS)
+            drawCircle(dot, lerp(3.5.dp, 2.5.dp, dry).toPx() * fill, center)
+            if (time >= Motion.INK_RIPPLE_DELAY_MS && time < end) {
+                val ripple = Motion.InkRippleEase.at(time, Motion.INK_RIPPLE_DELAY_MS, Motion.INK_RIPPLE_MS)
+                drawCircle(dot, lerp(3.5.dp, 12.5.dp, ripple).toPx(), center, alpha = 0.55f * (1f - ripple), style = stroke)
+            }
+        }
     }
+}
+
+private data class DraftText(val title: String, val description: String?, val draft: Boolean)
+
+@Composable
+internal fun DraftTextSwap(
+    title: String,
+    description: String?,
+    draft: Boolean,
+    visible: Boolean,
+    content: @Composable (String, String?, Modifier, Modifier) -> Unit,
+) {
+    if (!visible) {
+        content(title, description, Modifier, Modifier)
+        return
+    }
+    val reduce = LocalReduceMotion.current
+    key(reduce) {
+        val change = updateTransition(DraftText(title, description, draft), label = "draft text")
+        val polish = !reduce && change.currentState.draft && !change.targetState.draft
+        change.AnimatedContent(
+            transitionSpec = {
+                ContentTransform(
+                    EnterTransition.None, ExitTransition.None,
+                    sizeTransform = if (polish || reduce) null else SizeTransform { _, _ -> Motion.enter<IntSize>() },
+                )
+            },
+            contentKey = { it.title to it.description },
+        ) { shown ->
+            val textTransition = transition
+            val exiting = textTransition.targetState == EnterExitState.PostExit
+            val titleAlpha = textTransition.animateFloat(
+                transitionSpec = { draftTextTiming(polish, reduce, targetState, Motion.INK_TITLE_DELAY_MS) },
+                label = "title opacity",
+            ) { if (it == EnterExitState.Visible) 1f else 0f }
+            val descriptionAlpha = textTransition.animateFloat(
+                transitionSpec = { draftTextTiming(polish, reduce, targetState, Motion.INK_DESCRIPTION_DELAY_MS) },
+                label = "description opacity",
+            ) { if (it == EnterExitState.Visible) 1f else 0f }
+            fun layer(alpha: State<Float>): Modifier = Modifier.graphicsLayer { this.alpha = alpha.value }
+            val blur = polish && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val titleLayer = if (blur) layer(titleAlpha).blur(
+                (if (exiting) 2.dp else 3.dp) * (1f - titleAlpha.value), BlurredEdgeTreatment.Unbounded,
+            ) else layer(titleAlpha)
+            val descriptionLayer = if (blur) layer(descriptionAlpha).blur(
+                (if (exiting) 2.dp else 3.dp) * (1f - descriptionAlpha.value), BlurredEdgeTreatment.Unbounded,
+            ) else layer(descriptionAlpha)
+            content(shown.title, shown.description, titleLayer, descriptionLayer)
+        }
+    }
+}
+
+private fun draftTextTiming(
+    polish: Boolean, reduce: Boolean, target: EnterExitState, delayMs: Int,
+): FiniteAnimationSpec<Float> = when {
+    reduce -> Motion.quick<Float>()
+    !polish && target == EnterExitState.PostExit -> Motion.exit<Float>()
+    !polish -> Motion.enter<Float>()
+    target == EnterExitState.PostExit -> tween(Motion.INK_TEXT_OUT_MS, easing = Motion.MomentEaseIn)
+    else -> tween(Motion.INK_TEXT_IN_MS, delayMillis = delayMs, easing = Motion.MomentEase)
 }
 
 /**
@@ -93,23 +186,23 @@ internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double)
 }
 
 @Composable
-internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, onClick: () -> Unit) {
+internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visible: Boolean, onClick: () -> Unit) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
         TimelineTimes(item.start, item.end, item.activeSeconds)
         Column(Modifier.weight(1f)) {
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
-            CrossSwap(item.title to item.description) { (title, description) ->
+            DraftTextSwap(item.title, item.description, item.draft, visible) { title, description, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // Sources sit at the end of the title's first line; the description below uses the full
                     // width, so every row wraps at the same edge (same as the Mac timeline).
                     Row {
-                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge)
                         if (item.sources.isNotEmpty()) TitleLineMarks {
                             item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
                         }
                     }
-                    if (description.isNotBlank()) Text(description, color = tacitColors.muted)
+                    if (!description.isNullOrBlank()) Text(description, descriptionLayer, color = tacitColors.muted)
                 }
             }
         }
