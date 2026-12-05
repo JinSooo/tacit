@@ -36,7 +36,9 @@ enum Enso {
   }
 
   /// 轮廓的点，画布坐标（y 向下）。第一组是笔画外形，其余是要挖空的飞白。
-  static func outlines(_ style: Style = .init()) -> [[CGPoint]] {
+  static func outlines(_ style: Style = .init(), progress: CGFloat = 1) -> [[CGPoint]] {
+    let p = min(1, max(0, progress))
+    guard p > 0 else { return [] }
     let ct = cos(tilt * .pi / 180), st = sin(tilt * .pi / 180)
     let heaviest = widths.map(\.1).max() ?? 1
     func point(_ t: CGFloat, _ offset: CGFloat) -> CGPoint {
@@ -54,14 +56,38 @@ enum Enso {
       if t < reach { w *= (max(0, 1 - pow((reach - t) / reach, 2))).squareRoot() }
       return w
     }
-    let steps = 1100
-    let ts = (0...steps).map { CGFloat($0) / CGFloat(steps) }
-    var shapes = [ts.map { point($0, half($0, outer: true)) } + ts.reversed().map { point($0, -half($0, outer: false)) }]
+    // 保留成品的采样点；动效在小尺寸上用较少的点。
+    let steps = p == 1 ? 1100 : max(3, Int(ceil(420 * p)))
+    let ts = (0...steps).map { p * CGFloat($0) / CGFloat(steps) }
+    let outer = ts.map { point($0, half($0, outer: true)) }
+    let inner = ts.map { point($0, -half($0, outer: false)) }
+    var tip: [CGPoint] = []
+    if p < 1, let outside = outer.last, let inside = inner.last {
+      let ho = half(p, outer: true), hi = half(p, outer: false)
+      let mid = (ho - hi) / 2, r = (ho + hi) / 2
+      let c = point(p, mid), ahead = point(min(1, p + 0.003), mid)
+      let nx = outside.x - inside.x, ny = outside.y - inside.y
+      let fx = ahead.x - c.x, fy = ahead.y - c.y
+      let normal = hypot(nx, ny), forward = hypot(fx, fy)
+      if normal > 0, forward > 0 {
+        for j in 1...13 {
+          let angle = CGFloat(j) * .pi / 14
+          let across = r * cos(angle) / normal
+          let along = 0.55 * r * sin(angle) / forward
+          tip.append(CGPoint(x: c.x + nx * across + fx * along, y: c.y + ny * across + fy * along))
+        }
+      }
+    }
+    var shapes = [outer + tip + inner.reversed()]
     if style.dryBrush {
-      for streak in dryStreaks {
+      for streak in dryStreaks where streak.from < p {
+        let end = min(streak.to, p)
+        let steps = p == 1 ? 220 : 90
         var a: [CGPoint] = [], b: [CGPoint] = []
-        for i in 0...220 {
-          let u = CGFloat(i) / 220, t = streak.from + (streak.to - streak.from) * u
+        for i in 0...steps {
+          let fraction = CGFloat(i) / CGFloat(steps)
+          let t = streak.from + (end - streak.from) * fraction
+          let u = end == streak.to ? fraction : (t - streak.from) / (streak.to - streak.from)
           let profile = streak.to < 1 ? pow(sin(.pi * u), 0.9) : pow(min(1, u * 2.2), 0.9)
           let inner = half(t, outer: false), w = half(t, outer: true) + inner
           let h = streak.width * w * profile / 2

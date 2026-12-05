@@ -66,8 +66,18 @@ struct RootView: View {
       Text(L10n.projectRemovalExplanation)
     }
     .background(BehindWindowMaterial().ignoresSafeArea())
+    .background {
+      AgentReadCountObserver(counter: store.sidebarReadCounter, visible: store.momentWindowVisible, enabled: sidebarVisible)
+    }
     .tint(accent)
     .accentColor(accent)
+    .onAppear { store.momentWindowVisible = WindowVisibility.visible }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+      .receive(on: DispatchQueue.main)) { _ in
+        // The window delegate has already updated WindowVisibility by this point.
+        let visible = WindowVisibility.visible
+        if store.momentWindowVisible != visible { store.momentWindowVisible = visible }
+      }
     .task {
       while !Task.isCancelled {
         store.refreshCapture()
@@ -171,6 +181,59 @@ struct RootView: View {
     case .runtime: RuntimePage().toolbar { BackButton() }
     case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
     case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
+    }
+  }
+}
+
+extension View {
+  /// Only react to crossing the viewport boundary, even during a long scroll.
+  func onMomentViewportChange(_ update: @escaping (Bool) -> Void) -> some View {
+    onGeometryChange(for: Bool.self) { proxy in
+      guard let scrollBounds = proxy.bounds(of: .scrollView) else { return false }
+      let visible = CGRect(origin: .zero, size: scrollBounds.size).intersection(proxy.frame(in: .scrollView))
+      return !visible.isEmpty
+    } action: { update($0) }
+  }
+}
+
+struct AgentReadCountObserver: View {
+  @Environment(ViewerStore.self) private var store
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let counter: AgentReadCounter
+  let visible: Bool
+  var enabled = true
+
+  var body: some View {
+    TimelineView(.everyMinute) { clock in
+      let input = store.agentReadCountInput(at: clock.date, visible: visible, enabled: enabled, reduced: reduceMotion || Motion.reduced)
+      Color.clear.onChange(of: input, initial: true) { _, next in counter.update(next, now: .now) }
+    }
+    .allowsHitTesting(false)
+  }
+}
+
+struct AgentReadCountText: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let display: AgentReadCounter.Display
+  @State private var finished: AgentReadCounter.Display.CountUp?
+
+  var body: some View {
+    let running = display.countUp != nil && display.countUp != finished && !reduceMotion && !Motion.reduced
+    TimelineView(.animation(paused: !running)) { clock in
+      let value = running ? display.value(at: clock.date) : display.count
+      Text(L10n.Settings.agentReadsToday(value))
+        .rollingNumber(value)
+        .transaction {
+          if running || !display.rolls {
+            $0.disablesAnimations = true
+            $0.animation = nil
+          }
+        }
+    }
+    .task(id: display.countUp) {
+      guard let run = display.countUp else { return }
+      do { try await Task.sleep(for: .seconds(max(0, run.end.timeIntervalSinceNow))) } catch { return }
+      finished = run
     }
   }
 }
@@ -332,19 +395,21 @@ struct CaptureFooter: View {
           .foregroundStyle(c.state == .noPermission ? Palette.attention : Palette.ink)
           .lineLimit(c.state == .noPermission ? nil : 1)
           .fixedSize(horizontal: false, vertical: true)
-        if let subtitle {
-          let text = Text(subtitle).font(.system(size: TextSize.caption))
-            .foregroundStyle(c.hubError != nil ? Palette.attention : Palette.muted)
-            .lineLimit(c.state == .noPermission ? nil : 2)
-            .fixedSize(horizontal: false, vertical: true)
-          if showsAgentReads {
-            Button { store.showSettings(.privacy, page: .audit) } label: { text.contentShape(Rectangle()) }
+        Group {
+          if c.canShowAgentReads, let display = store.sidebarReadCounter.display {
+            Button { store.showSettings(.privacy, page: .audit) } label: {
+              AgentReadCountText(display: display).contentShape(Rectangle())
+            }
               .buttonStyle(.plain)
               .help(L10n.Settings.seeWhatAIHasRead)
-          } else {
-            text
+          } else if let subtitle {
+            Text(subtitle)
           }
         }
+        .font(.system(size: TextSize.caption))
+        .foregroundStyle(c.hubError != nil ? Palette.attention : Palette.muted)
+        .lineLimit(c.state == .noPermission ? nil : 2)
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -409,13 +474,7 @@ struct CaptureFooter: View {
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }
-    return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: store.agentReadsToday)
-  }
-
-  /// 小字是“AI 今天查了 N 次”时可以点开看读了什么。
-  private var showsAgentReads: Bool {
-    let c = store.capture
-    return c.hubError == nil && c.queue == 0 && c.state == .recording && c.hasEnabledSource && (store.agentReadsToday ?? 0) > 0
+    return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: nil)
   }
 }
 

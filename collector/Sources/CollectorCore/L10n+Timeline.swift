@@ -13,6 +13,22 @@ public extension L10n {
   static var expanded: String { text(zh: "已展开", en: "Expanded") }
   static var collapsed: String { text(zh: "已折叠", en: "Collapsed") }
   static var timeline: String { text(zh: "时间线", en: "Timeline") }
+  static func firstAgentRead(_ tool: String) -> String {
+    text(zh: "\(tool) 第一次查了你的记录", en: "\(tool) read your records for the first time")
+  }
+  static var seeWhatItRead: String { text(zh: "看看读了什么", en: "See what it read") }
+  static func firstReadSearch(_ query: String, count: Int, lang: AppLanguage) -> String {
+    text(zh: "它搜了“\(query)”，读到 \(count) 条。", en: "It searched “\(query)” and read \(count).", lang: lang)
+  }
+  static func firstReadFoundNothing(lang: AppLanguage) -> String {
+    text(zh: "没有读到记录。", en: "It found nothing.", lang: lang)
+  }
+  static func firstReadProject(lang: AppLanguage) -> String {
+    text(zh: "它看了这个项目的进展。", en: "It looked at this project’s progress.", lang: lang)
+  }
+  static func firstReadRecords(_ count: Int, lang: AppLanguage) -> String {
+    text(zh: "它读了 \(count) 条记录。", en: count == 1 ? "It read 1 record." : "It read \(count) records.", lang: lang)
+  }
   static var search: String { text(zh: "搜索", en: "Search") }
   static var project: String { text(zh: "项目", en: "Project") }
   static var projects: String { text(zh: "项目", en: "Projects") }

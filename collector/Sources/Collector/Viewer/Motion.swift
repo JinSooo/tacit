@@ -22,6 +22,33 @@ enum Motion {
   /// 加载超过这么久才露出“正在读取”，本机读取通常更快，免得转圈一闪而过。
   static let loadingDelay: Duration = .milliseconds(350)
 
+  static func brush(_ time: Double) -> CGFloat {
+    let x = min(1, max(0, time))
+    if x <= 0.1 { return 0.03 * (1 - pow(1 - x / 0.1, 2)) }
+    return 0.03 + 0.97 * (1 - cos(.pi * (x - 0.1) / 0.9)) / 2
+  }
+
+  static let welcomeInkDelay = 0.26
+  static let welcomeInkDuration = 1.1
+  static let welcomeTitleDelay = 0.76
+  static let welcomeDescriptionDelay = 0.88
+  static let welcomeActionsDelay = 1.0
+  static let welcomeReveal = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.36)
+
+  static let setupCheckFill = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.15)
+  static let setupCheckStroke = Animation.timingCurve(0.5, 0, 0.3, 1, duration: 0.32).delay(0.09)
+  static let setupChecksHold: Duration = .milliseconds(550)
+  static let setupReadyDelay = 0.09
+  static let setupInkDuration = 0.76
+  static let setupReadyHold: Duration = .milliseconds(2490)
+
+  static let firstReadInkDelay = 0.16
+  static let firstReadInkDuration = 0.9
+  static let firstReadSeenDelay: Duration = .seconds(3)
+
+  static let agentCountDelay = 0.3
+  static let agentCountDuration = 0.9
+
   /// 包一层 withAnimation，统一从这里走。
   static func animate<Result>(_ animation: Animation? = standard, _ body: () throws -> Result) rethrows -> Result {
     try withAnimation(animation, body)

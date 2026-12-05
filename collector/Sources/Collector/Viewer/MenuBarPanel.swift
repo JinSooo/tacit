@@ -14,6 +14,8 @@ import CollectorCore
   }
 
   @Published private(set) var snapshot = Snapshot()
+  @Published var presented = false
+  let readCounter = AgentReadCounter()
   private var route: String? = nil
   private var cacheGeneration = 0
 
@@ -130,6 +132,7 @@ struct MenuBarPanel: View {
     .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
     // 面板变高变矮时窗口边缘在动，内容贴着顶边，不跟着居中跳。
     .frame(maxHeight: .infinity, alignment: .top)
+    .background { AgentReadCountObserver(counter: model.readCounter, visible: model.presented) }
     .task {
       while !Task.isCancelled {
         await model.load(using: store)
@@ -173,18 +176,18 @@ struct MenuBarPanel: View {
       Circle().fill(dot).frame(width: 8, height: 8)
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
-        if let subtitle {
-          let text = Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
-            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-          if showsAgentReads {
+        Group {
+          if c.canShowAgentReads, let display = model.readCounter.display {
             // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
-            Button { open(.agentReads) } label: { text.contentShape(Rectangle()) }
+            Button { open(.agentReads) } label: { AgentReadCountText(display: display).contentShape(Rectangle()) }
               .buttonStyle(.plain)
               .help(L10n.Settings.seeWhatAIHasRead)
-          } else {
-            text.help(c.hubError ?? "")
+          } else if let subtitle {
+            Text(subtitle).help(c.hubError ?? "")
           }
         }
+        .font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
+        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 8)
       switch c.state {
@@ -225,13 +228,7 @@ struct MenuBarPanel: View {
     let c = store.capture
     if c.hubError != nil { return L10n.text(zh: "连不上后台服务，记录暂存在内存里", en: "Can't reach the background service. Records are temporarily held in memory.") }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
-    guard c.state == .recording, c.hasEnabledSource else { return nil }
-    return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: store.agentReadsToday)
-  }
-
-  private var showsAgentReads: Bool {
-    let c = store.capture
-    return c.hubError == nil && c.queue == 0 && c.state == .recording && c.hasEnabledSource && (store.agentReadsToday ?? 0) > 0
+    return nil
   }
 
   // MARK: 此刻
@@ -543,6 +540,9 @@ struct PanelButtonStyle: ButtonStyle {
     // 打开前先同步刷新本机采集状态，避免副标题在第一帧之后冒出来撑跳面板。
     store.refreshCapture()
     model.resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
+    let now = Date.now
+    model.readCounter.update(store.agentReadCountInput(at: now, visible: true, reduced: Motion.reduced), now: now)
+    model.presented = true
     let p = panel ?? makePanel()
     panel = p
     // 每次打开都挂新视图（关掉后轮询随之停止），但复用 model 里最近一次的数据，避免先显占位再跳高。
@@ -591,6 +591,8 @@ struct PanelButtonStyle: ButtonStyle {
   func close() {
     guard let p = panel, p.isVisible, !closing else { return }
     closing = true
+    model.presented = false
+    model.readCounter.close(now: .now)
     opening = false
     pendingSize = nil
     generation += 1

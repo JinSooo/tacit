@@ -190,19 +190,21 @@ private struct ReviewDayContent: View {
   private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
     let activeDevice = density == .compact ? compactDevice : filteredDevice
     return VStack(alignment: .leading, spacing: 12) {
-      dateLine(stats)
-      if localSetup == nil || hasSegments {
-        headline(filteredDevice: activeDevice)
-          .id(day)
-          .transition(.dayChange)
-          .opacity(stale ? 0.45 : 1)
-        if density == .compact {
-          let intervals = TimelineActivity.confirmedIntervals(for: compactRows.map(\.item), on: day)
-          if !intervals.isEmpty {
-            DayActivityStrip(intervals: intervals, day: day)
-              .id(day)
-              .transition(.dayChange)
-              .opacity(stale ? 0.45 : 1)
+      FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day) {
+        dateLine(stats)
+        if localSetup == nil || hasSegments {
+          headline(filteredDevice: activeDevice)
+            .id(day)
+            .transition(.dayChange)
+            .opacity(stale ? 0.45 : 1)
+          if density == .compact {
+            let intervals = TimelineActivity.confirmedIntervals(for: compactRows.map(\.item), on: day)
+            if !intervals.isEmpty {
+              DayActivityStrip(intervals: intervals, day: day)
+                .id(day)
+                .transition(.dayChange)
+                .opacity(stale ? 0.45 : 1)
+            }
           }
         }
       }
