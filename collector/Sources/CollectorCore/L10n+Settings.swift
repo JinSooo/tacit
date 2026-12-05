@@ -123,14 +123,14 @@ public extension L10n {
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
     public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
-    public static var connectAIQueries: String { L10n.text(zh: "接入 AI 查询", en: "Connect AI queries") }
-    public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
+    public static var connectAITools: String { L10n.text(zh: "连接 AI 工具", en: "Connect AI tools") }
+    public static var toolsNote: String { L10n.text(zh: "连接后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
-    public static var toolConnected: String { L10n.text(zh: "已接入", en: "Connected") }
+    public static var toolConnected: String { L10n.text(zh: "已连接", en: "Connected") }
     public static var otherAgentTools: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tools") }
-    public static var agentInstructions: String { L10n.text(zh: "接入方法", en: "How to connect") }
+    public static var agentInstructions: String { L10n.text(zh: "连接方法", en: "How to connect") }
     public static var otherAgentInstructionsTitle: String {
-      L10n.text(zh: "在其他 AI 工具里接入 Tacit", en: "Connect Tacit in other AI tools")
+      L10n.text(zh: "在其他 AI 工具里连接 Tacit", en: "Connect Tacit in other AI tools")
     }
     public static var otherAgentMCPInstructions: String {
       L10n.text(zh: "大多数 AI 工具都认这个格式，贴进它的 MCP 配置里。",
@@ -147,7 +147,7 @@ public extension L10n {
     public static func reopenAgent(_ tool: String) -> String {
       L10n.text(zh: "改完重开 \(tool) 生效。", en: "Reopen \(tool) to apply the changes.")
     }
-    public static var setupChecklist: String { L10n.text(zh: "还差几步", en: "Setup checklist") }
+    public static var setupChecklist: String { L10n.text(zh: "准备清单", en: "Setup checklist") }
     public static var setupComplete: String { L10n.text(zh: "准备好了", en: "All set") }
     public static var expanded: String { L10n.text(zh: "已展开", en: "Expanded") }
     public static var collapsed: String { L10n.text(zh: "已折叠", en: "Collapsed") }
@@ -158,7 +158,7 @@ public extension L10n {
                 en: "Only used to read Safari history. macOS will ask to reopen Tacit after you grant access.")
     }
     public static var setupModels: String { L10n.text(zh: "让 AI 整理你的记录", en: "Set up summaries for your records") }
-    public static var checkModels: String { L10n.text(zh: "检查 AI 模型…", en: "Check AI models…") }
+    public static var openModelSettings: String { L10n.text(zh: "模型设置…", en: "Model settings…") }
     public static var optionalAITools: String { L10n.text(zh: "连接 AI 工具（可选）", en: "Connect AI tools (optional)") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
     public static var toolSearchNote: String { L10n.text(zh: "连接后，可以让 AI 查询你最近在做什么。", en: "Connected AI tools can look up what you've been working on.") }
@@ -765,7 +765,6 @@ public extension L10n {
 
     public static var preparingBackend: String { L10n.text(zh: "正在准备后台服务…", en: "Preparing the background service…") }
     public static var prepareAgain: String { L10n.text(zh: "重新准备", en: "Prepare again") }
-    public static var goToModelSettings: String { L10n.text(zh: "去设置", en: "Open settings") }
     public static var noAvailableLocalModel: String {
       L10n.text(zh: "这台 Mac 上没有可用的 AI 模型。装好并登录 Claude Code 或 Codex，或在设置里填 API。",
                 en: "No AI model is available on this Mac. Install and sign in to Claude Code or Codex, or configure an API in Settings.")
