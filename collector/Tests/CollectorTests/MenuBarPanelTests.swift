@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Collector
 import CollectorCore
@@ -52,4 +52,31 @@ import CollectorCore
   #expect(snapshot.nowError == nil)
   #expect(snapshot.recentError == nil)
   #expect(snapshot.staleRecentReadAt == nil)
+}
+
+@MainActor @Test func menuBarEscapeBelongsToTheKeyPanelOnlyWhenCompositionIsFinished() {
+  _ = NSApplication.shared
+  let frame = NSRect(x: 0, y: 0, width: 360, height: 120)
+  let panel = EscapeTestPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+  let input = EscapeTestInput(frame: frame)
+  panel.contentView?.addSubview(input)
+  #expect(panel.makeFirstResponder(input))
+
+  #expect(!StatusPanel.shouldHandleEscape(in: panel, eventWindowNumber: panel.windowNumber))
+  panel.mockKeyWindow = true
+  #expect(!StatusPanel.shouldHandleEscape(in: panel, eventWindowNumber: panel.windowNumber + 1))
+  input.composing = true
+  #expect(!StatusPanel.shouldHandleEscape(in: panel, eventWindowNumber: panel.windowNumber))
+  input.composing = false
+  #expect(StatusPanel.shouldHandleEscape(in: panel, eventWindowNumber: panel.windowNumber))
+}
+
+private final class EscapeTestPanel: NSPanel {
+  var mockKeyWindow = false
+  override var isKeyWindow: Bool { mockKeyWindow }
+}
+
+private final class EscapeTestInput: NSTextView {
+  var composing = false
+  override func hasMarkedText() -> Bool { composing }
 }
