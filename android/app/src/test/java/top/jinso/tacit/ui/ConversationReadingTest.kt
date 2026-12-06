@@ -3,7 +3,10 @@ package top.jinso.tacit.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 
@@ -23,5 +26,13 @@ class ConversationReadingTest {
             assertEquals(expected.length, span.end)
             assertEquals(style, span.item)
         }
+    }
+
+    @Test fun onlyPointsWithAvailableSourcesUseClickingInsteadOfTextSelection() {
+        val source = ConversationPointSource("clip", "clip", 0)
+        val sources = listOf(emptyList(), listOf(source))
+        assertTrue(conversationPointIsSelectable(sources[0]))
+        assertFalse(conversationPointIsSelectable(sources[1]))
+        assertTrue(conversationPointIsSelectable(emptyList<List<ConversationPointSource>>().getOrNull(0).orEmpty()))
     }
 }
