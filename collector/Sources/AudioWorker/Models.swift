@@ -19,15 +19,27 @@ protocol Transcription {
 protocol Inference: Transcription {
   func embedding(_ samples: [Float]) throws -> [Float]
 }
+extension Inference {
+  func embedding(_ window: VoiceWindow, in samples: [Float]) throws -> [Float] {
+    guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
+          window.count <= samples.count - window.offset else { throw WorkerError.cache }
+    return try embedding(Array(samples[window.offset..<(window.offset + window.count)]))
+  }
+}
 final class Models: Inference {
   let strings = Strings()
   let directory: URL
+  private let speakerModelFile: URL
   private var recognizer: OpaquePointer?
   private var extractor: OpaquePointer?
-  init(directory: URL) throws { self.directory = directory }
+  init(directory: URL, speakerModelFile: URL? = nil) throws {
+    self.directory = directory
+    self.speakerModelFile = speakerModelFile ??
+      directory.appendingPathComponent("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx")
+  }
   private func speakerModel() throws -> OpaquePointer {
     if let extractor { return extractor }
-    let file = directory.appendingPathComponent("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx")
+    let file = speakerModelFile
     guard FileManager.default.isReadableFile(atPath: file.path) else { throw WorkerError.models }
     var ec = SherpaOnnxSpeakerEmbeddingExtractorConfig()
     ec.model = strings.c(file.path); ec.num_threads = 4; ec.provider = strings.c("cpu")
