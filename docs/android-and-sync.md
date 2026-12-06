@@ -64,6 +64,10 @@ With the default **View** permission, your paired phone can read timeline entrie
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
 3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
 
+<img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="After pairing, the Android home screen shows the day's overview with AI sessions and chats from the computer alongside a phone conversation">
+
+*A paired phone shows the computer's timeline for the same day. Real interface, sample data.*
+
 **Switching computers?** The new host receives eligible past transcripts. A transcript with a private original or correction stays within its original pairing. The previous host keeps copies it already received. To correct an earlier upload, open it on the host that received it.
 
 ### How devices connect
