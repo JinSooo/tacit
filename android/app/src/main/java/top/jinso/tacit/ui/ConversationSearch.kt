@@ -73,13 +73,12 @@ internal data class PhoneConversationSearch(
         val summaryOrderByRecord = buildMap {
             summaries.forEachIndexed { index, summary -> for (id in summary.recordIds) putIfAbsent(id, index) }
         }
-        val found = rows.groupBy { it.conversationId }.values.mapNotNull { groups ->
+        val found = rows.mapNotNull { row ->
             checkActive()
-            val ordered = groups.flatMap { row -> row.records.map { row to it } }
-                .sortedWith(compareBy({ it.second.start }, { it.second.id }))
+            val ordered = row.records.sortedWith(correctionOrder)
             var firstHit: ConversationSearchHit? = null
             var count = 0
-            for ((row, record) in ordered) {
+            for (record in ordered) {
                 checkActive()
                 val paragraphs = turns[record.id].orEmpty()
                 for (match in transcriptMatches(paragraphs, phrase)) {
