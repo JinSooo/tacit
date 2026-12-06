@@ -96,16 +96,52 @@ test.each(["different version", "different project"])("补选只带同一项目�
   try {
     ctx.store.upsertProject({ id: "other", name: "独立展览", keys: { repos: [], hosts: [], chats: [] }, brief: "独立展览", detail, needs_regen: 0 });
     ctx.add("old", "shipping", delayed, "decision", note(0, delayed));
-    const text = scenario === "different version" ? delayed.replace("v1", "v1.1") : delayed;
+    const text = scenario === "different version" ? delayed.replace("展板 v1", "「展板」 v2") : delayed;
     const distractor = note(1, text);
     ctx.add("unrelated", "separate", text, "decision", distractor, "llm", scenario === "different version" ? "p" : "other");
     addUnrelated(ctx);
-    ctx.add("new", scenario === "different version" ? "separate" : "cancel", canceled, "rejected", note(80, canceled));
+    ctx.add("new", "cancel", canceled.replace("展板", "「展板」"), "rejected", note(80, canceled));
     await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
     const refs = Object.entries(comparison(calls)?.refs ?? {});
     expect(refs).toContainEqual([expect.stringMatching(/^d/), "old"]);
     expect(refs).not.toContainEqual([expect.stringMatching(/^d/), "unrelated"]);
     expect(refs).not.toContainEqual([expect.stringMatching(/^q/), distractor.id]);
+  } finally { ctx.cleanup(); }
+});
+
+test.each([
+  { old: "2026-Q1 决定上线星灯模式。", newer: "2026-Q2 取消星灯模式。", cross: false },
+  { old: "登录采用 2-step 验证。", newer: "取消之前方案，登录改用 1-click 验证。", cross: false },
+  { old: "展板 v1 定在周五出库。", newer: "展板版本 1 取消出库。", cross: true },
+  { old: "展板 v1 定在周五出库。", newer: "展板 v1.0 取消出库。", cross: true },
+  { old: "展板 v1.2 定在周五出库。", newer: "展板 version 1.2.0 取消出库。", cross: true },
+  { old: "展板 v1 定在周五出库。", newer: "展板 v2 取消出库。", cross: false },
+])("同事项总能补选，跨事项按明确版本关联：$old / $newer", async ({ old, newer, cross }) => {
+  const ctx = seed();
+  try {
+    ctx.add("same-thread", "shipping", old, "decision", note(0, old));
+    ctx.add("other-thread", "other", old, "decision", note(1, old));
+    addUnrelated(ctx);
+    ctx.add("new", "shipping", newer, "rejected", note(80, newer));
+    const calls: LLMRequest[] = [];
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    const facts = comparedFacts(comparison(calls));
+    expect(facts.filter(id => id === "same-thread" || id === "other-thread").sort())
+      .toEqual(cross ? ["other-thread", "same-thread"] : ["same-thread"]);
+  } finally { ctx.cleanup(); }
+});
+
+test("普通连字符词不会阻断同名对象，也不会把无关事项拉进比对", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  try {
+    const old = "2026-Q1 确定延期「星灯模式」。", unrelated = "2026-Q2 给库房换门。";
+    const newer = "2026-Q2 取消「星灯模式」。";
+    ctx.add("old", "shipping", old, "decision", note(0, old));
+    ctx.add("unrelated", "warehouse", unrelated, "decision", note(1, unrelated));
+    addUnrelated(ctx);
+    ctx.add("new", "cancel", newer, "rejected", note(80, newer));
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls)).filter(id => id === "old" || id === "unrelated")).toEqual(["old"]);
   } finally { ctx.cleanup(); }
 });
 
@@ -304,8 +340,10 @@ for (const failure of ["版本不一致", "漏报版本", "本人手写事实", 
 test.each([
   { name: "同一发言谈到换版，引用明确取消旧版的那句", old: oldText, newer: "展板 v1 改成 v2，" + newText, cite: newText, version: "v1", accepted: true },
   { name: "大小写与预算小数", old: "预算 3.5 万，展板 V1 定在周五九点出库。", newer: newText, version: "v1", accepted: true },
+  { name: "同一版本的不同写法", old: "展板 1.0 定在周五九点出库。", newer: "取消展板版本 1 的出库。", version: "version 1", accepted: true },
   { name: "点分日期没有版本含义", old: "11.13 展板定在周五九点出库。", newer: "11.15 取消展板出库安排。", version: null, accepted: true },
   { name: "预发布后缀不同", old: "展板 v1-alpha 定在周五出库。", newer: "取消展板 v1-beta 的出库。", version: "v1", accepted: false },
+  { name: "预发布后缀中的零仍区分版本", old: "展板 v1-alpha.0 定在周五出库。", newer: "取消展板 v1-alpha 的出库。", version: "v1-alpha", accepted: false },
   { name: "引用在后缀前截断", old: "周五发出展板 v1-alpha。", oldCite: "周五发出展板 v1", newer: "取消展板 v1_beta。", cite: "取消展板 v1", version: "v1", accepted: false },
   { name: "混在引用里的取消针对另一版", old: oldText, newer: "保留展板 v1 的出库安排，取消展板 v2 的出库安排。", version: "v1", accepted: false },
   { name: "遗漏无 v 前缀的候选版本", old: "展板 1.0-rc1 定在周五出库。", newer: "取消展板 1.0-rc2 的出库。", version: null, accepted: false },
