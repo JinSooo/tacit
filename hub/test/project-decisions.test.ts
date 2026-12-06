@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { decisionEvidenceReader } from "../src/distill/decision-evidence.ts";
+import { projectDecisions } from "../src/distill/project-decisions.ts";
 import { AgentReads } from "../src/agent.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { digestStep, projectStep, type LLM } from "../src/distill/run.ts";
@@ -68,7 +70,7 @@ function addUnrelated(ctx: ReturnType<typeof seed>, reverseWrites = false) {
 }
 
 const comparison = (calls: LLMRequest[]) => calls.find(req => req.prompt.includes('"decision_facts"'));
-const comparedFacts = (req: LLMRequest | undefined) =>
+const comparedFacts = (req: Pick<LLMRequest, "refs"> | undefined) =>
   Object.entries(req?.refs ?? {}).filter(([ref]) => ref.startsWith("d")).map(([, id]) => id);
 const delayed = "展板 v1 延期到周五九点发布。";
 const canceled = "确认取消展板 v1 的发布。";
@@ -329,6 +331,90 @@ test("补选有独立上限，保留原来两组最近候选能使用的全部 1
     const nextRefs = Object.keys(comparison(calls)?.refs ?? {});
     expect({ facts: nextRefs.filter(ref => ref.startsWith("d")).length,
       evidence: nextRefs.filter(ref => ref.startsWith("q")).length }).toEqual({ facts: 16, evidence: 16 });
+  } finally { ctx.cleanup(); }
+});
+
+test("作废旧决定之后的项目重写不再附带决定比对输入", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const older = note(0, delayed), newer = note(80, canceled);
+  const deps = { db: ctx.db, llm: model(calls, req => [replacement(req, older, newer, "v1", delayed, canceled)]) };
+  try {
+    ctx.add("old", "shipping", delayed, "decision", older);
+    const other = "仓库门锁改用密码锁。";
+    ctx.add("other", "warehouse", other, "decision", note(70, other));
+    ctx.add("new", "cancel", canceled, "rejected", newer);
+    await projectStep(deps, ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toContain("old");
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+    expect(ctx.store.project("p")?.needs_regen).toBe(1);
+    calls.length = 0;
+    await projectStep(deps, ctx.store, base + 82 * 60_000);
+    expect(calls.map(req => req.task)).toEqual(["project", "project_brief"]);
+    expect(calls[0]!.prompt).not.toContain('"decision_facts"');
+    expect(calls[0]!.prompt).not.toContain('"decision_evidence"');
+  } finally { ctx.cleanup(); }
+});
+
+test("千条有效决定的检查点有上限，无关更新只发送近期决定", () => {
+  const ctx = seed();
+  try {
+    const id = (i: number) => `synthetic-${String(i).padStart(16, "0")}`;
+    ctx.add(id(0), "shipping", delayed, "decision", note(0, delayed));
+    const template = ctx.store.fact(id(0))!;
+    // Make the event and write windows disjoint, with enough shared-scope pairs to fill the ledger.
+    for (let i = 1; i < 1000; i++) ctx.store.writeFact({ ...template,
+      id: id(i), valid_at: iso(i), created_at: iso(2000 - i) });
+    const initial = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(initial)).toHaveLength(28);
+    initial.save();
+    const stored = ctx.store.getState<string>("project_decisions:p")!;
+    const checkpoint = JSON.parse(stored.slice(2));
+    expect(checkpoint.pairs).toHaveLength(200);
+    expect(Buffer.byteLength(stored)).toBeLessThan(30_000);
+    expect(Object.keys(checkpoint.seen)).toHaveLength(300);
+    expect(projectDecisions(ctx.store, "p").input).toEqual({});
+
+    const other = "仓库门锁改用密码锁。";
+    ctx.add("unrelated", "warehouse", other, "decision", note(2001, other));
+    const next = projectDecisions(ctx.store, "p");
+    const recent = () => new Set((["created_at", "valid_at"] as const).flatMap(order =>
+      ctx.store.decisionCandidates("p", order, 12).map(f => f.id)));
+    expect(new Set(comparedFacts(next))).toEqual(recent());
+    next.save();
+
+    const late = "展板 v1 改用冷白灯。";
+    ctx.add("late", "lighting", late, "decision", note(2, late));
+    ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id='late'").run(iso(1900));
+    expect(recent().has("late")).toBe(false);
+    const afterLate = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(afterLate)).toContain("late");
+  } finally { ctx.cleanup(); }
+});
+
+test("三个 3 版检查点没有新决定，每轮最多迁移两个且零模型调用", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const deps = { db: ctx.db, llm: model(calls, () => []) };
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  try {
+    ctx.add("old", "shipping", delayed, "decision", note(0, delayed));
+    addUnrelated(ctx);
+    ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    for (const id of ["p", "p2", "p3"]) {
+      if (id !== "p") ctx.store.upsertProject({ ...ctx.store.project("p")!, id });
+      const seen = Object.fromEntries(ctx.store.projectDecisionFacts(id).map(f => [f.id,
+        hash([f.id, f.thread_id, f.kind, f.text, f.origin, f.evidence, f.valid_at, f.created_at])]));
+      const recent = ctx.store.decisionCandidates(id, "created_at", 12);
+      ctx.store.setState(`project_decisions:${id}`, "3:" + JSON.stringify({
+        recent: hash(recent.map(f => seen[f.id])), seen, pairs: id === "p" ? [["new", "old"]] : [], compared: hash([]),
+      }));
+    }
+    const current = () => ["p", "p2", "p3"].filter(id => ctx.store.getState<string>(`project_decisions:${id}`)?.startsWith("4:"));
+    expect((await projectStep(deps, ctx.store, base + 81 * 60_000)).calls).toBe(0);
+    expect(current()).toHaveLength(2);
+    expect((await projectStep(deps, ctx.store, base + 141 * 60_000)).calls).toBe(0);
+    expect(current()).toHaveLength(3);
+    expect(calls).toEqual([]);
+    expect(JSON.parse(ctx.store.getState<string>("project_decisions:p")!.slice(2)).pairs).toHaveLength(1);
   } finally { ctx.cleanup(); }
 });
 

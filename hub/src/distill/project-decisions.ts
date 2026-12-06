@@ -76,14 +76,17 @@ const recentRecords = 16;
 const extraFacts = 4;
 const recordsPerFact = 2;
 const comparedPairsLimit = 200;
+const seenLimit = 300;
 
 type ComparedPair = [string, string];
+type FactRank = [writtenAt: number, idHash: string];
 
 interface DecisionCheckpoint {
   recent: string;
   seen: Record<string, string>;
   pairs: ComparedPair[];
   compared: string;
+  oldest: FactRank | null;
 }
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -91,6 +94,11 @@ const factFingerprint = (fact: Fact) => fingerprint([
   fact.id, fact.thread_id, fact.kind, fact.text, fact.origin, fact.evidence, fact.valid_at, fact.created_at,
 ]);
 const compactFingerprint = (hash: string) => Buffer.from(hash.slice(0, 32), "hex").toString("base64url");
+const factIdHash = (id: string) => compactFingerprint(fingerprint(id));
+
+function newestFirst(a: FactRank, b: FactRank) {
+  return b[0] - a[0] || (a[1] === b[1] ? 0 : a[1] < b[1] ? 1 : -1);
+}
 
 function comparedPair(first: string, second: string): ComparedPair {
   return first < second ? [first, second] : [second, first];
@@ -121,7 +129,7 @@ function canPair(newer: Fact, old: Fact, a: ReturnType<typeof matchKeys>, b: Ret
 }
 
 function* relatedDecisions(entries: Map<string, ReturnType<typeof matchKeys> & { fact: Fact }>, recent: Map<string, Fact>,
-  updated: Set<string>, seen: DecisionCheckpoint["seen"], compared: Map<string, ComparedPair>, initial: boolean): Generator<[Fact, Fact]> {
+  updated: Set<string>, hashes: Map<string, string>, compared: Map<string, ComparedPair>, initial: boolean): Generator<[Fact, Fact]> {
   const byKey = new Map<string, string[]>();
   for (const { fact, keys } of entries.values()) {
     if (fact.origin !== "llm") continue;
@@ -140,7 +148,7 @@ function* relatedDecisions(entries: Map<string, ReturnType<typeof matchKeys> & {
       if (!initial && !updated.has(id) && !updated.has(oldId)) continue;
       const old = entries.get(oldId)!;
       if (!canPair(source.fact, old.fact, source, old)) continue;
-      const pair = pairKey(comparedPair(seen[id]!, seen[oldId]!));
+      const pair = pairKey(comparedPair(hashes.get(id)!, hashes.get(oldId)!));
       if (visited.has(pair) || compared.has(pair)) continue;
       visited.add(pair);
       yield [source.fact, old.fact];
@@ -153,9 +161,13 @@ function currentCheckpoint(value: unknown): DecisionCheckpoint | null {
   if (value.startsWith(checkpointPrefix)) return JSON.parse(value.slice(checkpointPrefix.length)) as DecisionCheckpoint;
   if (!value.startsWith(previousPrefix)) return null;
   const legacy = JSON.parse(value.slice(previousPrefix.length)) as DecisionCheckpoint;
-  const seen = Object.fromEntries(Object.entries(legacy.seen).map(([id, hash]) => [id, compactFingerprint(hash)]));
-  const pairs = legacy.pairs.flatMap(([newer, old]) => seen[newer] && seen[old] ? [comparedPair(seen[newer], seen[old])] : []);
-  return { ...legacy, seen, pairs };
+  const hashes = new Map(Object.entries(legacy.seen).map(([id, hash]) => [id, compactFingerprint(hash)]));
+  const pairs = legacy.pairs.flatMap(([newer, old]) => {
+    const a = hashes.get(newer), b = hashes.get(old);
+    return a && b ? [comparedPair(a, b)] : [];
+  });
+  const seen = Object.fromEntries([...hashes].map(([id, hash]) => [factIdHash(id), hash]));
+  return { ...legacy, seen, pairs, oldest: null };
 }
 
 function hasCurrentCheckpoint(value: unknown) {
@@ -166,8 +178,7 @@ export function reviewedDecisions(store: DistillStore, projectId: string) {
   return hasCurrentCheckpoint(store.getState<unknown>("project_decisions:" + projectId));
 }
 
-export function projectDecisions(store: DistillStore, projectId: string) {
-  const key = `project_decisions:${projectId}`;
+function decisionSnapshot(store: DistillStore, projectId: string) {
   const recent = store.decisionCandidates(projectId, "created_at", recentPerOrder);
   const byEvent = store.decisionCandidates(projectId, "valid_at", recentPerOrder);
   // 至少给迟到条目和按原始时间较新的决定各留一半位置。
@@ -175,18 +186,17 @@ export function projectDecisions(store: DistillStore, projectId: string) {
   for (let i = 0; i < recentPerOrder; i++) {
     for (const f of [recent[i], byEvent[i]]) if (f) candidates.set(f.id, f);
   }
-  const stored = store.getState<unknown>(key);
-  const previous = currentCheckpoint(stored);
   const decisions = store.projectDecisionFacts(projectId);
-  const signatures = new Map(decisions.map(fact => [fact.id, factFingerprint(fact)]));
-  const seen = Object.fromEntries([...signatures].map(([id, hash]) => [id, compactFingerprint(hash)]));
-  const recentSignature = fingerprint([...candidates.values()].map(fact => signatures.get(fact.id) ?? factFingerprint(fact)));
-  const recentChanged = recentSignature !== previous?.recent;
-  const changed = !previous || !hasCurrentCheckpoint(stored) || recentChanged
-    || JSON.stringify(seen) !== JSON.stringify(previous.seen);
-  const activeHashes = new Set(Object.values(seen));
-  const comparedPairs = new Map((previous?.pairs ?? []).filter(pair => pair.every(hash => activeHashes.has(hash)))
-    .map(pair => [pairKey(pair), pair]));
+  const hashes = new Map(decisions.map(fact => [fact.id, compactFingerprint(factFingerprint(fact))]));
+  const tracked = decisions.map(({ id, created_at }) => ({ id, rank: [Date.parse(created_at), factIdHash(id)] satisfies FactRank }))
+    .sort((a, b) => newestFirst(a.rank, b.rank)).slice(0, seenLimit);
+  const seen = Object.fromEntries(tracked.map(({ id, rank }) => [rank[1], hashes.get(id)!]));
+  const oldest = decisions.length > seenLimit ? tracked.at(-1)!.rank : null;
+  const recentSignature = fingerprint([...candidates.values()].map(factFingerprint));
+  return { candidates, decisions, hashes, tracked, seen, oldest, recentSignature };
+}
+
+function comparisonOptions(store: DistillStore, candidates?: Map<string, Fact>) {
   const read = decisionEvidenceReader(store);
   const options = new Map<string, { fact: Fact; refs: string[] }>();
   const added = new Set<string>();
@@ -210,20 +220,44 @@ export function projectDecisions(store: DistillStore, projectId: string) {
     options.set(`d${options.size + 1}`, { fact, refs });
     added.add(fact.id);
   }
+  if (candidates && candidates.size > 1 && [...candidates.values()].some(isDecision)) {
+    for (const fact of candidates.values()) add(fact, read(fact), recentRecords);
+  }
+  return { options, records, added, add, read, fingerprint: () => fingerprint([
+    [...options.values()].map(({ fact, refs }) => [factFingerprint(fact), refs]), [...records.values()],
+  ]) };
+}
+
+function livePairs(pairs: ComparedPair[], hashes: Map<string, string>) {
+  const active = new Set(hashes.values());
+  return pairs.filter(pair => pair.every(hash => active.has(hash)));
+}
+
+export function projectDecisions(store: DistillStore, projectId: string) {
+  const key = `project_decisions:${projectId}`;
+  const stored = store.getState<unknown>(key);
+  const previous = currentCheckpoint(stored);
+  const snapshot = decisionSnapshot(store, projectId);
+  const { candidates, decisions, hashes, tracked, seen, oldest, recentSignature } = snapshot;
+  const recentChanged = recentSignature !== previous?.recent;
+  const keptPairs = livePairs(previous?.pairs ?? [], hashes);
+  const changed = !previous || !hasCurrentCheckpoint(stored) || recentChanged || keptPairs.length !== previous.pairs.length
+    || JSON.stringify(oldest) !== JSON.stringify(previous.oldest) || JSON.stringify(seen) !== JSON.stringify(previous.seen);
+  const comparedPairs = new Map(keptPairs.map(pair => [pairKey(pair), pair]));
+  const evidence = comparisonOptions(store, changed ? candidates : undefined);
+  const { options, records, added, add, read } = evidence;
   let compared = previous?.compared ?? "", supplemented = false;
   const entries = new Map<string, ReturnType<typeof matchKeys> & { fact: Fact }>();
   if (changed) {
-    if (candidates.size > 1 && [...candidates.values()].some(isDecision)) {
-      for (const fact of candidates.values()) add(fact, read(fact), recentRecords);
-    }
-    compared = fingerprint([
-      [...options.values()].map(({ fact, refs }) => [signatures.get(fact.id) ?? factFingerprint(fact), refs]),
-      [...records.values()],
-    ]);
+    compared = evidence.fingerprint();
     const maxFacts = added.size + extraFacts;
     for (const fact of decisions) entries.set(fact.id, { fact, ...matchKeys(fact) });
-    const updated = new Set(previous ? decisions.filter(fact => seen[fact.id] !== previous.seen[fact.id]).map(fact => fact.id) : []);
-    for (const [newer, old] of relatedDecisions(entries, candidates, updated, seen, comparedPairs, !previous)) {
+    const updated = new Set(previous ? tracked.filter(({ rank }) => {
+      const prior = previous.seen[rank[1]];
+      // An older fact can enter the tracked range when a more recent fact is removed.
+      return prior ? prior !== seen[rank[1]] : !previous.oldest || newestFirst(rank, previous.oldest) <= 0;
+    }).map(({ id }) => id) : []);
+    for (const [newer, old] of relatedDecisions(entries, candidates, updated, hashes, comparedPairs, !previous)) {
       const missing = [newer, old].filter(fact => !added.has(fact.id));
       if (!missing.length || added.size + missing.length > maxFacts) continue;
       const evidence = missing.map(read);
@@ -243,13 +277,12 @@ export function projectDecisions(store: DistillStore, projectId: string) {
     for (const source of sources) for (const target of targets) {
       const newer = entries.get(options.get(source)!.fact.id), old = entries.get(options.get(target)!.fact.id);
       if (!newer || !old || !canPair(newer.fact, old.fact, newer, old)) continue;
-      const pair = comparedPair(seen[newer.fact.id]!, seen[old.fact.id]!);
+      const pair = comparedPair(hashes.get(newer.fact.id)!, hashes.get(old.fact.id)!);
       const id = pairKey(pair);
       if (!comparedPairs.has(id)) comparedPairs.set(id, pair);
     }
   }
-  const pairs = [...comparedPairs.values()].slice(-comparedPairsLimit);
-  const checkpoint = checkpointPrefix + JSON.stringify({ recent: recentSignature, seen, pairs, compared } satisfies DecisionCheckpoint);
+  const pairs = [...comparedPairs.values()];
   const shared = [];
   for (const target of targets) {
     const old = options.get(target)!;
@@ -291,7 +324,16 @@ export function projectDecisions(store: DistillStore, projectId: string) {
       decision_evidence: [...records].map(([id, record]) => ({ id, user_turns: record.user_turns })),
       ...(shared.length ? { shared_scope_phrases: shared } : {}),
     } : {},
-    save() { if (changed) store.setState(key, checkpoint); },
+    save(afterReplacement = false) {
+      if (!changed) return;
+      const live = afterReplacement ? decisionSnapshot(store, projectId) : snapshot;
+      const checkpoint: DecisionCheckpoint = {
+        recent: live.recentSignature, seen: live.seen, oldest: live.oldest,
+        pairs: (afterReplacement ? livePairs(pairs, live.hashes) : pairs).slice(-comparedPairsLimit),
+        compared: afterReplacement ? comparisonOptions(store, live.candidates).fingerprint() : compared,
+      };
+      store.setState(key, checkpointPrefix + JSON.stringify(checkpoint));
+    },
     apply(replacements: DecisionReplacement[]) {
       const liveEvidence = decisionEvidenceReader(store);
       const resolve = (id: string, cite: Citation, scope: DecisionReplacement["scope"]) => {

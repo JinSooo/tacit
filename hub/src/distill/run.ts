@@ -997,7 +997,7 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
         const current = store.project(id);
         if (!current || !stillCurrent()) { discardedCall(d.db, r.call_id); return false; }
         const replaced = decisions?.apply(r.data.decision_replacements ?? []) ?? 0;
-        decisions?.save();
+        decisions?.save(replaced > 0);
         request.apply(r.data, now);
         store.setState(evidenceKey, now);
         if (replaced) {
