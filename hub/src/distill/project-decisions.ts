@@ -98,12 +98,18 @@ function comparedPair(first: string, second: string): ComparedPair {
 
 const pairKey = (pair: ComparedPair) => pair.join(":");
 
+const genericNames = new Set(["全部", "默认", "所有", "其他", "确定", "取消", "是", "否",
+  "all", "default", "none", "other", "yes", "no", "ok", "true", "false", "or", "and", "to"]);
+
 function matchKeys(fact: Fact) {
   const versions = namedVersions(fact.text);
   const keys = [`thread:${fact.thread_id}`, ...[...versions].map(version => `version:${version}`)];
-  for (const match of fact.text.matchAll(/「([^」\n]{2,64})」|『([^』\n]{2,64})』|“([^”\n]{2,64})”|"([^"\n]{2,64})"|`([^`\n]{2,64})`/gu)) {
-    const label = match.slice(1).find(value => value)?.trim();
-    if (label && label.length >= 2) keys.push(`name:${label}`);
+  // Consume the whole quote even when the name will be discarded.
+  for (const [quote] of fact.text.matchAll(/「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|‘[^’\n]*’|《[^》\n]*》|"[^"\n]*"|`[^`\n]*`/gu)) {
+    const label = quote.slice(1, -1).trim();
+    const length = [...label].length;
+    const key = label.toLowerCase();
+    if (length >= 2 && length <= 64 && !genericNames.has(key)) keys.push(`name:${key}`);
   }
   return { keys, versions };
 }
