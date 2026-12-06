@@ -13,32 +13,41 @@ export interface DecisionReplacement {
   scope: { object: string; version: string | null };
 }
 
-function namedVersions(text: string, object?: string) {
-  const result = new Set<string>();
-  for (const match of text.matchAll(/(?<![a-z0-9.])v?\d+(?:\.\d+)*(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9])/gi)) {
-    const token = match[0].toLowerCase(), before = text.slice(0, match.index).trimEnd();
-    // 日期、金额和章节号也可能含小数点；裸数字只有在版本标记或对象名之后才当版本。
-    if (token.startsWith("v") || /[-_+][a-z]/.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
-      || (object !== undefined && token.includes(".") && before.endsWith(object))) result.add(token);
+function normalizeVersion(token: string) {
+  const version = token.toLowerCase().replace(/^v/, "");
+  const [number] = version.split(/[-_+]/, 1);
+  return number!.replace(/(?:\.0)+$/, "") + version.slice(number!.length);
+}
+
+function* versionMentions(text: string, object?: string) {
+  for (const match of text.matchAll(/(?<![a-z0-9.])v?(\d+(?:\.\d+)*)(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9]|[._+-][a-z0-9])/gi)) {
+    const [token, number] = match;
+    const start = match.index, before = text.slice(0, start).trimEnd();
+    // 裸数字只有在版本标记后，或本身带小数点且紧跟在指定对象名后，才算版本。
+    if (/^v/i.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
+      || (object !== undefined && number!.includes(".") && before.endsWith(object))) {
+      yield { version: normalizeVersion(token), start, end: start + token.length };
+    }
   }
-  return result;
+}
+
+function namedVersions(text: string) {
+  return new Set([...versionMentions(text)].map(mention => mention.version));
 }
 
 function matchesScope(turn: string, quote: string, { object, version }: DecisionReplacement["scope"]) {
-  if (version === null) return namedVersions(turn, object).size === 0;
-  const label = version.trim().toLowerCase();
+  const mentions = [...versionMentions(turn, object)];
+  if (version === null) return !mentions.length;
+  const token = version.trim().replace(/^(?:版本|version)\s*[:：]?\s*/i, "");
+  const label = normalizeVersion(token);
   if (!label) return false;
-  const quotedVersions = namedVersions(quote, object);
-  if (quotedVersions.size && (quotedVersions.size > 1 || !quotedVersions.has(label))) return false;
-  const words = quote.toLowerCase();
-  // 在原话上检查边界，防止引文截在 v1-alpha 的 v1 后面。
+  // 按整段原话识别版本，避免把 v1-alpha 的截断引文当作 v1。
   for (let start = turn.indexOf(quote); start >= 0; start = turn.indexOf(quote, start + 1)) {
-    let matched = false;
-    for (let i = words.indexOf(label); i >= 0; i = words.indexOf(label, i + label.length)) {
-      const at = start + i, before = turn.slice(0, at), after = turn.slice(at + label.length);
-      if (!/[a-z0-9](?:[._+-])?$/i.test(before) && !/^(?:[._+-])?[a-z0-9]/i.test(after)) matched = true;
-    }
-    if (!matched) return false;
+    const end = start + quote.length;
+    const quoted = mentions.filter(mention => mention.start < end && mention.end > start);
+    if (quoted.some(mention => mention.version !== label)
+      || !quoted.some(mention => mention.start >= start && mention.end <= end
+        && !/[a-z0-9](?:[._+-])?$/i.test(turn.slice(0, mention.start)))) return false;
   }
   return true;
 }
@@ -106,7 +115,8 @@ function* relatedDecisions(facts: Fact[], recent: Map<string, Fact>, seen: Decis
     const newer = entries.get(newerId), old = entries.get(oldId);
     if (!newer || !old || newerId === oldId || old.fact.origin !== "llm"
       || !newer.keys.some(key => old.keys.includes(key))) return;
-    if (newer.versions.size && old.versions.size && ![...newer.versions].some(version => old.versions.has(version))) return;
+    if (newer.fact.thread_id !== old.fact.thread_id && newer.versions.size && old.versions.size
+      && ![...newer.versions].some(version => old.versions.has(version))) return;
     const key = JSON.stringify([newerId, oldId]);
     if (visited.has(key)) return;
     visited.add(key);
