@@ -8,7 +8,8 @@ import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { eligibleDistillRoot } from "./segment-exclusion.ts";
 import { DistillStore, type ProjectKeys } from "./store.ts";
 
-const MAX_TERMS = 40, MAX_CHARS = 400, RECENT_MS = 30 * 86_400_000;
+// A name is a few words at most. Project names can come from any repo folder, so a whole sentence never qualifies.
+const MAX_TERMS = 40, MAX_CHARS = 400, MAX_TERM_CHARS = 32, MAX_TERM_WORDS = 4, RECENT_MS = 30 * 86_400_000;
 const stopWords = new Set(["项目", "测试", "仓库", "示例", "对方", "其他人", "未知说话人", "我",
   "project", "test", "repo", "repository", "example", "other", "others", "me"]);
 const termShape = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._’'+&-]*$/u;
@@ -31,8 +32,9 @@ function ignoredProject(keys: ProjectKeys, ignored: ProjectKeys) {
 function addProjects(hub: HubDB, add: Add) {
   const store = new DistillStore(hub);
   const ignored = store.ignoredProjectKeys();
-  const archived = new Set(hub.db.prepare<[], { id: string }>(`SELECT COALESCE(project_id,project_hint) id FROM threads
-    GROUP BY 1 HAVING id IS NOT NULL AND MIN(status IN ('archived','abandoned'))=1`).all().map(row => row.id));
+  // A hint counts only until the thread is classified; a thread judged outside the project keeps its stale hint.
+  const archived = new Set(hub.db.prepare<[], { id: string }>(`SELECT COALESCE(project_id,CASE WHEN domain IS NULL THEN project_hint END) id
+    FROM threads GROUP BY 1 HAVING id IS NOT NULL AND MIN(status IN ('archived','abandoned'))=1`).all().map(row => row.id));
   const projects = store.projects().filter(p => !archived.has(p.id) && !ignoredProject(p.keys, ignored));
   if (!projects.length) return;
 
@@ -131,7 +133,8 @@ export function knownTerms(hub: HubDB, now: number): string[] {
     const add: Add = (raw, at, repoAlias = false) => {
       const name = raw.trim().normalize("NFC"), key = name.toLowerCase();
       const length = Array.from(name).length;
-      if (length < 2 || length > MAX_CHARS || !termShape.test(name) || !/\p{L}/u.test(name) ||
+      if (length < 2 || length > MAX_TERM_CHARS || name.split(/\s+/u).length > MAX_TERM_WORDS ||
+          !termShape.test(name) || !/\p{L}/u.test(name) ||
           stopWords.has(key) || redactString(name).text !== name || at > now) return;
       const recent = at >= now - RECENT_MS;
       const existing = names.get(key);
