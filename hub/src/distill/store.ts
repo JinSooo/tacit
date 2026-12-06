@@ -2,7 +2,7 @@ import { correctionFamily, publicRecord } from "../record-catalog.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { frameKey, sliceFrames, type Frame } from "./frames.ts";
 import { chatAliases } from "../chat-aliases.ts";
-import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "../devices/projection-store.ts";
+import { projectionWithdrawal, touchProjectionDay, touchUnreviewedProjectionDays, withdrawProjectionRecord } from "../devices/projection-store.ts";
 import { classifyModelError } from "../llm/error-category.ts";
 import { tryWriteWithoutWaiting } from "../db-busy.ts";
 import { chatKey } from "../chat.ts";
@@ -10,7 +10,7 @@ import { AudioStore } from "../audio.ts";
 import { AUDIO_SOURCES } from "../record-sources.ts";
 import { removeSummariesOf } from "../conversations.ts";
 import { frameRecordsSchema, frameRejectionsSchema } from "./schema.ts";
-import type { HubDB } from "../db.ts";
+import type { HubDB, StoredRecord } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
@@ -475,6 +475,7 @@ export class DistillStore {
     this.sql.prepare("UPDATE frames SET status='new' WHERE id=?").run(f.id);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) VALUES(?,?,?)").run(f.id, threadId, at);
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(localDateString(f.t_start_ms));
+    touchUnreviewedProjectionDays(this.sql, f.t_start_ms, f.t_end_ms, Date.parse(at));
   }
   private refreshActiveMinutes(threadId: string) {
     this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(threadId), threadId);
@@ -843,7 +844,14 @@ export class DistillStore {
     const date = localDateString(Date.parse(original.t_start));
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
     touchProjectionDay(this.sql, date);
+    this.touchSpanningProjectionDrafts(original, Date.now());
     for (const recordId of ids) withdrawProjectionRecord(this.sql, recordId);
+  }
+
+  private touchSpanningProjectionDrafts(record: Pick<StoredRecord, "t_start" | "t_end">, now: number) {
+    const nextDay = localDayStartAt(Date.parse(record.t_start), 1);
+    const end = Date.parse(record.t_end ?? "");
+    if (end > nextDay) touchUnreviewedProjectionDays(this.sql, nextDay, end - 1, now);
   }
 
   removeRecord(id: string, time: string) { this.removeRecords([{id,time}]); }
@@ -906,7 +914,9 @@ export class DistillStore {
     const input = JSON.stringify([...ids]);
     const { threads, frameThreads, projects, factIds } = this.evidenceOwners(input);
     // Draft IDs need an urgent day refresh even if the Hub has never saved this day.
-    const times = [...roots].map(id => this.hub.stored(id)!.t_start);
+    const records = [...roots].map(id => this.hub.stored(id)!);
+    const times = records.map(record => record.t_start);
+    for (const record of records) this.touchSpanningProjectionDrafts(record, now);
     this.sql.prepare("UPDATE chat_alias_state SET reset=hex(randomblob(16)) WHERE k=1").run();
     const changedFrames = this.removeFrameEvidence(ids, true);
     this.sql.prepare("DELETE FROM pending_frame_records WHERE record_id IN (SELECT value FROM json_each(?))").run(input);
@@ -938,9 +948,12 @@ export class DistillStore {
 
   removeRecords(records: { id: string; time: string }[]) {
     const removed = new Set(records.map(r => r.id)), input = JSON.stringify([...removed]);
+    const now = Date.now();
     for (const {id} of records) {
       const record = this.hub.stored(id);
-      if (record && AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device);
+      if (!record) continue;
+      this.touchSpanningProjectionDrafts(record, now);
+      if (AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device);
     }
     removeSummariesOf(this.hub, [...removed]);
     const { threads, projects, factIds } = this.evidenceOwners(input);
