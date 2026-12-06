@@ -1,6 +1,7 @@
 package top.jinso.tacit.audio
 
 import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.SPEAKER_OTHER
 import top.jinso.tacit.core.speakerNumber
 import org.json.JSONArray
 import org.json.JSONObject
@@ -78,13 +79,17 @@ internal fun unusedVoices(speakers: List<JSONObject>, clips: List<JSONObject>, m
 
 internal fun transcriptSpeakerLabel(speaker: JSONObject?, mac: MacVoiceprint? = null, number: () -> Int): String {
     if (isMeSpeaker(speaker, mac)) return SPEAKER_ME
-    return speaker?.optString("name")?.takeIf(String::isNotEmpty) ?: speakerNumber(number())
+    return speaker?.optString("name")?.takeIf(String::isNotEmpty)
+        ?: number().let { if (it == UNNUMBERED) SPEAKER_OTHER else speakerNumber(it) }
 }
 
 /** A voice heard this long has a stable center; shorter ones only attach to such voices (as on the Mac). */
 internal const val PARTICIPANT_BIG_SECONDS = 6.0
 internal const val PARTICIPANT_JOIN = 0.5
 internal const val PARTICIPANT_ATTACH = 0.3
+
+/** Label of a voice too short to tell apart yet: shown as plain "对方". */
+internal const val UNNUMBERED = 0
 
 internal data class Participant(val number: Int, val center: FloatArray, val seconds: Double)
 
@@ -219,11 +224,18 @@ internal class AudioLedger(private val store: AudioStore) {
         return conversation
     }
 
+    /**
+     * This voice's participant number in [conversation], or [UNNUMBERED] while it is a few short lines that match
+     * nobody: such fragments are mostly one person's first words or noise, and numbering each one gave a single
+     * conversation dozens of "对方 N" (2026-12-06 on a real phone: 2926 numbered others in 203 conversations, 2556 of
+     * them under 6 s). An unnumbered voice is judged again each time it is heard, so it gets a number once it is long
+     * enough or matches someone; lines already published keep plain "对方".
+     */
     private fun participantLabel(conversation: JSONObject, speaker: String): Int {
         val labels = conversation.getJSONObject("labels")
-        if (labels.has(speaker)) return labels.getInt(speaker)
+        if (labels.optInt(speaker, UNNUMBERED) != UNNUMBERED) return labels.getInt(speaker)
         val voices = store.speakers().associateBy { it.getString("id") }
-        val numbers = labels.keys().asSequence().map { it to labels.getInt(it) }.toList()
+        val numbers = labels.keys().asSequence().map { it to labels.getInt(it) }.filter { it.second != UNNUMBERED }.toList()
         val participants = numbers.groupBy({ it.second }, { voices[it.first] }).mapNotNull { (number, members) ->
             val known = members.filterNotNull().mapNotNull { m ->
                 m.vectorOrNull("vector")?.let { AudioPolicy.unit(it) to m.optDouble("seconds", 0.0) }
@@ -240,7 +252,8 @@ internal class AudioLedger(private val store: AudioStore) {
         val center = own?.vectorOrNull("vector")
         val joined = if (center != null && participants.all { it.center.size == center.size })
             joinParticipant(participants, center, own.optDouble("seconds", 0.0)) else null
-        labels.put(speaker, joined ?: ((numbers.maxOfOrNull { it.second } ?: 0) + 1))
+        val seconds = own?.optDouble("seconds", 0.0) ?: 0.0
+        labels.put(speaker, joined ?: if (seconds < PARTICIPANT_BIG_SECONDS) UNNUMBERED else (numbers.maxOfOrNull { it.second } ?: 0) + 1)
         return labels.getInt(speaker)
     }
 
@@ -248,7 +261,8 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun participantName(conversation: JSONObject?, number: Int, speaker: String, mac: MacVoiceprint?,
         find: (String) -> JSONObject? = ::findSpeaker, isMe: (JSONObject) -> Boolean = { isMeSpeaker(it, mac) }): String {
         val labels = conversation?.optJSONObject("labels")
-        val members = labels?.keys()?.asSequence()?.filter { labels.getInt(it) == number }?.toList().orEmpty()
+        val members = if (number == UNNUMBERED) emptyList()
+            else labels?.keys()?.asSequence()?.filter { labels.getInt(it) == number }?.toList().orEmpty()
         val voices = (listOf(speaker) + (members - speaker)).mapNotNull(find)
         if (voices.any(isMe)) return SPEAKER_ME
         return transcriptSpeakerLabel(voices.firstOrNull { it.optString("name").isNotEmpty() } ?: find(speaker), mac) { number }

@@ -99,6 +99,9 @@ test("说话人按现在的状态叫：我写“我”，别人按出场顺序�
   // 采集端另存的每句说话人删掉以后，同一个 id 在这段里仍是同一个对方。
   const again = speakerNamer(ctx.db)();
   expect([again("说话人 Z", c), again("说话人 Z", d), again("说话人 Z", c), again(la, a)]).toEqual(["对方 1", "对方 2", "对方 1", "我"]);
+  // 采集端认不出是谁的短句只写“对方”，这里也不编号，也不占后面的号。
+  const plain = speakerNamer(ctx.db)();
+  expect([plain("对方", c), plain("对方"), plain("说话人 Z", d)]).toEqual(["对方", "对方", "对方 1"]);
 });
 
 function fakeLLM(out: { title: string; summary: string; points: string[] } | null = { title: "线上评审复盘", summary: "我和同事复盘了刚结束的评审。", points: ["等对方反馈"] }) {

@@ -69,76 +69,103 @@ internal object VoiceDiagnostics {
         out.toString()
     }
 
-    private class Voice(var center: FloatArray, var seconds: Double)
+    private class Voice(var center: FloatArray, var seconds: Double) {
+        fun add(v: FloatArray, w: Double) {
+            center = AudioPolicy.unit(FloatArray(v.size) { ((center[it] * seconds + v[it] * w) / (seconds + w)).toFloat() })
+            seconds += w
+        }
+    }
 
     /**
-     * Would judging "me" inside each conversation alone, with no voices kept across conversations, find the user as
-     * often as today's voices do? Recomputes every retained utterance's voiceprint (minutes of CPU), clusters per
-     * conversation like [AudioLedger.assign] does globally, and compares conversations where "me" is present.
+     * How many "对方" one conversation gets, from the utterance voiceprints already in the index (seconds, no
+     * re-embedding): today's numbers, the Mac-style whole-conversation consolidation, and first-sight numbering
+     * with this conversation's own voices, with and without letting short voices join a short participant.
      */
-    fun perConversation(runtime: AudioRuntime, log: (String) -> Unit) {
-        val dir = runtime.models.current() ?: return log("no speech models")
-        data class Row(val clip: String, val start: Int, val length: Int, val today: Boolean)
-        val (mac, conversations) = synchronized(runtime.lock) {
-            val mac = runtime.macVoiceprint() ?: return log("no computer voiceprint")
-            val voices = runtime.store.speakers().associateBy { it.getString("id") }
-            mac to runtime.store.clips().filter { it.getBoolean("analyzed") && runtime.store.exists(it.getString("id")) }
-                .groupBy { it.optString("conversation") }.filterKeys { it.isNotEmpty() }
-                .mapValues { (_, clips) -> clips.sortedBy { it.getLong("start") }.flatMap { clip ->
-                    clip.getJSONArray("utterances").objects().map { u ->
-                        Row(clip.getString("id"), u.getInt("start"), u.getInt("length"), isMeSpeaker(voices[u.getString("speaker")], mac))
-                    }
-                } }
-        }
+    fun participants(runtime: AudioRuntime, log: (String) -> Unit) = synchronized(runtime.lock) {
+        val mac = runtime.macVoiceprint() ?: return@synchronized log("no computer voiceprint")
         val print = AudioPolicy.unit(mac.vector)
-        fun isMe(v: Voice) = v.seconds >= MAC_ME_MIN_SECONDS && AudioPolicy.cosine(AudioPolicy.unit(v.center), print) >= mac.threshold
-        var today = 0; var byVoice = 0; var byParticipant = 0; var onlyToday = 0; var onlyNew = 0; var done = 0
-        val started = System.currentTimeMillis()
-        LocalSpeechEngine(dir).use { engine ->
-            for ((_, rows) in conversations) {
-                val voices = mutableListOf<Voice>()
-                val heard = mutableListOf<Pair<Voice, Double>>()
-                for ((clipId, list) in rows.groupBy { it.clip }) {
-                    val pcm = synchronized(runtime.lock) { if (runtime.store.exists(clipId)) runtime.store.pcm(clipId) else null } ?: continue
-                    try {
-                        for (r in list) {
-                            if (r.start < 0 || r.start + r.length > pcm.size) continue
-                            val v = engine.voiceprint(pcm.copyOfRange(r.start, r.start + r.length)) ?: continue
-                            val seconds = r.length.toDouble() / SAMPLE_RATE
-                            val best = voices.maxByOrNull { AudioPolicy.cosine(it.center, v) }
-                            val voice = if (best != null && AudioPolicy.cosine(best.center, v) >= .6) best.also { b ->
-                                b.center = AudioPolicy.unit(FloatArray(v.size) { ((b.center[it] * b.seconds + v[it] * seconds) / (b.seconds + seconds)).toFloat() })
-                                b.seconds += seconds
-                            } else Voice(v, seconds).also { voices += it }
-                            heard += voice to seconds
-                        }
-                    } finally { pcm.fill(0f) }
+        fun isMe(center: FloatArray, seconds: Double) = seconds >= MAC_ME_MIN_SECONDS && AudioPolicy.cosine(AudioPolicy.unit(center), print) >= mac.threshold
+        val store = runtime.store
+        val voices = store.speakers().associateBy { it.getString("id") }
+        val labelsOf = (store.index.optJSONArray("conversations")?.objects().orEmpty()).associate { it.getString("id") to it.optJSONObject("labels") }
+        data class U(val speaker: String, val v: FloatArray, val seconds: Double)
+        val conversations = store.clips().filter { it.getBoolean("analyzed") && store.exists(it.getString("id")) }
+            .groupBy { it.optString("conversation") }.filterKeys { it.isNotEmpty() }
+            .mapValues { (_, clips) -> clips.sortedBy { it.getLong("start") }.map { clip ->
+                clip.getJSONArray("utterances").objects().sortedBy { it.getInt("start") }.mapNotNull { u ->
+                    u.vectorOrNull("vector")?.let { U(u.getString("speaker"), AudioPolicy.unit(it), u.getInt("length").toDouble() / SAMPLE_RATE) }
                 }
-                // Participants: voices joined the way a conversation's "对方 N" numbering joins them.
-                val numbers = HashMap<Voice, Int>(); val participants = mutableListOf<Participant>()
-                for (voice in voices) {
-                    val joined = joinParticipant(participants, voice.center, voice.seconds)
-                    val number = joined ?: (participants.size + 1)
-                    numbers[voice] = number
-                    val old = participants.firstOrNull { it.number == number }
-                    if (old == null) participants += Participant(number, voice.center.copyOf(), voice.seconds)
-                    else {
-                        participants.remove(old)
-                        val total = old.seconds + voice.seconds
-                        participants += Participant(number, AudioPolicy.unit(FloatArray(voice.center.size) {
-                            ((AudioPolicy.unit(old.center)[it] * old.seconds + voice.center[it] * voice.seconds) / total).toFloat()
-                        }), total)
-                    }
-                }
-                val meParticipants = participants.filter { isMe(Voice(it.center, it.seconds)) }.map { it.number }.toSet()
-                val t = AudioPolicy.mePresent(rows.filter { it.today }.sumOf { it.length.toDouble() / SAMPLE_RATE })
-                val v = AudioPolicy.mePresent(heard.filter { isMe(it.first) }.sumOf { it.second })
-                val p = AudioPolicy.mePresent(heard.filter { numbers[it.first] in meParticipants }.sumOf { it.second })
-                if (t) today++; if (v) byVoice++; if (p) byParticipant++
-                if (t && !(v || p)) onlyToday++; if (!t && (v || p)) onlyNew++
-                if (++done % 20 == 0) log("progress $done/${conversations.size}")
-            }
+            } }
+        fun cluster(list: List<U>, into: MutableList<Voice>): List<Voice> = list.map { u ->
+            val best = into.maxByOrNull { AudioPolicy.cosine(it.center, u.v) }
+            if (best != null && AudioPolicy.cosine(best.center, u.v) >= .6) best.also { it.add(u.v, u.seconds) }
+            else Voice(u.v, u.seconds).also { into += it }
         }
-        log("per-conversation conversations=${conversations.size} mePresent: today=$today perVoice=$byVoice perParticipant=$byParticipant onlyToday=$onlyToday onlyPerConversation=$onlyNew seconds=${(System.currentTimeMillis() - started) / 1000}")
+        // First-sight numbering, clip by clip, as AudioLedger.attach does but with this conversation's voices.
+        // mode 0: today's rule; 1: short voices may join a short participant; 2: short voices that join nobody stay
+        // unnumbered ("对方") and are judged again with each later clip. Returns numbered others and unnumbered seconds.
+        fun firstSight(clips: List<List<U>>, mode: Int): Pair<Int, Double> {
+            val local = mutableListOf<Voice>(); val number = HashMap<Voice, Int>(); val spoken = HashMap<Voice, Double>()
+            for (clip in clips) {
+                val heard = cluster(clip, local)
+                clip.zip(heard).forEach { (u, v) -> spoken.merge(v, u.seconds, Double::plus) }
+                for (voice in heard.distinct()) {
+                    if ((number[voice] ?: 0) > 0) continue
+                    val parts = number.entries.filter { it.value > 0 }.groupBy({ it.value }, { it.key }).map { (n, members) ->
+                        val sum = FloatArray(voice.center.size)
+                        for (m in members) for (i in sum.indices) sum[i] += (m.center[i] * m.seconds).toFloat()
+                        Participant(n, sum, members.sumOf { it.seconds })
+                    }
+                    val joined = joinParticipant(parts, voice.center, voice.seconds) ?: if (mode != 1) null else
+                        parts.map { it.number to AudioPolicy.cosine(AudioPolicy.unit(it.center), voice.center) }
+                            .filter { it.second >= PARTICIPANT_JOIN }.maxByOrNull { it.second }?.first
+                    number[voice] = joined ?: if (mode == 2 && voice.seconds < PARTICIPANT_BIG_SECONDS) 0
+                        else (number.values.maxOrNull() ?: 0) + 1
+                }
+            }
+            val parts = number.entries.filter { it.value > 0 }.groupBy({ it.value }, { it.key })
+            val others = parts.count { (_, members) ->
+                val sum = FloatArray(members.first().center.size)
+                for (m in members) for (i in sum.indices) sum[i] += (m.center[i] * m.seconds).toFloat()
+                !isMe(sum, members.sumOf { it.seconds })
+            }
+            return others to number.filterValues { it == 0 }.keys.sumOf { spoken[it] ?: 0.0 }
+        }
+        // Whole conversation at once, like AudioWorkerLogic.consolidate on the Mac.
+        fun offline(all: List<U>): Int {
+            val local = mutableListOf<Voice>(); cluster(all, local)
+            val groups = local.filter { it.seconds >= PARTICIPANT_BIG_SECONDS }.sortedByDescending { it.seconds }
+                .map { Voice(it.center.copyOf(), it.seconds) }.toMutableList()
+            while (true) {
+                var best: Triple<Int, Int, Double>? = null
+                for (i in groups.indices) for (j in i + 1 until groups.size) {
+                    val c = AudioPolicy.cosine(groups[i].center, groups[j].center)
+                    if (c >= PARTICIPANT_JOIN && c > (best?.third ?: -2.0)) best = Triple(i, j, c)
+                }
+                val (i, j) = best ?: break
+                groups[i].add(groups[j].center, groups[j].seconds); groups.removeAt(j)
+            }
+            val shortAlone = local.count { s -> s.seconds < PARTICIPANT_BIG_SECONDS &&
+                groups.none { AudioPolicy.cosine(it.center, s.center) >= PARTICIPANT_ATTACH } }
+            return groups.count { !isMe(it.center, it.seconds) } + shortAlone
+        }
+        var otherSeconds = 0.0; var unnumberedSeconds = 0.0
+        val rows = conversations.map { (id, clips) ->
+            val all = clips.flatten()
+            val labels = labelsOf[id]
+            val byNumber = all.groupBy { labels?.optInt(it.speaker, -1) ?: -1 }.filterKeys { it > 0 }
+            val meNumbers = labels?.keys()?.asSequence()?.filter { isMeSpeaker(voices[it], mac) }?.map { labels.getInt(it) }?.toSet().orEmpty()
+            val others = byNumber.filterKeys { it !in meNumbers }
+            val unnumbered = firstSight(clips, 2)
+            otherSeconds += all.filter { (labels?.optInt(it.speaker, -1) ?: -1) !in meNumbers }.sumOf { it.seconds }
+            unnumberedSeconds += unnumbered.second
+            listOf(others.size, others.count { (_, us) -> us.sumOf { it.seconds } < PARTICIPANT_BIG_SECONDS },
+                offline(all), firstSight(clips, 0).first, firstSight(clips, 1).first, all.size, unnumbered.first)
+        }
+        fun total(i: Int) = rows.sumOf { it[i] }
+        log("participants conversations=${rows.size} others: now=${total(0)} (short<6s ${total(1)}) wholeConversation=${total(2)} firstSightLocal=${total(3)} firstSightShortJoins=${total(4)} shortUnnumbered=${total(6)}")
+        log("unnumbered speech: ${"%.0f".format(unnumberedSeconds)}s of ${"%.0f".format(otherSeconds)}s others")
+        for (n in listOf(3, 5, 10)) log("conversations with >=$n others: now=${rows.count { it[0] >= n }} whole=${rows.count { it[2] >= n }} local=${rows.count { it[3] >= n }} shortJoins=${rows.count { it[4] >= n }} shortUnnumbered=${rows.count { it[6] >= n }}")
+        rows.sortedByDescending { it[0] }.take(8).forEach { log("  top: utterances=${it[5]} now=${it[0]} short=${it[1]} whole=${it[2]} local=${it[3]} shortJoins=${it[4]} shortUnnumbered=${it[6]}") }
     }
 }

@@ -328,7 +328,8 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   #expect(try await worker.run() == 0)
   let record = try #require(hub.records.first)
   let body = try #require(record["body"] as? String)
-  #expect(body.contains(" 我：")); #expect(body.contains(" 对方 1："))
+  // 对方只说了 3 秒，太短不编号。
+  #expect(body.contains(" 我：")); #expect(body.contains(" 对方："))
   #expect(hub.uploads.isEmpty)
   #expect((record["people"] as? [String]) == [])
 }

@@ -521,7 +521,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - 来源由 `speakers.mic` 持久记录：每次上传 `track="mic"` 置 1，逐条声纹被跳过、删除或保留期清理后不重置；合并说话人时保留任一方的麦克风来源。数据库 v10 在 `BEGIN IMMEDIATE` 事务内先查列再添加，按现有 `voice_embeddings` 的麦克风行回填，可重复打开。
 - 待确认操作（`POST /v1/pending/:id`）：`me`（就是我：`is_me=1`、`name="我"`）、`ignore`（不是我）。声音项不再接受 `rename`、`merge_into`（2026-12-06）。处理后删掉这个说话人的试听样本。`GET /v1/pending` 里 voice 项的 payload 补 `{ speaker_id, label, conversations, seconds, samples: [{ id, mime }], samples_pending: bool }`。
 - 标了"我"或起了已有的名字：确认后立即和已确认的同名说话人（"我"按 `is_me`）合并，不留多个"我"。
-- **只留我**（2026-12-06）：有一个 `is_me=1` 的说话人后，`/v1/audio/sync` 和标出“我”时删掉其余所有说话人（被并进“我”的旧编号除外）连同它们的 `voice_embeddings`、`voice_samples`、`sample_requests`，没回答的声音待确认项记成 `resolution='forgotten'`。上传 embeddings 时不当场删：返回的 `speaker_id` 紧接着要用于 `/v1/audio/lines`。删除前先记下 `label_seq`。`conversation_lines` 里指向已删说话人的 id 保留，显示时同一个 id 在这段里是同一个“对方 N”。
+- **只留我**（2026-12-06）：有一个 `is_me=1` 的说话人后，`/v1/audio/sync` 和标出“我”时删掉其余所有说话人（被并进“我”的旧编号除外）连同它们的 `voice_embeddings`、`voice_samples`、`sample_requests`，没回答的声音待确认项记成 `resolution='forgotten'`。上传 embeddings 时不当场删：返回的 `speaker_id` 紧接着要用于 `/v1/audio/lines`。删除前先记下 `label_seq`。`conversation_lines` 里指向已删说话人的 id 保留，显示时同一个 id 在这段里是同一个“对方 N”；正文写的是不编号的“对方”时照样显示“对方”。
 - **清理空壳**：`status=new`、没有任何逐条声纹、转写里也没按 id 引用、没有别人并进来的说话人，累计不到 6 秒或超过录音保留期没更新的直接删掉（对话跳过、删除、`/v1/audio/sync` 时检查）。编号只增不减（`audio_settings.label_seq`），删掉的编号不再发出。
 - `voiceprint` 下发 `is_me=1` 的说话人中心（有多个时按秒数加权合并），`threshold` 取 `audio_settings.me_threshold`，默认 0.49。
 - **删除联动**：删掉一条 `source=mac.audio` 的记录时，同一事务里删掉它 `source_ref` 对应的 `voice_embeddings` 行，并把 `source_ref` 加进待下发的 `delete_conversations`，采集端删本机音频后回 ack。
@@ -541,7 +541,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
    - `source: "mac.audio"`，`source_ref: conversation_id`，`kind: "span"`，`t_start`、`t_end` 取对话首尾。
    - `title` 由时间段和出现的角色生成，例如 `对话 · HH:MM–HH:MM · 我、对方`。
    - `body`：每段一行 `[HH:MM:SS] 标签：文字`，按时间排序。
-   - 麦克风声纹中心达到本人阈值的段标记为“我”，其余按这段对话里第一次开口的先后标记为“对方 1”“对方 2”，认不出是谁的短句标“对方”；新记录的 `people` 为空数组。
+   - 麦克风声纹中心达到本人阈值的段标记为“我”，其余按这段对话里第一次开口的先后标记为“对方 1”“对方 2”，认不出是谁的短句和归并后仍不到 6 秒的说话人标“对方”；新记录的 `people` 为空数组。
    - 去掉仅符号的识别结果。对话有明显主语言时，去掉时长不足 2 秒且只有一两个字或一个短英文词的异语言片段。`capture.confidence` 在模型提供时保留各段均值。
    - `context: { app: 第一个会议软件或 null, extra: { speech_seconds, mic_dbfs, sys_dbfs, tracks } }`。
    - `media: [{ path: "audio/<日期>/<id>", kind: "audio", expires: t_end + 保留天数（不自动清除时为 null） }]`。
@@ -722,7 +722,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 手机重发已学到退出标记、仍可同步的录音时，在该条发送副本内写 `distill_excluded: true`，修正也带保护字段。中枢在认证的 Android 上传时识别该字段，原文和退出标记在同一事务写入。重复原文须核对内容和归属才合并标记。修正仍按原有权限校验，其原文必须已退出整理。旧中枢的记录校验会拒收带字段的记录，手机见不到支持该字段的回执时保留这些条目待发，其他记录照常同步。直连和信箱都保护原文，回执丢失后按原 ID 重试。手机首次学到某段的退出标记时，其他中枢已确认收到的同一段重新列为待发，下次连到那个中枢时带标记补发一次。用户在手机上让一段录音退出整理时，所有已确认收到它的中枢（含当前中枢）都这样补发一次。当前配对在送达记录启用前已收到的录音同样补发。字段只在上传使用。
 - 手机上删的记录先进本地删除队列，经 `delete` 发出、成功后出队；本地墓碑阻止同一条再次上传。
 - 触发：有新记录后 30 秒、打开应用、网络恢复，以及 WorkManager 每 15 分钟一次（要求有网络）。连不上就指数退避，最长 1 小时；手机可以攒几天数据。
-- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，其余写「对方 N」，N 是这场对话里的出场顺序。手机认出“我”以后，别人的声音在这场对话结束后删掉，见 `docs/rules/audio.md`。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
+- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，其余写「对方 N」，N 是这场对话里的出场顺序；这场里不到 6 秒、又归不到已编号的人的声音写「对方」，不编号。手机认出“我”以后，别人的声音在这场对话结束后删掉，见 `docs/rules/audio.md`。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
 - `android.notification` 和 `android.usage` 仅保留对历史记录的兼容读取，不再新增；旧的 `android.notification` 只可搜索，不进时间线和整理。
 - `android.notification` 的 `title` 是会话名，`body` 是「发送人：正文」或仅正文。中枢把它当作收到的聊天。整理时在前后各两分钟内按会话、发送人和正文比对 Mac 微信，手机预览可为足够长的正文前缀；命中时使用 Mac 记录，手机原文仍可搜索。通知有应用包名时仅微信参与比对，否则用其余条件判断。
 - `android.usage` 只提供应用名和使用时段。
