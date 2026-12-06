@@ -53,6 +53,7 @@ private data class ConversationContent(
 @Composable
 internal fun ConversationDetail(
     records: List<HistoryRecord>, app: TacitApp, vault: Vault, onBack: () -> Unit, notify: (String) -> Unit,
+    target: ConversationSearchTarget?,
     onSelect: (HistoryRecord) -> Unit,
 ) {
     val format = uiFormat()
@@ -87,6 +88,7 @@ internal fun ConversationDetail(
         }
     }
     var expanded by rememberSaveable(ordered.first().id) { mutableStateOf(false) }
+    var located by rememberSaveable(target) { mutableStateOf(false) }
     var excluding by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
     if (excluding.isNotEmpty()) AlertDialog(
@@ -179,8 +181,16 @@ internal fun ConversationDetail(
                 else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     reading.forEach { part ->
                         key(part.record.id) {
-                            if (part.corrected) ReadingBody(part.transcript.body, transcript = true)
-                            else TranscriptReading(part.transcript, player)
+                            val match = remember(part, target, located, currentContent != null) {
+                                if (located || currentContent == null || target?.recordId != part.record.id) null
+                                else {
+                                    val turns = if (part.corrected) transcriptParagraphs(part.transcript.body)
+                                        else readableTranscriptTurns(part.transcript.body).map { it.line }
+                                    transcriptMatches(turns, target.query).firstOrNull()
+                                }
+                            }
+                            if (part.corrected) ReadingBody(part.transcript.body, transcript = true, match = match) { located = true }
+                            else TranscriptReading(part.transcript, player, match = match) { located = true }
                         }
                     }
                 }

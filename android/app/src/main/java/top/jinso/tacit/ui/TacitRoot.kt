@@ -51,6 +51,8 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     val mac by rememberConnection(app, vault, resumed)
     val detail = reading.detail
     val conversation = reading.conversation
+    val search = reading.search
+    val searchTarget = reading.searchTarget
     val timelineDays = remember(timeline.days, clock) { timeline.localDays(clock.now, clock.zone) }
     // A null selection follows the device's today, including after a resume or midnight.
     var dayEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -62,7 +64,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
     // Catch-ups follow what you are reading: today's timeline itself, not a page opened over it or another day.
     val todayShown = vault != null && !locked && !settingsOpen && detail == null && conversation.isEmpty() &&
-        timelineItem == null && day == clock.today
+        timelineItem == null && search == null && day == clock.today
     DisposableEffect(todayShown) {
         app.sync.catchUp.todayShown = todayShown
         onDispose { app.sync.catchUp.todayShown = false }
@@ -90,8 +92,12 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     fun back() {
         when {
             detail != null -> reading.detail = null
-            conversation.isNotEmpty() -> reading.conversation = emptyList()
-            else -> selectedItem = null
+            conversation.isNotEmpty() -> {
+                reading.conversation = emptyList()
+                reading.searchTarget = null
+            }
+            timelineItem != null -> selectedItem = null
+            search != null -> reading.search = null
         }
     }
     LaunchedEffect(openAttempt) {
@@ -104,7 +110,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
             locked = true
         }
     }
-    val open = detail != null || conversation.isNotEmpty() || timelineItem != null
+    val open = detail != null || conversation.isNotEmpty() || timelineItem != null || search != null
     BackHandler(open) { back() }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -119,8 +125,9 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 locked -> Page(PageKind.LOCKED)
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
-                conversation.isNotEmpty() -> Page(PageKind.CONVERSATION)
+                conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
                 timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key)
+                search != null -> Page(PageKind.SEARCH)
                 !settingsOpen -> Page(PageKind.HOME)
                 else -> Page(PageKind.SETTINGS)
                 }
@@ -136,6 +143,8 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 // A page animating out keeps the data it was showing after the state has moved on.
                 val shownDetail = rememberLatest(detail?.takeIf { page.kind == PageKind.RECORD && it.id == page.id })
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
+                val shownTarget = rememberLatest(searchTarget?.takeIf { page.kind == PageKind.CONVERSATION && it.recordId == page.id })
+                val shownSearch = rememberLatest(search?.takeIf { page.kind == PageKind.SEARCH })
                 val shownItem = rememberLatest(timelineItem?.takeIf { page.kind == PageKind.TIMELINE && it.key == page.id })
                 // A page underneath keeps its place until you come back; a page you close starts from the top next time.
                 val place = "${page.kind}-${page.id}"
@@ -165,6 +174,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                                     deleted.size
                                 }
                                 reading.conversation = reading.conversation.filterNot { it.id == record.id }
+                                if (reading.conversation.isEmpty()) reading.searchTarget = null
                                 reading.detail = null
                                 notify(if (deletedCount > 1) strings.text(R.string.deleted_record_corrections) else strings.text(R.string.deleted))
                             } catch (_: Exception) { notify(strings.text(R.string.delete_retry)) }
@@ -172,13 +182,20 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                     },
                 )
                         page.kind == PageKind.CONVERSATION -> if (shownConversation != null) {
-                            ConversationDetail(shownConversation, app, store, ::back, ::notify) { reading.detail = it }
+                            ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget) { reading.detail = it }
                 }
+                        page.kind == PageKind.SEARCH -> if (shownSearch != null) {
+                            ConversationSearchPage(shownSearch, store, app, clock, ::back) { hit ->
+                                reading.searchTarget = hit.target
+                                reading.conversation = hit.conversation.records
+                            }
+                        }
                         page.kind == PageKind.TIMELINE -> if (shownItem != null) {
                             TimelineDetails(app, shownItem.item, timeline.invalidation, ::back) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
-                            app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.conversation = it }, timelineDays,
+                            app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.search = ConversationSearchState() },
+                            { reading.conversation = it }, timelineDays,
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
                             { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() }, { selectedItem = it.key },
                             macRemoved = mac?.status?.removed == true, health = health,
@@ -200,7 +217,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
 }
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
-private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), TIMELINE(1), CONVERSATION(2), RECORD(3) }
+private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), CONVERSATION(2), RECORD(3) }
 
 private data class Page(val kind: PageKind, val id: String? = null)
 
