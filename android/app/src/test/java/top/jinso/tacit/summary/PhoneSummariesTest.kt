@@ -31,9 +31,12 @@ class PhoneSummariesTest {
         return 200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content.toString())}}}]}"""
     }
 
+    private fun turn(at: Long, speaker: String, text: String, source: ConversationPointSource? = null) =
+        SummaryTurn(at, speaker, listOf(SummaryLine(text, source)))
+
     private fun SummaryClient.summarize(start: Long, end: Long, text: String,
         onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary =
-        summarize(start, end, summaryChunks(listOf(SummaryTurn(start, "我", text))), onRetryPause)
+        summarize(start, end, summaryChunks(listOf(turn(start, "我", text))), onRetryPause)
 
     private fun systemBytesHash(request: String): String {
         val messages = JSONObject(request).getJSONArray("messages")
@@ -63,21 +66,20 @@ class PhoneSummariesTest {
     }
 
     @Test fun longTranscriptsKeepWholeTurnsAndEvenlySampleAtMostFourChunks() {
-        val turns = (0..8).map { SummaryTurn(0, "我", "话轮${it}。" + "😀".repeat(8)) }
+        val turns = (0..8).map { turn(0, "我", "话轮${it}。" + "😀".repeat(8)) }
         val input = summaryChunks(turns, budget = 27)
         assertTrue(input.omitted)
         assertEquals(9, input.total)
         assertEquals(listOf(1, 3, 6, 9), input.chunks.map { it.index })
         assertEquals(listOf(1, 3, 6, 9), input.chunks.flatMap { it.sources.keys })
-        assertEquals(listOf(0, 2, 5, 8).map { turns[it].text }, input.chunks.map { it.text.substringAfter("我：") })
-        // A monologue longer than the budget is cut, not dropped. Same cases as the hub test.
-        val monologue = "10:05 我：" + "先看展柜。".repeat(5)
-        assertEquals(
-            listOf("10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。"),
-            splitSummaryTurn(monologue, 20),
-        )
-        assertEquals(listOf("长".repeat(12), "长"), splitSummaryTurn("长".repeat(13), 12))
-        val oversized = summaryChunks(listOf(SummaryTurn(0, "我", "先看展柜。".repeat(5))), budget = 20)
+        assertEquals(listOf(0, 2, 5, 8).map { i -> "#0${"⓪①②③④⑤⑥⑦⑧⑨"[i + 1]}${turns[i].lines.single().text}" },
+            input.chunks.map { it.text.substringAfter("我") })
+        // A monologue is cut at sentence boundaries and repeats the header and source.
+        val source = ConversationPointSource("r", "r", 0)
+        val oversized = summaryChunks(listOf(turn(0, "我", "先看展柜。".repeat(5), source)), budget = 20)
+        assertEquals(listOf("先看展柜。".repeat(2), "先看展柜。".repeat(2), "先看展柜。"),
+            oversized.chunks.map { it.text.substringAfter("我").substring(3) })
+        assertEquals(List(3) { source }, oversized.chunks.flatMap { it.sources.values })
         assertFalse(oversized.omitted)
         assertTrue(oversized.chunks.isNotEmpty())
         assertTrue(oversized.chunks.all { it.text.codePointCount(0, it.text.length) <= 20 })
@@ -97,8 +99,8 @@ class PhoneSummariesTest {
         }
         val sources = (0..2).map { ConversationPointSource("r", "r", it) }
         val input = summaryChunks(listOf(
-            SummaryTurn(0, "我", opening, sources[0]), SummaryTurn(7 * minute, "对方 1", middle, sources[1]),
-            SummaryTurn(15 * minute, "我", ending, sources[2]),
+            turn(0, "我", opening, sources[0]), turn(7 * minute, "对方 1", middle, sources[1]),
+            turn(15 * minute, "我", ending, sources[2]),
         ))
         val result = client.summarize(0, 20 * minute, input) {}
         assertEquals(3, prompts.size)
@@ -125,15 +127,15 @@ class PhoneSummariesTest {
         }
         val result = client.summarize(0, minute, input)
         assertEquals(1, prompts.size)
-        assertTrue("小林：周六带底座。" in prompts.single())
-        assertTrue("小林：嗯。" !in prompts.single())
+        assertTrue("小林②周六带底座。" in prompts.single())
+        assertTrue("②嗯。" !in prompts.single())
         assertEquals(listOf("底座和清单", "改时间", "约车辆"), result.points.map(SummaryPoint::text))
         val sources = input.pointSources(result.points)
         assertEquals(listOf(listOf(ConversationPointSource("r","r",2), ConversationPointSource("r","r",3)), emptyList(), emptyList()), sources)
         val corrected = original.copy(id = "correction", body = "改到周五。")
-        assertEquals(ConversationPointSource("r", "correction", 0), summaryTurns(original, corrected, rendered).single().source)
+        assertEquals(ConversationPointSource("r", "correction", 0), summaryTurns(original, corrected, rendered).single().lines.single().source)
         val mismatched = summaryTurns(original, null, rendered.replace("周六", "周日"))
-        assertTrue(mismatched.any { it.text == "周六带底座。" })
+        assertTrue(mismatched.flatMap { it.lines }.any { it.text == "周六带底座。" })
     }
 
     @Test fun decodesBothWireVersionsAndDropsDeletedOrSupersededSources() {
@@ -240,7 +242,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
         assertEquals("Budget", client.summarize(0, minute, "10:00 我：We set the budget.").title)
-        assertEquals("3cce6908a1408db092d43638fa5c1b068d0e1a2dbf52d07c3ec919713cc96348", systemBytesHash(sent.first()))
+        assertEquals("e47b2554f1a3d59e1b04dc7707912be6dc6138df7a627b3b249a8d5dd061b39f", systemBytesHash(sent.first()))
         assertTrue(sent.first().contains("我：We set the budget."))
         assertTrue(sent.last().contains("The previous reply did not match the schema"))
         assertEquals("Check your API key.", SummaryError.AUTH.reason(TestStrings(AppLang.EN)))
@@ -256,7 +258,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${org.json.JSONObject.quote(replies.removeFirst())}}}]}"""
         }
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
-        assertEquals("bffc2101709cfe3299b3abab253b58ed850e43a0f1ac7d3c2f61369947b4a65a", systemBytesHash(sent.first()))
+        assertEquals("bea59263959fbd2019dc9f3384b496f9ad2049775d0ec5a8c14bbc55ff590016", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
     }
 

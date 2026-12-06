@@ -45,6 +45,7 @@ def render(contract: dict) -> str:
         "}",
         "",
         "internal object SummaryContract {",
+        f'    const val LINE_DIGITS = {kotlin_string(contract["lineDigits"])}',
     ]
     for lang in ("zh", "en"):
         prompt = contract[lang]["systemLines"]

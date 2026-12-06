@@ -137,7 +137,7 @@ test("手机录音分场、区分话轮并按十分钟、字数和私密规则�
   } };
   expect((await conversationStep({ db: ctx.db, llm }, Date.parse(at(78.99)))).calls).toBe(0);
   expect(await conversationStep({ db: ctx.db, llm }, Date.parse(at(140)))).toEqual({ calls: 1, done: 1, pending: 0 });
-  expect(calls[0]!.prompt).toContain("我：我会把校准表交给管理员");
+  expect(calls[0]!.prompt).toContain("我③我会把校准表交给管理员");
   expect(calls[0]!.prompt).not.toContain("私密录音");
   expect(conversationDetail(ctx.db, first.id)).toMatchObject({ state: "ready", title: "温室校准", record_ids: [first.id, next.id] });
   framesAt(150);

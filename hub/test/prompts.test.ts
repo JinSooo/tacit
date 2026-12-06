@@ -148,7 +148,7 @@ test("English and Chinese prompts have matching rules and schema structure", () 
 
 test("English conversation prompt and schema match the reviewed request bytes", () => {
   expect(createHash("sha256").update(CONVERSATION_SYSTEM_EN).digest("hex"))
-    .toBe("1147ae2eb60254f5ae80360b087bcc56eebc914eafe5c00ec372b8a44cc64b17");
+    .toBe("27c9552eb3b58ea3b4d8a55bfaa67b00d5770cd40b68144afea8640d59d66d92");
   expect(createHash("sha256").update(JSON.stringify(CONVERSATION_SCHEMA_EN)).digest("hex"))
     .toBe("936b78f04c5840da8a72126bf66882bd89361c60b5b296a2914d34387c488df4");
 });

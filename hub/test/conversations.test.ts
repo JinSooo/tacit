@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { updateGeneral } from "../src/general-settings.ts";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, conversationsIn, groupConversations, saveSummary, ensureConversationPointSources, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, splitSummaryTurn, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, saveSummary, ensureConversationPointSources, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -122,7 +122,7 @@ test("对话结束 10 分钟后才写总结；太短、私密的不写；写完�
   expect((await conversationStep({ db: ctx.db, llm }, Date.parse(at("10:35:00")))).calls).toBe(0);
   const now = Date.parse(at("15:00:00"));
   expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
-  expect(calls[0]!.prompt).toContain("对方 1：");
+  expect(calls[0]!.prompt).toContain("对方 1②");
   expect(calls[0]!.prompt).not.toContain("说话人 A");
   expect(calls.some(c => c.prompt.includes("13:00"))).toBe(false);
   const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
@@ -186,24 +186,20 @@ test("删掉其中一条记录时总结一起删，下一轮按剩下的重写�
 });
 
 test("切块保留完整话轮，超出四块时均匀取块并标记省略", () => {
-  const inputLines = (texts: string[]) => texts.map((text, line_index) => ({ text,
-    source: { record_id: "fixture", revision_id: "fixture", line_index } }));
-  const turns = inputLines(Array.from({ length: 9 }, (_, i) => `话轮${i}。` + "😀".repeat(8)));
+  const inputTurns = (texts: string[], label = "") => texts.map((text, line_index) => ({ label, lines: [{ text,
+    source: { record_id: "fixture", revision_id: "fixture", line_index } }] }));
+  const turns = inputTurns(Array.from({ length: 9 }, (_, i) => `话轮${i}。` + "😀".repeat(8)));
   const input = summaryChunks(turns, 18);
   expect(input).toMatchObject({
     total: 9, omitted: true,
-    chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: `[${i + 1}] ${turns[i]!.text}` })),
+    chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: `#0${"⓪①②③④⑤⑥⑦⑧⑨"[i + 1]}${turns[i]!.lines[0]!.text}` })),
   });
-  expect(input.chunks.flatMap(chunk => [...chunk.sources.values()])).toEqual([0, 2, 5, 8].map(i => turns[i]!.source));
-  // 一个人连续讲很久，单个话轮就超过预算：切开而不是整条丢掉，后续片段重复“时间 说话人：”。
-  const split = summaryChunks(inputLines(["开头", "长".repeat(13), "结尾"]), 16);
-  expect(split.chunks.map(chunk => chunk.text)).toEqual(["[1] 开头", "[2] " + "长".repeat(11), "[3] 长长\n[4] 结尾"]);
-  expect(split.chunks.flatMap(chunk => [...chunk.sources.values()].map(source => source.line_index))).toEqual([0, 1, 1, 2]);
-  const monologue = "10:05 我：" + "先看展柜。".repeat(5);
-  expect(splitSummaryTurn(monologue, 20)).toEqual([
-    "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。",
+  expect(input.chunks.flatMap(chunk => [...chunk.sources.values()])).toEqual([0, 2, 5, 8].map(i => turns[i]!.lines[0]!.source));
+  const split = summaryChunks(inputTurns(["先看展柜。".repeat(5)], "10:05我"), 20);
+  expect(split.chunks.map(chunk => chunk.text)).toEqual([
+    "10:05我#0①先看展柜。先看展柜。", "10:05我#0②先看展柜。先看展柜。", "10:05我#0③先看展柜。",
   ]);
-  expect(summaryChunks(inputLines([monologue]), 25)).toMatchObject({ total: 3, omitted: false });
+  expect(split.chunks.flatMap(chunk => [...chunk.sources.values()].map(source => source.line_index))).toEqual([0, 0, 0]);
 });
 
 test("要点原话准确回到合并、去重前的记录行，错号或缺号不移除要点", async () => {
@@ -222,7 +218,7 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   });
   const now = Date.parse(at("11:00:00"));
   expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
-  expect(calls[0]!.prompt.match(/^\[\d+\] .*核对接线图。$/gm)).toHaveLength(1);
+  expect(calls[0]!.prompt.match(/核对接线图。/g)).toHaveLength(1);
   const detail = conversationDetail(ctx.db, first.id);
   expect(detail.turns).toHaveLength(1);
   expect(detail.points).toEqual(["检查图纸并带展示底座", "标签照旧", "核对尺寸", "安排车辆"]);
@@ -296,8 +292,8 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   expect(prompts[1]).toContain(ending);
   expect(prompts[2]).toContain("以后面的更正为准");
   expect(prompts[2]!.indexOf(outputs[0]!)).toBeLessThan(prompts[2]!.indexOf(outputs[1]!));
-  expect(prompts[0]!.match(/^\[\d+\]/gm)).toEqual(["[1]", "[2]"]);
-  expect(prompts[1]!.match(/^\[\d+\]/gm)).toEqual(["[3]"]);
+  expect(prompts[0]!.match(/[#0⓪①②③④⑤⑥⑦⑧⑨]+(?=先提议|决定周六)/g)).toEqual(["#0①", "②"]);
+  expect(prompts[1]!.match(/#0③(?=更正)/g)).toEqual(["#0③"]);
   expect(prompts[2]).toContain('"lines":[2]');
   expect(prompts[2]).toContain('"lines":[3]');
   expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({
