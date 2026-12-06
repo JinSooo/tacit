@@ -8,10 +8,11 @@ import CollectorCore
   let decoder = JSONDecoder()
   decoder.keyDecodingStrategy = .convertFromSnakeCase
   let sessionSource = try #require(AgentTools.sessionSources.first)
-  func record(_ source: String, body: String? = nil, remote: [String: String]? = nil) throws -> HistoryRecord {
+  func record(_ source: String, body: String? = nil, remote: [String: String]? = nil, corrects: String? = nil) throws -> HistoryRecord {
     var fields: [String: Any] = ["id": "fixture", "source": source, "t_start": "2026-02-03T09:00:00Z"]
     fields["body"] = body
     fields["search_snippet"] = remote
+    fields["corrects"] = corrects
     return try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: fields))
   }
 
@@ -25,6 +26,25 @@ import CollectorCore
     (try record("mac.audio", remote: ["before": "…00:08] 对方 2：Put the purple ", "match": "kettle", "after": " by the door. [09:00:…"]),
      "…Put the purple kettle by the door. …"),
     (try record("manual.note", body: "Put the purple kettle in crate [B]."), "Put the purple kettle in crate [B]."),
+    (try record("manual.correction", remote: ["before": "…详见 [2] 的紫色 ", "match": "kettle", "after": " 说明…"], corrects: "original"),
+     "…详见 [2] 的紫色 kettle 说明…"),
+    (try record("manual.correction", body: "[10:30:00] 站会：检查 kettle", corrects: "original"),
+     "[10:30:00] 站会：检查 kettle"),
+    (try record("manual.correction", body: "[我] 检查 kettle", corrects: "original"), "[我] 检查 kettle"),
+    (try record(sessionSource, remote: ["before": "…把按钮上的 [AI] ", "match": "kettle", "after": " 换成 [助手]，然后 [我] 也换…"]),
+     "…把按钮上的 [AI] kettle 换成 [助手]，然后 [我] 也换…"),
+    (try record(sessionSource, remote: ["before": "…[AI] ", "match": "kettle", "after": " 是按钮上的文字"]),
+     "…[AI] kettle 是按钮上的文字"),
+    (try record(sessionSource, remote: ["before": "[我] ", "match": "kettle", "after": " 是按钮上的文字"]),
+     "kettle 是按钮上的文字"),
+    (try record("mac.audio", remote: ["before": "…30:15 到达机场 ", "match": "kettle", "after": " 在行李里"]),
+     "…30:15 到达机场 kettle 在行李里"),
+    (try record("mac.audio", remote: ["before": "…2：0 领先 ", "match": "kettle", "after": " 在看台上"]),
+     "…2：0 领先 kettle 在看台上"),
+    (try record("mac.audio", remote: ["before": "…人：虚构向导 ", "match": "kettle", "after": " 在门边"]),
+     "…人：虚构向导 kettle 在门边"),
+    (try record("mac.audio", remote: ["before": "…我：负责看管 ", "match": "kettle", "after": " 到收馆"]),
+     "…我：负责看管 kettle 到收馆"),
   ] {
     let snippet = try #require(SearchResultRow.snippet(row, query: "kettle"))
     #expect(snippet.map(\.text).joined() == expected)

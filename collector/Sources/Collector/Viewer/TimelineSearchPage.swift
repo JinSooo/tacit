@@ -562,42 +562,59 @@ enum SearchResultRow: Identifiable {
   }
 
   static func snippet(_ record: HistoryRecord, query: String) -> [SearchSnippet.Fragment]? {
-    let body = spokenExcerptText(record)
+    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let body = spokenExcerptText(record, raw: raw)
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
     // 命中的是群名、对方名字，或录音里已经去掉的说话人名字时，仍写出这条记录说了什么。
-    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
     let hitInMarker = !query.isEmpty && raw != body && SearchSnippet.forSearchResult(raw, query: query) != nil
     return query.isEmpty || ChatMessage.chat(record) != nil || hitInMarker ? SearchSnippet.browsingPreview(body) : nil
   }
 
-  private static func spokenExcerptText(_ record: HistoryRecord) -> String {
-    let clipped = record.body == nil
-    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
-    let session = AgentTools.session(source: record.source) != nil || record.corrects != nil
-    let audio = AudioSource.isAudio(record.source) || record.corrects != nil
-    guard session || audio else { return raw }
-
-    let sessionMarker = #"\[(?:我|AI)\]"#
-    let audioMarker = #"\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][ \t]*[^\[\]…：:\r\n]+[：:]"#
-    let markers = [session ? sessionMarker : nil, audio ? audioMarker : nil].compactMap { $0 }
-    let start = clipped ? #"(?<![^\s…])"# : #"(?m)^"#
-    // Strip storage syntax before choosing the highlight window or flattening line breaks.
-    var text = raw.replacingOccurrences(of: start + "(?:" + markers.joined(separator: "|") + #")[ \t]*"#,
-                                        with: "", options: .regularExpression)
-    if clipped {
-      // The backend has already cropped and flattened oversized records. A known marker can straddle either edge.
-      if session {
-        text = text.replacingOccurrences(of: #"^…(?:AI|I|我)?\][ \t]*"#, with: "…", options: .regularExpression)
-          .replacingOccurrences(of: #"(?<!\S)\[(?:A|AI|我)?…$"#, with: "…", options: .regularExpression)
+  private static func spokenExcerptText(_ record: HistoryRecord, raw: String) -> String {
+    guard record.corrects == nil else { return raw }
+    guard record.body == nil, let remote = record.searchSnippet else {
+      return SpokenExcerpt.removingMarkers(raw, source: record.source)
+    }
+    // Remote excerpts have already lost their line breaks. Only the uncropped start
+    // and well-defined remnants at the clipping edges can identify a speaker marker.
+    let clippedStart = remote.before.hasPrefix("…")
+    let clippedEnd = remote.after.hasSuffix("…")
+    var text = SpokenExcerpt.removingMarkers(raw, source: record.source, startsAtBody: !clippedStart)
+    if AgentTools.session(source: record.source) != nil {
+      if clippedStart {
+        text = text.replacingOccurrences(of: #"^…(?:AI|I|我)?\][ \t]+"#, with: "…", options: .regularExpression)
       }
-      if audio {
-        let clippedSpeaker = #"(?:我|对方(?: *[0-9]+)?|方(?: *[0-9]+)?|其他人|他人|人|[0-9]+)[：:]"#
-        let clippedStart = #"^…(?:[0-9:]{0,8}\][ \t]*(?:"# + clippedSpeaker + #")?|[ \t]*"# + clippedSpeaker + #"|：)[ \t]*"#
-        text = text.replacingOccurrences(of: clippedStart, with: "…", options: .regularExpression)
-          .replacingOccurrences(of: #"(?<!\S)\[[0-9:]{0,8}(?:\][^…：:\r\n]*)?…$"#, with: "…", options: .regularExpression)
+      if clippedEnd {
+        text = text.replacingOccurrences(of: #"(?<!\S)\[(?:A|AI|我)…$"#, with: "…", options: .regularExpression)
+      }
+    } else if AudioSource.isAudio(record.source) {
+      if clippedStart {
+        text = text.replacingOccurrences(of: #"^…[0-9]{2}:[0-9]{2}\][ \t]*(?:我|对方(?: *[0-9]+)?|其他人)[：:][ \t]*"#,
+                                         with: "…", options: .regularExpression)
+      }
+      if clippedEnd {
+        text = text.replacingOccurrences(of: #"(?<!\S)\[[0-9]{2}:[0-9]{2}:[0-9]{0,2}…$"#,
+                                         with: "…", options: .regularExpression)
       }
     }
     return text
+  }
+}
+
+enum SpokenExcerpt {
+  static func removingMarkers(_ text: String, source: String, startsAtBody: Bool = true) -> String {
+    let pattern: String
+    if AgentTools.session(source: source) != nil {
+      // Match the turn boundaries used by SessionDialogue.
+      let start = startsAtBody ? #"(?:\A|(?<=\n\n))"# : #"(?<=\n\n)"#
+      pattern = start + #"\[(?:我|AI)\] "#
+    } else if AudioSource.isAudio(source) {
+      let start = startsAtBody ? #"(?m)^"# : #"(?<=\n)"#
+      pattern = start + #"\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][ \t]*[^\[\]…：:\r\n]+[：:][ \t]*"#
+    } else {
+      return text
+    }
+    return text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
   }
 }
 
