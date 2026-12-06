@@ -3,6 +3,7 @@ package top.jinso.tacit.audio
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.R
 import top.jinso.tacit.audio.UntranscribedConversationTest.FakeAudioStore
 import java.io.IOException
 import java.util.concurrent.TimeoutException
@@ -15,6 +16,8 @@ class AudioQueueIsolationTest {
         private val analyze: (Float) -> Unit = {},
         private val decode: (Float) -> String = { "transcript" },
         private val streaming: Boolean = false,
+        private val wrapDetector: (SpeechDetector) -> SpeechDetector = { it },
+        private val embed: (Float) -> Unit = {},
     ) : SpeechEngine {
         var releases = 0
         override fun segments(pcm: FloatArray): List<VoiceSegment> {
@@ -22,8 +25,11 @@ class AudioQueueIsolationTest {
             return listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
         }
 
-        override fun detector() = if (streaming) SampleSpeechDetector() else null
-        override fun embedding(samples: FloatArray) = floatArrayOf(1f, 0f)
+        override fun detector() = if (streaming) wrapDetector(SampleSpeechDetector()) else null
+        override fun embedding(samples: FloatArray): FloatArray {
+            embed(samples.first())
+            return floatArrayOf(1f, 0f)
+        }
         override fun transcribe(samples: FloatArray) = decode(samples.first())
         override fun finishTranscription() { releases++ }
     }
@@ -88,6 +94,95 @@ class AudioQueueIsolationTest {
         assertTrue(backing.exists(bad))
     }
 
+    @Test fun streamingVadAcceptAndFlushFailuresChargeOnlyTheBadClipAndKeepDraining() {
+        for (failOnFlush in listOf(false, true)) {
+            for (environment in listOf(false, true)) {
+                val store = FakeAudioStore()
+                val bad = store.add(0, .1f)
+                val good = store.add(40_000, .2f)
+                store.saveClip(store.clip(bad).put("captureRun", "fictional-bad-run"))
+                store.saveClip(store.clip(good).put("captureRun", "fictional-good-run"))
+                val stage = if (failOnFlush) "flush" else "accept"
+                val failure = if (environment) IOException("VAD $stage unavailable")
+                    else IllegalStateException("VAD $stage failure")
+                val speech = SyntheticSpeech(streaming = true, wrapDetector = { detector ->
+                    object : SpeechDetector by detector {
+                        private var badInput = false
+
+                        override fun accept(frame: FloatArray) {
+                            if (frame[0] == .1f) badInput = true
+                            if (badInput && !failOnFlush) throw failure
+                            detector.accept(frame)
+                        }
+
+                        override fun flush() {
+                            if (badInput && failOnFlush) throw failure
+                            detector.flush()
+                        }
+                    }
+                })
+                fun drain() = AudioProcessor(store, Any(), speech).drain({ true }) { error("No consent") }
+
+                if (environment) {
+                    assertSame(failure, assertThrows(IOException::class.java) { drain() })
+                    assertEquals(0, store.clip(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clip(good).getBoolean("analyzed"))
+                } else {
+                    drain()
+                    assertEquals(1, store.clip(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clip(bad).getBoolean("analyzed"))
+                    assertTrue(store.clip(good).getBoolean("analyzed"))
+                    assertFalse(store.clip(good).has(AUDIO_FAILURES))
+                }
+            }
+        }
+    }
+
+    @Test fun failedStreamingOwnerLeavesTheSuccessorAndItsSpeechAvailableForTheNextDrain() {
+        for (failures in listOf(1, 3)) {
+            val store = FakeAudioStore()
+            val block = 30 * SAMPLE_RATE
+            val owner = store.addClip(start, FloatArray(block).apply {
+                fill(.1f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+                fill(.2f, block - 4800)
+            })
+            val tail = store.addClip(start + 30_000, FloatArray(block).apply {
+                fill(.3f, 0, 4800)
+                fill(.4f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+            })
+            for (clip in store.clips()) store.saveClip(clip.put("captureRun", "fictional-shared-run"))
+            var remainingFailures = failures
+            val speech = SyntheticSpeech(streaming = true, embed = {
+                if (it == .1f && remainingFailures > 0) {
+                    remainingFailures--
+                    throw IllegalArgumentException("Synthetic voice embedding failed")
+                }
+            })
+            fun drain() = AudioProcessor(store, Any(), speech).drain({ true }) { error("No consent") }
+
+            repeat(failures) { attempt ->
+                drain()
+                assertEquals(attempt + 1, store.clip(owner).getInt(AUDIO_FAILURES))
+                assertFalse("The owner must be analyzed again", store.clip(owner).getBoolean("analyzed"))
+                assertFalse("The successor must keep its pending analysis", store.clip(tail).getBoolean("analyzed"))
+                assertEquals(.2f, store.pcm(owner).last(), 0f)
+                assertEquals(.3f, store.pcm(tail).first(), 0f)
+            }
+
+            drain()
+            assertTrue(store.clip(tail).getBoolean("analyzed"))
+            if (failures == 1) {
+                val joined = store.clip(owner).getJSONArray("utterances").getJSONObject(1)
+                assertEquals(AudioContinuation(tail, 4800), joined.audioContinuation())
+                assertEquals(AudioContinuation(owner, 4800), store.clip(tail).audioContinuation("previousAudio"))
+            } else {
+                assertTrue(store.clip(owner).audioRetryExhausted())
+                val survivingSpeech = store.clip(tail).getJSONArray("utterances").getJSONObject(0)
+                assertEquals(SAMPLE_RATE, survivingSpeech.getInt("start"))
+            }
+        }
+    }
+
     @Test fun exhaustedManualClipRunsOncePerExplicitRetry() {
         val store = FakeAudioStore()
         val id = store.add(0, .1f)
@@ -109,7 +204,7 @@ class AudioQueueIsolationTest {
         assertEquals(3, calls)
         assertEquals(listOf(true, true, false), retry)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation])
-        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation))
+        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation, recordingEnabled = true))
         process()
         process()
         assertEquals(4, calls)
@@ -117,7 +212,7 @@ class AudioQueueIsolationTest {
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation])
 
         reject = false
-        ledger.retryConfirmedClips(conversation)
+        ledger.retryConfirmedClips(conversation, recordingEnabled = true)
         process()
         assertEquals(5, calls)
         assertEquals(listOf(id), published)
@@ -140,7 +235,13 @@ class AudioQueueIsolationTest {
         assertTrue(failure.transcribePending)
         assertFalse(failure.untranscribedAudioAvailable)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[failure.id])
-        assertEquals(setOf(id), ledger.retryConfirmedClips(failure.id))
+        val paused = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(failure.id, recordingEnabled = false)
+        }
+        assertEquals(R.string.recording_disabled, paused.messageId)
+        assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[failure.id])
+        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertEquals(setOf(id), ledger.retryConfirmedClips(failure.id, recordingEnabled = true))
 
         reject = false
         processor.drain({ true }) { error("Retrying analysis cannot authorize transcription") }
@@ -164,14 +265,48 @@ class AudioQueueIsolationTest {
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation.id])
         assertTrue(conversation.transcribePending)
         assertFalse(conversation.userConfirmed)
-        assertThrows(IllegalArgumentException::class.java) { ledger.retryConfirmedClips(conversation.id) }
+        val needsVoice = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true)
+        }
+        assertEquals(R.string.untranscribed_retry_needs_voice, needsVoice.messageId)
 
-        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation.id) { ledger.eligible(it, true, me) })
+        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, mac = me))
         reject = false
         val published = mutableListOf<String>()
         processor.drain({ true }) { published += it.clipId; "rec:${it.clipId}" }
         assertEquals(listOf(id), published)
         assertFalse(ledger.listConversations().single().userConfirmed)
+    }
+
+    @Test fun pausedAutomaticRetryReportsRecordingOffAndKeepsTheFailureUnqueued() {
+        val store = FakeAudioStore()
+        val id = store.add(0, .1f, seconds = 24)
+        val speech = SyntheticSpeech(decode = { error("Synthetic transcription failed") })
+        val processor = AudioProcessor(store, Any(), speech, me)
+        val ledger = AudioLedger(store)
+        repeat(3) { processor.drain({ true }) { error("Failed audio cannot publish") } }
+        val conversation = ledger.listConversations().single()
+        assertEquals(3, store.clip(id).getInt(AUDIO_FAILURES))
+        assertTrue(conversation.transcribePending)
+        assertFalse(conversation.userConfirmed)
+
+        val paused = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = false, mac = me)
+        }
+        assertEquals(R.string.recording_disabled, paused.messageId)
+        val modelMissing = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, modelsReady = false, mac = me)
+        }
+        assertEquals(R.string.recording_models_missing, modelMissing.messageId)
+        assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation.id])
+        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertTrue(store.exists(id))
+
+        store.dropPcm(id)
+        val expired = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, mac = me)
+        }
+        assertEquals(R.string.untranscribed_expired, expired.messageId)
     }
 
     @Test fun environmentFailurePausesAllWorkWithoutChargingTheCurrentClip() {
