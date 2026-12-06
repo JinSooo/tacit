@@ -31,7 +31,7 @@ You can control cost under **Settings › Advanced › Summaries** on Mac (**Set
 
 ### Why do new activities start with a hollow dot and change later?
 
-As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, Tacit polishes its title and summary in place once.
+As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, a configured summary model can update its title and description in place. See [how the basic Timeline works in the current Mac development build](timeline-and-projects.md#how-activities-are-grouped-and-updated).
 
 ### Why aren't all apps or webpages I opened shown on the Simple timeline?
 
@@ -73,7 +73,7 @@ No. Each device transcribes its own audio locally using on-device speech models,
 Tacit filters out audio that does not involve you:
 
 - **On Mac and Windows**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. Outside meetings, system audio is only used to cancel echo from speakers so music or video playback is not transcribed.
-- **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and a conversation is only transcribed and uploaded when your confirmed voice totals at least 20 seconds.
+- **On Android**: Recording pauses automatically when the phone plays sound through its own speakers (recording continues on headphones or Bluetooth). A local music classifier filters out songs and singing, and automatic transcription needs at least 20 seconds of your confirmed voice in a conversation. If the phone is paired, eligible transcripts can sync to the computer.
 
 See [Sources & recording](sources-and-recording.md) for the full list of meeting apps and voice confirmation rules.
 
@@ -83,11 +83,13 @@ Yes. Every source has an independent toggle in **Settings › Sources** (on Mac,
 
 ### Why does recording download about 280 MB of basic speech models on first use?
 
-Voice activity detection, speaker separation, and speech-to-text run locally on your device. On first use, Tacit downloads the required speech models (~280 MB), verifies every file with SHA-256, and automatically probes mirrors (including ModelScope and GitHub Releases) to pick the fastest source.
+Voice activity detection, speaker separation, and speech-to-text run locally on your device. The basic speech models take about 280 MB to download. On Mac and Windows, Tacit starts the download when you first use recording. On Android, [start the download on the home screen](android-and-sync.md#3-download-the-speech-models).
 
 ## AI tools & MCP
 
 ### Which AI tools can connect to Tacit?
+
+Recording and reading your history work on their own. You can connect an AI tool whenever you want it to look up records for you.
 
 Tacit separates **reading sessions into your Timeline** from **letting AI tools query Tacit over MCP**:
 
@@ -117,7 +119,7 @@ No. AI tools connect with a restricted identity that can only read, search, and�
 
 ### Can I use the Android app without a Mac?
 
-Yes. Android works on its own for local encrypted recording and on-device transcription, and you can optionally configure an OpenAI-compatible model endpoint in Android **Settings › Advanced › Phone conversation summaries** to generate per-conversation summaries directly on your phone. See [Android & sync](android-and-sync.md).
+Yes. Android can record, transcribe, search, and share conversations on its own. **Settings › Advanced › Phone conversation summaries** is optional. Pair with a computer when you want a shared timeline. See [how to get started on Android](android-and-sync.md#use-android-on-its-own).
 
 ### Why does macOS or Windows block Tacit on first launch?
 
@@ -126,12 +128,13 @@ Yes. Android works on its own for local encrypted recording and on-device transc
 
 ### What data can leave my device?
 
-Tacit is local-first, not air-gapped. Specifically, data leaves your device only in these cases:
+Tacit stores your history locally. Here are the ways data can leave your device.
 
 1. **Summary model calls**: When using a cloud API or cloud-backed CLI for summaries, the text needed for summarization is sent to your configured provider.
 2. **AI tool queries**: Records retrieved by an AI tool through MCP enter that tool's conversation context.
 3. **Device sync (optional)**. Paired devices can exchange end-to-end encrypted records directly over the local network or Tailscale. If you enable a relay mailbox, it handles only ciphertext and can see delivery times and message sizes. You can self-host the mailbox or turn it off.
-4. **Update check**: Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers (Windows also fetches `windows-update.json` when installing a signed update). The static host can see the requesting IP address.
+4. **Sharing from Android**. When you use **Share** on a conversation, Android passes readable text to the app you choose.
+5. **Update check**: Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers (Windows also fetches `windows-update.json` when installing a signed update). The static host can see the requesting IP address.
 
 See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and deletion behavior.
 
