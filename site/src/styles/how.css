@@ -22,6 +22,7 @@
 .phone-shots {
   grid-column: 2 / -1;
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 300px));
   /* Each screen sits under the route it shows. */
   grid-template-columns: subgrid;
   gap: 12px clamp(24px, 4vw, 56px);
@@ -56,7 +57,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* One column: keep the phone screens right after the Android route. */
+  /* One column: show both screens side by side after the Android route. */
   .phone-shots {
     grid-column: 1;
     grid-template-columns: repeat(2, minmax(0, 1fr));

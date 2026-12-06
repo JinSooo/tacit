@@ -103,6 +103,8 @@ final class HubClient: @unchecked Sendable {
   private var storedCount = 0
   private var peak = 0
   private var diskStatus = OutboxStatus()
+  /// Discards already followed by a successful delivery; the menu keeps the lifetime count.
+  private var droppedBeforeDelivery = 0
   var outboxStatus: OutboxStatus { lock.lock(); defer { lock.unlock() }; return diskStatus }
   var queuePeak: Int { lock.lock(); defer { lock.unlock() }; return peak }
   private var pendingWrites = 0
@@ -128,7 +130,7 @@ final class HubClient: @unchecked Sendable {
       // A refused request keeps its records on disk, but may never go through on its own.
       // Once the full queue has discarded its oldest records, waiting is no longer the whole story.
       else if networkError != nil, storedCount > 0 {
-        issue = diskStatus.dropped > 0 ? .saveFailed : uploadFailure == nil ? .encryptedOnDisk : .refusedOnDisk
+        issue = diskStatus.dropped > droppedBeforeDelivery ? .saveFailed : uploadFailure == nil ? .encryptedOnDisk : .refusedOnDisk
       }
       else if networkError != nil || storageError != nil { issue = .unavailable }
       else { issue = nil }
@@ -419,6 +421,7 @@ final class HubClient: @unchecked Sendable {
       if current, let status { deliveryMetrics.received(status: status) }
       inFlight = false
       if current { networkError = error; uploadFailure = failureCategory }
+      if current, error == nil, acknowledged != nil { droppedBeforeDelivery = diskStatus.dropped }
       if let done = acknowledged {
         if done.0.remote == nil { sentCount += done.2 }
         else if current { remoteSent = (done.0, (remoteSent?.route == done.0 ? remoteSent?.count ?? 0 : 0) + done.2) }
