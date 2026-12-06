@@ -133,13 +133,76 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   }
   let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
   let audio = [Float](repeating: 0.1, count: 16_000)
-  for (begin, end) in [(0.0, 8.0), (7, 9), (11, 12), (13, 15), (14, 15)] {
+  for (begin, end) in [(0.0, 7.99), (7, 9), (11, 12), (13, 15), (14, 15)] {
     try coordinator.save(audio, track: .sys, start: at(begin), end: at(end), otherSpeechStart: nil)
   }
   let meta = try #require(store.conversations().first)
   #expect(meta.meeting_apps == ["us.zoom.xos"])
   #expect(meta.meeting_periods == [.init(app: "us.zoom.xos", start: at(8), end: at(14))])
   #expect(meta.segments.map(meta.isMeeting) == [false, true, true, true, false])
+}
+
+@Test(arguments: [(5.0, 6.0, 8.5, true, true), (5.0, 6.9, 9.4, true, true), (5.0, 6.0, 16.24, true, true),
+                  (5.0, 6.0, 16.25, true, false), (5.0, 6.0, 8.5, false, false),
+                  (12.0, 13.0, 15.5, false, false)])
+func recorderBackfillsOnlyWithinTheCaptureQueueBudget(start: Double, end: Double, probeTime: Double, usingMicrophone: Bool, meeting: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let base = Date(timeIntervalSince1970: 1_800_000_000)
+  func at(_ second: Double) -> Date { base.addingTimeInterval(second) }
+  var history = MeetingMicrophoneHistory()
+  history.observe(inputBundles: ["us.zoom.xos"], at: at(0))
+  history.observe(inputBundles: [], at: at(3)) // The delayed save must carry the evidence on its own.
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
+  let audio = [Float](repeating: 0.1, count: 16_000)
+  var reads = 0
+  try coordinator.save(audio, track: .sys, start: at(start), end: at(end), otherSpeechStart: nil, at: at(probeTime)) {
+    reads += 1
+    return usingMicrophone ? ["us.zoom.xos"] : []
+  }
+  #expect(reads == 1)
+  if probeTime == 8.5 { coordinator.sampleMeetingMicrophone(enabled: true, at: at(10), read: { [] }) }
+  let meta = try #require(store.conversations().first)
+  let segment = try #require(meta.segments.first)
+  #expect(meta.isMeeting(segment) == meeting)
+}
+
+private enum MeetingConversationEnd: CaseIterable {
+  case silence, shutdown, interruption
+}
+
+@Test(arguments: MeetingConversationEnd.allCases)
+private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: MeetingConversationEnd) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let store = try AudioStore(dataDirectory: root, key: key)
+  let base = Date(timeIntervalSince1970: 1_800_000_000)
+  func at(_ second: Double) -> Date { base.addingTimeInterval(second) }
+  var history = MeetingMicrophoneHistory()
+  history.sample(enabled: true, speaking: false, at: at(0), read: { ["us.zoom.xos"] })
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
+  let audio = [Float](repeating: 0.1, count: 16_000)
+  // Leave the save without a probe to isolate the evidence added by the next idle sample.
+  try coordinator.save(audio, track: .sys, start: at(5), end: at(6), otherSpeechStart: nil, at: at(8.5))
+  let before = try #require(store.conversations().first)
+  let segment = try #require(before.segments.first)
+  #expect(!before.isMeeting(segment))
+  coordinator.sampleMeetingMicrophone(enabled: true, at: at(10), read: { ["us.zoom.xos"] })
+
+  let reopened = try AudioStore(dataDirectory: root, key: key)
+  switch ending {
+  case .silence:
+    try coordinator.save(audio, track: .sys, start: at(66), end: at(67), otherSpeechStart: nil, at: at(68))
+  case .shutdown:
+    #expect(coordinator.shutdown())
+  case .interruption:
+    try reopened.recoverInterrupted()
+  }
+  let closed = try #require(reopened.conversations().first { $0.id == before.id })
+  #expect(closed.status == .closed)
+  #expect(closed.isMeeting(segment))
 }
 
 @Test func shutdownDoesNotHangWhenAudioQueueIsBlocked() throws {
