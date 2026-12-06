@@ -17,12 +17,14 @@ import enum CollectorCore.L10n
 import struct CollectorCore.HubBinding
 
 enum CaptureSaveIssue: Equatable {
-  case encryptedOnDisk, retryingInMemory, saveFailed, unavailable
+  case encryptedOnDisk, refusedOnDisk, retryingInMemory, saveFailed, unavailable
 
   var message: String {
     switch self {
     case .encryptedOnDisk:
       return L10n.text(zh: "记录已加密暂存到磁盘，等待送达", en: "Encrypted records are on disk, awaiting delivery")
+    case .refusedOnDisk:
+      return L10n.text(zh: "记录已加密暂存到磁盘，后台服务没有收下", en: "Encrypted records are on disk; the background service didn't accept them")
     case .retryingInMemory:
       return L10n.text(zh: "有记录暂存在内存中，正在重试保存", en: "Some records are held in memory while saving is retried")
     case .saveFailed:

@@ -45,6 +45,18 @@ struct SearchResultSnippetTests {
     #expect(excerpt.map(\.text).joined() == "馆员交回登记表")
   }
 
+  @Test func excerptDoesNotCutSpacedWordsInHalf() throws {
+    let body = "The two lists now match. Keep the photo spread open until we print both layouts, then file the proofs "
+      + "beside the lighthouse sketches so the afternoon review can compare every caption."
+    let excerpt = try #require(SearchSnippet.forSearchResult(body, query: "photo")).map(\.text).joined()
+    #expect(excerpt == "…match. Keep the photo spread open until we print both layouts, then file the proofs "
+      + "beside the lighthouse sketches so the afternoon…")
+    // A hit inside one long word has no whole word to start from, so the fixed window stays.
+    let long = String(repeating: "a", count: 30) + "photo" + String(repeating: "b", count: 130)
+    let inside = try #require(SearchSnippet.forSearchResult(long, query: "photo")).map(\.text).joined()
+    #expect(inside == "…" + String(repeating: "a", count: 18) + "photo" + String(repeating: "b", count: 112) + "…")
+  }
+
   @Test func noBodyMatchKeepsTheTitleFallback() {
     #expect(SearchSnippet.forSearchResult("今天开馆。", query: "借阅台 READY") == nil)
     #expect(SearchSnippet.forSearchResult("今天开馆。", query: " \n\t ") == nil)

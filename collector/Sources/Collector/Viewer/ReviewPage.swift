@@ -407,10 +407,11 @@ private struct ReviewDayContent: View {
     let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
       ReadingNote(text: error, tone: .problem) { Task { await load() } }
+    } else if failed && selection.reviewedItems == nil {
+      // Shown above the drafts too: they are on screen precisely because organizing did not finish.
+      status(L10n.lastSummaryFailed, color: Palette.attention)
     } else if selection.hasActivity {
       EmptyView()
-    } else if failed && selection.reviewedItems == nil {
-      status(L10n.lastSummaryFailed, color: Palette.attention)
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
     } else if records.value?.isEmpty == true && review?.detail == nil {
