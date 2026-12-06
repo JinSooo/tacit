@@ -24,6 +24,7 @@ import type { DecisionCitation } from "./decision-evidence.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
 import { eligibleDistillRoot, excludedDistillRecord } from "./segment-exclusion.ts";
+import { MAX_REVIEW_SEGMENTS } from "./prompts.ts";
 
 const withdrawnThreadTitle = "正在重新整理";
 
@@ -262,14 +263,20 @@ export class DistillStore {
     return only.length ? dayDrafts(this.hub, start, end, { covered: new Set(), only }, date).map(item => ({ ...item, late: true })) : [];
   }
 
-  dayView(date: string, { agent = false, now = Date.now() } = {}): Row | null {
-    const isToday = !agent && date === localDateString(now);
+  dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false } = {}): Row | null {
+    const today = localDateString(now);
+    const isToday = !agent && date === today;
     const saved = this.day(date);
-    const late = agent || isToday ? [] : this.lateNotes(date, saved?.detail, now);
+    const historicalStart = historicalDrafts && !agent && date < today && !saved?.detail ? localDayStart(date) : null;
+    const late = historicalStart !== null
+      ? dayDrafts(this.hub, historicalStart, localDayStartAt(historicalStart, 1), { covered: new Set() }, date, MAX_REVIEW_SEGMENTS)
+        .map(item => ({ ...item, late: true as const }))
+      : agent || isToday ? [] : this.lateNotes(date, saved?.detail, now);
     const row = saved ?? (isToday || late.length ? { date, detail: null } : null);
     if (!row) return null;
     // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
-    const bounds = isToday ? localDayBounds(localDayStart(date)!) : !agent && row.detail?.day_start && row.detail?.day_end
+    const draftStart = isToday ? localDayStart(date) : late.length ? historicalStart : null;
+    const bounds = draftStart !== null ? localDayBounds(draftStart) : !agent && row.detail?.day_start && row.detail?.day_end
       ? { day_start: row.detail.day_start, day_end: row.detail.day_end } : undefined;
     // 旧库仍可读取日期和时间条，接口只返回当前契约里的字段。
     const plan = isToday && Array.isArray(row.detail?.record_ids)
