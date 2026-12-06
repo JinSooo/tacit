@@ -48,27 +48,36 @@ export function splitSummaryTurn(turn: string, budget: number): string[] {
   return parts;
 }
 
-/** Pack already rendered turns within a code-point budget. Turns stay whole unless one alone exceeds the budget. */
-export function summaryChunks(turns: string[], budget = conversationSummary.rules.transcriptChars) {
-  const chunks: string[] = [];
-  let lines: string[] = [], size = 0;
-  const omitted = false;
+type SummaryLine = { text: string; source: PointSource };
+
+/** Number pieces before selecting chunks so a line number never means two different turns. */
+export function summaryChunks(turns: SummaryLine[], budget = conversationSummary.rules.transcriptChars) {
+  const chunks: { text: string; sources: Map<number, PointSource> }[] = [];
+  let lines: string[] = [], size = 0, next = 1;
+  let sources = new Map<number, PointSource>();
+  const prefixRoom = String(turns.reduce((sum, turn) => sum + turn.text.length, 0)).length + 3;
   const flush = () => {
-    if (lines.length) chunks.push(lines.join("\n"));
+    if (lines.length) chunks.push({ text: lines.join("\n"), sources });
     lines = [];
+    sources = new Map();
     size = 0;
   };
-  for (const turn of turns.flatMap(turn => splitSummaryTurn(turn, budget))) {
-    const length = Array.from(turn).length;
-    if (size + length + (lines.length ? 1 : 0) > budget) flush();
-    size += length + (lines.length ? 1 : 0);
-    lines.push(turn);
+  for (const turn of turns) {
+    for (const part of splitSummaryTurn(turn.text, budget - prefixRoom)) {
+      const number = next++;
+      const line = `[${number}] ${part}`;
+      const length = Array.from(line).length;
+      if (size + length + (lines.length ? 1 : 0) > budget) flush();
+      size += length + (lines.length ? 1 : 0);
+      lines.push(line);
+      sources.set(number, turn.source);
+    }
   }
   flush();
   const total = chunks.length, cap = conversationSummary.rules.maxChunks;
   const indexes = total <= cap ? chunks.map((_, i) => i)
     : Array.from({ length: cap }, (_, i) => Math.floor(i * (total - 1) / (cap - 1)));
-  return { chunks: indexes.map(i => ({ index: i + 1, text: chunks[i]! })), total, omitted: omitted || total > cap };
+  return { chunks: indexes.map(i => ({ index: i + 1, ...chunks[i]! })), total, omitted: total > cap };
 }
 
 /** 采集端重认的结果整段替换。同一秒有两段时，以认出了人、不是扬声器声音的为准。 */
@@ -124,31 +133,40 @@ function parseTimedTurn(raw: string): TranscriptTurn | null {
   return line ? { clock: line[1]!, label: line[2]!.trim(), text: line[3]!.trim() } : null;
 }
 
-export function parseAndroidTranscript(body: string): TranscriptTurn[] {
-  const turns: TranscriptTurn[] = [];
-  for (const raw of body.split("\n")) {
+type IndexedTranscriptTurn = TranscriptTurn & { line_index: number };
+
+function transcriptRows(body: string, android: boolean): IndexedTranscriptTurn[] {
+  const turns: IndexedTranscriptTurn[] = [];
+  for (const [line_index, raw] of body.split("\n").entries()) {
     const text = raw.trim();
     const timed = parseTimedTurn(text);
-    if (timed) { turns.push(timed); continue; }
+    if (timed) { turns.push({ ...timed, line_index }); continue; }
+    if (!android) continue;
     const line = /^(我|对方(?:\s*\d+)?)[：:](.*)$/u.exec(text);
-    if (line) turns.push({ label: line[1]!, text: line[2]!.trim() });
+    if (line) turns.push({ label: line[1]!, text: line[2]!.trim(), line_index });
     else if (text && turns.length) turns.at(-1)!.text += `\n${text}`;
   }
   return turns;
 }
 
-/** 采集端写的正文每行是"[HH:MM:SS] 说话人：内容"，时间是本地钟点；跨过午夜的行算到第二天。 */
-export function parseTranscript(body: string, t_start: string, source?: string): Line[] {
+export function parseAndroidTranscript(body: string): TranscriptTurn[] {
+  return transcriptRows(body, true).map(({ line_index: _, ...turn }) => turn);
+}
+
+function timedTranscriptRows(body: string, t_start: string, source?: string) {
   const start = Date.parse(t_start);
   const m = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)$/.exec(t_start);
-  const turns = source === "android.audio" ? parseAndroidTranscript(body)
-    : body.split("\n").map(raw => parseTimedTurn(raw.trim())).filter(turn => turn !== null);
-  return turns.map(turn => {
+  return transcriptRows(body, source === "android.audio").map(turn => {
     // 旧 Android 话轮没有逐句时间，仍引用片段起点。
     let at = m && turn.clock ? Date.parse(`${m[1]}T${turn.clock}${m[3]}`) : start;
     if (Number.isFinite(start) && at < start - 60_000) at += 86_400_000;
     return { ...turn, at_ms: Number.isFinite(at) ? at : start };
   });
+}
+
+/** 采集端写的正文每行是"[HH:MM:SS] 说话人：内容"，时间是本地钟点；跨过午夜的行算到第二天。 */
+export function parseTranscript(body: string, t_start: string, source?: string): Line[] {
+  return timedTranscriptRows(body, t_start, source).map(({ line_index: _, ...turn }) => turn);
 }
 
 const FILLER = /^(嗯|啊|哦|噢|呃|额|唉|哎|诶|欸|嘿|喂|哈|呀|yeah|yes|yep|oh|ok|okay|hello|hi|hey|wei|uh|um|hmm|mm|bye)+$/i;
@@ -169,9 +187,8 @@ export function isNoise(text: string, { cjkMajority = true }: { cjkMajority?: bo
 
 export interface Turn { at: string; speaker: string; text: string }
 
-/** 去噪、去掉两路录到的同一句（回声），同一个人一分钟内接着说的合成一段。name 把转写时的标签换成现在的叫法。 */
-export function readableTurns(lines: Line[], name: (label: string, speakerId?: string | null) => string): Turn[] {
-  const kept: (Line & { speaker: string })[] = [];
+function readableLines<T extends Line>(lines: T[], name: (label: string, speakerId?: string | null) => string) {
+  const kept: (T & { speaker: string })[] = [];
   const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]/gu, "");
   let cjk = 0, letters = 0;
   for (const { text } of lines) {
@@ -187,6 +204,12 @@ export function readableTurns(lines: Line[], name: (label: string, speakerId?: s
     if (kept.some(k => l.at_ms - k.at_ms <= 10_000 && norm(k.text) === n)) continue;
     kept.push({ ...l, speaker: name(l.label, l.speaker_id) });
   }
+  return { kept, cjkMajority };
+}
+
+/** 去噪、去掉两路录到的同一句（回声），同一个人一分钟内接着说的合成一段。 */
+export function readableTurns(lines: Line[], name: (label: string, speakerId?: string | null) => string): Turn[] {
+  const { kept, cjkMajority } = readableLines(lines, name);
   const out: (Turn & { last: number })[] = [];
   for (const k of kept) {
     const prev = out.at(-1);
@@ -272,40 +295,87 @@ export function conversationsIn(db: HubDB, from: number, to: number, device?: st
     .filter(g => g.end_ms >= from && g.start_ms <= to);
 }
 
-/** 用户写的修正优先于转写原文。 */
-function bodyOf(db: HubDB, r: RecordRow): string {
-  return db.effective(r.id)?.body ?? r.body;
-}
-
-export function groupTurns(db: HubDB, g: ConversationGroup, namer = speakerNamer(db)()): Turn[] {
-  const record = db.db.prepare<[string], RecordRow & { source: string; source_ref: string | null }>(
-    "SELECT id,source,source_ref,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?");
-  const rows = g.record_ids.map(id => record.get(id)).filter(r => !!r);
-  return readableTurns(rows.flatMap(r => {
-    if (r.source === "android.audio") return parseTranscript(bodyOf(db, r), r.t_start, r.source);
+function groupLines(db: HubDB, g: ConversationGroup) {
+  const record = db.db.prepare<[string], { id: string; t_start: string; source: string; source_ref: string | null }>(
+    "SELECT id,source,source_ref,t_start FROM records WHERE id=?");
+  return g.record_ids.flatMap(id => {
+    const r = record.get(id);
+    const version = db.effective(id);
+    if (!r || !version) return [];
+    const lines: (Line & { source: PointSource })[] = timedTranscriptRows(version.body, r.t_start, r.source)
+      .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
+    if (r.source === "android.audio") return lines;
     const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
-    return parseTranscript(bodyOf(db, r), r.t_start).flatMap(l => {
+    return lines.flatMap(l => {
       const o = l.clock ? overrides.get(l.clock) : undefined;
       if (o?.hidden) return [];
       return [o?.speaker_id ? { ...l, speaker_id: o.speaker_id } : l];
     });
-  }), namer);
+  });
 }
 
-export interface Summary { title: string; summary: string; points: string[] }
-interface SummaryRow { id: string; record_ids: string; title: string; summary: string; points: string }
+export function groupTurns(db: HubDB, g: ConversationGroup): Turn[] {
+  return readableTurns(groupLines(db, g), speakerNamer(db)());
+}
+
+/** Use the same filtering as the display, but keep the individual utterances addressable. */
+export function groupSummaryLines(db: HubDB, g: ConversationGroup, namer: ReturnType<ReturnType<typeof speakerNamer>>) {
+  return readableLines(groupLines(db, g), namer).kept;
+}
+
+export interface PointSource { record_id: string; revision_id: string; line_index: number }
+export interface Summary { title: string; summary: string; points: string[]; point_sources?: PointSource[][] }
+interface SummaryRow { id: string; record_ids: string; title: string; summary: string; points: string; point_sources: string | null }
+
+export function ensureConversationPointSources(db: HubDB["db"]) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('conversation_summaries') WHERE name='point_sources'").get()) {
+    db.exec("ALTER TABLE conversation_summaries ADD COLUMN point_sources TEXT");
+  }
+}
+
+/** Keep one list per point. A stale or invalid location must never hide the point text. */
+function currentPointSources(db: HubDB, g: ConversationGroup, points: number, sources: unknown): PointSource[][] | undefined {
+  if (!Array.isArray(sources) || sources.length !== points) return undefined;
+  const versions = new Map<string, { id: string; lines: string[] }>();
+  const members = new Set(g.record_ids);
+  return sources.map((list: unknown) => {
+    if (!Array.isArray(list)) return [];
+    const kept: PointSource[] = [];
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const { record_id, revision_id, line_index } = raw as PointSource;
+      if (!members.has(record_id) || !Number.isSafeInteger(line_index) || line_index < 0) continue;
+      if (!versions.has(record_id)) {
+        const version = db.effective(record_id);
+        if (!version) continue;
+        versions.set(record_id, { id: version.id, lines: version.body.split("\n") });
+      }
+      const version = versions.get(record_id)!;
+      if (version.id !== revision_id || !version.lines[line_index]?.trim() ||
+          kept.some(source => source.record_id === record_id && source.line_index === line_index)) continue;
+      kept.push({ record_id, revision_id, line_index });
+      if (kept.length === conversationSummary.rules.maxPointSources) break;
+    }
+    return kept;
+  });
+}
 
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
 export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
   if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
   const row = db.db.prepare("SELECT * FROM conversation_summaries WHERE id=?").get(g.id) as SummaryRow | undefined;
   if (!row || row.record_ids !== JSON.stringify(g.record_ids)) return null;
-  return { title: row.title, summary: row.summary, points: JSON.parse(row.points) as string[] };
+  const points = JSON.parse(row.points) as string[];
+  const sources = row.point_sources === null ? undefined : currentPointSources(db, g, points.length, JSON.parse(row.point_sources));
+  return { title: row.title, summary: row.summary, points, ...(sources === undefined ? {} : { point_sources: sources }) };
 }
 export function saveSummary(db: HubDB, g: ConversationGroup, s: Summary, at = new Date().toISOString()) {
   if (anyExcludedRoots(db, g.record_ids)) return false;
-  db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,points=excluded.points,created_at=excluded.created_at")
-    .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at);
+  const sources = currentPointSources(db, g, s.points.length, s.point_sources);
+  db.db.prepare(`INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at,point_sources) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
+      points=excluded.points,created_at=excluded.created_at,point_sources=excluded.point_sources`)
+    .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at, sources === undefined ? null : JSON.stringify(sources));
   return true;
 }
 const SELF_SUMMARIZING = "self_summarizing_devices";
@@ -332,7 +402,7 @@ export function removeSummariesOf(db: HubDB, recordId: string | string[]) {
 }
 
 export type SummaryState = "ready" | "waiting" | "short" | "private" | "excluded";
-export function summaryState(g: ConversationGroup, turns: Turn[], summary: Summary | null, now = Date.now()): SummaryState {
+export function summaryState(g: ConversationGroup, turns: { text: string }[], summary: Summary | null, now = Date.now()): SummaryState {
   if (summary) return "ready";
   if (g.private) return "private";
   if (!meetsSummaryMinimum(turns.map(t => t.text).join("\n"))) return "short";
@@ -350,11 +420,13 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
   // 原文：每条记录现在的正文（有修正时用修正），给"查看原文"用。
   const records = g.record_ids.flatMap(id => {
     const row = db.db.prepare("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?").get(id) as RecordRow | undefined;
-    return row ? [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: bodyOf(db, row) }] : [];
+    const version = row && db.effective(row.id);
+    return row && version ? [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body }] : [];
   });
   const state: SummaryState = !g.private && anyExcludedRoots(db, g.record_ids) ? "excluded" : summaryState(g, turns, summary, now);
   return { id: g.id, record_ids: g.record_ids, start: new Date(g.start_ms).toISOString(), end: new Date(g.end_ms).toISOString(), app: g.app,
     state, title: summary?.title ?? null, summary: summary?.summary ?? null, points: summary?.points ?? [],
+    ...(summary?.point_sources === undefined ? {} : { point_sources: summary.point_sources }),
     turns: lang === "zh" ? turns : turns.map(turn => ({ ...turn, speaker: speakerDisplayName(turn.speaker, lang) })), records };
 }
 

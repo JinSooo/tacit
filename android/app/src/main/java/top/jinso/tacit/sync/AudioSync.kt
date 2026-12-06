@@ -34,10 +34,8 @@ internal data class AudioSync(
 internal suspend fun Vault.pushOwnSummaries(destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject) {
     val summarizing = summaryModel()?.optBoolean("enabled") == true
     val unsent = if (summarizing) unsentSummaries(destination) else emptyList()
-    val reply = send("conversations.put", JSONObject().put("summarizing", summarizing).put("summaries", JSONArray(unsent.map { summary ->
-        JSONObject().put("id", summary.id).put("record_ids", JSONArray(summary.recordIds)).put("title", summary.title)
-            .put("summary", summary.summary).put("points", JSONArray(summary.points))
-    })))
+    val reply = send("conversations.put", JSONObject().put("summarizing", summarizing)
+        .put("summaries", JSONArray(unsent.map { it.uploadJson() })))
     val processed = (reply.getJSONArray("saved").strings() + reply.getJSONArray("stale").strings()).toSet()
     reply.optJSONArray("excluded_record_ids")?.let { ids ->
         applyChanges(destination, ids.strings().map(::summaryExclusion))

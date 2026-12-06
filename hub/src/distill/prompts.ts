@@ -241,7 +241,8 @@ export function conversationPrompt(meta: { start: string; end: string; app: stri
   return `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}\n<data>\n${transcript}\n</data>`;
 }
 
-export interface ConversationOutput { title: string; summary: string; points: string[] }
+export interface ConversationPoint { text: string; lines?: number[] }
+export interface ConversationOutput { title: string; summary: string; points: ConversationPoint[] }
 
 // ---------- 合并重复线程（每天一次，hour 档） ----------
 
