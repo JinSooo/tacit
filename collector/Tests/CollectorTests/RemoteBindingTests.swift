@@ -12,6 +12,15 @@ private let remoteAddress = URL(string: "https://fixture-remote.example")!
 private let macID = "mac-abcd2345"
 private let agentID = "agent-abcd2345"
 
+private final class ReplyStatus: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: Int64 = 500
+  var value: Int64 {
+    get { lock.withLock { current } }
+    set { lock.withLock { current = newValue } }
+  }
+}
+
 private final class TestState: @unchecked Sendable {
   private let lock = NSLock()
   private var accounts: [String: Data] = [:]
@@ -437,10 +446,13 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
   let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
   let files = try writeLocal(dir, identity(hub))
   let key = SymmetricKey(size: .bits256)
+  let replyStatus = ReplyStatus()
   let session = HostDeviceSession(origin: { localAddress }, files: files,
                                   keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
                                   transport: { _ in FakeTransport { sealed in
-    try reply(sealed, hub: hub, client: mac.publicKey, body: [:], status: 500)
+    let code = replyStatus.value
+    return try reply(sealed, hub: hub, client: mac.publicKey,
+                     body: code == 200 ? ["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])] : [:], status: code)
   } })
   // Room for one record: saving the second discards the first.
   let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
@@ -456,6 +468,18 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
 
   #expect(client.captureDelivery.pending == 1)
   #expect(client.captureDelivery.issue == .saveFailed)
+
+  // Once a delivery succeeds, an earlier discard no longer marks a later outage as a save failure.
+  replyStatus.value = 200
+  client.flush()
+  try await waitFor { client.captureDelivery.pending == 0 && client.deliveryIssue.category == nil }
+  replyStatus.value = 500
+  client.enqueue([Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+                         title: "Fixture event 2", body: "Sorting postcards", capture: .init(method: "ax"))])
+  client.flush()
+  try await waitFor { client.deliveryIssue.category != nil && client.captureDelivery.pending == 1 }
+  #expect(client.outboxStatus.dropped == 1)
+  #expect(client.captureDelivery.issue == .refusedOnDisk)
 }
 
 @Test func remoteBindingLateUploadReceiptOnlySettlesItsGeneration() async throws {
