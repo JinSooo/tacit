@@ -296,15 +296,16 @@ private fun ConversationReading(
                 }
                 if (summary != null) {
                     ReadingBody(summary.summary)
-                    DisableSelection {
-                        summary.points.forEachIndexed { index, point ->
-                            val sources = content.sources.getOrNull(index).orEmpty()
-                            val tap = if (sources.isEmpty()) Modifier else Modifier.fillMaxWidth().clickable(
+                    summary.points.forEachIndexed { index, point ->
+                        val sources = content.sources.getOrNull(index).orEmpty()
+                        if (conversationPointIsSelectable(sources)) {
+                            SummaryPointText(point)
+                        } else DisableSelection {
+                            SummaryPointText(point, Modifier.fillMaxWidth().clickable(
                                 enabled = active,
                                 onClickLabel = strings.text(R.string.conversation_jump_to_source),
                                 role = Role.Button,
-                            ) { jump = ConversationJump(summary.id, index, sources) }
-                            Text("· $point", tap.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
+                            ) { jump = ConversationJump(summary.id, index, sources) })
                         }
                     }
                     Spacer(Modifier.height(20.dp))
@@ -388,4 +389,11 @@ private fun sourceHighlightStyle(highlight: ConversationHighlight) =
 internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, style: SpanStyle?) = buildAnnotatedString {
     append(localizeTranscriptLines(raw, lang, strings))
     if (style != null) addStyle(style, 0, length)
+}
+
+internal fun conversationPointIsSelectable(sources: List<ConversationPointSource>): Boolean = sources.isEmpty()
+
+@Composable
+private fun SummaryPointText(point: String, modifier: Modifier = Modifier) {
+    Text("· $point", modifier.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
 }
