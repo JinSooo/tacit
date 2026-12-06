@@ -12,7 +12,8 @@ function parseClaudeEvent(event: Json | null, hasSession: boolean): Parsed {
   if (event.type !== "user" && event.type !== "assistant") return unknown;
   if (event.isSidechain || event.isMeta || event.isCompactSummary) return ignored;
   if (event.type === "user" && (event.promptSource === "system" || ["task_notification", "hook"].includes(event.turnOrigin) || /task-notification|hook/.test(event.origin?.kind ?? ""))) return ignored;
-  // Claude repeats the stop reason on each JSONL block of the API message.
+  // Claude Code 2.x writes the stop reason on every JSONL block of the API message, text blocks included.
+  // A block written without it is kept: the rule only drops explicitly marked process talk.
   if (event.type === "assistant" && event.message?.stop_reason === "tool_use") return ignored;
   return parseMessage(event, event.message ?? {}, hasSession, cleanLegacyUserText);
 }
