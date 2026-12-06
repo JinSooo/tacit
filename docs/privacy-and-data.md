@@ -7,7 +7,7 @@ Tacit is designed to keep your personal history under your own control while bei
 ## What stays on your device vs. what can leave
 
 > [!IMPORTANT]
-> Local storage does not mean data never leaves your device. If you choose a cloud model for summaries or let an AI tool query Tacit, the text needed for those actions goes to those services. Tacit collects no telemetry and offers no cloud data hosting.
+> You can record and read your history on your device. If you choose a cloud model for summaries or connect an AI tool to look up records, the text needed for those actions goes to those services. Tacit collects no telemetry and offers no cloud data hosting.
 
 | Data or action | Stays local? | Details |
 | --- | --- | --- |
@@ -15,6 +15,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
 | **Original audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
+| **Android conversation search and sharing** | Search stays on the phone | **Search** uses transcripts saved on this phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
 | **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
