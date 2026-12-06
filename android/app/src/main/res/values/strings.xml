@@ -320,6 +320,8 @@
     <string name="untranscribed_expired">Audio expired</string>
     <string name="untranscribed_no_speech">No speech recognized</string>
     <string name="untranscribed_queued">Queued for transcription…</string>
+    <string name="untranscribed_retry_needs_voice">There isn\'t enough of your voice in this conversation to retry.</string>
+    <string name="untranscribed_retry_not_pending">There is no transcription to retry for this recording.</string>
     <string name="untranscribed_transcribe_failed">Transcription failed. Check models or storage, then retry.</string>
     <string name="untranscribed_transcribing">Transcribing…</string>
     <string name="untranscribed_waiting_models">Waiting for speech models</string>
