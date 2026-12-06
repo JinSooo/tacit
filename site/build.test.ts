@@ -72,7 +72,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(12);
+    expect(result.docCount).toBe(13);
     expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
   });
 
@@ -155,11 +155,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
   });
 
   test("两种语言的手机下载入口都能找到电脑配对步骤和随站发布的连接图", () => {
-    for (const [locale, optionalPairing] of [["en", "Connect to a computer (optional)"], ["zh", "连接电脑（可选）"]] as const) {
+    for (const [locale, optionalPairing, pairAnchor, phoneAnchor] of [["en", "Connect to a computer (optional)", "pair-your-phone", "use-android-on-its-own"], ["zh", "连接电脑（可选）", "配对手机", "手机单独使用"]] as const) {
       const download = readFileSync(join(distDir, locale, "download/index.html"), "utf8");
       const phone = download.split('id="download-android"')[1]!.split("</article>")[0]!;
       expect(phone).toContain(optionalPairing);
-      expect(phone).toContain('href="../docs/android-and-sync/"');
+      expect(phone).toContain(`href="../docs/android-and-sync/#${pairAnchor}"`);
+      const home = readFileSync(join(distDir, locale, "index.html"), "utf8");
+      expect(home).toContain(`href="docs/android-and-sync/#${phoneAnchor}"`);
       const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
       const faq = readFileSync(join(distDir, locale, "docs/faq/index.html"), "utf8");
       const labels = readFileSync(join(import.meta.dir, "..", "android/app/src/main/res", locale === "en" ? "values" : "values-zh", "strings.xml"), "utf8");
@@ -170,6 +172,27 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(existsSync(join(distDir, "assets/sync-routes.svg"))).toBe(true);
       const markdown = readFileSync(join(distDir, locale, "docs/android-and-sync.md"), "utf8");
       expect(markdown).toContain("https://tacit.jinso.top/assets/sync-routes.svg");
+    }
+  });
+
+  test("publishes product screenshots from repository-relative guide images", () => {
+    for (const locale of ["en", "zh"] as const) {
+      const screenshots = {
+        "trial-guide": ["mac-setup-en-light"],
+        "ai-tools-and-models": ["mac-ai-settings-en-light"],
+        "timeline-and-projects": ["mac-timeline-expanded", "mac-day-records", "mac-project", "mac-search"]
+          .map((name) => `${name}-${locale}-light`),
+      };
+      for (const [slug, names] of Object.entries(screenshots)) {
+        const html = readFileSync(join(distDir, locale, "docs", slug, "index.html"), "utf8");
+        const markdown = readFileSync(join(distDir, locale, "docs", `${slug}.md`), "utf8");
+        for (const name of names) {
+          const asset = `assets/product/${name}.png`;
+          expect(html).toContain(`src="../../../${asset}"`);
+          expect(markdown).toContain(`https://tacit.jinso.top/${asset}`);
+          expect(existsSync(join(distDir, asset))).toBe(true);
+        }
+      }
     }
   });
 
