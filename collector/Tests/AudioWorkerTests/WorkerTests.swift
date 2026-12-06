@@ -30,6 +30,7 @@ final class FakeRecoveryTranscriber: Transcription {
 final class FakeHub: HubTransport {
   var voice = true
   var hit = true
+  var voiceThreshold = Voiceprint.defaultThreshold
   var reject = false
   var duplicate = false
   var ingestOverride: [String: Any]?
@@ -49,7 +50,7 @@ final class FakeHub: HubTransport {
     var reply: [String: Any] = [:]
     if path.hasPrefix("/v1/audio/sync?") {
       let vector: [Float] = hit ? [1] + Array(repeating: 0, count: 511) : [0, 1] + Array(repeating: 0, count: 510)
-      reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": 0.49] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
+      reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": voiceThreshold] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
     } else if path == "/v1/audio/embeddings" {
       let speakers = json["speakers"] as! [[String: Any]]
       uploads.append(json)

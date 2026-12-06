@@ -1,9 +1,25 @@
 import Foundation
 import CollectorCore
 import AudioStore
+import CryptoKit
 import Darwin
 
-struct Voiceprint: Decodable { let vector: [Float]; let threshold: Double }
+struct Voiceprint: Decodable {
+  static let defaultThreshold = 0.49
+  let vector: [Float]
+  let threshold: Double
+
+  func similarity(to embedding: [Float]) -> Double { WorkerLogic.cosine(embedding, vector) }
+  func matches(_ embedding: [Float]) -> Bool { similarity(to: embedding) >= threshold }
+
+  // A retry can use a different reference or threshold. Cache the decision without storing the reference vector.
+  var fingerprint: Data {
+    var hash = SHA256()
+    vector.withUnsafeBytes { hash.update(bufferPointer: $0) }
+    withUnsafeBytes(of: threshold) { hash.update(bufferPointer: $0) }
+    return Data(hash.finalize())
+  }
+}
 struct SampleRequest: Decodable { let id: String; let speaker_id: String; let conversation_ref: String; let local: String }
 struct Sync: Decodable {
   let retention_days: Int
@@ -66,6 +82,11 @@ final class StdioHubTransport: HubTransport {
 }
 // 只含窗口位置、声纹和 hub id；不保存文字或明文音频。首次上传前原子落盘，重跑及样本请求复用完全相同的 S 编号。
 struct SpeakerCache: Codable {
+  struct MusicVoiceprintCheck: Codable {
+    let fingerprint: Data?
+    let matchedSegments: Set<Int>
+  }
+
   let segments: [AudioSegment]
   let windows: [VoiceWindow]
   let speakers: [LocalSpeaker]
@@ -74,6 +95,8 @@ struct SpeakerCache: Codable {
   var version: Int? = nil
   // nil means no tagger was available, including caches written by older workers.
   var musicSegments: Set<Int>? = nil
+  // Old caches omit this field. A check without a fingerprint had no confirmed reference.
+  var musicVoiceprintCheck: MusicVoiceprintCheck? = nil
   static let current = 4
 }
 final class Worker {
@@ -157,15 +180,22 @@ final class Worker {
     try store.writePrivateData(JSONEncoder().encode(cache), to: url)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
   }
-  func clustered(_ meta: AudioMetadata, refreshUnfiltered: Bool = false) throws -> SpeakerCache {
+  func clustered(_ meta: AudioMetadata, refreshMusic: Bool = false, voiceprint: Voiceprint? = nil) throws -> SpeakerCache {
     let url = try cacheURL(meta)
+    var knownMusicSegments: Set<Int>?
     if FileManager.default.fileExists(atPath: url.path) {
       let cache = try JSONDecoder().decode(SpeakerCache.self, from: store.readPrivateData(at: url))
       guard cache.segments == meta.segments else { throw WorkerError.cache }
-      if !refreshUnfiltered || cache.musicSegments != nil || !meta.segments.contains(where: { tagsMusic($0, in: meta) }) ||
-          musicTagger == nil { return cache }
+      guard refreshMusic else { return cache }
+      if let rejected = cache.musicSegments {
+        let candidates = rejected.union(cache.musicVoiceprintCheck?.matchedSegments ?? [])
+        guard !candidates.isEmpty, cache.musicVoiceprintCheck?.fingerprint != voiceprint?.fingerprint else { return cache }
+        knownMusicSegments = candidates
+      } else if !meta.segments.contains(where: { tagsMusic($0, in: meta) }) || musicTagger == nil {
+        return cache
+      }
     }
-    let cache = try computeClusters(meta)
+    let cache = try computeClusters(meta, voiceprint: voiceprint, knownMusicSegments: knownMusicSegments)
     try save(cache, meta); return cache
   }
   private func tagsMusic(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
@@ -173,25 +203,40 @@ final class Worker {
   }
 
   /// 只算不存：给 clustered 和本机分析用。
-  func computeClusters(_ meta: AudioMetadata, filterMusic: Bool = true) throws -> SpeakerCache {
-    let tagger = filterMusic && meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
+  func computeClusters(_ meta: AudioMetadata, filterMusic: Bool = true, voiceprint: Voiceprint? = nil,
+                       knownMusicSegments: Set<Int>? = nil) throws -> SpeakerCache {
+    let tagger = filterMusic && knownMusicSegments == nil &&
+      meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
     var musicSegments = Set<Int>()
+    var musicMatches = Set<Int>()
     var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(segment: Int, count: Int, vector: [Float])] = []
     for (index, segment) in meta.segments.enumerated() {
       // 旧元数据沿用原有簇编号，已经发出的试听请求仍可定位。
       if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
       let samples = try audio(segment, meta)
+      var isMusic = knownMusicSegments?.contains(index) == true
       if let tagger, tagsMusic(segment, in: meta), !samples.isEmpty {
         do {
-          if MusicTaggingPolicy.isMusic(try tagger.probabilities(MusicTaggingPolicy.window(samples))) {
-            musicSegments.insert(index)
-            continue
-          }
+          isMusic = MusicTaggingPolicy.isMusic(try tagger.probabilities(MusicTaggingPolicy.window(samples)))
         } catch { fputs("audio_tagging_inference_failed\n", stderr) }
       }
       let ws = WorkerLogic.windows(count: samples.count, segment: index)
-      for var window in ws {
-        let vector = try inference().embedding(Array(samples[window.offset..<(window.offset + window.count)]))
+      var musicEmbeddings: [[Float]]?
+      if isMusic {
+        guard let voiceprint else {
+          musicSegments.insert(index)
+          continue
+        }
+        let vectors = try ws.map { try inference().embedding($0, in: samples) }
+        guard vectors.contains(where: voiceprint.matches) else {
+          musicSegments.insert(index)
+          continue
+        }
+        musicEmbeddings = vectors
+        musicMatches.insert(index)
+      }
+      for (offset, var window) in ws.enumerated() {
+        let vector = try musicEmbeddings?[offset] ?? inference().embedding(window, in: samples)
         window.local = WorkerLogic.assign(vector: vector, track: segment.track, seconds: Double(window.count) / 16000, speakers: &speakers)
         windows.append(window)
       }
@@ -204,8 +249,11 @@ final class Worker {
         windows.append(VoiceWindow(segment: s.segment, offset: 0, count: s.count, local: local))
       }
     }
+    let check = musicSegments.isEmpty && musicMatches.isEmpty ? nil :
+      SpeakerCache.MusicVoiceprintCheck(fingerprint: voiceprint?.fingerprint, matchedSegments: musicMatches)
     return SpeakerCache(segments: meta.segments, windows: windows, speakers: speakers, hub: [], version: SpeakerCache.current,
-                        musicSegments: tagger == nil ? nil : musicSegments)
+                        musicSegments: tagger == nil && knownMusicSegments == nil ? nil : musicSegments,
+                        musicVoiceprintCheck: check)
   }
   /// 麦克风那路里其实是扬声器声音的段（和同时播放的系统声音是同一个声音）。
   func bleedSegments(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = []) throws -> Set<Int> {
@@ -267,16 +315,18 @@ final class Worker {
 
   private func containsDirectSelfSpeech(_ speech: [TranscriptLine], labels: [String: String], cache: SpeakerCache,
                                         meta: AudioMetadata, voiceprint: Voiceprint) throws -> Bool {
+    // Music matches were already checked window by window. They count if the line survived echo removal and cleanup.
+    if let matched = cache.musicVoiceprintCheck?.matchedSegments {
+      let spokenFiles = Set(speech.map(\.segment.file))
+      if matched.contains(where: { meta.segments.indices.contains($0) && spokenFiles.contains(meta.segments[$0].file) }) { return true }
+    }
     let candidates = Set(speech.filter { $0.segment.track == .mic && labels[$0.local] == "我" }.map(\.segment.file))
     let windows = Dictionary(grouping: cache.windows, by: \.segment)
     for (index, segment) in meta.segments.enumerated() where candidates.contains(segment.file) {
       guard let segmentWindows = windows[index] else { continue }
       let samples = try audio(segment, meta)
       for window in segmentWindows {
-        guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
-              window.count <= samples.count - window.offset else { throw WorkerError.cache }
-        let vector = try inference().embedding(Array(samples[window.offset..<(window.offset + window.count)]))
-        if WorkerLogic.cosine(vector, voiceprint.vector) >= voiceprint.threshold { return true }
+        if try voiceprint.matches(inference().embedding(window, in: samples)) { return true }
       }
     }
     return false
@@ -340,7 +390,7 @@ final class Worker {
     try check(sync, original)
     var context = retained
     context.segments = ordered(context.segments)
-    let cache = try computeClusters(context)
+    let cache = try computeClusters(context, voiceprint: sync.voiceprint)
     let speech = try speech(context, cache: cache, selected: selected, using: loadTranscriber())
     guard !speech.isEmpty else { throw RecordingRecoveryError.noSpeech }
     var labels = ["": "未知说话人"]
@@ -395,7 +445,7 @@ final class Worker {
       do {
         trace?.record(.state, .running, .init(status: .processing))
         meta.segments = ordered(meta.segments)
-        var cache = try clustered(meta, refreshUnfiltered: true)
+        var cache = try clustered(meta, refreshMusic: true, voiceprint: sync.voiceprint)
         let meeting = meta.hasMeetingContext
         // 还需要建立本人声纹时沿用待确认入口。已有本人声纹后，新对话只在本机划分角色。
         if sync.voiceprint == nil {
@@ -412,6 +462,7 @@ final class Worker {
         }
         var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector,
                                         threshold: sync.voiceprint?.threshold ?? 1, meeting: meeting)
+        if cache.musicVoiceprintCheck?.matchedSegments.isEmpty == false { next = .done }
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
         if next == .done {
           var labels = ["": "对方"]

@@ -11,6 +11,8 @@ private struct MusicFixture: Decodable {
 }
 
 @Test func musicDecisionMatchesAndroidFixtures() throws {
+  // Only the tag decision is shared. Android requires 20 seconds of confirmed speech and pauses
+  // recording during speaker playback, so the direct voiceprint exception below is Mac-only.
   let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../schema/fixtures/audio-music-policy.json").standardizedFileURL
   let cases = try JSONDecoder().decode([MusicFixture].self, from: Data(contentsOf: path))
@@ -46,12 +48,13 @@ private struct FakeMusicTagger: MusicTagging {
   defer { try? FileManager.default.removeItem(at: root) }
   let hub = FakeHub(), models = FakeModels()
   hub.voice = confirmed
+  hub.hit = !confirmed
   hub.requests = [["id": "request", "speaker_id": "speaker-test", "local": "S1", "conversation_ref": meta.id]]
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
     FakeMusicTagger { _ in [0: 0.95, 27: 0.40] }
   }) { models }
   #expect(try await worker.run() == 0)
-  #expect(models.embeddings == 0)
+  #expect(models.embeddings == (confirmed ? 2 : 0))
   #expect(models.transcriptions == 0)
   #expect(hub.uploads.isEmpty)
   #expect(hub.samples.isEmpty)
@@ -71,6 +74,7 @@ private struct FakeMusicTagger: MusicTagging {
   try store.updateMetadata(meta)
   let hub = FakeHub(), models = FakeModels()
   var inspected: [Float] = [], transcribed: [Float] = []
+  models.vector = { $0[0] == 0.1 ? testVoiceprint(0) : testVoiceprint(1) }
   models.text = { samples in
     transcribed.append(samples[0])
     return "合成测试片段 \(samples[0])"
@@ -80,6 +84,7 @@ private struct FakeMusicTagger: MusicTagging {
   }) { models }
   #expect(try await worker.run() == 0)
   #expect(inspected == [0.1])
+  #expect(models.embeddings == 3)
   #expect(transcribed == [0.3, 0.4])
   let body = try #require(hub.records.first?["body"] as? String)
   #expect(body.contains("0.3") && body.contains("0.4") && !body.contains("0.1"))
@@ -109,6 +114,7 @@ private struct FakeMusicTagger: MusicTagging {
   defer { try? FileManager.default.removeItem(at: root) }
   let hub = FakeHub(), models = FakeModels()
   var calls: [Float] = [], transcribed: [Float] = []
+  models.vector = { $0[0] == 0.3 ? testVoiceprint(0) : testVoiceprint(1) }
   models.text = { transcribed.append($0[0]); return "合成对话" }
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { input[Int($0[0])] }, loadMusicTagger: {
     FakeMusicTagger {
@@ -134,6 +140,7 @@ private struct FakeMusicTagger: MusicTagging {
   #expect(try store.conversations().first?.status == .waiting_me)
 
   hub.voice = true
+  hub.hit = false
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
     FakeMusicTagger { _ in [137: 0.80] }
   }) { models }
@@ -141,6 +148,152 @@ private struct FakeMusicTagger: MusicTagging {
   #expect(models.transcriptions == 0)
   #expect(hub.records.isEmpty)
   #expect(try store.conversations().first?.status == .skipped)
+}
+
+private func testVoiceprint(_ similarity: Float) -> [Float] {
+  [similarity, sqrt(1 - similarity * similarity)] + Array(repeating: 0, count: 510)
+}
+
+@Test(arguments: [true, false])
+func aDirectMusicWindowCanAdmitTheConversationIfItsSpeechSurvives(survives: Bool) async throws {
+  let input = [Float](repeating: 0.1, count: 48_000) + [Float](repeating: 0.2, count: 48_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { testVoiceprint($0[0] == 0.2 ? 0.51 : 0) }
+  models.text = { _ in survives ? "Synthetic speech over music" : "" }
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in
+    [Float](repeating: 0, count: WorkerLogic.aacPriming) + input
+  }, loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8] } }) { models }
+
+  #expect(try await worker.run() == 0)
+  let cache = try worker.clustered(meta)
+  let speaker = try #require(cache.speakers.first)
+  #expect(Double(speaker.centroid[0]) < Voiceprint.defaultThreshold)
+  #expect(cache.windows.count == 2)
+  #expect(cache.musicSegments == [])
+  #expect(cache.musicVoiceprintCheck?.matchedSegments == [0])
+  #expect(models.embeddings == 2)
+  #expect(models.transcriptions == 1)
+  #expect(try store.conversations().first?.status == (survives ? .done : .skipped))
+  if survives {
+    #expect((hub.records.first?["body"] as? String)?.contains("Synthetic speech over music") == true)
+  } else {
+    #expect(hub.records.isEmpty)
+  }
+}
+
+@Test func musicRejectedWhenOnlyTheCentroidMatches() async throws {
+  let input = [Float](repeating: 0.1, count: 48_000) + [Float](repeating: 0.2, count: 48_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { samples in
+    let lateral: Float = 0.35
+    let similarity: Float = 0.48
+    let vector = [similarity, sqrt(1 - similarity * similarity - lateral * lateral), samples[0] == 0.1 ? lateral : -lateral]
+    return vector + Array(repeating: 0, count: 509)
+  }
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in
+    [Float](repeating: 0, count: WorkerLogic.aacPriming) + input
+  }, loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8] } }) { models }
+  let unfiltered = try worker.computeClusters(meta, filterMusic: false)
+  try #require(unfiltered.speakers.count == 1)
+  #expect(Double(unfiltered.speakers[0].centroid[0]) > Voiceprint.defaultThreshold)
+
+  #expect(try await worker.run() == 0)
+  #expect(try worker.clustered(meta).musicSegments == [0])
+  #expect(models.transcriptions == 0)
+  #expect(hub.records.isEmpty)
+}
+
+@Test func musicRejectedWhenOnlyLooselyAttachedToSelf() async throws {
+  let input = [Array(repeating: Float(0.1), count: 48_000), Array(repeating: Float(0.2), count: 48_000),
+               Array(repeating: Float(0.3), count: 16_000)]
+  let (root, store, meta) = try fixture(input, encode: { Data([UInt8(input.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { testVoiceprint($0[0] == 0.3 ? 0.35 : 1) }
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { input[Int($0[0])] },
+    loadMusicTagger: { FakeMusicTagger { $0.first == 0.3 ? [137: 0.8] : [:] } }) { models }
+  let unfiltered = try worker.computeClusters(meta, filterMusic: false)
+  #expect(unfiltered.windows.first { $0.segment == 2 }?.local == unfiltered.windows.first { $0.segment == 0 }?.local)
+
+  #expect(try await worker.run() == 0)
+  let cache = try worker.clustered(meta)
+  #expect(cache.musicSegments == [2])
+  #expect(cache.windows.allSatisfy { $0.segment != 2 })
+  #expect(models.transcriptions == 1)
+  #expect(hub.records.count == 1)
+}
+
+@Test func musicJustBelowTheConfiguredVoiceThresholdIsRejected() async throws {
+  let input = [Float](repeating: 0.2, count: 64_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  hub.voiceThreshold = 0.50
+  models.vector = { _ in testVoiceprint(0.4999) }
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input },
+    loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8] } }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try worker.clustered(meta).musicSegments == [0])
+  #expect(models.transcriptions == 0)
+  #expect(hub.records.isEmpty)
+}
+
+@Test(arguments: [false, true])
+func firstVoiceConfirmationRechecksCachedMusic(legacy: Bool) async throws {
+  let input = [Float](repeating: 0.2, count: 64_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  hub.voice = false
+  var tagCalls = 0
+  let makeWorker = {
+    Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
+      FakeMusicTagger { _ in tagCalls += 1; return [137: 0.8] }
+    }) { models }
+  }
+  let original = makeWorker()
+  #expect(try await original.run() == 0)
+  #expect(try store.conversations().first?.status == .waiting_me)
+  #expect(models.embeddings == 0)
+  let cache = try original.clustered(meta)
+  #expect(cache.musicSegments == [0])
+  let check = try #require(cache.musicVoiceprintCheck)
+  #expect(check.fingerprint == nil)
+  if legacy {
+    let url = try original.cacheURL(meta)
+    let data = try store.readPrivateData(at: url)
+    var fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    fields.removeValue(forKey: "musicVoiceprintCheck")
+    try store.writePrivateData(JSONSerialization.data(withJSONObject: fields), to: url)
+  }
+
+  hub.voice = true
+  let retry = makeWorker()
+  #expect(try await retry.run() == 0)
+  #expect(try store.conversations().first?.status == .done)
+  #expect(tagCalls == 1)
+  #expect(models.embeddings == 1)
+  #expect(models.transcriptions == 1)
+  #expect(hub.records.count == 1)
+  #expect(try retry.clustered(meta).musicVoiceprintCheck?.matchedSegments == [0])
+}
+
+@Test func nonMusicDoesNotAddVoiceprintInference() async throws {
+  let input = [Float](repeating: 0.2, count: 64_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input },
+    loadMusicTagger: { FakeMusicTagger { _ in [137: 0.39] } }) { models }
+  #expect(try await worker.run() == 0)
+  // One embedding for clustering and one for the existing admission check.
+  #expect(models.embeddings == 2)
+  #expect(try worker.clustered(meta).musicVoiceprintCheck == nil)
+  #expect(hub.records.count == 1)
 }
 
 @Test func crashedTaggerRestartsForTheNextSegment() throws {
@@ -181,16 +334,18 @@ func macAudioTaggingProbe() throws {
     .filter { $0.pathExtension.lowercased() == "wav" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
   try #require(!wavs.isEmpty)
   let tagger = try SherpaMusicTagger(directory: modelDir)
+  let speakerCheck: (models: Models, reference: Voiceprint)?
+  if let model = env["TACIT_SPEAKER_MODEL"], !model.isEmpty,
+     let reference = env["TACIT_AUDIO_TAGGING_REFERENCE"], !reference.isEmpty {
+    try #require(model.hasPrefix("/"))
+    let models = try Models(directory: modelDir, speakerModelFile: URL(fileURLWithPath: model))
+    let sample = try taggingProbeSamples(URL(fileURLWithPath: reference))
+    speakerCheck = (models, Voiceprint(vector: try models.embedding(sample), threshold: Voiceprint.defaultThreshold))
+  } else {
+    speakerCheck = nil
+  }
   for wav in wavs {
-    let file = try AVAudioFile(forReading: wav, commonFormat: .pcmFormatFloat32, interleaved: false)
-    let format = file.processingFormat
-    try #require(format.sampleRate == Double(MusicTaggingPolicy.sampleRate) && format.channelCount == 1)
-    let count = min(Int(file.length), MusicTaggingPolicy.windowSamples)
-    try #require(count > 0)
-    file.framePosition = (file.length - Int64(count)) / 2
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)))
-    try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
-    let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength)))
+    let samples = try taggingProbeSamples(wav, frameLimit: MusicTaggingPolicy.windowSamples)
     let start = ProcessInfo.processInfo.systemUptime
     let tags = try tagger.probabilities(samples[...])
     let milliseconds = (ProcessInfo.processInfo.systemUptime - start) * 1000
@@ -202,6 +357,30 @@ func macAudioTaggingProbe() throws {
       let omitted = tags[index] == nil ? "(outside-top-10)" : ""
       return "\(index)=\(String(format: "%.4f", score))\(omitted)"
     }.joined(separator: " ")
-    print("\(wav.lastPathComponent) \(categories) music=\(MusicTaggingPolicy.isMusic(tags)) inference_ms=\(String(format: "%.2f", milliseconds))")
+    let isMusic = MusicTaggingPolicy.isMusic(tags)
+    var result = "\(wav.lastPathComponent) \(categories) music=\(isMusic) inference_ms=\(String(format: "%.2f", milliseconds))"
+    if let (models, reference) = speakerCheck {
+      let clip = try taggingProbeSamples(wav)
+      let similarities = try WorkerLogic.windows(count: clip.count, segment: 0).map {
+        try reference.similarity(to: models.embedding($0, in: clip))
+      }
+      let maximum = similarities.max()
+      let keep = !isMusic || maximum.map { $0 >= reference.threshold } == true
+      let score = maximum.map { String(format: "%.4f", $0) } ?? "none"
+      result += " max_voiceprint_cosine=\(score) decision=\(keep ? "keep" : "drop")"
+    }
+    print(result)
   }
+}
+
+private func taggingProbeSamples(_ wav: URL, frameLimit: Int = Int(Int32.max)) throws -> [Float] {
+  let file = try AVAudioFile(forReading: wav, commonFormat: .pcmFormatFloat32, interleaved: false)
+  let format = file.processingFormat
+  try #require(format.sampleRate == Double(MusicTaggingPolicy.sampleRate) && format.channelCount == 1)
+  let count = min(Int(file.length), frameLimit)
+  try #require(count > 0)
+  file.framePosition = (file.length - Int64(count)) / 2
+  let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)))
+  try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
+  return Array(UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength)))
 }
