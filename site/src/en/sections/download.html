@@ -1,38 +1,31 @@
 <section class="section" id="download" aria-labelledby="download-heading">
-  <div class="wrap">
-    <div class="closing-cta" data-reveal>
-      <div class="closing-cta-copy">
-        <h2 class="heading" id="download-heading">Start your timeline</h2>
-        <p class="lead">Install Tacit on your device, or read the guides for Mac, Windows, Android and self-hosted Docker deployment.</p>
+  <div class="wrap closing-download">
+    <div class="closing-copy">
+      <h2 class="heading" id="download-heading">Download Tacit</h2>
+      <div class="platform-actions" data-platform-single>
+        <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">Download for Mac</a>
+        <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">Download for Android</a>
+        <a class="btn btn-primary" data-platform-cta="other" href="download/">All downloads</a>
+        <a class="link caption" data-platform-more href="download/">All downloads</a>
       </div>
-      <div class="closing-cta-body">
-        <div class="closing-cta-actions" data-platform-single>
-          <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">
-            <svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-            Download for Mac
-          </a>
-          <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">
-            <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-            Download for Android
-          </a>
-          <a class="btn btn-primary" data-platform-cta="windows" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-            <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-            Download for Windows
-          </a>
-          <a class="btn btn-primary" data-platform-cta="other" href="download/">
-            <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-            Download Tacit
-          </a>
-          <div class="closing-cta-links">
-            <a class="link" href="download/">All downloads</a>
-            <a class="link" href="docs/">Read the docs</a>
-          </div>
-        </div>
-        <p class="platform-note caption" data-platform-note="ios">The iOS app is still being explored. You can use Tacit on an Apple silicon Mac, a Windows PC, or an Android phone.</p>
-        <p class="download-requirements platform-req caption num" data-platform-req="mac">Apple silicon Mac · macOS 14 or later</p>
-        <p class="download-requirements platform-req caption num" data-platform-req="windows">Windows 10 or 11 · x64</p>
-        <p class="download-requirements platform-req caption num" data-platform-req="android">arm64 · Android 9 or later</p>
-      </div>
+      <p class="caption" data-platform-req="mac">Apple silicon Mac · macOS 14 or later</p>
+      <p class="caption" data-platform-req="android">arm64 · Android 9 or later</p>
+    </div>
+    <div class="closing-faq" id="faq">
+      <h3 class="title">Common questions</h3>
+      <details>
+        <summary>What if my system blocks the install?</summary>
+        <p>On Mac, allow Tacit to open in System Settings. On Android, allow your browser or file manager to install the APK. See the <a class="link" href="download/#download-open">Mac instructions</a> and the <a class="link" href="download/#download-android">Android instructions</a>.</p>
+      </details>
+      <details>
+        <summary>Does my phone need a computer?</summary>
+        <p>No. You can record and transcribe on Android by itself. Connect a Mac if you want to read records from both devices in one timeline.</p>
+      </details>
+      <details>
+        <summary>Does Tacit cost anything?</summary>
+        <p>Tacit is free and open source. Recording and on-device transcription need no subscription. Model summaries use your own model account or API, and your provider may charge for that use.</p>
+      </details>
+      <a class="link" href="docs/faq/">Read the full FAQ</a>
     </div>
   </div>
 </section>

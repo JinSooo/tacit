@@ -1,74 +1,25 @@
-<section class="section" id="how" aria-labelledby="how-title">
+<section class="section" id="how" aria-labelledby="how-heading">
   <div class="wrap">
-    <header class="section-head" data-reveal>
-      <h2 class="heading" id="how-title">How Tacit works</h2>
-      <p class="lead" id="how-intro">When summarizing, Tacit gives more weight to records that show what you intended.</p>
+    <header class="section-head">
+      <h2 class="heading" id="how-heading">Start with one device</h2>
+      <p class="lead">Recording works on its own. Connecting an AI tool to look up your records is optional.</p>
     </header>
-
-    <figure aria-labelledby="how-title" aria-describedby="how-intro">
-      <div class="how-flow" data-reveal-group>
-        <ol class="how-inputs" role="list" aria-label="Sources, from most to least weight">
-          <li>
-            <svg aria-hidden="true" class="how-source-icon"><use href="assets/sources.svg#note"/></svg>
-            <div>
-              <h3>What you say and write</h3>
-              <p>AI sessions, messages you send, your words in recordings and notes you add.</p>
-            </div>
-          </li>
-          <li>
-            <svg aria-hidden="true" class="how-source-icon"><use href="assets/sources.svg#chat"/></svg>
-            <div>
-              <h3>What others tell you</h3>
-              <p>Incoming messages and other speakers in recordings. WeChat is an optional source on Mac and Windows.</p>
-            </div>
-          </li>
-          <li>
-            <svg aria-hidden="true" class="how-source-icon"><use href="assets/sources.svg#screen"/></svg>
-            <div>
-              <h3>What you look at</h3>
-              <p>App names, page titles and time spent help place activities. You can search screen and browser text. Summaries leave that text out.</p>
-            </div>
-          </li>
-        </ol>
-
-        <svg class="how-connector" aria-hidden="true" viewBox="0 0 96 240" preserveAspectRatio="none">
-          <path class="how-tier-1" d="M0 40H16C54 40 40 120 82 120H96"/>
-          <path class="how-tier-2" d="M0 120H82"/>
-          <path class="how-tier-3" d="M0 200H16C54 200 40 120 82 120"/>
-          <path class="how-arrow" d="m86 115 8 5-8 5"/>
-        </svg>
-
-        <div class="how-core">
-          <span class="how-core-mark" aria-hidden="true"><!-- include: ../../assets/enso.svg --></span>
-          <h3>Summaries from your chosen model</h3>
-          <ul>
-            <li>What happened</li>
-            <li>What you decided</li>
-            <li>Links to original records</li>
-          </ul>
-        </div>
-
-        <svg class="how-connector" aria-hidden="true" viewBox="0 0 96 240" preserveAspectRatio="none">
-          <path d="M0 120H12C52 120 42 60 82 60H96M12 120C52 120 42 180 82 180H96"/>
-          <path class="how-arrow" d="m86 55 8 5-8 5m0 110 8 5-8 5"/>
-        </svg>
-
-        <ul class="how-outputs" role="list" aria-label="Where summaries appear">
-          <li>
-            <h3>For you</h3>
-            <p>Review your day and expand an activity to read the original records.</p>
-          </li>
-          <li>
-            <h3>For AI tools</h3>
-            <p>Connected AI tools can check project progress and search records through MCP.</p>
-          </li>
-        </ul>
-      </div>
-
-      <figcaption class="how-caption prose" data-reveal style="--reveal-delay: 240ms">
-        <p>Tacit reads screen text in memory and discards the screenshots. Your database is stored encrypted on your device or server. Summaries use the model service you configure or the account of a signed-in AI tool.</p>
-        <p>A draft appears as soon as a record arrives. After <span class="num">30 min</span> without new records, the activity can be summarized on the next eligible pass. The day overview updates hourly by default. You can change the timing in settings.</p>
-      </figcaption>
-    </figure>
+    <div class="device-routes">
+      <article class="device-route" id="only-mac">
+        <h3 class="title">Mac only</h3>
+        <p class="prose">Follow your AI sessions, chats, and recordings in a daily timeline.</p>
+        <a class="link" href="docs/trial-guide/">Get started on Mac</a>
+      </article>
+      <article class="device-route" id="only-android">
+        <h3 class="title">Android only</h3>
+        <p class="prose">Record and transcribe conversations on your phone, even without a computer.</p>
+        <a class="link" href="download/#download-android">Get started on Android</a>
+      </article>
+      <article class="device-route" id="connected-devices">
+        <h3 class="title">One timeline on both</h3>
+        <p class="prose">Connect your Mac and Android phone to see records from both devices in one timeline.</p>
+        <a class="link" href="docs/android-and-sync/">Connect your devices</a>
+      </article>
+    </div>
   </div>
 </section>

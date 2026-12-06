@@ -1,30 +1,16 @@
-#privacy .section-head {
-  margin-bottom: clamp(32px, 5vw, 64px);
-}
-
-.privacy-policy {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--reading);
-}
-
-.privacy-policy svg {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  color: var(--accent);
+#privacy.section {
+  min-height: auto;
 }
 
 .privacy-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: clamp(32px, 7vw, 96px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px clamp(24px, 4vw, 56px);
   margin: 0;
 }
 
 .privacy-list div {
-  padding-block: 20px 24px;
+  padding-block-start: 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -33,39 +19,16 @@
 }
 
 .privacy-list dd {
-  max-width: 48ch;
   margin: 4px 0 0;
   color: var(--reading);
 }
 
-.privacy-list code {
-  font-size: inherit;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .has-js .privacy-list > div {
-    opacity: 0;
-    transform: translateY(8px);
-    transition: opacity 420ms var(--ease), transform 420ms var(--ease);
-  }
-  .has-js .privacy-list.is-in > div {
-    opacity: 1;
-    transform: none;
-  }
-  .has-js .privacy-list.is-in > div:nth-child(1) { transition-delay: 0ms; }
-  .has-js .privacy-list.is-in > div:nth-child(2) { transition-delay: 55ms; }
-  .has-js .privacy-list.is-in > div:nth-child(3) { transition-delay: 110ms; }
-  .has-js .privacy-list.is-in > div:nth-child(4) { transition-delay: 165ms; }
-  .has-js .privacy-list.is-in > div:nth-child(5) { transition-delay: 220ms; }
-  .has-js .privacy-list.is-in > div:nth-child(6) { transition-delay: 275ms; }
+.privacy-footer {
+  margin-block-start: 24px;
 }
 
 @media (max-width: 680px) {
   .privacy-list {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .privacy-list div {
-    padding-block: 16px;
   }
 }

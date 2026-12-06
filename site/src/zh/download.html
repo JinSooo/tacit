@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>下载 Tacit | Tacit</title>
-  <meta name="description" content="下载 Apple 芯片 Mac 版、Windows x64 版或 arm64 Android 版 Tacit，或使用 Docker 独立部署常驻后台服务。">
+  <meta name="description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="下载 Tacit">
-  <meta property="og:description" content="在 Mac、Windows 和 Android 上安装 Tacit，或使用 Docker 独立部署后台服务。">
+  <meta property="og:description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/zh/download/">
   <meta property="og:locale" content="zh_CN">
@@ -53,193 +53,65 @@
   </header>
 
   <main id="top" class="download-page">
-    <section class="download-hero" id="download-hero" aria-labelledby="download-page-title">
-      <div class="wrap">
-        <div class="download-hero-inner">
-          <h1 class="display" id="download-page-title">下载 Tacit</h1>
-          <p class="lead">选择适合你设备的安装包，或使用 Docker 在自己的服务器上运行后台服务。应用免费开源，采用 MIT 许可证。</p>
-          <dl class="download-summary caption num">
-            <div>
-              <dt>Mac <span class="download-summary-version">v{{MAC_VERSION}}</span></dt>
-              <dd>Apple 芯片 · macOS 14+</dd>
-            </div>
-            <div>
-              <dt>Windows <span class="download-summary-version">v{{WINDOWS_VERSION}}</span></dt>
-              <dd>Windows 10 / 11 · x64</dd>
-            </div>
-            <div>
-              <dt>Android <span class="download-summary-version">v{{ANDROID_VERSION}}</span></dt>
-              <dd>arm64 · Android 9+</dd>
-            </div>
-            <div>
-              <dt>Docker 服务端 <span class="download-summary-version">v{{HUB_VERSION}}</span></dt>
-              <dd>linux/amd64 · linux/arm64</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
+    <header class="wrap download-header" id="download-hero">
+      <h1 class="display" id="download-page-title">下载 Tacit</h1>
+      <p class="lead">在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。</p>
+    </header>
+
+    <section class="wrap download-platforms" id="download-platforms" aria-label="下载 Mac 或 Android 版">
+      <article class="download-card" id="download-mac">
+        <h2 class="heading">Mac</h2>
+        <p class="caption num">Apple 芯片 · macOS 14 或更高版本</p>
+        <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">下载 Tacit-{{MAC_VERSION}}.dmg</a>
+        <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」，打开应用后点击<strong>开始记录</strong>。</p>
+        <p class="prose" id="download-open">如果 macOS 拦住了首次打开，到「系统设置 › 隐私与安全性」找到「仍要打开」。</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="../docs/trial-guide/">Mac 安装与首次打开</a></li>
+          <li><a class="link" href="../docs/installation/#mac">Mac 升级说明</a></li>
+        </ul>
+      </article>
+
+      <article class="download-card" id="download-android">
+        <h2 class="heading">Android</h2>
+        <p class="caption num">arm64 · Android 9 或更高版本</p>
+        <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">下载 Tacit-{{ANDROID_VERSION}}.apk</a>
+        <p class="prose">打开 APK。系统提示时，允许浏览器或文件管理器安装应用。要转写时，开启录音，下载约 280 MB 的语音模型，再确认你的声音。</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="../docs/android-and-sync/#手机录音是如何工作的">用 Android 录音和转写</a></li>
+          <li><a class="link" href="../docs/android-and-sync/">连接电脑（可选）</a></li>
+        </ul>
+      </article>
     </section>
 
-    <section class="download-platforms" id="download-platforms" aria-label="各平台下载与安装说明">
-      <div class="wrap download-stack">
-        <article class="download-card" id="download-mac" data-device-card="mac">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-                <h2 class="title">Mac</h2>
-                <span class="device-badge" data-device-badge="mac">当前设备</span>
-              </div>
-              <p class="caption num">Apple 芯片 · macOS 14 或更新 · 发布版 {{MAC_RELEASE_TAG}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-              下载 Tacit-{{MAC_VERSION}}.dmg
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <h3 class="download-subhead">首次打开与系统放行</h3>
-            <ol class="download-steps" role="list">
-              <li>
-                <strong>拖进“应用程序”</strong>
-                <p>打开下载的 <code>Tacit-{{MAC_VERSION}}.dmg</code>，把 Tacit 拖进“应用程序”文件夹。</p>
-              </li>
-              <li id="download-open">
-                <strong>首次打开 Tacit</strong>
-                <p>从“应用程序”打开 Tacit。安装包使用固定的自签名证书，未经过 Apple 公证，首次打开时系统会拦下。先点<strong>完成</strong>，再到<strong>系统设置 › 隐私与安全性</strong>，找到 Tacit，点<strong>仍要打开</strong>并输入开机密码。从旧版升级前，请查看页底安装与发布说明中的 Mac 升级要求。</p>
-                <p>如果没有看到这个按钮，在终端运行下面的命令，再打开 Tacit。</p>
-                <div class="download-command">
-                  <code id="download-command">xattr -dr com.apple.quarantine /Applications/Tacit.app</code>
-                  <button class="download-copy" type="button" aria-label="复制终端命令"
-                    data-copy-target="download-command" data-copy-status-id="download-command-status"
-                    data-copied="已复制命令" data-copied-button="已复制" data-copy-failed="无法自动复制，请选中命令手动复制。" hidden>复制</button>
-                </div>
-                <p class="download-copy-status caption" id="download-command-status" role="status"></p>
-              </li>
-              <li>
-                <strong>完成初始设置</strong>
-                <p>首次打开时主窗口会自动弹出，后台服务也会自动准备。按时间线顶部的准备清单授权并配置整理模型。你也可以连接 Claude Code 或 Codex 来查询历史。关掉窗口后，Tacit 会留在菜单栏继续记录。</p>
-              </li>
-            </ol>
-            <p class="download-card-links caption">
-              <a class="link" href="../docs/trial-guide/">5 分钟快速上手</a>
-              <a class="link" href="../docs/faq/">产品常见问题</a>
-              <a class="link" href="../docs/troubleshooting/">常见问题排查</a>
-            </p>
-          </div>
+    <section class="wrap download-secondary" id="other-downloads" aria-labelledby="other-downloads-title">
+      <h2 class="heading" id="other-downloads-title">其他版本</h2>
+      <div class="download-platforms">
+        <article class="download-card" id="download-windows">
+          <h3 class="title">Windows</h3>
+          <p class="caption num">Windows 10 或 11（x64）· WebView2</p>
+          <p class="prose">这里提供现有的 Windows 版。当前开发重心在 Mac 和 Android。</p>
+          <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+          <p class="prose" id="download-windows-open">如果 SmartScreen 拦截安装，请确认文件来自 Tacit 发布页，再选「更多信息 › 仍要运行」。</p>
+          <ul class="download-links" role="list">
+            <li><a class="link" href="../docs/windows/">Windows 使用指南</a></li>
+            <li><a class="link" href="../docs/windows/#更新-tacit">更新 Windows 版</a></li>
+          </ul>
         </article>
 
-        <article class="download-card" id="download-windows" data-device-card="windows">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-                <h2 class="title">Windows</h2>
-                <span class="device-badge" data-device-badge="windows">当前设备</span>
-              </div>
-              <p class="caption num">Windows 10 或 11（x64）· WebView2 · 发布版 windows-v{{WINDOWS_VERSION}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-              下载 Tacit-{{WINDOWS_VERSION}}-setup.exe
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <h3 class="download-subhead">首次安装与打开</h3>
-            <ol class="download-steps" role="list">
-              <li>
-                <strong>运行安装程序</strong>
-                <p>打开下载的 <code>Tacit-{{WINDOWS_VERSION}}-setup.exe</code>。安装只对当前 Windows 账号生效，无需管理员权限，安装包已自带本机后台服务与运行时。</p>
-              </li>
-              <li id="download-windows-open">
-                <strong>放行 SmartScreen 提示</strong>
-                <p>安装包没有 Windows 代码签名，SmartScreen 可能会拦下。确认文件来自 Tacit 发布页后，点击<strong>更多信息 › 仍要运行</strong>。</p>
-              </li>
-              <li>
-                <strong>从开始菜单打开 Tacit</strong>
-                <p>时间线打开的同时，Tacit 会准备加密数据库和本机后台服务。按准备清单配置整理模型并连接 AI 工具；关掉窗口后 Tacit 会留在系统托盘继续运行。要使用另一台电脑的时间线，可以在<strong>设置 › 设备与连接</strong>里选择<strong>连接远端后台</strong>。</p>
-              </li>
-            </ol>
-            <p class="download-card-links caption">
-              <a class="link" href="../docs/windows/">Windows 版使用指南</a>
-              <a class="link" href="../docs/faq/">产品常见问题</a>
-              <a class="link" href="../docs/troubleshooting/">常见问题排查</a>
-            </p>
-          </div>
+        <article class="download-card" id="download-server">
+          <h3 class="title">自建服务端</h3>
+          <p class="caption num">Docker · linux/amd64 或 linux/arm64 · v{{HUB_VERSION}}</p>
+          <p class="prose">如果希望 Mac 关机时后台服务也能用，可以把它部署到自己的服务器上。</p>
+          <a class="link" href="../docs/server-deployment/">服务端部署指南</a>
         </article>
+      </div>
 
-        <article class="download-card" id="download-android" data-device-card="android">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>
-                <h2 class="title">Android</h2>
-                <span class="device-badge" data-device-badge="android">当前设备</span>
-              </div>
-              <p class="caption num">arm64 · Android 9 或更新 · 发布版 {{ANDROID_RELEASE_TAG}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-              下载 Tacit-{{ANDROID_VERSION}}.apk
-            </a>
-          </div>
-
-          <div class="download-card-body download-split">
-            <div>
-              <h3 class="download-subhead">与 Mac 或 Windows 配对</h3>
-              <p>在 Mac 上打开 <strong>设置 › 设备 › 添加设备</strong>（Windows 是 <strong>设置 › 设备与连接 › 设备 › 添加设备</strong>），选择<strong>手机</strong>。在手机的<strong>设置 › 连接电脑</strong>扫码或粘贴邀请。<a class="link" href="../docs/android-and-sync/">配对与跨网同步指南</a></p>
-            </div>
-            <div>
-              <h3 class="download-subhead">独立使用</h3>
-              <p>开启录音并授予麦克风权限后，手机可以独立录音和转写。需要单场总结时，打开<strong>设置 › 高级 › 手机对话总结</strong>。已经安装的用户可以在设置底部点<strong>检查更新</strong>。</p>
-            </div>
-          </div>
-        </article>
-
-        <article class="download-card" id="download-server" data-device-card="server">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#server"/></svg>
-                <h2 class="title">独立服务端（Docker）</h2>
-              </div>
-              <p class="caption num">Linux 与 Windows · linux/amd64 与 linux/arm64 · ghcr.io/jinsooo/tacit-hub</p>
-            </div>
-            <a class="btn btn-quiet" href="../docs/server-deployment/">
-              <svg aria-hidden="true"><use href="assets/sources.svg#book"/></svg>
-              服务端部署说明
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <p class="prose">后台服务默认随 Mac 或 Windows 客户端在本机运行，不需要额外服务器。如果希望在 Mac、Windows 和 Android 多台设备间共用一个 24 小时在线的加密后台，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上拉取官方镜像运行。</p>
-            <div class="download-command">
-              <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
-              <button class="download-copy" type="button" aria-label="复制 Docker 拉取命令"
-                data-copy-target="docker-pull-command" data-copy-status-id="docker-pull-status"
-                data-copied="已复制命令" data-copied-button="已复制" data-copy-failed="无法自动复制，请选中命令手动复制。" hidden>复制</button>
-            </div>
-            <p class="download-copy-status caption" id="docker-pull-status" role="status"></p>
-          </div>
-        </article>
-
-        <article class="download-card download-card-planned" id="download-planned">
-          <div class="download-card-body">
-            <h2 class="title">即将支持与历史版本</h2>
-            <dl class="planned-list">
-              <div data-device-card="ios">
-                <dt>iOS 与 Intel Mac <span class="device-badge" data-device-badge="ios">当前设备</span></dt>
-                <dd>iOS 端仍在调研中，暂未发布；Intel 芯片 Mac 暂不支持。</dd>
-              </div>
-              <div>
-                <dt>历史版本</dt>
-                <dd>前往 <a class="link" href="https://github.com/JinSooo/tacit/releases">GitHub Releases</a> 查看全部历史版本、校验和与更新记录，或阅读<a class="link" href="../docs/installation/">安装与发布说明</a>。</dd>
-              </div>
-            </dl>
-          </div>
-        </article>
+      <div class="download-resources" id="download-planned">
+        <p class="caption">目前不支持 iOS 和 Intel Mac。</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="https://github.com/JinSooo/tacit/releases">历史版本与发布说明</a></li>
+          <li><a class="link" href="../docs/troubleshooting/">故障排查</a></li>
+        </ul>
       </div>
     </section>
   </main>

@@ -1,87 +1,26 @@
-<section class="hero" id="hero" aria-labelledby="hero-title">
+<section id="hero" aria-labelledby="hero-title">
   <div class="wrap hero-layout">
-    <div class="hero-intro">
-      <h1 class="display" id="hero-title">Give AI your context</h1>
-      <p class="hero-lead">Tacit turns AI sessions, chats and recordings into a timeline. Revisit the original words, or let Claude Code or Codex find where you left off.</p>
-      <div class="hero-actions" data-platform-single>
-        <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">
-          <svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-          Download for Mac
-        </a>
-        <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">
-          <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-          Download for Android
-        </a>
-        <a class="btn btn-primary" data-platform-cta="windows" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-          <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-          Download for Windows
-        </a>
-        <a class="btn btn-primary" data-platform-cta="other" href="download/">
-          <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-          Download Tacit
-        </a>
-        <a class="hero-all-downloads link" href="download/">All downloads</a>
-      </div>
-      <p class="platform-note caption" data-platform-note="ios">The iOS app is still being explored. You can use Tacit on an Apple silicon Mac, a Windows PC, or an Android phone.</p>
-      <p class="platform-req caption num" data-platform-req="mac">Apple silicon Mac · macOS 14 or later</p>
-      <p class="platform-req caption num" data-platform-req="windows">Windows 10 or 11 · x64</p>
-      <p class="platform-req caption num" data-platform-req="android">arm64 · Android 9 or later</p>
-    </div>
-
-    <div class="hero-window" aria-labelledby="hero-date">
-      <div class="hero-window-bar" aria-hidden="true">
-        <span class="hero-window-dots"><i></i><i></i><i></i></span>
-        Tacit
-      </div>
-      <div class="hero-window-page">
-        <div class="hero-date">
-          <h2 class="title num" id="hero-date"><time datetime="2026-11-19">Thursday, November 19</time></h2>
+    <header class="hero-copy">
+      <h1 class="display" id="hero-title">See what you did each day</h1>
+      <p class="lead">Tacit puts AI sessions, chats and recordings on a daily timeline so you can find the original words and let AI tools look them up when you choose.</p>
+      <div class="hero-download">
+        <div class="platform-actions" data-platform-single>
+          <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">Download for Mac</a>
+          <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">Download for Android</a>
+          <a class="btn btn-primary" data-platform-cta="other" href="download/">All downloads</a>
+          <a class="link caption" data-platform-more href="download/">All downloads</a>
         </div>
-        <p class="hero-overview num"><!-- include: ../day-overview.html --></p>
-        <ol class="hero-timeline" role="list" aria-label="Recent activities">
-          <li class="hero-newest">
-            <span class="caption num seg-times"><time datetime="19:40">19:40</time><time datetime="19:48">19:48</time></span>
-            <div>
-              <h3>Planned a Saturday hike with Leo</h3>
-              <p>Agreed to meet at the trailhead at 9 am.</p>
-              <span class="hero-sources">
-                <span class="hero-source" title="Phone recording"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Phone recording</span></span>
-              </span>
-              <span class="hero-writing-line" aria-hidden="true"></span>
-            </div>
-          </li>
-          <li>
-            <span class="caption num seg-times"><time datetime="15:10">15:10</time><time datetime="15:32">15:32</time></span>
-            <div>
-              <h3>Heard Nora’s request for rent splitting</h3>
-              <p class="num">She wants to see who owes whom after her roommates split rent.</p>
-              <span class="hero-sources">
-                <span class="hero-source" title="Zoom recording on Mac"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Zoom recording on Mac</span></span>
-              </span>
-            </div>
-          </li>
-          <li>
-            <span class="caption num seg-times"><time datetime="13:30">13:30</time><time datetime="13:55">13:55</time></span>
-            <div>
-              <h3>Built monthly budget rollover</h3>
-              <p>How to handle deleted categories is still open.</p>
-              <span class="hero-sources">
-                <span class="hero-source" title="Claude Code"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg><span class="visually-hidden">Claude Code</span></span>
-              </span>
-            </div>
-          </li>
-          <li>
-            <span class="caption num seg-times"><time datetime="10:45">10:45</time><time datetime="10:57">10:57</time></span>
-            <div>
-              <h3>Cut the onboarding tour to one screen</h3>
-              <p>Agreed with Sam, the designer, to replace the four-step tour.</p>
-              <span class="hero-sources">
-                <span class="hero-source" title="Phone recording"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="visually-hidden">Phone recording</span></span>
-              </span>
-            </div>
-          </li>
-        </ol>
+        <p class="caption" data-platform-req="mac">Apple silicon Mac · macOS 14 or later</p>
+        <p class="caption" data-platform-req="android">arm64 · Android 9 or later</p>
       </div>
-    </div>
+    </header>
+    <figure class="hero-window">
+      <picture>
+        <source data-dark-screenshot media="(prefers-color-scheme: dark)" srcset="assets/product/mac-timeline-en-dark.png">
+        <img class="product-screenshot" src="assets/product/mac-timeline-en-light.png" width="2400" height="1640"
+          alt="Tacit on Mac showing a daily overview and a timeline of conversations, decisions, and work on two projects" fetchpriority="high" decoding="async">
+      </picture>
+      <figcaption class="caption">Real interface, sample data</figcaption>
+    </figure>
   </div>
 </section>

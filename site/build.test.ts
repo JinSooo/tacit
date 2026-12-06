@@ -121,17 +121,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/index.html`), "utf8");
       expect(html).toContain("data-platform-single");
-      expect(html).toContain('data-platform-cta="windows" data-platform-target="windows" href="' + readReleaseVersions(repoRoot).windows.download + '"');
+      expect(html).not.toContain('data-platform-target="windows"');
       expect(html).toContain('data-platform-cta="mac"');
       expect(html).toContain('data-platform-cta="android"');
       expect(html).toContain('data-platform-cta="other"');
       expect(html).toContain('href="download/"');
       expect(html).toContain('href="docs/faq/"');
-      expect(html).toContain('href="docs/server-deployment/"');
       expect(html).toContain('href="download/#download-open"');
-      expect(html).toContain('href="download/#download-windows-open"');
-      expect(html).toContain('href="docs/windows/"');
-      expect(html).toContain('data-platform-req="windows"');
       expect(html).not.toContain("https://github.com/JinSooo/tacit/blob/main/docs/server-deployment.md");
     }
   });
@@ -149,8 +145,8 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain(`href="${versions.android.download}"`);
       expect(html).not.toContain(`href="${versions.mac.url}"`);
       expect(html).toContain(`Tacit-${versions.android.version}.apk`);
-      expect(html).toContain(`docker pull ghcr.io/jinsooo/tacit-hub:${versions.hub.version}`);
-      expect(html).toContain("xattr -dr com.apple.quarantine /Applications/Tacit.app");
+      expect(html).toContain(`v${versions.hub.version}</p>`);
+      expect(html).toContain('href="../docs/trial-guide/"');
       expect(html).toContain('href="../docs/server-deployment/"');
       expect(html).toContain('href="https://github.com/JinSooo/tacit/releases"');
       expect(html).toContain('aria-current="page"');
@@ -159,10 +155,10 @@ describe("site/build.ts 多页官网与文档站构建", () => {
   });
 
   test("两种语言的手机下载入口都能找到电脑配对步骤和随站发布的连接图", () => {
-    for (const [locale, computer] of [["en", "Mac or Windows"], ["zh", "Mac 或 Windows"]] as const) {
+    for (const [locale, optionalPairing] of [["en", "Connect to a computer (optional)"], ["zh", "连接电脑（可选）"]] as const) {
       const download = readFileSync(join(distDir, locale, "download/index.html"), "utf8");
       const phone = download.split('id="download-android"')[1]!.split("</article>")[0]!;
-      expect(phone).toContain(computer);
+      expect(phone).toContain(optionalPairing);
       expect(phone).toContain('href="../docs/android-and-sync/"');
       const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
       const faq = readFileSync(join(distDir, locale, "docs/faq/index.html"), "utf8");
