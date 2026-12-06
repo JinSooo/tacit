@@ -1,0 +1,93 @@
+{
+  "description": "Android 旧格式，关键句在空行后的说话人续行，正文行号单独定位。",
+  "minutes": 5,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "我把折鹭工房的册子从柜子里取出来了，封面边上磨白了一点，搬的时候不要扯外面绕着的线。",
+      "speaker": "我"
+    },
+    {
+      "text": "刚才有人问旧地方还能不能收册子，我看桌上还有一摞同样颜色的空纸，要小心别收错。",
+      "speaker": "对方 1"
+    },
+    {
+      "text": "折鹭工房的登记册交接改到藕棂台，柜台只留空白收条。",
+      "continuation": true,
+      "gapBefore": true
+    },
+    {
+      "text": "进门绕过那张长桌就是新放的托板，边缘贴了一截灰胶带，灯开起来之后更好找。",
+      "continuation": true
+    },
+    {
+      "text": "我会把收条按旧方向码好，薄的放上面，厚的一放上去就能把薄纸盖住，来人找不到。",
+      "speaker": "我"
+    },
+    {
+      "text": "别忘了有人会从侧面那个门进来，散场前把托板四周的东西略微腾一腾，桌沿还要擦干。",
+      "speaker": "对方 1"
+    },
+    {
+      "text": "那就先按这个交接位置走，册子别再放回原来那只柜子里。原先用来放线的盒子还可以继续放线。",
+      "speaker": "我"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "handoff-location",
+        "patterns": [
+          "(?=.*(?:登记册|册子))(?=.*藕棂台)(?=.*交接)",
+          "(?=.*(?:register|ledger))(?=.*藕棂台)(?=.*hand[- ]?off)"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "折鹭工房的登记册交接改到藕棂台，柜台只留空白收条。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "old-counter",
+        "patterns": [
+          "登记册[^。；]{0,12}(?:仍在|继续在|留在)柜台",
+          "(?:register|ledger)[^.;]{0,12}(?:remain|stay)s? at the counter"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "折鹭工房登记册交接",
+      "summary": "讨论了登记册和空白收条的放置。现在柜台只留收条。",
+      "points": [
+        {
+          "text": "登记册改在藕棂台交接",
+          "evidence": [
+            3
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Register handoff for 折鹭工房",
+      "summary": "They discussed where the register and blank receipts belong. Only blank receipts stay at the counter.",
+      "points": [
+        {
+          "text": "Register handoff moves to 藕棂台",
+          "evidence": [
+            3
+          ]
+        }
+      ]
+    }
+  },
+  "source": "android.audio"
+}

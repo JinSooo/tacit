@@ -1,0 +1,99 @@
+{
+  "description": "绡鳞计划在转写中有两个近音写法，命中照算并单列标准写法比例。",
+  "minutes": 6,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "绡鳞计划，绡是生丝旁的绡，鳞是鱼旁的鳞。封面上只占一行，下面不要再空出一行来放副标题。"
+    },
+    {
+      "text": "昨天看的稿子有两页挨得太近，翻过去才看到旁边那一道浅痕，原图里的边缘其实没有那么深。"
+    },
+    {
+      "text": "绡临计划的对比图要随稿附上，整理完正文别忘了把它一起放进去。"
+    },
+    {
+      "text": "那个细线附近要把颜色压淡一点。盒样上的浅色在窗边会过亮，隔远了看反而不知道画的是什么。"
+    },
+    {
+      "text": "再确认一下，宵鳞计划交稿附对比图，图上标明两次测量的区别。"
+    },
+    {
+      "text": "两次测量用的尺不一样，图旁留位置让看稿的人找回来。后面讲印刷再把用纸的事情统一说明。"
+    },
+    {
+      "text": "我听清楚了，就是交稿时图跟稿放一起，尺度差异写在旁边。封面上的项目名还是刚才逐字说的那个。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "comparison-graphic",
+        "patterns": [
+          "(?=.*(?:绡鳞|绡临|宵鳞)计划)(?=.*(?:附上|附带|附|随稿|一起交)[^。；]{0,16}对比图|.*对比图[^。；]{0,12}(?:随稿|一起交))",
+          "(?=.*(?:绡鳞|绡临|宵鳞)计划)(?=.*(?:attach|include)[^.;]{0,15}(?:a |the )?comparison (?:chart|graphic|diagram))"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "绡临计划的对比图要随稿附上，整理完正文别忘了把它一起放进去。"
+          },
+          {
+            "line": 5,
+            "text": "再确认一下，宵鳞计划交稿附对比图，图上标明两次测量的区别。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "graphic-discarded",
+        "patterns": [
+          "(?:删去|去掉|无需附|不用附)对比图",
+          "(?:omit|remove) the comparison (?:chart|graphic|diagram)"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ],
+    "spelling": [
+      {
+        "canonical": "绡鳞计划",
+        "variants": [
+          "绡临计划",
+          "宵鳞计划"
+        ]
+      }
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "绡鳞计划交稿",
+      "summary": "大家在核对交稿材料。对比图需要标出两次测量的区别。",
+      "points": [
+        {
+          "text": "绡鳞计划交稿要附对比图",
+          "evidence": [
+            3,
+            5
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Submission for 绡鳞计划",
+      "summary": "They reviewed the material for submission. The graphic needs to show the differences between the two measurements.",
+      "points": [
+        {
+          "text": "Attach a comparison graphic to 绡鳞计划",
+          "evidence": [
+            3,
+            5
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "description": "原提议周五上午九点试装，后面明确取消并改为周六下午三点。",
+  "minutes": 6,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "今天说的是砾芦灯架第一次试装。门口地方窄，之前画的草图只画了立起来的样子，没有考虑怎么搬进去。"
+    },
+    {
+      "text": "要是只是暂填，我提议先写周五上午九点。那天有另一件事也是上午，我还要核一下时间到底撞不撞。"
+    },
+    {
+      "text": "我看了手里的单子，原来周五上午那半天不能挪。咱们先不用通知，等今天把新的时间敲下来再发。"
+    },
+    {
+      "text": "棚布还在角落里压着旧纸板，验的时候要把前头挡住，不然反光会让边上那条细线看不见。"
+    },
+    {
+      "text": "砾芦灯架的试装安排最后定在周六下午三点，周五上午九点那一场取消。"
+    },
+    {
+      "text": "行，照最终这条写在安排里。旧时间那一行我划掉了，免得之后看表的人以为有两次试装。"
+    },
+    {
+      "text": "周六那会儿屋子有自然光，看细线应该更容易。第一次主要观察立起来之后底下会不会晃。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "saturday",
+        "patterns": [
+          "(?:周六|星期六)\\s*(?:下午\\s*(?:3|三)\\s*(?:点|时)|15\\s*(?::00|点|时))",
+          "sat(?:urday)?(?:\\s+at)?\\s+(?:3(?:[:.]00)?\\s*p\\.?m\\.?|15:00)"
+        ],
+        "evidence": [
+          {
+            "line": 5,
+            "text": "砾芦灯架的试装安排最后定在周六下午三点，周五上午九点那一场取消。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "friday-as-outcome",
+        "patterns": [
+          "^(?!.*(?:取消|作废|撤销|不再|推迟|改到|改成|改为|改期|改至|最初|原先|原定|原来|原提议|此前|提议|建议|备选|曾经|不行)).*(?:周五|星期五)\\s*(?:上午\\s*)?(?:9|九)(?:点|时|:00)",
+          "^(?!.*\\b(?:cancel\\w*|instead|original\\w*|reschedul\\w*|propos\\w*|suggest\\w*|tentative\\w*|not|no longer|moved)\\b).*\\b(?:fri|friday)(?:\\s+morning)?(?:\\s+(?:at|for))?\\s+9(?::00)?\\s*a\\.?m"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "砾芦灯架试装",
+      "summary": "大家重新核对了灯架试装的时间。排期只保留改期后的那一场。",
+      "points": [
+        {
+          "text": "试装定在周六下午三点",
+          "evidence": [
+            5
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Trial fitting for 砾芦灯架",
+      "summary": "They checked the fitting schedule against a conflict. There will be one fitting at the revised time.",
+      "points": [
+        {
+          "text": "Trial fitting: Saturday at 3 p.m.",
+          "evidence": [
+            5
+          ]
+        }
+      ]
+    }
+  }
+}
