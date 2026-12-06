@@ -390,7 +390,8 @@ final class Worker {
     try check(sync, original)
     var context = retained
     context.segments = ordered(context.segments)
-    let cache = try computeClusters(context, voiceprint: sync.voiceprint)
+    // The user listened to these clips and chose them, so the music filter must not drop them again.
+    let cache = try computeClusters(context, filterMusic: false, voiceprint: sync.voiceprint)
     let speech = try speech(context, cache: cache, selected: selected, using: loadTranscriber())
     guard !speech.isEmpty else { throw RecordingRecoveryError.noSpeech }
     var labels = ["": "未知说话人"]

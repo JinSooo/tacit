@@ -62,6 +62,26 @@ private struct FakeMusicTagger: MusicTagging {
   #expect(try store.conversations().first?.status == (confirmed ? .skipped : .waiting_me))
 }
 
+@Test func aClipSkippedAsMusicCanStillBeRecoveredByHand() async throws {
+  let input = [Float](repeating: 0.2, count: 96_000)
+  let (root, store, meta) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels(), recovery = FakeRecoveryTranscriber()
+  hub.voice = true
+  hub.hit = false
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
+    FakeMusicTagger { _ in [137: 0.9] }
+  }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.readMetadata(at: store.directory(for: meta)).status == .skipped)
+  #expect(hub.records.isEmpty)
+  let listed = try #require(try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
+      retentionDays: 7, purgeBefore: nil, deleting: []).first)
+  try await worker.recover(listed.request(for: listed.clips)) { recovery }
+  #expect(hub.records.count == 1)
+  #expect(try store.readMetadata(at: store.directory(for: meta)).status == .done)
+}
+
 @Test func musicFilterUsesMeetingPeriodsAndLeavesSystemTrackAlone() async throws {
   let input = (1...4).map { n in [Float](repeating: Float(n) / 10, count: 64_000) }
   let (root, store, original) = try fixture(input, meetings: ["test.meeting"],
