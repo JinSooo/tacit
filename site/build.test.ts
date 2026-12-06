@@ -72,7 +72,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(12);
+    expect(result.docCount).toBe(13);
     expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
   });
 
