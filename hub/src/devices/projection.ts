@@ -373,7 +373,8 @@ export class Projection {
 
   private serverTime() { return new Date(this.clock).toISOString(); }
 
-  pull(device: string, body: Record<string, unknown>, max = directProjectionBytes, contextOnly = false): ProjectionPage {
+  pull(device: string, body: Record<string, unknown>, max = directProjectionBytes, contextOnly = false,
+    historicalLimit = historicalDraftsPerPage): ProjectionPage {
     const cursor = integer(body.cursor, 0, Number.MAX_SAFE_INTEGER, "cursor");
     let head = projectionHead(this.sql);
     const epoch = body.epoch === undefined && cursor === 0 ? head.epoch : integer(body.epoch, 1, Number.MAX_SAFE_INTEGER, "epoch");
@@ -406,7 +407,7 @@ export class Projection {
       const historicalDrafts = row.kind === "day" && row.op === "upsert" &&
         historicalDraftDate(row.entity_id, this.clock) && !this.inputs(row.entity_id) && hasHistoricalDraftInput(this.sql, row.entity_id);
       if (historicalDrafts) {
-        if (historicalDays === historicalDraftsPerPage) {
+        if (historicalDays === historicalLimit) {
           page.more = true;
           return page;
         }

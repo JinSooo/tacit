@@ -351,6 +351,8 @@ class Vault(
         }
         return result
     }
+    /** The newest version in a record's correction chain, the one readers show. */
+    @Synchronized fun latestCorrection(id: String): HistoryRecord? = corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */

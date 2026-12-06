@@ -176,3 +176,18 @@ test("中枢换时区后，往日草稿按新时区重新下推，不漏掉跨�
   }
 });
 
+
+test("中继主动推送一次最多现切一个往日，其余交给手机自己拉", () => {
+  ctx = setup();
+  registerViewer();
+  const now = Date.now();
+  const days = [2, 3, 4].map(back => localDayStartAt(now, -back) + 10 * hour);
+  expect(ctx.db.ingest(days.map((time, i) => session(time, "relay-" + i))).accepted).toBe(3);
+  refreshHistoricalDraftDays(ctx.db.db, now);
+  const cut = spyOn(DistillStore.prototype, "dayView");
+  try {
+    const page = new Projection(ctx.db, now).pull(viewer, { cursor: 0, epoch: 1 }, undefined, false, 1);
+    expect(cut.mock.calls.filter(([, options]) => options?.historicalDrafts)).toHaveLength(1);
+    expect(page.more).toBe(true);
+  } finally { cut.mockRestore(); }
+});

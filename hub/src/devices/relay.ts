@@ -773,7 +773,8 @@ export class RelayService {
         if (offline || cursor === 0) payload = hint;
         else {
           const page = this.sql.transaction(() => new Projection(this.hub, now)
-            .pull(box.device!, { cursor, epoch: head.epoch }, relayProjectionBytes)).immediate();
+            // Past days are cut live inside this write lock: cut at most one, and leave the rest to the phone's own pull.
+            .pull(box.device!, { cursor, epoch: head.epoch }, relayProjectionBytes, false, 1)).immediate();
           payload = page.reset ? { kind: "projection.reset", epoch: page.epoch } : page.more ? hint :
             { kind: "projection.delta", epoch: page.epoch, from_seq: cursor, to_seq: page.cursor, changes: page.changes, more: page.more };
         }

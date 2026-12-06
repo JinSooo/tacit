@@ -128,7 +128,7 @@ internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioContr
             else readableTranscriptTurns(rendered[record.id]?.body ?: record.body).map { it.line }
     }
     val records = locals.associate { (record, correction) ->
-        record.id to if (correction?.sensitivity == "private") record.copy(sensitivity = "private") else record
+        record.id to record.withCorrectionPrivacy(correction)
     }
     return PhoneConversationSearch(phoneConversationSearchRows(scenes, records), turns, vault.summaries(), vault.summaryExclusions(records.keys))
 }

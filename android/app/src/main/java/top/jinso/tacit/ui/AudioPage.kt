@@ -162,7 +162,8 @@ import java.util.concurrent.CompletableFuture
                     val voices = audio.listSpeakers(includeIgnored).get()
                     val mac = audio.macVoiceKnown().get()
                     val scenes = audio.listConversations().get().sortedByDescending { it.start }
-                    val text = scenes.flatMap { it.recordIds }.distinct().mapNotNull { app.vault.get(it) }.associateBy { it.id }
+                    val text = scenes.flatMap { it.recordIds }.distinct().mapNotNull { app.vault.get(it) }
+                        .map { it.withCorrectionPrivacy(app.vault.latestCorrection(it.id)) }.associateBy { it.id }
                     val rows = audioConversationRows(scenes, text)
                     val written = app.vault.summaries().flatMap { m -> m.recordIds.map { it to m } }.toMap()
                     val excluded = app.vault.summaryExclusions(text.keys)

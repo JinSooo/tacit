@@ -482,6 +482,44 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
   #expect(client.captureDelivery.issue == .refusedOnDisk)
 }
 
+@Test func captureSaveStatusKeepsDiscardsThatHappenWhileABatchIsInFlight() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(dir, identity(hub))
+  let key = SymmetricKey(size: .bits256)
+  let replyStatus = ReplyStatus()
+  replyStatus.value = 200
+  let gate = DelayedReceipt()
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    let code = replyStatus.value
+    guard code == 200 else { return try reply(sealed, hub: hub, client: mac.publicKey, body: [:], status: code) }
+    await gate.wait()
+    return try reply(sealed, hub: hub, client: mac.publicKey,
+                     body: ["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])])
+  } })
+  let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
+                         openOutbox: { try OutboxStore(dataDirectory: $0, key: key, byteLimit: 6_000) })
+  let large = { (index: Int) in
+    Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+           title: "Fixture event \(index)", body: String(repeating: "Sorting postcards. ", count: 200), capture: .init(method: "ax"))
+  }
+  client.enqueue([large(0)])
+  client.flush()
+  do { try await waitFor { await gate.started } }
+  catch { await gate.release(); throw error }
+  // The queue overflows while the first batch is still on its way.
+  client.enqueue([large(1)])
+  do { try await waitFor { client.outboxStatus.dropped == 1 } }
+  catch { await gate.release(); throw error }
+  replyStatus.value = 500
+  await gate.release()
+  try await waitFor { client.deliveryIssue.category != nil }
+  #expect(client.captureDelivery.issue == .saveFailed)
+}
+
 @Test func remoteBindingLateUploadReceiptOnlySettlesItsGeneration() async throws {
   let dir = try syntheticDirectory()
   defer { try? FileManager.default.removeItem(at: dir) }
