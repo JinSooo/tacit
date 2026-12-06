@@ -35,6 +35,16 @@ class AudioRecorderService : Service() {
     private var notificationTitle = R.string.recording_notification_starting
     override fun onCreate() { super.onCreate(); runtime = AudioRuntime.get(this) }
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** Debug builds only: `dumpsys activity service top.jinso.tacit/.audio.AudioRecorderService voice-stats`. */
+    override fun dump(fd: java.io.FileDescriptor?, writer: java.io.PrintWriter?, args: Array<out String>?) {
+        if (top.jinso.tacit.BuildConfig.DEBUG && args?.firstOrNull() == "voice-stats" && writer != null) {
+            // The audio lock can be held for seconds, longer than dumpsys waits; report through logcat instead.
+            val runtime = AudioRuntime.get(this)
+            Thread { VoiceDiagnostics.report(runtime).lines().forEach { android.util.Log.i("TacitVoiceStats", it) } }.start()
+            writer.println("voice-stats: see logcat tag TacitVoiceStats")
+        } else super.dump(fd, writer, args)
+    }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val token = intent?.getLongExtra("generation", -1) ?: -1
         if (intent?.action == "stop") { AudioController(this).stop(); stopSelf(); return START_NOT_STICKY }
