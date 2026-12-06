@@ -105,6 +105,8 @@ final class HubClient: @unchecked Sendable {
   private var diskStatus = OutboxStatus()
   /// Discards already followed by a successful delivery; the menu keeps the lifetime count.
   private var droppedBeforeDelivery = 0
+  /// The discard count when the batch in flight left; discards during the request stay unsettled.
+  private var droppedAtSend = 0
   var outboxStatus: OutboxStatus { lock.lock(); defer { lock.unlock() }; return diskStatus }
   var queuePeak: Int { lock.lock(); defer { lock.unlock() }; return peak }
   private var pendingWrites = 0
@@ -283,6 +285,7 @@ final class HubClient: @unchecked Sendable {
     guard !batch.isEmpty else { return }
     do { try writeGate?.begin() } catch { return }
     inFlight = true
+    lock.withLock { droppedAtSend = diskStatus.dropped }
 
     Task { [weak self, writeGate] in
       guard let self else { writeGate?.end(); return }
@@ -328,6 +331,7 @@ final class HubClient: @unchecked Sendable {
     // 与本机路径一致：切换进行中不发；finish() 负责 end()。
     do { try writeGate?.begin() } catch { return }
     inFlight = true
+    lock.withLock { droppedAtSend = diskStatus.dropped }
     Task { [weak self, writeGate] in
       guard let self else { writeGate?.end(); return }
       do {
@@ -421,7 +425,7 @@ final class HubClient: @unchecked Sendable {
       if current, let status { deliveryMetrics.received(status: status) }
       inFlight = false
       if current { networkError = error; uploadFailure = failureCategory }
-      if current, error == nil, acknowledged != nil { droppedBeforeDelivery = diskStatus.dropped }
+      if current, error == nil, acknowledged != nil { droppedBeforeDelivery = max(droppedBeforeDelivery, droppedAtSend) }
       if let done = acknowledged {
         if done.0.remote == nil { sentCount += done.2 }
         else if current { remoteSent = (done.0, (remoteSent?.route == done.0 ? remoteSent?.count ?? 0 : 0) + done.2) }
