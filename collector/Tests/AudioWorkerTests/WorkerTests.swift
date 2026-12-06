@@ -742,6 +742,34 @@ func workerRequiresSelfSpeechAfterEchoRemoval(meeting: Bool, matchingLoopbackVoi
 }
 
 @Test(arguments: [false, true])
+func workerRequiresADirectVoiceprintMatchBeyondTheLooselyAttachedSelfLine(directLineSurvives: Bool) async throws {
+  let audio = [[Float](repeating: 0.1, count: 48_000), [Float](repeating: 0.2, count: 48_000),
+               [Float](repeating: 0.3, count: 16_000)]
+  let (root, store, meta) = try fixture(audio, encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { samples in
+    (samples[0] == 0.3 ? [0.35, sqrt(1 - 0.35 * 0.35)] : [1, 0]) + Array(repeating: 0, count: 510)
+  }
+  models.text = { samples in
+    if samples[0] == 0.3 { return "Synthetic short reply" }
+    return directLineSurvives ? "Synthetic direct match" : ""
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  let cache = try worker.clustered(meta)
+  #expect(cache.windows.first { $0.segment == 2 }?.local == "S1")
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (directLineSurvives ? .done : .skipped))
+  if directLineSurvives {
+    let body = try #require(hub.records.first?["body"] as? String)
+    #expect(body.contains(" 我：Synthetic short reply"))
+    #expect(body.contains(" 我：Synthetic direct match"))
+  } else {
+    #expect(hub.records.isEmpty)
+  }
+}
+
+@Test(arguments: [false, true])
 func workerDiscardsTranscriptionWhenAudioWasDeleted(remove: Bool) async throws {
   let audio = [Float](repeating: 0.1, count: 48000)
   let (root, store, meta) = try fixture([audio], encode: { _ in Data([1]) })
